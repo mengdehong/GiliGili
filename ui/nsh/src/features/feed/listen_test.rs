@@ -79,8 +79,8 @@ fn report(ui: &mut Headless, id: i64, position: u64, playing: bool) -> Result<()
 fn unsupported_entry_only_switches_to_video_after_explicit_play() -> Result<(), &'static str> {
     let private = tempfile::tempdir().map_err(|_| "temporary storage")?;
     let root = windowed_root::<ListeningQueue>()
-        .app_id("io.github.giligili.lab.listening")
-        .capabilities_json(r#"{"host":["lab.environment","lab.getEnvironment","lab.key","lab.keyUp","lab.shortcut","lab.codecs","lab.fullscreen"]}"#);
+        .app_id("io.github.giligili.listening")
+        .capabilities_json(r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.keyUp","giligili.shortcut","giligili.codecs","giligili.fullscreen"]}"#);
     let mut cfg = EngineConfig::new(root);
     cfg.environment.os = Os::Android;
     cfg.viewport = Size {
@@ -92,16 +92,16 @@ fn unsupported_entry_only_switches_to_video_after_explicit_play() -> Result<(), 
     cfg.data_dir = Some(dir.join("state"));
     let start = json!({"tv":true,"online_audio":true,"secure_storage":false,"files":dir.join("files"),"cache":dir.join("cache")});
     cfg.host
-        .send("lab.environment", start)
+        .send("giligili.environment", start)
         .map_err(|_| "launch environment")?;
     cfg.host
-        .handle("lab.codecs", |call| call.resolve(json!(["video/avc"])));
+        .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
     cfg.host
-        .handle("lab.fullscreen", |call| call.resolve(Value::Null));
+        .handle("giligili.fullscreen", |call| call.resolve(Value::Null));
     let mut ui = Headless::start(cfg).map_err(|_| "headless start")?;
     ui.first_render().map_err(|_| "first render")?;
     let key = |ui: &mut Headless, button| {
-        ui.send_host_event("lab.key", json!(button))
+        ui.send_host_event("giligili.key", json!(button))
             .map_err(|_| "key")
     };
     let blocked = |ui: &mut Headless| {
@@ -121,7 +121,7 @@ fn unsupported_entry_only_switches_to_video_after_explicit_play() -> Result<(), 
         Some(true)
     );
     report(&mut ui, third, 27104, false)?;
-    ui.send_host_event("lab.shortcut", json!("a"))
+    ui.send_host_event("giligili.shortcut", json!("a"))
         .map_err(|_| "restore video")?;
     let video = next(&mut ui, third, false)?;
     let state = source(ui.screen()).ok_or("no video source")?;

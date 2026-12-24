@@ -1,4 +1,4 @@
-package io.github.giligili.lab;
+package io.github.giligili;
 
 import android.view.TextureView;
 import java.util.List;

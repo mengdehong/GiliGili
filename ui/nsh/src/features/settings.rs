@@ -328,7 +328,7 @@ pub(super) fn recording(shell: Shell, close: impl Fn() + Copy + 'static) -> View
         let prefs = Setting::Remember.apply(&shell.preferences.get_untracked(), i);
         editor.persist_then(prefs, close);
     };
-    on_host_event("lab.key", move |event| {
+    on_host_event("giligili.key", move |event| {
         if let Some(key) = event.as_str() {
             picker.key(key, back, choose)
         }
@@ -361,7 +361,7 @@ pub(super) fn page(
 ) -> impl IntoElement {
     let editor = editor(shell, Some(browser));
     editor.observe_accounts();
-    on_host_event("lab.key", move |event| {
+    on_host_event("giligili.key", move |event| {
         if lifecycle() != Lifecycle::Background
             && !editor.account_open.get_untracked()
             && !editor.shortcuts_open.get_untracked()

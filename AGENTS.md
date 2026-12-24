@@ -57,5 +57,5 @@ GiliGili is a Bilibili client built with Rust, GPUI on desktop, and NSH on Andro
 ## Local Development
 
 * Work in this checkout. Use only Git objects or source from specified revisions of `../GiliGili` for reference. Do not modify its worktree, build or run there, or access its accounts, data, or runtime directories.
-* Use `scripts/mobile/lab` and `scripts/mobile/tvos` with the isolated `.lab/` toolchain, app IDs, and data directories. The OnePlus Ace 3 is available for device testing without further approval.
+* Use `scripts/mobile/dev` and `scripts/mobile/tvos` with the isolated `.mobile/` toolchain, app IDs, and data directories. The OnePlus Ace 3 is available for device testing without further approval.
 * Commit source and relevant lockfiles. Exclude secrets, signed URLs, response bodies, user data, and build artifacts. Do not push or publish.

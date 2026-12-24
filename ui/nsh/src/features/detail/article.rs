@@ -133,7 +133,7 @@ pub(super) fn page(
         nav.pop();
         true
     });
-    on_host_event("lab.key", move |value| {
+    on_host_event("giligili.key", move |value| {
         if !active() {
             match value.as_str() {
                 Some("back") => nav.pop(),
@@ -219,7 +219,7 @@ impl Reader {
             this.key("back");
             true
         });
-        on_host_event("lab.key", move |key| {
+        on_host_event("giligili.key", move |key| {
             if let Some(key) = key.as_str() {
                 this.shell.keys.set(true);
                 this.key(key);

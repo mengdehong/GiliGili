@@ -1,4 +1,4 @@
-package io.github.giligili.lab;
+package io.github.giligili;
 
 import android.app.Activity;
 import android.app.Instrumentation;
@@ -36,7 +36,7 @@ final class MpvTest {
     }
 
     void run() throws Exception {
-        var root = host.getFilesDir().toPath().resolve("nsh-lab");
+        var root = host.getFilesDir().toPath().resolve("giligili");
         Files.createDirectories(root);
         var directory = Files.createTempDirectory(root, "mpv-");
         var picture = directory.resolve("video.mp4");

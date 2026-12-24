@@ -1,4 +1,4 @@
-package io.github.giligili.lab;
+package io.github.giligili;
 
 import android.app.Application;
 import android.app.Notification;
@@ -18,7 +18,7 @@ import androidx.media3.common.C;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.ExoPlayer;
-import com.longbridge.nsh.LabActivity;
+import com.longbridge.nsh.MainActivity;
 
 /**
  * One explicitly selected audio track, scoped to its player and task. All
@@ -135,7 +135,7 @@ public final class ListeningService extends Service {
 
     private Notification notification() {
         PendingIntent open = PendingIntent.getActivity(this, 0,
-                new Intent(this, LabActivity.class).setAction(Intent.ACTION_MAIN)
+                new Intent(this, MainActivity.class).setAction(Intent.ACTION_MAIN)
                         .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         current.system.setActivity(open);

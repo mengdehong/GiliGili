@@ -541,7 +541,7 @@ pub(super) fn page(browser: Browser, direct: Option<usize>) -> View {
         back();
         true
     });
-    on_host_event("lab.key", move |e| {
+    on_host_event("giligili.key", move |e| {
         if let Some(key) = e.as_str() {
             panel.picker.key(key, back, choose)
         }
@@ -582,7 +582,7 @@ fn quick_options(browser: Browser, query: Query, index: usize, group: Group) -> 
         close();
         true
     });
-    on_host_event("lab.key", move |event| {
+    on_host_event("giligili.key", move |event| {
         if let Some(key) = event.as_str() {
             browser.shell.note_key_event(key);
             sheet_key(key, focus, values.len(), close, choose);

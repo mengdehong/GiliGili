@@ -1,4 +1,4 @@
-package io.github.giligili.lab;
+package io.github.giligili;
 
 import android.app.Activity;
 import android.app.Application;
@@ -47,7 +47,7 @@ import java.net.URISyntaxException;
 
 @UnstableApi
 public final class VideoSurface implements NshComponent, Application.ActivityLifecycleCallbacks, ComponentCallbacks2 {
-    public static final String NAME = "lab.video";
+    public static final String NAME = "giligili.video";
     private static final AudioAttributes MEDIA_AUDIO = new AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build();
     interface Events {
@@ -1142,7 +1142,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         for (Uri uri : video) if (local != "file".equals(uri.getScheme())) throw new IllegalArgumentException();
         for (Uri uri : audio) if (local != "file".equals(uri.getScheme())) throw new IllegalArgumentException();
         String referer = text(map.get("referer"), "");
-        String agent = text(map.get("userAgent"), "GiliGiliNSHLab");
+        String agent = text(map.get("userAgent"), "GiliGili");
         if (referer.length() > 4096 || agent.length() > 512 || control(referer) || control(agent)) throw new IllegalArgumentException();
         if (map.get("positionMs") instanceof Number n && !Double.isFinite(n.doubleValue())) throw new IllegalArgumentException();
         long position = map.get("positionMs") instanceof Number n ? Math.max(0, n.longValue()) : 0;

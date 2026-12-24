@@ -35,10 +35,10 @@ struct PlaylistWindow {
     }
 
     private mutating func route(_ reference: String, original: URL, base: URL, origins: Set<MediaOrigin>) throws -> String {
-        guard !reference.isEmpty, reference.utf8.count <= 16384, !LabVideoSource.control(reference),
+        guard !reference.isEmpty, reference.utf8.count <= 16384, !GiliGiliVideoSource.control(reference),
               let url = URL(string: reference, relativeTo: original)?.absoluteURL,
               let origin = MediaOrigin(url), origin.reachable(from: origins) else {
-            throw LabMediaFailure.format
+            throw GiliGiliMediaFailure.format
         }
         if let path = paths[url] {
             entries[path]?.lastSeen = revision
@@ -46,7 +46,7 @@ struct PlaylistWindow {
         }
         let size = url.absoluteString.utf8.count
         guard size <= 16384, entries.count < 4096, bytes + size <= 4 * 1024 * 1024 else {
-            throw LabMediaFailure.limit
+            throw GiliGiliMediaFailure.limit
         }
         nextID += 1
         let ext = url.pathExtension.lowercased()
@@ -60,29 +60,29 @@ struct PlaylistWindow {
 
     mutating func rewrite(_ body: Data, original: URL, base: URL, origins: Set<MediaOrigin>) throws -> Data {
         guard body.count <= 512 * 1024, let text = String(data: body, encoding: .utf8),
-              text.hasPrefix("#EXTM3U"), let pattern = Self.uri else { throw LabMediaFailure.format }
+              text.hasPrefix("#EXTM3U"), let pattern = Self.uri else { throw GiliGiliMediaFailure.format }
         revision += 1
         if entries.count >= 2048 || bytes > 2 * 1024 * 1024 { discardOldest() }
         var result = Data()
         // A CRLF pair is one line break. Foundation's .newlines also separates
         // each byte of CRLF, which can insert an empty URI after EXTINF.
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
-        guard lines.count <= 16384 else { throw LabMediaFailure.limit }
+        guard lines.count <= 16384 else { throw GiliGiliMediaFailure.limit }
         for raw in lines {
             let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard line.utf8.count <= 32768, !LabVideoSource.control(line) else { throw LabMediaFailure.format }
+            guard line.utf8.count <= 32768, !GiliGiliVideoSource.control(line) else { throw GiliGiliMediaFailure.format }
             var rewritten = line
             if line.hasPrefix("#") {
                 for match in pattern.matches(in: line, range: NSRange(line.startIndex..., in: line)).reversed() {
                     guard let part = Range(match.range(at: 1), in: line),
-                          let target = Range(match.range(at: 1), in: rewritten) else { throw LabMediaFailure.format }
+                          let target = Range(match.range(at: 1), in: rewritten) else { throw GiliGiliMediaFailure.format }
                     let local = try route(String(line[part]), original: original, base: base, origins: origins)
                     rewritten.replaceSubrange(target, with: local)
                 }
             } else if !line.isEmpty {
                 rewritten = try route(line, original: original, base: base, origins: origins)
             }
-            guard result.count + rewritten.utf8.count < 1024 * 1024 else { throw LabMediaFailure.limit }
+            guard result.count + rewritten.utf8.count < 1024 * 1024 else { throw GiliGiliMediaFailure.limit }
             result.append(contentsOf: rewritten.utf8)
             result.append(10)
         }

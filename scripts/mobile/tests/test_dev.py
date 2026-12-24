@@ -6,29 +6,29 @@ import tempfile
 import unittest
 
 
-class LabEmulator(unittest.TestCase):
+class GiliGiliEmulator(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         root = Path(work.name)
-        self.script = root / "scripts/mobile/lab"
+        self.script = root / "scripts/mobile/dev"
         self.script.parent.mkdir(parents=True)
-        for name in ("lab", "nsh.rev"):
+        for name in ("dev", "nsh.rev"):
             shutil.copy2(Path(__file__).resolve().parents[1] / name, self.script.parent)
-        lab = root / ".lab"
+        mobile = root / ".mobile"
         for path in ("toolchains/sdk/emulator", "toolchains/sdk/system-images/android-36/default/x86_64", "runtime/android/avd"):
-            (lab / path).mkdir(parents=True)
-        (lab / "runtime/android/avd/LabTablet.ini").touch()
+            (mobile / path).mkdir(parents=True)
+        (mobile / "runtime/android/avd/GiliGiliTablet.ini").touch()
         for name, body in (
             ("adb", 'test "$*" = start-server'),
             ("emulator", 'printf "%s\\n" "$@"'),
         ):
-            tool = lab / "toolchains/sdk/emulator" / name
+            tool = mobile / "toolchains/sdk/emulator" / name
             tool.write_text("#!/bin/sh\n" + body + "\n")
             tool.chmod(0o700)
 
     def test_isolated_layout(self):
-        lab = self.script.parents[2] / ".lab"
+        mobile = self.script.parents[2] / ".mobile"
         result = subprocess.run(
             [self.script, "run", "env"], check=True, capture_output=True, text=True,
             env={"PATH": "/usr/bin:/bin"},
@@ -40,8 +40,8 @@ class LabEmulator(unittest.TestCase):
             "CARGO_HOME": "toolchains/cargo", "GRADLE_USER_HOME": "build/gradle",
             "CARGO_TARGET_DIR": "build/target", "TMPDIR": "tmp",
         }.items():
-            self.assertEqual(Path(env[key]), lab / path)
-        self.assertEqual({p.name for p in lab.iterdir()}, {"toolchains", "runtime", "build", "tmp"})
+            self.assertEqual(Path(env[key]), mobile / path)
+        self.assertEqual({p.name for p in mobile.iterdir()}, {"toolchains", "runtime", "build", "tmp"})
 
     def options(self, **env):
         result = subprocess.run(
@@ -52,27 +52,27 @@ class LabEmulator(unittest.TestCase):
 
     def test_headless_default_and_opt_in_devices(self):
         headless = self.options()
-        self.assertEqual(headless[:3], ["@LabTablet", "-port", "5588"])
+        self.assertEqual(headless[:3], ["@GiliGiliTablet", "-port", "5588"])
         self.assertIn("-no-window", headless)
         self.assertIn("-no-audio", headless)
-        visible = self.options(LAB_AVD_WINDOW="1")
+        visible = self.options(GILIGILI_AVD_WINDOW="1")
         self.assertNotIn("-no-window", visible)
         self.assertIn("-no-audio", visible)
-        interactive = self.options(LAB_AVD_WINDOW="1", LAB_AVD_AUDIO="1")
+        interactive = self.options(GILIGILI_AVD_WINDOW="1", GILIGILI_AVD_AUDIO="1")
         self.assertNotIn("-no-window", interactive)
         self.assertNotIn("-no-audio", interactive)
         self.assertNotIn("", interactive)
 
     def test_invalid_configuration_fails_before_launch(self):
-        for key in ("LAB_AVD_WINDOW", "LAB_AVD_AUDIO"):
+        for key in ("GILIGILI_AVD_WINDOW", "GILIGILI_AVD_AUDIO"):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.options(**{key: "bad-argument"})
 
     def test_related_comparison_requires_an_explicit_account_and_isolated_display(self):
-        lab = self.script.parents[2] / ".lab"
-        account = lab / "accounts.sqlite3"
+        mobile = self.script.parents[2] / ".mobile"
+        account = mobile / "accounts.sqlite3"
         account.touch()
-        launcher = lab / "toolchains/sdk/emulator/xvfb-run"
+        launcher = mobile / "toolchains/sdk/emulator/xvfb-run"
         launcher.write_text(
             "#!/bin/sh\nset -e\ntest -z \"$WAYLAND_DISPLAY$DISPLAY\"\n"
             'test -d "$GILIGILI_PLAYBACK_OUTPUT"\n'
@@ -85,6 +85,6 @@ class LabEmulator(unittest.TestCase):
         env["GILIGILI_TEST_ACCOUNTS"] = str(account)
         result = subprocess.run(args, capture_output=True, text=True, check=True, env=env)
         lines = result.stdout.splitlines()
-        self.assertTrue(Path(lines[0]).is_relative_to(lab / "build"))
+        self.assertTrue(Path(lines[0]).is_relative_to(mobile / "build"))
         self.assertIn("playback-test,nsh", lines)
         self.assertEqual(lines[-2:], ["--related", "BV1GJ411x7h7"])

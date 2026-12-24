@@ -147,7 +147,7 @@ impl Directory {
             menu.back();
             true
         });
-        on_host_event("lab.key", move |e| {
+        on_host_event("giligili.key", move |e| {
             if let Some(key) = e.as_str() {
                 menu.picker
                     .key(key, move || menu.back(), move |i| menu.choose(i))

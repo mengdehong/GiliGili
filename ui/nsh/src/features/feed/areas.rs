@@ -28,7 +28,7 @@ pub(super) fn page(browser: Browser) -> View {
         d.back();
         true
     });
-    on_host_event("lab.key", move |e| {
+    on_host_event("giligili.key", move |e| {
         let Some(key) = e.as_str() else { return };
         if d.loaded.get_untracked() {
             d.picker.key(key, move || d.back(), move |i| d.choose(i));

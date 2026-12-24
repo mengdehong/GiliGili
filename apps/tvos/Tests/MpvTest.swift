@@ -1,4 +1,4 @@
-#if LAB_TESTS && targetEnvironment(simulator)
+#if GILIGILI_TESTS && targetEnvironment(simulator)
 import UIKit
 
 @MainActor
@@ -6,7 +6,7 @@ enum MpvTest {
     static func run(in parent: UIView) async {
         var state: [String: Any] = [:]
         var stats: [String: Any] = [:]
-        let surface = LabVideoSurface { name, value in
+        let surface = GiliGiliVideoSurface { name, value in
             if name == "status" { state = value }
             if name == "statistics" { stats = value }
         }

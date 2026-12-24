@@ -1,5 +1,5 @@
 #!/bin/bash
-# Generate only inside the experiment's TMPDIR. Invoke before codesigning the app.
+# Generate only inside TMPDIR. Invoke before codesigning the app.
 set -euo pipefail
 
 if [[ $# != 2 ]]; then
@@ -15,7 +15,7 @@ case "$sdk" in
 esac
 case "$bundle" in /*.app) ;; *) echo 'app bundle must be an absolute .app path' >&2; exit 2 ;; esac
 [[ -d "$bundle" && -f "$bundle/Info.plist" ]] || { echo 'app Info.plist is missing' >&2; exit 2; }
-[[ ${TMPDIR:-} == /* && -d "$TMPDIR" ]] || { echo 'set the experiment TMPDIR first' >&2; exit 2; }
+[[ ${TMPDIR:-} == /* && -d "$TMPDIR" ]] || { echo 'set TMPDIR first' >&2; exit 2; }
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d "$TMPDIR/giligili-brand.XXXXXX")

@@ -1,4 +1,4 @@
-package io.github.giligili.lab;
+package io.github.giligili;
 
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;

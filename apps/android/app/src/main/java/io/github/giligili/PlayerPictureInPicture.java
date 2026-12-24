@@ -1,4 +1,4 @@
-package io.github.giligili.lab;
+package io.github.giligili;
 
 import android.app.Activity;
 import android.app.AppOpsManager;
@@ -15,7 +15,7 @@ import android.view.WindowManager;
 import java.util.function.Consumer;
 
 /** Explicit, activity-scoped permission to retain one already-playing component across PiP pause. */
-public final class LabPictureInPicture {
+public final class PlayerPictureInPicture {
     private final Activity activity;
     private final PlaybackLifecycle lifecycle;
     private final Consumer<Boolean> mode;
@@ -40,7 +40,7 @@ public final class LabPictureInPicture {
         if (requested && video != null && activity.isInPictureInPictureMode()) updateBounds();
     }
 
-    public LabPictureInPicture(Activity activity, Consumer<Boolean> mode) {
+    public PlayerPictureInPicture(Activity activity, Consumer<Boolean> mode) {
         this.activity = activity;
         this.mode = mode;
         lifecycle = PlaybackLifecycle.install(activity.getApplication());

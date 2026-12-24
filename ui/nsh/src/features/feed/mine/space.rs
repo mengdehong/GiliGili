@@ -383,7 +383,7 @@ impl Space {
             true
         });
 
-        on_host_event("lab.key", move |event| {
+        on_host_event("giligili.key", move |event| {
             if let Some(key) = event.as_str() {
                 picker.key(key, close, choose)
             }

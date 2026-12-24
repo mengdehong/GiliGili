@@ -218,7 +218,7 @@ impl Shell {
         }
         spawn(async move {
             if !matches!(
-                host_call("lab.pip", Value::Bool(true)).await,
+                host_call("giligili.pip", Value::Bool(true)).await,
                 Ok(Value::Bool(true))
             ) {
                 denied();
@@ -232,7 +232,7 @@ impl Shell {
         }
         spawn(async move {
             if !matches!(
-                host_call("lab.rotate", Value::Bool(true)).await,
+                host_call("giligili.rotate", Value::Bool(true)).await,
                 Ok(Value::Bool(true))
             ) {
                 denied();
@@ -348,7 +348,7 @@ fn startup_error(
     message: impl IntoReactive<SharedString>,
     retry: impl Fn() + Copy + 'static,
 ) -> View {
-    on_host_event("lab.key", move |key| {
+    on_host_event("giligili.key", move |key| {
         if key.as_str() == Some("ok") {
             retry()
         }
@@ -396,7 +396,7 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
             if environment.with(|prior| prior.is_some()) {
                 return;
             }
-            if let Ok(value) = host_call("lab.getEnvironment", Value::Null).await
+            if let Ok(value) = host_call("giligili.getEnvironment", Value::Null).await
                 && value.is_object()
             {
                 accept_environment(value);
@@ -431,7 +431,7 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
             pull_environment(std::time::Duration::ZERO);
         }
     });
-    on_host_event("lab.environment", move |value| {
+    on_host_event("giligili.environment", move |value| {
         accept_environment(value.clone());
     });
     let startup = move || {
@@ -485,13 +485,13 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                 });
                 let can_rotate = signal(!tv && initial_rotation == Some(true));
                 if !tv && initial_rotation.is_some() {
-                    on_host_event("lab.canRotate", move |value| {
+                    on_host_event("giligili.canRotate", move |value| {
                         can_rotate.set(value.as_bool() == Some(true));
                     });
                 }
                 let in_pip = signal(false);
                 if pip {
-                    on_host_event("lab.pipMode", move |value| {
+                    on_host_event("giligili.pipMode", move |value| {
                         if let Some(active) = value.as_bool() {
                             in_pip.set(active);
                         }
@@ -530,7 +530,8 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                     saved: signal_with(None, SignalEquals::Never),
                 };
                 spawn(async move {
-                    if let Ok(Value::Array(available)) = host_call("lab.codecs", Value::Null).await
+                    if let Ok(Value::Array(available)) =
+                        host_call("giligili.codecs", Value::Null).await
                     {
                         shell.codecs.replace(codec_order(&available));
                     }

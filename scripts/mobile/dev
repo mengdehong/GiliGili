@@ -3,25 +3,25 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
-LAB="$ROOT/.lab"
+MOBILE="$ROOT/.mobile"
 NSH=$(cat scripts/mobile/nsh.rev)
-NSH_DIR="$LAB/build/sources/nsh"
-RUNTIME="$LAB/build/sources/nsh-runtime"
+NSH_DIR="$MOBILE/build/sources/nsh"
+RUNTIME="$MOBILE/build/sources/nsh-runtime"
 RUST=1.100.0
 NDK=30.0.16248370
 GRADLE=9.6.0
 TOOLS=36.0.0
-PACKAGE=io.github.giligili.lab
-ACTIVITY=$PACKAGE/com.longbridge.nsh.LabActivity
-export LAB ROOT
+PACKAGE=io.github.giligili
+ACTIVITY=$PACKAGE/com.longbridge.nsh.MainActivity
+export MOBILE ROOT
 runtime_key=
-export RUSTUP_HOME="$LAB/toolchains/rustup" CARGO_HOME="$LAB/toolchains/cargo" CARGO_TARGET_DIR="$LAB/build/target"
-export RUSTUP_TOOLCHAIN=$RUST CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}" TMPDIR="$LAB/tmp"
-export ANDROID_HOME="$LAB/toolchains/sdk" ANDROID_USER_HOME="$LAB/runtime/android" GRADLE_USER_HOME="$LAB/build/gradle"
+export RUSTUP_HOME="$MOBILE/toolchains/rustup" CARGO_HOME="$MOBILE/toolchains/cargo" CARGO_TARGET_DIR="$MOBILE/build/target"
+export RUSTUP_TOOLCHAIN=$RUST CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}" TMPDIR="$MOBILE/tmp"
+export ANDROID_HOME="$MOBILE/toolchains/sdk" ANDROID_USER_HOME="$MOBILE/runtime/android" GRADLE_USER_HOME="$MOBILE/build/gradle"
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK"
 export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd" ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
-export ANDROID_ADB_SERVER_PORT="${LAB_ADB_PORT:-5097}" ADB_SERVER_SOCKET="tcp:localhost:${LAB_ADB_PORT:-5097}"
-export HOME="$LAB/runtime/home"
+export ANDROID_ADB_SERVER_PORT="${GILIGILI_ADB_PORT:-5097}" ADB_SERVER_SOCKET="tcp:localhost:${GILIGILI_ADB_PORT:-5097}"
+export HOME="$MOBILE/runtime/home"
 export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" XDG_DATA_HOME="$HOME/.local/share"
 export XDG_STATE_HOME="$HOME/.local/state"
 export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-21-openjdk}"
@@ -38,12 +38,12 @@ PY
     JAVA_OPTS="$JAVA_OPTS $proxy_options"
 fi
 RUST_BIN="$RUSTUP_HOME/toolchains/$RUST-x86_64-unknown-linux-gnu/bin"
-export PATH="$RUST_BIN:$JAVA_HOME/bin:$LAB/toolchains/gradle-$GRADLE/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/build-tools/$TOOLS:$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+export PATH="$RUST_BIN:$JAVA_HOME/bin:$MOBILE/toolchains/gradle-$GRADLE/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/build-tools/$TOOLS:$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
 export CC_aarch64_linux_android=aarch64-linux-android31-clang CC_x86_64_linux_android=x86_64-linux-android31-clang
 export CXX_aarch64_linux_android=aarch64-linux-android31-clang++ CXX_x86_64_linux_android=x86_64-linux-android31-clang++
 export AR_aarch64_linux_android=llvm-ar AR_x86_64_linux_android=llvm-ar
 export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android" CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
-mkdir -p "$LAB"/{toolchains,build/sources,tmp/downloads,tmp/logs} "$HOME" "$ANDROID_AVD_HOME" "$ANDROID_HOME"
+mkdir -p "$MOBILE"/{toolchains,build/sources,tmp/downloads,tmp/logs} "$HOME" "$ANDROID_AVD_HOME" "$ANDROID_HOME"
 
 fail() {
     printf '%s\n' "$*" >&2
@@ -56,26 +56,26 @@ mobile_cargo() {
 }
 
 desktop_cargo() {
-    CARGO_TARGET_DIR="$LAB/build/desktop-integration" CARGO_PROFILE_DEV_DEBUG=0 cargo "$@"
+    CARGO_TARGET_DIR="$MOBILE/build/desktop-integration" CARGO_PROFILE_DEV_DEBUG=0 cargo "$@"
 }
 
 test_gpui_backend() {
     verify_nsh
     local patch="$ROOT/patches/nsh/gpui.patch" key source staged
     key=$({ echo "$NSH"; cat "$patch"; } | sha256sum | cut -d' ' -f1)
-    source="$LAB/build/sources/gpui-$key"
-    exec 9>"$LAB/build/gpui.lock"
+    source="$MOBILE/build/sources/gpui-$key"
+    exec 9>"$MOBILE/build/gpui.lock"
     flock 9
     if [[ ! -d "$source" ]]; then
-        staged=$(mktemp -d "$LAB/tmp/gpui.XXXXXX")
+        staged=$(mktemp -d "$MOBILE/tmp/gpui.XXXXXX")
         git -C "$NSH_DIR" archive "$NSH" | tar -xf - -C "$staged"
-        (cd "$staged" && GIT_CEILING_DIRECTORIES="$LAB" git apply --no-index "$patch")
+        (cd "$staged" && GIT_CEILING_DIRECTORIES="$MOBILE" git apply --no-index "$patch")
         mkdir -p "$staged/vendor"
         ln -s "$ROOT/vendor/khronos-egl" "$staged/vendor/khronos-egl"
         mv "$staged" "$source"
     fi
-    export CARGO_TARGET_DIR="$LAB/build/nsh-desktop-test/target" CARGO_PROFILE_DEV_DEBUG=0
-    export NSH_RENDER_OUTPUT_DIR="$LAB/build/nsh-desktop-test/render"
+    export CARGO_TARGET_DIR="$MOBILE/build/nsh-desktop-test/target" CARGO_PROFILE_DEV_DEBUG=0
+    export NSH_RENDER_OUTPUT_DIR="$MOBILE/build/nsh-desktop-test/render"
     mkdir -p "$NSH_RENDER_OUTPUT_DIR"
     local start="$NSH_RENDER_OUTPUT_DIR/start" sample
     touch "$start"
@@ -90,18 +90,18 @@ test_cards() (
     local mode=$1
     shift
     local platform=${1:-}
-    [[ $platform == x11 || $platform == wayland ]] || fail "Usage: scripts/mobile/lab nsh-$mode x11|wayland [ID]"
+    [[ $platform == x11 || $platform == wayland ]] || fail "Usage: scripts/mobile/dev nsh-$mode x11|wayland [ID]"
     shift
     if [[ $mode == search ]]; then
-        (( $# == 0 )) || fail 'Usage: scripts/mobile/lab nsh-search x11|wayland'
+        (( $# == 0 )) || fail 'Usage: scripts/mobile/dev nsh-search x11|wayland'
     elif [[ $mode == home ]]; then
-        (( $# <= 1 )) || fail 'Usage: scripts/mobile/lab nsh-home x11|wayland [BV...]'
+        (( $# <= 1 )) || fail 'Usage: scripts/mobile/dev nsh-home x11|wayland [BV...]'
     else
-        (( $# == 1 )) || fail "Usage: scripts/mobile/lab nsh-$mode x11|wayland ID"
+        (( $# == 1 )) || fail "Usage: scripts/mobile/dev nsh-$mode x11|wayland ID"
     fi
     [[ ${GILIGILI_TEST_ACCOUNTS:-} == /* && -f $GILIGILI_TEST_ACCOUNTS ]] ||
         fail 'Set GILIGILI_TEST_ACCOUNTS to the absolute path of accounts.sqlite3'
-    local out="$LAB/build/nsh-desktop-test" compositor
+    local out="$MOBILE/build/nsh-desktop-test" compositor
     local -a playback=(env CARGO_TARGET_DIR="$out/target" CARGO_PROFILE_DEV_DEBUG=0
         cargo test --locked -p giligili --features 'playback-test,nsh' --test playback -- "--$mode" "$@")
     unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
@@ -111,7 +111,7 @@ test_cards() (
         export GILIGILI_TEST_XVFB=1
         exec xvfb-run -a -s '-screen 0 1536x960x24 -noreset' "${playback[@]}"
     fi
-    XDG_RUNTIME_DIR=$(mktemp -d "$(realpath "$LAB/tmp")/cards.XXXXXX")
+    XDG_RUNTIME_DIR=$(mktemp -d "$(realpath "$MOBILE/tmp")/cards.XXXXXX")
     export XDG_RUNTIME_DIR WAYLAND_DISPLAY=wayland-related
     local -a modules=()
     if [[ $mode == home && $# == 1 ]]; then
@@ -136,7 +136,7 @@ test_cards() (
 )
 
 verify_nsh() {
-    [[ -e "$NSH_DIR/Cargo.toml" ]] || fail 'Run scripts/mobile/lab setup first'
+    [[ -e "$NSH_DIR/Cargo.toml" ]] || fail 'Run scripts/mobile/dev setup first'
     [[ $(git -C "$NSH_DIR" rev-parse HEAD) == "$NSH" ]] || fail "Expected NSH $NSH"
     git -C "$NSH_DIR" diff --quiet HEAD -- crates Cargo.toml || fail 'Unexpected changes in the NSH checkout'
 }
@@ -149,31 +149,31 @@ stage_runtime() {
     verify_nsh
     local staged link
     local -a patches=("$ROOT/patches/nsh/core-test-id.patch")
-    case "${LAB_WHEEL:-enabled}" in
+    case "${GILIGILI_WHEEL:-enabled}" in
         upstream) ;;
         enabled) patches+=("$ROOT/patches/nsh/android-wheel.patch");;
-        *) fail 'LAB_WHEEL must be upstream or enabled';;
+        *) fail 'GILIGILI_WHEEL must be upstream or enabled';;
     esac
     runtime_key=$({ echo "$NSH"; cat "${patches[@]}"; } | sha256sum | cut -d' ' -f1)
     # Hold a shared lock through Cargo and Gradle. Switching to the
     # comparison build waits for users of the currently selected tree.
-    local dest="$LAB/build/sources/nsh-$runtime_key"
-    exec 8>"$LAB/build/nsh.lock"
+    local dest="$MOBILE/build/sources/nsh-$runtime_key"
+    exec 8>"$MOBILE/build/nsh.lock"
     while :; do
         flock -s 8
         [[ ! "$RUNTIME" -ef "$dest" ]] || return 0
         flock -x 8
         if [[ ! -d "$dest" ]]; then
-            staged=$(mktemp -d "$LAB/tmp/nsh.XXXXXX")
+            staged=$(mktemp -d "$MOBILE/tmp/nsh.XXXXXX")
             git -C "$NSH_DIR" archive "$NSH" | tar -xf - -C "$staged"
-            (cd "$staged" && GIT_CEILING_DIRECTORIES="$LAB" git apply --no-index "${patches[@]}")
+            (cd "$staged" && GIT_CEILING_DIRECTORIES="$MOBILE" git apply --no-index "${patches[@]}")
             mv "$staged" "$dest"
         fi
         if [[ ! "$RUNTIME" -ef "$dest" ]]; then
             # Cargo uses mtimes. A previously cached tree may be older
             # than its replacement, including files restored by a revert.
             find "$dest/crates" -type f -exec touch {} +
-            link=$(mktemp -d "$LAB/tmp/link.XXXXXX")
+            link=$(mktemp -d "$MOBILE/tmp/link.XXXXXX")
             ln -s "${dest##*/}" "$link/runtime"
             mv -Tf "$link/runtime" "$RUNTIME"
             rmdir "$link"
@@ -186,23 +186,23 @@ stage_java() {
     local java=crates/nsh-platform-android/java patch="$ROOT/patches/nsh/android-images.patch"
     local regions="$ROOT/patches/nsh/android-regions.patch"
     local key staged
-    case "${LAB_IMAGES:-bounded}" in
-        upstream) export LAB_NSH_JAVA="$RUNTIME/$java" LAB_IMAGES=upstream; return;;
-        bounded) export LAB_IMAGES=bounded;;
-        *) fail 'LAB_IMAGES must be upstream or bounded';;
+    case "${GILIGILI_IMAGES:-bounded}" in
+        upstream) export GILIGILI_NSH_JAVA="$RUNTIME/$java" GILIGILI_IMAGES=upstream; return;;
+        bounded) export GILIGILI_IMAGES=bounded;;
+        *) fail 'GILIGILI_IMAGES must be upstream or bounded';;
     esac
     key=$({ echo "$runtime_key"; cat "$patch" "$regions"; } | sha256sum | cut -d' ' -f1)
-    if [[ ! -d "$LAB/build/java/$key" ]]; then
-        mkdir -p "$LAB/build/java"
-        staged=$(mktemp -d "$LAB/tmp/java.XXXXXX")
+    if [[ ! -d "$MOBILE/build/java/$key" ]]; then
+        mkdir -p "$MOBILE/build/java"
+        staged=$(mktemp -d "$MOBILE/tmp/java.XXXXXX")
         mkdir -p "$staged/${java%/*}"
         cp -R "$RUNTIME/$java" "$staged/$java"
-        (cd "$staged" && GIT_CEILING_DIRECTORIES="$LAB" git apply --no-index "$patch")
-        (cd "$staged" && GIT_CEILING_DIRECTORIES="$LAB" git apply --no-index "$regions")
-        mv "$staged/$java" "$LAB/build/java/$key"
+        (cd "$staged" && GIT_CEILING_DIRECTORIES="$MOBILE" git apply --no-index "$patch")
+        (cd "$staged" && GIT_CEILING_DIRECTORIES="$MOBILE" git apply --no-index "$regions")
+        mv "$staged/$java" "$MOBILE/build/java/$key"
         rmdir "$staged/crates/nsh-platform-android" "$staged/crates" "$staged"
     fi
-    export LAB_NSH_JAVA="$LAB/build/java/$key"
+    export GILIGILI_NSH_JAVA="$MOBILE/build/java/$key"
 }
 
 download() {
@@ -248,15 +248,15 @@ setup() {
     rustup target add --toolchain "$RUST" x86_64-linux-android aarch64-linux-android
     if [[ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/android" ]]; then
         download https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip \
-            "$LAB/tmp/downloads/tools.zip" c71a5ad028f8cd0ed744b0876beb0007f93d082a7ba3e215685bb2b6420da9d3
+            "$MOBILE/tmp/downloads/tools.zip" c71a5ad028f8cd0ed744b0876beb0007f93d082a7ba3e215685bb2b6420da9d3
         mkdir -p "$ANDROID_HOME/cmdline-tools"
-        unzip -qo "$LAB/tmp/downloads/tools.zip" -d "$LAB/tmp"
-        mv "$LAB/tmp/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+        unzip -qo "$MOBILE/tmp/downloads/tools.zip" -d "$MOBILE/tmp"
+        mv "$MOBILE/tmp/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
     fi
-    if [[ ! -x "$LAB/toolchains/gradle-$GRADLE/bin/gradle" ]]; then
+    if [[ ! -x "$MOBILE/toolchains/gradle-$GRADLE/bin/gradle" ]]; then
         download "https://services.gradle.org/distributions/gradle-$GRADLE-bin.zip" \
-            "$LAB/tmp/downloads/gradle.zip" bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01
-        unzip -qo "$LAB/tmp/downloads/gradle.zip" -d "$LAB/toolchains"
+            "$MOBILE/tmp/downloads/gradle.zip" bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01
+        unzip -qo "$MOBILE/tmp/downloads/gradle.zip" -d "$MOBILE/toolchains"
     fi
     for package in platforms/android-36 "ndk/$NDK" "build-tools/$TOOLS" platform-tools; do
         sdk_install "$package"
@@ -277,7 +277,7 @@ host_test() {
 }
 
 apk_path() {
-    printf '%s/dist/GiliGiliLab-%s-%s.apk\n' "$ROOT" "$1" "$2"
+    printf '%s/dist/GiliGili-%s-%s.apk\n' "$ROOT" "$1" "$2"
 }
 
 build_mpv() {
@@ -289,13 +289,13 @@ build_mpv() {
         *) fail "Unsupported mpv ABI: $abi";;
     esac
     local version=2026-09-17
-    local apk="$LAB/tmp/downloads/mpv-$version-$abi.apk"
+    local apk="$MOBILE/tmp/downloads/mpv-$version-$abi.apk"
     download "https://github.com/mpv-android/mpv-android/releases/download/$version/app-default-$abi-release.apk" "$apk" "$digest"
-    unzip -oqj "$apk" "lib/$abi/*.so" -x "lib/$abi/libplayer.so" -d "$LAB_NATIVE_LIBS/$abi"
-    mkdir -p "$LAB/build/mpv-assets"
-    unzip -p "$apk" assets/cacert.pem > "$LAB/build/mpv-assets/cacert.pem"
+    unzip -oqj "$apk" "lib/$abi/*.so" -x "lib/$abi/libplayer.so" -d "$GILIGILI_NATIVE_LIBS/$abi"
+    mkdir -p "$MOBILE/build/mpv-assets"
+    unzip -p "$apk" assets/cacert.pem > "$MOBILE/build/mpv-assets/cacert.pem"
     cargo build --manifest-path apps/mobile/mpv/Cargo.toml --locked --target "$triple" "$@"
-    llvm-strip --strip-unneeded -o "$LAB_NATIVE_LIBS/$abi/libgili_mpv.so" "$CARGO_TARGET_DIR/$triple/$variant/libgili_mpv.so"
+    llvm-strip --strip-unneeded -o "$GILIGILI_NATIVE_LIBS/$abi/libgili_mpv.so" "$CARGO_TARGET_DIR/$triple/$variant/libgili_mpv.so"
 }
 
 build_apk() {
@@ -312,19 +312,19 @@ build_apk() {
         *) fail 'ABI must be arm64-v8a, x86_64 or universal';;
     esac
     # Keep clean/assemble atomic across builds targeting different ABIs.
-    exec 9>"$LAB/build/build.lock"
+    exec 9>"$MOBILE/build/build.lock"
     flock 9
     stage_java
-    export LAB_NATIVE_LIBS="$LAB/build/native/$variant/$arch"
+    export GILIGILI_NATIVE_LIBS="$MOBILE/build/native/$variant/$arch"
     for abi in "${abis[@]}"; do
         case "$abi" in
             arm64-v8a) triple=aarch64-linux-android;;
             x86_64) triple=x86_64-linux-android;;
         esac
         mobile_cargo build -p giligili-android --locked --target "$triple" "${flags[@]}"
-        mkdir -p "$LAB_NATIVE_LIBS/$abi"
+        mkdir -p "$GILIGILI_NATIVE_LIBS/$abi"
         build_mpv "$abi" "$triple" "$variant" "${flags[@]}"
-        llvm-strip --strip-unneeded -o "$LAB_NATIVE_LIBS/$abi/libnsh.so" "$CARGO_TARGET_DIR/$triple/$variant/libgili_android.so"
+        llvm-strip --strip-unneeded -o "$GILIGILI_NATIVE_LIBS/$abi/libnsh.so" "$CARGO_TARGET_DIR/$triple/$variant/libgili_android.so"
     done
     gradle --console=plain -p apps/android :app:clean ":app:assemble${variant^}"
     output=$(apk_path "$variant" "$arch")
@@ -336,21 +336,21 @@ build_apk() {
 }
 
 instrument() {
-    (( $# )) || fail 'Specify one or more Lab emulator serials'
+    (( $# )) || fail 'Specify one or more GiliGili emulator serials'
     local serial avd result
     for serial in "$@"; do
-        [[ $serial =~ ^emulator-[0-9]+$ ]] || fail 'Instrumentation is limited to the Lab emulators'
+        [[ $serial =~ ^emulator-[0-9]+$ ]] || fail 'Instrumentation is limited to the GiliGili emulators'
         avd=$(adb -s "$serial" emu avd name | sed -n '1{s/\r$//;p;}')
-        [[ $avd =~ ^Lab(Tablet|TV|Phone)$ ]] || fail "Unexpected emulator $avd"
+        [[ $avd =~ ^GiliGili(Tablet|TV|Phone)$ ]] || fail "Unexpected emulator $avd"
     done
     scripts/mobile/media-fixtures
     build_apk debug x86_64
     gradle --console=plain -p apps/android :app:assembleDebugAndroidTest
     for serial in "$@"; do
-        result="$LAB/tmp/logs/DeviceTest-$serial.txt"
+        result="$MOBILE/tmp/logs/DeviceTest-$serial.txt"
         adb -s "$serial" install -r "$(apk_path debug x86_64)"
         adb -s "$serial" install -r -t apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-        timeout 150 adb -s "$serial" shell am instrument -w -e imageTrace "${LAB_IMAGE_TRACE:-false}" "$PACKAGE.test/$PACKAGE.DeviceTest" \
+        timeout 150 adb -s "$serial" shell am instrument -w -e imageTrace "${GILIGILI_IMAGE_TRACE:-false}" "$PACKAGE.test/$PACKAGE.DeviceTest" \
             | tr -d '\r' | tee "$result"
         if ! grep -qx 'INSTRUMENTATION_RESULT: failed=0' "$result" ||
             ! grep -qx 'INSTRUMENTATION_RESULT: status=ok' "$result" ||
@@ -363,20 +363,20 @@ instrument() {
 avd() {
     local device=$1 name profile port tag=default
     local -a options=()
-    case "${LAB_AVD_WINDOW:-0}" in
+    case "${GILIGILI_AVD_WINDOW:-0}" in
         0) options+=(-no-window);;
         1) ;;
-        *) fail 'Set LAB_AVD_WINDOW to 0 or 1';;
+        *) fail 'Set GILIGILI_AVD_WINDOW to 0 or 1';;
     esac
-    case "${LAB_AVD_AUDIO:-0}" in
+    case "${GILIGILI_AVD_AUDIO:-0}" in
         0) options+=(-no-audio);;
         1) ;;
-        *) fail 'Set LAB_AVD_AUDIO to 0 or 1';;
+        *) fail 'Set GILIGILI_AVD_AUDIO to 0 or 1';;
     esac
     case "$device" in
-        tablet) name=LabTablet; profile=medium_tablet; port=5588;;
-        tv) name=LabTV; profile=tv_1080p; port=5586; tag=android-tv;;
-        phone) name=LabPhone; profile=pixel_8; port=5584;;
+        tablet) name=GiliGiliTablet; profile=medium_tablet; port=5588;;
+        tv) name=GiliGiliTV; profile=tv_1080p; port=5586; tag=android-tv;;
+        phone) name=GiliGiliPhone; profile=pixel_8; port=5584;;
         *) fail 'Choose tablet, tv or phone';;
     esac
     sdk_install emulator
@@ -386,7 +386,7 @@ avd() {
     fi
     adb start-server
     unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
-    exec emulator "@$name" -port "$port" -cores 4 -memory 3072 "${options[@]}" -gpu "${LAB_GPU:-swiftshader}" \
+    exec emulator "@$name" -port "$port" -cores 4 -memory 3072 "${options[@]}" -gpu "${GILIGILI_GPU:-swiftshader}" \
         -no-snapshot -no-boot-anim -no-metrics -camera-front none -camera-back none
 }
 
@@ -397,9 +397,9 @@ case "${1:-help}" in
     perfetto)
         [[ $(uname -sm) == 'Linux x86_64' ]] || fail 'The trace processor targets Linux x86_64'
         download 'https://commondatastorage.googleapis.com/perfetto-luci-artifacts/v60.0/linux-amd64/trace_processor_shell' \
-            "$LAB/tmp/downloads/trace_processor_shell" 57f1f64decc7be0b8251d9ad15e2917efbb737c0ca7b320ad3211a419f3f20cf
-        install -Dm700 "$LAB/tmp/downloads/trace_processor_shell" "$LAB/toolchains/tools/trace_processor_shell"
-        "$LAB/toolchains/tools/trace_processor_shell" --version
+            "$MOBILE/tmp/downloads/trace_processor_shell" 57f1f64decc7be0b8251d9ad15e2917efbb737c0ca7b320ad3211a419f3f20cf
+        install -Dm700 "$MOBILE/tmp/downloads/trace_processor_shell" "$MOBILE/toolchains/tools/trace_processor_shell"
+        "$MOBILE/toolchains/tools/trace_processor_shell" --version
         ;;
     build) build_apk "${2:-debug}" "${3:-x86_64}";;
     instrument) shift; instrument "$@";;
@@ -424,8 +424,8 @@ case "${1:-help}" in
         exec "$@"
         ;;
     *)
-        printf '%s\n' 'scripts/mobile/lab host-setup | host-test | setup | perfetto | test | build [debug|release] [x86_64|arm64-v8a|universal]' \
-            'scripts/mobile/lab avd [tablet|tv|phone] | install SERIAL [APK] | instrument SERIAL... | run COMMAND [ARGS...]' \
-            'scripts/mobile/lab cargo CARGO_ARGS... | desktop CARGO_ARGS... | nsh-gpui | nsh-home x11|wayland [BV...] | nsh-search x11|wayland | nsh-related x11|wayland BV...|ep...|ss... | nsh-finished x11|wayland BV...'
+        printf '%s\n' 'scripts/mobile/dev host-setup | host-test | setup | perfetto | test | build [debug|release] [x86_64|arm64-v8a|universal]' \
+            'scripts/mobile/dev avd [tablet|tv|phone] | install SERIAL [APK] | instrument SERIAL... | run COMMAND [ARGS...]' \
+            'scripts/mobile/dev cargo CARGO_ARGS... | desktop CARGO_ARGS... | nsh-gpui | nsh-home x11|wayland [BV...] | nsh-search x11|wayland | nsh-related x11|wayland BV...|ep...|ss... | nsh-finished x11|wayland BV...'
         ;;
 esac

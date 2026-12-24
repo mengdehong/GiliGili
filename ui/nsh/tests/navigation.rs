@@ -35,7 +35,7 @@ fn expect_hidden_home_tab(ui: &mut Headless) -> Result<(), &'static str> {
 }
 
 fn edit(ui: &mut Headless) -> Result<(), &'static str> {
-    ui.send_host_event("lab.shortcut", json!("secondary-,"))
+    ui.send_host_event("giligili.shortcut", json!("secondary-,"))
         .map_err(|_| "settings")?;
     open_setting(ui, "id:settings-navigation")?;
     expect(ui, "id:navigation-settings")
@@ -46,9 +46,9 @@ fn handheld_navigation_survives_rotation_split_screen_and_settings() -> Result<(
     let private = tempfile::tempdir().map_err(|e| e.to_string())?;
     let dir = private.path();
     let root = windowed_root::<ui_nsh::App>()
-        .app_id("io.github.giligili.lab.test")
+        .app_id("io.github.giligili.test")
         .links(ui_nsh::incoming_links())
-        .capabilities_json(r#"{"clipboard":true,"host":["lab.environment","lab.getEnvironment","lab.key","lab.keyUp","lab.shortcut","lab.codecs","lab.fullscreen","lab.rotate","lab.canRotate","lab.finish","lab.canBack","lab.pip","lab.pipMode"],"network":{"hosts":[]}}"#);
+        .capabilities_json(r#"{"clipboard":true,"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.keyUp","giligili.shortcut","giligili.codecs","giligili.fullscreen","giligili.rotate","giligili.canRotate","giligili.finish","giligili.canBack","giligili.pip","giligili.pipMode"],"network":{"hosts":[]}}"#);
     let mut cfg = EngineConfig::new(root);
     cfg.environment.os = Os::Android;
     cfg.viewport = Size {
@@ -74,11 +74,11 @@ fn handheld_navigation_survives_rotation_split_screen_and_settings() -> Result<(
         "cache": dir.join("cache")
     });
     cfg.host
-        .send("lab.environment", launch)
+        .send("giligili.environment", launch)
         .map_err(|e| e.to_string())?;
     cfg.host
-        .handle("lab.codecs", |call| call.resolve(json!(["video/avc"])));
-    for name in ["lab.canBack", "lab.fullscreen", "lab.finish"] {
+        .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
+    for name in ["giligili.canBack", "giligili.fullscreen", "giligili.finish"] {
         cfg.host.handle(name, |call| call.resolve(Value::Null));
     }
     let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
@@ -146,7 +146,7 @@ fn handheld_navigation_survives_rotation_split_screen_and_settings() -> Result<(
     ui.drag("id:videos", left, DragOptions::default())?;
     assert!(selected(ui.screen(), "id:home-tab-0"));
     ui.press("id:home-tab-live")?;
-    ui.send_host_event("lab.key", json!("back"))?;
+    ui.send_host_event("giligili.key", json!("back"))?;
     assert!(selected(ui.screen(), "id:home-tab-0"));
     for delta in [point(px(-18.), px(0.)), point(px(-80.), px(-160.))] {
         ui.drag("id:videos", delta, DragOptions::default())?;
@@ -205,7 +205,7 @@ fn handheld_navigation_survives_rotation_split_screen_and_settings() -> Result<(
     ui.wait_for("id:search-recent")?;
     ui.drag("text:暂无搜索记录", left, DragOptions::default())?;
     assert!(selected(ui.screen(), "id:search-hot"));
-    ui.send_host_event("lab.key", json!("back"))?;
+    ui.send_host_event("giligili.key", json!("back"))?;
     assert!(selected(ui.screen(), "id:home-tab-1"));
 
     ui.press("id:nav-mine")?;
@@ -226,7 +226,7 @@ fn handheld_navigation_survives_rotation_split_screen_and_settings() -> Result<(
         "Browse chrome should be invisible behind opaque Settings"
     );
 
-    ui.send_host_event("lab.key", json!("back"))?;
+    ui.send_host_event("giligili.key", json!("back"))?;
     ui.wait_until("settings closed", Duration::from_secs(2), |s| {
         s.id("id:settings").is_err()
     })?;

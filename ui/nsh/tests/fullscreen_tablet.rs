@@ -10,7 +10,7 @@ fn fullscreen_browsing_on_tablet() -> Result<(), &'static str> {
     let (_dir, mut ui) = guest_platform(false, false, false)?;
     let first = open_upload(&mut ui, "https://www.bilibili.com/video/BV1et411b73Z?p=2")?;
 
-    ui.send_host_event("lab.shortcut", serde_json::json!("f"))
+    ui.send_host_event("giligili.shortcut", serde_json::json!("f"))
         .map_err(|_| "fullscreen")?;
     ui.press("id:player-drawer-comments")
         .map_err(|_| "open comments")?;

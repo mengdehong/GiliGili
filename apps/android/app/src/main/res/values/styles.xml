@@ -1,5 +1,5 @@
 <resources>
-    <style name="LabTheme" parent="android:style/Theme.Material.NoActionBar">
+    <style name="GiliGiliTheme" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">#202329</item>
         <item name="android:windowSplashScreenBackground">#202329</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/icon</item>

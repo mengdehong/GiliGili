@@ -1,33 +1,33 @@
 import UIKit
 
 @main
-final class LabApplication: UIResponder, UIApplicationDelegate {
+final class GiliGiliApplication: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication,
         configurationForConnecting session: UISceneSession,
         options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
-        configuration.delegateClass = LabScene.self
+        configuration.delegateClass = GiliGiliScene.self
         return configuration
     }
 }
 
-final class LabScene: UIResponder, UIWindowSceneDelegate {
+final class GiliGiliScene: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
                options connectionOptions: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
-        let window = LabWindow(windowScene: scene)
-        window.rootViewController = LabController()
+        let window = GiliGiliWindow(windowScene: scene)
+        window.rootViewController = GiliGiliController()
         self.window = window
         window.makeKeyAndVisible()
     }
 }
 
-final class LabWindow: UIWindow {
+final class GiliGiliWindow: UIWindow {
     override func sendEvent(_ event: UIEvent) {
         guard let presses = event as? UIPressesEvent,
-              let controller = rootViewController as? LabController,
+              let controller = rootViewController as? GiliGiliController,
               !controller.editingText else {
             super.sendEvent(event)
             return
@@ -56,9 +56,9 @@ final class LabWindow: UIWindow {
     }
 }
 
-final class LabController: UIViewController {
+final class GiliGiliController: UIViewController {
     private var host: UnsafeMutableRawPointer?
-    #if targetEnvironment(simulator) && LAB_TESTS
+    #if targetEnvironment(simulator) && GILIGILI_TESTS
     private var testInput: DispatchSourceFileSystemObject?
     private weak var testField: UITextField?
     #endif
@@ -70,14 +70,14 @@ final class LabController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor(white: 0.12, alpha: 1)
-        #if LAB_TESTS && targetEnvironment(simulator)
-        if ProcessInfo.processInfo.environment["LAB_MPV_TEST"] == "1" {
+        #if GILIGILI_TESTS && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["GILIGILI_MPV_TEST"] == "1" {
             Task { await MpvTest.run(in: view) }
             return
         }
         #endif
         let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        host = directory.path.withCString { lab_install(Unmanaged.passUnretained(view).toOpaque(), $0) }
+        host = directory.path.withCString { giligili_install(Unmanaged.passUnretained(view).toOpaque(), $0) }
         #if os(tvOS)
         for direction: UISwipeGestureRecognizer.Direction in [.left, .right, .up, .down] {
             let gesture = UISwipeGestureRecognizer(target: self, action: #selector(swipe(_:)))
@@ -85,7 +85,7 @@ final class LabController: UIViewController {
             view.addGestureRecognizer(gesture)
         }
         #endif
-        #if targetEnvironment(simulator) && LAB_TESTS
+        #if targetEnvironment(simulator) && GILIGILI_TESTS
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("remote.keys")
         if FileManager.default.createFile(atPath: file.path, contents: nil) {
             let fd = open(file.path, O_EVTONLY)
@@ -126,7 +126,7 @@ final class LabController: UIViewController {
         #endif
         center.addObserver(self, selector: #selector(beginText(_:)), name: UITextField.textDidBeginEditingNotification, object: nil)
         center.addObserver(self, selector: #selector(endText), name: UITextField.textDidEndEditingNotification, object: nil)
-        center.addObserver(self, selector: #selector(backState(_:)), name: .labBackState, object: nil)
+        center.addObserver(self, selector: #selector(backState(_:)), name: .appBackState, object: nil)
         center.addObserver(self, selector: #selector(cancelKeys), name: UIApplication.willResignActiveNotification, object: nil)
     }
 
@@ -147,7 +147,7 @@ final class LabController: UIViewController {
     @objc private func beginText(_ note: Notification) {
         cancelKeys()
         editingText = true
-        #if targetEnvironment(simulator) && LAB_TESTS
+        #if targetEnvironment(simulator) && GILIGILI_TESTS
         testField = note.object as? UITextField
         #endif
     }
@@ -167,30 +167,30 @@ final class LabController: UIViewController {
     }
 
     func route(_ key: String) {
-        key.withCString { lab_key(host, $0) }
+        key.withCString { giligili_key(host, $0) }
     }
 
     deinit {
-        #if targetEnvironment(simulator) && LAB_TESTS
+        #if targetEnvironment(simulator) && GILIGILI_TESTS
         testInput?.cancel()
         #endif
-        lab_close(host)
+        giligili_close(host)
     }
 }
 
 extension Notification.Name {
-    static let accountPrivacy = Notification.Name("GiliGiliLabAccountPrivacy")
-    static let labBackState = Notification.Name("GiliGiliLabBackState")
+    static let accountPrivacy = Notification.Name("GiliGiliAccountPrivacy")
+    static let appBackState = Notification.Name("GiliGiliBackState")
 }
 
-@_cdecl("lab_back_state")
-func setLabBackState(_ active: Bool) {
+@_cdecl("giligili_back_state")
+func setAppBackState(_ active: Bool) {
     DispatchQueue.main.async {
-        NotificationCenter.default.post(name: .labBackState, object: active)
+        NotificationCenter.default.post(name: .appBackState, object: active)
     }
 }
 
-@_cdecl("lab_account_privacy")
+@_cdecl("giligili_account_privacy")
 func setAccountPrivacy(_ active: Bool) {
     DispatchQueue.main.async {
         NotificationCenter.default.post(name: .accountPrivacy, object: active)

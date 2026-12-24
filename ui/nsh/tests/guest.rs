@@ -1,4 +1,4 @@
-//! Run separately from the recovery test. The lab storage root is process-wide.
+//! Run separately from the recovery test. The app storage root is process-wide.
 mod common;
 use common::*;
 use nsh_testing::Headless;

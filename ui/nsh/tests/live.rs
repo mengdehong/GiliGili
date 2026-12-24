@@ -73,7 +73,7 @@ fn room_controls_keep_the_stream_and_ignore_horizontal_seek() -> Result<(), &'st
     ui.clear_commands();
     key(&mut ui, "down")?;
     key(&mut ui, "menu")?;
-    ui.send_host_event("lab.shortcut", json!("secondary-r"))
+    ui.send_host_event("giligili.shortcut", json!("secondary-r"))
         .map_err(|_| "refresh")?;
     ui.wheel("id:locked-stage", point(px(0.), px(45.)))
         .map_err(|_| "wheel")?;

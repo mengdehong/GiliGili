@@ -1,4 +1,4 @@
-package io.github.giligili.lab;
+package io.github.giligili;
 
 import android.app.Instrumentation;
 import android.content.Context;
@@ -34,7 +34,7 @@ final class MediaTest {
     public static void run(Instrumentation runner) throws Exception {
         androidx.media3.common.util.Log.setLogLevel(androidx.media3.common.util.Log.LOG_LEVEL_OFF);
         Context context = runner.getTargetContext();
-        File root = new File(context.getFilesDir(), "nsh-lab");
+        File root = new File(context.getFilesDir(), "giligili");
         Files.createDirectories(root.toPath());
         File fixtures = Files.createTempDirectory(root.toPath(), "media-test-").toFile();
         try {

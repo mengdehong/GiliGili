@@ -1,4 +1,4 @@
-package io.github.giligili.lab;
+package io.github.giligili;
 
 import androidx.media3.common.util.UnstableApi;
 

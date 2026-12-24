@@ -12,7 +12,7 @@ generate_video() {
 }
 
 if [[ $# == 1 && $1 == --playback ]]; then
-    out="$root/.lab/build/playback"
+    out="$root/.mobile/build/playback"
     mkdir -p "$out"
     generate_video 1920x1080 20 -crf 23 -threads 2
     python3 - > "$out/timeline.json" <<'PY'
@@ -33,7 +33,7 @@ elif (( $# )); then
     exit 2
 fi
 
-out="$root/.lab/build/fixtures/media"
+out="$root/.mobile/build/fixtures/media"
 mkdir -p "$out"
 for part in 1 2; do
     duration=4

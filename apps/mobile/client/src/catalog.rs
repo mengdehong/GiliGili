@@ -360,7 +360,7 @@ impl Loaded {
 }
 
 fn local_error(_: impl std::fmt::Display) -> RequestError {
-    RequestError::Retryable("无法访问实验客户端的本地记录。".into())
+    RequestError::Retryable("无法访问本地记录。".into())
 }
 
 fn page_number(cursor: Option<&Cursor>) -> Result<NonZeroU32, RequestError> {

@@ -69,7 +69,7 @@ impl CredentialCipher for AndroidCipher {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_giligili_lab_CredentialStore_install(
+pub extern "system" fn Java_io_github_giligili_CredentialStore_install(
     mut env: JNIEnv<'_>,
     class: JClass<'_>,
 ) {
@@ -94,7 +94,7 @@ pub extern "system" fn Java_io_github_giligili_lab_CredentialStore_install(
 
 #[cfg(debug_assertions)]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_giligili_lab_DeviceTest_syntheticRoundTrip(
+pub extern "system" fn Java_io_github_giligili_DeviceTest_syntheticRoundTrip(
     env: JNIEnv<'_>,
     class: JClass<'_>,
 ) -> nsh::jni::sys::jboolean {

@@ -19,7 +19,7 @@ fn ready(ui: &mut Headless, id: i64, position: u64) -> Result<(), &'static str> 
 }
 
 fn copy(ui: &mut Headless) -> Result<(), &'static str> {
-    ui.send_host_event("lab.shortcut", json!("shift-c"))
+    ui.send_host_event("giligili.shortcut", json!("shift-c"))
         .map_err(|_| "copy")
 }
 
@@ -94,10 +94,10 @@ fn validated_seek_and_canonical_confirmed_time_on_remote_and_keyboard() -> Resul
         ui.screen().clipboard(),
         Some("https://www.bilibili.com/video/BV1vYsL6AEu2?p=2")
     );
-    ui.send_host_event("lab.pipMode", json!(true))
+    ui.send_host_event("giligili.pipMode", json!(true))
         .map_err(|_| "pip")?;
     assert!(ui.screen().id("id:video-share").is_err());
-    ui.send_host_event("lab.pipMode", json!(false))
+    ui.send_host_event("giligili.pipMode", json!(false))
         .map_err(|_| "pip return")?;
     assert!(ui.screen().id("id:player-options").is_err());
     Ok(())

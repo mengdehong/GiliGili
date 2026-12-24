@@ -109,10 +109,10 @@ jobs:
       - *linux-deps
 
       - name: Prepare mobile Rust toolchain and NSH
-        run: scripts/mobile/lab host-setup
+        run: scripts/mobile/dev host-setup
 
       - name: Check mobile formatting, tests and Clippy
-        run: scripts/mobile/lab host-test
+        run: scripts/mobile/dev host-test
 
   apple-media:
     needs: scope

@@ -20,9 +20,9 @@ fn apple_tv_home_chrome_and_immediate_search_tab_switching() -> Result<(), Strin
     let private = tempfile::tempdir().map_err(|e| e.to_string())?;
     let dir = private.path();
     let root = windowed_root::<ui_nsh::App>()
-        .app_id("io.github.giligili.lab.test")
+        .app_id("io.github.giligili.test")
         .links(ui_nsh::incoming_links())
-        .capabilities_json(r#"{"clipboard":false,"host":["lab.environment","lab.getEnvironment","lab.key","lab.keyUp","lab.shortcut","lab.codecs","lab.fullscreen","lab.rotate","lab.canRotate","lab.finish","lab.canBack","lab.pip","lab.pipMode"],"network":{"hosts":[]}}"#);
+        .capabilities_json(r#"{"clipboard":false,"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.keyUp","giligili.shortcut","giligili.codecs","giligili.fullscreen","giligili.rotate","giligili.canRotate","giligili.finish","giligili.canBack","giligili.pip","giligili.pipMode"],"network":{"hosts":[]}}"#);
     let mut cfg = EngineConfig::new(root);
     cfg.environment.os = Os::Ios;
     cfg.viewport = Size {
@@ -49,11 +49,11 @@ fn apple_tv_home_chrome_and_immediate_search_tab_switching() -> Result<(), Strin
         "cache": dir.join("cache")
     });
     cfg.host
-        .send("lab.environment", launch)
+        .send("giligili.environment", launch)
         .map_err(|e| e.to_string())?;
     cfg.host
-        .handle("lab.codecs", |call| call.resolve(json!(["video/avc"])));
-    for name in ["lab.canBack", "lab.fullscreen", "lab.finish"] {
+        .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
+    for name in ["giligili.canBack", "giligili.fullscreen", "giligili.finish"] {
         cfg.host.handle(name, |call| call.resolve(Value::Null));
     }
     let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
@@ -80,20 +80,20 @@ fn apple_tv_home_chrome_and_immediate_search_tab_switching() -> Result<(), Strin
 
     // Open Search on Apple TV: modal shows History/Hot Search without hijacking fullscreen input,
     // and pressing down -> right switches to Hot Search tab immediately without requiring OK.
-    ui.send_host_event("lab.key", json!("search"))?;
+    ui.send_host_event("giligili.key", json!("search"))?;
     ui.wait_for("id:search-box")?;
     assert!(selected(&ui, "id:search-recent"));
-    ui.send_host_event("lab.key", json!("down"))?;
-    ui.send_host_event("lab.key", json!("right"))?;
+    ui.send_host_event("giligili.key", json!("down"))?;
+    ui.send_host_event("giligili.key", json!("right"))?;
     assert!(selected(&ui, "id:search-hot"));
-    ui.send_host_event("lab.key", json!("back"))?;
+    ui.send_host_event("giligili.key", json!("back"))?;
 
     ui.press("id:rail-account")?;
     ui.press("id:mine-history")?;
     ui.wait_for("id:library-section-1")?;
     ui.press("id:library-section-1")?;
     ui.wait_for("id:grid-empty")?;
-    ui.send_host_event("lab.key", json!("search"))?;
+    ui.send_host_event("giligili.key", json!("search"))?;
     ui.wait_for("id:search-input")?;
     assert!(ui.screen().id("id:search-recent").is_err());
     assert!(ui.screen().id("id:search-suggestions").is_err());
@@ -101,7 +101,7 @@ fn apple_tv_home_chrome_and_immediate_search_tab_switching() -> Result<(), Strin
     ui.submit("id:search-input")?;
     ui.wait_for("text:没有符合条件的条目")?;
     assert!(ui.screen().id("id:search-box").is_err());
-    ui.send_host_event("lab.key", json!("back"))?;
+    ui.send_host_event("giligili.key", json!("back"))?;
     ui.wait_for("text:在视频卡片的更多菜单或详情页加入本机片单")?;
 
     // Open Settings on Apple TV: 2-pane categorized Settings with Siri Remote-accurate copy.

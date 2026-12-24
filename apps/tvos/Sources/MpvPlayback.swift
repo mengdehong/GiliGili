@@ -34,7 +34,7 @@ final class MpvPlayback {
         layer.isOpaque = true
     }
 
-    func start(source: LabVideoSource, server: LabMediaRelay, base: URL, candidate: Int,
+    func start(source: GiliGiliVideoSource, server: GiliGiliMediaRelay, base: URL, candidate: Int,
                position: Int64, speed: Float, volume: Float, update: @escaping () -> Void) -> Bool {
         let count = max(1, source.audio.count)
         anchor = position
@@ -51,7 +51,7 @@ final class MpvPlayback {
         }
         guard let data = try? JSONSerialization.data(withJSONObject: request) else { return false }
         let pointer = Unmanaged.passUnretained(layer).toOpaque()
-        handle = String(decoding: data, as: UTF8.self).withCString { lab_mpv_open(Int64(Int(bitPattern: pointer)), $0) }
+        handle = String(decoding: data, as: UTF8.self).withCString { giligili_mpv_open(Int64(Int(bitPattern: pointer)), $0) }
         guard handle != 0 else { return false }
         polling = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -65,8 +65,8 @@ final class MpvPlayback {
     }
 
     private func read() -> Bool {
-        guard let raw = lab_mpv_poll(handle) else { return false }
-        defer { lab_mpv_free(raw) }
+        guard let raw = giligili_mpv_poll(handle) else { return false }
+        defer { giligili_mpv_free(raw) }
         let data = Data(bytes: raw, count: strlen(raw))
         guard let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let next = value["phase"] as? String, next != "failed" else {
@@ -94,7 +94,7 @@ final class MpvPlayback {
         let percent = Int((volume * 100).rounded())
         if percent != self.volume {
             self.volume = percent
-            lab_mpv_control(handle, 4, Int64(percent))
+            giligili_mpv_control(handle, 4, Int64(percent))
         }
         let rate = Int((speed * 100).rounded())
         if rate != self.rate || paused == play {
@@ -104,11 +104,11 @@ final class MpvPlayback {
         if rate != self.rate {
             self.speed = speed
             self.rate = rate
-            lab_mpv_control(handle, 3, Int64(rate))
+            giligili_mpv_control(handle, 3, Int64(rate))
         }
         if paused == play {
             paused = !play
-            lab_mpv_control(handle, 1, paused ? 1 : 0)
+            giligili_mpv_control(handle, 1, paused ? 1 : 0)
         }
     }
 
@@ -116,7 +116,7 @@ final class MpvPlayback {
         anchor = target
         seeking = true
         revision += 1
-        lab_mpv_control(handle, 2, target)
+        giligili_mpv_control(handle, 2, target)
     }
 
     func close() {
@@ -127,7 +127,7 @@ final class MpvPlayback {
         handle = 0
         guard id != 0 else { return }
         Task { @MainActor [layer] in
-            await Task.detached(priority: .userInitiated) { lab_mpv_control(id, 0, 0) }.value
+            await Task.detached(priority: .userInitiated) { giligili_mpv_control(id, 0, 0) }.value
             withExtendedLifetime(layer) {}
         }
     }

@@ -5,7 +5,7 @@ import Security
 private func credentialKey(create: Bool) -> SymmetricKey? {
     var query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: Bundle.main.bundleIdentifier ?? "io.github.giligili.lab",
+        kSecAttrService as String: Bundle.main.bundleIdentifier ?? "io.github.giligili",
         kSecAttrAccount as String: "accounts.v1",
         kSecReturnData as String: true
     ]
@@ -26,7 +26,7 @@ private func credentialKey(create: Bool) -> SymmetricKey? {
     }
 }
 
-@_cdecl("lab_credential")
+@_cdecl("giligili_credential")
 func credential(_ seal: Bool, _ context: UnsafePointer<CChar>,
                 _ value: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
     guard let key = credentialKey(create: seal) else { return nil }

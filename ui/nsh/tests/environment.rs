@@ -17,8 +17,10 @@ use std::{
 fn missing_then_invalid_launch_is_visible_and_does_not_open_a_store() -> Result<(), &'static str> {
     let private = tempfile::tempdir().map_err(|_| "temporary root")?;
     let root = windowed_root::<ui_nsh::App>()
-        .app_id("io.github.giligili.lab.environment.test")
-        .capabilities_json(r#"{"host":["lab.environment","lab.getEnvironment","lab.key"]}"#);
+        .app_id("io.github.giligili.environment.test")
+        .capabilities_json(
+            r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.key"]}"#,
+        );
     let mut config = EngineConfig::new(root);
     config.data_dir = Some(private.path().join("state"));
     config.support_dir = Some(private.path().join("runtime"));
@@ -30,13 +32,13 @@ fn missing_then_invalid_launch_is_visible_and_does_not_open_a_store() -> Result<
     )
     .map_err(|_| "missing event")?;
     assert!(ui.shows("重试"));
-    ui.send_host_event("lab.key", json!("ok"))
+    ui.send_host_event("giligili.key", json!("ok"))
         .map_err(|_| "remote retry")?;
     ui.wait_for_within("text:正在打开 GiliGili", Duration::from_secs(1))
         .map_err(|_| "retry did not start")?;
     assert!(!ui.shows("重试"));
     let files = private.path().join("files");
-    ui.send_host_event("lab.environment", json!({"files":files}))
+    ui.send_host_event("giligili.environment", json!({"files":files}))
         .map_err(|_| "late event")?;
     ui.wait_for_within("text:无法获取应用目录", Duration::from_secs(1))
         .map_err(|_| "invalid event")?;
@@ -49,9 +51,9 @@ fn retry_button_pulls_environment_after_timeout() -> Result<(), &'static str> {
     let private = tempfile::tempdir().map_err(|_| "temporary root")?;
     let dir = private.path();
     let root = windowed_root::<ui_nsh::App>()
-        .app_id("io.github.giligili.lab.environment.retry.test")
+        .app_id("io.github.giligili.environment.retry.test")
         .capabilities_json(
-            r#"{"host":["lab.environment","lab.getEnvironment","lab.key","lab.keyUp","lab.shortcut","lab.codecs","lab.fullscreen","lab.rotate","lab.canRotate","lab.finish","lab.canBack","lab.pip","lab.pipMode"]}"#,
+            r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.keyUp","giligili.shortcut","giligili.codecs","giligili.fullscreen","giligili.rotate","giligili.canRotate","giligili.finish","giligili.canBack","giligili.pip","giligili.pipMode"]}"#,
         );
     let mut cfg = EngineConfig::new(root);
     cfg.environment.os = Os::Android;
@@ -65,7 +67,7 @@ fn retry_button_pulls_environment_after_timeout() -> Result<(), &'static str> {
     let gate = ready_to_answer.clone();
     let files = dir.join("files");
     let cache = dir.join("cache");
-    cfg.host.handle("lab.getEnvironment", move |call| {
+    cfg.host.handle("giligili.getEnvironment", move |call| {
         if gate.load(Ordering::SeqCst) {
             call.resolve(json!({
                 "tv": true,
@@ -80,8 +82,8 @@ fn retry_button_pulls_environment_after_timeout() -> Result<(), &'static str> {
         }
     });
     cfg.host
-        .handle("lab.codecs", |call| call.resolve(json!(["video/avc"])));
-    for name in ["lab.canBack", "lab.fullscreen", "lab.finish"] {
+        .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
+    for name in ["giligili.canBack", "giligili.fullscreen", "giligili.finish"] {
         cfg.host.handle(name, |call| call.resolve(Value::Null));
     }
     let mut ui = Headless::start(cfg).map_err(|_| "headless start")?;

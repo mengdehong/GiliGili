@@ -13,14 +13,14 @@
         android:enableOnBackInvokedCallback="true"
         android:hardwareAccelerated="true"
         android:icon="@drawable/icon"
-        android:label="GiliGili Lab"
-        android:theme="@style/LabTheme"
+        android:label="GiliGili"
+        android:theme="@style/GiliGiliTheme"
         android:usesCleartextTraffic="false">
         <service android:name=".ListeningService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback"
             android:stopWithTask="true"/>
-        <activity android:name="com.longbridge.nsh.LabActivity"
+        <activity android:name="com.longbridge.nsh.MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale"
             android:exported="true"
             android:launchMode="singleTask"
@@ -37,7 +37,7 @@
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:mimeType="text/plain"/>
             </intent-filter>
-            <!-- User-selected links only. The lab does not own these domains. -->
+            <!-- User-selected links only. The app does not own these domains. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>

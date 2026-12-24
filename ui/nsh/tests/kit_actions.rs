@@ -22,7 +22,7 @@ fn Actions() -> impl IntoElement {
     let muted = signal(false);
     let playing = signal(false);
     let choose = move || selected.set(!selected.get_untracked());
-    on_host_event("lab.key", move |event| {
+    on_host_event("giligili.key", move |event| {
         if open.get_untracked() {
             sheet_key(
                 event.as_str().unwrap_or_default(),
@@ -130,7 +130,7 @@ fn Actions() -> impl IntoElement {
 #[test]
 fn actions_keep_selection_disabled_and_switch_semantics_across_input_methods() -> Result<(), String>
 {
-    let root = windowed_root::<Actions>().capabilities_json(r#"{"host":["lab.key"]}"#);
+    let root = windowed_root::<Actions>().capabilities_json(r#"{"host":["giligili.key"]}"#);
     let mut cfg = EngineConfig::new(root);
     cfg.environment.os = Os::Android;
     cfg.viewport = Size {
@@ -141,19 +141,19 @@ fn actions_keep_selection_disabled_and_switch_semantics_across_input_methods() -
     ui.first_render()?;
     assert!(ui.screen().accessibility_state("id:act")?.disabled);
     assert!(ui.screen().accessibility_state("id:quality")?.disabled);
-    ui.send_host_event("lab.key", json!("tab"))?;
-    ui.send_host_event("lab.key", json!("ok"))?;
+    ui.send_host_event("giligili.key", json!("tab"))?;
+    ui.send_host_event("giligili.key", json!("ok"))?;
     assert!(!ui.screen().accessibility_state("id:act")?.selected);
     ui.press("id:enable")?;
     assert!(!ui.screen().accessibility_state("id:act")?.disabled);
-    ui.send_host_event("lab.key", json!("ok"))?;
+    ui.send_host_event("giligili.key", json!("ok"))?;
     assert!(ui.screen().accessibility_state("id:act")?.selected);
     assert!(ui.shows("自动"));
     ui.press("id:quality")?;
     assert!(!ui.screen().accessibility_state("id:act")?.selected);
     ui.press("id:act")?;
     assert!(ui.screen().accessibility_state("id:quality")?.selected);
-    ui.send_host_event("lab.key", json!("back"))?;
+    ui.send_host_event("giligili.key", json!("back"))?;
     assert!(ui.screen().id("id:quality").is_err());
     assert_eq!(
         ui.screen().layout("id:follow")?.unwrap().bounds.size,
@@ -200,7 +200,7 @@ fn Confirm() -> impl IntoElement {
     let focus = signal(false);
     let result = signal(None);
     let choose = move |yes| result.set(Some(yes));
-    on_host_event("lab.key", move |e| {
+    on_host_event("giligili.key", move |e| {
         confirmation_key(e.as_str().unwrap_or_default(), focus, choose)
     });
     view()
@@ -234,7 +234,7 @@ fn remote_confirmation_defaults_to_cancel_and_back_never_confirms() -> Result<()
         (&["right", "back"], "保留"),
         (&["right", "ok"], "已移除"),
     ] {
-        let root = windowed_root::<Confirm>().capabilities_json(r#"{"host":["lab.key"]}"#);
+        let root = windowed_root::<Confirm>().capabilities_json(r#"{"host":["giligili.key"]}"#);
         let mut cfg = EngineConfig::new(root);
         cfg.environment.os = Os::Android;
         cfg.viewport = Size {
@@ -245,7 +245,7 @@ fn remote_confirmation_defaults_to_cancel_and_back_never_confirms() -> Result<()
         ui.first_render()?;
         assert!(ui.shows("无法撤销"));
         for key in keys {
-            ui.send_host_event("lab.key", json!(key))?;
+            ui.send_host_event("giligili.key", json!(key))?;
         }
         assert!(ui.shows(expected));
     }

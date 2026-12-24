@@ -1,4 +1,4 @@
-package io.github.giligili.lab;
+package io.github.giligili;
 
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
@@ -12,7 +12,7 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
 public final class CredentialStore {
-    private static final String ALIAS = "io.github.giligili.lab.credentials.v1";
+    private static final String ALIAS = "io.github.giligili.credentials.v1";
     private static final String PREFIX = "g1:";
     private static final int MAX_BYTES = 32768;
 
@@ -55,7 +55,7 @@ public final class CredentialStore {
                 || !("cookie".equals(field) || "access_key".equals(field))) {
             throw new IllegalArgumentException();
         }
-        return ("io.github.giligili.lab|credentials|g1|" + mid + "|" + field)
+        return ("io.github.giligili|credentials|g1|" + mid + "|" + field)
                 .getBytes(StandardCharsets.UTF_8);
     }
 

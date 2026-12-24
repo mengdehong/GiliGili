@@ -83,7 +83,7 @@ fn tablet_keeps_the_active_episode_list_and_comments_sort_across_layouts() -> Re
     assert!(selected(&ui, "id:comment-sort-new"));
     ui.press("id:comment-refresh")?;
     assert!(selected(&ui, "id:comment-sort-new"));
-    ui.send_host_event("lab.shortcut", serde_json::json!("f"))?;
+    ui.send_host_event("giligili.shortcut", serde_json::json!("f"))?;
     ui.press("id:player-drawer-comments")?;
     expect(&mut ui, "id:comment-sort-new")?;
     assert!(selected(&ui, "id:comment-sort-new"));

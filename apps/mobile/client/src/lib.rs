@@ -86,14 +86,14 @@ fn workers(
 }
 
 pub fn set_roots(files: PathBuf, cache: PathBuf) -> std::io::Result<()> {
-    storage::set_roots(files.join("nsh-lab"), cache.join("nsh-lab"))
+    storage::set_roots(files.join("giligili"), cache.join("giligili"))
 }
 
 impl Client {
     pub async fn open(files: PathBuf, cache: PathBuf, offline: bool) -> Result<Self, RequestError> {
         let (tx, rx) = bounded(1);
         thread::Builder::new()
-            .name("lab-open".to_owned())
+            .name("giligili-open".to_owned())
             .spawn(move || {
                 let _ = tx.try_send(Self::connect(files, cache, offline));
             })
@@ -144,7 +144,7 @@ impl Client {
         let visibility = if let Some(queue) = downloads.clone() {
             let (tx, rx) = bounded(2);
             thread::Builder::new()
-                .name("lab-lifecycle".into())
+                .name("giligili-lifecycle".into())
                 .spawn(move || {
                     while let Ok(visible) = rx.recv_blocking() {
                         if let Err(e) = queue.set_foreground(visible) {
@@ -162,10 +162,10 @@ impl Client {
             preferences: Arc::new(Mutex::new(preferences)),
             downloads,
             visibility,
-            foreground: workers(&app, "lab-browse", 2, FOREGROUND_QUEUE_CAPACITY)?,
-            playback: workers(&app, "lab-playback", 1, PLAYBACK_QUEUE_CAPACITY)?,
-            background: workers(&app, "lab-prefetch", 1, 6)?,
-            writes: workers(&app, "lab-save", 1, 32)?,
+            foreground: workers(&app, "giligili-browse", 2, FOREGROUND_QUEUE_CAPACITY)?,
+            playback: workers(&app, "giligili-playback", 1, PLAYBACK_QUEUE_CAPACITY)?,
+            background: workers(&app, "giligili-prefetch", 1, 6)?,
+            writes: workers(&app, "giligili-save", 1, 32)?,
             user_agent: app.catalog().user_agent(),
         };
         *process = Some(client.clone());

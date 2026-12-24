@@ -40,7 +40,7 @@ fn plays(ui: &Headless) -> usize {
 }
 
 fn repeat(ui: &mut Headless) -> Result<(), &'static str> {
-    ui.send_host_event("lab.shortcut", json!("shift-l"))
+    ui.send_host_event("giligili.shortcut", json!("shift-l"))
         .map_err(|_| "repeat")
 }
 
@@ -119,7 +119,7 @@ fn repeat_temporarily_overrides_stop_and_reversing_keeps_the_current_session()
     for key_name in ["down", "down", "down", "ok"] {
         key(&mut ui, key_name)?;
     }
-    ui.send_host_event("lab.shortcut", json!("f"))
+    ui.send_host_event("giligili.shortcut", json!("f"))
         .map_err(|_| "full")?;
     expect(&mut ui, "id:lock-controls")?;
     ui.press("id:lock-controls").map_err(|_| "lock queue")?;

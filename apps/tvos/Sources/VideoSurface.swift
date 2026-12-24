@@ -3,21 +3,21 @@ import UIKit
 import Foundation
 
 @MainActor
-final class LabVideoSurface: UIView {
+final class GiliGiliVideoSurface: UIView {
     private let videoLayer = AVPlayerLayer(player: nil)
     private var pictureFit: UInt32 = 0
     private var pictureTransform = CGAffineTransform.identity
     private let emitEvent: (String, [String: Any]) -> Void
-    private var source: LabVideoSource?
+    private var source: GiliGiliVideoSource?
     private var player: AVPlayer?
     private var mpv: MpvPlayback?
     private var useAVPlayer = false
     private var hasPlayer: Bool { mpv != nil || player != nil }
     private var playing: Bool { mpv?.playing ?? (player?.timeControlStatus == .playing) }
-    private let overlay = LabVideoOverlay(frame: .zero)
+    private let overlay = GiliGiliVideoOverlay(frame: .zero)
     private var showDanmaku = true
     private var showSubtitles = true
-    private var relay: LabMediaRelay?
+    private var relay: GiliGiliMediaRelay?
     private var assets: [AVURLAsset] = []
     private var preparation: Task<Void, Never>?
     private var observations: [NSKeyValueObservation] = []
@@ -39,7 +39,7 @@ final class LabVideoSurface: UIView {
     private var duration: Int64 = 0
     private var desiredPlaying = false
     private var ended = false
-    #if LAB_TESTS
+    #if GILIGILI_TESTS
     private var loggedAnimating = false
     #endif
     private var firstFrame = false
@@ -130,7 +130,7 @@ final class LabVideoSurface: UIView {
         var sourceSize = mpv?.size ?? player?.currentItem?.presentationSize ?? .zero
         if mpv != nil && sourceSize == .zero { sourceSize = CGSize(width: 16, height: 9) }
         let swapsAxes = pictureTransform.a == 0
-        let size = lab_picture_size(pictureFit, pixels(bounds.width * scale), pixels(bounds.height * scale),
+        let size = giligili_picture_size(pictureFit, pixels(bounds.width * scale), pixels(bounds.height * scale),
                                     pixels(swapsAxes ? sourceSize.height : sourceSize.width),
                                     pixels(swapsAxes ? sourceSize.width : sourceSize.height))
         let width = CGFloat(size >> 32) / scale
@@ -217,7 +217,7 @@ final class LabVideoSurface: UIView {
             return
         }
         do {
-            let next = try LabVideoSource(value)
+            let next = try GiliGiliVideoSource(value)
             if source?.sameMedia(next) == true {
                 let muteChanged = source?.muted != next.muted
                 source = next
@@ -273,18 +273,18 @@ final class LabVideoSurface: UIView {
         case "pause": pause()
         case "toggle": command(desiredPlaying ? "pause" : "play", value: nil)
         case "stop": desiredPlaying = false; releasePlayback(); status()
-        case "seek": if let n = LabVideoSource.number(value), n >= 0 { seek(Int64(min(n, Double(Int64.max / 2)))) }
+        case "seek": if let n = GiliGiliVideoSource.number(value), n >= 0 { seek(Int64(min(n, Double(Int64.max / 2)))) }
         case "forward": seek(currentPosition() + 10_000)
         case "rewind": seek(max(0, currentPosition() - 10_000))
         case "rate":
-            if let n = LabVideoSource.number(value), (0.25...4).contains(n) {
+            if let n = GiliGiliVideoSource.number(value), (0.25...4).contains(n) {
                 heldSpeed = nil
                 speed = Float(n)
                 applyPlayback()
                 status()
             }
         case "hold":
-            guard let n = LabVideoSource.number(value) else { return }
+            guard let n = GiliGiliVideoSource.number(value) else { return }
             if n == 0 {
                 guard heldSpeed != nil else { return }
                 heldSpeed = nil
@@ -346,14 +346,14 @@ final class LabVideoSurface: UIView {
         ended = false
         openedAt = ProcessInfo.processInfo.systemUptime
         openingTrack = .video
-        let server = LabMediaRelay(source: source)
+        let server = GiliGiliMediaRelay(source: source)
         relay = server
         watchdog = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 10_000_000_000)
             guard let self, !Task.isCancelled, self.generation == token, !self.disposed else { return }
             if self.mpv != nil {
-                #if LAB_TESTS
-                fputs("[lab] mpv startup timeout\n", stderr)
+                #if GILIGILI_TESTS
+                fputs("[giligili] mpv startup timeout\n", stderr)
                 #endif
                 self.retryWithAVPlayer()
                 return
@@ -395,15 +395,15 @@ final class LabVideoSurface: UIView {
                         self.attempted.insert(actual)
                         self.openingTrack = nil
                         self.preparation = nil
-                        #if LAB_TESTS
-                        fputs("[lab] indexed candidate=\(actual) duration=\(Int(duration*1000))\n",stderr)
+                        #if GILIGILI_TESTS
+                        fputs("[giligili] indexed candidate=\(actual) duration=\(Int(duration*1000))\n",stderr)
                         #endif
-                        #if LAB_TESTS && targetEnvironment(simulator)
+                        #if GILIGILI_TESTS && targetEnvironment(simulator)
                         // Isolate display and input tests from a headless Mac
                         // with an unavailable audio device. Never retry into
                         // this mode from a failed playback.
-                        if source.muted && ProcessInfo.processInfo.environment["LAB_VIDEO_ONLY"] == "1" {
-                            fputs("[lab] simulator diagnostic: video-only VOD\n", stderr)
+                        if source.muted && ProcessInfo.processInfo.environment["GILIGILI_VIDEO_ONLY"] == "1" {
+                            fputs("[giligili] simulator diagnostic: video-only VOD\n", stderr)
                             let video = playlist.deletingLastPathComponent().appendingPathComponent("video.m3u8")
                             self.install(item: AVPlayerItem(url: video), token: token)
                             return
@@ -416,8 +416,8 @@ final class LabVideoSurface: UIView {
                     } catch {
                         try Task.checkCancellation()
                         guard self.generation == token, !self.disposed else { server.stop(); return }
-                        #if LAB_TESTS
-                        fputs("[lab] composition fallback=\(error as? LabMediaFailure == .network ? "network" : "index")\n",stderr)
+                        #if GILIGILI_TESTS
+                        fputs("[giligili] composition fallback=\(error as? GiliGiliMediaFailure == .network ? "network" : "index")\n",stderr)
                         #endif
                     }
                 }
@@ -434,14 +434,14 @@ final class LabVideoSurface: UIView {
                     self.assets.append(audioAsset)
                     async let pendingAudio = audioAsset.loadTracks(withMediaType: .audio)
                     guard let video = try await videoAsset.loadTracks(withMediaType: .video).first else {
-                        throw LabMediaFailure.format
+                        throw GiliGiliMediaFailure.format
                     }
                     let videoRange = try await video.load(.timeRange)
                     let transform = try await video.load(.preferredTransform)
                     try Task.checkCancellation()
                     guard self.generation == token, !self.disposed else { server.stop(); return }
                     self.openingTrack = .audio
-                    guard let audio = try await pendingAudio.first else { throw LabMediaFailure.format }
+                    guard let audio = try await pendingAudio.first else { throw GiliGiliMediaFailure.format }
                     let audioRange = try await audio.load(.timeRange)
                     try Task.checkCancellation()
                     guard self.generation == token, !self.disposed else { server.stop(); return }
@@ -454,8 +454,8 @@ final class LabVideoSurface: UIView {
                           mismatch.isFinite, mismatch <= max(1, length * 0.01),
                           source.acceptsDuration(length),
                           CMTimeSubtract(end, videoRange.start).seconds > 0,
-                          CMTimeSubtract(end, audioRange.start).seconds > 0 else { throw LabMediaFailure.format }
-                    let input = LabCompositionInput(video: video, audio: audio, videoRange: videoRange,
+                          CMTimeSubtract(end, audioRange.start).seconds > 0 else { throw GiliGiliMediaFailure.format }
+                    let input = GiliGiliCompositionInput(video: video, audio: audio, videoRange: videoRange,
                                                     audioRange: audioRange, origin: origin, end: end, transform: transform)
                     let building = Task.detached(priority: .userInitiated) { try input.build() }
                     let composition = try await withTaskCancellationHandler(operation: {
@@ -473,7 +473,7 @@ final class LabVideoSurface: UIView {
             } catch {
                 guard let self, self.generation == token, !self.disposed else { server.stop(); return }
                 self.preparation = nil
-                self.failed(category: error is LabMediaFailure ? "format" : "network")
+                self.failed(category: error is GiliGiliMediaFailure ? "format" : "network")
             }
         }
         status()
@@ -495,12 +495,12 @@ final class LabVideoSurface: UIView {
             Task { @MainActor in
                 guard let self, self.generation == token, !self.disposed else { return }
                 if item.status == .failed {
-                    let category = LabVideoSurface.classifyPlaybackError(item.error)
-                    #if LAB_TESTS
+                    let category = GiliGiliVideoSurface.classifyPlaybackError(item.error)
+                    #if GILIGILI_TESTS
                     let code = (item.error as NSError?)?.code ?? 0
                     let underlying = ((item.error as NSError?)?.userInfo[NSUnderlyingErrorKey] as? NSError)?.code ?? 0
                     let status = item.errorLog()?.events.last?.errorStatusCode ?? 0
-                    fputs("[lab] item failed code=\(code) underlying=\(underlying) status=\(status) category=\(category)\n", stderr)
+                    fputs("[giligili] item failed code=\(code) underlying=\(underlying) status=\(status) category=\(category)\n", stderr)
                     #endif
                     self.failed(category: category)
                     return
@@ -564,14 +564,14 @@ final class LabVideoSurface: UIView {
         })
         itemNotifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] note in
             let rawError = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
-            let category = LabVideoSurface.classifyPlaybackError(rawError)
-            #if LAB_TESTS
+            let category = GiliGiliVideoSurface.classifyPlaybackError(rawError)
+            #if GILIGILI_TESTS
             // A post-ready error need not change AVPlayerItem.status. Only
             // diagnostic codes are safe to log, never URLs or userInfo.
             let error = rawError as NSError?
             let cause = error?.userInfo[NSUnderlyingErrorKey] as? NSError
             let status = (note.object as? AVPlayerItem)?.errorLog()?.events.last?.errorStatusCode
-            fputs("[lab] play failed posix=\(error?.domain == NSPOSIXErrorDomain) code=\(error?.code ?? 0) underlying=\(cause?.code ?? 0) status=\(status ?? 0) category=\(category)\n", stderr)
+            fputs("[giligili] play failed posix=\(error?.domain == NSPOSIXErrorDomain) code=\(error?.code ?? 0) underlying=\(cause?.code ?? 0) status=\(status ?? 0) category=\(category)\n", stderr)
             #endif
             Task { @MainActor in
                 guard let self, self.generation == token, !self.disposed else { return }
@@ -641,7 +641,7 @@ final class LabVideoSurface: UIView {
     }
 
     private func setVolume(_ value: Any?) {
-        guard let n = LabVideoSource.number(value), n.isFinite else { return }
+        guard let n = GiliGiliVideoSource.number(value), n.isFinite else { return }
         let next = Float(min(1, max(0, n)))
         guard next != volume else { return }
         let edge = (volume == 0) != (next == 0)
@@ -742,8 +742,8 @@ final class LabVideoSurface: UIView {
         guard let source else { return }
         let play = desiredPlaying
         let retryComposition = indexedDuration != nil && !firstFrame && !fallbackComposition
-        #if LAB_TESTS
-        fputs("[lab] attempt=\(candidate) track=\(openingTrack?.rawValue ?? "combined") category=\(category)\n", stderr)
+        #if GILIGILI_TESTS
+        fputs("[giligili] attempt=\(candidate) track=\(openingTrack?.rawValue ?? "combined") category=\(category)\n", stderr)
         #endif
         releasePlayback()
         errorCategory = category
@@ -880,11 +880,11 @@ final class LabVideoSurface: UIView {
 
     private func status() {
         guard !disposed, let source else { return }
-        #if LAB_TESTS
+        #if GILIGILI_TESTS
         let animating = overlay.isAnimating
         if animating != loggedAnimating {
             loggedAnimating = animating
-            fputs("[lab] overlay animating=\(animating) layers=\(overlay.visibleLayerCount)\n", stderr)
+            fputs("[giligili] overlay animating=\(animating) layers=\(overlay.visibleLayerCount)\n", stderr)
         }
         #endif
         var data = emptyStatus(id: NSNumber(value: source.id))
@@ -932,11 +932,11 @@ final class LabVideoSurface: UIView {
     }
 }
 
-private struct LabComposedAsset: @unchecked Sendable {
+private struct GiliGiliComposedAsset: @unchecked Sendable {
     let asset: AVComposition
 }
 
-private struct LabCompositionInput: @unchecked Sendable {
+private struct GiliGiliCompositionInput: @unchecked Sendable {
     let video: AVAssetTrack
     let audio: AVAssetTrack
     let videoRange: CMTimeRange
@@ -945,11 +945,11 @@ private struct LabCompositionInput: @unchecked Sendable {
     let end: CMTime
     let transform: CGAffineTransform
 
-    func build() throws -> LabComposedAsset {
+    func build() throws -> GiliGiliComposedAsset {
         try Task.checkCancellation()
         let composition = AVMutableComposition()
         guard let picture = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
-              let sound = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw LabMediaFailure.format }
+              let sound = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw GiliGiliMediaFailure.format }
         try picture.insertTimeRange(CMTimeRange(start: videoRange.start, duration: CMTimeSubtract(end, videoRange.start)),
                                     of: video, at: CMTimeSubtract(videoRange.start, origin))
         try Task.checkCancellation()
@@ -957,7 +957,7 @@ private struct LabCompositionInput: @unchecked Sendable {
                                   of: audio, at: CMTimeSubtract(audioRange.start, origin))
         picture.preferredTransform = transform
         try Task.checkCancellation()
-        guard let asset = composition.copy() as? AVComposition else { throw LabMediaFailure.format }
-        return LabComposedAsset(asset: asset)
+        guard let asset = composition.copy() as? AVComposition else { throw GiliGiliMediaFailure.format }
+        return GiliGiliComposedAsset(asset: asset)
     }
 }

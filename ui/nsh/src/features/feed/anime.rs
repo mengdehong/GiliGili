@@ -295,7 +295,7 @@ mod tests {
                     })
                     .collect(),
             ));
-            on_host_event("lab.key", move |value| b.key(value.as_str().unwrap()));
+            on_host_event("giligili.key", move |value| b.key(value.as_str().unwrap()));
             view()
                 .size_full()
                 .child(b.large_workspace())
@@ -315,9 +315,9 @@ mod tests {
         let private = tempfile::tempdir().unwrap();
         let dir = private.path();
         let root = windowed_root::<FeaturedPage>()
-            .app_id("io.github.giligili.lab.anime")
+            .app_id("io.github.giligili.anime")
             .capabilities_json(
-                r#"{"host":["lab.environment","lab.getEnvironment","lab.key","lab.codecs"]}"#,
+                r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.codecs"]}"#,
             );
         let mut cfg = EngineConfig::new(root);
         cfg.environment.os = Os::Android;
@@ -331,9 +331,9 @@ mod tests {
             "tv": false, "smallest_width_dp": 800, "secure_storage": false,
             "files": crate::fixture_storage().join("files"), "cache": crate::fixture_storage().join("cache")
         });
-        cfg.host.send("lab.environment", launch).unwrap();
+        cfg.host.send("giligili.environment", launch).unwrap();
         cfg.host
-            .handle("lab.codecs", |call| call.resolve(json!(["video/avc"])));
+            .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
         let mut ui = Headless::start(cfg).unwrap();
         ui.first_render()?;
         ui.wait_for("id:continue-anime-0")?;
@@ -361,14 +361,14 @@ mod tests {
         );
         assert!(first(&ui) < x);
         for key in ["up", "up"].into_iter().chain(["right"; 7]) {
-            ui.send_host_event("lab.key", json!(key))?;
+            ui.send_host_event("giligili.key", json!(key))?;
         }
         ui.set_viewport(Size {
             width: px(480.),
             height: px(740.),
         })?;
-        ui.send_host_event("lab.key", json!("left"))?;
-        ui.send_host_event("lab.key", json!("ok"))?;
+        ui.send_host_event("giligili.key", json!("left"))?;
+        ui.send_host_event("giligili.key", json!("ok"))?;
         ui.wait_for("text:ss7")?;
         ui.press("id:anime-follows")?;
         assert!(

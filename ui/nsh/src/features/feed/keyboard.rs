@@ -3,7 +3,7 @@ use ui_model::shortcuts::{self, Shortcut};
 
 impl Browser {
     pub(super) fn listen_for_shortcuts(self) {
-        on_host_event("lab.shortcut", move |e| {
+        on_host_event("giligili.shortcut", move |e| {
             if self.detail.current.get_untracked().is_some()
                 || self.gallery.visible()
                 || self.search.get_untracked()

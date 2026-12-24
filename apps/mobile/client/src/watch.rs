@@ -56,7 +56,7 @@ impl Sync {
     pub(crate) fn new(app: &Application, prefs: &Preferences) -> Result<Self, RequestError> {
         let sync = Self {
             permission: Permission::default(),
-            reports: workers(app, "lab-watch", 1, 12)?,
+            reports: workers(app, "giligili-watch", 1, 12)?,
         };
         sync.configure(prefs);
         Ok(sync)

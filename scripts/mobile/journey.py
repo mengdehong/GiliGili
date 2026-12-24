@@ -149,7 +149,7 @@ class Journey:
     def history(self, expected_ms, width, height):
         started = self.wake_and_launch()
         time.sleep(.9)
-        if self.target in {"LabTV", "LabTablet"}:
+        if self.target in {"GiliGiliTV", "GiliGiliTablet"}:
             self.activate("rail-account", "rail-home")
             self.activate("mine-history", "rail-account")
         else:
@@ -258,7 +258,7 @@ def main():
     target.add_argument("--ace3", action="store_true")
     parser.add_argument("--adb-port", type=int)
     parser.add_argument("--history-first-ms", type=int, required=True,
-                        help="expected exact duration in ms of the first lab history video")
+                        help="expected exact duration in ms of the first app history video")
     parser.add_argument("--width", type=int, default=1920)
     parser.add_argument("--height", type=int, default=1080)
     parser.add_argument("--seconds", type=int, default=50)

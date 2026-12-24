@@ -1,4 +1,4 @@
-package io.github.giligili.lab;
+package io.github.giligili;
 
 import android.content.Context;
 import android.provider.Settings;
@@ -17,7 +17,7 @@ final class WindowLight {
     private static final WeakHashMap<Window, WindowLight> owners = new WeakHashMap<>();
     private static final ThreadPoolExecutor reader = new ThreadPoolExecutor(
             0, 1, 15, TimeUnit.SECONDS, new ArrayBlockingQueue<>(2), task -> {
-                Thread thread = new Thread(task, "lab-window-light");
+                Thread thread = new Thread(task, "giligili-window-light");
                 thread.setDaemon(true);
                 return thread;
             }, new ThreadPoolExecutor.DiscardOldestPolicy());

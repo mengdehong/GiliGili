@@ -44,7 +44,7 @@ fn KitFixture() -> impl IntoElement {
         ToolEntry::action("tool-lock", tokens::icons::MORE_VERT, "锁定控件"),
     ]);
 
-    on_host_event("lab.key", move |v| {
+    on_host_event("giligili.key", move |v| {
         let Some(key) = v.as_str() else {
             return;
         };
@@ -211,7 +211,7 @@ fn TvSheetFixture() -> impl IntoElement {
 
 #[test]
 fn scrollable_tabs_and_more_tools_sheet_work_across_resize_and_keys() -> Result<(), String> {
-    let root = windowed_root::<KitFixture>().capabilities_json(r#"{"host":["lab.key"]}"#);
+    let root = windowed_root::<KitFixture>().capabilities_json(r#"{"host":["giligili.key"]}"#);
     let mut cfg = EngineConfig::new(root);
     cfg.environment.os = Os::Android;
     cfg.viewport = Size {
@@ -250,13 +250,13 @@ fn scrollable_tabs_and_more_tools_sheet_work_across_resize_and_keys() -> Result<
     assert!(ui.shows("quick:仅音频"));
 
     // Pressing down once from index 0 skips the Divider at index 1 and lands on index 2 ("画面调整").
-    ui.send_host_event("lab.key", json!("down"))?;
-    ui.send_host_event("lab.key", json!("ok"))?;
+    ui.send_host_event("giligili.key", json!("down"))?;
+    ui.send_host_event("giligili.key", json!("ok"))?;
     assert!(ui.shows("chosen:画面调整"));
 
     // Pressing down again skips disabled index 3 and lands on index 4 ("锁定控件").
-    ui.send_host_event("lab.key", json!("down"))?;
-    ui.send_host_event("lab.key", json!("ok"))?;
+    ui.send_host_event("giligili.key", json!("down"))?;
+    ui.send_host_event("giligili.key", json!("ok"))?;
     assert!(ui.shows("chosen:锁定控件"));
 
     // Resize to landscape phone (ShortWide -> RightDrawer) while sheet is mounted:
@@ -267,13 +267,13 @@ fn scrollable_tabs_and_more_tools_sheet_work_across_resize_and_keys() -> Result<
     })?;
     assert!(ui.shows("更多工具"));
     assert!(!ui.shows("1.25×"));
-    ui.send_host_event("lab.key", json!("up"))?;
-    ui.send_host_event("lab.key", json!("down"))?;
+    ui.send_host_event("giligili.key", json!("up"))?;
+    ui.send_host_event("giligili.key", json!("down"))?;
     let lock = ui.screen().layout("id:tool-lock")?.ok_or("lock")?;
     assert!(!lock.clipped && lock.bounds.origin.y.0 + lock.bounds.size.height.0 <= 226.);
 
     // Back key dismisses the adaptive sheet cleanly.
-    ui.send_host_event("lab.key", json!("back"))?;
+    ui.send_host_event("giligili.key", json!("back"))?;
     assert!(!ui.shows("更多工具"));
 
     // New Wave 1 kit primitives & obsidian HUD pills render and report a11y state cleanly.

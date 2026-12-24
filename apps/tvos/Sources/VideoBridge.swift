@@ -1,13 +1,13 @@
 import Foundation
 
 @MainActor
-@_cdecl("lab_video_new")
+@_cdecl("giligili_video_new")
 func makeVideo(_ id: UInt64) -> UnsafeMutableRawPointer {
-    let view = LabVideoSurface { name, event in
+    let view = GiliGiliVideoSurface { name, event in
         guard let bytes = try? JSONSerialization.data(withJSONObject: event) else { return }
         bytes.withUnsafeBytes { buffer in
             name.withCString {
-                lab_video_event(id, $0, buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count)
+                giligili_video_event(id, $0, buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count)
             }
         }
     }
@@ -15,9 +15,9 @@ func makeVideo(_ id: UInt64) -> UnsafeMutableRawPointer {
 }
 
 @MainActor
-@_cdecl("lab_video_send")
+@_cdecl("giligili_video_send")
 func sendVideo(_ handle: UnsafeMutableRawPointer, _ bytes: UnsafePointer<UInt8>, _ count: Int) {
-    let view = Unmanaged<LabVideoSurface>.fromOpaque(handle).takeUnretainedValue()
+    let view = Unmanaged<GiliGiliVideoSurface>.fromOpaque(handle).takeUnretainedValue()
     guard let args = try? JSONSerialization.jsonObject(
         with: Data(bytes: bytes, count: count), options: []
     ) as? [Any], args.count == 3, let command = args[0] as? Bool,
@@ -28,8 +28,8 @@ func sendVideo(_ handle: UnsafeMutableRawPointer, _ bytes: UnsafePointer<UInt8>,
 }
 
 @MainActor
-@_cdecl("lab_video_release")
+@_cdecl("giligili_video_release")
 func releaseVideo(_ handle: UnsafeMutableRawPointer) {
-    let view = Unmanaged<LabVideoSurface>.fromOpaque(handle).takeRetainedValue()
+    let view = Unmanaged<GiliGiliVideoSurface>.fromOpaque(handle).takeRetainedValue()
     view.dispose()
 }

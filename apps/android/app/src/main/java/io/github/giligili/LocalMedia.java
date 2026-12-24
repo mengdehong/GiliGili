@@ -1,4 +1,4 @@
-package io.github.giligili.lab;
+package io.github.giligili;
 
 import android.content.Context;
 import android.net.Uri;
@@ -60,7 +60,7 @@ final class LocalMedia {
         String path = uri.getScheme() == null ? value : uri.getPath();
         if (path == null || !new File(path).isAbsolute()) throw new IllegalArgumentException();
         java.nio.file.Path file = new File(path).toPath().normalize();
-        java.nio.file.Path root = new File(context.getFilesDir(), "nsh-lab").toPath().toAbsolutePath().normalize();
+        java.nio.file.Path root = new File(context.getFilesDir(), "giligili").toPath().toAbsolutePath().normalize();
         if (!file.startsWith(root) || file.equals(root)) throw new IllegalArgumentException();
         return Uri.fromFile(file.toFile());
     }
@@ -68,9 +68,9 @@ final class LocalMedia {
     private static Uri checkedFile(Context context, Uri uri) throws IOException {
         Uri local = file(context, uri.toString());
         File directory = context.getFilesDir().getCanonicalFile();
-        File root = new File(directory, "nsh-lab").getCanonicalFile();
+        File root = new File(directory, "giligili").getCanonicalFile();
         File file = new File(local.getPath()).getCanonicalFile();
-        if (!root.equals(new File(directory, "nsh-lab")) || !file.toPath().startsWith(root.toPath())
+        if (!root.equals(new File(directory, "giligili")) || !file.toPath().startsWith(root.toPath())
                 || !file.isFile() || !file.canRead()) throw new IllegalArgumentException();
         return Uri.fromFile(file);
     }

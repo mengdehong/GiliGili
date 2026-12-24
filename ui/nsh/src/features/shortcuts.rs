@@ -70,7 +70,7 @@ pub(super) fn help(shell: Shell, close: impl Fn() + Copy + 'static) -> View {
     );
     let picker = Picker::for_shell(shell);
     picker.set("键盘快捷键", rows, Some(0));
-    on_host_event("lab.key", move |e| {
+    on_host_event("giligili.key", move |e| {
         if let Some(key) = e.as_str() {
             picker.key(key, close, |_| close());
         }

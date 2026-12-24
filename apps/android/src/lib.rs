@@ -2,9 +2,9 @@
 
 mod credentials;
 pub use native_overlay::{
-    Java_io_github_giligili_lab_VideoOverlay_layoutBatch,
-    Java_io_github_giligili_lab_VideoOverlay_nextMotion,
-    picture::Java_io_github_giligili_lab_VideoSurface_pictureSize,
+    Java_io_github_giligili_VideoOverlay_layoutBatch,
+    Java_io_github_giligili_VideoOverlay_nextMotion,
+    picture::Java_io_github_giligili_VideoSurface_pictureSize,
 };
 
 use nsh::jni::{
@@ -13,12 +13,12 @@ use nsh::jni::{
 };
 use std::path::PathBuf;
 
-const PACKAGE: &str = "io.github.giligili.lab";
+const PACKAGE: &str = "io.github.giligili";
 
 /// Called synchronously by our Activity with Context-provided private roots.
 /// Re-entering the application in the same process cannot switch storage.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_longbridge_nsh_LabActivity_prepareStorage(
+pub extern "system" fn Java_com_longbridge_nsh_MainActivity_prepareStorage(
     mut env: JNIEnv<'_>,
     _: JClass<'_>,
     files: JString<'_>,
@@ -44,7 +44,7 @@ pub extern "system" fn Java_com_longbridge_nsh_LabActivity_prepareStorage(
 
 fn root() -> nsh_core::element::Root {
     let mut capabilities = serde_json::json!({
-        "host": ["lab.environment", "lab.getEnvironment", "lab.homeVisible", "lab.codecs", "lab.key", "lab.keyUp", "lab.shortcut", "lab.fullscreen", "lab.rotate", "lab.canRotate", "lab.secure", "lab.finish", "lab.pip", "lab.pipMode"],
+        "host": ["giligili.environment", "giligili.getEnvironment", "giligili.homeVisible", "giligili.codecs", "giligili.key", "giligili.keyUp", "giligili.shortcut", "giligili.fullscreen", "giligili.rotate", "giligili.canRotate", "giligili.secure", "giligili.finish", "giligili.pip", "giligili.pipMode"],
         "clipboard": true,
         "webview": {"hosts": []},
         "openUrl": {"schemes": ["https"]},

@@ -69,7 +69,7 @@ fn fit_menu_works_while_paused_without_replacing_the_media() -> Result<(), &'sta
     }
     expect_fit(&ui, PictureFit::Crop, id)?;
     for (pip, fit) in [(true, PictureFit::Auto), (false, PictureFit::Crop)] {
-        ui.send_host_event("lab.pipMode", json!(pip))
+        ui.send_host_event("giligili.pipMode", json!(pip))
             .map_err(|_| "picture in picture")?;
         expect_fit(&ui, fit, id)?;
     }
@@ -81,7 +81,7 @@ fn fit_menu_works_while_paused_without_replacing_the_media() -> Result<(), &'sta
     key(&mut ui, "back")?;
     expect_fit(&ui, PictureFit::Width, id)?;
     transform(&ui, [1, 0, 0, 1], id)?;
-    ui.send_host_event("lab.shortcut", json!("shift-r"))
+    ui.send_host_event("giligili.shortcut", json!("shift-r"))
         .map_err(|_| "rotate")?;
     transform(&ui, [0, -1, 1, 0], id)?;
     menu(&mut ui)?;
@@ -95,10 +95,10 @@ fn fit_menu_works_while_paused_without_replacing_the_media() -> Result<(), &'sta
     assert_eq!(mirrored(&ui), Some(nsh_core::Checked::False));
     ui.press("id:player-choice-1").map_err(|_| "mirror")?;
     transform(&ui, [0, -1, -1, 0], id)?;
-    ui.send_host_event("lab.pipMode", json!(true))
+    ui.send_host_event("giligili.pipMode", json!(true))
         .map_err(|_| "pip")?;
     transform(&ui, [1, 0, 0, 1], id)?;
-    ui.send_host_event("lab.pipMode", json!(false))
+    ui.send_host_event("giligili.pipMode", json!(false))
         .map_err(|_| "pip return")?;
     transform(&ui, [0, -1, -1, 0], id)?;
     menu(&mut ui)?;

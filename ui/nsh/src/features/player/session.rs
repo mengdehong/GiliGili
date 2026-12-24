@@ -193,7 +193,7 @@ impl Player {
         }
         spawn(async move {
             if p.full.get_untracked() {
-                host_post("lab.fullscreen", Value::Bool(true));
+                host_post("giligili.fullscreen", Value::Bool(true));
             }
             if let Some(previous) = returning {
                 p.open_clip(previous.clip, previous.position, false);
@@ -917,10 +917,10 @@ impl Player {
         {
             self.draw_layers(self.position());
         }
-        host_post("lab.fullscreen", Value::Bool(yes));
+        host_post("giligili.fullscreen", Value::Bool(yes));
         // Auto-rotate landscape videos into landscape fullscreen on Phone (fixes B2).
         // Portrait videos (`source_aspect < 1.15`) stay upright; exiting fullscreen
-        // releases orientation via `lab.fullscreen(false)`.
+        // releases orientation via `giligili.fullscreen(false)`.
         if yes && !self.audio_only() {
             let aspect = untracked(|| self.inline_aspect());
             if self
@@ -928,7 +928,7 @@ impl Player {
                 .policy_untracked()
                 .auto_landscape_fullscreen(self.shell.can_rotate.get_untracked(), aspect)
             {
-                host_post("lab.rotate", Value::String("landscape".into()));
+                host_post("giligili.rotate", Value::String("landscape".into()));
             }
         }
         self.tool.set(None);
@@ -1039,7 +1039,7 @@ impl Player {
         }
         self.id.replace(0);
         if self.full.get_untracked() {
-            host_post("lab.fullscreen", Value::Bool(false));
+            host_post("giligili.fullscreen", Value::Bool(false));
         }
         self.video.command("stop", Value::Null);
         self.source.set(Value::Null);

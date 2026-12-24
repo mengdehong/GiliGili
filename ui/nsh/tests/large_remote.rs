@@ -47,7 +47,7 @@ fn short_tv_rail_scrolls_to_the_last_account_entry() -> Result<(), String> {
     expect(&mut ui, "id:media-library")?;
     key(&mut ui, "down")?;
     assert!(ui.screen().accessibility_state("id:mine-account")?.selected);
-    ui.send_host_event("lab.shortcut", serde_json::json!("secondary-r"))?;
+    ui.send_host_event("giligili.shortcut", serde_json::json!("secondary-r"))?;
     assert!(ui.screen().accessibility_state("id:mine-account")?.selected);
     key(&mut ui, "up")?;
     key(&mut ui, "up")?;

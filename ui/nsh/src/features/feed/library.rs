@@ -376,7 +376,7 @@ pub(super) fn page(b: Browser) -> View {
         back();
         true
     });
-    on_host_event("lab.key", move |e| {
+    on_host_event("giligili.key", move |e| {
         if let Some(key) = e.as_str() {
             if p.loading.get_untracked() || p.error.get_untracked().is_some() {
                 if matches!(key, "left" | "back") {

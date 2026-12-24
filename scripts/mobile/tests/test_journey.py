@@ -20,8 +20,8 @@ class Replay(unittest.TestCase):
             self.assertFalse(journey.focused(line))
 
     def test_controls_do_not_keep_text_or_background_nodes(self):
-        node = '<node package="io.github.giligili.lab" resource-id="player-play" enabled="true" bounds="[9,33][120,302]" text="private"/>'
-        other = node.replace("io.github.giligili.lab", "example.unrelated")
+        node = '<node package="io.github.giligili" resource-id="player-play" enabled="true" bounds="[9,33][120,302]" text="private"/>'
+        other = node.replace("io.github.giligili", "example.unrelated")
         invalid = node.replace("9,33", "199,33")
         invisible = node.replace("true", "false")
         raw = '<?xml version="1.0"?><hierarchy>' + node + other + invalid + invisible + '</hierarchy>done'
@@ -35,8 +35,8 @@ class Replay(unittest.TestCase):
     def test_history_uses_the_visible_navigation_for_each_device(self, _sleep):
         handheld = [call("nav-mine", "rail-home"), call("mine-history", "nav-mine")]
         sidebar = [call("rail-account", "rail-home"), call("mine-history", "rail-account")]
-        for target, path in [("LabTV", sidebar), ("LabTablet", sidebar),
-                             ("LabPhone", handheld), ("PJE110", handheld)]:
+        for target, path in [("GiliGiliTV", sidebar), ("GiliGiliTablet", sidebar),
+                             ("GiliGiliPhone", handheld), ("PJE110", handheld)]:
             with self.subTest(target=target):
                 replay = Mock(target=target)
                 replay.ready.return_value = ((0, {}, 0, 1000), {"width": 640, "height": 360}, [])

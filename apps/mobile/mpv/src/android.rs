@@ -63,7 +63,7 @@ impl Target {
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_io_github_giligili_lab_MpvPlayer_open(
+extern "system" fn Java_io_github_giligili_MpvPlayer_open(
     mut env: JNIEnv,
     _: JClass,
     surface: JObject,
@@ -88,7 +88,7 @@ extern "system" fn Java_io_github_giligili_lab_MpvPlayer_open(
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_io_github_giligili_lab_MpvPlayer_control(
+extern "system" fn Java_io_github_giligili_MpvPlayer_control(
     _: JNIEnv,
     _: JClass,
     id: jlong,
@@ -99,7 +99,7 @@ extern "system" fn Java_io_github_giligili_lab_MpvPlayer_control(
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_io_github_giligili_lab_MpvPlayer_poll(
+extern "system" fn Java_io_github_giligili_MpvPlayer_poll(
     env: JNIEnv,
     _: JClass,
     id: jlong,

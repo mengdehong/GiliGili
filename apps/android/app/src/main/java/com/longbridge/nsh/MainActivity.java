@@ -14,17 +14,17 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.WindowInsetsController;
 import android.widget.EditText;
-import io.github.giligili.lab.VideoSurface;
-import io.github.giligili.lab.VideoCodecs;
-import io.github.giligili.lab.ListeningService;
-import io.github.giligili.lab.WindowRotation;
-import io.github.giligili.lab.CredentialStore;
-import io.github.giligili.lab.LabPictureInPicture;
+import io.github.giligili.VideoSurface;
+import io.github.giligili.VideoCodecs;
+import io.github.giligili.ListeningService;
+import io.github.giligili.WindowRotation;
+import io.github.giligili.CredentialStore;
+import io.github.giligili.PlayerPictureInPicture;
 import java.io.File;
 import java.util.HashMap;
 import java.util.Map;
 
-public final class LabActivity extends Activity {
+public final class MainActivity extends Activity {
     private static native void prepareStorage(String files, String cache);
     private NshView app;
     private boolean fullscreen;
@@ -33,7 +33,7 @@ public final class LabActivity extends Activity {
     private boolean rightDown;
     private int confirmDown = KeyEvent.KEYCODE_UNKNOWN;
     private int secureGeneration;
-    private LabPictureInPicture pip;
+    private PlayerPictureInPicture pip;
     private HomeLaunch launchTiming;
     private boolean retainedView;
     private boolean envPulled;
@@ -45,7 +45,7 @@ public final class LabActivity extends Activity {
         }
         super.onCreate(state);
         VideoSurface.install(getApplication());
-        pip = new LabPictureInPicture(this, mode -> { if (app != null) app.send("lab.pipMode", mode); });
+        pip = new PlayerPictureInPicture(this, mode -> { if (app != null) app.send("giligili.pipMode", mode); });
         DevActivity.edgeToEdge(this);
         rotation = new WindowRotation(this, state);
         Object retained = getLastNonConfigurationInstance();
@@ -152,22 +152,22 @@ public final class LabActivity extends Activity {
         if (starting) {
             // NshView queues events until the app starts. A retained engine
             // keeps its launch configuration and receives rotation updates.
-            app.send("lab.environment", environmentPayload());
+            app.send("giligili.environment", environmentPayload());
         }
         // Always serve pull requests even when reattaching a retained NshView so
         // bootstrap cannot stall if the initial push arrived across a wake/config change.
-        app.handle("lab.getEnvironment", (ignored, reply) -> {
+        app.handle("giligili.getEnvironment", (ignored, reply) -> {
             envPulled = true;
             reply.resolve(environmentPayload());
         });
-        app.handle("lab.homeVisible", (value, reply) -> {
+        app.handle("giligili.homeVisible", (value, reply) -> {
             if (launchTiming != null && app != null) launchTiming.visible(this, app, value);
         });
-        app.handle("lab.codecs", (ignored, reply) -> {
-            Thread t = new Thread(() -> reply.resolve(VideoCodecs.discover()), "lab-codecs");
+        app.handle("giligili.codecs", (ignored, reply) -> {
+            Thread t = new Thread(() -> reply.resolve(VideoCodecs.discover()), "giligili-codecs");
             t.start();
         });
-        app.handle("lab.secure", (value, reply) -> {
+        app.handle("giligili.secure", (value, reply) -> {
             boolean secure = Boolean.TRUE.equals(value);
             int flag = WindowManager.LayoutParams.FLAG_SECURE;
             int generation = ++secureGeneration;
@@ -189,13 +189,13 @@ public final class LabActivity extends Activity {
                 reply.resolve(true);
             }
         });
-        app.handle("lab.fullscreen", (value, reply) -> setFullscreen(Boolean.TRUE.equals(value)));
-        app.handle("lab.rotate", (value, reply) -> {
+        app.handle("giligili.fullscreen", (value, reply) -> setFullscreen(Boolean.TRUE.equals(value)));
+        app.handle("giligili.rotate", (value, reply) -> {
             String mode = Boolean.TRUE.equals(value) ? "toggle" : value instanceof String s ? s : null;
             reply.resolve(fullscreen && mode != null && rotation.request(mode));
         });
-        app.handle("lab.pip", (value, reply) -> reply.resolve(Boolean.TRUE.equals(value) && pip.request()));
-        app.handle("lab.finish", (ignored, reply) -> finish());
+        app.handle("giligili.pip", (value, reply) -> reply.resolve(Boolean.TRUE.equals(value) && pip.request()));
+        app.handle("giligili.finish", (ignored, reply) -> finish());
     }
 
     private void nudgeLaunchFrame(String reason, boolean alwaysNudge) {
@@ -227,7 +227,7 @@ public final class LabActivity extends Activity {
         if (!allowed) rotation.release();
         if (canRotate == null || canRotate != allowed) {
             canRotate = allowed;
-            app.send("lab.canRotate", allowed);
+            app.send("giligili.canRotate", allowed);
         }
     }
 
@@ -248,7 +248,7 @@ public final class LabActivity extends Activity {
         } else if (app != null) {
             rightDown = false;
             confirmDown = KeyEvent.KEYCODE_UNKNOWN;
-            app.send("lab.keyUp", "cancel");
+            app.send("giligili.keyUp", "cancel");
         }
     }
 
@@ -256,12 +256,12 @@ public final class LabActivity extends Activity {
         if (confirmDown != KeyEvent.KEYCODE_UNKNOWN && e.getKeyCode() == confirmDown
                 && e.getAction() == KeyEvent.ACTION_UP) {
             confirmDown = KeyEvent.KEYCODE_UNKNOWN;
-            if (app != null) app.send("lab.keyUp", e.isCanceled() ? "cancel" : "ok");
+            if (app != null) app.send("giligili.keyUp", e.isCanceled() ? "cancel" : "ok");
             return true;
         }
         if (rightDown && e.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT && e.getAction() == KeyEvent.ACTION_UP) {
             rightDown = false;
-            if (app != null) app.send("lab.keyUp", e.isCanceled() ? "cancel" : "right");
+            if (app != null) app.send("giligili.keyUp", e.isCanceled() ? "cancel" : "right");
             return true;
         }
         if (isInPictureInPictureMode()) return super.dispatchKeyEvent(e);
@@ -271,8 +271,8 @@ public final class LabActivity extends Activity {
             String chord = Keyboard.chord(e);
             if (chord != null) {
                 if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
-                    if ("alt-left".equals(chord)) app.send("lab.key", "back");
-                    else app.send("lab.shortcut", chord);
+                    if ("alt-left".equals(chord)) app.send("giligili.key", "back");
+                    else app.send("giligili.shortcut", chord);
                 }
                 return true;
             }
@@ -319,7 +319,7 @@ public final class LabActivity extends Activity {
                 if (e.getRepeatCount() != 0 && !rightDown) return true;
                 rightDown = true;
             }
-            app.send("lab.key", key);
+            app.send("giligili.key", key);
         }
         return true;
     }

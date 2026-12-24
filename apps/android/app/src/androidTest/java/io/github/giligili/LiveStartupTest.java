@@ -1,4 +1,4 @@
-package io.github.giligili.lab;
+package io.github.giligili;
 
 import android.app.Activity;
 import android.app.Application;
@@ -73,7 +73,7 @@ final class LiveStartupTest {
             boolean ended = failed.await(25, TimeUnit.SECONDS);
             long elapsed = SystemClock.elapsedRealtime() - start;
             long switched = retryAt.get() == null ? -1 : retryAt.get() - start;
-            android.util.Log.i("LabStartupTest", "retryMs=" + switched + " waitMs=" + elapsed + " ended=" + ended);
+            android.util.Log.i("GiliGiliStartupTest", "retryMs=" + switched + " waitMs=" + elapsed + " ended=" + ended);
             if (!ended || switched < 9500 || switched > 13000 || elapsed < 19000 || elapsed > 24000) {
                 throw new AssertionError("missing live startup deadline");
             }

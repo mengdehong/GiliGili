@@ -23,5 +23,5 @@ ui-nsh-widgets = { path = "widgets" }
 
 [dev-dependencies]
 nsh-testing.workspace = true
-nsh-engine = { path = "../../.lab/build/sources/nsh-runtime/crates/nsh-engine", default-features = false }
+nsh-engine = { path = "../../.mobile/build/sources/nsh-runtime/crates/nsh-engine", default-features = false }
 tempfile.workspace = true

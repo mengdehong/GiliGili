@@ -36,7 +36,7 @@ fn narrow_tablet_separates_catalogs_from_home_and_tracks_workspace_history() -> 
         ("secondary-4", "id:rail-anime"),
         ("secondary-5", "id:rail-film"),
     ] {
-        ui.send_host_event("lab.shortcut", json!(shortcut))?;
+        ui.send_host_event("giligili.shortcut", json!(shortcut))?;
         assert!(ui.screen().accessibility_state(page)?.selected);
         assert!(ui.screen().id("id:home-tab-0").is_err());
         expect(&mut ui, "id:channel-option-0")?;

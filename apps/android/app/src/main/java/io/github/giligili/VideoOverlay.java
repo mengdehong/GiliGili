@@ -1,4 +1,4 @@
-package io.github.giligili.lab;
+package io.github.giligili;
 
 import android.content.Context;
 import android.content.res.Configuration;
@@ -66,7 +66,7 @@ public final class VideoOverlay extends ViewGroup {
                 Thread thread = new Thread(() -> {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
                     task.run();
-                }, "lab-overlay");
+                }, "giligili-overlay");
                 thread.setDaemon(true);
                 return thread;
             }, new ThreadPoolExecutor.DiscardOldestPolicy());

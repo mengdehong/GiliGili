@@ -1,4 +1,4 @@
-package io.github.giligili.lab;
+package io.github.giligili;
 
 import android.app.Activity;
 import android.app.Instrumentation;
@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** A real paused decoder in the lab's empty test activity. Read only four
+/** A real paused decoder in the app's empty test activity. Read only four
  * pixels of the synthetic movie. No screenshots are stored or transmitted. */
 @UnstableApi
 final class PictureTest {
@@ -41,7 +41,7 @@ final class PictureTest {
     }
 
     private void play() throws Exception {
-        var root = host.getFilesDir().toPath().resolve("nsh-lab");
+        var root = host.getFilesDir().toPath().resolve("giligili");
         Files.createDirectories(root);
         var sample = Files.createTempFile(root, "orientation-", ".mp4");
         try {

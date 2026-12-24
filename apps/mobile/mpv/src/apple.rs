@@ -27,7 +27,7 @@ pub(super) fn validate(mpv: &Mpv) -> Result<(), String> {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn lab_mpv_open(layer: i64, request: *const c_char) -> i64 {
+unsafe extern "C" fn giligili_mpv_open(layer: i64, request: *const c_char) -> i64 {
     if layer == 0 || request.is_null() {
         return 0;
     }
@@ -39,12 +39,12 @@ unsafe extern "C" fn lab_mpv_open(layer: i64, request: *const c_char) -> i64 {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn lab_mpv_control(id: i64, command: i32, value: i64) {
+extern "C" fn giligili_mpv_control(id: i64, command: i32, value: i64) {
     control(id, command, value);
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn lab_mpv_poll(id: i64) -> *mut c_char {
+extern "C" fn giligili_mpv_poll(id: i64) -> *mut c_char {
     poll(id)
         .and_then(|value| CString::new(value).ok())
         .map(CString::into_raw)
@@ -52,7 +52,7 @@ extern "C" fn lab_mpv_poll(id: i64) -> *mut c_char {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn lab_mpv_free(value: *mut c_char) {
+unsafe extern "C" fn giligili_mpv_free(value: *mut c_char) {
     if !value.is_null() {
         drop(unsafe { CString::from_raw(value) });
     }

@@ -14,7 +14,7 @@ fn dismiss(b: Browser) -> impl Fn() + Copy {
         close();
         true
     });
-    on_host_event("lab.key", move |e| {
+    on_host_event("giligili.key", move |e| {
         if e.as_str() == Some("back") {
             close()
         }

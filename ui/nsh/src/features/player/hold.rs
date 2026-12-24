@@ -71,7 +71,7 @@ impl Hold {
 
 impl Player {
     pub(super) fn listen_for_release(self) {
-        on_host_event("lab.keyUp", move |value| match value.as_str() {
+        on_host_event("giligili.keyUp", move |value| match value.as_str() {
             Some("right") => {
                 let before = self.hold.state.get_untracked();
                 if matches!(before, State::Waiting | State::Key(_)) {

@@ -1003,7 +1003,7 @@ mod tests {
                     );
                 }
             });
-            on_host_event("lab.key", move |e| {
+            on_host_event("giligili.key", move |e| {
                 if b.sheet.get_untracked().is_none() {
                     b.key(e.as_str().unwrap())
                 }
@@ -1024,9 +1024,9 @@ mod tests {
     fn tablet_directory_reflows_and_keeps_selection_and_content() -> Result<(), String> {
         let private = tempfile::tempdir().unwrap();
         let root = windowed_root::<FavoritesPage>()
-            .app_id("io.github.giligili.lab.favorites")
+            .app_id("io.github.giligili.favorites")
             .capabilities_json(
-                r#"{"host":["lab.environment","lab.getEnvironment","lab.key","lab.codecs"]}"#,
+                r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.codecs"]}"#,
             );
         let mut cfg = EngineConfig::new(root);
         cfg.environment.os = Os::Android;
@@ -1036,11 +1036,11 @@ mod tests {
         };
         cfg.support_dir = Some(private.path().join("runtime"));
         cfg.data_dir = Some(private.path().join("state"));
-        cfg.host.send("lab.environment",json!({"tv":false,"smallest_width_dp":800,"secure_storage":false,
+        cfg.host.send("giligili.environment",json!({"tv":false,"smallest_width_dp":800,"secure_storage":false,
             "files":crate::fixture_storage().join("files"), "cache":crate::fixture_storage().join("cache")
         })).unwrap();
         cfg.host
-            .handle("lab.codecs", |call| call.resolve(json!(["video/avc"])));
+            .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
         let mut ui = Headless::start(cfg).unwrap();
         ui.first_render()?;
         ui.wait_for("id:favorites-entry-1")?;
@@ -1074,34 +1074,34 @@ mod tests {
         ui.wait_for("text:移出收藏夹")?;
         for (operation, steps) in [("复制", 0), ("移动", 1)] {
             for _ in 0..steps {
-                ui.send_host_event("lab.key", json!("down"))?;
+                ui.send_host_event("giligili.key", json!("down"))?;
             }
-            ui.send_host_event("lab.key", json!("ok"))?;
-            ui.send_host_event("lab.key", json!("ok"))?;
+            ui.send_host_event("giligili.key", json!("ok"))?;
+            ui.send_host_event("giligili.key", json!("ok"))?;
             ui.wait_for(&format!("text:将 8 项{operation}到「目标收藏夹」？"))?;
-            ui.send_host_event("lab.key", json!("back"))?;
+            ui.send_host_event("giligili.key", json!("back"))?;
         }
         for key in ["down", "down", "ok"] {
-            ui.send_host_event("lab.key", json!(key))?;
+            ui.send_host_event("giligili.key", json!(key))?;
         }
         ui.wait_for("text:取消")?;
-        ui.send_host_event("lab.key", json!("back"))?;
-        ui.send_host_event("lab.key", json!("back"))?;
+        ui.send_host_event("giligili.key", json!("back"))?;
+        ui.send_host_event("giligili.key", json!("back"))?;
         ui.press("id:favorite-done")?;
         ui.press("id:new-folder")?;
         ui.wait_for("id:folder-title")?;
         assert!(ui.screen().accessibility_state("id:save-folder")?.disabled);
         ui.type_text("id:folder-title", "测试收藏夹")?;
         assert!(!ui.screen().accessibility_state("id:save-folder")?.disabled);
-        ui.send_host_event("lab.key", json!("back"))?;
+        ui.send_host_event("giligili.key", json!("back"))?;
         ui.press("id:edit-folder")?;
         ui.wait_for("id:folder-public")?;
         assert!(ui.screen().accessibility_state("id:folder-title")?.disabled);
-        ui.send_host_event("lab.key", json!("back"))?;
+        ui.send_host_event("giligili.key", json!("back"))?;
         ui.press("id:favorite-order")?;
         ui.wait_for("text:最近投稿")?;
         assert!(ui.shows("最多播放") && ui.shows("倒序"));
-        ui.send_host_event("lab.key", json!("back"))?;
+        ui.send_host_event("giligili.key", json!("back"))?;
         ui.press("id:favorites-entry-3")?;
         ui.wait_for("text:测试合集")?;
         assert!(
@@ -1120,7 +1120,7 @@ mod tests {
         ui.press("id:favorites-toggle")?;
         ui.wait_for("id:favorites-close")?;
         assert!(ui.shows("测试合集"));
-        ui.send_host_event("lab.key", json!("back"))?;
+        ui.send_host_event("giligili.key", json!("back"))?;
         assert!(ui.screen().id("id:favorites-directory").is_err());
         ui.press("id:favorites-toggle")?;
         ui.press("id:favorites-entry-1")?;

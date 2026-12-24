@@ -2,24 +2,24 @@ import UIKit
 @preconcurrency import AVFoundation
 import CoreText
 
-private struct LabVideoViewport: Equatable, Sendable {
+private struct GiliGiliVideoViewport: Equatable, Sendable {
     let rect: CGRect
     let transform: CGAffineTransform
 }
 
 @MainActor
-final class LabVideoOverlay: UIView {
-    private let preparation = LabOverlayPreparation()
+final class GiliGiliVideoOverlay: UIView {
+    private let preparation = GiliGiliOverlayPreparation()
     private var task: Task<Void, Never>?
     private var maskTask: Task<Void, Never>?
     private var subjectKey: Int64 = 0
-    private var viewport = LabVideoViewport(rect: CGRect(x: 0, y: 0, width: 1, height: 1), transform: .identity)
+    private var viewport = GiliGiliVideoViewport(rect: CGRect(x: 0, y: 0, width: 1, height: 1), transform: .identity)
     private var subjectChanges: [Int: [Double]] = [:]
     private var generation = 0
     private var lastJSON = ""
     private var preparedSize = CGSize.zero
     private var preparedScale: CGFloat = 0
-    private var layout: LabOverlayLayout?
+    private var layout: GiliGiliOverlayLayout?
     private var sessionID: Int64 = -1
     private var player: AVPlayer?
     private weak var mpv: MpvPlayback?
@@ -31,15 +31,15 @@ final class LabVideoOverlay: UIView {
     private var subtitlesEnabled = true
     private var disposed = false
     private var displayLink: CADisplayLink?
-    private lazy var displayTarget = LabOverlayDisplayTarget(self)
+    private lazy var displayTarget = GiliGiliOverlayDisplayTarget(self)
     private var boundary: Any?
     private var boundaryTime = Double.infinity
     private var boundaryRevision = 0
     private var nextChange = Double.infinity
     private var lastPosition = 0.0
-    private var visible: [Int: LabOverlayGlyphLayer] = [:]
-    private var moving: [LabOverlayComment] = []
-    private var subtitle: LabOverlayGlyphLayer?
+    private var visible: [Int: GiliGiliOverlayGlyphLayer] = [:]
+    private var moving: [GiliGiliOverlayComment] = []
+    private var subtitle: GiliGiliOverlayGlyphLayer?
     private var subtitleIndex: Int?
     private var placement = "bottom"
     private var controlsTop: CGFloat = 0
@@ -73,7 +73,7 @@ final class LabVideoOverlay: UIView {
     }
 
     func setViewport(_ rect: CGRect, transform: CGAffineTransform) {
-        let next = LabVideoViewport(rect: rect, transform: transform)
+        let next = GiliGiliVideoViewport(rect: rect, transform: transform)
         guard !disposed, viewport != next else { return }
         viewport = next
         guard subjectKey != 0 else { return }
@@ -254,7 +254,7 @@ final class LabVideoOverlay: UIView {
         let now = position()
         lastPosition = now
         nextChange = .infinity
-        var cue: LabOverlayCue?
+        var cue: GiliGiliOverlayCue?
         var cueIndex: Int?
         if subtitlesEnabled {
             for (index, candidate) in layout.subtitles.enumerated() {
@@ -283,7 +283,7 @@ final class LabVideoOverlay: UIView {
                                    width: cue.glyph.width, height: height)
             if subtitleIndex != cueIndex {
                 subtitle?.removeFromSuperlayer()
-                let layer = LabOverlayGlyphLayer(cue.glyph, subtitle: true, scale: preparedScale)
+                let layer = GiliGiliOverlayGlyphLayer(cue.glyph, subtitle: true, scale: preparedScale)
                 self.layer.addSublayer(layer)
                 subtitle = layer
                 subtitleIndex = cueIndex
@@ -311,10 +311,10 @@ final class LabVideoOverlay: UIView {
                 guard keep.count < 64, bytes + cost <= 16 * 1024 * 1024 else { continue }
                 bytes += cost
                 keep.insert(comment.id)
-                let layer: LabOverlayGlyphLayer
+                let layer: GiliGiliOverlayGlyphLayer
                 if let existing = visible[comment.id] { layer = existing }
                 else {
-                    layer = LabOverlayGlyphLayer(comment.glyph, subtitle: false, scale: preparedScale)
+                    layer = GiliGiliOverlayGlyphLayer(comment.glyph, subtitle: false, scale: preparedScale)
                     self.layer.insertSublayer(layer, below: subtitle)
                     visible[comment.id] = layer
                 }
@@ -354,7 +354,7 @@ final class LabVideoOverlay: UIView {
             if let boundary, let player { player.removeTimeObserver(boundary); self.boundary = nil; boundaryRevision += 1 }
             boundaryTime = .infinity
             if displayLink == nil {
-                let link = CADisplayLink(target: displayTarget, selector: #selector(LabOverlayDisplayTarget.tick(_:)))
+                let link = CADisplayLink(target: displayTarget, selector: #selector(GiliGiliOverlayDisplayTarget.tick(_:)))
                 link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
                 link.add(to: .main, forMode: .common)
                 displayLink = link
@@ -407,21 +407,21 @@ final class LabVideoOverlay: UIView {
 }
 
 @MainActor
-private final class LabOverlayDisplayTarget: NSObject {
-    weak var overlay: LabVideoOverlay?
-    init(_ overlay: LabVideoOverlay) { self.overlay = overlay }
+private final class GiliGiliOverlayDisplayTarget: NSObject {
+    weak var overlay: GiliGiliVideoOverlay?
+    init(_ overlay: GiliGiliVideoOverlay) { self.overlay = overlay }
     @objc func tick(_ link: CADisplayLink) { overlay?.frameTick() }
 }
 
-private struct LabOverlayTextLine {
+private struct GiliGiliOverlayTextLine {
     let line: CTLine
     let outline: CTLine
     let width: CGFloat
     let ascent: CGFloat
 }
 
-private struct LabOverlayGlyph {
-    let lines: [LabOverlayTextLine]
+private struct GiliGiliOverlayGlyph {
+    let lines: [GiliGiliOverlayTextLine]
     let width: CGFloat
     let height: CGFloat
     let lineHeight: CGFloat
@@ -429,14 +429,14 @@ private struct LabOverlayGlyph {
     let hasOutline: Bool
 }
 
-private struct LabOverlayComment {
+private struct GiliGiliOverlayComment {
     let id: Int
     let start: Double
     let end: Double
     let y: CGFloat
     let left: CGFloat
     let velocity: CGFloat
-    let glyph: LabOverlayGlyph
+    let glyph: GiliGiliOverlayGlyph
 
     func frame(now: Double) -> CGRect {
         let x = left + CGFloat(now - start) * velocity
@@ -444,21 +444,21 @@ private struct LabOverlayComment {
     }
 }
 
-private struct LabOverlayCue {
+private struct GiliGiliOverlayCue {
     let start: Double
     let end: Double
-    let glyph: LabOverlayGlyph
+    let glyph: GiliGiliOverlayGlyph
 }
 
-private struct LabOverlayLayout: @unchecked Sendable {
+private struct GiliGiliOverlayLayout: @unchecked Sendable {
     let id: Int64
     let opacity: Float
-    let comments: [LabOverlayComment]
-    let subtitles: [LabOverlayCue]
+    let comments: [GiliGiliOverlayComment]
+    let subtitles: [GiliGiliOverlayCue]
     let captionMargin: CGFloat
 }
 
-private actor LabOverlayPreparation {
+private actor GiliGiliOverlayPreparation {
     private struct Style: Decodable {
         let scale, weight, lineHeight, outline, area, opacity, scrollMs, fixedMs: Int
         let fixedSpeed, massive: Bool
@@ -515,7 +515,7 @@ private actor LabOverlayPreparation {
 
     // V4 in apps/mobile/overlay/src/subjects.rs transforms the visible rectangle into source coordinates.
     // Only the comments crossing the subject need a list of opacity changes.
-    func occlusions(_ layout: LabOverlayLayout, size: CGSize, key: Int64, crop: LabVideoViewport) -> [Int: [Double]] {
+    func occlusions(_ layout: GiliGiliOverlayLayout, size: CGSize, key: Int64, crop: GiliGiliVideoViewport) -> [Int: [Double]] {
         guard key > 0, !layout.comments.isEmpty, size.width > 0, size.height > 0, !Task.isCancelled else { return [:] }
         let header = 10
         var batch = [Double](repeating: 0, count: header + layout.comments.count * 32)
@@ -539,7 +539,7 @@ private actor LabOverlayPreparation {
             batch[offset + 5] = Double(item.y / size.height)
             batch[offset + 6] = Double((item.y + item.glyph.height) / size.height)
         }
-        let valid = batch.withUnsafeMutableBufferPointer { lab_plan_comments($0.baseAddress, $0.count) }
+        let valid = batch.withUnsafeMutableBufferPointer { giligili_plan_comments($0.baseAddress, $0.count) }
         guard valid != 0, !Task.isCancelled else { return [:] }
         var result: [Int: [Double]] = [:]
         for (index, item) in layout.comments.enumerated() {
@@ -550,7 +550,7 @@ private actor LabOverlayPreparation {
         return result
     }
 
-    func prepare(_ json: String, size: CGSize) throws -> LabOverlayLayout {
+    func prepare(_ json: String, size: CGSize) throws -> GiliGiliOverlayLayout {
         try Task.checkCancellation()
         let timeline: Timeline
         if json == cachedJSON, let cachedTimeline { timeline = cachedTimeline }
@@ -587,22 +587,22 @@ private actor LabOverlayPreparation {
         let margin = size.height * CGFloat(max(0, min(15, caption?.bottomMargin ?? 0))) / 100
         let background = CGFloat(max(0, min(100, caption?.opacity ?? 70))) / 100
         let outline = 7.0 * Double(max(0, min(4, caption?.outline ?? 1)))
-        var subtitles: [LabOverlayCue] = []
+        var subtitles: [GiliGiliOverlayCue] = []
         for cue in timeline.subtitles.sorted(by: { $0.startMs < $1.startMs }) {
             try Task.checkCancellation()
             guard cue.endMs > max(0, cue.startMs), !cue.text.isEmpty else { continue }
             let glyph = makeGlyph(String(cue.text.prefix(1000)), font: subtitleFont, color: 0xffffff,
                                   width: size.width * (1 - 2 * side), multiline: true, stroke: outline, background: background)
-            subtitles.append(LabOverlayCue(start: Double(max(0, cue.startMs)), end: Double(cue.endMs), glyph: glyph))
+            subtitles.append(GiliGiliOverlayCue(start: Double(max(0, cue.startMs)), end: Double(cue.endMs), glyph: glyph))
         }
         let comments = try prepareComments(timeline, font: font, size: size,
             captionHeight: subtitles.map(\.glyph.height).max().map { $0 + margin } ?? 0)
         let opacity = Float(max(0, min(100, style?.opacity ?? 100))) / 100
-        return LabOverlayLayout(id: timeline.id, opacity: opacity, comments: comments, subtitles: subtitles, captionMargin: margin)
+        return GiliGiliOverlayLayout(id: timeline.id, opacity: opacity, comments: comments, subtitles: subtitles, captionMargin: margin)
     }
 
     private func prepareComments(_ timeline: Timeline, font: CTFont, size: CGSize,
-                                 captionHeight: CGFloat) throws -> [LabOverlayComment] {
+                                 captionHeight: CGFloat) throws -> [GiliGiliOverlayComment] {
         let style = timeline.style
         if timeline.danmaku.isEmpty || style?.opacity == 0 { return [] }
         let fontSize = CTFontGetSize(font)
@@ -615,7 +615,7 @@ private actor LabOverlayPreparation {
             Double(style?.scrollMs ?? 7000), Double(style?.fixedMs ?? 4000),
             style?.fixedSpeed == true ? 1 : 0, style?.massive == true ? 1 : 0]
         batch.reserveCapacity(8 + timeline.danmaku.count * 4)
-        var measured: [(start: Double, glyph: LabOverlayGlyph)] = []
+        var measured: [(start: Double, glyph: GiliGiliOverlayGlyph)] = []
         let ordered = timeline.danmaku.enumerated().sorted {
             ($0.element.timeMs, $0.offset) < ($1.element.timeMs, $1.offset)
         }
@@ -640,20 +640,20 @@ private actor LabOverlayPreparation {
             measured.append((Double(comment.timeMs), glyph))
         }
         try Task.checkCancellation()
-        let valid = batch.withUnsafeMutableBufferPointer { lab_plan_comments($0.baseAddress, $0.count) }
+        let valid = batch.withUnsafeMutableBufferPointer { giligili_plan_comments($0.baseAddress, $0.count) }
         guard valid != 0 else { return [] }
-        var comments: [LabOverlayComment] = []
+        var comments: [GiliGiliOverlayComment] = []
         for (index, item) in measured.enumerated() {
             let i = 8 + index * 4
             guard batch[i + 1] >= 0 else { continue }
-            comments.append(LabOverlayComment(id: index, start: item.start, end: item.start + batch[i + 3],
+            comments.append(GiliGiliOverlayComment(id: index, start: item.start, end: item.start + batch[i + 3],
                 y: CGFloat(batch[i + 1]), left: CGFloat(batch[i]), velocity: CGFloat(batch[i + 2]), glyph: item.glyph))
         }
         return comments
     }
 
     private func makeGlyph(_ text: String, font: CTFont, color: UInt32, width: CGFloat,
-                           multiline: Bool, stroke: Double = 7, background: CGFloat = 0) -> LabOverlayGlyph {
+                           multiline: Bool, stroke: Double = 7, background: CGFloat = 0) -> GiliGiliOverlayGlyph {
         let ink = CGColor(red: CGFloat((color >> 16) & 255) / 255, green: CGFloat((color >> 8) & 255) / 255,
                           blue: CGFloat(color & 255) / 255, alpha: 1)
         let attributes: [NSAttributedString.Key: Any] = [
@@ -667,7 +667,7 @@ private actor LabOverlayPreparation {
         let outline = CTTypesetterCreateWithAttributedString(NSAttributedString(string: text, attributes: contour) as CFAttributedString)
         let attributed = NSAttributedString(string: text, attributes: attributes)
         let typesetter = CTTypesetterCreateWithAttributedString(attributed as CFAttributedString)
-        var result: [LabOverlayTextLine] = []
+        var result: [GiliGiliOverlayTextLine] = []
         var offset = 0
         repeat {
             let count = multiline ? CTTypesetterSuggestLineBreak(typesetter, offset, Double(width)) : attributed.length
@@ -681,21 +681,21 @@ private actor LabOverlayPreparation {
             let line = makeLine(typesetter, attributes)
             var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
             let measured = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
-            result.append(LabOverlayTextLine(line: line, outline: makeLine(outline, contour), width: min(width, max(1, measured)), ascent: ascent))
+            result.append(GiliGiliOverlayTextLine(line: line, outline: makeLine(outline, contour), width: min(width, max(1, measured)), ascent: ascent))
             offset += count
         } while multiline && offset < attributed.length && result.count < 3
         let lineHeight = ceil(CTFontGetSize(font) * 1.35)
-        return LabOverlayGlyph(lines: result, width: ceil((result.map(\.width).max() ?? 1) + 16),
+        return GiliGiliOverlayGlyph(lines: result, width: ceil((result.map(\.width).max() ?? 1) + 16),
                                height: lineHeight * CGFloat(max(1, result.count)) + 8, lineHeight: lineHeight,
                                backgroundOpacity: background, hasOutline: stroke > 0)
     }
 }
 
-private final class LabOverlayGlyphLayer: CALayer {
-    private let glyph: LabOverlayGlyph?
+private final class GiliGiliOverlayGlyphLayer: CALayer {
+    private let glyph: GiliGiliOverlayGlyph?
     private let subtitle: Bool
 
-    init(_ glyph: LabOverlayGlyph, subtitle: Bool, scale: CGFloat) {
+    init(_ glyph: GiliGiliOverlayGlyph, subtitle: Bool, scale: CGFloat) {
         self.glyph = glyph
         self.subtitle = subtitle
         super.init()
@@ -705,7 +705,7 @@ private final class LabOverlayGlyphLayer: CALayer {
         setNeedsDisplay()
     }
     override init(layer: Any) {
-        let original = layer as? LabOverlayGlyphLayer
+        let original = layer as? GiliGiliOverlayGlyphLayer
         glyph = original?.glyph
         subtitle = original?.subtitle ?? false
         super.init(layer: layer)

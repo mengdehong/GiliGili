@@ -15,7 +15,7 @@ const GLOBAL_LIMIT: u64 = 8192;
 const CARD_LIMIT: usize = 12 * 1024;
 const PAGE_SIZE: usize = 40;
 const SCHEMA: &str = "
-    CREATE TABLE IF NOT EXISTS lab_saved_videos (
+    CREATE TABLE IF NOT EXISTS saved_videos (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         mid TEXT REFERENCES accounts(mid) ON DELETE CASCADE,
         bvid TEXT NOT NULL,
@@ -23,10 +23,10 @@ const SCHEMA: &str = "
         title TEXT NOT NULL,
         owner TEXT NOT NULL
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS lab_saved_identity_video
-        ON lab_saved_videos(ifnull(mid, ''), bvid);
-    CREATE INDEX IF NOT EXISTS lab_saved_identity_sequence
-        ON lab_saved_videos(mid, seq DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS saved_identity_video
+        ON saved_videos(ifnull(mid, ''), bvid);
+    CREATE INDEX IF NOT EXISTS saved_identity_sequence
+        ON saved_videos(mid, seq DESC);
 ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,7 +87,7 @@ impl Shelf {
         let transaction = self.store.connection.unchecked_transaction()?;
         let identity = selected(&transaction)?;
         let exists = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM lab_saved_videos WHERE mid IS ?1 AND bvid = ?2)",
+            "SELECT EXISTS(SELECT 1 FROM saved_videos WHERE mid IS ?1 AND bvid = ?2)",
             params![saved_mid(identity), bvid.as_str()],
             |row| row.get(0),
         )?;
@@ -102,7 +102,7 @@ impl Shelf {
         let needle = keyword.trim().to_lowercase();
         let mut raw = {
             let mut statement = transaction.prepare(
-                "SELECT seq, bvid, card FROM lab_saved_videos
+                "SELECT seq, bvid, card FROM saved_videos
                  WHERE mid IS ?1 AND (?2 IS NULL OR seq < ?2)
                    AND (?3 = '' OR instr(title, ?3) > 0 OR instr(owner, ?3) > 0)
                  ORDER BY seq DESC LIMIT 41",
@@ -144,7 +144,7 @@ impl Shelf {
         let mid = saved_mid(identity);
         if !save {
             transaction.execute(
-                "DELETE FROM lab_saved_videos WHERE mid IS ?1 AND bvid = ?2",
+                "DELETE FROM saved_videos WHERE mid IS ?1 AND bvid = ?2",
                 params![mid, card.bvid.as_str()],
             )?;
         } else {
@@ -154,29 +154,29 @@ impl Shelf {
             }
             let existing: Option<u64> = transaction
                 .query_row(
-                    "SELECT seq FROM lab_saved_videos WHERE mid IS ?1 AND bvid = ?2",
+                    "SELECT seq FROM saved_videos WHERE mid IS ?1 AND bvid = ?2",
                     params![mid, card.bvid.as_str()],
                     |row| row.get(0),
                 )
                 .optional()?;
             if let Some(sequence) = existing {
                 transaction.execute(
-                    "UPDATE lab_saved_videos SET card = ?1, title = ?2, owner = ?3 WHERE seq = ?4",
+                    "UPDATE saved_videos SET card = ?1, title = ?2, owner = ?3 WHERE seq = ?4",
                     params![json, card.title.to_lowercase(), card.owner.to_lowercase(), sequence],
                 )?;
             } else {
                 let own: u64 = transaction.query_row(
-                    "SELECT count(*) FROM lab_saved_videos WHERE mid IS ?1",
+                    "SELECT count(*) FROM saved_videos WHERE mid IS ?1",
                     [&mid],
                     |row| row.get(0),
                 )?;
                 let global: u64 =
                     transaction
-                        .query_row("SELECT count(*) FROM lab_saved_videos", [], |row| row.get(0))?;
+                        .query_row("SELECT count(*) FROM saved_videos", [], |row| row.get(0))?;
                 if own >= PERSONAL_LIMIT || global >= GLOBAL_LIMIT {
                     return Err(Error::Full);
                 }
-                transaction.execute("INSERT INTO lab_saved_videos(mid, bvid, card, title, owner) VALUES (?1, ?2, ?3, ?4, ?5)",
+                transaction.execute("INSERT INTO saved_videos(mid, bvid, card, title, owner) VALUES (?1, ?2, ?3, ?4, ?5)",
                     params![mid, card.bvid.as_str(), json, card.title.to_lowercase(), card.owner.to_lowercase()])?;
             }
         }
@@ -261,7 +261,7 @@ mod tests {
         let remaining: u64 = shelf
             .store
             .connection
-            .query_row("SELECT count(*) FROM lab_saved_videos WHERE mid = '1'", [], |row| row.get(0))
+            .query_row("SELECT count(*) FROM saved_videos WHERE mid = '1'", [], |row| row.get(0))
             .unwrap();
         assert_eq!(remaining, 0);
         accounts.switch(Purpose::Main, Identity::Guest).unwrap();
@@ -339,7 +339,7 @@ mod tests {
         {
             let mut insert = transaction
                 .prepare(
-                    "INSERT INTO lab_saved_videos(mid,bvid,card,title,owner) VALUES (?1,?2,?3,?4,?5)",
+                    "INSERT INTO saved_videos(mid,bvid,card,title,owner) VALUES (?1,?2,?3,?4,?5)",
                 )
                 .unwrap();
             for i in 0..GLOBAL_LIMIT {

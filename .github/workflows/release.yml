@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   android:
-    name: Android / ${{ inputs.android_abi }} (Lab)
+    name: Android / ${{ inputs.android_abi }}
     if: >-
       inputs.target == 'android' || inputs.target == 'mobile' || inputs.target == 'all' ||
       (inputs.target == 'auto' && github.ref_name == 'feat/nsh-mobile')
@@ -27,7 +27,7 @@ jobs:
     timeout-minutes: 90
     env:
       ANDROID_ABI: ${{ inputs.android_abi }}
-      ARTIFACT_NAME: GiliGiliLab-release-${{ inputs.android_abi }}.apk
+      ARTIFACT_NAME: GiliGili-release-${{ inputs.android_abi }}.apk
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -36,16 +36,16 @@ jobs:
 
       - name: Prepare isolated Android SDK and JDK 21
         run: |
-          mkdir -p .lab/toolchains/sdk
-          cp -R "$ANDROID_HOME/licenses" .lab/toolchains/sdk/
+          mkdir -p .mobile/toolchains/sdk
+          cp -R "$ANDROID_HOME/licenses" .mobile/toolchains/sdk/
           echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$PWD/.lab/toolchains/sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$PWD/.mobile/toolchains/sdk" >> "$GITHUB_ENV"
 
       - name: Install Android build tools and NSH
-        run: scripts/mobile/lab setup
+        run: scripts/mobile/dev setup
 
-      - name: Build and verify Lab APK
-        run: scripts/mobile/lab build release "$ANDROID_ABI"
+      - name: Build and verify APK
+        run: scripts/mobile/dev build release "$ANDROID_ABI"
 
       - &upload-installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -68,8 +68,8 @@ jobs:
       matrix:
         platform: ${{ fromJSON(inputs.target == 'ios' && '["ios"]' || inputs.target == 'tvos' && '["tvos"]' || '["ios","tvos"]') }}
     env:
-      LAB_APPLE_PLATFORM: ${{ matrix.platform }}
-      ARTIFACT_NAME: GiliGiliLab-${{ matrix.platform }}-release-device.app.zip
+      GILIGILI_APPLE_PLATFORM: ${{ matrix.platform }}
+      ARTIFACT_NAME: GiliGili-${{ matrix.platform }}-release-device.app.zip
     steps:
       - *checkout
       - name: Prepare Apple toolchain and NSH

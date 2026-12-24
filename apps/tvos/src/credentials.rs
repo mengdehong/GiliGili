@@ -14,12 +14,16 @@ struct AppleCipher;
 
 fn transform(seal: bool, mid: NonZeroU64, field: &str, value: &str) -> Result<String, StoreError> {
     unsafe extern "C" {
-        fn lab_credential(seal: bool, context: *const c_char, value: *const c_char) -> *mut c_char;
+        fn giligili_credential(
+            seal: bool,
+            context: *const c_char,
+            value: *const c_char,
+        ) -> *mut c_char;
         fn free(ptr: *mut c_void);
     }
     let context = CString::new(format!("{mid}:{field}")).map_err(|_| StoreError::InvalidData)?;
     let input = CString::new(value).map_err(|_| StoreError::InvalidData)?;
-    let result = unsafe { lab_credential(seal, context.as_ptr(), input.as_ptr()) };
+    let result = unsafe { giligili_credential(seal, context.as_ptr(), input.as_ptr()) };
     if result.is_null() {
         return Err(StoreError::CredentialProtection);
     }

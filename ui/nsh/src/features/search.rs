@@ -149,7 +149,7 @@ fn page(shell: Shell, scope: Scope, initial: String, sidebar: Option<View>) -> V
         panel.back();
         true
     });
-    on_host_event("lab.key", move |e| {
+    on_host_event("giligili.key", move |e| {
         if let Some(key) = e.as_str() {
             panel.key(key)
         }

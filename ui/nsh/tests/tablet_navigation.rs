@@ -95,7 +95,7 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
             .accessibility_state("id:workspace-forward")?
             .disabled
     );
-    ui.send_host_event("lab.shortcut", json!("alt-right"))?;
+    ui.send_host_event("giligili.shortcut", json!("alt-right"))?;
     assert!(selected(ui.screen(), "id:home-tab-1"));
     ui.press("id:workspace-back")?;
     ui.press("id:rail-account")?;
@@ -145,7 +145,7 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
     ui.drag("id:videos", right, DragOptions::default())?;
     assert!(selected(ui.screen(), "id:library-section-0"));
 
-    ui.send_host_event("lab.key", json!("back"))?;
+    ui.send_host_event("giligili.key", json!("back"))?;
     ui.press("id:rail-settings")?;
     ui.wait_for("id:settings-cat-0")?;
     assert!(ui.screen().id("id:settings-cat-1").is_ok());

@@ -42,7 +42,7 @@ fn only_the_current_playing_audio_page_can_request_a_background_session() -> Res
         .map_err(|_| "accept")?;
     let first = wait_media(&mut ui, 0)?;
     assert!(ui.screen().id("id:background-audio").is_err());
-    ui.send_host_event("lab.shortcut", json!("a"))
+    ui.send_host_event("giligili.shortcut", json!("a"))
         .map_err(|_| "audio")?;
     let id = wait_media(&mut ui, first)?;
     expect(&mut ui, "id:background-audio")?;
@@ -88,7 +88,7 @@ fn only_the_current_playing_audio_page_can_request_a_background_session() -> Res
         })?;
         assert!(selected(&ui));
     }
-    ui.send_host_event("lab.shortcut", json!("a"))
+    ui.send_host_event("giligili.shortcut", json!("a"))
         .map_err(|_| "video")?;
     wait_media(&mut ui, id)?;
     assert!(ui.screen().id("id:background-audio").is_err());

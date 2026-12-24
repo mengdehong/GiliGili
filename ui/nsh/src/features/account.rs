@@ -136,7 +136,7 @@ pub(super) fn page(
         });
     }
     spawn(async move {
-        let display = match host_call("lab.secure", Value::Bool(true)).await {
+        let display = match host_call("giligili.secure", Value::Bool(true)).await {
             Ok(Value::Bool(true)) => LoginDisplay::Protected,
             Ok(Value::String(mode)) if mode == "privacy-shield" => LoginDisplay::PrivacyShield,
             #[cfg(debug_assertions)]
@@ -164,9 +164,9 @@ pub(super) fn page(
         }
     });
     cleanup(move || {
-        host_post("lab.secure", Value::Bool(false));
+        host_post("giligili.secure", Value::Bool(false));
     });
-    on_host_event("lab.key", move |event| {
+    on_host_event("giligili.key", move |event| {
         let Some(key) = event.as_str() else {
             return;
         };

@@ -1,4 +1,4 @@
-package io.github.giligili.lab;
+package io.github.giligili;
 
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;

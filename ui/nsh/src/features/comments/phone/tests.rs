@@ -82,7 +82,7 @@ fn Fixture() -> impl IntoElement {
         let d = Discussion::new(shell, Some(topic), Links::new(shell, true, || {}));
         let panel = element_ref();
         let selected = signal("准备");
-        on_host_event("lab.testSent", move |_| {
+        on_host_event("giligili.testSent", move |_| {
             d.changed(&mobile_client::replies::Change::Posted {
                 row: Some(Box::new(item())),
                 root: None,
@@ -132,8 +132,9 @@ fn phone_comments_keep_guest_actions_local_and_reset_draft_on_account_change() -
 {
     let private = tempfile::tempdir().map_err(|e| e.to_string())?;
     let dir = private.path();
-    let root = windowed_root::<Fixture>()
-        .capabilities_json(r#"{"host":["lab.environment","lab.getEnvironment","lab.codecs"]}"#);
+    let root = windowed_root::<Fixture>().capabilities_json(
+        r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.codecs"]}"#,
+    );
     let mut cfg = EngineConfig::new(root);
     cfg.environment.os = Os::Android;
     cfg.viewport = Size {
@@ -142,9 +143,9 @@ fn phone_comments_keep_guest_actions_local_and_reset_draft_on_account_change() -
     };
     cfg.support_dir = Some(dir.join("runtime"));
     cfg.data_dir = Some(dir.join("state"));
-    cfg.host.send("lab.environment",json!({"tv":false,"smallest_width_dp":320,"secure_storage":false,"files":crate::fixture_storage().join("files"),"cache":crate::fixture_storage().join("cache")})).map_err(|_|"launch")?;
+    cfg.host.send("giligili.environment",json!({"tv":false,"smallest_width_dp":320,"secure_storage":false,"files":crate::fixture_storage().join("files"),"cache":crate::fixture_storage().join("cache")})).map_err(|_|"launch")?;
     cfg.host
-        .handle("lab.codecs", |call| call.resolve(json!(["video/avc"])));
+        .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
     let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
     ui.first_render()?;
     ui.wait_for_within("id:comment-thread-1", Duration::from_secs(5))?;
@@ -185,7 +186,7 @@ fn phone_comments_keep_guest_actions_local_and_reset_draft_on_account_change() -
     );
     ui.type_text("id:comment-input", "草稿")?;
     assert!(!ui.screen().accessibility_state("id:comment-send")?.disabled);
-    ui.send_host_event("lab.testSent", json!(true))?;
+    ui.send_host_event("giligili.testSent", json!(true))?;
     let mine = ui.screen().layout("id:comment-mine")?.ok_or("mine")?;
     assert!(!mine.hidden && !mine.clipped);
     ui.press("id:switch-account")?;

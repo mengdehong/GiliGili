@@ -25,7 +25,7 @@ fn picture_size(index: u32, w: u32, h: u32, sw: u32, sh: u32) -> u64 {
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_giligili_lab_VideoSurface_pictureSize(
+pub extern "system" fn Java_io_github_giligili_VideoSurface_pictureSize(
     _: jni::JNIEnv<'_>,
     _: jni::objects::JClass<'_>,
     index: u32,
@@ -39,7 +39,7 @@ pub extern "system" fn Java_io_github_giligili_lab_VideoSurface_pictureSize(
 
 #[cfg(any(target_os = "ios", target_os = "tvos"))]
 #[unsafe(no_mangle)]
-pub extern "C" fn lab_picture_size(
+pub extern "C" fn giligili_picture_size(
     index: u32,
     width: u32,
     height: u32,

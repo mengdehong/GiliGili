@@ -1,4 +1,4 @@
-package io.github.giligili.lab;
+package io.github.giligili;
 
 import android.app.Activity;
 import android.app.Instrumentation;
@@ -32,7 +32,7 @@ final class ListeningTest {
     }
 
     private void play() throws Exception {
-        var root = activity.getFilesDir().toPath().resolve("nsh-lab");
+        var root = activity.getFilesDir().toPath().resolve("giligili");
         Files.createDirectories(root);
         var file = Files.createTempFile(root, "listen-", ".m4a");
         try {

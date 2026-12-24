@@ -537,7 +537,7 @@ impl Player {
                 }
             })
             .child(
-                native("lab.video")
+                native("giligili.video")
                     .test_id("native-player")
                     .element_ref(&self.video)
                     .absolute()

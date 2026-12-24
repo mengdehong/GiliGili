@@ -1,4 +1,4 @@
-package io.github.giligili.lab;
+package io.github.giligili;
 
 import android.app.Activity;
 import android.app.Instrumentation;
@@ -21,7 +21,7 @@ public final class DeviceTest extends Instrumentation {
     }
 
     private static void deleteSynthetic(String alias) throws Exception {
-        if (!alias.startsWith("io.github.giligili.lab.credentials.v1.test.")) throw new IllegalArgumentException();
+        if (!alias.startsWith("io.github.giligili.credentials.v1.test.")) throw new IllegalArgumentException();
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
         store.deleteEntry(alias);
@@ -132,7 +132,7 @@ public final class DeviceTest extends Instrumentation {
     }
 
     private static void isolated(WithAlias test) throws Exception {
-        String alias = "io.github.giligili.lab.credentials.v1.test." + UUID.randomUUID();
+        String alias = "io.github.giligili.credentials.v1.test." + UUID.randomUUID();
         try { test.run(alias); }
         finally { deleteSynthetic(alias); }
     }

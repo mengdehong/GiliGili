@@ -1,4 +1,4 @@
-package io.github.giligili.lab;
+package io.github.giligili;
 
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -214,7 +214,7 @@ final class MpvPlayer extends SimpleBasePlayer implements SurfaceHolder.Callback
                             : source.video().isEmpty() ? "" : path(source.video().get(candidate / count)))
                     .put("audio", source.audioOnly() || source.audio().isEmpty() ? null : path(source.audio().get(candidate % count)))
                     .put("segments", segments).put("audioOnly", source.audioOnly())
-                    .put("root", source.local() ? new File(context.getFilesDir(), "nsh-lab").getPath() : null)
+                    .put("root", source.local() ? new File(context.getFilesDir(), "giligili").getPath() : null)
                     .put("live", source.live()).put("agent", source.userAgent()).put("referer", source.referer())
                     .put("ca", ca).put("position", source.live() ? 0 : position).put("paused", !playing || interrupted)
                     .put("rate", Math.round(speed.speed * 100)).put("volume", Math.round(volume * 100));

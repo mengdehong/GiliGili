@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Private, allowlisted Android measurements for GiliGili NSH Lab."""
+"""Private, allowlisted Android measurements for GiliGili."""
 import argparse
 import csv
 import datetime as dt
@@ -19,10 +19,10 @@ import sys
 import time
 import uuid
 
-PACKAGE = "io.github.giligili.lab"
-ACTIVITY = PACKAGE + "/com.longbridge.nsh.LabActivity"
+PACKAGE = "io.github.giligili"
+ACTIVITY = PACKAGE + "/com.longbridge.nsh.MainActivity"
 ROOT = Path(__file__).resolve().parents[2]
-AVDS = {"LabTablet", "LabPhone", "LabTV"}
+AVDS = {"GiliGiliTablet", "GiliGiliPhone", "GiliGiliTV"}
 MAX_OUTPUT = 4 * 1024 * 1024
 
 
@@ -423,8 +423,8 @@ def command_environment(command):
     env = dict(os.environ)
     env.pop("ADB_SERVER_SOCKET", None)
     if len(command) >= 5 and Path(command[0]).name == "adb" and command[3] == "-s" and command[4].startswith("emulator-"):
-        env["HOME"] = str(ROOT / ".lab/runtime/home")
-        env["ANDROID_USER_HOME"] = str(ROOT / ".lab/runtime/android")
+        env["HOME"] = str(ROOT / ".mobile/runtime/home")
+        env["ANDROID_USER_HOME"] = str(ROOT / ".mobile/runtime/android")
     return env
 
 
@@ -469,11 +469,11 @@ class Device:
             raise BenchError("invalid_target")
         adb = "adb"
         if runner is capture:
-            binary = ROOT / ".lab/toolchains/sdk/platform-tools/adb"
+            binary = ROOT / ".mobile/toolchains/sdk/platform-tools/adb"
             adb = str(binary) if binary.is_file() else shutil.which("adb")
             if not adb:
                 raise BenchError("adb_unavailable")
-        port = port if port is not None else int(os.environ.get("LAB_ADB_PORT", "5037" if ace3 else "5097"))
+        port = port if port is not None else int(os.environ.get("GILIGILI_ADB_PORT", "5037" if ace3 else "5097"))
         if not 1 <= port <= 65535:
             raise BenchError("invalid_adb_port")
         self.prefix = [adb, "-P", str(port)] + (["-d"] if ace3 else ["-s", serial])
@@ -650,7 +650,7 @@ def startup(device, args, rows):
         if args.kind == "cold":
             device.stop()
             if device.pid() is not None:
-                raise BenchError("force_stop_did_not_stop_lab")
+                raise BenchError("force_stop_did_not_stop_app")
         before_pid = device.pid()
         before_proc = parse_proc(device.run("shell", "cat", f"/proc/{before_pid}/stat")) if before_pid else None
         prior_state = parse_state(device.run("shell", "dumpsys", "power"),
@@ -734,8 +734,8 @@ def summarize(samples, starts):
 
 
 def measurement_root(root):
-    base = root / ".lab" / "tmp" / "measurements"
-    if any(path.is_symlink() for path in (root / ".lab", base.parent, base)):
+    base = root / ".mobile" / "tmp" / "measurements"
+    if any(path.is_symlink() for path in (root / ".mobile", base.parent, base)):
         raise BenchError("unsafe_output_directory")
     base.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(base, 0o700)
@@ -786,7 +786,7 @@ def parse_args(argv=None):
     parser = Parser(description=__doc__)
     parser.add_argument("mode", choices=["startup", "sample", "monitor"])
     target = parser.add_mutually_exclusive_group(required=True)
-    target.add_argument("--serial", metavar="LAB_EMULATOR")
+    target.add_argument("--serial", metavar="GILIGILI_EMULATOR")
     target.add_argument("--ace3", action="store_true")
     parser.add_argument("--adb-port", type=int)
     parser.add_argument("--kind", choices=["cold", "warm"], default="cold")

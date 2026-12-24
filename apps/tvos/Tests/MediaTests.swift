@@ -5,7 +5,7 @@ struct MediaTests {
     @MainActor
     static func main() async throws {
         testAudioHandoff()
-        let source = try LabVideoSource([
+        let source = try GiliGiliVideoSource([
             "id": 2, "positionMs": 1234, "muted": true, "speed": 1.5,
             "video": ["https://video.bilivideo.com/a", "https://another.bilivideo.com/a"],
             "audio": ["https://audio.bilivideo.com/b", "https://another.bilivideo.com/b"]
@@ -14,10 +14,10 @@ struct MediaTests {
         precondition(source.indexable && source.acceptsDuration(0.1) && !source.acceptsDuration(.nan))
         let params: [String: Any] = ["id": 5, "expectedMs": 294000,
                                      "video": ["https://media.invalid/a"], "audio": ["https://media.invalid/b"]]
-        let ordinary = try LabVideoSource(params)
+        let ordinary = try GiliGiliVideoSource(params)
         precondition(!ordinary.acceptsDuration(80) && ordinary.acceptsDuration(293.9))
         for change: [String: Any] in [["preview": true], ["limitMs": 5000]] {
-            let preview = try LabVideoSource(params.merging(change) { _, next in next })
+            let preview = try GiliGiliVideoSource(params.merging(change) { _, next in next })
             precondition(!ordinary.sameMedia(preview) && !preview.indexable && preview.acceptsDuration(5))
         }
         precondition(source.alternative(to: 0, failed: .video, excluding: [0]) == 2)
@@ -26,11 +26,11 @@ struct MediaTests {
         precondition(source.alternative(to: 2, failed: .audio, excluding: [0, 1, 2]) == 3)
         precondition(source.alternative(to: 3, failed: nil, excluding: [0, 1, 2, 3]) == nil)
         let hls: [String: Any] = ["id": 3, "live": true, "video": ["https://media.invalid/stream.m3u8"]]
-        let stream = try LabVideoSource(hls)
+        let stream = try GiliGiliVideoSource(hls)
         precondition(stream.hls && stream.live)
         for invalid in [["video": ["https://media.invalid/stream.flv"]] as [String: Any],
                         ["positionMs": 100], ["limitMs": 2000], ["speed": 2], ["audio": ["https://media.invalid/a"]]] {
-            precondition((try? LabVideoSource(hls.merging(invalid) { _, v in v })) == nil)
+            precondition((try? GiliGiliVideoSource(hls.merging(invalid) { _, v in v })) == nil)
         }
         let origins = Set(source.video.compactMap(MediaOrigin.init))
         func accepted(_ value: String, redirect: Bool = true) -> Bool {
@@ -49,7 +49,7 @@ struct MediaTests {
         }
         try testPlaylist(origins: origins)
         try testIndexes()
-        let relay = LabMediaRelay(source: source)
+        let relay = GiliGiliMediaRelay(source: source)
         let base = try await relay.start()
         defer { relay.stop() }
         let url = relay.localURL(base: base, track: "video", index: 0)

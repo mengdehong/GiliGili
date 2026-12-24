@@ -124,7 +124,7 @@ pub(super) fn page(b: Browser, close: impl Fn() + Copy + 'static) -> View {
         back();
         true
     });
-    on_host_event("lab.key", move |event| {
+    on_host_event("giligili.key", move |event| {
         if p.account.get_untracked() || lifecycle() == Lifecycle::Background {
             return;
         }

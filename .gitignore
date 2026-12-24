@@ -1,11 +1,10 @@
 /target/
 3rd/
-labs/
 .worktrees
 outputs
 
 /apps/mobile/target/
-/.lab/
+/.mobile/
 /dist/
 .gradle/
 build/
