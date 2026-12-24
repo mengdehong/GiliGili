@@ -36,9 +36,36 @@ fn gpui_and_video_frames_share_one_pinned_revision() -> Result<()> {
             continue;
         }
         assert!(seen.insert(name), "Multiple copies of {name} in Cargo.lock");
-        assert_eq!(package["source"].as_str(), Some(source.as_str()), "{name}");
+        if name == "gpui_renderer_wgpu" {
+            assert!(package.get("source").is_none(), "Expected local renderer");
+            let patch = &manifest["patch"][git][name];
+            let path = patch["path"].as_str().context("Missing renderer patch path")?;
+            let renderer = read(Path::new(path).join("Cargo.toml"))?;
+            let local = &renderer["package"];
+            assert_eq!(local["name"], package["name"]);
+            assert_eq!(local["version"], package["version"]);
+            assert_eq!(local["repository"].as_str(), Some(git.trim_end_matches(".git")));
+            assert_eq!(local["metadata"]["upstream"]["rev"], runtime["rev"]);
+            let linux = "cfg(target_os = \"linux\")";
+            let kit = read("ui/gpui/kit/Cargo.toml")?;
+            let video = &renderer["target"][linux]["dependencies"]["video-frame"];
+            assert_eq!(video["package"], frame["package"]);
+            for dep in [
+                &renderer["dependencies"]["gpui"],
+                &renderer["dependencies"]["gpui_util"],
+                &renderer["dev-dependencies"]["gpui"],
+                &kit["target"][linux]["dev-dependencies"][name],
+                video,
+            ] {
+                assert_eq!(dep["git"], runtime["git"]);
+                assert_eq!(dep["rev"], runtime["rev"]);
+            }
+        } else {
+            assert_eq!(package["source"].as_str(), Some(source.as_str()), "{name}");
+        }
     }
     assert!(seen.contains("gpui"));
+    assert!(seen.contains("gpui_renderer_wgpu"));
     assert!(seen.contains(frame["package"].as_str().context("Missing shared frame package")?));
     Ok(())
 }

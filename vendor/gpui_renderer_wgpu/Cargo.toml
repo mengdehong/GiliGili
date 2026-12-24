@@ -6,6 +6,9 @@ publish = false
 license = "Apache-2.0"
 repository = "https://github.com/mengdehong/gpui"
 
+[package.metadata.upstream]
+rev = "0a5d28df1431053dfa886e947fd540310be54c2f"
+
 [lib]
 path = "src/gpui_renderer_wgpu.rs"
 doctest = false
