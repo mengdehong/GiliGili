@@ -65,7 +65,8 @@ impl Details {
             )
             .child((count > 1).then(|| self.locator_button(true)))
             .child(prev.then(|| {
-                action(
+                crate::kit::controls::sized_icon_button(
+                    self.shell.ui_ctx,
                     PREV,
                     "上一条",
                     size,
@@ -76,7 +77,8 @@ impl Details {
                 .test_id("queue-prev")
             }))
             .child(next.then(|| {
-                action(
+                crate::kit::controls::sized_icon_button(
+                    self.shell.ui_ctx,
                     NEXT,
                     "下一条",
                     size,

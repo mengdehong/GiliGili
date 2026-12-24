@@ -329,7 +329,8 @@ impl Gallery {
                             .gap(px(10.))
                             .py(px(6.))
                             .child(
-                                action(
+                                crate::kit::controls::sized_icon_button(
+                                    self.shell.ui_ctx,
                                     PREV,
                                     "上一张",
                                     48.,
@@ -349,7 +350,8 @@ impl Gallery {
                                 PRIMARY,
                             ))
                             .child(
-                                action(
+                                crate::kit::controls::sized_icon_button(
+                                    self.shell.ui_ctx,
                                     NEXT,
                                     "下一张",
                                     48.,
@@ -391,7 +393,8 @@ impl Gallery {
                                         ACCENT,
                                     )),
                             )
-                            .child(action(
+                            .child(crate::kit::controls::sized_icon_button(
+                                self.shell.ui_ctx,
                                 CLOSE,
                                 "关闭图片",
                                 48.,

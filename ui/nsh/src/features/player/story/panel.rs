@@ -58,8 +58,16 @@ impl Player {
                             .items_center()
                             .gap(px(6.))
                             .child(
-                                action(BACK, "返回", 44., || false, || false, close)
-                                    .test_id("story-back"),
+                                crate::kit::controls::sized_icon_button(
+                                    self.shell.ui_ctx,
+                                    BACK,
+                                    "返回",
+                                    44.,
+                                    || false,
+                                    || false,
+                                    close,
+                                )
+                                .test_id("story-back"),
                             )
                             .child(
                                 label(question, size + 1., PRIMARY)

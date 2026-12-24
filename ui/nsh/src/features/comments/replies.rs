@@ -852,7 +852,8 @@ impl Panel {
                             })
                             .child(label("相关内容", font - 1., PRIMARY))
                     }))
-                    .child(action(
+                    .child(crate::kit::controls::sized_icon_button(
+                        self.shell.ui_ctx,
                         CLOSE,
                         "关闭全文",
                         44.,

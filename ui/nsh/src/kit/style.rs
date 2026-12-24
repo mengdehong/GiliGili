@@ -45,50 +45,6 @@ pub fn stage_side(left: bool) -> View {
     }
 }
 
-pub fn action(
-    glyph: &'static str,
-    name: &'static str,
-    size: f32,
-    focused: impl Fn() -> bool + Copy + 'static,
-    selected: impl Fn() -> bool + Copy + 'static,
-    press: impl Fn() + 'static,
-) -> View {
-    view()
-        .size(px(size))
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .label(name)
-        .role(AccessibilityRole::Button)
-        .accessibility_state(move || selection(focused()))
-        .rounded(px(7.))
-        .border_2()
-        .border_color(move || {
-            if focused() {
-                rgb(ACCENT)
-            } else {
-                transparent()
-            }
-        })
-        .bg(move || {
-            if selected() || focused() {
-                rgb(ACTIVE)
-            } else {
-                transparent()
-            }
-        })
-        .hover(|s| s.bg(rgb(DIVIDER)))
-        .active(|s| s.opacity(0.65))
-        .on_press(press)
-        .child(icon(glyph, size * 0.50, move || {
-            rgb(if selected() || focused() {
-                ACCENT
-            } else {
-                PRIMARY
-            })
-        }))
-}
-
 pub fn transparent() -> Rgba {
     rgb(0).opacity(0.)
 }

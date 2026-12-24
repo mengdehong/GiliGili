@@ -567,7 +567,8 @@ impl Panel {
                             .bg(rgb(BAR))
                             .gap(px(8.))
                             .child(
-                                action(
+                                crate::kit::controls::sized_icon_button(
+                                    self.detail.shell.ui_ctx,
                                     BACK,
                                     "关闭下载选集",
                                     size,
@@ -604,7 +605,8 @@ impl Panel {
                             .child(when(
                                 move || self.read(Selection::searchable).unwrap_or_default(),
                                 move || {
-                                    action(
+                                    crate::kit::controls::sized_icon_button(
+                                        self.detail.shell.ui_ctx,
                                         SEARCH,
                                         "筛选分集",
                                         size,

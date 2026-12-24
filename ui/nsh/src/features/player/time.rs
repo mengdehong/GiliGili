@@ -286,10 +286,19 @@ impl Player {
                                         .flex_row()
                                         .items_center()
                                         .gap(px(8.))
-                                        .child(action(BACK, "返回", 44., || false, || false, close))
+                                        .child(crate::kit::controls::sized_icon_button(
+                                            self.shell.ui_ctx,
+                                            BACK,
+                                            "返回",
+                                            44.,
+                                            || false,
+                                            || false,
+                                            close,
+                                        ))
                                         .child(label(title, if tv { 18. } else { 15. }, PRIMARY))
                                         .child(self.shell.clipboard.then(|| {
-                                            action(
+                                            crate::kit::controls::sized_icon_button(
+                                                self.shell.ui_ctx,
                                                 COPY,
                                                 "复制链接",
                                                 44.,

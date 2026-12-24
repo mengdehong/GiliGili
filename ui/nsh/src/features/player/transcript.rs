@@ -317,7 +317,8 @@ impl Player {
                     .gap(px(4.))
                     .p(px(7.))
                     .flex_none()
-                    .child(action(
+                    .child(crate::kit::controls::sized_icon_button(
+                        self.shell.ui_ctx,
                         BACK,
                         "关闭字幕文本",
                         size,
@@ -357,7 +358,8 @@ impl Player {
                             .on_submit(move |term: &str| self.filter_text(term, true)),
                     )
                     .child(
-                        action(
+                        crate::kit::controls::sized_icon_button(
+                            self.shell.ui_ctx,
                             HISTORY,
                             "清除筛选并跟随播放",
                             size,

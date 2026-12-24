@@ -57,7 +57,8 @@ impl Panel {
                         close,
                     ))
                     .child(
-                        action(
+                        crate::kit::controls::sized_icon_button(
+                            self.shell.ui_ctx,
                             CLOSE,
                             "关闭回复",
                             40.,

@@ -325,8 +325,16 @@ impl Details {
             self.open_locator(false);
         };
         if compact {
-            return action(SEARCH, "查找队列", size, || false, || false, press)
-                .test_id("find-episode");
+            return crate::kit::controls::sized_icon_button(
+                self.shell.ui_ctx,
+                SEARCH,
+                "查找队列",
+                size,
+                || false,
+                || false,
+                press,
+            )
+            .test_id("find-episode");
         }
         let tab = self.tab.get_untracked();
         let count = self

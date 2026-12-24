@@ -155,7 +155,8 @@ pub(super) fn page(
             pending => view()
                 .flex_1()
                 .pt(move || safe_area().top)
-                .child(action(
+                .child(crate::kit::controls::sized_icon_button(
+                    shell.ui_ctx,
                     BACK,
                     "返回",
                     50.,
@@ -504,7 +505,8 @@ impl Reader {
                     .gap(px(3.))
                     .px(px(6.))
                     .py(px(4.))
-                    .child(action(
+                    .child(crate::kit::controls::sized_icon_button(
+                        self.shell.ui_ctx,
                         BACK,
                         "返回",
                         size,
@@ -516,7 +518,8 @@ impl Reader {
                     .child(tool(1, "字号", "article-scale"))
                     .child(tool(2, "目录", "article-contents"))
                     .child(doc.topic.is_some().then(|| {
-                        action(
+                        crate::kit::controls::sized_icon_button(
+                            self.shell.ui_ctx,
                             CHAT,
                             "评论",
                             size,
@@ -633,7 +636,8 @@ impl Reader {
                                         ACCENT,
                                     )),
                             )
-                            .child(action(
+                            .child(crate::kit::controls::sized_icon_button(
+                                self.shell.ui_ctx,
                                 CLOSE,
                                 "收起评论",
                                 44.,
