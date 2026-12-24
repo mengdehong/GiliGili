@@ -27,7 +27,7 @@ fn ListeningQueue() -> impl IntoElement {
         view().size_full().child(dynamic(move || {
             nav.current
                 .get()
-                .map(|target| untracked(|| detail::page(shell, target, nav, |_, _| {})))
+                .map(|target| untracked(|| detail::page(shell, target, nav, |_, _| {}, None)))
         }))
     })
 }

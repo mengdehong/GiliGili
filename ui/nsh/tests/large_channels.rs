@@ -32,10 +32,11 @@ fn follows_stay_account_bound_under_the_active_catalog() -> Result<(), String> {
                 .selected
         );
         assert!(ui.screen().accessibility_state(home)?.selected);
-        ui.press("id:channel-option-1")?;
+        ui.wait_for("id:channel-bar")?;
         ui.wait_for("text:在看")?;
         assert!(ui.shows("想看") && ui.shows("已看"));
         ui.press("text:在看")?;
+        assert!(ui.screen().id("id:choices").is_err());
         ui.wait_for("id:library-sign-in")?;
         ui.press("id:channel-option-2")?;
         assert!(
@@ -58,5 +59,27 @@ fn follows_stay_account_bound_under_the_active_catalog() -> Result<(), String> {
                 .selected
         );
     }
+    ui.press("id:rail-home")?;
+    ui.press("id:home-tab-2")?;
+    ui.wait_for("id:rank-0")?;
+    assert!(ui.screen().accessibility_state("id:rank-0")?.selected);
+    ui.press("id:rank-8")?;
+    assert!(ui.screen().accessibility_state("id:rank-8")?.selected);
+    ui.press("id:workspace-back")?;
+    assert!(ui.screen().accessibility_state("id:rank-0")?.selected);
+    ui.press("id:workspace-forward")?;
+    assert!(ui.screen().accessibility_state("id:rank-8")?.selected);
+    ui.set_viewport(Size {
+        width: px(390.),
+        height: px(680.),
+    })?;
+    ui.press("id:rail-film")?;
+    ui.press("id:channel-option-2")?;
+    ui.wait_for("id:film-0")?;
+    ui.press("id:film-1")?;
+    assert!(ui.screen().accessibility_state("id:film-1")?.selected);
+    ui.press("id:channel-option-0")?;
+    ui.press("id:channel-option-2")?;
+    assert!(ui.screen().accessibility_state("id:film-1")?.selected);
     Ok(())
 }

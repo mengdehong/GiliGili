@@ -64,15 +64,7 @@ impl Browser {
                     move || !inline.get() && route.with(|r| library::keyword(r).is_some()),
                     move || library::bar(self, false),
                 ))
-                .child(when(
-                    move || {
-                        route.with(|r| {
-                            r.tab().and_then(Primary::channel).is_none()
-                                && channels::controls(r).is_some()
-                        })
-                    },
-                    move || channels::bar(self),
-                ))
+                .child(self.sections.bar(self))
                 .child(when(
                     move || matches!(route.get(), Browse::Creator(_)),
                     move || self.creator.view(self),
@@ -117,7 +109,7 @@ impl Browser {
         chrome::workspace(
             self.workspace_toolbar(inline),
             when(
-                move || !self.search.get(),
+                move || !self.search.get() && self.detail.current.get().is_none(),
                 move || dynamic(move || self.rail(false)),
             )
             .otherwise(move || {

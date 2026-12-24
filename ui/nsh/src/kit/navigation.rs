@@ -391,3 +391,131 @@ pub fn history_button(
     .disabled(move || !enabled())
     .opacity(move || if enabled() { 1. } else { 0.33_f32 })
 }
+
+#[derive(Clone, Copy)]
+pub struct SectionBar {
+    input: InputContext,
+    width: Signal<f32>,
+}
+
+impl SectionBar {
+    pub fn new(input: impl Into<InputContext>) -> Self {
+        Self {
+            input: input.into(),
+            width: signal(0.),
+        }
+    }
+
+    pub fn view(
+        self,
+        inset: impl Fn() -> f32 + Copy + 'static,
+        items: impl IntoElement + 'static,
+    ) -> View {
+        let ctx = self.input.ui_ctx;
+        view()
+            .flex_none()
+            .min_w_0()
+            .pl(move || px(inset()))
+            .pr(move || px(inset() + ctx.get().overscan_padding().right))
+            .child(
+                view()
+                    .border_b_1()
+                    .border_color(tokens::hairline())
+                    .h(move || px(if ctx.get().is_tv() { 54. } else { 47. }))
+                    .justify_center()
+                    .on_layout(move |b: &Bounds<Points>| self.width.set(b.size.width.0))
+                    .child(
+                        scroll().horizontal().scrollbar(false).w_full().child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .min_w(move || px(self.width.get()))
+                                .gap(move || px(if ctx.get().is_tv() { 4. } else { 2. }))
+                                .child(items),
+                        ),
+                    ),
+            )
+    }
+
+    pub fn tab(
+        self,
+        id: &str,
+        label: impl Into<SharedString>,
+        active: bool,
+        focused: impl Fn() -> bool + Copy + 'static,
+        press: impl Fn() + 'static,
+    ) -> View {
+        let ctx = self.input.ui_ctx;
+        let label = label.into();
+        let target = element_ref();
+        let reveal = move || {
+            target.reveal(
+                RevealOptions::default()
+                    .horizontal(ScrollAlignment::Nearest)
+                    .vertical(ScrollAlignment::Nearest)
+                    .animated(false),
+            )
+        };
+        effect(move || {
+            if focused() {
+                reveal();
+            }
+        });
+        let base = view()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .role(AccessibilityRole::Tab)
+            .test_id(id)
+            .element_ref(&target)
+            .label(label.clone())
+            .accessibility_state(move || selection(active))
+            .px(move || px(if ctx.get().is_tv() { 10. } else { 7. }))
+            .h(move || {
+                px(if ctx.get().is_tv() {
+                    36.
+                } else {
+                    design::TAB_HEIGHT
+                })
+            })
+            .on_layout(move |_: &Bounds<Points>| {
+                if active || focused() {
+                    reveal();
+                }
+            })
+            .on_press(move || {
+                self.input.note_touch();
+                press();
+            })
+            .child(
+                text(label)
+                    .number_of_lines(1)
+                    .text_size(move || {
+                        px(if ctx.get().is_tv() {
+                            crate::tokens::TypeScale::for_distance(ctx.get().distance).label
+                        } else {
+                            design::TAB_FONT
+                        })
+                    })
+                    .text_color(rgb(if active {
+                        tokens::ACCENT
+                    } else {
+                        tokens::MUTED
+                    }))
+                    .font_weight(if active {
+                        tokens::TITLE_WEIGHT
+                    } else {
+                        FontWeight::NORMAL
+                    }),
+            );
+        focus_chrome(base, ctx, focused, move || active, tokens::radius::SM)
+    }
+
+    pub fn divider(self) -> View {
+        view()
+            .h(px(16.))
+            .w(px(1.))
+            .mx(px(5.))
+            .bg(rgb(tokens::BORDER))
+    }
+}

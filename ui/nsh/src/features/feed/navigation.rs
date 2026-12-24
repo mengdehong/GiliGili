@@ -264,6 +264,83 @@ impl Browser {
     }
 
     pub(super) fn rail(self, horizontal: bool) -> View {
+        self.destination_rail(horizontal, false)
+    }
+
+    pub(in crate::features) fn detail_rail(self) -> View {
+        self.destination_rail(false, true)
+    }
+
+    pub(in crate::features) fn detail_search(self) {
+        self.departed.replace(self.detail.depart());
+        self.search.set(true);
+    }
+
+    pub(in crate::features) fn detail_can_forward(self) -> bool {
+        self.can_travel(true)
+    }
+
+    pub(in crate::features) fn detail_forward(self) -> bool {
+        if !self.detail_can_forward() {
+            return false;
+        }
+        self.departed.replace(self.detail.depart());
+        self.travel(true)
+    }
+
+    pub(in crate::features) fn detail_nav_key(self, key: &str) -> bool {
+        let nav = self.chrome.get_untracked();
+        if key == "rail" {
+            let current = self.route.with_untracked(|r| {
+                primary(
+                    self.shell.policy_untracked(),
+                    destination(r, self.shell.family),
+                )
+            });
+            self.detail_focus.set(
+                nav.primary
+                    .iter()
+                    .copied()
+                    .find(|item| *item == current)
+                    .or_else(|| nav.primary.first().copied()),
+            );
+            return true;
+        }
+        let Some(current) = self.detail_focus.get_untracked() else {
+            return false;
+        };
+        match key {
+            "back" | "right" => self.detail_focus.set(None),
+            "up" | "down" | "tab" | "shiftTab" => {
+                if let Focus::Rail(next) = nav.adjacent(
+                    self.shell.policy_untracked(),
+                    Focus::Rail(current),
+                    matches!(key, "down" | "tab"),
+                ) {
+                    self.detail_focus.set(Some(next));
+                }
+            }
+            "ok" => self.leave_for(current),
+            _ => {}
+        }
+        true
+    }
+
+    fn leave_for(self, item: Primary) {
+        let place = self.route.with_untracked(|r| {
+            primary(
+                self.shell.policy_untracked(),
+                destination(r, self.shell.family),
+            )
+        });
+        let path = self.detail.depart();
+        if place != item {
+            self.departed.replace(path);
+            self.select_rail(item);
+        }
+    }
+
+    fn destination_rail(self, horizontal: bool, detail: bool) -> View {
         let nav = self.chrome.get();
         let placement = if horizontal {
             RailPlacement::Bottom
@@ -311,8 +388,17 @@ impl Browser {
                         ) == item
                 })
             },
-            move |item| self.focused(Focus::Rail(item)),
             move |item| {
+                if detail {
+                    self.shell.keys.get() && self.detail_focus.get() == Some(item)
+                } else {
+                    self.focused(Focus::Rail(item))
+                }
+            },
+            move |item| {
+                if detail {
+                    return self.leave_for(item);
+                }
                 if self.search.get_untracked() {
                     self.search.set(false);
                     dismiss_keyboard();

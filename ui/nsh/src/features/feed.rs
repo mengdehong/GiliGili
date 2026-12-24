@@ -61,6 +61,7 @@ enum Sheet {
     Social,
     Find,
     Channels(channels::Directory),
+    Section(usize),
     Playlist(Option<usize>),
     Card(usize),
     Shortcuts,
@@ -79,6 +80,7 @@ enum Focus {
     Mine(mine::Entry),
     Tool(usize),
     Filter(usize),
+    Section(usize),
     Popular(usize),
     Author(usize),
     Topics,
@@ -324,12 +326,13 @@ enum Load {
 }
 
 #[derive(Clone, Copy)]
-struct Browser {
+pub(in crate::features) struct Browser {
     shell: Shell,
     route: Signal<Browse>,
     rows: Stored<Rows>,
     tabs: Stored<Tabs>,
     home_tabs: ScrollableTabs,
+    sections: channels::Sections,
     search_tabs: ScrollableTabs,
     filter_anchors: [ElementRef; 4],
     previous: Stored<VecDeque<Origin>>,
@@ -359,6 +362,8 @@ struct Browser {
     request: Task,
     search: Signal<bool>,
     detail: detail::Navigation,
+    departed: Stored<Option<detail::ReturnPath>>,
+    detail_focus: Signal<Option<Primary>>,
     gallery: gallery::Gallery,
     sheet: Signal<Option<Sheet>>,
     banner: Signal<Option<String>>,
@@ -388,7 +393,10 @@ pub(crate) fn page(shell: Shell) -> View {
             ..Default::default()
         }),
         home_tabs: ScrollableTabs::new(),
+        sections: channels::Sections::new(),
         search_tabs: ScrollableTabs::new(),
+        departed: stored(None),
+        detail_focus: signal(None),
         filter_anchors: std::array::from_fn(|_| element_ref()),
         chrome,
         previous: stored(VecDeque::new()),
@@ -557,6 +565,18 @@ pub(crate) fn page(shell: Shell) -> View {
     if shell.incoming {
         incoming::listen(b);
     }
+    effect(move || {
+        if b.detail.current.get().is_none() {
+            b.detail_focus.set(None);
+            if !b.search.get() && b.sheet.get().is_none() {
+                untracked(|| {
+                    if let Some(path) = b.departed.replace(None) {
+                        b.detail.restore(path);
+                    }
+                });
+            }
+        }
+    });
     if shell.system_menu {
         let can_back = computed(move || {
             b.detail.current.get().is_some()
@@ -573,6 +593,8 @@ pub(crate) fn page(shell: Shell) -> View {
     effect(move || {
         if shell.identity_epoch.get() > 0 {
             untracked(|| {
+                b.departed.replace(None);
+                b.sections.clear();
                 shell.saved.set(None);
                 b.tabs.with(|tabs| tabs.retain(|_| false));
                 b.tabs.with(|tabs| tabs.social = None);
@@ -684,6 +706,7 @@ pub(crate) fn page(shell: Shell) -> View {
                         Sheet::Space => creator::more(b).into_element(),
                         Sheet::Social => social::more(b).into_element(),
                         Sheet::Areas => areas::page(b).into_element(),
+                        Sheet::Section(i) => b.sections.options(b, i).into_element(),
                         Sheet::Channels(directory) => channels::page(b, directory).into_element(),
                         Sheet::Card(index) => actions::page(b, index).into_element(),
                         Sheet::Playlist(index) => playlist::page(b, index).into_element(),
@@ -731,9 +754,13 @@ pub(crate) fn page(shell: Shell) -> View {
                         b.adjacent(room, true).is_some(),
                         move |forward| b.change_room(room, forward),
                     ),
-                    link => detail::page(shell, link, b.detail, move |route, path| {
-                        b.open_grid(route, Some(path))
-                    }),
+                    link => detail::page(
+                        shell,
+                        link,
+                        b.detail,
+                        move |route, path| b.open_grid(route, Some(path)),
+                        Some(b),
+                    ),
                 })
             })
         }))
@@ -824,6 +851,9 @@ impl Browser {
     }
 
     fn load_header(self, route: &Browse, refresh: bool) {
+        if self.shell.family == UiFamily::LargeScreen {
+            self.sections.load(self, route, refresh);
+        }
         match route {
             Browse::Creator(query) => self.creator.load(self.shell, query.at.uid, refresh),
             Browse::Social(query) => {
@@ -874,6 +904,18 @@ impl Browser {
         self.request.start(async move {
             let result = match route {
                 Browse::Home(tab) if !append => self.load_home(&client, tab, mode, prefs).await,
+                Browse::Channel(Channel::Today) if self.shell.family == UiFamily::LargeScreen => {
+                    self.sections
+                        .schedule(&client, None, mode == Load::Refresh)
+                        .await
+                }
+                Browse::Channel(Channel::Schedule { day, .. })
+                    if self.shell.family == UiFamily::LargeScreen =>
+                {
+                    self.sections
+                        .schedule(&client, Some(day), mode == Load::Refresh)
+                        .await
+                }
                 _ => catalog::load(&client, route, cursor, prefs)
                     .await
                     .and_then(|loaded| {
@@ -1501,6 +1543,9 @@ impl Browser {
             Browse::Social(_) => social::phone_index(&route).map(|i| (i, 2)),
             _ => library::focus_range(self, &route).or_else(|| channels::focus_range(self, &route)),
         };
+        let section = (self.shell.family == UiFamily::LargeScreen)
+            .then(|| self.sections.range(&route))
+            .flatten();
         let has_related = self.rows.with(|r| r.related.is_some());
         let active_rail = navigation::destination(&route, self.shell.family);
         let nav = self.chrome.get_untracked();
@@ -1622,6 +1667,9 @@ impl Browser {
                 } else {
                     toolbar()
                 };
+                if let Some((_, last)) = section {
+                    chrome.extend((0..=last).map(Focus::Section));
+                }
                 if let Some(last) = authors {
                     chrome.extend((0..=last).map(Focus::Author));
                 }
@@ -1648,7 +1696,22 @@ impl Browser {
             {
                 return self.sheet.set(Some(Sheet::Feed));
             }
-            (_, "menu") if channels::controls(&route).is_some() => return channels::open(self),
+            (_, "menu") if section.is_some() => Focus::Section(section.unwrap().0),
+            (_, "menu") if channels::controls(&route).is_some() && !desktop => {
+                return channels::open(self);
+            }
+            (Focus::Section(i), "ok") => return self.sections.activate(self, i),
+            (Focus::Section(0), "left") => rail_focus,
+            (Focus::Section(i), "left") => Focus::Section(i - 1),
+            (Focus::Section(i), "right") => Focus::Section((i + 1).min(section.map_or(0, |s| s.1))),
+            (Focus::Section(_), "down") => restore(),
+            (Focus::Section(_), "up") => filter.map_or(Focus::Tool(top), |(i, _)| Focus::Filter(i)),
+            (Focus::Card(i), "up") if i < columns && section.is_some() => {
+                Focus::Section(section.unwrap().0)
+            }
+            (Focus::Tool(_) | Focus::Filter(_), "down") if section.is_some() => {
+                Focus::Section(section.unwrap().0)
+            }
             (Focus::Card(i), "menu") if matches!(route, Browse::History(_)) && n > 0 => {
                 return self.ask_remove(i);
             }

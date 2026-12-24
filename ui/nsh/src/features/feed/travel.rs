@@ -19,7 +19,7 @@ impl Browser {
     pub(super) fn remember_visit(self, old: Browse, video: Option<detail::ReturnPath>) {
         let entry = Origin {
             grid: self.capture(old),
-            video,
+            video: video.or_else(|| self.departed.replace(None)),
         };
         self.forward.with(VecDeque::clear);
         self.previous.with(|stack| push(stack, entry));
@@ -47,7 +47,7 @@ impl Browser {
                     stack,
                     Origin {
                         grid: current,
-                        video: None,
+                        video: self.departed.replace(None),
                     },
                 )
             });

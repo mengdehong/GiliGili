@@ -57,11 +57,11 @@ fn remote_discovery_and_return() -> Result<(), &'static str> {
     expect(&mut ui, "id:channel-bar")?;
     expect(&mut ui, "id:video-card-0")?;
     key(&mut ui, "menu")?;
-    expect(&mut ui, "id:choices")?;
-    for step in ["pageDown", "down", "down", "down", "ok"] {
+    assert!(selected(&ui, "id:rank-0"));
+    for step in ["right"; 8].into_iter().chain(["ok"]) {
         key(&mut ui, step)?;
     }
-    expect(&mut ui, "text:分区榜  ·  科技")?;
+    assert!(selected(&ui, "id:rank-8"));
     expect(&mut ui, "id:video-card-0")?;
     for step in ["right", "up", "up", "left", "left", "ok"] {
         key(&mut ui, step)?;
@@ -70,14 +70,14 @@ fn remote_discovery_and_return() -> Result<(), &'static str> {
     for step in ["up", "right", "right", "ok"] {
         key(&mut ui, step)?;
     }
-    expect(&mut ui, "text:分区榜  ·  科技")?;
+    assert!(selected(&ui, "id:rank-8"));
     assert!(selected(&ui, "id:video-card-1"));
     key(&mut ui, "back")?;
     assert!(selected(&ui, "id:home-tab-0"));
     key(&mut ui, "back")?;
-    expect(&mut ui, "text:分区榜  ·  科技")?;
+    assert!(selected(&ui, "id:rank-8"));
     key(&mut ui, "back")?;
-    expect(&mut ui, "text:分区榜  ·  全站")?;
+    assert!(selected(&ui, "id:rank-0"));
     ui.press("id:play-list").map_err(|_| "open queue")?;
     expect(&mut ui, "text:顺序播放")?;
     key(&mut ui, "ok")?;

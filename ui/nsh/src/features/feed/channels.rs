@@ -1,3 +1,5 @@
+mod sections;
+pub(super) use sections::Sections;
 use std::sync::Arc;
 
 use app_core::{
@@ -44,6 +46,11 @@ pub(super) fn controls(route: &Browse) -> Option<(usize, usize)> {
 pub(super) fn focus_range(b: Browser, route: &Browse) -> Option<(usize, usize)> {
     let (active, last) = controls(route)?;
     if b.shell.family == UiFamily::LargeScreen
+        && matches!(route.tab(), Some(Home::Ranking | Home::Weekly))
+    {
+        return None;
+    }
+    if b.shell.family == UiFamily::LargeScreen
         && matches!(route.tab(), Some(Home::Anime | Home::Film))
     {
         let active = if matches!(route, Browse::Channel(Channel::Following(_))) {
@@ -59,36 +66,37 @@ pub(super) fn focus_range(b: Browser, route: &Browse) -> Option<(usize, usize)> 
 }
 
 pub(super) fn activate(b: Browser, tab: Home, index: usize) {
-    if b.shell.family == UiFamily::LargeScreen
-        && matches!(tab, Home::Anime | Home::Film)
-        && index > 0
-    {
-        if index == 1 {
-            let kind = if tab == Home::Anime {
-                BrowseKind::Anime
-            } else {
-                BrowseKind::Film
-            };
-            if let Browse::Channel(Channel::Following(query)) = b.route.get_untracked() {
-                b.sheet
-                    .set(Some(Sheet::Channels(Directory::Following(query))));
-            } else {
-                b.go(Browse::Channel(Channel::Following(FollowQuery {
-                    kind,
-                    status: None,
-                })));
-            }
+    if b.shell.family == UiFamily::LargeScreen && matches!(tab, Home::Anime | Home::Film) {
+        if b.route.with_untracked(|route| {
+            focus_range(b, route).is_some_and(|(active, _)| active == index)
+        }) {
             return;
         }
-        if b.route
-            .with_untracked(|r| focus_range(b, r).is_some_and(|(active, _)| active == index))
-        {
-            return select(b, tab, index - 1);
+        let previous = b.previous.with(|stack| {
+            stack
+                .iter()
+                .find(|page| {
+                    page.grid.route.tab() == Some(tab)
+                        && focus_range(b, &page.grid.route).is_some_and(|(i, _)| i == index)
+                })
+                .map(|page| page.grid.route.clone())
+        });
+        if let Some(route) = previous {
+            return b.go(route);
         }
         let channel = match (tab, index) {
+            (_, 0) => return b.go(Browse::Home(tab)),
+            (_, 1) => Channel::Following(FollowQuery {
+                kind: if tab == Home::Anime {
+                    BrowseKind::Anime
+                } else {
+                    BrowseKind::Film
+                },
+                status: None,
+            }),
             (Home::Anime, 2) => Channel::Today,
             (Home::Anime, _) => Channel::Index(IndexCategory::Anime, Arc::default()),
-            _ => Channel::Index(IndexCategory::Film(FilmCategory::All), Arc::default()),
+            _ => Channel::Index(IndexCategory::Film(FilmCategory::Movie), Arc::default()),
         };
         return b.go(Browse::Channel(channel));
     }
@@ -231,17 +239,7 @@ pub(super) fn large_toolbar(b: Browser) -> View {
             titles
                 .iter()
                 .enumerate()
-                .map(|(i, title)| {
-                    let current = b
-                        .route
-                        .with(|r| focus_range(b, r).is_some_and(|(idx, _)| idx == i));
-                    let label = if i > 0 && current {
-                        format!("{title} ▾")
-                    } else {
-                        title.to_string()
-                    };
-                    TabItem::new(label).with_test_id(format!("channel-option-{i}"))
-                })
+                .map(|(i, title)| TabItem::new(*title).with_test_id(format!("channel-option-{i}")))
                 .collect()
         },
         move || {
