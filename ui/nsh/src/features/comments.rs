@@ -1,16 +1,24 @@
 //! One paged conversation for videos and articles. The caller owns keyboard
 //! focus in the page, and the reply panel owns focus within a thread.
-use std::collections::HashSet;
 
 mod large_screen;
 mod phone;
 mod replies;
+mod toolbar;
+pub(super) use toolbar::Tool;
 
 use super::rich::Links;
-use app_core::comments::{Comment, Sort};
-use app_core::links::CommentAnchor;
-use mobile_client::{replies::Topic, rich as prose};
-use std::sync::Arc;
+use app_core::{
+    accounts::Identity,
+    comments::{Comment, Sort},
+    history::SentComments,
+    links::CommentAnchor,
+};
+use mobile_client::{
+    replies::{Cursor, Topic},
+    rich as prose,
+};
+use std::{collections::HashSet, num::NonZeroU64, sync::Arc};
 
 use super::*;
 
@@ -24,7 +32,10 @@ pub(super) struct Discussion {
     pub anchor: Stored<Option<CommentAnchor>>,
     located: Signal<Option<bool>>,
     error: Stored<String>,
-    next: Stored<Option<String>>,
+    next: Stored<Option<Cursor>>,
+    sent: Signal<SentComments>,
+    mine: Signal<bool>,
+    unavailable: Signal<bool>,
     pending_append: Stored<bool>,
     request: Task,
     loading: Signal<bool>,
@@ -49,6 +60,9 @@ impl Discussion {
             sort: signal(Sort::Hot),
             rows: signal_with(Vec::new(), SignalEquals::Never),
             next: stored(None),
+            sent: signal_with(SentComments::default(), SignalEquals::Never),
+            mine: signal(false),
+            unavailable: signal(false),
             pending_append: stored(false),
             request: Task::new(),
             loading: signal(false),
@@ -60,7 +74,7 @@ impl Discussion {
             total: signal(None),
             phone: phone::Controls::new(),
         };
-        if topic.is_some_and(Topic::phone_interactions) {
+        if topic.is_some_and(Topic::is_video) {
             effect(move || {
                 let epoch = shell.identity_epoch.get();
                 if this.epoch.replace(epoch) != epoch {
@@ -70,6 +84,9 @@ impl Discussion {
                     this.close_replies();
                     this.phone.clear();
                     this.bound.replace(None);
+                    this.sent.set(SentComments::default());
+                    this.mine.set(false);
+                    this.total.set(None);
                     if active {
                         this.load(false);
                     }
@@ -103,14 +120,39 @@ impl Discussion {
     }
 
     pub(super) fn toggle_sort(self, panel: ElementRef) {
-        self.sort.update(|sort| {
-            *sort = match sort {
-                Sort::Hot => Sort::New,
-                Sort::New => Sort::Hot,
-            }
-        });
-        panel.scroll_to_offset(px(0.), false);
-        self.load(false);
+        let sort = match self.sort.get_untracked() {
+            Sort::Hot => Sort::New,
+            Sort::New => Sort::Hot,
+        };
+        self.activate(Tool::Sort(sort), panel);
+    }
+
+    fn observe<'a>(
+        index: Signal<SentComments>,
+        topic: Topic,
+        anchors: Vec<CommentAnchor>,
+        rows: impl Iterator<Item = &'a Comment>,
+    ) {
+        if let Some(Identity::Saved(uid)) = topic.expected()
+            && topic.is_video()
+        {
+            index.update(|sent| {
+                for anchor in anchors.into_iter().rev() {
+                    sent.record(anchor);
+                }
+                for row in rows {
+                    sent.observe(Some(uid), row);
+                }
+            });
+        }
+    }
+
+    fn my_reply(self, id: NonZeroU64) -> Option<NonZeroU64> {
+        if self.mine.get_untracked() {
+            self.sent.with_untracked(|sent| sent.reply_in(id))
+        } else {
+            None
+        }
     }
 
     fn load(self, append: bool) {
@@ -132,14 +174,25 @@ impl Discussion {
         self.pending_append.replace(append);
         if !append {
             self.located.set(None);
+            self.unavailable.set(false);
             self.next.replace(None);
             self.rows.set(vec![]);
         }
         let reader = self.bound.get().and_then(Topic::expected);
         let epoch = self.epoch.get();
-        let offset = self.next.get();
-        let previous = offset.clone();
-        let sort = self.sort.get_untracked();
+        let cursor = self.next.get().unwrap_or_else(|| {
+            if self.mine.get_untracked() {
+                Cursor::Mine {
+                    roots: self.sent.with_untracked(|sent| sent.roots().into()),
+                    at: 0,
+                }
+            } else {
+                Cursor::Feed {
+                    sort: self.sort.get_untracked(),
+                    offset: None,
+                }
+            }
+        });
         let anchor = self.anchor.get();
         self.shell.load(
             self.request,
@@ -147,8 +200,8 @@ impl Discussion {
             move |app| {
                 let bound = topic.bind(app, reader)?;
                 bound
-                    .anchored(app, sort, offset.as_deref(), anchor)
-                    .map(|page| (page, bound))
+                    .discussion(app, cursor, anchor)
+                    .map(|page| (bound, page))
             },
             move |result| {
                 self.loading.set(false);
@@ -158,13 +211,17 @@ impl Discussion {
                     return;
                 }
                 match result {
-                    Ok(((page, located), bound)) => {
+                    Ok((bound, page)) => {
                         self.bound.replace(Some(bound));
+                        Self::observe(self.sent, bound, page.sent, page.items.iter());
+                        if page.unavailable {
+                            self.unavailable.set(true);
+                        }
                         if !append && page.total.is_some() {
                             self.total.set(page.total);
                         }
-                        if located.is_some() {
-                            self.located.set(located);
+                        if page.located.is_some() {
+                            self.located.set(page.located);
                         }
                         let before = self.len();
                         self.rows.update(|rows| {
@@ -178,13 +235,13 @@ impl Discussion {
                             );
                         });
                         let count = self.len();
-                        self.next.replace(page.next.filter(|s| {
+                        self.next.replace(page.next.filter(|cursor| {
                             count < 1000
-                                && count > before
-                                && !s.is_empty()
-                                && s.len() <= 8192
-                                && Some(s) != previous.as_ref()
+                                && (count > before || matches!(cursor, Cursor::Mine { .. }))
                         }));
+                        if count == before && page.unavailable && self.next.get().is_some() {
+                            self.load(true);
+                        }
                         log::info!("comments loaded items={count}");
                     }
                     Err(error) => {
@@ -195,6 +252,19 @@ impl Discussion {
                 }
             },
         );
+    }
+
+    fn status(self) -> impl IntoElement {
+        dynamic(move || {
+            let message = if self.located.get() == Some(false) {
+                "无法定位指定评论，以下为其他评论"
+            } else if self.unavailable.get() {
+                "部分已发送的评论已不可见"
+            } else {
+                return None;
+            };
+            Some(label(message, if self.shell.tv { 17. } else { 13. }, MUTED).mx(px(14.)))
+        })
     }
 
     pub(super) fn open(self, index: usize) {
@@ -236,12 +306,15 @@ impl Discussion {
             let topic = self.bound.get().or(self.topic)?;
             self.replying.get().map(|root| {
                 untracked(|| {
-                    let target = self
-                        .anchor
-                        .get()
-                        .filter(|a| a.root == Some(root.id) && a.id != root.id)
-                        .map(|a| a.id);
-                    let panel = replies::Panel::new(self.shell, topic, root, self.links, target);
+                    let target = if self.mine.get_untracked() {
+                        self.sent.with_untracked(|sent| sent.reply_in(root.id))
+                    } else {
+                        self.anchor
+                            .get()
+                            .filter(|a| a.root == Some(root.id) && a.id != root.id)
+                            .map(|a| a.id)
+                    };
+                    let panel = replies::Panel::new(self, topic, root, target);
                     self.thread.replace(Some(panel));
                     cleanup(move || {
                         self.thread.replace(None);

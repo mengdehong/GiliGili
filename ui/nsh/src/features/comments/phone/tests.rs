@@ -69,7 +69,14 @@ fn Fixture() -> impl IntoElement {
         let video = video();
         let topic = Topic::phone_video(&video).unwrap();
         let d = Discussion::new(shell, Some(topic), Links::new(shell, true, || {}));
+        let panel = element_ref();
         let selected = signal("准备");
+        on_host_event("lab.testSent", move |_| {
+            d.changed(&mobile_client::replies::Change::Posted {
+                row: Some(Box::new(item())),
+                root: None,
+            });
+        });
         shell.load(
             Task::new(),
             Priority::Interactive,
@@ -82,7 +89,7 @@ fn Fixture() -> impl IntoElement {
         );
         view()
             .size_full()
-            .child(text(move || d.phone_title(&video)))
+            .child(text(move || d.title(&video)))
             .child(text(move || selected.get()))
             .child(
                 view()
@@ -94,8 +101,14 @@ fn Fixture() -> impl IntoElement {
                     })
                     .child(text("切换账号")),
             )
+            .child(d.toolbar(
+                || None,
+                move |tool| {
+                    d.activate(tool, panel);
+                },
+            ))
             .child(d.phone_view(
-                element_ref(),
+                panel,
                 |_| false,
                 move |_| selected.set("打开回复"),
                 move || selected.set("登录"),
@@ -125,7 +138,8 @@ fn phone_comments_keep_guest_actions_local_and_reset_draft_on_account_change() -
     ui.first_render()?;
     ui.wait_for_within("id:comment-thread-1", Duration::from_secs(5))?;
     for text in [
-        "热门评论",
+        "热门",
+        "最新",
         "评论 1.2万",
         "UP",
         "通栏评论正文",
@@ -134,9 +148,12 @@ fn phone_comments_keep_guest_actions_local_and_reset_draft_on_account_change() -
     ] {
         assert!(ui.shows(text), "{text}");
     }
+    assert!(!ui.shows("热门评论"));
+    assert!(ui.screen().id("id:comment-mine").is_err());
     assert!(!ui.shows("0 赞"));
     for id in [
         "id:comment-sort-new",
+        "id:comment-refresh",
         "id:comment-thread-1",
         "id:comment-like-1",
         "id:comment-dislike-1",
@@ -156,7 +173,11 @@ fn phone_comments_keep_guest_actions_local_and_reset_draft_on_account_change() -
     );
     ui.type_text("id:comment-input", "草稿")?;
     assert!(!ui.screen().accessibility_state("id:comment-send")?.disabled);
+    ui.send_host_event("lab.testSent", json!(true))?;
+    let mine = ui.screen().layout("id:comment-mine")?.ok_or("mine")?;
+    assert!(!mine.hidden && !mine.clipped);
     ui.press("id:switch-account")?;
+    assert!(ui.screen().id("id:comment-mine").is_err());
     assert!(ui.screen().accessibility_state("id:comment-send")?.disabled);
     Ok(())
 }

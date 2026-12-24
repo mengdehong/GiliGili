@@ -86,6 +86,33 @@ impl Topic {
             |draft| app.comments().post_comment(self.subject, draft, &writer),
         )?;
         app.verify_reader(Purpose::Main, reader)?;
+        if let Change::Posted {
+            row: Some(row),
+            root,
+        } = &change
+        {
+            let anchor = CommentAnchor {
+                id: row.id,
+                root: *root,
+            };
+            let entry = SentComment {
+                id: row.id,
+                link: anchor.url(&self.video_url()).to_string(),
+                message: String::new(),
+                created_at: row.posted_at,
+            };
+            if app
+                .history()
+                .and_then(|store| {
+                    store
+                        .record_sent_comment(session.mid(), &entry)
+                        .map_err(|e| e.to_string())
+                })
+                .is_err()
+            {
+                log::warn!("cannot save sent comment link");
+            }
+        }
         Ok(change)
     }
 }

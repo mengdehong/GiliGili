@@ -1,7 +1,7 @@
 use crate::{comments::Comment, links::CommentAnchor};
 use std::{collections::HashSet, num::NonZeroU64 as Id};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SentComments {
     anchors: Vec<CommentAnchor>,
     removed: HashSet<Id>,

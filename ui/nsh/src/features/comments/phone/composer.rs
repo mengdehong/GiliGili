@@ -39,7 +39,7 @@ impl Draft {
 pub(in crate::features::comments) struct Controls {
     owner: Owner,
     pub(super) panel: Stored<ElementRef>,
-    pub(super) busy: Signal<bool>,
+    pub(in crate::features::comments) busy: Signal<bool>,
     message: Signal<String>,
     main: Draft,
     pub(in crate::features::comments) sheet: Draft,
@@ -151,12 +151,18 @@ impl Discussion {
             });
         });
     }
-    fn changed(self, change: &Change) {
+    pub(super) fn changed(self, change: &Change) {
         if let Change::Posted { row, root } = change {
-            if row.is_none() {
+            let Some(row) = row else {
                 self.phone.message.set("已提交，稍后刷新查看".into());
                 return;
-            }
+            };
+            self.sent.update(|sent| {
+                sent.record(CommentAnchor {
+                    id: row.id,
+                    root: *root,
+                })
+            });
             self.total
                 .update(|total| *total = total.map(|n| n.saturating_add(1)));
             self.phone.message.set(

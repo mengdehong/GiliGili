@@ -134,7 +134,7 @@ impl Details {
             .children(TABS.into_iter().enumerate().map(move |(i, tab)| {
                 let title = move || {
                     if tab == Tab::Comments {
-                        self.discussion.phone_title(&self.data.get().video)
+                        self.comment_title()
                     } else {
                         tab.label().to_owned()
                     }
@@ -752,15 +752,6 @@ impl Details {
                 },
                 move |tab| match (tab, panel) {
                     (Tab::About, Some(panel)) => self.phone_overview(panel).into_element(),
-                    (Tab::Comments, Some(_)) => self
-                        .discussion
-                        .phone_view(
-                            self.panel,
-                            move |i| self.focus.get() == Focus::Row(i),
-                            move |i| self.choose(i),
-                            move || self.phone_login(),
-                        )
-                        .into_element(),
                     _ => self.section(tab),
                 },
             ),

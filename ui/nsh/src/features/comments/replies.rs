@@ -34,6 +34,7 @@ struct Full {
 #[derive(Clone, Copy)]
 pub(super) struct Panel {
     shell: Shell,
+    sent: Signal<app_core::history::SentComments>,
     topic: Topic,
     root_id: NonZeroU64,
     root: Signal<Comment>,
@@ -62,15 +63,16 @@ pub(super) struct Panel {
 
 impl Panel {
     pub(super) fn new(
-        shell: Shell,
+        discussion: super::Discussion,
         topic: Topic,
         parent: Arc<Comment>,
-        links: Links,
         target: Option<NonZeroU64>,
     ) -> Self {
+        let shell = discussion.shell;
         let only_text = target.is_none() && parent.root.is_none() && parent.reply_count == 0;
         let this = Self {
             shell,
+            sent: discussion.sent,
             topic,
             root_id: parent.root.unwrap_or(parent.id),
             root: signal((*parent).clone()),
@@ -90,7 +92,7 @@ impl Panel {
             list: element_ref(),
             expanded: signal_with(None, SignalEquals::Never),
             format: Task::new(),
-            links,
+            links: discussion.links,
             only_text,
             target,
             location: signal(Location::Ordinary),
@@ -177,6 +179,12 @@ impl Panel {
                 match result {
                     Err(error) => self.error.set(Some(describe(&error))),
                     Ok(batch) => {
+                        super::Discussion::observe(
+                            self.sent,
+                            self.topic,
+                            Vec::new(),
+                            batch.pages.iter().flat_map(|(_, page)| page.items.iter()),
+                        );
                         let incoming = batch
                             .pages
                             .iter()

@@ -25,13 +25,6 @@ fn relative(posted: u64, now: u64) -> String {
 }
 
 impl Discussion {
-    pub(in crate::features) fn phone_title(self, video: &app_core::VideoDetail) -> String {
-        self.total
-            .get()
-            .or_else(|| video.stats.as_ref().and_then(|s| s.replies))
-            .map_or_else(|| "评论".into(), |n| format!("评论 {}", number(n)))
-    }
-
     pub(in crate::features) fn phone_replies(
         self,
         login: impl Fn() + Copy + 'static,
@@ -50,57 +43,7 @@ impl Discussion {
         view()
             .flex_1()
             .min_h_0()
-            .child(
-                view()
-                    .h(px(36.))
-                    .flex_none()
-                    .px(px(14.))
-                    .flex_row()
-                    .items_center()
-                    .child(
-                        label(
-                            move || {
-                                if self.sort.get() == Sort::Hot {
-                                    "热门评论"
-                                } else {
-                                    "最新评论"
-                                }
-                            },
-                            14.,
-                            PRIMARY,
-                        )
-                        .flex_1(),
-                    )
-                    .children([(Sort::Hot, "按热度"), (Sort::New, "按时间")].map(
-                        move |(sort, title)| {
-                            let active = move || self.sort.get() == sort;
-                            view()
-                                .h_full()
-                                .px(px(7.))
-                                .justify_center()
-                                .role(AccessibilityRole::Button)
-                                .label(title)
-                                .test_id(if sort == Sort::Hot {
-                                    "comment-sort-hot"
-                                } else {
-                                    "comment-sort-new"
-                                })
-                                .accessibility_state(move || selection(active()))
-                                .on_press(move || {
-                                    if !active() && !self.phone.busy.get_untracked() {
-                                        self.toggle_sort(panel)
-                                    }
-                                })
-                                .child(text(title).text_size(px(13.)).text_color(move || {
-                                    rgb(if active() { PRIMARY } else { MUTED })
-                                }))
-                        },
-                    )),
-            )
-            .child(when(
-                move || self.located.get() == Some(false),
-                || label("无法定位指定评论，以下为其他评论", 13., MUTED).mx(px(14.)),
-            ))
+            .child(self.status())
             .child(
                 list(
                     move || self.rows.with(Vec::len),
@@ -184,8 +127,11 @@ impl Discussion {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
+        let my_reply = root.is_none() && self.my_reply(id).is_some();
         let preview = root.is_none()
-            && (row.reply_count > 0 || (pinned && self.anchor.get().is_some_and(|a| a.id != id)));
+            && (my_reply
+                || row.reply_count > 0
+                || (pinned && self.anchor.get().is_some_and(|a| a.id != id)));
         view()
             .w_full()
             .px(px(14.))
@@ -331,7 +277,9 @@ impl Discussion {
                                     .flex_row()
                                     .items_center()
                                     .child(label(
-                                        if row.reply_count == 0 {
+                                        if my_reply {
+                                            "定位我的回复".into()
+                                        } else if row.reply_count == 0 {
                                             "定位指定回复".into()
                                         } else {
                                             format!("共 {} 条回复", number(row.reply_count))

@@ -1,10 +1,14 @@
-use std::num::{NonZeroU32, NonZeroU64};
+use std::{
+    num::{NonZeroU32, NonZeroU64},
+    sync::Arc,
+};
 
 use app_core::{
     Application, RequestError, VideoDetail,
     accounts::{Identity, Purpose},
     comments::{Comment, Replies, ReplyWindow, Sort, Subject, SubjectKind},
-    links::CommentAnchor,
+    history::{SentComment, sent_comment_anchors},
+    links::{CommentAnchor, VideoId, VideoLink},
 };
 
 /// Topic owns both the subject and the account purpose. A page opened
@@ -15,6 +19,21 @@ pub struct Topic {
     purpose: Purpose,
     expected: Option<Identity>,
     owner: Option<NonZeroU64>,
+}
+
+#[derive(Clone)]
+pub enum Cursor {
+    Feed { sort: Sort, offset: Option<String> },
+    Mine { roots: Arc<[NonZeroU64]>, at: usize },
+}
+
+pub struct DiscussionPage {
+    pub items: Vec<Comment>,
+    pub next: Option<Cursor>,
+    pub total: Option<u64>,
+    pub located: Option<bool>,
+    pub sent: Vec<CommentAnchor>,
+    pub unavailable: bool,
 }
 
 fn changed() -> RequestError {
@@ -45,20 +64,22 @@ impl Topic {
         self.owner
     }
 
+    pub fn is_video(self) -> bool {
+        self.subject.kind == SubjectKind::Video
+    }
+
     pub fn phone_interactions(self) -> bool {
-        self.purpose == Purpose::Main
-            && self.subject.kind == SubjectKind::Video
-            && self.expected.is_none()
+        self.purpose == Purpose::Main && self.is_video() && self.expected.is_none()
     }
 
     pub fn bind(self, app: &Application, identity: Option<Identity>) -> Result<Self, RequestError> {
-        if !self.phone_interactions() {
+        if !self.is_video() || self.expected.is_some() {
             return Ok(self);
         }
         let reader = match identity {
             Some(id) => id,
             None => app
-                .playback_account_for(Purpose::Main)?
+                .playback_account_for(self.purpose)?
                 .uid
                 .map_or(Identity::Guest, Identity::Saved),
         };
@@ -94,6 +115,78 @@ impl Topic {
         let data = fetch(&account)?;
         app.verify_reader(self.purpose, identity)?;
         Ok(data)
+    }
+
+    fn video_url(self) -> url::Url {
+        VideoLink {
+            id: VideoId::Av(self.subject.oid),
+            part: None,
+            start: None,
+        }
+        .to_url()
+    }
+
+    fn sent(self, app: &Application) -> Vec<CommentAnchor> {
+        let Some(Identity::Saved(uid)) = self.expected else {
+            return Vec::new();
+        };
+        if !self.is_video() {
+            return Vec::new();
+        }
+        match app
+            .history()
+            .and_then(|store| store.sent_comment_links(uid).map_err(|e| e.to_string()))
+        {
+            Ok(links) => sent_comment_anchors(&links, self.subject, &self.video_url()),
+            Err(_) => {
+                log::warn!("cannot read sent comment links");
+                Vec::new()
+            }
+        }
+    }
+
+    pub fn discussion(
+        self,
+        app: &Application,
+        cursor: Cursor,
+        anchor: Option<CommentAnchor>,
+    ) -> Result<DiscussionPage, RequestError> {
+        match cursor {
+            Cursor::Feed { sort, offset } => {
+                let (page, located) = self.anchored(app, sort, offset.as_deref(), anchor)?;
+                let sent = if offset.is_none() {
+                    self.sent(app)
+                } else {
+                    Vec::new()
+                };
+                let next = page
+                    .next
+                    .filter(|s| !s.is_empty() && s.len() <= 8192 && Some(s) != offset.as_ref())
+                    .map(|s| Cursor::Feed {
+                        sort,
+                        offset: Some(s),
+                    });
+                Ok(DiscussionPage {
+                    items: page.items,
+                    next,
+                    total: page.total,
+                    located,
+                    sent,
+                    unavailable: false,
+                })
+            }
+            Cursor::Mine { roots, at } => {
+                if !self.is_video() || !matches!(self.expected, Some(Identity::Saved(_))) {
+                    return Err(RequestError::PermissionDenied);
+                }
+                self.read(app, |account| {
+                    sent_page(roots, at, |id| {
+                        app.comments()
+                            .comment_at(self.subject, id, account.cookie.as_ref())
+                    })
+                })
+            }
+        }
     }
 
     pub fn page(
@@ -149,7 +242,7 @@ impl Topic {
     }
 
     pub fn supports_timestamps(self) -> bool {
-        self.subject.kind == SubjectKind::Video
+        self.is_video()
     }
 
     pub fn replies(
@@ -226,6 +319,39 @@ fn collect(
         let Some(next) = next else { return Ok(batch) };
         page = next;
     }
+}
+
+fn sent_page(
+    roots: Arc<[NonZeroU64]>,
+    at: usize,
+    mut fetch: impl FnMut(NonZeroU64) -> Result<Comment, RequestError>,
+) -> Result<DiscussionPage, RequestError> {
+    let batch = roots
+        .get(at..)
+        .ok_or_else(|| RequestError::Unavailable("评论位置已失效".into()))?;
+    let mut items = Vec::new();
+    let mut end = at;
+    for &id in batch.iter().take(10) {
+        end += 1;
+        match fetch(id) {
+            Ok(row) => {
+                validate_anchor(CommentAnchor { id, root: Some(id) }, &row)?;
+                items.push(row);
+            }
+            Err(RequestError::Unavailable(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let unavailable = items.len() < end - at;
+    let next = (end < roots.len()).then_some(Cursor::Mine { roots, at: end });
+    Ok(DiscussionPage {
+        items,
+        next,
+        total: None,
+        located: None,
+        sent: Vec::new(),
+        unavailable,
+    })
 }
 
 fn validate_anchor(anchor: CommentAnchor, row: &Comment) -> Result<(), RequestError> {
@@ -329,6 +455,36 @@ mod tests {
             commercial: false,
         }
     }
+    #[test]
+    fn sent_pages_advance_past_unavailable_comments_and_reject_wrong_roots() {
+        let ids = (1..=11).map(id).collect::<Vec<_>>();
+        let fetch = |id: NonZeroU64| {
+            let mut row = comment(id.get());
+            row.root = None;
+            Ok(row)
+        };
+        let page = sent_page(ids.into(), 0, |root| {
+            if root == id(2) {
+                return Err(RequestError::Unavailable("不可见".into()));
+            }
+            fetch(root)
+        })
+        .unwrap();
+        assert!(page.unavailable);
+        assert_eq!(page.items.len(), 9);
+        let Some(Cursor::Mine { roots, at }) = page.next else {
+            panic!()
+        };
+        assert!(sent_page(roots.clone(), at, |_| Ok(comment(1))).is_err());
+        assert!(matches!(
+            sent_page(roots.clone(), at, |_| Err(RequestError::PermissionDenied)),
+            Err(RequestError::PermissionDenied)
+        ));
+        let last = sent_page(roots, at, fetch).unwrap();
+        assert_eq!(last.items[0].id, id(11));
+        assert!(!last.unavailable && last.next.is_none());
+    }
+
     #[test]
     fn anchor_must_match_requested_row_and_parent() {
         let child = CommentAnchor {

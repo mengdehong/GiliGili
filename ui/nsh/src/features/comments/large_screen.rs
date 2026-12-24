@@ -8,16 +8,7 @@ impl Discussion {
     ) -> View {
         view()
             .flex_1()
-            .child(when(
-                move || self.located.get() == Some(false),
-                || {
-                    view().p(px(10.)).child(
-                        text("无法定位指定评论，以下为其他评论")
-                            .text_size(px(15.))
-                            .text_color(rgb(MUTED)),
-                    )
-                },
-            ))
+            .child(self.status())
             .child(
                 attach(list(
                     move || self.rows.with(Vec::len),
@@ -86,7 +77,9 @@ impl Discussion {
         } else {
             prose::pictures(&row)
         };
-        let replies = if pinned && self.anchor.get().is_some_and(|a| a.id != row.id) {
+        let replies = if self.my_reply(row.id).is_some() {
+            Some("定位我的回复  ›".to_owned())
+        } else if pinned && self.anchor.get().is_some_and(|a| a.id != row.id) {
             Some("定位指定回复  ›".to_owned())
         } else if row.reply_count > 0 {
             Some(format!("{} 条回复  ›", number(row.reply_count)))

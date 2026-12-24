@@ -17,7 +17,7 @@ use nsh_core::element::ImageSrc;
 
 use super::*;
 use crate::{layouts::detail::Layout, policy::UiFamily};
-use comments::Discussion;
+use comments::{Discussion, Tool as CommentTool};
 use kit::{
     controls::{action_pill, cover_scrim, icon_button},
     focus::{focus_border_width, focus_ring_only, shows_focus},
@@ -67,6 +67,7 @@ enum Focus {
     Author,
     Tab(usize),
     Phone(phone::Item),
+    CommentTool(CommentTool),
     Row(usize),
 }
 
@@ -96,6 +97,7 @@ struct Details {
     focus: Signal<Focus>,
     drawer_focus: [Signal<usize>; 3],
     drawer_panel: ElementRef,
+    drawer_tool: Signal<Option<CommentTool>>,
     panel: ElementRef,
     scroll: Stored<ScrollEvent>,
     related: Signal<Vec<Card>>,
@@ -385,6 +387,7 @@ impl Details {
             focus: signal(Focus::Player),
             drawer_focus: std::array::from_fn(|_| signal(0)),
             drawer_panel: element_ref(),
+            drawer_tool: signal(None),
             panel: element_ref(),
             scroll: stored(ScrollEvent::default()),
             related,
@@ -618,15 +621,8 @@ impl Details {
         if tab == Tab::Chapters {
             self.player.retry_chapters();
         }
-        if tab == Tab::Comments {
-            if self.tab.get_untracked() == tab {
-                self.drawer_row(FullscreenDrawerTab::Comments).set(0);
-                if self.workspace.phone().is_none() {
-                    self.discussion.toggle_sort(self.panel);
-                }
-            } else {
-                self.discussion.show();
-            }
+        if tab == Tab::Comments && self.tab.get_untracked() != tab {
+            self.discussion.show();
         }
         if self.tab.get_untracked() != tab {
             if let Some(notes) = self.workspace.notes() {
@@ -847,6 +843,31 @@ impl Details {
         let count = self.count_for(backing);
         let focus = self.drawer_row(current);
         let at = focus.get_untracked();
+        if backing == Tab::Comments {
+            if let Some(tool) = self.drawer_tool.get_untracked() {
+                match step_key(key, false) {
+                    "left" | "right" => {
+                        let next = self.discussion.adjacent(tool, key);
+                        if next != tool {
+                            self.drawer_tool.set(Some(next));
+                            return;
+                        }
+                    }
+                    "ok" => return self.comment_tool(tool, true),
+                    "down" | "pageDown" if count > 0 => {
+                        self.drawer_tool.set(None);
+                        focus.set(0);
+                        self.drawer_panel.scroll_to_offset(px(0.), false);
+                        return;
+                    }
+                    "up" | "pageUp" => return,
+                    _ => {}
+                }
+            } else if matches!(key, "up" | "shiftTab") && at == 0 {
+                self.drawer_tool.set(Some(self.discussion.selected()));
+                return;
+            }
+        }
         let columns = if backing == Tab::Related {
             self.shell.policy_untracked().drawer_related_columns()
         } else {
@@ -1072,6 +1093,20 @@ impl Details {
                 }
                 return;
             }
+            (Focus::Tab(_), "down") | (Focus::Row(0), "up")
+                if self.tab.get_untracked() == Tab::Comments =>
+            {
+                Focus::CommentTool(self.discussion.selected())
+            }
+            (Focus::CommentTool(_), "up") => Focus::Tab(active),
+            (Focus::CommentTool(tool), "left" | "right") => {
+                Focus::CommentTool(self.discussion.adjacent(tool, key))
+            }
+            (Focus::CommentTool(tool), "ok") => return self.comment_tool(tool, false),
+            (Focus::CommentTool(_), "down" | "pageDown") if n > 0 => Focus::Row(0),
+            (Focus::CommentTool(_), "down") if self.discussion.failed.get_untracked() => {
+                return self.discussion.retry();
+            }
             (Focus::Tab(_), "down") if n > 0 => {
                 let start = match self.tab.get_untracked() {
                     tab @ (Tab::Queue | Tab::Parts | Tab::Seasons) => {
@@ -1083,12 +1118,6 @@ impl Details {
             }
             (Focus::Tab(_), "down") if self.tab.get_untracked() == Tab::Notes => {
                 return self.show_notes();
-            }
-            (Focus::Tab(_), "down")
-                if self.tab.get_untracked() == Tab::Comments
-                    && self.discussion.failed.get_untracked() =>
-            {
-                return self.discussion.retry();
             }
             (Focus::Tab(_), "down")
                 if self.tab.get_untracked() == Tab::Related
@@ -1196,6 +1225,82 @@ impl Details {
         }
     }
 
+    fn comment_title(self) -> String {
+        self.data.with(|data| self.discussion.title(&data.video))
+    }
+
+    fn comment_tool(self, tool: CommentTool, drawer: bool) {
+        let panel = if drawer {
+            self.drawer_panel
+        } else {
+            self.panel
+        };
+        if self.discussion.activate(tool, panel) {
+            self.drawer_row(FullscreenDrawerTab::Comments).set(0);
+            if drawer {
+                if self.tab.get_untracked() == Tab::Comments {
+                    self.panel.scroll_to_offset(px(0.), false);
+                    self.focus.set(Focus::Row(0));
+                }
+                self.drawer_tool.set(Some(tool));
+            } else {
+                self.focus.set(Focus::CommentTool(tool));
+                self.drawer_tool.set(None);
+            }
+        }
+    }
+
+    fn comment_panel(self, drawer: bool) -> View {
+        let tab = FullscreenDrawerTab::Comments;
+        let focused = move |i| {
+            if drawer {
+                self.drawer_tool.get().is_none() && self.drawer_row(tab).get() == i
+            } else {
+                self.focus.get() == Focus::Row(i)
+            }
+        };
+        let press = move |i| {
+            if drawer {
+                self.drawer_tool.set(None);
+                self.choose_drawer(tab, i);
+            } else {
+                self.choose(i);
+            }
+        };
+        let content = if !drawer && self.workspace.phone().is_some() {
+            self.discussion
+                .phone_view(self.panel, focused, press, move || self.phone_login())
+        } else {
+            self.discussion.view(
+                |list| {
+                    if drawer {
+                        self.drawer_list(tab, list)
+                    } else {
+                        list.element_ref(&self.panel)
+                    }
+                },
+                focused,
+                press,
+            )
+        };
+        view()
+            .flex_1()
+            .min_h_0()
+            .child(self.discussion.toolbar(
+                move || {
+                    if drawer {
+                        self.drawer_tool.get()
+                    } else if let Focus::CommentTool(tool) = self.focus.get() {
+                        Some(tool)
+                    } else {
+                        None
+                    }
+                },
+                move |tool| self.comment_tool(tool, drawer),
+            ))
+            .child(content)
+    }
+
     fn detail_tabs(self) -> View {
         let ctx = self.shell.ui_ctx;
         view()
@@ -1207,21 +1312,16 @@ impl Details {
             .child(self.tab_strip.view(
                 ctx,
                 move || {
-                    let active_tab = self.tab.get();
-                    let sort = self.discussion.sort.get();
                     self.tabs
                         .get()
                         .iter()
                         .copied()
                         .enumerate()
                         .map(|(i, tab)| {
-                            let title = if tab == Tab::Comments && active_tab == tab {
-                                match sort {
-                                    Sort::Hot => "热评",
-                                    Sort::New => "最新",
-                                }
+                            let title = if tab == Tab::Comments {
+                                self.comment_title()
                             } else {
-                                tab.label()
+                                tab.label().to_owned()
                             };
                             TabItem::new(title).with_test_id(format!("detail-tab-{i}"))
                         })
@@ -1276,14 +1376,7 @@ impl Details {
             Tab::Chapters => self.chapters().into_element(),
             Tab::Related => self.related_list(false).into_element(),
             Tab::Parts => self.parts_list().into_element(),
-            Tab::Comments => self
-                .discussion
-                .view(
-                    |list| list.element_ref(&self.panel),
-                    move |i| self.focus.get() == Focus::Row(i),
-                    move |i| self.choose(i),
-                )
-                .into_element(),
+            Tab::Comments => self.comment_panel(false).into_element(),
             Tab::Notes => self.note_view().into_element(),
             Tab::About => self.about_detail().into_element(),
         }
@@ -1409,7 +1502,12 @@ impl Details {
                                 .into_iter()
                                 .enumerate()
                                 .map(|(i, t)| {
-                                    TabItem::new(t.label()).with_test_id(format!("drawer-tab-{i}"))
+                                    let title = if t == FullscreenDrawerTab::Comments {
+                                        self.comment_title()
+                                    } else {
+                                        t.label().to_owned()
+                                    };
+                                    TabItem::new(title).with_test_id(format!("drawer-tab-{i}"))
                                 })
                                 .collect()
                         },
@@ -1436,14 +1534,7 @@ impl Details {
                     self.drawer_episodes_list(backing).into_element()
                 }
                 Tab::Related => self.related_list(true).into_element(),
-                Tab::Comments => self
-                    .discussion
-                    .view(
-                        |list| self.drawer_list(current, list),
-                        move |i| self.drawer_row(current).get() == i,
-                        move |i| self.choose_drawer(current, i),
-                    )
-                    .into_element(),
+                Tab::Comments => self.comment_panel(true).into_element(),
                 _ => waiting("暂无内容").into_element(),
             };
 
