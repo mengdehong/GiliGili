@@ -58,14 +58,17 @@ pub(super) const GROUPS: &[Group] = {
 };
 
 pub(super) fn title(action: Shortcut) -> &'static str {
-    label(keyboard::spec(action).expect("editable shortcut"))
+    match keyboard::spec(action) {
+        Some(spec) => label(spec),
+        None => "快捷键",
+    }
 }
 
 pub(super) fn value(p: &Preferences, action: Shortcut) -> String {
-    summary(
-        &p.shortcuts,
-        keyboard::spec(action).expect("editable shortcut"),
-    )
+    match keyboard::spec(action) {
+        Some(spec) => summary(&p.shortcuts, spec),
+        None => "不可用".into(),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -171,6 +174,12 @@ impl Editor {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn non_editable_keys_have_no_binding_to_display() {
+        assert_eq!(title(Shortcut::PlayPause), "快捷键");
+        assert_eq!(value(&Preferences::default(), Shortcut::PlayPause), "不可用");
+    }
 
     #[test]
     fn editable_chords_have_one_searchable_row_each() {
