@@ -1,6 +1,8 @@
 use crate::{RequestError, SITE, favorites::Folder, links::Bvid};
 use http::HeaderValue;
 use std::num::NonZeroU64;
+mod identity;
+pub use identity::VideoIdentity;
 mod insights;
 pub use insights::{Note, NotePage, VideoInsights};
 

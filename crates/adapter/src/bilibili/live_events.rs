@@ -128,7 +128,7 @@ impl EventStream {
                 }
                 Err(error) => error,
             };
-            let permanent = !error.can_retry();
+            let permanent = !error.can_auto_retry();
             if self.sender.send(Err(error)).await.is_err() || permanent {
                 return;
             }

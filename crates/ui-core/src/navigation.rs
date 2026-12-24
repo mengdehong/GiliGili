@@ -6,6 +6,7 @@ use gpui_kit::{Window, WindowId, assets::IconName};
 use serde::{Deserialize, Serialize};
 
 use crate::preferences::{NavigationLayout, NavigationPrefs};
+pub use ui_model::navigation::HomeTab;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -109,37 +110,6 @@ impl Destination {
 
     pub fn reorderable_in(self, layout: NavigationLayout) -> bool {
         self.editable_in(layout) && (layout == NavigationLayout::Bottom || self != Self::Messages)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HomeTab {
-    #[default]
-    Recommend,
-    Popular,
-    Ranking,
-    Weekly,
-    Classics,
-}
-
-impl HomeTab {
-    pub const ALL: [Self; 5] = [
-        Self::Recommend,
-        Self::Popular,
-        Self::Ranking,
-        Self::Weekly,
-        Self::Classics,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Recommend => "推荐",
-            Self::Popular => "热门",
-            Self::Ranking => "排行榜",
-            Self::Weekly => "每周必看",
-            Self::Classics => "入站必刷",
-        }
     }
 }
 

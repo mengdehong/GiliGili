@@ -155,6 +155,13 @@ pub fn timecodes(text: &str) -> impl Iterator<Item = (Range<usize>, u64)> {
         .filter_map(|part| Some((part.range(), seek_seconds(text, part)?)))
 }
 
+pub fn can_open(address: &Url) -> bool {
+    matches!(address.scheme(), "http" | "https")
+        && address.has_host()
+        && address.username().is_empty()
+        && address.password().is_none()
+}
+
 pub fn parse(input: &str) -> Option<Url> {
     let url = Url::parse(input).ok().or_else(|| {
         LinkTarget::from_web(input)?;
@@ -163,7 +170,7 @@ pub fn parse(input: &str) -> Option<Url> {
     })?;
     match url.scheme() {
         "bilibili" => LinkTarget::parse_app_url(input).map(|_| url),
-        _ if crate::browser::can_open(&url) => Some(url),
+        _ if can_open(&url) => Some(url),
         _ => None,
     }
 }

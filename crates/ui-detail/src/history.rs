@@ -260,7 +260,7 @@ impl DetailView {
         !self.media.audio_only
             && !self.player_window.in_pip()
             && !self.previewing_segment()
-            && !self.media.is_preview()
+            && !self.media.access().is_limited()
             && self.surface == ui_core::playback::PlaybackSurface::Page
             && matches!(self.playback, Playback::Active { .. })
             && self.restart_playback(cx).is_some()

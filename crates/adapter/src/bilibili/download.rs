@@ -108,6 +108,7 @@ impl app_core::cast::Casting for Api {
         let mut playback =
             self.request_playback(id, quality, PlaybackFormat::Progressive, false, cookie)?;
         playback.check_access()?;
+        playback.require_complete_segments()?;
         let format = playback.format.take().unwrap_or_default();
         let track = if format.starts_with("flv") {
             None
@@ -169,8 +170,26 @@ impl OfflineDownloads for Api {
         let referer = episode_referer(episode);
         let mut data = self.subtitle_info(&episode.bvid, episode.cid, &referer, cookie)?;
         let mut subtitles = Vec::new();
-        for track in data.take_subtitles() {
-            let vtt = self.cached_subtitle(&track, &referer)?;
+        let tracks = self.tracks_from_info(&mut data, episode.aid, &referer);
+        let mut subtitles_incomplete = tracks.is_err();
+        let mut remaining = self.budget.extra_limit(8 * 1024 * 1024);
+        for (index, track) in tracks.unwrap_or_default().into_iter().enumerate() {
+            if index >= self.budget.extra_limit(app_core::subtitles::MAX_TRACKS)
+                || remaining == 0
+                || app_core::network::ReadContext::current().cancelled()
+            {
+                subtitles_incomplete = true;
+                break;
+            }
+            let Ok(vtt) = self.cached_subtitle(&track, &referer) else {
+                subtitles_incomplete = true;
+                continue;
+            };
+            if vtt.len() > remaining.min(self.budget.extra_limit(app_core::subtitles::MAX_TRACK_BYTES)) {
+                subtitles_incomplete = true;
+                break;
+            }
+            remaining -= vtt.len();
             subtitles.push(Subtitle {
                 label: track.label,
                 vtt,
@@ -185,7 +204,7 @@ impl OfflineDownloads for Api {
                 title: chapter.title,
             })
             .collect();
-        Ok(PlayInfo { subtitles, chapters })
+        Ok(PlayInfo { subtitles, chapters, subtitles_incomplete })
     }
 
     fn download_sponsor(&self, server: &Url, episode: &Episode) -> Result<Vec<Marker>, RequestError> {
@@ -754,6 +773,13 @@ impl Playback {
         if self.preview() {
             return Err(RequestError::Unavailable("哔哩哔哩只提供此视频的试看内容。".into()));
         }
+        self.require_complete_segments()
+    }
+
+    fn require_complete_segments(&mut self) -> Result<(), RequestError> {
+        if self.progressive_access().is_limited() {
+            return Err(RequestError::Unavailable("当前片源只有部分内容，请稍后重试。".into()));
+        }
         Ok(())
     }
 
@@ -811,8 +837,59 @@ impl Playback {
         Ok(if preview {
             PlaybackAccess::Preview { restriction, limit }
         } else {
-            PlaybackAccess::Full
+            self.progressive_access()
         })
+    }
+
+    /// Treat all candidates in a catalog as covering the same interval.
+    /// Compare two fields of this response, never a card duration from
+    /// another episode. Missing lengths and normal rounding prove nothing.
+    fn progressive_access(&mut self) -> PlaybackAccess {
+        let Some(total) = self.timelength.filter(|&ms| ms > 0) else {
+            return PlaybackAccess::Full;
+        };
+        let partial = |segments: &[Progressive]| {
+            let available = segments
+                .iter()
+                .try_fold(0_u64, |sum, segment| sum.checked_add(segment.length.filter(|&ms| ms > 0)?))?;
+            (available != 0 && total.saturating_sub(available) > (total / 20).max(10_000))
+                .then_some(available)
+        };
+        let has_dash = self
+            .dash
+            .as_ref()
+            .and_then(|dash| dash.video.as_ref())
+            .is_some_and(|tracks| !tracks.is_empty());
+        let groups = self.durls.iter().flatten().map(|group| group.durl.as_slice());
+        let mut spans = self
+            .durl
+            .as_deref()
+            .into_iter()
+            .chain(groups)
+            .filter(|group| !group.is_empty())
+            .map(partial);
+        // Prefer complete sources. If only excerpts exist, don't mix
+        // several cutoffs in one player session or across fallback URLs.
+        let cutoff = if has_dash {
+            None
+        } else {
+            spans
+                .try_fold(0, |longest: u64, span| Some(longest.max(span?)))
+                .filter(|&ms| ms > 0)
+        };
+        if self.durl.as_ref().is_some_and(|segments| partial(segments) != cutoff) {
+            self.durl = None;
+        }
+        if let Some(groups) = &mut self.durls {
+            groups.retain(|group| partial(&group.durl) == cutoff);
+        }
+        match cutoff {
+            Some(ms) => PlaybackAccess::Partial {
+                available: Duration::from_millis(ms),
+                total: Duration::from_millis(total),
+            },
+            None => PlaybackAccess::Full,
+        }
     }
 
     fn check_drm(&self) -> Result<(), RequestError> {
@@ -962,6 +1039,12 @@ pub(super) struct Representation {
     pub codecs: Option<String>,
     pub codecid: Option<u32>,
     bandwidth: Option<u64>,
+    // Both spellings can appear in a single response. Invalid optional
+    // metadata must never make a playable track fail to deserialize.
+    #[serde(default, deserialize_with = "frame_rate")]
+    frame_rate: Option<f64>,
+    #[serde(default, rename = "frameRate", deserialize_with = "frame_rate")]
+    camel_frame_rate: Option<f64>,
     size: Option<u64>,
     base_url: Option<String>,
     backup_url: Option<Vec<String>>,
@@ -971,7 +1054,26 @@ pub(super) struct Representation {
     camel_backup_url: Option<Vec<String>>,
 }
 
+fn frame_rate<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<f64>, D::Error> {
+    let value = serde_json::Value::deserialize(source)?;
+    let fps = value.as_f64().or_else(|| {
+        let text = value.as_str()?.trim();
+        if let Some((n, d)) = text.split_once('/') {
+            let n = n.trim().parse::<u32>().ok()?;
+            let d = d.trim().parse::<NonZeroU32>().ok()?;
+            Some(f64::from(n) / f64::from(d.get()))
+        } else {
+            text.parse().ok()
+        }
+    });
+    Ok(fps.filter(|v| v.is_finite() && *v > 0. && *v <= 1000.))
+}
+
 impl Representation {
+    pub(super) fn frame_rate(&self) -> Option<f64> {
+        self.frame_rate.or(self.camel_frame_rate)
+    }
+
     pub(super) fn bitrate_bps(&self) -> Option<NonZeroU64> {
         self.bandwidth.and_then(NonZeroU64::new)
     }
@@ -1196,6 +1298,65 @@ fn missing_data() -> RequestError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn progressive(lengths: &[u64]) -> Playback {
+        let segments = lengths
+            .iter()
+            .map(|length| {
+                serde_json::json!({
+                    "length": length, "url": "https://cdn.example/video.mp4"
+                })
+            })
+            .collect::<Vec<_>>();
+        serde_json::from_value(serde_json::json!({
+            "quality": 80, "timelength": 2577109, "durl": segments
+        }))
+        .expect("progressive response")
+    }
+
+    #[test]
+    fn partial_progressive_is_not_a_complete_episode_or_an_inferred_trial() {
+        let partial = PlaybackAccess::Partial {
+            available: Duration::from_millis(814998),
+            total: Duration::from_millis(2577109),
+        };
+        for lengths in [&[814998][..], &[800000, 14998]] {
+            let mut playback = progressive(lengths);
+            assert_eq!(playback.online_access(None).ok(), Some(partial));
+            assert_eq!(playback.progressive().count(), 1);
+            assert!(progressive(lengths).check_download_access().is_err());
+        }
+        let mut trial = progressive(&[814998]);
+        trial.is_preview = Some(Flag::Boolean(true));
+        assert!(matches!(trial.online_access(None), Ok(PlaybackAccess::Preview { .. })));
+        let mut protected = progressive(&[814998]);
+        protected.is_drm = Some(Flag::Boolean(true));
+        assert!(protected.online_access(None).is_err());
+        assert!(protected.check_download_access().is_err());
+    }
+
+    #[test]
+    fn progressive_fallback_does_not_mix_full_and_partial_sources() {
+        for lengths in [&[2577000][..], &[850000, 850000, 877109], &[0], &[u64::MAX, 1]] {
+            let mut playback = progressive(lengths);
+            assert_eq!(playback.online_access(None).ok(), Some(PlaybackAccess::Full));
+            assert_eq!(playback.progressive().count(), 1);
+        }
+        let mut mixed = progressive(&[814998]);
+        mixed.durls = Some(vec![ProgressiveQuality {
+            quality: 64,
+            durl: progressive(&[2577109]).durl.unwrap(),
+        }]);
+        assert_eq!(mixed.online_access(None).ok(), Some(PlaybackAccess::Full));
+        assert_eq!(mixed.progressive().map(|group| group.quality).collect::<Vec<_>>(), [64]);
+        let mut shorter = progressive(&[814998]);
+        shorter.durls = Some(vec![ProgressiveQuality {
+            quality: 64,
+            durl: progressive(&[800000]).durl.unwrap(),
+        }]);
+        assert!(matches!(shorter.online_access(None), Ok(PlaybackAccess::Partial { .. })));
+        assert_eq!(shorter.progressive().map(|group| group.quality).collect::<Vec<_>>(), [80]);
+    }
 
     #[test]
     fn download_catalog_keeps_current_parts_alongside_collection_groups() {

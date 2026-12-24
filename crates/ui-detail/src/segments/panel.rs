@@ -17,7 +17,8 @@ use gpui_kit::{
 };
 
 use super::{Clip, DetailView, Playback};
-use crate::{chrome::ControlPanel, seek::format_time};
+use crate::chrome::ControlPanel;
+use ui_core::format::format_time;
 use ui_kit::ui;
 use editor::Draft;
 

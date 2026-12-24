@@ -34,15 +34,20 @@ struct Target {
     action: InlineAction,
 }
 
-impl InlineAction {
-    pub(super) fn activate(&self, seek: Option<&SeekTimestamp>, window: &mut Window, cx: &mut App) {
-        match self {
-            Self::Open(url) => window.dispatch_action(Box::new(OpenContentLink(url.clone())), cx),
-            Self::Mention(uid) => window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(*uid))), cx),
-            Self::Seek(seconds) => {
-                if let Some(seek) = seek {
-                    seek(*seconds, window, cx);
-                }
+pub(super) fn activate(
+    action: &InlineAction,
+    seek: Option<&SeekTimestamp>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    match action {
+        InlineAction::Open(url) => window.dispatch_action(Box::new(OpenContentLink(url.clone())), cx),
+        InlineAction::Mention(uid) => {
+            window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(*uid))), cx)
+        }
+        InlineAction::Seek(seconds) => {
+            if let Some(seek) = seek {
+                seek(*seconds, window, cx);
             }
         }
     }
@@ -187,7 +192,7 @@ impl Message {
                 _ => None,
             }))
             .on_activate(ranges, move |index, window, cx| {
-                actions[index].activate(seek.as_ref(), window, cx)
+                activate(&actions[index], seek.as_ref(), window, cx)
             })
             .build()
     }

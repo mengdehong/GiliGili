@@ -27,8 +27,12 @@ impl Repositories for Profile {
 #[ignore = "requires a live Bilibili connection"]
 fn guest_classics() {
     let profile = Arc::new(Profile(tempfile::tempdir().unwrap()));
-    let mut api =
-        adapter::connect(&Default::default(), storage::cache::Cache::open_or_memory(0)).unwrap();
+    let mut api = adapter::connect(
+        &Default::default(),
+        storage::cache::Cache::open_or_memory(0),
+        adapter::MediaBudget::Standard,
+    )
+    .unwrap();
     api.configure_guest(profile.clone());
     let result = api.classics(1, None);
     let guest = profile.accounts().unwrap().buvid(Identity::Guest).unwrap();

@@ -16,10 +16,6 @@ impl Timeline for Api {
         cid: NonZeroU64,
         aid: NonZeroU64,
     ) -> Result<Option<Heatmap>, RequestError> {
-        let map_error = |error: HttpError| {
-            eprintln!("读取哔哩哔哩 PBP 失败（CID {cid}）：{}", error.diagnostic());
-            http_error(error)
-        };
         let response: WireHeatResponse = self
             .transport
             .get("https://bvc.bilivideo.com/pbp/data")
@@ -32,10 +28,10 @@ impl Timeline for Api {
             .header("Origin", "https://www.bilibili.com")
             .header("Referer", format!("{SITE}video/{bvid}/"))
             .call()
-            .map_err(&map_error)?
+            .map_err(http_error)?
             .read_json_limited(256 * 1024)
-            .map_err(&map_error)?;
-        response.into_heatmap().map_err(map_error)
+            .map_err(http_error)?;
+        response.into_heatmap().map_err(http_error)
     }
 
     fn video_chapters(

@@ -242,7 +242,7 @@ fn text(value: &Value) -> Option<&str> {
 }
 
 fn missing_body() -> RequestError {
-    RequestError::Retryable("哔哩哔哩未返回可读取的图文正文。".into())
+    RequestError::InvalidResponse("哔哩哔哩未返回可读取的图文正文。".into())
 }
 
 #[cfg(test)]

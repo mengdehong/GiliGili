@@ -11,7 +11,7 @@ use gpui_kit::{
     rgb,
 };
 use media_core::{
-    playback::{Command, PictureFit, PlayerOptions, VideoOptions},
+    playback::{Command, PlayerOptions, VideoOptions},
     playlist::EndBehavior,
 };
 
@@ -21,29 +21,7 @@ use ui_core::playback::FITS;
 
 use super::{DetailView, Playback};
 
-#[derive(Clone, Copy, Default, PartialEq)]
-pub(super) struct Picture {
-    fit: PictureFit,
-    rotation: u16,
-    mirrored: bool,
-}
-
-impl Picture {
-    fn fit_label(self) -> &'static str {
-        FITS.iter()
-            .find(|(fit, _)| *fit == self.fit)
-            .map_or("自动", |item| item.1)
-    }
-
-    pub(super) fn summary(self) -> String {
-        match (self.fit, self.rotation, self.mirrored) {
-            (_, 0, false) => self.fit_label().into(),
-            (PictureFit::Auto, 0, true) => "水平镜像".into(),
-            (PictureFit::Auto, angle, false) => format!("{angle}°"),
-            _ => "已调整".into(),
-        }
-    }
-}
+pub(super) use media_core::playback::Picture;
 
 impl DetailView {
     pub(super) fn reset_session_controls(&mut self) {
@@ -57,8 +35,8 @@ impl DetailView {
         VideoOptions {
             rate: self.current_rate.unwrap_or(self.options.video.rate),
             fit: self.picture.fit,
-            rotation: self.picture.rotation,
-            mirrored: self.picture.mirrored,
+            rotation: self.picture.rotation(),
+            mirrored: self.picture.mirrored(),
         }
     }
 
@@ -113,14 +91,8 @@ impl DetailView {
     }
 
     pub(super) fn step_rate(&mut self, direction: super::input::Direction, cx: &mut Context<Self>) {
-        use super::input::Direction;
-
         let current = self.video_options().rate;
-        let next = match direction {
-            Direction::Backward => self.options.rates.iter().rev().find(|&&rate| rate < current),
-            Direction::Forward => self.options.rates.iter().find(|&&rate| rate > current),
-        };
-        if let Some(&rate) = next {
+        if let Some(rate) = media_core::playback::step_rate(&self.options.rates, current, direction) {
             self.set_shortcut_rate(rate, cx);
         }
     }
@@ -151,7 +123,6 @@ impl DetailView {
     }
 
     pub(super) fn picture_options(&self, cx: &Context<Self>) -> Div {
-        const ROTATIONS: [u16; 4] = [0, 90, 180, 270];
         let video = self.video_options();
         let label = self.picture.fit_label();
         let view = cx.weak_entity();
@@ -179,16 +150,20 @@ impl DetailView {
             .flex_col()
             .gap_1()
             .child(self.option_row("画面比例").justify_between().child(fit))
-            .child(self.option_row("旋转画面").justify_between().child(segmented_control(
-                "picture-rotation",
-                ROTATIONS.map(|rotation| format!("{rotation}°")),
-                ROTATIONS.iter().position(|&rotation| rotation == video.rotation),
-                false,
-                cx.listener(|view, &index, _, cx| {
-                    view.edit_picture(cx, |picture| picture.rotation = ROTATIONS[index]);
-                }),
-                cx,
-            )))
+            .child(
+                self.option_row("旋转画面").justify_between().child(segmented_control(
+                    "picture-rotation",
+                    Picture::ROTATIONS.map(|rotation| format!("{rotation}°")),
+                    Picture::ROTATIONS
+                        .iter()
+                        .position(|&rotation| rotation == video.rotation),
+                    false,
+                    cx.listener(|view, &index, _, cx| {
+                        view.edit_picture(cx, |picture| picture.rotate_to(Picture::ROTATIONS[index]));
+                    }),
+                    cx,
+                )),
+            )
             .child(
                 self.option_row("水平镜像").justify_between().child(
                     Switch::new("mirror-picture")
@@ -197,7 +172,7 @@ impl DetailView {
                         .color(rgb(self.palette.player().accent))
                         .accessibility_label("水平镜像")
                         .on_change(cx.listener(|view, &mirrored, _, cx| {
-                            view.edit_picture(cx, |picture| picture.mirrored = mirrored);
+                            view.edit_picture(cx, |picture| picture.set_mirrored(mirrored));
                         })),
                 ),
             )
@@ -223,13 +198,12 @@ impl DetailView {
     }
 
     pub(super) fn rotate_counterclockwise(&mut self, cx: &mut Context<Self>) {
-        self.edit_picture(cx, |picture| picture.rotation = (picture.rotation + 270) % 360);
+        self.edit_picture(cx, Picture::rotate_counterclockwise);
     }
 
     pub(super) fn rotate_clockwise(&mut self, cx: &mut Context<Self>) {
-        self.edit_picture(cx, |picture| picture.rotation = (picture.rotation + 90) % 360);
+        self.edit_picture(cx, Picture::rotate_clockwise);
     }
-
     pub(super) fn end_behavior(&self) -> Option<EndBehavior> {
         let configured = self
             .options

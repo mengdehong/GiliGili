@@ -112,7 +112,7 @@ impl DetailView {
         let mut start = self
             .selection_start()
             .unwrap_or_else(|| Start { position: selection.position.time(), paused: false });
-        if self.media.is_preview()
+        if matches!(self.media.access(), PlaybackAccess::Preview { .. })
             && matches!(&self.playback, Playback::Active { status, .. } if status.phase == Phase::Ended)
         {
             start.paused = false;
@@ -174,16 +174,22 @@ impl DetailView {
         )
     }
 
-    pub(crate) fn preview_banner(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(crate) fn access_banner(&self, cx: &Context<Self>) -> Option<Div> {
         if !matches!(self.playback, Playback::Active { .. }) {
             return None;
         }
-        let PlaybackAccess::Preview { restriction, .. } = self.media.access() else {
-            return None;
-        };
-        let notice = match restriction {
-            PlaybackRestriction::Unspecified => "当前仅提供试看".to_owned(),
-            reason => format!("试看 · {}", reason.explanation().trim_end_matches('。')),
+        let (notice, account) = match self.media.access() {
+            PlaybackAccess::Full => return None,
+            PlaybackAccess::Partial { available, total } => {
+                (ui_core::format::partial_source(available, total), None)
+            }
+            PlaybackAccess::Preview { restriction, .. } => {
+                let notice = match restriction {
+                    PlaybackRestriction::Unspecified => "当前仅提供试看".to_owned(),
+                    reason => format!("试看 · {}", reason.explanation().trim_end_matches('。')),
+                };
+                (notice, self.preview_account_action(restriction, cx))
+            }
         };
         Some(
             div().absolute().top_3().left_3().right_3().flex().child(
@@ -199,7 +205,7 @@ impl DetailView {
                     .bg(gpui_kit::rgba(player_color::OVERLAY))
                     .text_color(rgb(player_color::INK))
                     .child(notice)
-                    .children(self.preview_account_action(restriction, cx).map(ButtonVariants::ghost))
+                    .children(account.map(ButtonVariants::ghost))
                     .children(self.official_episode_button().map(ButtonVariants::ghost)),
             ),
         )

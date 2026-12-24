@@ -1,10 +1,10 @@
 use gpui_kit::{Bounds, Pixels, Point, Size, point, px, size};
 
-const READING_WIDTH: Pixels = px(840.);
+use ui_core::gallery;
+
 const HORIZONTAL_INSET: Pixels = px(72.);
 const TOP: Pixels = px(50.);
 const BOTTOM: Pixels = px(78.);
-const MAX_AUTO_SCALE: f32 = 2.;
 
 #[derive(Default)]
 pub(super) struct Camera {
@@ -42,12 +42,10 @@ impl Camera {
             } else {
                 (viewport.width - HORIZONTAL_INSET).max(px(1.))
             };
-            let scale = if tall(image) {
-                width.min(READING_WIDTH) / image.width
-            } else {
-                (width / image.width).min(self.reading_height(viewport) / image.height)
-            };
-            scale.min(MAX_AUTO_SCALE)
+            gallery::automatic_scale(
+                [f32::from(image.width), f32::from(image.height)],
+                [f32::from(width), f32::from(self.reading_height(viewport))],
+            )
         })
     }
 
@@ -131,7 +129,10 @@ impl Camera {
     ) {
         let frame = self.frame(native, viewport);
         let ratio = scale / (frame.size.width / native.width);
-        let origin = anchor - (anchor - frame.origin).map(|axis| axis * ratio);
+        let origin = point(
+            px(gallery::zoom_origin(frame.origin.x.into(), anchor.x.into(), ratio)),
+            px(gallery::zoom_origin(frame.origin.y.into(), anchor.y.into(), ratio)),
+        );
         self.scale = Some(scale);
         self.offset = origin
             - point(
@@ -142,7 +143,7 @@ impl Camera {
 }
 
 pub(super) fn tall(image: Size<Pixels>) -> bool {
-    image.height > image.width * 2.5
+    gallery::tall(image.width.into(), image.height.into())
 }
 
 pub(super) fn window_size(

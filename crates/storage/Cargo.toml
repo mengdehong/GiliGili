@@ -15,7 +15,6 @@ cosmic-text.workspace = true
 dirs.workspace = true
 http.workspace = true
 media-core.workspace = true
-reqwest.workspace = true
 roxmltree.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
@@ -23,3 +22,9 @@ serde_json.workspace = true
 tempfile.workspace = true
 url.workspace = true
 zip.workspace = true
+
+[target.'cfg(not(any(target_os = "android", target_os = "tvos")))'.dependencies]
+reqwest = { workspace = true, features = ["native-tls"] }
+
+[target.'cfg(any(target_os = "android", target_os = "tvos"))'.dependencies]
+reqwest = { workspace = true, features = ["rustls-no-provider"] }

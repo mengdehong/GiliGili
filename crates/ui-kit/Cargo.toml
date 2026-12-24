@@ -16,6 +16,7 @@ app-core.workspace = true
 async-channel.workspace = true
 chrono.workspace = true
 cosmic-text.workspace = true
+danmaku-core.workspace = true
 dirs.workspace = true
 fast_image_resize.workspace = true
 gpui.workspace = true
@@ -24,7 +25,7 @@ image.workspace = true
 jpeg-decoder.workspace = true
 libwebp-sys.workspace = true
 material-colors.workspace = true
-media-core.workspace = true
+media-core = { workspace = true, features = ["frame-output"] }
 memory-allocator.workspace = true
 platform.workspace = true
 smallvec.workspace = true

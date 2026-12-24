@@ -14,7 +14,7 @@ use std::{
 
 use app_core::{
     accounts::{Buvid, Purpose, Session},
-    danmaku::{Danmaku, Index, Mode, UserHash, segment_index},
+    danmaku::{Danmaku, Index, UserHash, segment_index},
     links::Bvid,
 };
 use gpui_kit::{
@@ -37,7 +37,6 @@ use mask::Mask;
 use panel::List;
 
 type Id = NonZeroU64;
-const MERGE_WINDOW: Duration = Duration::from_secs(5);
 const SEGMENT_SECONDS: u64 = 360;
 
 pub enum DanmakuPreferences {
@@ -125,19 +124,9 @@ struct Filter {
 
 impl Filter {
     fn allows(&self, row: &Danmaku, state: &DanmakuState) -> bool {
-        let block_type = match row.mode {
-            Mode::Scroll | Mode::Reverse => BlockType::Scroll,
-            Mode::Top => BlockType::Top,
-            Mode::Bottom => BlockType::Bottom,
-            Mode::Advanced => BlockType::Advanced,
-            Mode::Other(_) => return false,
-        };
-        let matches_type = state.blocks_type(block_type)
-            || ((row.colorful || row.color != 0xffffff) && state.blocks_type(BlockType::Colored));
         let cloud_level = state.numeric(Numeric::Cloud, state.prefs.cloud_level);
         let content = row.display_text();
-        if (cloud_level > 0 && row.weight < i32::from(cloud_level))
-            || matches_type
+        if !danmaku_core::allows_style(row, cloud_level, |kind| state.blocks_type(kind))
             || state.quick().is_some_and(|quick| quick.exact.contains(content))
         {
             return false;
@@ -387,37 +376,16 @@ impl DanmakuState {
             return;
         };
         let uid = self.uid().map(UserHash::from_uid);
-        let merge = self.merge();
-        let mut rows: Vec<_> = self
+        let rows = self
             .pages
             .range(page.saturating_sub(1)..=page + 1)
-            .flat_map(|(_, page)| page.rows.iter())
-            .collect();
-        rows.sort_by_key(|row| (row.position, row.id));
-        let mut seen = HashSet::new();
-        let mut latest = HashMap::<_, (Duration, usize)>::new();
-        let mut cues: Vec<Cue> = Vec::new();
-        for row in rows {
-            if !seen.insert(row.id) {
-                continue;
-            }
-            if !self.filter.allows(row, self) {
-                continue;
-            }
-            let own = uid.is_some() && uid == row.user_hash;
-            if merge && !own && row.advanced.is_none() {
-                let key = (row.text.as_str(), row.picture.as_deref());
-                if let Some(&(start, index)) = latest.get(&key)
-                    && row.position - start <= MERGE_WINDOW
-                {
-                    cues[index]
-                        .occurrences
-                        .push(Occurrence { id: row.id, delay: row.position - start });
-                    continue;
-                }
-                latest.insert(key, (row.position, cues.len()));
-            }
-            cues.push(Cue {
+            .flat_map(|(_, page)| page.rows.iter());
+        let cues = danmaku_core::group_rows(
+            rows,
+            uid,
+            self.merge(),
+            |row| self.filter.allows(row, self),
+            |row, own| Cue {
                 occurrences: smallvec::smallvec![Occurrence { id: row.id, delay: Duration::ZERO }],
                 position: row.position.as_secs_f64(),
                 mode: row.mode,
@@ -427,8 +395,9 @@ impl DanmakuState {
                 parts: row.parts().collect(),
                 advanced: row.advanced.clone(),
                 own,
-            });
-        }
+            },
+            |cue, id, delay| cue.occurrences.push(Occurrence { id, delay }),
+        );
         self.cues = Arc::new(cues);
     }
 

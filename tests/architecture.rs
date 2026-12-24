@@ -43,12 +43,21 @@ fn workspace_dependencies_respect_architecture_boundaries() {
                 "ui-search",
                 "ui-settings",
             ],
-            "ui-core" => &["app-core", "media-core", "platform"],
-            "ui-kit" => &["app-core", "media-core", "memory-allocator", "platform", "ui-core"],
-            "ui-account" | "ui-comments" => &["app-core", "ui-core", "ui-kit"],
+            "ui-core" => &["app-core", "ui-model", "danmaku-core", "media-core", "platform"],
+            "ui-kit" => &[
+                "app-core",
+                "danmaku-core",
+                "media-core",
+                "memory-allocator",
+                "platform",
+                "ui-core",
+            ],
+            "ui-account" => &["app-core", "ui-core", "ui-kit"],
+            "ui-comments" => &["app-core", "ui-model", "ui-core", "ui-kit"],
             "ui-downloads" => &["app-core", "media-core", "ui-core", "ui-kit"],
             "ui-detail" => &[
                 "app-core",
+                "danmaku-core",
                 "media-core",
                 "ui-account",
                 "ui-comments",
@@ -71,6 +80,8 @@ fn workspace_dependencies_respect_architecture_boundaries() {
             ],
             "ui-search" => &["app-core", "media-core", "ui-core", "ui-kit"],
             "adapter" | "platform" | "storage" => &["app-core", "media-core"],
+            "ui-model" => &["app-core", "media-core"],
+            "danmaku-core" => &["app-core"],
             "app-core" => &["media-core"],
             "media-mpv" => &["media-core", "memory-allocator", "gpui_video_frame"],
             "media-core" => &["gpui_video_frame"],
@@ -86,7 +97,8 @@ fn workspace_dependencies_respect_architecture_boundaries() {
             if dependency["kind"] == "dev" {
                 continue;
             }
-            if matches!(name, "app-core" | "media-core" | "app-ui") || name.starts_with("ui-") {
+            let shared = matches!(name, "app-core" | "media-core" | "ui-model" | "danmaku-core");
+            if shared || name == "app-ui" || name.starts_with("ui-") {
                 assert!(
                     !matches!(
                         dep,
@@ -101,7 +113,8 @@ fn workspace_dependencies_respect_architecture_boundaries() {
                     "{name} must access {dep} through a port"
                 );
             }
-            if matches!(name, "app-core" | "media-core") {
+            assert!(!dep.starts_with("nsh-"), "{name} must not depend on {dep}");
+            if shared {
                 assert!(
                     !matches!(dep, "gpui" | "gpui-kit" | "wry" | "tao"),
                     "{name} must not depend on {dep}"

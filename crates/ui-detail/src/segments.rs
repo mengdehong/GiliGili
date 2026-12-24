@@ -6,9 +6,7 @@ use std::{num::NonZeroU64, time::Instant};
 use app_core::{
     RequestError,
     links::Bvid,
-    segments::{
-        Behavior, CommunitySegment, Connection, Interval, PgcSegment, Policy, Preferences, SegmentSpec,
-    },
+    segments::{Behavior, Clip, Clips, Connection, PgcSegment, Preferences, SegmentRun},
 };
 use gpui_kit::{Context, Entity, Rgba, Task, rgb};
 
@@ -42,184 +40,10 @@ struct Preview {
     revision: u64,
 }
 
-#[derive(Default)]
-struct Clips {
-    community: Vec<CommunitySegment>,
-    pgc: Vec<PgcSegment>,
-}
-
 pub(super) struct SegmentMarker {
     pub behavior: Behavior,
     pub label: &'static str,
     pub color: Rgba,
-}
-
-#[derive(Clone, Copy)]
-enum Clip<'a> {
-    Community(&'a CommunitySegment),
-    Pgc(PgcSegment),
-}
-
-#[derive(PartialEq)]
-enum ClipKey {
-    Community(String),
-    Unidentified(SegmentSpec),
-    Pgc(PgcSegment),
-}
-
-impl Clip<'_> {
-    fn behavior(self, duration: f64) -> Option<Behavior> {
-        if !duration.is_finite() || duration <= 0. {
-            return None;
-        }
-        let behavior = match self {
-            Self::Community(segment) => segment.spec.behavior(),
-            Self::Pgc(segment) => Behavior::Skip(segment.interval),
-        };
-        let bounded = |interval: Interval| Interval::new(interval.start(), interval.end().min(duration));
-        match behavior {
-            Behavior::Skip(interval) => bounded(interval).map(Behavior::Skip),
-            Behavior::Mute(interval) => bounded(interval).map(Behavior::Mute),
-            Behavior::Poi(point) if point > duration => None,
-            Behavior::Full | Behavior::Poi(_) => Some(behavior),
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Community(segment) => segment.spec.category().label(),
-            Self::Pgc(segment) => segment.kind.label(),
-        }
-    }
-
-    fn policy(self, prefs: &Preferences, behavior: Behavior) -> Policy {
-        let policy = match self {
-            Self::Community(segment) if prefs.enabled => prefs.for_category(segment.spec.category()),
-            Self::Community(_) => Policy::Disabled,
-            Self::Pgc(segment) => prefs.for_pgc(segment.kind),
-        };
-        if policy != Policy::Disabled
-            && let Some(interval) = behavior.interval()
-            && (matches!(self, Self::Community(_))
-                && interval.end() - interval.start() < prefs.min_duration)
-        {
-            return Policy::ShowOnly;
-        }
-        policy
-    }
-
-    fn key(self) -> ClipKey {
-        match self {
-            Self::Community(segment) => match &segment.uuid {
-                Some(id) => ClipKey::Community(id.clone()),
-                None => ClipKey::Unidentified(segment.spec),
-            },
-            Self::Pgc(segment) => ClipKey::Pgc(segment),
-        }
-    }
-
-    fn matches(self, key: &ClipKey) -> bool {
-        match (self, key) {
-            (Self::Community(segment), ClipKey::Community(id)) => segment.uuid.as_ref() == Some(id),
-            (Self::Community(segment), ClipKey::Unidentified(spec)) => {
-                segment.uuid.is_none() && &segment.spec == spec
-            }
-            (Self::Pgc(segment), ClipKey::Pgc(candidate)) => &segment == candidate,
-            _ => false,
-        }
-    }
-}
-
-impl Clips {
-    fn visible<'a>(
-        &'a self,
-        prefs: &'a Preferences,
-        duration: f64,
-    ) -> impl Iterator<Item = (Clip<'a>, Behavior, Policy)> {
-        self.community
-            .iter()
-            .map(Clip::Community)
-            .chain(self.pgc.iter().copied().map(Clip::Pgc))
-            .filter_map(move |clip| {
-                let behavior = clip.behavior(duration)?;
-                let policy = clip.policy(prefs, behavior);
-                (policy != Policy::Disabled).then_some((clip, behavior, policy))
-            })
-    }
-}
-
-#[derive(Default)]
-struct SegmentRun {
-    consumed: Vec<ClipKey>,
-    once_mutes: Vec<Interval>,
-    manual_mute: Option<Interval>,
-    muted: bool,
-    last_skip: Option<(f64, u64)>,
-}
-
-impl SegmentRun {
-    fn skip_target(
-        &mut self,
-        clips: &Clips,
-        prefs: &Preferences,
-        position: f64,
-        duration: f64,
-        seek_revision: u64,
-    ) -> Option<f64> {
-        let mut end = None;
-        for (clip, behavior, policy) in clips.visible(prefs, duration) {
-            let Behavior::Skip(interval) = behavior else {
-                continue;
-            };
-            if !interval.contains(position) {
-                continue;
-            }
-            if self.last_skip.is_some_and(|(last_end, revision)| {
-                seek_revision == revision && interval.end() <= last_end
-            }) {
-                continue;
-            }
-            match policy {
-                Policy::AlwaysSkip => {}
-                Policy::SkipOnce if !self.consumed.iter().any(|key| clip.matches(key)) => {
-                    self.consumed.push(clip.key());
-                }
-                _ => continue,
-            }
-            end = Some(interval.end().max(end.unwrap_or_default()));
-        }
-        end
-    }
-
-    fn mute_at(
-        &mut self,
-        clips: &Clips,
-        prefs: &Preferences,
-        position: f64,
-        duration: f64,
-        playing: bool,
-    ) -> bool {
-        self.once_mutes.retain(|interval| interval.contains(position));
-        self.manual_mute = self.manual_mute.filter(|interval| interval.contains(position));
-        let mut always = false;
-        for (clip, behavior, policy) in clips.visible(prefs, duration) {
-            let Behavior::Mute(interval) = behavior else {
-                continue;
-            };
-            if !interval.contains(position) {
-                continue;
-            }
-            match policy {
-                Policy::AlwaysSkip => always |= playing || self.muted,
-                Policy::SkipOnce if playing && !self.consumed.iter().any(|key| clip.matches(key)) => {
-                    self.consumed.push(clip.key());
-                    self.once_mutes.push(interval);
-                }
-                _ => {}
-            }
-        }
-        always || !self.once_mutes.is_empty() || self.manual_mute.is_some()
-    }
 }
 
 impl DetailView {
@@ -251,7 +75,7 @@ impl DetailView {
             self.segments.clips.community.clear();
             self.segments.error = None;
             if changed_server {
-                self.segments.run.consumed.retain(|key| matches!(key, ClipKey::Pgc(_)));
+                self.segments.run.forget_community();
             }
             if prefs.enabled {
                 self.fetch_segments(false, cx);
@@ -358,7 +182,7 @@ impl DetailView {
         let Segments { clips, prefs, run, .. } = &mut self.segments;
         if playing && let Some(end) = run.skip_target(clips, prefs, position, duration, revision) {
             self.seek_to(end);
-            self.segments.run.last_skip = Some((end, self.seek_revision));
+            self.segments.run.did_skip(end, self.seek_revision);
             return;
         }
         let muted = run.mute_at(clips, prefs, position, duration, playing);
@@ -366,22 +190,20 @@ impl DetailView {
     }
 
     fn set_segment_mute(&mut self, muted: bool) {
-        if self.segments.run.muted != muted {
-            self.segments.run.muted = muted;
-            if let Playback::Active { player, .. } = &self.playback {
-                player.send(Command::SetSegmentMute(muted));
-            }
+        if self.segments.run.set_muted(muted)
+            && let Playback::Active { player, .. } = &self.playback
+        {
+            player.send(Command::SetSegmentMute(muted));
         }
     }
 
     pub(super) fn moving_segment_position(&mut self) {
-        self.segments.run.last_skip = None;
+        self.segments.run.seek_started();
         self.set_segment_mute(false);
     }
 
     pub(super) fn release_segment_effects(&mut self) {
-        self.segments.run.manual_mute = None;
-        self.segments.run.once_mutes.clear();
+        self.segments.run.clear_mutes();
         self.moving_segment_position();
     }
 
@@ -444,15 +266,9 @@ impl DetailView {
         };
         status.into_iter().flat_map(|status| {
             self.segments
-                .clips
-                .visible(&self.segments.prefs, status.duration)
-                .filter_map(|(_, behavior, policy)| {
-                    let interval = behavior.interval()?;
-                    (policy == Policy::Manual
-                        && interval.contains(status.position)
-                        && self.segments.run.manual_mute != Some(interval))
-                    .then_some(behavior)
-                })
+                .run
+                .manual(&self.segments.clips, &self.segments.prefs, status.position, status.duration)
+                .map(|(_, behavior)| behavior)
         })
     }
 
@@ -462,7 +278,7 @@ impl DetailView {
                 self.seek_to(interval.end());
             }
             Some(Behavior::Mute(interval)) => {
-                self.segments.run.manual_mute = Some(interval);
+                self.segments.run.manual_mute(interval);
                 self.set_segment_mute(true);
             }
             _ => {}
@@ -487,71 +303,5 @@ impl DetailView {
 impl Segments {
     fn community_enabled(&self) -> bool {
         self.prefs.enabled && self.video.as_ref().is_some_and(|video| !video.is_pgc)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use app_core::segments::{Action, Category, PgcKind};
-
-    #[test]
-    fn overlap_skips_once_but_always_reapplies_after_user_seek() {
-        let community = [("once", 2., 4., Category::Sponsor), ("always", 3., 6., Category::Intro)]
-            .into_iter()
-            .map(|(id, start, end, category)| CommunitySegment {
-                spec: SegmentSpec::new(category, Action::Skip, [start, end]).unwrap(),
-                uuid: Some(id.into()),
-                description: None,
-            })
-            .collect();
-        let clips = Clips { community, pgc: vec![] };
-        let mut prefs = Preferences { enabled: true, ..Preferences::default() };
-        prefs.categories.insert(Category::Intro, Policy::AlwaysSkip);
-        let mut run = SegmentRun::default();
-        assert_eq!(run.skip_target(&clips, &prefs, 3.5, 20., 1), Some(6.));
-        run.last_skip = Some((6., 2));
-        assert_eq!(run.skip_target(&clips, &prefs, 5.95, 20., 2), None);
-        assert_eq!(run.skip_target(&clips, &prefs, 2.5, 20., 3), None);
-        assert_eq!(run.skip_target(&clips, &prefs, 3.5, 20., 3), Some(6.));
-    }
-
-    #[test]
-    fn mute_once_releases_at_end_and_pgc_policy_is_independent() {
-        let clips = Clips {
-            community: vec![CommunitySegment {
-                spec: SegmentSpec::new(Category::Jumpscare, Action::Mute, [2., 4.]).unwrap(),
-                uuid: None,
-                description: None,
-            }],
-            pgc: vec![
-                PgcSegment {
-                    kind: PgcKind::Opening,
-                    interval: Interval::new(0., 2.).unwrap(),
-                },
-                PgcSegment {
-                    kind: PgcKind::Ending,
-                    interval: Interval::new(8., 10.).unwrap(),
-                },
-            ],
-        };
-        let mut prefs = Preferences {
-            enabled: true,
-            opening: Policy::AlwaysSkip,
-            ending: Policy::Manual,
-            ..Preferences::default()
-        };
-        let mut run = SegmentRun::default();
-        assert!(!run.mute_at(&clips, &prefs, 2.5, 10., false));
-        assert!(run.mute_at(&clips, &prefs, 2.5, 10., true));
-        assert!(run.mute_at(&clips, &prefs, 3., 10., false));
-        assert!(!run.mute_at(&clips, &prefs, 4., 10., true));
-        assert!(!run.mute_at(&clips, &prefs, 2.5, 10., true));
-        prefs.enabled = false;
-        assert_eq!(run.skip_target(&clips, &prefs, 0.5, 10., 0), Some(2.));
-        assert_eq!(run.skip_target(&clips, &prefs, 8.5, 9.9, 0), None);
-        prefs.ending = Policy::AlwaysSkip;
-        assert_eq!(run.skip_target(&clips, &prefs, 8.5, 9.9, 0), Some(9.9));
-        assert_eq!(run.skip_target(&clips, &prefs, 7.9, 7.9, 0), None);
     }
 }

@@ -1187,7 +1187,7 @@ impl Render for Lightbox {
                             }
                         } else if delta.y != px(0.) {
                             view.zoom(
-                                (f32::from(delta.y) * 0.004).clamp(-0.5, 0.5).exp(),
+                                ui_core::gallery::wheel_factor(f32::from(delta.y)),
                                 Some(event.position),
                                 window,
                                 cx,
@@ -1361,20 +1361,18 @@ impl Render for Lightbox {
                     )
                     .children(extent.filter(|native| still && tall(*native)).and_then(|_| {
                         let frame = frame?;
-                        let track = reading_height;
-                        if frame.size.height <= track {
-                            return None;
-                        }
-                        let height = (track * (track / frame.size.height)).max(px(24.)).min(track);
-                        let progress =
-                            (self.camera.top() - frame.origin.y) / (frame.size.height - track);
+                        let thumb = ui_core::gallery::scroll_thumb(
+                            reading_height.into(),
+                            frame.size.height.into(),
+                            (self.camera.top() - frame.origin.y).into(),
+                        )?;
                         Some(
                             div()
                                 .absolute()
                                 .right_1()
-                                .top(self.camera.top() + (track - height) * progress)
+                                .top(self.camera.top() + px(thumb.top))
                                 .w(px(3.))
-                                .h(height)
+                                .h(px(thumb.height))
                                 .rounded_full()
                                 .bg(rgba(0xffffff66)),
                         )

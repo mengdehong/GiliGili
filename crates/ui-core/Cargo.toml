@@ -13,13 +13,15 @@ test-support = []
 
 [dependencies]
 app-core.workspace = true
+ui-model.workspace = true
+danmaku-core.workspace = true
 async-channel.workspace = true
 chrono = { workspace = true, features = ["serde"] }
 futures-util.workspace = true
 gpui.workspace = true
 gpui-kit.workspace = true
 http.workspace = true
-media-core.workspace = true
+media-core = { workspace = true, features = ["frame-output"] }
 platform.workspace = true
 regex.workspace = true
 serde.workspace = true

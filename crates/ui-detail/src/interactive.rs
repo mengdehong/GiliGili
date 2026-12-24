@@ -5,7 +5,7 @@ use gpui_kit::{Context, Div, Task, Window, div, prelude::*, rgb};
 
 use app_core::{
     RequestError,
-    interactive::{Graph, Node, Timing, Variables},
+    interactive::{Action, Prompt, Scene},
     links::Bvid,
 };
 
@@ -23,18 +23,15 @@ pub(super) struct InteractiveState {
 }
 
 struct InteractiveNode {
-    graph: Graph,
-    node: Node,
-    cid: NonZeroU64,
-    variables: Variables,
+    scene: Scene,
     prompt: Option<Prompt>,
     failure: Option<(usize, RequestError)>,
 }
 
-struct Prompt {
-    question: usize,
-    deadline: Option<f64>,
-    waiting: bool,
+impl InteractiveNode {
+    fn new(scene: Scene) -> Self {
+        Self { scene, prompt: None, failure: None }
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -44,63 +41,22 @@ pub(super) struct PromptPresentation {
     remaining: Option<u64>,
 }
 
-fn remaining_seconds(deadline: f64, position: f64) -> u64 {
-    (deadline - position).max(0.).ceil() as u64
-}
-
 impl InteractiveState {
     pub(super) fn presentation(&self, position: f64) -> Option<PromptPresentation> {
         let prompt = self.current.as_ref()?.prompt.as_ref()?;
         Some(PromptPresentation {
             question: prompt.question,
-            waiting: prompt.waiting,
-            remaining: prompt.deadline.map(|deadline| remaining_seconds(deadline, position)),
+            waiting: prompt.waiting(),
+            remaining: prompt.remaining(position),
         })
     }
 
     pub(super) fn active_cid(&self) -> Option<NonZeroU64> {
-        self.current.as_ref().map(|current| current.cid)
+        self.current.as_ref().map(|current| current.scene.cid())
     }
 
     pub(super) fn active_title(&self) -> Option<&str> {
-        self.current
-            .as_ref()
-            .map(|current| current.node.title.trim())
-            .filter(|title| !title.is_empty())
-    }
-}
-
-impl InteractiveNode {
-    fn new(graph: Graph, node: Node, cid: NonZeroU64, mut variables: Variables) -> Self {
-        node.load_variables(&mut variables);
-        Self {
-            graph,
-            node,
-            cid,
-            variables,
-            prompt: None,
-            failure: None,
-        }
-    }
-
-    fn next_question(&self, status: &Status) -> Option<(usize, Timing)> {
-        let ended = status.phase == Phase::Ended;
-        self.node
-            .questions()
-            .iter()
-            .enumerate()
-            .filter_map(|(index, question)| {
-                let timing = question.timing(status.duration);
-                let start = match timing {
-                    Timing::End { .. } if ended => status.duration,
-                    Timing::End { .. } => return None,
-                    Timing::Pause { start } | Timing::Timed { start, .. } => start,
-                };
-                (status.position >= start && question.choices(&self.variables).next().is_some())
-                    .then_some((start, index, timing))
-            })
-            .min_by(|left, right| left.0.total_cmp(&right.0))
-            .map(|(_, index, timing)| (index, timing))
+        self.current.as_ref()?.scene.title()
     }
 }
 
@@ -116,7 +72,7 @@ impl DetailView {
             return;
         }
         if let Some(current) = &mut self.interaction.current {
-            let cid = current.cid;
+            let cid = current.scene.cid();
             current.prompt = None;
             current.failure = None;
             self.play_media(bvid, cid, Start::default(), window, cx);
@@ -135,18 +91,16 @@ impl DetailView {
             let result = cx
                 .background_executor()
                 .spawn_read(Priority::Playback, async move {
-                    api.interactive()
-                        .interaction(bvid, cid, identity.cookie(&api)?.as_ref())
+                    Scene::open(api.interactive(), bvid, cid, identity.cookie(&api)?.as_ref())
                 })
                 .await;
             owner.reattach(cx).await;
             let _ = update_in_owner_window(&view, cx, |view, window, cx| {
                 view.interaction.request = None;
                 match result {
-                    Ok((graph, node)) => {
-                        let bvid = graph.bvid.clone();
-                        view.interaction.current =
-                            Some(InteractiveNode::new(graph, node, cid, Variables::default()));
+                    Ok(scene) => {
+                        let bvid = scene.bvid().clone();
+                        view.interaction.current = Some(InteractiveNode::new(scene));
                         view.play_media(bvid, cid, Start { position: start, paused: false }, window, cx);
                     }
                     Err(error) => {
@@ -163,7 +117,7 @@ impl DetailView {
     pub(super) fn interaction_waiting(&self) -> bool {
         self.interaction.request.is_some()
             || self.interaction.current.as_ref().is_some_and(|current| {
-                current.failure.is_some() || current.prompt.as_ref().is_some_and(|prompt| prompt.waiting)
+                current.failure.is_some() || current.prompt.is_some_and(Prompt::waiting)
             })
     }
 
@@ -182,30 +136,15 @@ impl DetailView {
         if status.duration <= 0. || status.confirmed_position.is_none() {
             return false;
         }
-        let Some((question, timing)) = current.next_question(status) else {
-            current.prompt = None;
+        let ended = status.phase == Phase::Ended;
+        current.prompt = current.scene.prompt(status.position, status.duration, ended);
+        let Some(prompt) = current.prompt else {
             return false;
         };
-        let options = &current.node.questions()[question];
-        let has_buttons = options.choices(&current.variables).any(|(_, choice)| choice.visible());
-        let (deadline, automatic) = match timing {
-            Timing::End { automatic } => (None, automatic || !has_buttons),
-            Timing::Pause { .. } => (None, !has_buttons),
-            Timing::Timed { deadline, .. } => {
-                (Some(deadline), status.phase == Phase::Ended || status.position >= deadline)
-            }
-        };
-        current.prompt = Some(Prompt {
-            question,
-            deadline,
-            waiting: deadline.is_none() || automatic,
-        });
-        if automatic {
-            if let Some(index) = options.default_choice(&current.variables) {
-                self.choose_interaction(question, index, window, cx);
-            }
-        } else if matches!(timing, Timing::Pause { .. }) && status.phase != Phase::Ended {
-            self.pause_interaction();
+        match prompt.action {
+            Action::Automatic(index) => self.choose_interaction(prompt.question, index, window, cx),
+            Action::Pause if !ended => self.pause_interaction(),
+            _ => {}
         }
         true
     }
@@ -229,53 +168,39 @@ impl DetailView {
         let Some(current) = &mut self.interaction.current else {
             return;
         };
-        if current.prompt.as_ref().is_none_or(|prompt| prompt.question != question) {
-            return;
-        }
-        let Some(choice) = current.node.questions()[question].choices.get(index) else {
+        let Some(prompt) = current.prompt.filter(|p| p.question == question) else {
             return;
         };
-        let Some(destination) = choice.destination().filter(|_| choice.available(&current.variables))
-        else {
-            return;
+        let transition = match current.scene.choose(prompt, index) {
+            Ok(next) => next,
+            Err(error) => {
+                current.failure = Some((index, error));
+                self.pause_interaction();
+                cx.notify();
+                return;
+            }
         };
-        let Some(variables) = choice.apply(&current.variables) else {
-            current.failure =
-                Some((index, RequestError::Unavailable("无法应用此选项的互动设置。".into())));
-            self.pause_interaction();
-            cx.notify();
-            return;
-        };
-
         current.failure = None;
-        let graph = current.graph.clone();
         self.pause_interaction();
         let api = self.api.clone();
         let identity = ui_core::feed::BrowseIdentity::playback(cx);
         let mut owner = PlaybackWindow::new(window, cx);
         self.interaction.request = Some(cx.spawn_in(window, async move |view, cx| {
-            let (graph, result) = cx
+            let result = cx
                 .background_executor()
                 .spawn_read(Priority::Playback, async move {
-                    let result = identity.cookie(&api).and_then(|cookie| {
-                        api.interactive().interaction_node(
-                            &graph,
-                            Some(destination.edge),
-                            cookie.as_ref(),
-                        )
-                    });
-                    (graph, result)
+                    transition.load(api.interactive(), identity.cookie(&api)?.as_ref())
                 })
                 .await;
             owner.reattach(cx).await;
             let _ = update_in_owner_window(&view, cx, |view, window, cx| {
                 view.interaction.request = None;
                 match result {
-                    Ok(node) => {
-                        let bvid = graph.bvid.clone();
-                        view.interaction.current =
-                            Some(InteractiveNode::new(graph, node, destination.cid, variables));
-                        view.play_media(bvid, destination.cid, Start::default(), window, cx);
+                    Ok(scene) => {
+                        let bvid = scene.bvid().clone();
+                        let cid = scene.cid();
+                        view.interaction.current = Some(InteractiveNode::new(scene));
+                        view.play_media(bvid, cid, Start::default(), window, cx);
                     }
                     Err(error) => {
                         if let Some(current) = &mut view.interaction.current {
@@ -305,17 +230,13 @@ impl DetailView {
             return Some(wrap.child(panel.child("正在加载剧情分支…")));
         }
 
-        let prompt = current.prompt.as_ref()?;
+        let prompt = current.prompt?;
         let question_index = prompt.question;
-        let question = &current.node.questions()[question_index];
-        let title = match question.title.trim() {
-            "" => "选择剧情分支",
-            title => title,
-        };
-        let countdown = match (&self.playback, prompt.deadline) {
-            (Playback::Active { status, .. }, Some(deadline)) if current.failure.is_none() => {
-                Some(format!("剩余 {} 秒", remaining_seconds(deadline, status.position)))
-            }
+        let title = current.scene.prompt_title(prompt);
+        let countdown = match &self.playback {
+            Playback::Active { status, .. } if current.failure.is_none() => prompt
+                .remaining(status.position)
+                .map(|seconds| format!("剩余 {seconds} 秒")),
             _ => None,
         };
         let retry = current
@@ -326,24 +247,15 @@ impl DetailView {
             .flex()
             .flex_wrap()
             .gap_2()
-            .children(
-                question
-                    .choices(&current.variables)
-                    .filter(|(_, choice)| choice.visible())
-                    .map(|(index, choice)| {
-                        let fallback = format!("选项 {}", index + 1);
-                        let label = match choice.label.trim() {
-                            "" => &fallback,
-                            label => label,
-                        };
-                        ui::button(("interactive-choice", index), label, true).on_click(cx.listener(
-                            move |view, _, window, cx| {
-                                cx.stop_propagation();
-                                view.choose_interaction(question_index, index, window, cx);
-                            },
-                        ))
-                    }),
-            )
+            .children(current.scene.buttons(prompt).map(|(index, choice)| {
+                let label = choice.display_label(index);
+                ui::button(("interactive-choice", index), &label, true).on_click(cx.listener(
+                    move |view, _, window, cx| {
+                        cx.stop_propagation();
+                        view.choose_interaction(question_index, index, window, cx);
+                    },
+                ))
+            }))
             .children(retry.map(|index| {
                 ui::button("interactive-retry", "重试", false).on_click(cx.listener(
                     move |view, _, window, cx| {

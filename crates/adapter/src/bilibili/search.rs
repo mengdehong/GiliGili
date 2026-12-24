@@ -377,7 +377,10 @@ impl From<SearchResponseError> for RequestError {
 }
 
 fn risk_error() -> RequestError {
-    RequestError::Retryable("哔哩哔哩搜索触发了风控，请稍后重试。".into())
+    RequestError::Cooldown {
+        reason: "哔哩哔哩搜索触发了风控",
+        retry_after: None,
+    }
 }
 
 #[derive(Deserialize)]
@@ -799,15 +802,7 @@ fn entity(name: &str) -> Option<char> {
         "quot" => '"',
         "apos" => '\'',
         "nbsp" => '\u{a0}',
-        name => {
-            let number = name.strip_prefix('#')?;
-            let code = if let Some(hex) = number.strip_prefix(['x', 'X']) {
-                u32::from_str_radix(hex, 16).ok()?
-            } else {
-                number.parse().ok()?
-            };
-            char::from_u32(code)?
-        }
+        name => super::numeric_entity(name.strip_prefix('#')?)?,
     })
 }
 
@@ -1042,8 +1037,9 @@ mod tests {
         for input in [r#"{"code":-412,"data":null}"#, r#"{"code":0,"data":{"v_voucher":{}}}"#] {
             let rejected = decode_results(input).err().unwrap();
             let error = RequestError::from(rejected);
-            assert!(matches!(error, RequestError::Retryable(_)));
-            assert_eq!(error.to_string(), "哔哩哔哩搜索触发了风控，请稍后重试。");
+            assert!(matches!(error, RequestError::Cooldown { .. }));
+            assert!(error.can_retry());
+            assert_eq!(error.to_string(), "哔哩哔哩搜索触发了风控，请稍后重试");
         }
     }
 }

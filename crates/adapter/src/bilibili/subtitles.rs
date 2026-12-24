@@ -12,7 +12,7 @@ use super::{Api, Request, RequestError, SITE, http_error, image_url, links::Bvid
 use crate::bilibili::network::ResponseRead;
 
 const DM_VIEW: &str = "https://app.bilibili.com/bilibili.community.service.dm.v1.DM/DmView";
-const BODY_LIMIT: u64 = 4 * 1024 * 1024;
+const BODY_LIMIT: u64 = app_core::subtitles::MAX_TRACK_BYTES as u64;
 
 impl Api {
     pub(super) fn play_info(
@@ -75,9 +75,24 @@ impl Api {
         referer: &str,
     ) -> Result<String, RequestError> {
         let json = self.subtitle_body(track, referer)?;
-        bcc::export_bilibili(&json, SubtitleFormat::WebVtt).map_err(|error| {
-            RequestError::InvalidResponse(format!("哔哩哔哩返回的字幕格式无效（{error}）。"))
-        })
+        bcc::cached(&json, self.budget.extra_limit(app_core::subtitles::MAX_CUES))
+            .map_err(|_| RequestError::InvalidResponse("哔哩哔哩返回的字幕格式无效或超出限制。".into()))
+    }
+
+    pub(super) fn tracks_from_info(
+        &self,
+        info: &mut WirePlayInfo,
+        aid: Option<NonZeroU64>,
+        referer: &str,
+    ) -> Result<Vec<OnlineTrack>, RequestError> {
+        let tracks: Vec<_> = info.take_subtitles().collect();
+        if tracks.is_empty()
+            && info.login_mid.unwrap_or_default() == 0
+            && let Some(aid) = info.aid.or(aid)
+        {
+            return self.guest_subtitle_tracks(aid, info.cid, referer);
+        }
+        Ok(tracks)
     }
 
     fn guest_subtitle_tracks(
@@ -208,14 +223,7 @@ impl Subtitles for Api {
     ) -> Result<Vec<OnlineTrack>, RequestError> {
         let referer = format!("{SITE}video/{bvid}/");
         let mut info = self.subtitle_info(bvid, cid, &referer, cookie)?;
-        let tracks: Vec<_> = info.take_subtitles().collect();
-        if tracks.is_empty()
-            && info.login_mid.unwrap_or_default() == 0
-            && let Some(aid) = info.aid.or(aid)
-        {
-            return self.guest_subtitle_tracks(aid, cid, &referer);
-        }
-        Ok(tracks)
+        self.tracks_from_info(&mut info, aid, &referer)
     }
 
     fn last_watched_part(
@@ -227,6 +235,17 @@ impl Subtitles for Api {
         let referer = format!("{SITE}video/{bvid}/");
         let info = self.play_info(bvid, cid, &referer, Some(cookie), Some(Duration::from_secs(2)))?;
         Ok(info.last_play_cid.and_then(NonZeroU64::new))
+    }
+
+    fn subtitle_cues(
+        &self,
+        bvid: &Bvid,
+        track: &OnlineTrack,
+        max_cues: usize,
+    ) -> Result<Vec<media_core::subtitles::Cue>, RequestError> {
+        let json = self.subtitle_body(track, &format!("{SITE}video/{bvid}/"))?;
+        bcc::timed(&json, max_cues)
+            .map_err(|_| RequestError::InvalidResponse("无法识别字幕格式或内容超出限制。".into()))
     }
 
     fn subtitle_text(

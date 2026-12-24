@@ -25,6 +25,21 @@ pub enum List<'a> {
     History(Option<&'a HistoryCategory>),
 }
 
+/// Only an explicit P-number also matches a part in local history.
+/// Bare years, titles and BVIDs retain the normal text search behavior.
+pub fn part_query(input: &str) -> Option<NonZeroU32> {
+    let digits = input.trim().strip_prefix(['p', 'P', 'ｐ', 'Ｐ'])?.trim_start();
+    let number = digits.chars().try_fold(0u32, |value, c| {
+        let digit = match c {
+            '0'..='9' => c as u32 - '0' as u32,
+            '０'..='９' => c as u32 - '０' as u32,
+            _ => return None,
+        };
+        value.checked_mul(10)?.checked_add(digit)
+    })?;
+    NonZeroU32::new(number)
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct WatchLaterQuery {
     pub filter: WatchLaterFilter,
@@ -708,6 +723,17 @@ impl ListAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_positive_part_numbers_extend_text_search() {
+        for query in ["P314", " p 00314 ", "Ｐ３１4", "ｐ　314"] {
+            assert_eq!(part_query(query), NonZeroU32::new(314));
+        }
+        assert_eq!(part_query("P4294967295"), NonZeroU32::new(u32::MAX));
+        for query in ["", "P", "314", "P0", "P-1", "p+2", "PP4", "P3 14", "P2D", "P4294967296"] {
+            assert_eq!(part_query(query), None, "{query}");
+        }
+    }
     use crate::links::VideoLink;
 
     #[test]

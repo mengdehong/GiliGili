@@ -568,6 +568,10 @@ mod tests {
                 unreachable!()
             }
 
+            fn update_entries(&mut self, _: fn(&Entry) -> Option<Entry>) -> Result<(), String> {
+                unreachable!()
+            }
+
             fn progress(&mut self, _: &Key, _: Progress) {}
             fn refresh_progress(&mut self, _: &Key) {}
             fn finish_removal(&mut self, _: &Key) -> Result<(), String> {

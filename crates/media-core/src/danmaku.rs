@@ -5,25 +5,88 @@ const CORRECTION_HORIZON: f64 = 0.35;
 const MIN_RATE_FACTOR: f64 = 0.4;
 const MAX_FORWARD_GAP: f64 = 1.5;
 
-#[derive(Clone, Copy, Default, PartialEq)]
-pub struct Clock {
-    sample: Option<Sample>,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-struct Sample {
+/// A bounded linear segment of the comment clock, in media seconds per
+/// wall-clock second. Native compositors can evaluate it on display ticks
+/// without crossing a language boundary on every frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Motion {
     progress: f64,
-    observed: Instant,
     rate: f64,
-    anchor: f64,
-    velocity: f64,
-    limit: f64,
+    pub anchor: f64,
+    pub velocity: f64,
+    pub limit: f64,
     speed_up_at: Option<f64>,
 }
 
-impl Sample {
-    fn follow(&mut self, prev: Self) {
-        let (projected, _) = prev.project(self.observed);
+impl Motion {
+    pub fn from_raw(
+        progress: f64,
+        rate: f64,
+        anchor: f64,
+        velocity: f64,
+        limit: f64,
+        speed_up_at: Option<f64>,
+    ) -> Option<Self> {
+        if !progress.is_finite()
+            || !rate.is_finite()
+            || rate <= 0.
+            || !anchor.is_finite()
+            || !velocity.is_finite()
+            || velocity < 0.
+            || !limit.is_finite()
+            || speed_up_at.is_some_and(|target| !target.is_finite())
+        {
+            return None;
+        }
+        Some(Self {
+            progress,
+            rate,
+            anchor,
+            velocity,
+            limit,
+            speed_up_at,
+        })
+    }
+
+    pub fn progress(self) -> f64 {
+        self.progress
+    }
+
+    pub fn rate(self) -> f64 {
+        self.rate
+    }
+
+    pub fn speed_up_at(self) -> Option<f64> {
+        self.speed_up_at
+    }
+
+    pub fn observe(
+        previous: Option<Self>,
+        elapsed: f64,
+        position: f64,
+        playing: bool,
+        rate: f64,
+    ) -> Option<Self> {
+        let rate = rate.max(0.01);
+        let mut next = Self {
+            progress: position,
+            rate,
+            anchor: position,
+            velocity: if playing { rate } else { 0. },
+            limit: position + MAX_EXTRAPOLATION * rate,
+            speed_up_at: None,
+        };
+        if let Some(prev) = previous {
+            if position <= prev.progress && playing == (prev.velocity > 0.) && rate == prev.rate {
+                return None;
+            }
+            next.follow(prev, elapsed.max(0.));
+        }
+        Some(next)
+    }
+
+    fn follow(&mut self, prev: Self, elapsed: f64) {
+        let (projected, _) = prev.project(elapsed);
         if self.progress - projected > MAX_FORWARD_GAP {
             return;
         }
@@ -63,11 +126,21 @@ impl Sample {
         self.limit = self.limit.min(self.progress.max(self.anchor + horizon * self.velocity));
     }
 
-    fn project(&self, now: Instant) -> (f64, bool) {
-        let elapsed = now.saturating_duration_since(self.observed).as_secs_f64();
-        let position = (self.anchor + elapsed * self.velocity).min(self.limit);
+    pub fn project(self, elapsed: f64) -> (f64, bool) {
+        let position = (self.anchor + elapsed.max(0.) * self.velocity).min(self.limit);
         (position, self.velocity > 0. && position < self.limit)
     }
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Clock {
+    sample: Option<Sample>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Sample {
+    observed: Instant,
+    motion: Motion,
 }
 
 impl Clock {
@@ -76,27 +149,22 @@ impl Clock {
     }
 
     pub fn observe(&mut self, position: f64, playing: bool, rate: f64, observed: Instant) {
-        let rate = rate.max(0.01);
-        let mut next = Sample {
-            progress: position,
-            observed,
-            rate,
-            anchor: position,
-            velocity: if playing { rate } else { 0. },
-            limit: position + MAX_EXTRAPOLATION * rate,
-            speed_up_at: None,
-        };
-        if let Some(prev) = self.sample {
-            if position <= prev.progress && playing == (prev.velocity > 0.) && rate == prev.rate {
-                return;
-            }
-            next.follow(prev);
+        let elapsed = self
+            .sample
+            .map_or(0., |prev| observed.saturating_duration_since(prev.observed).as_secs_f64());
+        if let Some(motion) =
+            Motion::observe(self.sample.map(|prev| prev.motion), elapsed, position, playing, rate)
+        {
+            self.sample = Some(Sample { observed, motion });
         }
-        self.sample = Some(next);
     }
 
     pub fn position(&self, now: Instant) -> Option<(f64, bool)> {
-        self.sample.map(|sample| sample.project(now))
+        self.sample.map(|sample| {
+            sample
+                .motion
+                .project(now.saturating_duration_since(sample.observed).as_secs_f64())
+        })
     }
 }
 

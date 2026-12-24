@@ -1,3 +1,6 @@
+mod scene;
+pub use scene::{Action, Prompt, Scene, Transition};
+
 use http::HeaderValue;
 use std::{collections::HashMap, num::NonZeroU64};
 

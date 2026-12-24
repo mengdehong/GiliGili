@@ -13,7 +13,7 @@ base64.workspace = true
 ring.workspace = true
 anyhow = "1"
 libmpv2-sys.workspace = true
-reqwest = { workspace = true, features = ["form"] }
+reqwest = { workspace = true, features = ["form", "native-tls"] }
 roxmltree.workspace = true
 semver.workspace = true
 serde.workspace = true

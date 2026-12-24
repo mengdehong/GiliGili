@@ -8,11 +8,12 @@ use gpui_kit::{
     div,
     prelude::*,
 };
-use media_core::playback::Volume;
+use media_core::playback::{Volume, VolumeSteps};
+pub use media_core::playback::VolumeChange;
 
 use crate::ui::{self, Palette};
 
-pub const STEP: f32 = 10.;
+pub use media_core::playback::VOLUME_STEP as STEP;
 pub const MENU_WIDTH: f32 = 180.;
 
 pub enum VolumeAction {
@@ -24,22 +25,6 @@ pub enum VolumeAction {
 
 type VolumeHandler<T> = fn(&mut T, VolumeAction, &mut Window, &mut Context<T>);
 
-pub struct VolumeChange {
-    pub level: Option<u16>,
-    pub mute_changed: bool,
-    pub committed: Option<u16>,
-}
-
-impl VolumeChange {
-    pub fn between(previous: u16, level: u16) -> Self {
-        Self {
-            level: (previous != level).then_some(level),
-            mute_changed: (previous == 0) != (level == 0),
-            committed: None,
-        }
-    }
-}
-
 pub struct VolumeMenu {
     pub open: bool,
     pub palette: Palette,
@@ -48,7 +33,7 @@ pub struct VolumeMenu {
 pub struct VolumeControl {
     slider: Entity<SliderState>,
     muted: bool,
-    remainder: f32,
+    steps: VolumeSteps,
     _events: Subscription,
 }
 
@@ -59,7 +44,7 @@ impl VolumeControl {
         cx: &mut Context<T>,
         handle: VolumeHandler<T>,
     ) -> Self {
-        let slider = cx.new(|_| SliderState::new().max(1.).step(0.).default_value(fraction(volume)));
+        let slider = cx.new(|_| SliderState::new().max(1.).step(0.).default_value(volume.fraction()));
         let events = cx.subscribe_in(&slider, window, move |view, _, event, window, cx| match event {
             SliderEvent::Change(SliderValue::Single(value)) => {
                 handle(view, VolumeAction::Preview(*value), window, cx);
@@ -72,7 +57,7 @@ impl VolumeControl {
         Self {
             slider,
             muted: false,
-            remainder: 0.,
+            steps: VolumeSteps::default(),
             _events: events,
         }
     }
@@ -88,18 +73,15 @@ impl VolumeControl {
 
     pub fn reset_input(&mut self) {
         self.muted = false;
-        self.remainder = 0.;
+        self.steps = VolumeSteps::default();
     }
 
-    pub fn effective(&self, mut volume: Volume) -> Volume {
-        if self.muted {
-            volume.level = 0;
-        }
-        volume
+    pub fn effective(&self, volume: Volume) -> Volume {
+        volume.effective(self.muted)
     }
 
     pub fn sync_slider(&self, volume: Volume, window: &mut Window, cx: &mut App) {
-        self.set_slider(fraction(self.effective(volume)), window, cx);
+        self.set_slider(self.effective(volume).fraction(), window, cx);
     }
 
     pub fn apply(
@@ -142,17 +124,13 @@ impl VolumeControl {
 
     fn adjust(&mut self, volume: &mut Volume, fraction: f32) -> u16 {
         self.muted = false;
-        volume.level = (fraction.clamp(0., 1.) * f32::from(volume.limit)).round() as u16;
-        volume.level
+        volume.set_fraction(fraction)
     }
 
     fn stepped(&mut self, volume: Volume, delta: f32) -> Option<f32> {
-        let limit = f32::from(volume.limit);
-        let previous = f32::from(volume.level);
-        let precise = (previous + delta + self.remainder).clamp(0., limit);
-        let level = precise.round();
-        self.remainder = precise - level;
-        (level != previous || self.muted && delta.abs() >= 1.).then_some(level / limit)
+        let level = self.steps.step(volume, delta);
+        (level != volume.level || self.muted && delta.abs() >= 1.)
+            .then_some(f32::from(level) / f32::from(volume.limit.max(1)))
     }
 
     pub(crate) fn inline<T: 'static>(
@@ -234,10 +212,6 @@ impl VolumeControl {
             .on_scroll(scroll_listener(handle, cx));
         (trigger, Some(content))
     }
-}
-
-fn fraction(volume: Volume) -> f32 {
-    f32::from(volume.level) / f32::from(volume.limit)
 }
 
 fn scroll_listener<T: 'static>(

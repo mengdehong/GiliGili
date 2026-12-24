@@ -9,13 +9,12 @@ use std::{
 use ui_core::shortcuts::{FixedAction, MovePlayerPane, SidebarCommand, SidebarSection};
 use app_core::{
     Application, RequestError, VideoCard, VideoDetail,
-    article::ArticleSource,
     favorites::{Folder, FolderDraft},
     links::{VideoId, VideoLink},
     messages::{ShareCard, ShareSource},
     pgc::{RelatedSeasonStat, SeasonLink},
     space::account::CoinBalance,
-    video::{CoinAmount, NotePage, Vote},
+    video::{CoinAmount, Vote},
 };
 use gpui_kit::{
     Anchor, AnyElement, AvailableSpace, ClipboardItem, Context, Div, ElementId, Entity, FontWeight,
@@ -36,7 +35,7 @@ use gpui_kit::{
     px, rgb,
 };
 use media_core::playback::{Phase, Status};
-use qrcode::QrCode;
+use ui_core::{notes::Page as NotesPage, qr};
 
 use ui_kit::ui::player::vod;
 use ui_core::snapshot::Load;
@@ -62,7 +61,7 @@ pub(super) enum Panel {
     Coins(CoinPicker),
     Folders(FolderPicker),
     Share(Share),
-    Notes(Notes),
+    Notes(Load<NotesPage>),
 }
 
 pub(super) struct CoinPicker {
@@ -242,10 +241,9 @@ impl Share {
         if self.code.take().is_some() {
             return;
         }
-        self.code = QrCode::new(self.link.address()).ok().map(|code| {
-            let pixels = code.render::<image::Luma<u8>>().min_dimensions(140, 140).build();
-            let image = image::DynamicImage::ImageLuma8(pixels).into_rgba8();
-            Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(image)]))
+        self.code = qr::render(&self.link.address(), qr::Size::Compact).and_then(|code| {
+            let image = image::RgbaImage::from_raw(code.side, code.side, code.rgba)?;
+            Some(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(image)])))
         });
     }
 }
@@ -288,11 +286,6 @@ impl FolderSelection {
             .iter()
             .filter(move |folder| query.is_empty() || folder.title.to_lowercase().contains(&query))
     }
-}
-
-pub(super) struct Notes {
-    page: NonZeroU32,
-    data: Load<NotePage>,
 }
 
 pub(crate) struct PanelOrigin {
@@ -1891,37 +1884,26 @@ impl DetailView {
         let Some(video) = self.video() else { return };
         let Some(target) = video.target() else { return };
         let owner = video.owner_id;
-        self.show_video_panel(Panel::Notes(Notes { page, data: Load::Loading }), origin, window, cx);
+        self.show_video_panel(Panel::Notes(Load::Loading), origin, window, cx);
         self.request_panel(
             cx,
             move |api| {
-                let identity = VideoIdentity::selected(&api)?;
-                let account = identity.as_ref().map(VideoIdentity::account);
-                api.video_insights().video_notes(&target, owner, page, account.as_ref())
+                api.video_notes(&target, owner, page)
+                    .map(|notes| NotesPage::new(page, notes))
             },
-            move |panel, data| *panel = Panel::Notes(Notes { page, data }),
+            move |panel, data| *panel = Panel::Notes(data),
         );
     }
 
-    fn video_notes(&self, notes: &Notes, cx: &Context<Self>) -> Div {
+    fn video_notes(&self, notes: &Load<NotesPage>, cx: &Context<Self>) -> Div {
         let hover = self.palette.hover_fill();
         let editor = self
             .video()
             .filter(|_| self.tools.actions.signed_in())
             .and_then(VideoDetail::note_editor_url);
-        self.panel_load(&notes.data, "正在加载笔记…", |data| {
+        self.panel_load(notes, "正在加载笔记…", |data| {
             let rows = data.notes.iter().enumerate().map(|(index, note)| {
-                let id = note.id;
-                let title = if note.summary.is_empty() {
-                    "打开笔记".into()
-                } else {
-                    note.summary.clone()
-                };
-                let byline = [note.author.as_str(), note.published_at.as_str()]
-                    .into_iter()
-                    .filter(|text| !text.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" · ");
+                let source = note.source;
                 div()
                     .id(("video-note", index))
                     .focusable()
@@ -1932,10 +1914,10 @@ impl DetailView {
                     .border_1()
                     .border_color(self.palette.panel_border())
                     .hover(move |row| row.bg(hover))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                    .children((!byline.is_empty()).then(|| self.video_caption(&byline)))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(note.title.clone()))
+                    .children((!note.byline.is_empty()).then(|| self.video_caption(&note.byline)))
                     .on_click(move |_, window, cx| {
-                        let url = ArticleSource::Read(id).url();
+                        let url = source.url();
                         window.dispatch_action(Box::new(OpenContentLink(url)), cx);
                     })
             });
@@ -1945,13 +1927,11 @@ impl DetailView {
                 .gap_2()
                 .when(data.notes.is_empty(), |list| list.child(self.video_caption("暂无笔记")))
                 .children(rows)
-                .child(button_row().children(page_choices(notes.page, data.has_more).map(
-                    |(label, page)| {
-                        self.video_button(label, label, false).on_click(cx.listener(
-                            move |view, _, window, cx| view.open_video_notes(page, None, window, cx),
-                        ))
-                    },
-                )))
+                .child(button_row().children(data.page_choices().map(|(label, page)| {
+                    self.video_button(label, label, false).on_click(cx.listener(
+                        move |view, _, window, cx| view.open_video_notes(page, None, window, cx),
+                    ))
+                })))
         })
         .children(editor.map(|url| {
             self.video_button("start-video-note", "开始记笔记", true)
@@ -1981,15 +1961,6 @@ fn near_playback_end(status: &Status, progress: &Progress) -> bool {
     position.is_finite()
         && (0. ..=duration).contains(&position)
         && duration - position <= FINISHED_RECOMMENDATIONS_WARMUP_SECONDS
-}
-
-fn page_choices(page: NonZeroU32, has_more: bool) -> impl Iterator<Item = (&'static str, NonZeroU32)> {
-    [
-        ("上一页", NonZeroU32::new(page.get() - 1)),
-        ("下一页", has_more.then(|| page.checked_add(1)).flatten()),
-    ]
-    .into_iter()
-    .filter_map(|(label, page)| Some((label, page?)))
 }
 
 #[cfg(test)]

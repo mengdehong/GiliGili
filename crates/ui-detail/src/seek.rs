@@ -16,7 +16,9 @@ use gpui_kit::{
 
 use ui_kit::ui;
 
-use super::{DetailView, Playback, Status, chrome::ControlPanel, timestamp};
+use ui_core::format::{format_time, parse_time};
+
+use super::{DetailView, Playback, Status, chrome::ControlPanel};
 
 pub(super) struct SeekInput {
     input: Entity<InputState>,
@@ -155,51 +157,4 @@ impl DetailView {
 
 pub(super) fn can_seek(status: &Status) -> bool {
     status.seekable && status.duration.is_finite() && status.duration > 0.
-}
-
-pub(super) fn format_time(position: f64) -> String {
-    let millis = (position.max(0.) * 1000.).round() as u64;
-    let clock = timestamp((millis / 1000) as f64);
-    let fraction = millis % 1000;
-    if fraction == 0 {
-        clock
-    } else {
-        format!("{clock}.{fraction:03}").trim_end_matches('0').to_owned()
-    }
-}
-
-pub(super) fn parse_time(value: &str) -> Option<f64> {
-    let mut parts = value.trim().split(':').rev();
-    let seconds = parts.next()?.parse::<f64>().ok()?;
-    let Some(minutes) = parts.next() else {
-        return (seconds.is_finite() && seconds >= 0.).then_some(seconds);
-    };
-    if !(0. ..60.).contains(&seconds) {
-        return None;
-    }
-    let minutes = minutes.parse::<u64>().ok()?;
-    let hours = match parts.next() {
-        Some(hours) if minutes < 60 => hours.parse::<u64>().ok()?,
-        Some(_) => return None,
-        None => 0,
-    };
-    parts
-        .next()
-        .is_none()
-        .then_some(hours as f64 * 3600. + minutes as f64 * 60. + seconds)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_seconds_and_clock_values_to_the_same_time() {
-        assert_eq!(parse_time("62.25"), Some(62.25));
-        assert_eq!(parse_time("1:02.25"), Some(62.25));
-        assert_eq!(parse_time("1:01:02.25"), Some(3662.25));
-        assert_eq!(parse_time(&format_time(59.9999)), Some(60.));
-        assert_eq!(parse_time("0:60"), None);
-        assert_eq!(parse_time("NaN"), None);
-    }
 }

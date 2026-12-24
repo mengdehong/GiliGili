@@ -30,8 +30,6 @@ use super::{
 };
 use crate::bilibili::network::{HttpError, ResponseRead};
 
-const MASK_FILE_LIMIT: u64 = 64 * 1024 * 1024;
-
 #[derive(Deserialize)]
 struct WireMask {
     cid: u64,
@@ -318,17 +316,23 @@ impl DanmakuService for Api {
         let fps = NonZeroU32::new(mask.fps)
             .filter(|_| mask.cid == cid.get())
             .ok_or_else(invalid_data)?;
+        let limit = match self.budget {
+            crate::MediaBudget::Standard => 64 * 1024 * 1024,
+            crate::MediaBudget::Compact => 16 * 1024 * 1024,
+        };
         let data = self
             .transport
             .get(url)
-            .limit(MASK_FILE_LIMIT)
+            .limit(limit)
             .no_redirect()
             .header(header::REFERER, referer)
             .call()
             .map_err(http_error)?
-            .read_bytes(MASK_FILE_LIMIT)
+            .read_bytes(limit)
             .map_err(http_error)?;
-        mask::parse_track(data, fps).map(Some).ok_or_else(invalid_data)
+        mask::parse_track(data, fps, self.budget)
+            .map(Some)
+            .ok_or_else(invalid_data)
     }
 
     fn decode_danmaku_segment(&self, bytes: &[u8]) -> Result<Segment, RequestError> {

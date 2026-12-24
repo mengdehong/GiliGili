@@ -1136,15 +1136,7 @@ impl RenderOnce for CoverBadge {
 }
 
 pub fn duration_label(duration: Duration) -> String {
-    let seconds = duration.as_secs();
-    let hours = seconds / 3600;
-    let minutes = seconds / 60 % 60;
-    let seconds = seconds % 60;
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes:02}:{seconds:02}")
-    }
+    ui_core::format::clock(duration.as_secs())
 }
 
 pub enum AttachmentBadge {

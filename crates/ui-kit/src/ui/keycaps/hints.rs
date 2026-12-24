@@ -156,7 +156,7 @@ impl ShortcutHints {
     ) -> Option<SharedString> {
         self.0
             .iter()
-            .find(|(action, _)| action.primary_position() == Some(position))
+            .find(|(action, _)| ui_core::shortcuts::primary_position(**action) == Some(position))
             .map(|(_, key)| key.clone())
     }
 

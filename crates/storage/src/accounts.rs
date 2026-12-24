@@ -1,3 +1,5 @@
+pub mod saved;
+
 use std::{collections::HashSet, fmt, fs::OpenOptions, io, num::NonZeroU64, path::Path};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -38,6 +40,7 @@ pub enum StoreError {
     Database(rusqlite::Error),
     UnknownAccount,
     InvalidData,
+    CredentialProtection,
 }
 
 impl fmt::Display for StoreError {
@@ -47,7 +50,51 @@ impl fmt::Display for StoreError {
             Self::Database(_) => f.write_str("无法访问本地账号数据库。"),
             Self::UnknownAccount => f.write_str("该账号已从本地移除。"),
             Self::InvalidData => f.write_str("本地账号数据格式有误。"),
+            Self::CredentialProtection => f.write_str("无法安全访问本机凭据。"),
         }
+    }
+}
+
+#[cfg(target_os = "android")]
+pub trait CredentialCipher: Send + Sync {
+    fn encrypt(&self, mid: NonZeroU64, field: &'static str, value: &str) -> Result<String, StoreError>;
+    fn decrypt(&self, mid: NonZeroU64, field: &'static str, value: &str) -> Result<String, StoreError>;
+}
+
+#[cfg(target_os = "android")]
+static CREDENTIAL_CIPHER: std::sync::OnceLock<Box<dyn CredentialCipher>> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub fn install_credential_cipher(cipher: Box<dyn CredentialCipher>) -> Result<(), StoreError> {
+    CREDENTIAL_CIPHER
+        .set(cipher)
+        .map_err(|_| StoreError::CredentialProtection)
+}
+
+#[cfg(target_os = "android")]
+fn credential_value(
+    mid: NonZeroU64,
+    field: &'static str,
+    value: &str,
+    encrypt: bool,
+) -> Result<String, StoreError> {
+    let cipher = CREDENTIAL_CIPHER.get().ok_or(StoreError::CredentialProtection)?;
+    (if encrypt {
+        cipher.encrypt(mid, field, value)
+    } else {
+        cipher.decrypt(mid, field, value)
+    })
+    .map_err(|_| StoreError::CredentialProtection)
+}
+
+fn allow_account_backup() -> Result<(), StoreError> {
+    #[cfg(target_os = "android")]
+    {
+        Err(StoreError::CredentialProtection)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(())
     }
 }
 
@@ -116,6 +163,7 @@ impl TryFrom<AccountBackupData> for AccountBackup {
     type Error = StoreError;
 
     fn try_from(data: AccountBackupData) -> Result<Self, Self::Error> {
+        allow_account_backup()?;
         let mut accounts = HashSet::new();
         for entry in &data.accounts {
             if entry.account.name.trim().is_empty()
@@ -149,10 +197,12 @@ impl TryFrom<AccountBackupData> for AccountBackup {
 }
 
 fn encode_cookies<S: Serializer>(cookies: &Cookies, serializer: S) -> Result<S::Ok, S::Error> {
+    allow_account_backup().map_err(serde::ser::Error::custom)?;
     serializer.serialize_str(&cookies.encoded(None))
 }
 
 fn decode_cookies<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Cookies, D::Error> {
+    allow_account_backup().map_err(serde::de::Error::custom)?;
     Cookies::parse(&String::deserialize(deserializer)?)
         .ok_or_else(|| serde::de::Error::custom(StoreError::InvalidData))
 }
@@ -167,6 +217,8 @@ impl AccountStore {
 
     pub fn in_memory() -> Result<Self, StoreError> {
         let connection = Connection::open_in_memory()?;
+        #[cfg(target_os = "android")]
+        connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
         connection.execute_batch(SCHEMA)?;
         Ok(Self { connection })
     }
@@ -205,10 +257,24 @@ impl AccountStore {
                 "SELECT name, method, cookie, access_key FROM accounts
                     LEFT JOIN app_sessions USING (mid) WHERE mid = ?",
                 [mid.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?, row.get(3)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
             )
             .optional()?;
         row.map(|(name, method, cookie, access_key)| {
+            #[cfg(target_os = "android")]
+            let cookie = credential_value(mid, "cookie", &cookie, false)?;
+            #[cfg(target_os = "android")]
+            let access_key = access_key
+                .as_deref()
+                .map(|value| credential_value(mid, "access_key", value, false))
+                .transpose()?;
             Ok(Session::new(
                 Account { mid, name, method: decode_method(method)? },
                 Cookies::parse(&cookie).ok_or(StoreError::InvalidData)?,
@@ -239,6 +305,7 @@ impl AccountStore {
     }
 
     pub fn backup(&self) -> Result<AccountBackup, StoreError> {
+        allow_account_backup()?;
         let transaction = self.connection.unchecked_transaction()?;
         let accounts = {
             let mut statement = transaction.prepare(
@@ -279,6 +346,7 @@ impl AccountStore {
     }
 
     pub fn restore_backup(&mut self, backup: &AccountBackup) -> Result<(), StoreError> {
+        allow_account_backup()?;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -309,11 +377,39 @@ impl AccountStore {
     }
 
     pub fn forget_session(&self, session: &Session) -> Result<bool, StoreError> {
-        let removed = self.connection.execute(
-            "DELETE FROM accounts WHERE mid = ? AND cookie = ?",
-            params![session.account().mid.to_string(), session.cookies().encoded(None)],
-        )?;
-        Ok(removed != 0)
+        #[cfg(target_os = "android")]
+        {
+            let transaction =
+                Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+            let mid = session.account().mid;
+            let saved: Option<String> = transaction
+                .query_row("SELECT cookie FROM accounts WHERE mid = ?", [mid.to_string()], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            let removed = if let Some(saved) = saved {
+                if credential_value(mid, "cookie", &saved, false)? == session.cookies().encoded(None) {
+                    transaction.execute(
+                        "DELETE FROM accounts WHERE mid = ? AND cookie = ?",
+                        params![mid.to_string(), saved],
+                    )? != 0
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            transaction.commit()?;
+            Ok(removed)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let removed = self.connection.execute(
+                "DELETE FROM accounts WHERE mid = ? AND cookie = ?",
+                params![session.account().mid.to_string(), session.cookies().encoded(None)],
+            )?;
+            Ok(removed != 0)
+        }
     }
 
     pub fn buvid(&self, identity: Identity) -> Result<Option<Buvid>, StoreError> {
@@ -378,12 +474,19 @@ fn save_session(
     access_key: Option<&str>,
 ) -> Result<(), StoreError> {
     let mid = account.mid.to_string();
+    let cookie = cookies.encoded(None);
+    #[cfg(target_os = "android")]
+    let cookie = credential_value(account.mid, "cookie", &cookie, true)?;
+    #[cfg(target_os = "android")]
+    let access_key = access_key
+        .map(|value| credential_value(account.mid, "access_key", value, true))
+        .transpose()?;
     connection.execute(
         "INSERT INTO accounts (mid, name, method, cookie)
             VALUES (?1, ?2, ?3, ?4)
             ON CONFLICT (mid) DO UPDATE SET
                 name = excluded.name, method = excluded.method, cookie = excluded.cookie",
-        params![mid, account.name, method_id(account.method), cookies.encoded(None)],
+        params![mid, account.name, method_id(account.method), cookie],
     )?;
     if let Some(access_key) = access_key {
         connection.execute(

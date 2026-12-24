@@ -66,7 +66,6 @@ fn request(
     body: &[u8],
 ) -> Result<Response, String> {
     let client = Client::builder()
-        .tls_backend_native()
         .http1_only()
         .no_proxy()
         .redirect(Policy::none())

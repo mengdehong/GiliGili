@@ -2,7 +2,7 @@ pub mod accounts;
 pub mod actions;
 pub mod browser;
 pub mod card_follow;
-pub mod content_links;
+pub use ui_model::{content_links, format, gallery, notes, playlist, qr, statistics};
 pub mod danmaku;
 pub mod diagnostics;
 pub mod feed;

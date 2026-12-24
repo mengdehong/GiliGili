@@ -13,7 +13,7 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.playback_kind().is_offline()
-            || self.media.is_preview()
+            || self.media.access().is_limited()
             || self.previewing_segment()
             || self.playback_scope != Some(ResumeScope::read(cx))
         {

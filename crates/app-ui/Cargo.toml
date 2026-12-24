@@ -20,7 +20,7 @@ chrono.workspace = true
 dirs.workspace = true
 gpui.workspace = true
 gpui-kit.workspace = true
-media-core.workspace = true
+media-core = { workspace = true, features = ["frame-output"] }
 platform.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

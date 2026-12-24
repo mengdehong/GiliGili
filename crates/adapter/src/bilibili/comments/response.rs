@@ -454,8 +454,7 @@ fn decode_message(message: &str) -> String {
     for part in rest.split('&') {
         if let Some(entity) = part.strip_prefix('#').or_else(|| part.strip_prefix("amp;#"))
             && let Some((digits, suffix)) = entity.split_once(';')
-            && digits.bytes().all(|b| b.is_ascii_digit())
-            && let Some(ch) = digits.parse().ok().and_then(char::from_u32)
+            && let Some(ch) = super::super::numeric_entity(digits)
             && !ch.is_control()
         {
             decoded.push(ch);
@@ -487,6 +486,20 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn decodes_numeric_quotes_once_and_keeps_literal_markup() {
+        let row = reply(&json!({
+            "rpid": 12,
+            "content": { "message": "  <em>&#34;引号&#x22;</em>&amp;lt;&#0; &#38;#65;  " }
+        }))
+        .unwrap();
+        assert_eq!(row.message, "  <em>\"引号\"</em>&amp;lt;&#0; &#65;  ");
+        assert_eq!(
+            decode_message("&amp;#X22; &#xD800; &#+42; &#x+41;"),
+            "\" &#xD800; &#+42; &#x+41;"
+        );
+    }
 
     #[test]
     fn decodes_legacy_comment_entities_from_detail_and_thread() {

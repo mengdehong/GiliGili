@@ -46,7 +46,7 @@ impl SpaceClient {
         let data = self.profile_data(uid)?;
         let banner = self.profile_banner(uid).unwrap_or_else(|error| {
             let reason = error.diagnostic();
-            eprintln!("无法读取用户空间横幅（UID {uid}）：{reason}");
+            eprintln!("无法读取用户空间横幅（{reason}）");
             None
         });
         Ok(data.into_profile(uid, banner))

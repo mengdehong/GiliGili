@@ -44,5 +44,5 @@ objc2-vision = { version = "0.3.2", default-features = false, features = [
     "objc2-core-graphics", "objc2-core-foundation",
 ] }
 regex.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["native-tls"] }
 url.workspace = true

@@ -206,6 +206,7 @@ pub struct Subtitle {
 pub struct PlayInfo {
     pub subtitles: Vec<Subtitle>,
     pub chapters: Vec<Marker>,
+    pub subtitles_incomplete: bool,
 }
 
 pub trait Downloads {

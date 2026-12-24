@@ -19,10 +19,7 @@ use crate::ui::{
     tick_slider::{TickSlider, TickSliderEvent},
 };
 pub use ui_core::shutdown::{Action, Expired};
-use ui_core::shutdown::{State, custom_duration, remaining};
-
-const DEFAULT_MINUTES: u16 = 30;
-const MINUTE_STOPS: &[u16] = &[5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 75, 90, 105, 120];
+use ui_core::shutdown::{self, DEFAULT_MINUTES, MINUTE_STOPS, State, custom_duration, remaining};
 
 pub struct Timer {
     state: State,
@@ -159,7 +156,7 @@ impl Timer {
         if !matches!(self.state, State::Idle) || !self.commit_edit(cx) {
             return;
         }
-        self.state = State::countdown(self.duration, !self.live, cx, |timer, cx| {
+        self.state = shutdown::countdown(self.duration, !self.live, cx, |timer, cx| {
             let State::Counting { .. } = timer.state else {
                 return false;
             };

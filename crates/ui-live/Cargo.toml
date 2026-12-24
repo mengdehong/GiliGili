@@ -15,7 +15,7 @@ async-channel.workspace = true
 dirs.workspace = true
 gpui-kit.workspace = true
 http.workspace = true
-media-core.workspace = true
+media-core = { workspace = true, features = ["frame-output"] }
 ui-account.workspace = true
 ui-core.workspace = true
 ui-kit.workspace = true

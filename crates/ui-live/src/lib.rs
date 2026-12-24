@@ -1129,7 +1129,7 @@ impl LiveView {
         cx: &mut Context<Self>,
     ) {
         self.stop_trace();
-        if error.can_retry() && retry < RECONNECT_LIMIT {
+        if error.can_auto_retry() && retry < RECONNECT_LIMIT {
             self.request(paused, retry + 1, window, cx);
         } else {
             if let Some(active) = self.active() {

@@ -11,8 +11,8 @@ use ui_core::services::CurrentSettings;
 use ui_core::shortcuts::{MovePlayerPane, SeekInPlayerList, Shortcut, ShortcutBindings, release_key};
 use ui_kit::ui::player::{
     input::{
-        TouchSeek, ScrollAction, X11_RELEASE_DELAY, control_shortcuts_allowed, playback_character,
-        player_shortcuts_allowed,
+        TouchSeek, ScrollAction, scroll_action, X11_RELEASE_DELAY, control_shortcuts_allowed,
+        playback_character, player_shortcuts_allowed,
     },
     volume::{STEP, VolumeAction},
 };
@@ -37,11 +37,7 @@ fn accepts_shortcut_focus(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Direction {
-    Backward,
-    Forward,
-}
+pub(crate) use media_core::playback::Direction;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PlayerPane {
@@ -203,15 +199,13 @@ impl PlaybackScroll {
             return ScrollDispatch::Pass;
         }
         let ScrollDelta::Pixels(delta) = event.delta else {
-            return ScrollAction::from_event(event, size)
-                .map_or(ScrollDispatch::Pass, ScrollDispatch::Action);
+            return scroll_action(event, size).map_or(ScrollDispatch::Pass, ScrollDispatch::Action);
         };
         let Some(delta) = self.motion.project(delta, matches!(input, ScrollInput::Momentum)) else {
             return ScrollDispatch::Consume;
         };
         let projected = ScrollEvent { delta: ScrollDelta::Pixels(delta), ..event.clone() };
-        ScrollAction::from_event(&projected, size)
-            .map_or(ScrollDispatch::Consume, ScrollDispatch::Action)
+        scroll_action(&projected, size).map_or(ScrollDispatch::Consume, ScrollDispatch::Action)
     }
 
     fn seek_hint(&mut self, origin: f64, position: f64) -> String {
@@ -327,9 +321,7 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) -> bool {
         let fullscreen = self.is_player_fullscreen(window);
-        if self.controls_locked(window)
-            && !matches!(shortcut, Shortcut::Lock | Shortcut::Fullscreen | Shortcut::Screenshot)
-        {
+        if self.controls_locked(window) && !shortcut.allowed_while_locked() {
             return true;
         }
         match shortcut {
@@ -483,10 +475,7 @@ impl DetailView {
         if event.keystroke.modifiers.modified() || self.controls_locked(window) {
             return false;
         }
-        let Some(index) = ui_core::shortcuts::PERCENT_KEYS
-            .iter()
-            .position(|key| *key == event.keystroke.key)
-        else {
+        let Some(fraction) = ui_core::shortcuts::seek_fraction(&event.keystroke.key) else {
             return false;
         };
         let Playback::Active { status, .. } = &self.playback else {
@@ -496,9 +485,7 @@ impl DetailView {
             return false;
         }
         if !event.is_held {
-            let position =
-                (index as f64 / ui_core::shortcuts::PERCENT_KEYS.len() as f64) * status.duration;
-            self.seek_to(position);
+            self.seek_to(fraction * status.duration);
             self.sync_progress(true, window, cx);
             cx.notify();
         }
@@ -852,9 +839,7 @@ impl DetailView {
         if shortcut == Shortcut::PlayerSidebar {
             return self.player_sidebar_toggle_available(window);
         }
-        if self.controls_locked(window)
-            && !matches!(shortcut, Shortcut::Lock | Shortcut::Fullscreen | Shortcut::Screenshot)
-        {
+        if self.controls_locked(window) && !shortcut.allowed_while_locked() {
             return false;
         }
         match shortcut {
@@ -1152,7 +1137,7 @@ mod tests {
                 ..Default::default()
             };
             assert!(matches!(
-                ScrollAction::from_event(&event, [400., 200.]),
+                scroll_action(&event, [400., 200.]),
                 Some(ScrollAction::Seek(seconds)) if seconds.signum() == f64::from(x).signum()
             ));
         }
@@ -1166,7 +1151,7 @@ mod tests {
             ..Default::default()
         };
         assert!(matches!(
-            ScrollAction::from_event(&event, [400., 200.]),
+            scroll_action(&event, [400., 200.]),
             Some(ScrollAction::Volume(-10.))
         ));
     }

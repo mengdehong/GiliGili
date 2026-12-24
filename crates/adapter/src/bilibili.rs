@@ -60,6 +60,19 @@ use app_core::cache::{CacheStats, Kind, ResponseCache};
 
 pub const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+/// The value after the numeric reference marker. Search and legacy replies
+/// differ in how they recognize markup and handle control characters.
+fn numeric_entity(digits: &str) -> Option<char> {
+    let (digits, radix) = match digits.strip_prefix(['x', 'X']) {
+        Some(hex) => (hex, 16),
+        None => (digits, 10),
+    };
+    if digits.starts_with('+') {
+        return None;
+    }
+    char::from_u32(u32::from_str_radix(digits, radix).ok()?)
+}
+
 const WEB_ORIGIN: &str = "https://www.bilibili.com";
 const API: &str = "https://api.bilibili.com";
 const SEARCH_SITE: &str = "https://search.bilibili.com";
@@ -92,6 +105,7 @@ impl Origin {
 
 #[derive(Clone)]
 pub(crate) struct Api {
+    budget: crate::MediaBudget,
     transport: Transport,
     cache: Arc<dyn ResponseCache>,
     recent_details: Arc<cache::RecentDetails>,
@@ -184,8 +198,13 @@ impl Api {
         self.read_envelope(response.map_err(http_error)?)
     }
 
-    pub(crate) fn with_network(prefs: &NetworkPrefs, cache: Arc<dyn ResponseCache>) -> Self {
+    pub(crate) fn with_network(
+        prefs: &NetworkPrefs,
+        cache: Arc<dyn ResponseCache>,
+        budget: crate::MediaBudget,
+    ) -> Self {
         Self {
+            budget,
             transport: Transport::new(prefs),
             cache,
             recent_details: Arc::default(),
@@ -865,7 +884,7 @@ fn cover_dimensions(size: CoverSize) -> (u16, u16) {
         .unwrap_or((width, height))
 }
 
-fn sized_cover_url(url: &str, size: CoverSize) -> Option<Url> {
+pub fn sized_cover_url(url: &str, size: CoverSize) -> Option<Url> {
     let (width, height) = cover_dimensions(size);
     Some(resize_cover_url(image_url(url)?, &format!("{width}w_{height}h_1c")))
 }
@@ -894,7 +913,10 @@ fn resize_cover_url(mut url: Url, resize: &str) -> Url {
 
 fn http_error(error: HttpError) -> RequestError {
     match error {
-        HttpError::Cooldown(..) => RequestError::Retryable(error.to_string()),
+        HttpError::Cooldown(reason, delay) => RequestError::Cooldown {
+            reason: reason.explanation(),
+            retry_after: Some(delay),
+        },
         HttpError::StatusCode(401) => RequestError::SignIn("请登录或重新登录哔哩哔哩。".into()),
         HttpError::StatusCode(404 | 410 | 451) => {
             RequestError::Unavailable("此内容在哔哩哔哩上不可用。".into())
@@ -931,7 +953,7 @@ fn api_error(code: i32, message: Option<String>) -> RequestError {
         _ => {}
     }
     if let Some(reason) = network::CooldownReason::from_api_code(code) {
-        return RequestError::Retryable(format!("{}，请稍后重试", reason.explanation()));
+        return RequestError::Cooldown { reason: reason.explanation(), retry_after: None };
     }
     let reason = message
         .as_deref()
@@ -1038,7 +1060,16 @@ mod tests {
         assert!(!paid.can_retry());
         assert_eq!(paid.to_string(), "付费后可观看");
         let limited = super::api_error(-429, Some("too many requests".into()));
+        assert!(matches!(limited, RequestError::Cooldown { retry_after: None, .. }));
+        let blocked = http_error(HttpError::Cooldown(
+            super::network::CooldownReason::RateLimited,
+            std::time::Duration::from_millis(1001),
+        ));
+        assert_eq!(blocked.to_string(), "请求过于频繁，请在 2 秒后重试。");
         assert!(limited.can_retry());
+        assert!(!limited.can_auto_retry());
+        assert!(!blocked.can_auto_retry());
+        assert!(RequestError::Retryable(String::new()).can_auto_retry());
         assert_eq!(limited.to_string(), "请求过于频繁，请稍后重试");
     }
 

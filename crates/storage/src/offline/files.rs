@@ -144,6 +144,12 @@ impl LocalFiles {
     }
 }
 
+/// Construct a poster candidate without a filesystem lookup. The image
+/// loader opens only visible items, handling missing covers independently.
+pub fn cover_path(entry: &Entry) -> PathBuf {
+    entry.directory().join(COVER_FILE)
+}
+
 impl OfflineFiles for LocalFiles {
     fn open_queue(&self) -> Result<Box<dyn QueueStore>, String> {
         Ok(Box::new(Queue::open(&data_dir()?)?))
@@ -170,7 +176,7 @@ impl OfflineFiles for LocalFiles {
     }
 
     fn cover(&self, entry: &Entry) -> Option<PathBuf> {
-        let path = entry.directory().join(COVER_FILE);
+        let path = cover_path(entry);
         path.is_file().then_some(path)
     }
 
@@ -370,11 +376,15 @@ impl OfflineFiles for LocalFiles {
             if play_info {
                 let result = api
                     .download_play_info(&episode, cookie)
-                    .map(|play| {
+                    .map_err(|error| error.to_string())
+                    .and_then(|play| {
                         info.subtitles = play.subtitles;
                         info.chapters = play.chapters;
-                    })
-                    .map_err(|error| error.to_string());
+                        if play.subtitles_incomplete {
+                            return Err("部分字幕未能保存。".to_owned());
+                        }
+                        Ok(())
+                    });
                 warn(&mut info, "字幕和分段信息", result);
             }
         }
@@ -428,12 +438,29 @@ impl OfflineFiles for LocalFiles {
                 let play = api
                     .download_play_info(episode, cookie)
                     .map_err(|error| error.to_string())?;
+                if play.subtitles_incomplete
+                    || info.subtitles.iter().any(|old| {
+                        !play
+                            .subtitles
+                            .iter()
+                            .any(|new| old.automatic == new.automatic && old.label == new.label)
+                    })
+                {
+                    return Err("未能获取完整字幕，已保留原有内容。".into());
+                }
                 info.subtitles = play.subtitles;
                 info.chapters = play.chapters;
             }
         }
         info.warnings.retain(|warning| !warning.starts_with(kind.label()));
-        write_json(&info_path, &info).map_err(io_error)?;
+        write_atomic(&info_path, |file| {
+            serde_json::to_writer(file, &info).map_err(io::Error::from)?;
+            if app_core::network::ReadContext::current().cancelled() {
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            Ok(())
+        })
+        .map_err(io_error)?;
         Ok(change)
     }
 }

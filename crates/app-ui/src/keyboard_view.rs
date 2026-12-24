@@ -225,7 +225,7 @@ impl MainView {
         {
             return false;
         }
-        if let Some(position) = action.primary_position() {
+        if let Some(position) = shortcuts::primary_position(action) {
             return position.destination(&self.settings.navigation).is_some();
         }
         match action {

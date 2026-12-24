@@ -173,11 +173,7 @@ impl MediaState {
         }
     }
 
-    pub(super) fn is_preview(&self) -> bool {
-        matches!(self.access(), PlaybackAccess::Preview { .. })
-    }
-
-    fn access(&self) -> PlaybackAccess {
+    pub(super) fn access(&self) -> PlaybackAccess {
         self.streams
             .as_ref()
             .map_or(PlaybackAccess::Full, |streams| streams.catalog.access)
@@ -833,7 +829,7 @@ impl DetailView {
         let streams = self.active_streams();
         let (label, short_label) = streams.map_or((None, None), |streams| {
             if self.media.audio_only {
-                let audio = streams.selection.audio.map(|index| &streams.catalog.audio[index]);
+                let audio = streams.catalog.selected_audio(streams.selection);
                 (
                     audio.map(|track| track.label.as_str()),
                     audio.map(quality_select::audio_short_label),
@@ -1007,15 +1003,10 @@ impl DetailView {
                     })
                     .child(heading("音质"))
                     .map(|row| {
-                        if let Some(index) = selection.audio
+                        if let Some(audio) = streams.catalog.selected_audio(selection)
                             && (self.media.audio_only || current.separate_audio)
                         {
-                            row.child(quality_select::QualitySelect::audio(
-                                streams,
-                                &streams.catalog.audio[index],
-                                palette,
-                                cx,
-                            ))
+                            row.child(quality_select::QualitySelect::audio(streams, audio, palette, cx))
                         } else {
                             row.child(
                                 stream_track(div(), palette).child(
@@ -1230,6 +1221,7 @@ mod tests {
                 String::new(),
                 None,
                 app_core::streams::VideoSource {
+                    manifest: Default::default(),
                     segments: vec![vec![format!("https://cdn.example/{quality}")]],
                     separate_audio: false,
                 },

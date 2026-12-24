@@ -2790,8 +2790,7 @@ fn run_with<B: Backend + 'static>(
         AccountChanges::on_publish(watch_sync::reconcile, cx);
         media_session::init(settings.media.system_media, cx);
         let incognito = Incognito::from_settings(&settings);
-        application(cx).catalog().set_persist_enabled(!incognito.is_enabled());
-        application(cx).snapshots().set_persist_enabled(!incognito.is_enabled());
+        application(cx).set_browsing_persistence(!incognito.is_enabled());
         cx.set_global(incognito);
         SuspendedPlayback::init(ui::release_visit_images, cx);
         cx.observe_global::<ReclaimCaches>(|cx| {

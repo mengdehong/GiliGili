@@ -1,6 +1,7 @@
 [workspace]
 members = ["crates/*", "tools/xtask", "tools/bench"]
 default-members = [".", "crates/*"]
+exclude = ["mobile", ".lab"]
 resolver = "3"
 
 [workspace.package]
@@ -21,6 +22,8 @@ app-ui = { path = "crates/app-ui" }
 async-channel = "2"
 base64 = "0.22.1"
 chrono = "0.4.45"
+ui-model = { path = "crates/ui-model" }
+danmaku-core = { path = "crates/danmaku-core" }
 cosmic-text = "0.19.0"
 crc32fast = "1.5"
 dirs = "5"
@@ -56,7 +59,7 @@ libwebp-sys = "0.14.5"
 markup5ever_rcdom = "0.3"
 material-colors = { version = "0.5.0", features = ["quantize"] }
 md-5 = "0.10.6"
-media-core = { path = "crates/media-core" }
+media-core = { path = "crates/media-core", default-features = false }
 media-mpv = { path = "crates/media-mpv" }
 memory-allocator = { path = "crates/memory-allocator" }
 mpris-server = "0.11"
@@ -65,11 +68,11 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSVi
 oxicast = "0.0.5"
 platform = { path = "crates/platform" }
 prost = "0.14.4"
-qrcode = { version = "0.15", default-features = false, features = ["image"] }
+qrcode = { version = "0.15", default-features = false }
 quick-xml = "0.41"
 raw-window-handle = "0.6"
 regex = "1.13"
-reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "gzip", "http2", "json", "multipart", "native-tls", "query"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "gzip", "http2", "json", "multipart", "query"] }
 ring = "0.17"
 resvg = { version = "0.49.0", default-features = false }
 roxmltree = "0.21"
@@ -85,7 +88,7 @@ socket2 = "0.6"
 storage = { path = "crates/storage" }
 tempfile = "3.27"
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
-tokio-tungstenite = { version = "0.29", features = ["native-tls"] }
+tokio-tungstenite = "0.29"
 tray-icon = { version = "0.27.0", default-features = false }
 ui-account = { path = "crates/ui-account" }
 ui-comments = { path = "crates/ui-comments" }
@@ -289,6 +292,9 @@ opt-level = "z"
 opt-level = "z"
 
 [profile.dist.package.ui-messages]
+opt-level = "z"
+
+[profile.dist.package.ui-model]
 opt-level = "z"
 
 [profile.dist.package.ui-search]

@@ -1342,7 +1342,7 @@ impl CommentsView {
                         let action = action.clone();
                         let seek = seek.clone();
                         menu = menu.item(item.on_click(move |_, window, cx| {
-                            action.activate(seek.as_ref(), window, cx);
+                            super::inline::activate(&action, seek.as_ref(), window, cx);
                         }));
                     }
                     menu

@@ -10,7 +10,6 @@ use crate::bilibili::USER_AGENT;
 
 pub(crate) fn cdn_client(connect_timeout: Duration) -> reqwest::ClientBuilder {
     Client::builder()
-        .tls_backend_native()
         .https_only(true)
         .user_agent(USER_AGENT)
         .no_proxy()

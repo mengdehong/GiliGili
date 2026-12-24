@@ -3,8 +3,6 @@ use std::time::Duration;
 
 use gpui_kit::{Context, FocusHandle, Task, Window, WindowVisibility, prelude::*};
 
-use media_core::playback::HoldRate;
-
 use ui_kit::ui::player as chrome;
 use media_core::playback::{Command, Phase};
 
@@ -240,10 +238,7 @@ impl DetailView {
     }
 
     pub(super) fn hold_rate(&self) -> u16 {
-        match self.options.hold_rate {
-            HoldRate::Fixed(rate) => rate,
-            HoldRate::Double => self.video_options().rate * 2,
-        }
+        self.options.hold_rate.resolve(self.video_options().rate)
     }
 
     pub(super) fn release_speed_hold_from(

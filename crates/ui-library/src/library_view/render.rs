@@ -39,6 +39,16 @@ pub(super) struct HistoryGroups {
     groups: [Vec<usize>; 4],
 }
 
+fn entry_title(item: &ListItem) -> std::borrow::Cow<'_, str> {
+    if matches!(item.key, Some(ListKey::History(_)))
+        && let Some(app_core::links::LinkTarget::Video(link)) = &item.target
+    {
+        ui_core::playlist::history_title(&item.title, link.part)
+    } else {
+        std::borrow::Cow::Borrowed(&item.title)
+    }
+}
+
 impl HistoryGroups {
     fn update(&mut self, items: &[ListItem], today: chrono::NaiveDate) {
         if self.day != Some(today) {
@@ -456,7 +466,7 @@ impl LibraryView {
             .join(" · ");
             let content = ui::page::media_card(
                 ("preview", index),
-                &item.title,
+                &entry_title(item),
                 subtitle,
                 cover,
                 width,
@@ -614,7 +624,8 @@ impl LibraryView {
             }
             subtitle.push_str(progress);
         }
-        let content = row.content(&item.title, &subtitle, Some(cover));
+        let title = entry_title(item);
+        let content = row.content(&title, &subtitle, Some(cover));
         let content = if self.selection.is_some() {
             content
         } else {
@@ -622,7 +633,7 @@ impl LibraryView {
         };
         let selection = self.selection.as_ref().zip(item.key.clone()).map(|(selection, key)| {
             RowSelection::new(
-                format!("选择 {}", item.title),
+                format!("选择 {title}"),
                 selection.contains(&key),
                 self.actions.working(),
                 cx.listener(move |view, &checked: &bool, _, cx| view.set_selected(&key, checked, cx)),
@@ -684,7 +695,7 @@ impl LibraryView {
         content.when_some(action.filter(|_| !busy), |content, action| {
             content
                 .role(Role::Link)
-                .aria_label(item.title.clone())
+                .aria_label(entry_title(item).into_owned())
                 .cursor_pointer()
                 .focusable()
                 .tab_stop(true)

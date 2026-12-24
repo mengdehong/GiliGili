@@ -19,6 +19,18 @@ pub trait Sessions: Send + Sync {
 }
 
 impl Application {
+    /// Reject a result if the reader changed while the request was running.
+    pub fn verify_reader(&self, purpose: Purpose, expected: Identity) -> Result<(), RequestError> {
+        let current = self
+            .accounts()
+            .and_then(|accounts| accounts.selected(purpose))
+            .map_err(|_| RequestError::Retryable("无法读取账号。".into()))?;
+        if current != expected {
+            return Err(RequestError::Unavailable("阅读账号已变更，请重新打开。".into()));
+        }
+        Ok(())
+    }
+
     pub fn messages_client(&self) -> Result<MessagesClient, RequestError> {
         self.selected_messages_client()
             .map_err(|error| match error {

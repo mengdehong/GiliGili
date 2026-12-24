@@ -142,6 +142,14 @@ impl Application {
         self.snapshots.as_ref()
     }
 
+    /// Switch the catalog cache and page store together. Their generation
+    /// checks prevent in-flight writes from crossing a change of policy.
+    /// Account selection, history and platform image caches are separate.
+    pub fn set_browsing_persistence(&self, enabled: bool) {
+        self.catalog().set_persist_enabled(enabled);
+        self.snapshots().set_persist_enabled(enabled);
+    }
+
     pub fn accounts(&self) -> Result<Box<dyn accounts::Accounts>, String> {
         self.repositories.accounts()
     }
