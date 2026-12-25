@@ -28,7 +28,7 @@ impl<T: PipSource> MiniPlayer<T> {
         action: PipAction,
     ) -> Button {
         Self::control(cx, id, icon, label, dimmed)
-            .on_click(cx.listener(move |view, _, _, cx| view.action(action, cx)))
+            .on_click(cx.listener(move |view, _, window, cx| view.action(action, window, cx)))
     }
 
     fn control(

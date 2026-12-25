@@ -32,7 +32,7 @@ use gpui_kit::{
     },
     div, point,
     prelude::*,
-    px, rgb, rgba, white,
+    px, relative, rgb, rgba, white,
 };
 use media_core::playback::Phase;
 use ui_core::{services::CurrentSettings, shortcuts::Shortcut};
@@ -513,9 +513,56 @@ pub fn danmaku_hint(enabled: bool) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VolumeHint {
+    pub level: u16,
+    pub limit: u16,
+    pub muted: bool,
+}
+
+impl VolumeHint {
+    pub fn new(effective: media_core::playback::Volume, muted: bool) -> Self {
+        Self {
+            level: if muted { 0 } else { effective.level },
+            limit: effective.limit.max(1),
+            muted,
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        if self.muted || self.level == 0 {
+            "sound-off"
+        } else {
+            "sound-high"
+        }
+    }
+
+    pub fn label(self) -> String {
+        if self.muted {
+            "静音".into()
+        } else {
+            format!("{}%", self.level)
+        }
+    }
+
+    pub fn fraction(self) -> f32 {
+        (f32::from(self.level) / f32::from(self.limit.max(1))).clamp(0., 1.)
+    }
+
+    pub fn unity_marker(self) -> Option<f32> {
+        (self.limit > 100).then(|| 100. / f32::from(self.limit))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HintContent {
+    Text(String),
+    Volume(VolumeHint),
+}
+
 #[derive(Default)]
 pub struct Hint {
-    message: Option<String>,
+    content: Option<HintContent>,
     visible: bool,
     timer: Option<Task<()>>,
 }
@@ -523,18 +570,28 @@ pub struct Hint {
 impl Hint {
     pub fn clear(&mut self) {
         self.timer.take();
-        self.message = None;
+        self.content = None;
         self.visible = false;
     }
 
-    pub fn show<T: 'static>(
+    pub fn active_volume(&self) -> Option<VolumeHint> {
+        if !self.visible {
+            return None;
+        }
+        match self.content {
+            Some(HintContent::Volume(volume)) => Some(volume),
+            _ => None,
+        }
+    }
+
+    fn present<T: 'static>(
         get: fn(&mut T) -> &mut Hint,
-        text: impl Into<String>,
+        content: HintContent,
         window: &Window,
         cx: &mut Context<T>,
     ) -> Self {
         Self {
-            message: Some(text.into()),
+            content: Some(content),
             visible: true,
             timer: Some(cx.spawn_in(window, async move |view, cx| {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
@@ -547,12 +604,124 @@ impl Hint {
         }
     }
 
-    pub fn render(&self, window: &mut Window, cx: &mut App) -> Option<Div> {
+    pub fn show<T: 'static>(
+        get: fn(&mut T) -> &mut Hint,
+        text: impl Into<String>,
+        window: &Window,
+        cx: &mut Context<T>,
+    ) -> Self {
+        Self::present(get, HintContent::Text(text.into()), window, cx)
+    }
+
+    pub fn show_volume<T: 'static>(
+        get: fn(&mut T) -> &mut Hint,
+        volume: VolumeHint,
+        window: &Window,
+        cx: &mut Context<T>,
+    ) -> Self {
+        Self::present(get, HintContent::Volume(volume), window, cx)
+    }
+
+    fn sample(&self, window: &mut Window, cx: &mut App) -> Option<f32> {
         let opacity = presence("player-hint-fade", self.visible, false, window, cx);
         if !opacity.should_render() {
             return None;
         }
-        let message = self.message.as_ref()?;
+        if (!self.visible || opacity.progress < 1.) && !window.is_window_active() {
+            window.request_animation_frame_while_inactive();
+        }
+        Some(opacity.progress)
+    }
+
+    fn volume_capsule(volume: VolumeHint, accent: u32, compact: Option<f32>) -> Div {
+        let dimmed = volume.muted || volume.level == 0;
+        let track = div()
+            .relative()
+            .h(px(4.))
+            .rounded_full()
+            .bg(white().opacity(0.22))
+            .overflow_hidden()
+            .child(div().h_full().rounded_full().bg(rgb(accent)).w(relative(volume.fraction())))
+            .children(volume.unity_marker().map(|marker| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(relative(marker))
+                    .w(px(1.))
+                    .bg(white().opacity(0.45))
+            }));
+        let capsule = div()
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(white().opacity(0.12))
+            .bg(rgba(color::OVERLAY))
+            .text_color(rgb(color::INK))
+            .font_features(super::tabular_numbers());
+        match compact {
+            Some(available_width) => {
+                let track_width = (available_width - 104.).clamp(36., 76.);
+                capsule
+                    .max_w(px((available_width - 16.).max(1.)))
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .child(
+                        Icon::empty()
+                            .path(format!("iconoir/{}.svg", volume.icon()))
+                            .size(px(14.))
+                            .flex_none()
+                            .when(dimmed, |icon| icon.text_color(rgb(color::INK).opacity(0.64))),
+                    )
+                    .child(track.w(px(track_width)).flex_shrink_1())
+                    .child(
+                        div()
+                            .min_w(px(34.))
+                            .flex_none()
+                            .text_right()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .child(volume.label()),
+                    )
+            }
+            None => capsule
+                .gap(rem(8.))
+                .px(rem(12.))
+                .py(rem(7.))
+                .child(
+                    control_glyph(volume.icon())
+                        .flex_none()
+                        .when(dimmed, |icon| icon.text_color(rgb(color::INK).opacity(0.64))),
+                )
+                .child(track.w(rem(96.)))
+                .child(
+                    div()
+                        .min_w(rem(36.))
+                        .flex_none()
+                        .text_right()
+                        .text_size(rem(13.))
+                        .line_height(rem(18.))
+                        .child(volume.label()),
+                ),
+        }
+    }
+
+    pub fn render(&self, accent: u32, window: &mut Window, cx: &mut App) -> Option<Div> {
+        let opacity = self.sample(window, cx)?;
+        let body = match self.content.as_ref()? {
+            HintContent::Text(message) => div()
+                .rounded(px(6.))
+                .bg(rgba(color::OVERLAY))
+                .text_color(rgb(color::INK))
+                .text_size(rem(14.))
+                .line_height(rem(22.))
+                .px(px(12.))
+                .py(px(8.))
+                .child(message.clone()),
+            HintContent::Volume(volume) => Self::volume_capsule(*volume, accent, None),
+        };
         Some(
             div()
                 .absolute()
@@ -561,18 +730,43 @@ impl Hint {
                 .right_0()
                 .flex()
                 .justify_center()
-                .opacity(opacity.progress)
-                .child(
-                    div()
-                        .rounded(px(6.))
-                        .bg(rgba(color::OVERLAY))
-                        .text_color(rgb(color::INK))
-                        .text_size(rem(14.))
-                        .line_height(rem(22.))
-                        .px(px(12.))
-                        .py(px(8.))
-                        .child(message.clone()),
-                ),
+                .opacity(opacity)
+                .child(body),
+        )
+    }
+
+    pub fn render_centered(
+        &self,
+        available_width: f32,
+        accent: u32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Div> {
+        let opacity = self.sample(window, cx)?;
+        let body = match self.content.as_ref()? {
+            HintContent::Text(message) => div()
+                .max_w(px((available_width - 16.).max(1.)))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(white().opacity(0.12))
+                .bg(rgba(color::OVERLAY))
+                .text_color(rgb(color::INK))
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .px(px(10.))
+                .py(px(6.))
+                .child(message.clone()),
+            HintContent::Volume(volume) => Self::volume_capsule(*volume, accent, Some(available_width)),
+        };
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(opacity)
+                .child(body),
         )
     }
 }
@@ -786,5 +980,106 @@ mod tests {
             Some("缓冲中")
         );
         assert!(Waiting::video(&Phase::Ended, true, Some(&target)).0.is_none());
+    }
+
+    #[test]
+    fn volume_hint_distinguishes_explicit_mute_from_zero_and_boosted_range() {
+        use media_core::playback::Volume;
+
+        let muted = VolumeHint::new(Volume { level: 0, limit: 100, ..Volume::default() }, true);
+        assert_eq!(muted.icon(), "sound-off");
+        assert_eq!(muted.label(), "静音");
+        assert_eq!(muted.fraction(), 0.);
+        assert_eq!(muted.unity_marker(), None);
+
+        let zero = VolumeHint::new(Volume { level: 0, limit: 100, ..Volume::default() }, false);
+        assert_eq!(zero.icon(), "sound-off");
+        assert_eq!(zero.label(), "0%");
+        assert_eq!(zero.fraction(), 0.);
+
+        let normal = VolumeHint::new(Volume { level: 80, limit: 100, ..Volume::default() }, false);
+        assert_eq!(normal.icon(), "sound-high");
+        assert_eq!(normal.label(), "80%");
+        assert!((normal.fraction() - 0.8).abs() < 1e-6);
+        assert_eq!(normal.unity_marker(), None);
+
+        let boosted = VolumeHint::new(Volume { level: 150, limit: 200, ..Volume::default() }, false);
+        assert_eq!(boosted.icon(), "sound-high");
+        assert_eq!(boosted.label(), "150%");
+        assert!((boosted.fraction() - 0.75).abs() < 1e-6);
+        assert_eq!(boosted.unity_marker(), Some(0.5));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn volume_hint_fits_compact_pip_width_and_clears_after_timeout() {
+        use gpui_kit::{TestAppContext, TestDispatcher};
+
+        struct Stage {
+            hint: Hint,
+            compact_width: Option<f32>,
+        }
+
+        impl Render for Stage {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let hud = match self.compact_width {
+                    Some(width) => self.hint.render_centered(width, Palette::DARK.accent, window, cx),
+                    None => self.hint.render(Palette::DARK.accent, window, cx),
+                };
+                div()
+                    .relative()
+                    .w(px(self.compact_width.unwrap_or(480.)))
+                    .h(px(120.))
+                    .children(hud.map(|hud| hud.debug_selector(|| "volume-hud".into())))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (stage, cx) = app.add_window_view(|_, _| Stage {
+            hint: Hint::default(),
+            compact_width: Some(164.),
+        });
+        cx.update(|window, cx| {
+            stage.update(cx, |stage, cx| {
+                stage.hint = Hint::show_volume(
+                    |stage: &mut Stage| &mut stage.hint,
+                    VolumeHint { level: 70, limit: 100, muted: false },
+                    window,
+                    cx,
+                );
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let compact = cx.debug_bounds("volume-hud").unwrap();
+        assert!(compact.size.width <= px(164.));
+        assert_eq!(
+            cx.update(|_, cx| stage.read(cx).hint.active_volume()),
+            Some(VolumeHint { level: 70, limit: 100, muted: false })
+        );
+
+        cx.update(|window, cx| {
+            stage.update(cx, |stage, cx| {
+                stage.compact_width = None;
+                stage.hint = Hint::show_volume(
+                    |stage: &mut Stage| &mut stage.hint,
+                    VolumeHint { level: 0, limit: 100, muted: true },
+                    window,
+                    cx,
+                );
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| stage.read(cx).hint.active_volume()),
+            Some(VolumeHint { level: 0, limit: 100, muted: true })
+        );
+        assert!(cx.debug_bounds("volume-hud").is_some());
+
+        cx.dispatcher.advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| stage.read(cx).hint.active_volume()), None);
     }
 }

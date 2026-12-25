@@ -141,9 +141,14 @@ impl PlayerControls for LiveView {
         self.toggle_pause(cx);
     }
 
-    fn step_volume(&mut self, delta: f32, window: &mut Window, cx: &mut Context<Self>) -> u16 {
+    fn step_volume(
+        &mut self,
+        delta: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> player::VolumeHint {
         self.on_volume_action(player::volume::VolumeAction::Step(delta), window, cx);
-        self.player_volume().level
+        self.volume_hint()
     }
 
     fn control_policy(&self, window: &Window, cx: &gpui_kit::App) -> Option<ControlPolicy> {

@@ -180,17 +180,8 @@ impl LiveView {
             Shortcut::ComposeDanmaku => self.open_keyboard_chat(window, cx),
             _ => return false,
         }
-        if self.expanded(window) {
-            let message = match shortcut {
-                Shortcut::VolumeUp | Shortcut::VolumeDown | Shortcut::Mute => {
-                    Some(format!("音量 {}%", self.player_volume().level))
-                }
-                Shortcut::Danmaku => Some(danmaku_hint(self.prefs.live_display.danmaku).into()),
-                _ => None,
-            };
-            if let Some(message) = message {
-                self.player_hint(message, window, cx);
-            }
+        if self.expanded(window) && shortcut == Shortcut::Danmaku {
+            self.player_hint(danmaku_hint(self.prefs.live_display.danmaku), window, cx);
         }
         if shortcut == Shortcut::PlayPause {
             self.show_controls(window, cx);

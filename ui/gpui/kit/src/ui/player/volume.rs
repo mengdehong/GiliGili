@@ -16,11 +16,18 @@ use crate::ui::{self, Palette};
 pub use media_core::playback::VOLUME_STEP as STEP;
 pub const MENU_WIDTH: f32 = 180.;
 
+#[derive(Clone, Copy)]
 pub enum VolumeAction {
     Preview(f32),
     Commit(f32),
     Step(f32),
     ToggleMute,
+}
+
+impl VolumeAction {
+    pub fn shows_hud(self) -> bool {
+        matches!(self, Self::Step(_) | Self::ToggleMute)
+    }
 }
 
 type VolumeHandler<T> = fn(&mut T, VolumeAction, &mut Window, &mut Context<T>);
@@ -78,6 +85,10 @@ impl VolumeControl {
 
     pub fn effective(&self, volume: Volume) -> Volume {
         volume.effective(self.muted)
+    }
+
+    pub fn hint(&self, volume: Volume) -> super::VolumeHint {
+        super::VolumeHint::new(self.effective(volume), self.muted)
     }
 
     pub fn sync_slider(&self, volume: Volume, window: &mut Window, cx: &mut App) {

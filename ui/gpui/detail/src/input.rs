@@ -414,9 +414,6 @@ impl DetailView {
         }
         if fullscreen && self.is_player_fullscreen(window) {
             let hint = match shortcut {
-                Shortcut::VolumeUp | Shortcut::VolumeDown | Shortcut::Mute => {
-                    Some(format!("音量 {}%", self.player_volume().level))
-                }
                 Shortcut::RateDown | Shortcut::RateUp | Shortcut::RateNormal => {
                     Some(format!("倍速 {}", super::options::rate_label(self.video_options().rate)))
                 }
@@ -560,9 +557,6 @@ impl DetailView {
             ScrollDispatch::Action(ScrollAction::Volume(delta)) => {
                 self.playback_scroll.seek_origin = None;
                 self.on_volume_action(VolumeAction::Step(delta), window, cx);
-                if !self.player_window.in_pip() {
-                    self.player_hint(format!("音量 {}%", self.player_volume().level), window, cx);
-                }
             }
             ScrollDispatch::Action(ScrollAction::Seek(seconds)) if !self.interaction_waiting() => {
                 let previous = self.playback_scroll.seek_origin.take();

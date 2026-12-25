@@ -30,7 +30,7 @@ use gpui_kit::{
 };
 use media_core::playback::stream::{RecoveryStep, RouteRecovery, RouteTrack};
 use media_core::source::LocalMedia;
-use ui_core::playback::CdnSample;
+use ui_core::playback::{CdnSample, PlaybackSurface};
 
 use ui_core::services::CurrentSettings;
 use ui_core::preferences::media::{
@@ -39,7 +39,11 @@ use ui_core::preferences::media::{
 use ui_kit::ui::{
     self,
     cdn::{CdnLines, CdnProbe},
-    player::volume::{VolumeAction, VolumeChange},
+    player::{
+        VolumeHint,
+        overlay::PlayerControls,
+        volume::{VolumeAction, VolumeChange},
+    },
     quality::{ENHANCEMENT_TIERS, enhancement_status, video_label},
     theme::Palette,
 };
@@ -336,6 +340,10 @@ impl DetailView {
         self.volume.effective(self.media_prefs.volume)
     }
 
+    pub(super) fn volume_hint(&self) -> VolumeHint {
+        self.volume.hint(self.media_prefs.volume)
+    }
+
     pub(super) fn on_volume_action(
         &mut self,
         action: VolumeAction,
@@ -344,6 +352,14 @@ impl DetailView {
     ) {
         let change = self.volume.apply(action, &mut self.media_prefs.volume, window, cx);
         self.apply_volume_change(change, cx);
+        if action.shows_hud()
+            && self.surface == PlaybackSurface::Page
+            && !self.player_window.in_pip()
+            && !self.media.audio_only
+            && !self.control_menu.is_open_for(ControlPanel::Volume)
+        {
+            self.show_volume_hint(self.volume_hint(), window, cx);
+        }
     }
 
     fn apply_volume_change(&mut self, change: VolumeChange, cx: &mut Context<Self>) {

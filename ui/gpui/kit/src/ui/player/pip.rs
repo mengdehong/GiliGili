@@ -60,6 +60,7 @@ pub trait PipSource: Sized + 'static {
     fn pip_changed(&mut self, window: &Window, cx: &App);
     fn pip_display_size(&self, cx: &App) -> Option<[u32; 2]>;
     fn pip_content(&self, available: [f32; 2], window: &mut Window, cx: &App) -> PipContent;
+    fn pip_volume(&self) -> super::VolumeHint;
     fn pip_action(&mut self, action: PipAction, window: &mut Window, cx: &mut Context<Self>);
     fn pip_fullscreen(&self, window: &Window) -> bool;
     fn pip_key_down(
@@ -466,6 +467,7 @@ struct MiniPlayer<T: PipSource> {
     timeline: Entity<SliderState>,
     timeline_focus: FocusHandle,
     focus: FocusHandle,
+    hint: super::Hint,
     notice: Option<String>,
     _source: Subscription,
     _input: [Subscription; 3],
@@ -583,7 +585,7 @@ impl<T: PipSource> MiniPlayer<T> {
                                 if view.scrubbing || !window.last_input_was_touch() =>
                             {
                                 view.scrubbing = false;
-                                view.action(PipAction::Seek(*value), cx);
+                                view.action(PipAction::Seek(*value), window, cx);
                             }
                             _ => {}
                         }
@@ -630,6 +632,7 @@ impl<T: PipSource> MiniPlayer<T> {
                     timeline,
                     timeline_focus,
                     focus,
+                    hint: super::Hint::default(),
                     notice: None,
                     _source: watch,
                     _input: input,
@@ -862,9 +865,10 @@ impl<T: PipSource> MiniPlayer<T> {
             return;
         };
         self.finish_drag(cx);
+        self.hint.clear();
         self.remember(phase, window, cx);
         if matches!(exit, PipExit::Close) {
-            self.action(PipAction::Pause, cx);
+            self.action(PipAction::Pause, window, cx);
         }
         #[cfg(any(target_os = "linux", windows))]
         let fading_out = matches!(exit, PipExit::Return) && self.fade_out(window, cx);
@@ -985,6 +989,7 @@ impl<T: PipSource> MiniPlayer<T> {
         self.locked = !self.locked;
         if self.locked {
             self.scrubbing = false;
+            self.hint.clear();
             self.cancel_player_input(cx);
         }
         window.focus(&self.focus, cx);
@@ -1047,7 +1052,14 @@ impl<T: PipSource> MiniPlayer<T> {
                 };
                 match result {
                     PipKeyResult::Ignored => return,
-                    PipKeyResult::Handled => {}
+                    PipKeyResult::Handled => {
+                        if matches!(
+                            shortcut,
+                            Shortcut::VolumeUp | Shortcut::VolumeDown | Shortcut::Mute
+                        ) {
+                            self.show_volume_hint(window, cx);
+                        }
+                    }
                     PipKeyResult::RestoreParent => {
                         if !self
                             .source
@@ -1155,7 +1167,14 @@ impl<T: PipSource> MiniPlayer<T> {
         cx.notify();
     }
 
-    fn action(&self, action: PipAction, cx: &mut Context<Self>) {
+    fn show_volume_hint(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Ok(volume) = self.source.read_with(cx, |source, _| source.pip_volume()) {
+            self.hint = super::Hint::show_volume(|view: &mut Self| &mut view.hint, volume, window, cx);
+            cx.notify();
+        }
+    }
+
+    fn action(&mut self, action: PipAction, window: &Window, cx: &mut Context<Self>) {
         if !self.accepts_input() {
             return;
         }
@@ -1164,6 +1183,9 @@ impl<T: PipSource> MiniPlayer<T> {
                 .source
                 .update(cx, |source, cx| source.pip_action(action, window, cx));
         });
+        if matches!(action, PipAction::VolumeStep(_) | PipAction::ToggleMute) {
+            self.show_volume_hint(window, cx);
+        }
     }
 
     fn start_drag(
@@ -1295,7 +1317,7 @@ impl<T: PipSource> MiniPlayer<T> {
             && matches!(drag.gesture, Gesture::Press)
             && delta.x.abs().max(delta.y.abs()) < DRAG_THRESHOLD
         {
-            self.action(PipAction::PlayPause, cx);
+            self.action(PipAction::PlayPause, window, cx);
         }
     }
 
@@ -1498,11 +1520,11 @@ impl<T: PipSource> Render for MiniPlayer<T> {
         .size_full();
         let canvas = picture_canvas
             .id("pip-canvas")
-            .on_scroll(cx.listener(move |view, event, _, cx| {
+            .on_scroll(cx.listener(move |view, event, window, cx| {
                 if !view.locked
                     && let Some(ScrollAction::Volume(delta)) = scroll_action(event, available)
                 {
-                    view.action(PipAction::VolumeStep(delta), cx);
+                    view.action(PipAction::VolumeStep(delta), window, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -1520,6 +1542,12 @@ impl<T: PipSource> Render for MiniPlayer<T> {
             )
             .children(controls)
             .children(timeline)
+            .children(self.hint.render_centered(
+                f32::from(rect.size.width),
+                palette.accent,
+                window,
+                cx,
+            ))
             .children(self.notice.clone().map(|notice| {
                 div()
                     .absolute()
@@ -1610,5 +1638,258 @@ mod tests {
         assert!(!cx.update(|_, cx| picture.read(cx).hovered));
         cx.simulate_mouse_move(inside, None, Default::default());
         assert!(cx.update(|_, cx| picture.read(cx).hovered));
+    }
+
+    struct StubPipSource {
+        window: PlayerWindow<Self>,
+        focus: FocusHandle,
+        keys: PressedKeys,
+        volume: super::super::volume::VolumeControl,
+        level: media_core::playback::Volume,
+    }
+
+    impl StubPipSource {
+        fn new(window: &Window, cx: &mut Context<Self>) -> Self {
+            let level = media_core::playback::Volume { level: 80, limit: 100, ..Default::default() };
+            let volume = super::super::volume::VolumeControl::new(
+                level,
+                window,
+                cx,
+                Self::on_volume,
+            );
+            Self {
+                window: PlayerWindow::default(),
+                focus: cx.focus_handle(),
+                keys: PressedKeys::default(),
+                volume,
+                level,
+            }
+        }
+
+        fn on_volume(
+            &mut self,
+            action: super::super::volume::VolumeAction,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            self.volume.apply(action, &mut self.level, window, cx);
+        }
+    }
+
+    impl Render for StubPipSource {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    impl PipSource for StubPipSource {
+        fn pip_window(&self) -> &PlayerWindow<Self> {
+            &self.window
+        }
+
+        fn pip_window_mut(&mut self) -> &mut PlayerWindow<Self> {
+            &mut self.window
+        }
+
+        fn playback_page_visible(&self) -> bool {
+            true
+        }
+
+        fn pip_focus(&self) -> &FocusHandle {
+            &self.focus
+        }
+
+        fn pip_activated(&self, _: &Window, _: &mut Context<Self>) {}
+
+        fn pip_changed(&mut self, _: &Window, _: &App) {}
+
+        fn pip_display_size(&self, _: &App) -> Option<[u32; 2]> {
+            Some([1920, 1080])
+        }
+
+        fn pip_content(&self, _: [f32; 2], _: &mut Window, _: &App) -> PipContent {
+            PipContent {
+                stage: div().size_full(),
+                playback: Some(PipPlayback::Playing),
+                danmaku: None,
+                volume: Some(self.volume.effective(self.level).level),
+                timeline: None,
+                can_refresh: false,
+            }
+        }
+
+        fn pip_volume(&self) -> super::super::VolumeHint {
+            self.volume.hint(self.level)
+        }
+
+        fn pip_action(&mut self, action: PipAction, window: &mut Window, cx: &mut Context<Self>) {
+            match action {
+                PipAction::VolumeStep(delta) => {
+                    self.on_volume(super::super::volume::VolumeAction::Step(delta), window, cx)
+                }
+                PipAction::ToggleMute => {
+                    self.on_volume(super::super::volume::VolumeAction::ToggleMute, window, cx)
+                }
+                _ => {}
+            }
+        }
+
+        fn pip_fullscreen(&self, _: &Window) -> bool {
+            false
+        }
+
+        fn pip_key_down(
+            &mut self,
+            shortcut: Shortcut,
+            _: &KeyDownEvent,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) -> PipKeyResult {
+            match shortcut {
+                Shortcut::VolumeUp => {
+                    self.on_volume(
+                        super::super::volume::VolumeAction::Step(super::super::volume::STEP),
+                        window,
+                        cx,
+                    );
+                    PipKeyResult::Handled
+                }
+                Shortcut::VolumeDown => {
+                    self.on_volume(
+                        super::super::volume::VolumeAction::Step(-super::super::volume::STEP),
+                        window,
+                        cx,
+                    );
+                    PipKeyResult::Handled
+                }
+                Shortcut::Mute => {
+                    self.on_volume(super::super::volume::VolumeAction::ToggleMute, window, cx);
+                    PipKeyResult::Handled
+                }
+                _ => PipKeyResult::Ignored,
+            }
+        }
+
+        fn pip_keys(&mut self) -> &mut PressedKeys {
+            &mut self.keys
+        }
+    }
+
+    #[test]
+    fn pip_shows_volume_hint_for_wheel_mute_and_shortcuts() {
+        use gpui_kit::{Keystroke, ScrollDelta, ScrollEvent, ScrollSource};
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(ui_core::services::CurrentSettings(Default::default()));
+            cx.set_global(Palette::DARK);
+        });
+        let (source, parent_cx) = app.add_window_view(|window, cx| {
+            ui::theme::apply(&Default::default(), window, "", cx);
+            StubPipSource::new(window, cx)
+        });
+        let parent_handle = parent_cx.window_handle();
+        let (pip, pip_cx) = app.add_window_view(|window, cx| {
+            let focus = cx.focus_handle().tab_stop(true);
+            window.focus(&focus, cx);
+            let timeline = cx.new(|_| SliderState::new().max(1.).step(0.01));
+            let timeline_focus = cx.focus_handle().tab_stop(true);
+            let watch = cx.observe(&source, |_, _, cx| cx.notify());
+            let input = [
+                cx.observe(&timeline, |_, _, _| {}),
+                cx.observe(&timeline, |_, _, _| {}),
+                cx.observe(&timeline, |_, _, _| {}),
+            ];
+            MiniPlayer {
+                source: source.downgrade(),
+                parent: parent_handle,
+                display: window.display(cx).map(|d| d.id()).unwrap(),
+                aspect: Aspect::new([16, 9]).unwrap(),
+                zoom: PipZoom::default(),
+                overlay: None,
+                drag: None,
+                pinned: false,
+                repinning: false,
+                locked: false,
+                #[cfg(any(target_os = "linux", windows))]
+                transparent: false,
+                #[cfg(any(target_os = "linux", windows))]
+                fade: PipFade::Visible,
+                hovered: false,
+                keyboard_reveal: false,
+                timeline_hovered: false,
+                scrubbing: false,
+                timeline,
+                timeline_focus,
+                focus,
+                hint: super::super::Hint::default(),
+                notice: None,
+                _source: watch,
+                _input: input,
+            }
+        });
+        pip_cx.update(|window, _| window.activate_window());
+        pip_cx.run_until_parked();
+
+        pip_cx.simulate_event(ScrollEvent {
+            position: point(px(40.), px(40.)),
+            delta: ScrollDelta::Lines(point(0., 1.)),
+            source: ScrollSource::Wheel,
+            ..Default::default()
+        });
+        assert_eq!(
+            pip_cx.update(|_, cx| pip.read(cx).hint.active_volume()),
+            Some(super::super::VolumeHint { level: 90, limit: 100, muted: false })
+        );
+
+        pip_cx.update(|window, cx| {
+            pip.update(cx, |view, cx| {
+                view.key_down(
+                    &KeyDownEvent {
+                        keystroke: Keystroke::parse("down").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        assert_eq!(
+            pip_cx.update(|_, cx| pip.read(cx).hint.active_volume()),
+            Some(super::super::VolumeHint { level: 80, limit: 100, muted: false })
+        );
+
+        pip_cx.update(|window, cx| {
+            pip.update(cx, |view, cx| {
+                view.key_down(
+                    &KeyDownEvent {
+                        keystroke: Keystroke::parse("m").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        assert_eq!(
+            pip_cx.update(|_, cx| pip.read(cx).hint.active_volume()),
+            Some(super::super::VolumeHint { level: 0, limit: 100, muted: true })
+        );
+
+        pip_cx.update(|window, cx| {
+            pip.update(cx, |view, cx| view.toggle_control_lock(window, cx));
+        });
+        assert_eq!(pip_cx.update(|_, cx| pip.read(cx).hint.active_volume()), None);
+
+        pip_cx.simulate_event(ScrollEvent {
+            position: point(px(40.), px(40.)),
+            delta: ScrollDelta::Lines(point(0., 1.)),
+            source: ScrollSource::Wheel,
+            ..Default::default()
+        });
+        assert_eq!(pip_cx.update(|_, cx| pip.read(cx).hint.active_volume()), None);
     }
 }

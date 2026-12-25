@@ -3190,7 +3190,9 @@ impl DetailView {
         let content = card
             .when(fullscreen, |card| card.size_full())
             .child(self.vod_overlay(layout, foreground_clear, window, cx))
-            .children(self.hint.render(window, cx))
+            .children(self.hint.render(self.palette.player().accent, window, cx).map(|hint| {
+                hint.when(fullscreen, |hint| hint.top(ui::rem(player::FULLSCREEN_HEADER_HEIGHT)))
+            }))
             .children(self.danmaku_feedback(cx))
             .children(foreground.into_iter().flatten());
         ui::theme::PlayerTheme::scope(

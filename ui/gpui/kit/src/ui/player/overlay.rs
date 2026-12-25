@@ -134,11 +134,21 @@ pub trait PlayerControls: Sized + 'static {
     fn controls_overlay(&mut self) -> &mut ControlsOverlay;
     fn control_policy(&self, window: &Window, cx: &App) -> Option<ControlPolicy>;
     fn toggle_playback(&mut self, window: &mut Window, cx: &mut Context<Self>);
-    fn step_volume(&mut self, delta: f32, window: &mut Window, cx: &mut Context<Self>) -> u16;
+    fn step_volume(&mut self, delta: f32, window: &mut Window, cx: &mut Context<Self>) -> super::VolumeHint;
     fn hint(&mut self) -> &mut super::Hint;
 
     fn show_hint(&mut self, text: impl Into<String>, window: &Window, cx: &mut Context<Self>) {
         *self.hint() = super::Hint::show(Self::hint, text, window, cx);
+        cx.notify();
+    }
+
+    fn show_volume_hint(
+        &mut self,
+        volume: super::VolumeHint,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        *self.hint() = super::Hint::show_volume(Self::hint, volume, window, cx);
         cx.notify();
     }
 
@@ -195,13 +205,18 @@ pub trait PlayerControls: Sized + 'static {
     ) -> Option<super::input::TouchSeek> {
         use super::input::TouchAction;
         window.prevent_default();
-        let hint = match self.controls_overlay().pan.update(event, size, position)? {
+        match self.controls_overlay().pan.update(event, size, position)? {
             TouchAction::Seek(seek) => return Some(seek),
             TouchAction::Brightness(_) if audio_only => return None,
-            TouchAction::Brightness(delta) => self.controls_overlay().brightness.adjust(delta),
-            TouchAction::Volume(delta) => format!("音量 {}%", self.step_volume(delta, window, cx)),
-        };
-        self.show_hint(hint, window, cx);
+            TouchAction::Brightness(delta) => {
+                let hint = self.controls_overlay().brightness.adjust(delta);
+                self.show_hint(hint, window, cx);
+            }
+            TouchAction::Volume(delta) => {
+                let volume = self.step_volume(delta, window, cx);
+                self.show_volume_hint(volume, window, cx);
+            }
+        }
         None
     }
 }

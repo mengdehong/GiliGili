@@ -281,7 +281,7 @@ impl LiveView {
         let stage = self
             .stage(available, expanded, recovery, output, self.fit, cx)
             .children(fullscreen.then(|| self.fullscreen_super_chat(available[0])).flatten())
-            .children(self.hint.render(window, cx).map(|hint| {
+            .children(self.hint.render(self.palette.player().accent, window, cx).map(|hint| {
                 hint.when(fullscreen, |hint| hint.top(ui::rem(player::FULLSCREEN_HEADER_HEIGHT)))
             }))
             .children(shutdown::Timer::badge(&self.timer, cx).map(|badge| {
@@ -1408,6 +1408,10 @@ impl PipSource for LiveView {
             timeline: None,
             can_refresh: true,
         }
+    }
+
+    fn pip_volume(&self) -> player::VolumeHint {
+        self.volume_hint()
     }
 
     fn pip_action(&mut self, action: PipAction, window: &mut Window, cx: &mut Context<Self>) {

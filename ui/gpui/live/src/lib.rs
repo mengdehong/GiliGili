@@ -38,10 +38,11 @@ use ui_kit::ui::{
     Palette,
     cdn::{CdnProbe, playing_cdn},
     player::{
-        BackgroundAudio, Hint, MiniPlayerToggle,
+        BackgroundAudio, Hint, MiniPlayerToggle, VolumeHint,
         frame::VideoFrame,
         input::{FullscreenMode, PressedKeys},
         menu::{ControlMenu, MenuPanel},
+        overlay::{ControlsOverlay, PlayerControls},
         pip::PlayerWindow,
         shutdown, statistics,
         volume::{VolumeAction, VolumeControl},
@@ -51,7 +52,6 @@ use ui_kit::ui::{
 use self::{anchor::Anchor, chat::Chat, messages::Messages};
 pub use presentation::RoomStatus;
 use presentation::ExpandedChat;
-use ui_kit::ui::player::overlay::ControlsOverlay;
 use related::RelatedRooms;
 pub use snapshot::{LiveSnapshot, LiveVisit};
 
@@ -730,6 +730,10 @@ impl LiveView {
         self.volume.effective(self.prefs.volume)
     }
 
+    fn volume_hint(&self) -> VolumeHint {
+        self.volume.hint(self.prefs.volume)
+    }
+
     fn on_volume_action(&mut self, action: VolumeAction, window: &mut Window, cx: &mut Context<Self>) {
         let change = self.volume.apply(action, &mut self.prefs.volume, window, cx);
         if let Some(level) = change.level {
@@ -746,6 +750,14 @@ impl LiveView {
         }
         if let Some(level) = change.committed {
             cx.emit(MediaChange::Volume(level));
+        }
+        if action.shows_hud()
+            && self.surface == PlaybackSurface::Page
+            && !self.player_window.in_pip()
+            && !self.audio_only
+            && !self.control_menu.is_open_for(Panel::Volume)
+        {
+            self.show_volume_hint(self.volume_hint(), window, cx);
         }
     }
 

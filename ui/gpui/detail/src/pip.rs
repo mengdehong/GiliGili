@@ -300,6 +300,10 @@ impl PipSource for DetailView {
         }
     }
 
+    fn pip_volume(&self) -> ui_kit::ui::player::VolumeHint {
+        self.volume_hint()
+    }
+
     fn pip_action(&mut self, action: PipAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             PipAction::PlayPause if matches!(self.playback, Playback::Active { .. }) => {
