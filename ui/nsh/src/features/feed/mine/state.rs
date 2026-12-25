@@ -17,33 +17,20 @@ fn preserve_parts(previous: &[Card], fresh: &mut [Card]) {
     }
 }
 
-#[derive(Clone, Default, PartialEq)]
-pub(super) struct User {
-    pub id: Option<NonZeroU64>,
-    pub name: String,
-    pub avatar: Option<String>,
-    pub level: Option<u32>,
-    pub followers: Option<u64>,
-    pub following: Option<u64>,
-    pub vip: bool,
-    pub coins: Option<String>,
-    pub bcoins: Option<String>,
-}
+use ui_nsh_widgets::mine::{Preview, User};
 
-impl User {
-    fn apply(&mut self, badges: mobile_client::mine::Badges) {
-        if badges.avatar.is_some() {
-            self.avatar = badges.avatar;
-        }
-        self.vip = badges.vip;
-        self.coins = badges.coins;
-        self.bcoins = badges.bcoins;
+fn apply(user: &mut User, badges: mobile_client::mine::Badges) {
+    if badges.avatar.is_some() {
+        user.avatar = badges.avatar;
     }
+    user.vip = badges.vip;
+    user.coins = badges.coins;
+    user.bcoins = badges.bcoins;
 }
-
 #[derive(Clone, Copy)]
 pub(in crate::features::feed) struct State {
     pub(super) user: Signal<User>,
+    pub(super) preview: Signal<Preview>,
     pub(super) scroll: ElementRef,
     pub(super) refresh: Signal<u32>,
     pub(super) pending: Signal<u8>,
@@ -59,6 +46,7 @@ impl State {
     pub(in crate::features::feed) fn new() -> Self {
         Self {
             user: signal(User::default()),
+            preview: signal(Preview::default()),
             scroll: element_ref(),
             refresh: signal(0),
             pending: signal(0),
@@ -73,6 +61,7 @@ impl State {
     fn reset(self, epoch: u64) {
         if self.epoch.replace(epoch) != epoch {
             self.user.set(User::default());
+            self.preview.set(Preview::default());
             self.offsets.replace([0.; 6]);
             self.reaction.set(Rail::Coins);
             for rows in self.rows {
@@ -206,7 +195,7 @@ impl State {
                             ..Default::default()
                         };
                         if let Some(data) = account.badges {
-                            user.apply(data);
+                            apply(&mut user, data);
                         }
                         self.user.set(user);
                     }
@@ -219,7 +208,7 @@ impl State {
                                 if current()
                                     && let Ok(data) = result
                                 {
-                                    self.user.update(|u| u.apply(data));
+                                    self.user.update(|u| apply(u, data));
                                 }
                             },
                         );
@@ -286,12 +275,16 @@ impl State {
         });
         let profile = Task::new();
         let later = Task::new();
+        let folders = Task::new();
+        let following = Task::new();
         let identity = computed(move || self.user.with(|u| u.id));
         effect(move || {
             self.refresh.get();
             let epoch = shell.identity_epoch.get();
             profile.cancel();
             later.cancel();
+            folders.cancel();
+            following.cancel();
             if b.covered() || lifecycle() == Lifecycle::Background {
                 return;
             }
@@ -315,6 +308,57 @@ impl State {
                 move |result| {
                     if current() {
                         self.update(b, Rail::Later, result);
+                    }
+                },
+            );
+            shell.load(
+                folders,
+                Priority::Background,
+                mobile_client::library::directory,
+                move |result| {
+                    if current()
+                        && let Ok((uid, items)) = result
+                        && uid == mid
+                    {
+                        self.preview.update(|preview| {
+                            preview.folders = items
+                                .into_iter()
+                                .take(Preview::LIMIT)
+                                .map(|f| (f.id, f.title, f.media_count))
+                                .collect()
+                        });
+                    }
+                },
+            );
+            shell.load(
+                following,
+                Priority::Background,
+                move |app| {
+                    use app_core::space::relations::{FollowOrder, RelationList};
+                    let client = app.space_client()?;
+                    if client.uid() != Some(mid) {
+                        return Err(RequestError::PermissionDenied);
+                    }
+                    client.relation_list(
+                        &RelationList::Following {
+                            uid: mid,
+                            order: FollowOrder::Recent,
+                        },
+                        NonZeroU64::MIN,
+                    )
+                },
+                move |result| {
+                    if current()
+                        && let Ok(page) = result
+                    {
+                        self.preview.update(|preview| {
+                            preview.following = page
+                                .users
+                                .into_iter()
+                                .take(Preview::LIMIT)
+                                .map(|u| (u.uid, u.name, u.avatar))
+                                .collect()
+                        });
                     }
                 },
             );

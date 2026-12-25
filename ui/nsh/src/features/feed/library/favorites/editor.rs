@@ -1,8 +1,5 @@
 use super::*;
-use crate::kit::{
-    controls::{self, ButtonVariant},
-    sheet::{SheetConfig, adaptive_sheet},
-};
+use crate::kit::sheet::{SheetConfig, adaptive_sheet};
 use app_core::favorites::FolderDraft;
 
 fn dismiss(b: Browser) -> impl Fn() + Copy {
@@ -143,49 +140,26 @@ impl Directory {
                     .on_submit(move |_: &str| dismiss_keyboard()),
             )
         };
-        let content = view()
-            .w_full()
-            .p(px(16.))
+        use ui_nsh_widgets::favorites::{FolderAction, folder_form};
+        let fields = view()
             .gap(px(12.))
             .child(field("folder-title", "收藏夹名称", 20, title))
-            .child(field("folder-intro", "简介", 200, intro))
-            .child(
-                controls::switch_row(
-                    ctx,
-                    None,
-                    "公开收藏夹",
-                    None,
-                    || false,
-                    move || public.get(),
-                    move || !busy.get(),
-                    move || public.update(|v| *v = !*v),
-                )
-                .test_id("folder-public"),
-            )
-            .child(
-                text(move || error.get())
-                    .text_size(px(13.))
-                    .text_color(tokens::status::DANGER),
-            )
-            .child(
-                controls::button(
-                    ctx,
-                    None,
-                    move || {
-                        if busy.get() {
-                            "正在保存…"
-                        } else {
-                            "保存"
-                        }
-                    },
-                    ButtonVariant::Primary,
-                    || false,
-                    || false,
-                    enabled,
-                    save,
-                )
-                .test_id("save-folder"),
-            );
+            .child(field("folder-intro", "简介", 200, intro));
+        let content = folder_form(
+            ctx,
+            fields,
+            text(move || error.get())
+                .text_size(px(13.))
+                .text_color(tokens::status::DANGER),
+            move || public.get(),
+            move || busy.get(),
+            enabled,
+            move |event| match event {
+                FolderAction::Privacy => public.update(|v| *v = !*v),
+                FolderAction::Save => save(),
+            },
+        )
+        .p(px(16.));
         adaptive_sheet(
             ctx,
             SheetConfig::new(

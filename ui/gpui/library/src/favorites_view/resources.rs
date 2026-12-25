@@ -7,7 +7,7 @@ use app_core::{
 };
 use chrono::Utc;
 use gpui_kit::{
-    Anchor, Context, Div, FontWeight, ObjectFit, Window,
+    Anchor, Context, Div, ObjectFit, Window,
     assets::IconName,
     base::input::InputState,
     component::{
@@ -29,41 +29,19 @@ use ui_kit::{
         browse::CONTROL_HEIGHT,
         grid::Region,
         page::{
-            BatchBar, LibraryToolbar, PageHeader, RowActions, RowSelection, SelectionMark, VideoRow,
-            batch_action, batch_done, batch_remove, icon_button, library_body_width, more_button,
-            search_input, thumbnail,
+            RowActions, RowSelection, VideoRow, batch_action, icon_button, library_body_width,
+            more_button, search_input, thumbnail,
         },
     },
 };
 
-use super::{DetailOrigin, FavoritesEvent, FavoritesView, Location, MediaLayout, Resources, bar};
+use super::{DetailOrigin, FavoritesEvent, FavoritesView, Location, MediaLayout, Resources};
 use crate::{
     favorites_view::{Panel, ResourceKey, SearchScope},
     relative_date,
 };
 
 impl FavoritesView {
-    fn detail_heading(&self, title: &str, cx: &Context<Self>) -> Div {
-        if self.searching_all() {
-            return bar().child("全部收藏");
-        }
-        let info = self.details.info.as_ref();
-        let title = info.map_or(title, |info| &info.title);
-        let summary = info.map(|info| format!("{} 个视频", info.media_count));
-
-        bar()
-            .when(self.directory.is_none(), |bar| {
-                bar.child(
-                    icon_button("back-from-favorites", IconName::ArrowLeft, "返回")
-                        .disabled(self.work.is_some())
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(FavoritesEvent::CloseFolder))),
-                )
-            })
-            .child(div().min_w_0().line_clamp(2).child(title.to_owned()))
-            .when(self.directory.is_none(), |bar| bar.children(self.folder_switcher(cx)))
-            .children(summary.map(|summary| self.caption(summary).font_weight(FontWeight::NORMAL)))
-    }
-
     fn folder_switcher(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let current = self.folder_id()?;
         if self.folders.iter().all(|folder| folder.id == current) {
@@ -141,27 +119,100 @@ impl FavoritesView {
         title: &str,
         resources: Option<&Resources>,
         cx: &Context<Self>,
-    ) -> PageHeader {
-        let header = PageHeader::new(self.detail_heading(title, cx), self.palette);
-        if let Some(panel) = self.panel(cx) {
-            return header.filter(panel);
-        }
+    ) -> Div {
+        use super::{host, Action, widgets};
+        let all = self.searching_all();
+        let info = self.details.info.as_ref();
+        let label = if all {
+            "全部收藏"
+        } else {
+            info.map_or(title, |info| &info.title)
+        };
+        let count = info.filter(|_| !all).map(|f| f.media_count);
+        let back = self.directory.is_none() && !all;
         let selecting = self.batch_selection.is_some();
-        let toolbar = LibraryToolbar {
-            search: self.searchable().then(|| self.resource_search(cx)),
-            primary: vec![
+        let panel = self.panel(cx);
+        let search = panel.is_none() && self.searchable();
+        let switch = back.then(|| self.folder_switcher(cx)).flatten();
+        let data = (
+            label.to_owned(),
+            count,
+            back,
+            switch.is_some(),
+            search,
+            panel.is_some(),
+            self.work.is_none(),
+        );
+        let mut slots = vec![switch.map_or_else(|| div().into_any_element(), |s| s.into_any_element())];
+        if panel.is_none() {
+            slots.extend([
+                if search {
+                    self.resource_search(cx).w_full().into_any_element()
+                } else {
+                    div().into_any_element()
+                },
                 self.resource_order(cx).into_any_element(),
                 self.playback_control(resources.filter(|_| !selecting), cx)
                     .into_any_element(),
-            ],
-            more: Some(self.folder_menu(resources, cx).into_any_element()),
-            ..LibraryToolbar::default()
-        };
-        let header = header.library_toolbar(toolbar);
-        if selecting && let Some(folder) = self.folder_id() {
-            return header.batch(self.batch_toolbar(folder, resources, cx));
+                self.folder_menu(resources, cx).into_any_element(),
+            ]);
         }
-        header
+        let toolbar = host::panel(
+            "favorites-toolbar",
+            self.palette,
+            data,
+            &self.events,
+            slots,
+            |(label, count, back, switch, search, panel, enabled), ctx, s, tx| {
+                use nsh_core::prelude::*;
+                use ui::nsh_host::slot;
+                let enabled = *enabled;
+                let title = view()
+                    .min_w_0()
+                    .flex_row()
+                    .items_center()
+                    .child(back.then(|| {
+                        ui_nsh_widgets::controls::icon_button(
+                            ctx,
+                            ui_nsh_widgets::icons::BACK,
+                            "返回",
+                            || false,
+                            || false,
+                            move || {
+                                if enabled {
+                                    tx.send(Action::Back)
+                                }
+                            },
+                        )
+                        .disabled(!enabled)
+                    }))
+                    .child(widgets::heading(label.clone(), *count, s))
+                    .child(switch.then(|| slot(0).size(px(32. * s))));
+                if *panel {
+                    return title;
+                }
+                let native = |i, w: f32| slot(i).w(px(w * s)).h(px(34. * s));
+                widgets::toolbar(
+                    title,
+                    view().child(search.then(|| native(1, 195.))),
+                    native(2, 122.),
+                    native(3, 120.),
+                    native(4, 34.),
+                )
+            },
+        );
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px_4()
+            .py_2()
+            .child(toolbar)
+            .children(panel)
+            .when(selecting && self.panel.is_none(), |header| {
+                header.children(self.folder_id().map(|folder| self.batch_toolbar(folder, resources, cx)))
+            })
     }
 
     fn folder_menu(&self, resources: Option<&Resources>, cx: &Context<Self>) -> impl IntoElement {
@@ -310,50 +361,36 @@ impl FavoritesView {
         folder: NonZeroU64,
         resources: Option<&Resources>,
         cx: &Context<Self>,
-    ) -> BatchBar {
-        let busy = self.busy();
-        let selection = self.batch_selection.as_ref();
-        let count = selection.map_or(0, |items| items.len());
-        let loaded = resources.map_or(0, |resources| resources.positions.len());
-        let mark = SelectionMark::from_selection(loaded > 0 && count == loaded, count > 0);
-        let select_all = mark
-            .checkbox("select-loaded-favorites", "全选已加载")
-            .disabled(busy || loaded == 0)
-            .on_click(cx.listener(|view, &checked: &bool, _, cx| {
-                if let (
-                    Some(selection),
-                    ui_core::snapshot::Read::Ready(super::Page::Resources(resources)),
-                ) = (&mut view.batch_selection, &view.data)
-                {
-                    if checked {
-                        selection.clone_from(&resources.positions);
-                    } else {
-                        selection.clear();
-                    }
-                    cx.notify();
-                }
-            }));
-        let done = batch_done("finish-favorite-management")
-            .disabled(self.work.is_some())
-            .on_click(cx.listener(|view, _, _, cx| view.finish_batch(cx)));
-        let bar = BatchBar::new(self.palette, select_all, count, done).action(self.transfer_menu(
-            folder,
-            Transfer::Copy,
-            cx,
-        ));
-        if self.owned_folder().is_some() {
-            bar.action(self.transfer_menu(folder, Transfer::Move, cx)).remove(
-                batch_remove("remove-favorite-resources", "移除", self.palette, cx)
-                    .disabled(busy || count == 0)
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.confirm_resource_removal(folder, view.selected_resources(), window, cx);
-                    })),
-            )
-        } else {
-            bar
+    ) -> gpui_kit::AnyElement {
+        use super::{host, widgets, Action};
+        let batch = ui_nsh_widgets::library_list::Batch {
+            loaded: resources.map_or(0, |r| r.positions.len()),
+            selected: self.batch_selection.as_ref().map_or(0, |s| s.len()),
+            busy: self.busy(),
+        };
+        let owned = self.owned_folder().is_some();
+        let mut slots = vec![self.transfer_menu(folder, Transfer::Copy, cx).into_any_element()];
+        if owned {
+            slots.push(self.transfer_menu(folder, Transfer::Move, cx).into_any_element());
         }
+        host::panel(
+            "favorite-batch",
+            self.palette,
+            (batch, owned, folder),
+            &self.events,
+            slots,
+            |&(selection, owned, folder), ctx, s, tx| {
+                use nsh_core::prelude::*;
+                let actions = view().flex_row().children(
+                    (0..if owned { 2 } else { 1 })
+                        .map(|i| ui::nsh_host::slot(i).w(px(104. * s)).h(px(32. * s))),
+                );
+                widgets::batch_bar(ctx, selection, owned, actions, move |a| {
+                    tx.send(Action::Batch(folder, a))
+                })
+            },
+        )
     }
-
     fn transfer_menu(
         &self,
         source: NonZeroU64,
@@ -399,7 +436,7 @@ impl FavoritesView {
         cx: &Context<Self>,
     ) -> Div {
         if resources.items.is_empty() && matches!(resources.next, super::Append::Finished) {
-            return self.empty();
+            return self.empty(cx);
         }
         let settings = &cx.global::<CurrentSettings>().0;
         let width = library_body_width(self.detail_width(cx), window);

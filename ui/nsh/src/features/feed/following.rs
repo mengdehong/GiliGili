@@ -1,9 +1,7 @@
 use super::*;
-use crate::kit::{
-    controls::pill_button,
-    focus::{focus_chrome, reveal_focused},
-};
-use mobile_client::social::{self, FollowedAuthor, Link, Query, Stream};
+use crate::kit::controls::pill_button;
+use mobile_client::social::{self, Link, Query, Stream};
+use ui_nsh_widgets::relations::Author as FollowedAuthor;
 
 #[derive(Clone, Copy)]
 pub(super) struct Following {
@@ -46,7 +44,18 @@ impl Following {
                     return;
                 }
                 match result {
-                    Ok(authors) => self.authors.set(Some(Rc::new(authors))),
+                    Ok(authors) => self.authors.set(Some(Rc::new(
+                        authors
+                            .into_iter()
+                            .map(|a| FollowedAuthor {
+                                id: a.id,
+                                name: a.name,
+                                avatar: a.avatar,
+                                room: a.room,
+                                has_update: a.has_update,
+                            })
+                            .collect(),
+                    ))),
                     Err(e) if e.needs_sign_in() => self.authors.set(None),
                     Err(e) => log::warn!("followed authors: {}", e.diagnostic()),
                 }
@@ -139,111 +148,17 @@ impl Following {
                 },
                 _ => None,
             });
-            Some(
-                scroll()
-                    .horizontal()
-                    .scrollbar(false)
-                    .w_full()
-                    .h(px(82.))
-                    .test_id("following-strip")
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .px(px(tokens::space::SM))
-                            .children((0..=authors.len() + 1).map(move |index| {
-                                let person = index.checked_sub(1).and_then(|i| authors.get(i));
-                                let active = if index == 0 {
-                                    selected.is_none()
-                                } else {
-                                    person.is_some_and(|a| Some(a.id) == selected)
-                                };
-                                let live = person.is_some_and(|a| a.room.is_some());
-                                let update = person.is_some_and(|a| a.has_update);
-                                let name = person.map_or_else(
-                                    || {
-                                        if index == 0 {
-                                            "全部".to_owned()
-                                        } else {
-                                            "全部关注".to_owned()
-                                        }
-                                    },
-                                    |a| a.name.clone(),
-                                );
-                                let focused = move || b.focused(Focus::Author(index));
-                                let face = view()
-                                    .size(px(46.))
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_full()
-                                    .border(px(2.))
-                                    .border_color(if live {
-                                        tokens::ACCENT.rgba()
-                                    } else if active {
-                                        tokens::INK.rgba().opacity(0.38)
-                                    } else {
-                                        tokens::transparent()
-                                    })
-                                    .child(if let Some(author) = person {
-                                        rich::avatar(author.avatar.as_deref(), 38.).into_element()
-                                    } else {
-                                        icon(LIST, 23., || tokens::MUTED.rgba()).into_element()
-                                    })
-                                    .children(live.then(|| {
-                                        view()
-                                            .absolute()
-                                            .bottom(px(-3.))
-                                            .bg(tokens::ACCENT)
-                                            .rounded(px(tokens::radius::SM))
-                                            .px(px(4.))
-                                            .child(label("直播中", 10., 0xffffff))
-                                    }))
-                                    .children((!live && update).then(|| {
-                                        view()
-                                            .absolute()
-                                            .right(px(0.))
-                                            .top(px(0.))
-                                            .size(px(7.))
-                                            .rounded_full()
-                                            .bg(rgb(0xe65360))
-                                    }));
-                                let base = view()
-                                    .w(px(66.))
-                                    .h(px(78.))
-                                    .items_center()
-                                    .justify_center()
-                                    .gap(px(5.))
-                                    .test_id(&format!("following-{index}"))
-                                    .element_ref(&reveal_focused(ctx, focused))
-                                    .role(AccessibilityRole::Button)
-                                    .label(if live {
-                                        format!("{name}，直播中")
-                                    } else if update {
-                                        format!("{name}，有新动态")
-                                    } else {
-                                        name.clone()
-                                    })
-                                    .accessibility_state(move || selection(active || focused()))
-                                    .on_press(move || {
-                                        b.shell.note_touch_input();
-                                        self.open(b, index);
-                                    })
-                                    .child(face)
-                                    .child(
-                                        text(name)
-                                            .text_size(px(12.))
-                                            .text_color(if active {
-                                                tokens::INK
-                                            } else {
-                                                tokens::MUTED
-                                            })
-                                            .number_of_lines(1)
-                                            .max_w(px(62.)),
-                                    );
-                                focus_chrome(base, ctx, focused, || false, tokens::radius::SM)
-                            })),
-                    ),
-            )
+            Some(ui_nsh_widgets::relations::following_strip(
+                ctx,
+                false,
+                authors.as_slice(),
+                selected,
+                move |i| b.focused(Focus::Author(i)),
+                move |i| {
+                    b.shell.note_touch_input();
+                    self.open(b, i);
+                },
+            ))
         })
     }
 }
@@ -344,108 +259,17 @@ impl Following {
                 }) => Some(*uid),
                 _ => None,
             });
-            let scale = TypeScale::for_distance(ctx.get().distance);
-            let chip =
-                move |i: usize, name: String, person: Option<&FollowedAuthor>, active: bool| {
-                    let focused = move || b.focused(Focus::Author(i));
-                    let base = view()
-                        .test_id(&format!("following-{i}"))
-                        .h(px(if ctx.get_untracked().is_tv() {
-                            40.
-                        } else {
-                            36.
-                        }))
-                        .flex_none()
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(6.))
-                        .px(px(10.))
-                        .element_ref(&reveal_focused(ctx, focused))
-                        .role(AccessibilityRole::Button)
-                        .label(name.clone())
-                        .accessibility_state(move || selection(active || focused()))
-                        .on_press(move || {
-                            b.shell.note_touch_input();
-                            self.open(b, i);
-                        })
-                        .child(person.map(|person| {
-                            view()
-                                .child(rich::avatar(person.avatar.as_deref(), scale.body * 1.55))
-                                .child(person.has_update.then(|| {
-                                    view()
-                                        .absolute()
-                                        .top_0()
-                                        .right_0()
-                                        .size(px(7.))
-                                        .rounded_full()
-                                        .bg(rgb(0xe65360))
-                                }))
-                        }))
-                        .child(
-                            text(name)
-                                .max_w(px(132.))
-                                .number_of_lines(1)
-                                .text_color(tokens::INK)
-                                .text_size(px(scale.label)),
-                        );
-                    focus_chrome(
-                        base.when(active, |v| v.bg(tokens::RAISED)),
-                        ctx,
-                        focused,
-                        || false,
-                        tokens::radius::SM,
-                    )
-                };
-            Some(
-                view()
-                    .test_id("following-strip")
-                    .px(px(12.))
-                    .h(px(52.))
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(chip(0, "全部动态".into(), None, selected.is_none()))
-                    .child(
-                        view()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .mr(px(10.))
-                            .child(
-                                scroll()
-                                    .horizontal()
-                                    .w_full()
-                                    .min_w_0()
-                                    .scrollbar(false)
-                                    .child(view().flex_row().gap(px(6.)).children(
-                                        authors.iter().enumerate().map(|(i, author)| {
-                                            chip(
-                                                i + 1,
-                                                author.name.clone(),
-                                                Some(author),
-                                                selected == Some(author.id),
-                                            )
-                                        }),
-                                    )),
-                            )
-                            .child(
-                                view()
-                                    .absolute()
-                                    .right_0()
-                                    .top_0()
-                                    .bottom_0()
-                                    .w(px(32.))
-                                    .pointer_events(PointerEvents::None)
-                                    .bg_linear_to_r()
-                                    .gradient_from(move || tokens::BG.rgba().opacity(0.))
-                                    .gradient_to(move || tokens::BG.rgba()),
-                            ),
-                    )
-                    .child(chip(authors.len() + 1, "更多".into(), None, false))
-                    .child(view().w(px(1.)).h(px(16.)).bg(tokens::hairline))
-                    .child(chip(authors.len() + 2, "我的动态".into(), None, false)),
-            )
+            Some(ui_nsh_widgets::relations::following_strip(
+                ctx,
+                true,
+                authors.as_slice(),
+                selected,
+                move |i| b.focused(Focus::Author(i)),
+                move |i| {
+                    b.shell.note_touch_input();
+                    self.open(b, i);
+                },
+            ))
         })
     }
 }

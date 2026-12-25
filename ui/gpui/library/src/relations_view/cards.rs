@@ -18,21 +18,20 @@ use gpui_kit::{
         checkbox::Checkbox,
         menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
         popover::Popover,
-        tab::Tab,
     },
 };
-use ui_core::{actions::MessageUser, navigation::MineTab, snapshot::Read};
+use ui_core::{actions::MessageUser, snapshot::Read};
 use ui_kit::ui::{
     self,
     page::{
-        BatchBar, PageHeader, PageLayout, RowActions, batch_action, batch_button, batch_remove,
-        more_button, search_input, segmented_filter, soft_accent_colors, underline_tab, underline_tabs,
+        BatchBar, PageLayout, RowActions, batch_action, batch_button, batch_remove, more_button,
+        search_input, soft_accent_colors,
     },
 };
 
 use super::{Editor, EditorLocation, Following, Panel, RelationsEvent, RelationsView, column};
 use crate::{
-    relations_view::{OwnRelationsTab, feed::RelationFeed},
+    relations_view::{host, feed::RelationFeed},
     user_card::UserCard,
 };
 
@@ -43,51 +42,52 @@ impl RelationsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let tabs = [
-            (OwnRelationsTab::Following, "my-following", "关注", self.counts.0),
-            (OwnRelationsTab::Fans, "my-fans", "粉丝", self.counts.1),
-        ];
-        let busy = self.editing;
-        let tabs = underline_tabs("my-relation-tabs").children(tabs.map(|(tab, id, label, count)| {
-            underline_tab(id, label, self.panel == Some(tab.into()), self.palette)
-                .gap_1()
-                .when_some(count, |tab, count| {
-                    tab.accessibility_label(format!("{label} {}", ui::grouped_count(count)))
-                        .child(self.connection_badge(&ui::abbreviated_count(count), false))
-                })
-                .disabled(busy)
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    if view.own_tab() != Some(tab) {
-                        cx.emit(tab);
-                    }
-                }))
-        }));
+        use ui_nsh_widgets::relations::{Connections, Filter};
         let following = self.panel == Some(Panel::Following);
-        let header = PageHeader::new(MineTab::Connections.label(), self.palette)
-            .filter(tabs)
-            .map(|header| {
-                if following {
-                    let header = header
-                        .tool(
-                            search_input(&self.search_input, cx)
-                                .accessibility_id("my-following-search")
-                                .disabled(busy),
-                        )
-                        .action(self.following_group_menu(cx));
-                    match self.following {
-                        Following::Quiet | Following::Search(_) => header,
-                        _ => header.action(self.following_order(cx)),
-                    }
-                } else {
-                    header.action(self.fans_filter(cx))
-                }
-            })
-            .tool(self.feed_batch_button("manage-connections", cx));
-        let header = if let Some(bar) = self.panel.and_then(|panel| self.feed_batch_bar(panel, cx)) {
-            header.batch(bar)
+        let filter = if following {
+            (!matches!(self.following, Following::Quiet | Following::Search(_)))
+                .then_some(Filter::Following(self.order == FollowOrder::Frequent))
         } else {
-            header
+            Some(Filter::Fans(self.connections.mutual_only))
         };
+        let data = Connections {
+            fans: !following,
+            counts: [self.counts.0, self.counts.1].map(|count| count.map(ui::abbreviated_count)),
+            busy: self.editing,
+            filter,
+        };
+        let mut slots = vec![self.feed_batch_button("manage-connections", cx).into_any_element()];
+        if following {
+            slots.push(
+                search_input(&self.search_input, cx)
+                    .accessibility_id("my-following-search")
+                    .disabled(self.editing)
+                    .w_full()
+                    .into_any_element(),
+            );
+            slots.push(self.following_group_menu(cx).into_any_element());
+        }
+        let toolbar = host::panel(
+            "connection-tabs",
+            self.palette,
+            data,
+            &self.events,
+            slots,
+            |data, ctx, s, tx| {
+                use nsh_core::prelude::*;
+                use ui::nsh_host::slot;
+                let inputs = view().flex_row().flex_wrap().gap(px(6. * s)).when(!data.fans, |v| {
+                    v.child(slot(1).w(px(190. * s)).h(px(34. * s)))
+                        .child(slot(2).w(px(124. * s)).h(px(34. * s)))
+                });
+                data.render(ctx, inputs, slot(0).size(px(34. * s)), move |a| tx.send(a))
+            },
+        );
+        let header = column()
+            .px_4()
+            .py_2()
+            .child(toolbar)
+            .children(self.panel.and_then(|panel| self.feed_batch_bar(panel, cx)));
         let header = column().child(header).when(self.connections.menu.is_none(), |header| {
             header
                 .children(self.editor_at(EditorLocation::Connections, cx))
@@ -197,23 +197,6 @@ impl RelationsView {
                         },
                     ))
             })
-    }
-
-    fn following_order(&self, cx: &Context<Self>) -> impl IntoElement {
-        let orders = [(FollowOrder::Recent, "最近关注"), (FollowOrder::Frequent, "最常访问")];
-        segmented_filter("my-following-order")
-            .children(orders.map(|(_, label)| Tab::new().label(label).disabled(self.editing)))
-            .selected_index(usize::from(self.order == FollowOrder::Frequent))
-            .on_click(
-                cx.listener(move |view, &index: &usize, _, cx| view.change_order(orders[index].0, cx)),
-            )
-    }
-
-    fn fans_filter(&self, cx: &Context<Self>) -> impl IntoElement {
-        segmented_filter("my-fans-filter")
-            .children(["全部", "互相关注"].map(|label| Tab::new().label(label).disabled(self.editing)))
-            .selected_index(usize::from(self.connections.mutual_only))
-            .on_click(cx.listener(|view, &index: &usize, _, cx| view.set_mutual_filter(index == 1, cx)))
     }
 
     pub(super) fn user_card_grid(
@@ -512,12 +495,7 @@ impl RelationsView {
             .child(self.muted("设置分组"))
             .child(group_picker)
             .when(matches!(self.editor, Some(Editor::GroupName(None))), |menu| {
-                menu.child(self.group_name_form(
-                    cx,
-                    self.action("cancel-connection-group", "取消", false, cx, |view, _, cx| {
-                        view.close_editor(cx)
-                    }),
-                ))
+                menu.children(self.editor_at(EditorLocation::Connections, cx))
             })
             .when(self.editor.is_none(), |menu| {
                 menu.child(

@@ -102,17 +102,17 @@ impl Follows {
         view().flex_none().child(when(
             move || b.main_uid() != Some(uid) && b.shell.secure_storage,
             move || {
-                ui_nsh_widgets::UserCard::follow_button(
+                ui_nsh_widgets::relations::follow_button(
                     b.shell.ui_ctx,
                     following,
                     move || self.busy.get() == Some(uid),
                     move || self.busy.get().is_none(),
-                    move || {
+                    move |action| {
                         b.shell.note_touch_input();
                         if b.main_uid().is_none() {
                             b.sheet
                                 .set(Some(Sheet::AccountFor(app_core::accounts::Purpose::Main)));
-                        } else if following() {
+                        } else if action == ui_nsh_widgets::relations::ConnectionAction::Unfollow {
                             b.sheet.set(Some(Sheet::Unfollow(uid)))
                         } else {
                             self.change(b, uid, true)

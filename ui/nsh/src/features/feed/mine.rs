@@ -10,247 +10,8 @@ use app_core::list::Progress;
 pub(super) use state::State;
 use std::num::NonZeroU64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Rail {
-    History,
-    Later,
-    Coins,
-    Likes,
-    Downloads,
-}
-impl Rail {
-    fn name(self) -> &'static str {
-        match self {
-            Self::History => "history",
-            Self::Later => "later",
-            Self::Coins => "coins",
-            Self::Likes => "likes",
-            Self::Downloads => "downloads",
-        }
-    }
-    fn label(self) -> &'static str {
-        match self {
-            Self::History => "继续观看",
-            Self::Later => "稍后再看",
-            Self::Coins => "最近投币",
-            Self::Likes => "最近点赞",
-            Self::Downloads => "离线缓存",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Entry {
-    Media,
-    AllReactions,
-    Account,
-    Messages,
-    Settings,
-    Favorites,
-    Space,
-    Cloud,
-    PlayLater,
-    Section(Rail),
-    Video(Rail, usize),
-}
 use Entry::*;
-
-impl Entry {
-    fn id(self) -> String {
-        let key = match self {
-            Media => "media",
-            AllReactions => "all-reactions",
-            Account => "account",
-            Messages => "messages",
-            Settings => "settings",
-            Favorites => "favorites",
-            Space => "space",
-            Cloud => "cloud",
-            PlayLater => "play-later",
-            Section(rail) => rail.name(),
-            Video(rail, i) => return format!("mine-{}-{i}", rail.name()),
-        };
-        format!("mine-{key}")
-    }
-}
-
-fn header(
-    user: Signal<state::User>,
-    unread: Memo<u64>,
-    secure: bool,
-    button: impl Fn(Entry, View, &'static str) -> View + Copy + 'static,
-) -> impl IntoElement {
-    let signed_in = move || user.with(|profile| profile.id.is_some());
-    dynamic(move || {
-        let guest = secure && !signed_in();
-        let bar = view()
-            .w_full()
-            .h(px(if guest { 50. } else { 68. }))
-            .flex_row()
-            .items_center()
-            .px(px(8.))
-            .child(if secure && !guest {
-                button(
-                    Account,
-                    view()
-                        .flex_1()
-                        .min_w_0()
-                        .h(px(64.))
-                        .flex_row()
-                        .items_center()
-                        .px(px(4.))
-                        .gap(px(8.))
-                        .child(dynamic(move || {
-                            rich::avatar(user.get().avatar.as_deref(), 42.).into_element()
-                        }))
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(3.))
-                                .child(
-                                    label(
-                                        move || {
-                                            user.with(|profile| {
-                                                if profile.name.is_empty() {
-                                                    "账号".into()
-                                                } else {
-                                                    profile.name.clone()
-                                                }
-                                            })
-                                        },
-                                        16.,
-                                        tokens::INK,
-                                    )
-                                    .font_weight(FontWeight::MEDIUM),
-                                )
-                                .child(when(signed_in, move || {
-                                    label(
-                                        move || {
-                                            user.with(|profile| {
-                                                profile.level.map_or_else(
-                                                    || "切换账号".to_owned(),
-                                                    |level| format!("LV{level}  ·  切换账号"),
-                                                )
-                                            })
-                                        },
-                                        11.,
-                                        MUTED,
-                                    )
-                                })),
-                        ),
-                    "登录或管理账号",
-                )
-            } else {
-                view().flex_1()
-            })
-            .child(when(signed_in, move || {
-                button(
-                    Space,
-                    view()
-                        .min_w(px(44.))
-                        .h(px(44.))
-                        .items_center()
-                        .justify_center()
-                        .child(label("空间", 13., MUTED)),
-                    "个人空间",
-                )
-            }))
-            .child(secure.then(|| {
-                button(
-                    Favorites,
-                    view()
-                        .size(px(44.))
-                        .items_center()
-                        .justify_center()
-                        .child(icon(SAVE, 20., || PRIMARY.rgba())),
-                    "收藏夹",
-                )
-            }))
-            .child(button(
-                Messages,
-                view()
-                    .size(px(44.))
-                    .items_center()
-                    .justify_center()
-                    .child(icon(BELL, 20., || PRIMARY.rgba()))
-                    .child(when(
-                        move || unread.get() > 0,
-                        || {
-                            view()
-                                .absolute()
-                                .top(px(9.))
-                                .right(px(9.))
-                                .size(px(6.))
-                                .rounded(px(3.))
-                                .bg(tokens::ACCENT)
-                        },
-                    )),
-                "消息",
-            ))
-            .child(button(
-                Settings,
-                view()
-                    .size(px(44.))
-                    .items_center()
-                    .justify_center()
-                    .child(icon(SETTINGS, 20., || PRIMARY.rgba())),
-                "设置",
-            ));
-        let mut root = view().w_full().child(bar);
-        if guest {
-            root = root.child(
-                view().px(px(14.)).pb(px(12.)).child(
-                    view()
-                        .bg(tokens::SURFACE)
-                        .rounded(px(9.))
-                        .border_1()
-                        .border_color(tokens::hairline)
-                        .child(button(
-                            Account,
-                            view()
-                                .w_full()
-                                .min_h(px(76.))
-                                .p(px(12.))
-                                .flex_row()
-                                .items_center()
-                                .gap(px(9.))
-                                .child(rich::avatar(None, 38.))
-                                .child(
-                                    view()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap(px(4.))
-                                        .child(
-                                            label("登录哔哩哔哩", 16., PRIMARY)
-                                                .font_weight(FontWeight::MEDIUM),
-                                        )
-                                        .child(
-                                            text("同步观看进度、稍后再看与收藏")
-                                                .text_size(px(12.))
-                                                .text_color(MUTED)
-                                                .number_of_lines(2),
-                                        ),
-                                )
-                                .child(
-                                    view()
-                                        .px(px(14.))
-                                        .h(px(32.))
-                                        .justify_center()
-                                        .rounded(px(6.))
-                                        .bg(ACCENT)
-                                        .child(label("登录", 14., 0xffffff)),
-                                ),
-                            "登录哔哩哔哩",
-                        )),
-                ),
-            );
-        }
-        root
-    })
-    .into_element()
-}
-
+pub(super) use ui_nsh_widgets::mine::{Entry, Rail, header};
 impl Browser {
     pub(super) fn mine_start(self) -> Focus {
         Focus::Mine(if self.shell.family == UiFamily::LargeScreen {
@@ -290,7 +51,33 @@ impl Browser {
             Section(Rail::Downloads) => self.select_rail(Primary::Downloads),
             Section(Rail::History) => self.select_rail(Primary::History),
             Section(Rail::Later) => self.go(library::section(1)),
-            Favorites => self.go(library::section(2)),
+            Favorites | AllFolders => self.go(library::section(2)),
+            AllFollowing => self.open_grid(
+                Browse::Social(mobile_client::social::Stream::Authors.into()),
+                None,
+            ),
+            Creator(uid) => self.open(Target::Creator(uid.into())),
+            Folder(id) => {
+                use mobile_client::library::{Collection, Query};
+                if let Some(uid) = self.main_uid()
+                    && let Some(title) = state.preview.with_untracked(|preview| {
+                        preview
+                            .folders
+                            .iter()
+                            .find(|f| f.0 == id)
+                            .map(|f| f.1.clone())
+                    })
+                {
+                    self.go(Browse::Library(
+                        Query::Collection(Collection::new(
+                            uid,
+                            app_core::favorites::SubscriptionId::Folder(id),
+                        )),
+                        title,
+                    ));
+                }
+            }
+
             Cloud => self.go(library::section(3)),
             Space => {
                 if let Some(uid) = state.user.with_untracked(|user| user.id) {
@@ -393,16 +180,15 @@ impl Browser {
         }
         first.extend([Messages, Settings]);
         let mut lines = vec![first];
-        for rail in [
-            Rail::History,
-            Rail::Later,
-            state.reaction.get_untracked(),
-            Rail::Downloads,
-        ] {
+        for rail in ui_nsh_widgets::mine::strips(
+            self.shell.secure_storage,
+            Some(state.reaction.get_untracked()),
+            self.shell.offline,
+        ) {
             let n = state.rows[rail as usize].with_untracked(|cards| cards.len());
             let headings = match rail {
                 Rail::History if shell.secure_storage => vec![Cloud, Section(rail)],
-                Rail::Later if !shell.secure_storage => continue,
+
                 Rail::Later if state.playable() => vec![PlayLater, Section(rail)],
                 Rail::Coins | Rail::Likes => {
                     let available: Vec<_> = [Rail::Coins, Rail::Likes]
@@ -417,7 +203,7 @@ impl Browser {
                     }
                     available.into_iter().chain([AllReactions]).collect()
                 }
-                Rail::Downloads if !shell.offline => continue,
+
                 _ => vec![Section(rail)],
             };
             lines.push(headings);
@@ -425,6 +211,7 @@ impl Browser {
                 lines.push((0..n).map(|i| Video(rail, i)).collect());
             }
         }
+        lines.extend(state.preview.with_untracked(|p| p.lines()));
         lines
     }
 

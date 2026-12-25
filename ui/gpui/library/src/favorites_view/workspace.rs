@@ -1,29 +1,52 @@
-mod detail;
+#[path = "resources.rs"]
+mod resources;
+#[path = "sidebar.rs"]
 mod sidebar;
+use crate::relations_view::host;
+use ui_nsh_widgets::{favorites as widgets, library_list::PageState};
+use super::{reorder::OrderKey, directory::Group};
+use std::num::NonZeroU64;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Action {
+    Group(Group),
+    Select(Option<(SubscriptionId, DetailOrigin)>, FavoritesTab),
+    Filter(usize),
+    Folder(widgets::FolderAction),
+    Close,
+    ClearCover,
+    ChooseCover,
+    Move(OrderKey, bool),
+    Batch(NonZeroU64, widgets::Selection),
+    Retry,
+    Back,
+    New,
+    Toggle,
+    SaveOrder,
+    Share,
+}
 
 use app_core::{
     favorites::{FavoriteEntry, FavoriteEntryTarget, Folder, SubscriptionId},
     pgc::FollowStatus,
 };
 use gpui_kit::{
-    AnyElement, Context, Div, ElementId, FontWeight, Stateful, Window,
+    AnyElement, Context, Div, ElementId, Stateful, Window,
     accesskit::Role,
-    assets::IconName,
     component::{
         Disableable, Sizable,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         input::{Input, Textarea},
         menu::{DropdownMenu, PopupMenuItem},
-        tab::{Tab as Segment, TabBar},
     },
     div,
     prelude::*,
-    px, rems, rgb,
+    px, rgb,
 };
 
 use super::{
-    Append, DetailOrigin, Editor, FavoritesEvent, FavoriteOrder, FavoritesTab, FavoritesView, Location,
+    Append, DetailOrigin, FavoritesEvent, FavoriteOrder, FavoritesTab, FavoritesView, Location,
     NoteKind, Page, Panel, ResourceKey, Resources,
     reorder::{Direction, OrderItem, OrderList, OrderRow},
 };
@@ -36,8 +59,8 @@ use ui_kit::{
         browse::CONTROL_HEIGHT,
         grid::{CardGrid, Region, TileTitle},
         page::{
-            LibraryToolbar, MediaLayout, PageLayout, RowActions, RowSelection, VideoRow, empty_state,
-            icon_button, library_body_width, list_playback_button, more_button, segmented_filter,
+            MediaLayout, PageLayout, RowActions, RowSelection, VideoRow, library_body_width,
+            list_playback_button, more_button,
         },
     },
 };
@@ -47,71 +70,177 @@ impl FavoritesView {
         ui::caption(self.palette).text_sm().child(text.into())
     }
 
-    fn category_controls(&self, cx: &Context<Self>) -> Option<TabBar> {
-        let disabled = self.work.is_some();
-        Some(match self.tab {
-            FavoritesTab::Anime | FavoritesTab::Films => {
-                let options = FollowStatus::FOLLOWING;
-                segmented_filter("favorite-follow-filters")
-                    .children(
-                        options
-                            .map(|status| Segment::new().label(follow_label(status)).disabled(disabled)),
-                    )
-                    .when_some(
-                        options.iter().position(|&status| status == self.follow),
-                        TabBar::selected_index,
-                    )
-                    .on_click(cx.listener(move |view, &index: &usize, _, cx| {
-                        let status = options[index];
-                        if view.follow != status {
-                            view.follow = status;
-                            view.first(cx);
-                        }
-                    }))
+    pub(super) fn dispatch(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        use Action as A;
+        match action {
+            A::Group(group) => {
+                if let Some(directory) = &mut self.directory {
+                    directory.collapsed.toggle(group);
+                    cx.notify()
+                }
             }
-            FavoritesTab::Notes => {
-                let options = [(NoteKind::Private, "未发布笔记"), (NoteKind::Published, "公开笔记")];
-                segmented_filter("favorite-note-filters")
-                    .children(options.map(|(_, label)| Segment::new().label(label).disabled(disabled)))
-                    .when_some(
-                        options.iter().position(|&(kind, _)| kind == self.notes),
-                        TabBar::selected_index,
-                    )
-                    .on_click(cx.listener(move |view, &index: &usize, _, cx| {
-                        let (kind, _) = options[index];
-                        if view.notes != kind {
-                            view.notes = kind;
-                            view.first(cx);
-                        }
-                    }))
+            A::Toggle if self.panel.is_none() => {
+                if let Some(directory) = &mut self.directory {
+                    directory.expanded = !directory.expanded;
+                    cx.notify()
+                }
             }
-            _ => return None,
-        })
+            A::Select(item, tab) if self.panel.is_none() && self.work.is_none() => {
+                let location = if let Some((id, origin)) = item {
+                    let title = match origin {
+                        DetailOrigin::Folder => self
+                            .folders
+                            .iter()
+                            .find(|f| SubscriptionId::Folder(f.id) == id)
+                            .map(|f| f.title.clone()),
+                        _ => self
+                            .directory
+                            .as_ref()
+                            .and_then(|d| d.subscriptions.iter().find(|f| f.id == id && f.available))
+                            .map(|f| f.folder.title.clone()),
+                    };
+                    let Some(title) = title else { return };
+                    Location::Detail { id, title, origin }
+                } else {
+                    Location::Favorites
+                };
+                if self.tab == tab && self.same_location(&location) {
+                    if let Some(directory) = &mut self.directory {
+                        directory.expanded = false;
+                        cx.notify();
+                    }
+                } else {
+                    self.select_directory_item(location, tab, cx);
+                }
+            }
+            A::Back if self.work.is_none() => cx.emit(FavoritesEvent::CloseFolder),
+            A::Retry => self.load(cx),
+            A::Filter(i) if self.work.is_none() => match self.tab {
+                FavoritesTab::Anime | FavoritesTab::Films => {
+                    if let Some(&status) = FollowStatus::FOLLOWING.get(i)
+                        && self.follow != status
+                    {
+                        self.follow = status;
+                        self.first(cx);
+                    }
+                }
+                FavoritesTab::Notes => {
+                    if let Some(&kind) = [NoteKind::Private, NoteKind::Published].get(i)
+                        && kind != self.notes
+                    {
+                        self.notes = kind;
+                        self.first(cx);
+                    }
+                }
+                _ => (),
+            },
+            A::Move(key, down) => self.move_order_item(
+                key,
+                if down { Direction::Down } else { Direction::Up },
+                window.last_input_was_keyboard(),
+                cx,
+            ),
+            _ if self.busy() => (),
+            A::New if self.uid.is_some() && self.panel.is_none() => self.edit_folder(None, window, cx),
+            A::Close => {
+                self.dismiss_panel(cx);
+            }
+            A::ChooseCover => self.choose_cover(window, cx),
+            A::ClearCover => {
+                if let Some(Panel::Editor(editor)) = &mut self.panel {
+                    editor.cover = None;
+                    editor.local_cover = None;
+                    cx.notify();
+                }
+            }
+            A::Folder(widgets::FolderAction::Privacy) => {
+                if let Some(Panel::Editor(editor)) = &mut self.panel {
+                    editor.public = !editor.public;
+                    cx.notify();
+                }
+            }
+            A::Folder(widgets::FolderAction::Save) => self.save_folder(window, cx),
+            A::SaveOrder => match self.panel {
+                Some(Panel::FolderOrder(_)) => self.save_folder_order(window, cx),
+                Some(Panel::ResourceOrder { .. }) => self.save_resource_order(window, cx),
+                _ => (),
+            },
+            A::Share => {
+                if let Some(Panel::Share { folder, text }) = &self.panel {
+                    let folder = *folder;
+                    let text = text.read(cx).value().to_string();
+                    self.change(window, cx, "已分享到动态".into(), move |api, account| {
+                        api.favorites().share_favorite_folder(account, folder, &text)
+                    });
+                }
+            }
+            A::Batch(folder, action)
+                if self.folder_id() == Some(folder) && self.batch_selection.is_some() =>
+            {
+                match action {
+                    widgets::Selection::Done => self.finish_batch(cx),
+                    widgets::Selection::All => {
+                        if let (Some(selection), Read::Ready(Page::Resources(resources))) =
+                            (&mut self.batch_selection, &self.data)
+                        {
+                            if selection.len() == resources.positions.len() {
+                                selection.clear();
+                            } else {
+                                selection.clone_from(&resources.positions);
+                            }
+                            cx.notify();
+                        }
+                    }
+                    widgets::Selection::Remove if self.owned_folder().is_some() => {
+                        self.confirm_resource_removal(folder, self.selected_resources(), window, cx)
+                    }
+                    _ => (),
+                }
+            }
+            _ => (),
+        }
+    }
+
+    fn same_location(&self, location: &Location) -> bool {
+        match (&self.location, location) {
+            (Location::Detail { id: a, .. }, Location::Detail { id: b, .. }) => a == b,
+            (Location::Favorites, Location::Favorites) => true,
+            _ => false,
+        }
     }
 
     fn root_header(&self, cx: &Context<Self>) -> Div {
         if let Some(panel) = self.panel(cx) {
             return panel;
         }
-        let mut toolbar = LibraryToolbar {
-            filters: Some(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.tab.label())
-                    .into_any_element(),
-            ),
-            ..LibraryToolbar::default()
+        let options = match self.tab {
+            FavoritesTab::Anime | FavoritesTab::Films => FollowStatus::FOLLOWING
+                .map(|status| (follow_label(status), self.follow == status))
+                .to_vec(),
+            FavoritesTab::Notes => vec![
+                ("未发布笔记", self.notes == NoteKind::Private),
+                ("公开笔记", self.notes == NoteKind::Published),
+            ],
+            _ => vec![],
         };
-        toolbar
-            .primary
-            .extend(self.category_controls(cx).map(IntoElement::into_any_element));
-        toolbar
-            .without_title(self.palette, None)
+        div()
+            .w_full()
+            .child(host::panel(
+                "favorites-root",
+                self.palette,
+                (self.tab.label(), options, self.work.is_none()),
+                &self.events,
+                vec![],
+                |(title, options, enabled), ctx, s, tx| {
+                    widgets::category_header(ctx, title, options, s, *enabled, move |i| {
+                        tx.send(Action::Filter(i))
+                    })
+                },
+            ))
             .when(!self.selected_notes.is_empty(), |header| {
                 header.child(self.note_selection(cx))
             })
     }
-
     fn favorite_menu(&self, cx: &Context<Self>) -> impl IntoElement {
         let sortable = self.folders.iter().filter(|folder| !folder.is_default()).count() >= 2;
         let view = cx.weak_entity();
@@ -278,25 +407,6 @@ impl FavoritesView {
             )
     }
 
-    fn order_card(
-        &self,
-        title: &str,
-        subtitle: &str,
-        cover: Option<&String>,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        div()
-            .id("favorite-order-card")
-            .min_w_0()
-            .flex_1()
-            .flex()
-            .items_center()
-            .gap_3()
-            .children(cover.map(|cover| self.media_row(cx).thumbnail(ui::video_cover(Some(cover)))))
-            .child(self.card_text(title, subtitle))
-            .into_any_element()
-    }
-
     fn video_menu(
         &self,
         title: &str,
@@ -363,35 +473,9 @@ impl FavoritesView {
         })
     }
 
-    fn card_text(&self, title: &str, subtitle: &str) -> Div {
-        div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(ui::rem(14.))
-                    .line_height(ui::rem(22.))
-                    .line_clamp(2)
-                    .child(title.to_owned()),
-            )
-            .when(!subtitle.is_empty(), |item| item.child(self.caption(subtitle).line_clamp(2)))
-    }
-
     fn media_row(&self, cx: &Context<Self>) -> ui::MediaRow {
         let scale = cx.global::<ui_core::services::CurrentSettings>().0.scale();
         ui::MediaRow::new(ui_kit::ui::page::content_width(self.detail_width(cx), scale), scale)
-    }
-
-    fn item(&self, cx: &Context<Self>) -> Div {
-        bar()
-            .flex_nowrap()
-            .min_h(self.media_row(cx).height)
-            .gap(px(12.))
-            .py(px(8.))
     }
 
     fn category_entry(
@@ -526,47 +610,68 @@ impl FavoritesView {
         row.actions(actions).render(card)
     }
 
-    fn empty(&self) -> Div {
-        match self.location {
-            Location::Favorites if self.tab == FavoritesTab::Videos => {
-                empty_state(IconName::Folder, "暂无收藏夹", None, self.palette)
-            }
-            Location::Favorites => empty_state(IconName::Star, "暂无收藏", None, self.palette),
-            Location::Detail { .. } => ui::notice(
-                self.palette,
-                if self.keyword.is_empty() {
-                    "暂无内容"
-                } else {
-                    "没有匹配的内容"
-                },
-                None,
-            ),
-        }
+    fn state(&self, state: PageState, cx: &Context<Self>) -> Div {
+        let slots = matches!(state, PageState::SignIn(_))
+            .then(|| {
+                ui_account::login_button(
+                    "login-favorites",
+                    app_core::accounts::Purpose::Main,
+                    cx,
+                    |view, _, cx| {
+                        view.refresh_account(cx);
+                    },
+                )
+                .into_any_element()
+            })
+            .into_iter()
+            .collect();
+        div().w_full().child(host::panel(
+            "favorites-state",
+            self.palette,
+            state,
+            &self.events,
+            slots,
+            |state, ctx, s, tx| {
+                use nsh_core::prelude::*;
+                state
+                    .panel(ctx)
+                    .flex_none()
+                    .min_h(px(180. * s))
+                    .child(
+                        matches!(state, PageState::SignIn(_))
+                            .then(|| ui::nsh_host::slot(0).w(px(128. * s)).h(px(34. * s))),
+                    )
+                    .child(matches!(state, PageState::Error(_)).then(|| {
+                        ui_nsh_widgets::controls::pill_button(
+                            ctx,
+                            None,
+                            "重试",
+                            || false,
+                            || false,
+                            move || tx.send(Action::Retry),
+                        )
+                    }))
+            },
+        ))
     }
-
+    fn empty(&self, cx: &Context<Self>) -> Div {
+        self.state(
+            PageState::Empty(match self.location {
+                Location::Favorites if self.tab == FavoritesTab::Videos => "暂无收藏夹",
+                Location::Favorites => "暂无收藏",
+                _ if self.keyword.is_empty() => "暂无内容",
+                _ => "没有匹配的内容",
+            }),
+            cx,
+        )
+    }
     fn body(&self, window: &Window, cx: &Context<Self>) -> Div {
         match &self.data {
-            Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载…", None),
+            Read::Idle | Read::Loading { .. } => self.state(PageState::Loading, cx),
             Read::Failed(error) if error.needs_sign_in() => {
-                ui::status(self.palette, ui::Notice::SignIn, "登录后查看收藏", None).child(
-                    ui_account::login_button(
-                        "login-favorites",
-                        app_core::accounts::Purpose::Main,
-                        cx,
-                        |view, _, cx| {
-                            view.refresh_account(cx);
-                        },
-                    ),
-                )
+                self.state(PageState::SignIn("登录后查看收藏".into()), cx)
             }
-            Read::Failed(error) => ui::request_notice(
-                self.palette,
-                "无法加载收藏",
-                error,
-                Button::new("retry-favorites")
-                    .label("重试")
-                    .on_click(cx.listener(|view, _, _, cx| view.load(cx))),
-            ),
+            Read::Failed(error) => self.state(PageState::Error(format!("无法加载收藏 · {error}")), cx),
             Read::Ready(Page::Guest) => {
                 AuthGateEmptyState::Favorites.render(self.palette, cx, ui_account::open_guest_login)
             }
@@ -600,7 +705,7 @@ impl FavoritesView {
                     move |view, index, slot, cx| render(view, index, Some(slot), cx),
                 ))
             }
-            _ => self.empty(),
+            _ => self.empty(cx),
         }
     }
 
@@ -611,14 +716,8 @@ impl FavoritesView {
                     .items
                     .iter()
                     .enumerate()
-                    .map(|(index, folder)| {
-                        let card = self.order_card(
-                            &folder.title,
-                            &folder_summary(folder),
-                            folder.cover.as_ref(),
-                            cx,
-                        );
-                        self.order_row(order, index, card, cx)
+                    .map(|(index, f)| {
+                        self.order_row(order, index, &f.title, folder_summary(f), f.cover.clone(), cx)
                     })
                     .collect(),
             ),
@@ -628,8 +727,14 @@ impl FavoritesView {
                     .iter()
                     .enumerate()
                     .map(|(index, (_, item))| {
-                        let card = self.order_card(&item.title, &item.subtitle, item.cover.as_ref(), cx);
-                        self.order_row(order, index, card, cx)
+                        self.order_row(
+                            order,
+                            index,
+                            &item.title,
+                            item.subtitle.clone(),
+                            item.cover.clone(),
+                            cx,
+                        )
                     })
                     .collect(),
             ),
@@ -641,138 +746,151 @@ impl FavoritesView {
         &self,
         order: &OrderList<T>,
         index: usize,
-        card: AnyElement,
+        title: &str,
+        subtitle: String,
+        cover: Option<String>,
         cx: &Context<Self>,
     ) -> OrderRow {
+        use gpui_kit::{KeyDownEvent, Modifiers};
         let key = order.items[index].key();
-        let buttons = Direction::ALL.map(|direction| {
-            Button::new(direction.label())
-                .small()
-                .label(direction.label())
-                .disabled(self.busy() || order.destination(index, direction).is_none())
-                .on_click(cx.listener(move |view, event: &gpui_kit::ClickEvent, _, cx| {
-                    view.move_order_item(key, direction, event.is_keyboard(), cx);
-                }))
-        });
+        let allowed = Direction::ALL.map(|d| !self.busy() && order.destination(index, d).is_some());
+        let palette = self.palette;
+        let owner = cx.entity_id();
+        let model = OrderMedia(widgets::OrderCard { title: title.to_owned(), subtitle, cover });
+        let card = ui::nsh_host::Surface {
+            id: "order-content".into(),
+            palette,
+            slots: vec![],
+            model,
+        };
+        let controls = host::panel(
+            "order-controls",
+            palette,
+            (key, allowed),
+            &self.events,
+            vec![],
+            |&(key, allowed), ctx, _, tx| {
+                widgets::reorder(ctx, allowed, move |down| tx.send(Action::Move(key, down)))
+            },
+        );
+        let title = title.to_owned();
+        let drag = OrderDrag { owner, key, index, title };
+        let child = div()
+            .id("favorite-order-card")
+            .w_full()
+            .bg(palette.field_fill())
+            .flex()
+            .items_center()
+            .child(div().min_w_0().flex_1().child(card))
+            .child(div().w(ui::rem(142.)).child(controls))
+            .when(allowed.contains(&true), |row| {
+                row.focusable()
+                    .tab_stop(true)
+                    .focus_visible(move |style| style.bg(palette.selection_fill()))
+                    .on_key_down(cx.listener(move |state, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.modifiers != Modifiers::shift() {
+                            return;
+                        }
+                        let direction = match event.keystroke.key.as_str() {
+                            "up" => Direction::Up,
+                            "down" => Direction::Down,
+                            _ => return,
+                        };
+                        cx.stop_propagation();
+                        state.move_order_item(key, direction, true, cx);
+                    }))
+                    .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                    .drag_over::<OrderDrag>(move |style, drag, _, _| {
+                        if drag.owner != owner || drag.key == key {
+                            return style;
+                        }
+                        let style = style.border_color(rgb(palette.accent));
+                        if drag.index < index {
+                            style.border_b_2()
+                        } else {
+                            style.border_t_2()
+                        }
+                    })
+                    .on_drop(cx.listener(move |state, drag: &OrderDrag, _, cx| {
+                        if drag.owner == owner {
+                            state.drop_order_item(drag.key, key, cx);
+                        }
+                    }))
+            });
         OrderRow {
             id: key.element_id(),
             revision: order.revision,
-            child: self
-                .item(cx)
-                .flex_shrink_0()
-                .bg(self.palette.field_fill())
-                .block_mouse_except_scroll()
-                .child(card)
-                .children(buttons)
-                .into_any_element(),
+            child: child.into_any_element(),
         }
     }
-
-    fn editor(&self, editor: &Editor, cx: &Context<Self>) -> Div {
-        let locked = editor.folder.as_ref().is_some_and(Folder::is_default);
+    fn panel(&self, _: &Context<Self>) -> Option<Div> {
+        use widgets::PanelMode;
         let busy = self.busy();
-        let selected_cover = editor
-            .local_cover
-            .as_ref()
-            .and_then(|path| path.file_name())
-            .map(|name| name.to_string_lossy().into_owned());
-        bar()
-            .child(Input::new(&editor.title).w(rems(16.)).disabled(locked || busy))
-            .when(!locked, |bar| {
-                bar.child(Textarea::new(&editor.intro).w(rems(21.)).h(rems(4.5)).disabled(busy))
-                    .child(
-                        Button::new("choose-favorite-cover")
-                            .label("选择封面")
+        let mut slots = vec![];
+        let mode = match self.panel.as_ref()? {
+            Panel::Editor(editor) => {
+                let locked = editor.folder.as_ref().is_some_and(Folder::is_default);
+                slots.push(
+                    Input::new(&editor.title)
+                        .w_full()
+                        .disabled(locked || busy)
+                        .into_any_element(),
+                );
+                if !locked {
+                    slots.push(
+                        Textarea::new(&editor.intro)
+                            .w_full()
+                            .h_full()
                             .disabled(busy)
-                            .on_click(cx.listener(|view, _, window, cx| view.choose_cover(window, cx))),
-                    )
-                    .when_some(selected_cover, |bar, name| bar.child(self.caption(name)))
-                    .when(editor.cover.is_some() || editor.local_cover.is_some(), |bar| {
-                        bar.child(
-                            Button::new("clear-favorite-cover")
-                                .label("移除封面")
-                                .disabled(busy)
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    if let Some(Panel::Editor(editor)) = &mut view.panel {
-                                        editor.cover = None;
-                                        editor.local_cover = None;
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                    })
-            })
-            .child(
-                choice(
-                    "favorite-folder-privacy",
-                    if editor.public { "公开" } else { "私密" },
-                    editor.public,
-                )
-                .disabled(busy)
-                .on_click(cx.listener(|view, _, _, cx| {
-                    if let Some(Panel::Editor(editor)) = &mut view.panel {
-                        editor.public = !editor.public;
-                        cx.notify();
-                    }
-                })),
-            )
-            .child(
-                Button::new("save-favorite-folder")
-                    .primary()
-                    .label("保存收藏夹")
-                    .disabled(busy)
-                    .on_click(cx.listener(|view, _, window, cx| view.save_folder(window, cx))),
-            )
-    }
-
-    fn panel(&self, cx: &Context<Self>) -> Option<Div> {
-        let busy = self.busy();
-        let inside = match self.panel.as_ref()? {
-            Panel::Editor(editor) => self.editor(editor, cx),
-            Panel::FolderOrder(_) => bar().child(
-                Button::new("save-favorite-folder-order")
-                    .primary()
-                    .label("保存收藏夹顺序")
-                    .disabled(busy)
-                    .on_click(cx.listener(|view, _, window, cx| view.save_folder_order(window, cx))),
-            ),
-            Panel::ResourceOrder { .. } => bar().child(
-                Button::new("save-favorite-resource-order")
-                    .primary()
-                    .label("保存视频顺序")
-                    .disabled(busy)
-                    .on_click(cx.listener(|view, _, window, cx| view.save_resource_order(window, cx))),
-            ),
-            Panel::Share { folder, text } => {
-                let folder = *folder;
-                let text = text.clone();
-                bar().child(Input::new(&text).w(rems(21.)).disabled(busy)).child(
-                    Button::new("publish-favorite-folder")
-                        .primary()
-                        .label("发布动态")
-                        .disabled(busy)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            let text = text.read(cx).value().to_string();
-                            view.change(window, cx, "已分享到动态".into(), move |api, account| {
-                                api.favorites().share_favorite_folder(account, folder, &text)
-                            });
-                        })),
-                )
+                            .into_any_element(),
+                    );
+                }
+                PanelMode::Editor {
+                    locked,
+                    public: editor.public,
+                    cover: editor
+                        .local_cover
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|s| s.to_string_lossy().into_owned()),
+                    clear: editor.cover.is_some() || editor.local_cover.is_some(),
+                }
+            }
+            Panel::FolderOrder(_) => PanelMode::Order(false),
+            Panel::ResourceOrder { .. } => PanelMode::Order(true),
+            Panel::Share { text, .. } => {
+                slots.push(Input::new(text).w_full().disabled(busy).into_any_element());
+                PanelMode::Share
             }
         };
-        Some(
-            inside.child(
-                Button::new("close-favorite-panel")
-                    .ghost()
-                    .label("取消")
-                    .disabled(busy)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.dismiss_panel(cx);
-                    })),
-            ),
-        )
+        Some(div().w_full().child(host::panel(
+            "folder-form",
+            self.palette,
+            (mode, busy),
+            &self.events,
+            slots,
+            |(mode, busy), ctx, s, tx| {
+                use nsh_core::prelude::*;
+                use widgets::PanelAction as P;
+                mode.render(
+                    ctx,
+                    *busy,
+                    ui::nsh_host::slot(0).w(px(224. * s)).max_w_full().h(px(34. * s)),
+                    ui::nsh_host::slot(1).w(px(290. * s)).max_w_full().h(px(64. * s)),
+                    move |event| {
+                        tx.send(match event {
+                            P::Folder(action) => Action::Folder(action),
+                            P::Choose => Action::ChooseCover,
+                            P::Clear => Action::ClearCover,
+                            P::Close => Action::Close,
+                            P::Order => Action::SaveOrder,
+                            P::Share => Action::Share,
+                        })
+                    },
+                )
+            },
+        )))
     }
-
     fn results(&self, window: &Window, cx: &Context<Self>) -> Div {
         let body = self.body(window, cx);
         let Read::Ready(data) = &self.data else {
@@ -870,15 +988,6 @@ fn bar() -> Div {
     div().flex().flex_wrap().items_center().gap_2()
 }
 
-fn choice(id: impl Into<gpui_kit::ElementId>, label: &'static str, selected: bool) -> Button {
-    let button = Button::new(id).label(label);
-    if selected {
-        button.primary()
-    } else {
-        button.ghost()
-    }
-}
-
 fn folder_summary(folder: &Folder) -> String {
     let privacy = if folder.is_public() { "公开" } else { "私密" };
     format!("{privacy} · {} 个视频", folder.media_count)
@@ -888,5 +997,34 @@ fn follow_label(status: FollowStatus) -> &'static str {
     match status {
         FollowStatus::Finished => "看过",
         _ => status.label(),
+    }
+}
+
+#[derive(Clone)]
+struct OrderDrag {
+    owner: gpui_kit::EntityId,
+    key: OrderKey,
+    index: usize,
+    title: String,
+}
+impl Render for OrderDrag {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = ui::Palette::current(window, cx);
+        div()
+            .max_w(ui::rem(300.))
+            .p_2()
+            .rounded_md()
+            .bg(palette.surface_fill())
+            .text_color(rgb(palette.ink))
+            .truncate()
+            .child(self.title.clone())
+    }
+}
+
+#[derive(PartialEq)]
+struct OrderMedia(widgets::OrderCard);
+impl ui::nsh_host::Widget for OrderMedia {
+    fn render(&self) -> nsh_core::element::View {
+        self.0.render(ui::nsh_host::desktop_scale())
     }
 }

@@ -12,12 +12,17 @@ pub mod dynamics;
 #[cfg(test)]
 mod dynamics_tests;
 pub mod emote_picker;
+pub mod favorites;
 pub mod focus;
 pub mod icons;
 pub mod library_list;
 pub mod login;
 pub mod messages;
+pub mod mine;
+#[cfg(test)]
+mod mine_tests;
 mod palette;
+pub mod relations;
 pub mod rich_text;
 pub mod sheet;
 pub mod shortcuts;

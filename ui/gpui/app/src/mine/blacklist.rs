@@ -15,7 +15,6 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    rems, rgb,
 };
 use tempfile::NamedTempFile;
 
@@ -33,23 +32,18 @@ use crate::{
     relations_view::{RelationsEvent, RelationsView},
     ui::{
         self, ConfirmAction, Palette,
-        page::{
-            PageHeader, PageLayout, RowActions, batch_button, batch_remove, empty_state, icon_button,
-            underline_tab, underline_tabs,
-        },
+        page::{PageLayout, RowActions, batch_remove, icon_button},
     },
 };
 
 use super::MineSubpage;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum BlacklistTab {
-    #[default]
-    Local,
-    Platform,
-    Search,
-}
-
+pub(crate) use ui_nsh_widgets::mine::BlacklistTab;
+use ui_nsh_widgets::{
+    mine::{self as widgets, BlacklistAction as A},
+    status::Notice,
+};
+use ui_library::relations_view::host;
 enum Tab {
     Local,
     Search(Result<Vec<NonZeroU64>, String>),
@@ -63,6 +57,7 @@ enum PlatformList {
 }
 
 pub(crate) struct Blacklist {
+    actions: async_channel::Sender<A>,
     tab: Tab,
     input: Entity<InputState>,
     search_input: Entity<InputState>,
@@ -92,6 +87,7 @@ impl Blacklist {
                 _ => {}
             });
         Self {
+            actions: host::events(window, cx, MainView::blacklist_action),
             search_input,
             search_error: None,
             tab: Tab::Local,
@@ -194,6 +190,71 @@ impl MainView {
         cx.notify();
     }
 
+    fn blacklist_action(&mut self, action: A, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history.current().mine_tab() != Some(MineTab::Blacklist) {
+            return;
+        }
+        match action {
+            A::Tab(tab) => self.open_subpage(Subpage::Mine(MineSubpage::Blacklist(tab)), window, cx),
+            A::Settings => self.open_settings(OpenSettings::Section(Section::Accounts), window, cx),
+            A::Add(tab) if tab == self.blacklist.tab() => match tab {
+                BlacklistTab::Local => self.import_blacklist_input(window, cx),
+                BlacklistTab::Search => self.add_search_block(window, cx),
+                _ => (),
+            },
+            A::Manage
+                if self.blacklist.dialog.is_none() && self.blacklist.tab() == BlacklistTab::Local =>
+            {
+                self.blacklist.selection.toggle();
+                cx.notify();
+            }
+            A::Retry(tab) if tab == self.blacklist.tab() => match tab {
+                BlacklistTab::Platform => self.show_platform_blacklist(window, cx),
+                BlacklistTab::Search => self.load_search_blocks(cx),
+                _ => (),
+            },
+            _ => (),
+        }
+    }
+
+    fn blacklist_state(
+        &self,
+        notice: Notice,
+        title: &'static str,
+        detail: Option<String>,
+        action: Option<A>,
+        palette: Palette,
+    ) -> Div {
+        div().w_full().child(host::panel(
+            "blacklist-state",
+            palette,
+            (notice, title, detail, action),
+            &self.blacklist.actions,
+            vec![],
+            |(notice, title, detail, action), ctx, s, tx| {
+                use nsh_core::prelude::*;
+                notice
+                    .panel(ctx, *title, detail.clone())
+                    .min_h(px(190. * s))
+                    .flex_none()
+                    .child(action.map(|event| {
+                        ui_nsh_widgets::controls::pill_button(
+                            ctx,
+                            None,
+                            if event == A::Settings {
+                                "账号与登录"
+                            } else {
+                                "重试"
+                            },
+                            || false,
+                            || false,
+                            move || tx.send(event),
+                        )
+                    }))
+            },
+        ))
+    }
+
     pub(super) fn blacklist_page(
         &self,
         scroll: &ScrollHandle,
@@ -203,85 +264,53 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> Div {
         let tab = self.blacklist.tab();
-        let local = tab == BlacklistTab::Local;
-        let tabs = underline_tabs("blacklist-tabs").children(
-            [
-                ("blacklist-local", "本地", BlacklistTab::Local),
-                ("blacklist-platform", "平台", BlacklistTab::Platform),
-                ("blacklist-search", "仅搜索", BlacklistTab::Search),
-            ]
-            .map(|(id, label, target)| {
-                underline_tab(id, label, tab == target, palette).on_click(cx.listener(
-                    move |view, _, window, cx| {
-                        view.open_subpage(Subpage::Mine(MineSubpage::Blacklist(target)), window, cx);
-                    },
-                ))
-            }),
-        );
-        let mut header = PageHeader::new(MineTab::Blacklist.label(), palette).filter(tabs);
-        if local {
-            let busy = self.blacklist.dialog.is_some();
-            header = header
-                .tool(
+        let busy = self.blacklist.dialog.is_some();
+        let mut data = widgets::Blacklist {
+            tab,
+            selecting: self.blacklist.selection.is_active(),
+            busy,
+            can_add: !busy,
+            feedback: None,
+        };
+        let mut slots = vec![];
+        let mut batch = None;
+        let mut feedback = None;
+        let body = match &self.blacklist.tab {
+            Tab::Local => {
+                slots.push(
                     Input::new(&self.blacklist.input)
                         .accessibility_id("blacklist-uids")
                         .cleanable(true)
                         .small()
-                        .w(rems(14.))
-                        .max_w_full(),
-                )
-                .tool(
-                    Button::new("blacklist-import-text")
-                        .primary()
-                        .small()
-                        .label("添加")
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.import_blacklist_input(window, cx);
-                        })),
-                )
-                .tool(self.blacklist_transfer_menu(cx))
-                .tool(
-                    batch_button(
-                        "manage-local-blacklist",
-                        self.blacklist.selection.is_active(),
-                        palette,
-                        cx,
-                    )
-                    .disabled(busy)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.blacklist.selection.toggle();
-                        cx.notify();
-                    })),
+                        .w_full()
+                        .into_any_element(),
                 );
-            if let Some(bar) = self.blacklist.selection.batch_bar(
-                self.home_feeds.local_blocks.keys().copied(),
-                busy,
-                palette,
-                |view| &mut view.blacklist.selection,
-                cx,
-            ) {
-                header = header.batch(
-                    bar.remove(
-                        batch_remove(
-                            "remove-local-blacklist-selection",
-                            "批量解除本地屏蔽",
+                slots.push(self.blacklist_transfer_menu(cx).into_any_element());
+                batch =
+                    self.blacklist
+                        .selection
+                        .batch_bar(
+                            self.home_feeds.local_blocks.keys().copied(),
+                            busy,
                             palette,
+                            |view| &mut view.blacklist.selection,
                             cx,
                         )
-                        .disabled(busy || self.blacklist.selection.is_empty())
-                        .on_click(
-                            cx.listener(|view, _, window, cx| view.confirm_local_unblock(window, cx)),
-                        ),
-                    ),
-                );
-            }
-        }
-        let mut feedback = None;
-        let body = match &self.blacklist.tab {
-            Tab::Local => {
-                if self.blacklist.selection.is_active() {
-                    feedback = self.local_blacklist_feedback(palette);
-                }
+                        .map(|bar| {
+                            bar.remove(
+                                batch_remove(
+                                    "remove-local-blacklist-selection",
+                                    "批量解除本地屏蔽",
+                                    palette,
+                                    cx,
+                                )
+                                .disabled(busy || self.blacklist.selection.is_empty())
+                                .on_click(cx.listener(
+                                    |view, _, window, cx| view.confirm_local_unblock(window, cx),
+                                )),
+                            )
+                        });
+                data.feedback = self.blacklist.notice.clone();
                 self.blocked_users(
                     self.home_feeds.local_blocks.keys().copied().collect(),
                     width,
@@ -291,110 +320,88 @@ impl MainView {
                 )
             }
             Tab::Search(result) => {
-                let busy = DataWork::busy(cx);
                 let input = &self.blacklist.search_input;
-                header = header
-                    .tool(
-                        Input::new(input)
-                            .accessibility_id("search-block-uid")
-                            .cleanable(true)
-                            .small()
-                            .w(rems(12.))
-                            .max_w_full()
-                            .disabled(busy),
-                    )
-                    .tool(
-                        Button::new("add-search-block")
-                            .primary()
-                            .small()
-                            .label("添加")
-                            .disabled(busy || input.read(cx).value().trim().is_empty())
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.add_search_block(window, cx)),
-                            ),
-                    );
-                feedback = Some(
-                    div().text_sm().text_color(rgb(palette.muted)).child(
-                        self.blacklist
-                            .search_error
-                            .clone()
-                            .unwrap_or_else(|| "仅在搜索结果中隐藏这些用户及其发布的内容".into()),
-                    ),
+                data.can_add = !DataWork::busy(cx) && !input.read(cx).value().trim().is_empty();
+                data.feedback = Some(
+                    self.blacklist
+                        .search_error
+                        .clone()
+                        .unwrap_or_else(|| "仅在搜索结果中隐藏这些用户及其发布的内容".into()),
+                );
+                slots.push(
+                    Input::new(input)
+                        .accessibility_id("search-block-uid")
+                        .cleanable(true)
+                        .small()
+                        .w_full()
+                        .disabled(DataWork::busy(cx))
+                        .into_any_element(),
                 );
                 match result {
                     Ok(users) => self.blocked_users(users.clone(), width, palette, window, cx),
-                    Err(error) => div()
-                        .child(empty_state(
-                            IconName::CircleAlert,
-                            "无法读取搜索黑名单",
-                            Some(error),
-                            palette,
-                        ))
-                        .child(
-                            Button::new("retry-search-blocks")
-                                .secondary()
-                                .small()
-                                .label("重试")
-                                .on_click(cx.listener(|view, _, _, cx| view.load_search_blocks(cx))),
-                        ),
+                    Err(error) => self.blacklist_state(
+                        Notice::Error,
+                        "无法读取搜索黑名单",
+                        Some(error.clone()),
+                        Some(A::Retry(tab)),
+                        palette,
+                    ),
                 }
             }
             Tab::Platform { list, .. } => match list {
-                PlatformList::SignIn => div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(empty_state(IconName::Shield, "登录主账号以查看平台黑名单", None, palette))
-                    .child(
-                        Button::new("blacklist-sign-in")
-                            .secondary()
-                            .outline()
-                            .small()
-                            .label("账号与登录")
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.open_settings(OpenSettings::Section(Section::Accounts), window, cx);
-                            })),
-                    ),
-                PlatformList::Failed(error) => div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(empty_state(
-                        IconName::CircleAlert,
-                        "无法读取平台黑名单",
-                        Some(error),
-                        palette,
-                    ))
-                    .child(
-                        Button::new("retry-platform-blacklist")
-                            .secondary()
-                            .outline()
-                            .small()
-                            .label("重试")
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.show_platform_blacklist(window, cx);
-                            })),
-                    ),
+                PlatformList::SignIn => self.blacklist_state(
+                    Notice::SignIn,
+                    "登录主账号以查看平台黑名单",
+                    None,
+                    Some(A::Settings),
+                    palette,
+                ),
+                PlatformList::Failed(error) => self.blacklist_state(
+                    Notice::Error,
+                    "无法读取平台黑名单",
+                    Some(error.clone()),
+                    Some(A::Retry(tab)),
+                    palette,
+                ),
                 PlatformList::Users(view, _events) => {
                     let (button, bar, status) = view.update(cx, |view, cx| {
                         view.set_user_card_layout(width, palette, window, cx);
                         view.blacklist_batch_controls(cx)
                     });
+                    slots.push(button.into_any_element());
+                    batch = bar;
                     feedback = status;
-                    header = header.tool(button);
-                    if let Some(bar) = bar {
-                        header = header.batch(bar);
-                    }
                     div().child(view.clone())
                 }
             },
         };
+        let toolbar = host::panel(
+            "blacklist-tabs",
+            palette,
+            (data, !slots.is_empty()),
+            &self.blacklist.actions,
+            slots,
+            |(data, tools), ctx, s, tx| {
+                use nsh_core::prelude::*;
+                use ui::nsh_host::slot;
+                let input = view().child(
+                    (data.tab != BlacklistTab::Platform).then(|| slot(0).w(px(196. * s)).h(px(34. * s))),
+                );
+                let actions = view().child(match data.tab {
+                    BlacklistTab::Local => Some(slot(1).w(px(128. * s)).h(px(34. * s))),
+                    BlacklistTab::Platform if *tools => Some(slot(0).size(px(34. * s))),
+                    _ => None,
+                });
+                data.render(ctx, input, actions, move |a| tx.send(a))
+            },
+        );
         let header = div()
             .flex()
             .flex_none()
             .flex_col()
             .gap_2()
-            .child(header)
+            .child(toolbar)
+            .children(batch)
             .children(feedback);
         PageLayout::library(scroll, header, div().id("mine-blacklist-scroll").child(body)).render()
     }
@@ -517,23 +524,18 @@ impl MainView {
             .flex()
             .flex_col()
             .gap_2()
-            .when(!search && !self.blacklist.selection.is_active(), |body| {
-                body.children(self.local_blacklist_feedback(palette))
-            })
             .when(users.is_empty(), |body| {
-                body.h_full().child(
-                    empty_state(
-                        IconName::Shield,
-                        if search {
-                            "搜索黑名单为空"
-                        } else {
-                            "本地黑名单为空"
-                        },
-                        None,
-                        palette,
-                    )
-                    .flex_1(),
-                )
+                body.child(self.blacklist_state(
+                    Notice::Empty,
+                    if search {
+                        "搜索黑名单为空"
+                    } else {
+                        "本地黑名单为空"
+                    },
+                    None,
+                    None,
+                    palette,
+                ))
             })
             .when(!users.is_empty(), |body| {
                 body.child(UserCardGrid::new(width, window).render(
@@ -553,13 +555,6 @@ impl MainView {
                     },
                 ))
             })
-    }
-
-    fn local_blacklist_feedback(&self, palette: Palette) -> Option<Div> {
-        self.blacklist
-            .notice
-            .as_ref()
-            .map(|notice| div().text_sm().text_color(rgb(palette.muted)).child(notice.clone()))
     }
 
     fn blocked_user_card(

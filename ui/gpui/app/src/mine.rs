@@ -374,7 +374,8 @@ impl MainView {
                 }
                 .into_any_element()
             }
-            PageContent::Offline(_) => {
+            PageContent::Offline(cache) => {
+                cache.borrow().sync_theme(palette, self.settings.scale(), cx);
                 let body =
                     self.offline_page(&page.scroll, library_body_width(width, window), palette, cx);
                 return self.media_detail(Library::Offline.label(), body, palette, cx);
