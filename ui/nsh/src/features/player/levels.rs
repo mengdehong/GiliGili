@@ -65,7 +65,7 @@ impl Player {
     pub(super) fn start_level(self, fraction: f32, height: f32) -> Option<Drag> {
         if !self.shell.policy_untracked().touch_gestures_enabled()
             || self.shell.in_pip.get_untracked()
-            || self.error.get_untracked().is_some()
+            || self.has_error_untracked()
         {
             return None;
         }
@@ -73,8 +73,8 @@ impl Player {
         let (channel, initial) = if fraction >= 0.55 {
             (Channel::Volume, self.levels.volume.get_untracked().level)
         } else if fraction <= 0.45 && !self.audio_only() {
-            let value =
-                previous_light.or_else(|| self.status.with_untracked(|s| s.system_light))?;
+            let value = previous_light
+                .or_else(|| self.with_native_untracked(|s| s.and_then(|s| s.system_light)))?;
             (Channel::Brightness, u16::from(value.clamp(5, 100)))
         } else {
             return None;
@@ -101,9 +101,9 @@ impl Player {
             || self.downloading.get_untracked()
             || self.selecting()
             || self.shell.in_pip.get_untracked()
-            || !self
-                .status
-                .with_untracked(|s| s.foreground && s.output_ready() && !s.released)
+            || !self.with_native_untracked(|s| {
+                s.is_some_and(|s| s.foreground && s.output_ready() && !s.is_released())
+            })
         {
             return;
         }

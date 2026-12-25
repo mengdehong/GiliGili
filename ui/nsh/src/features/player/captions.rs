@@ -9,7 +9,7 @@ const OFFSETS: [i32; 15] = [
     -5000, -3000, -2000, -1500, -1000, -500, -250, 0, 250, 500, 1000, 1500, 2000, 3000, 5000,
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Panel {
     Tracks,
     Second,
@@ -39,7 +39,7 @@ pub(super) struct State {
     pub(super) delay: Signal<i32>,
     pub(super) position: Signal<CaptionPosition>,
     pub(super) scales: Stored<CaptionScales>,
-    fullscreen: Signal<bool>,
+    presentation: Signal<Presentation>,
     actions: Stored<Vec<Action>>,
     catalog: Signal<Option<Result<Arc<Catalog>, ()>>>,
     lookup: Task,
@@ -52,7 +52,7 @@ impl State {
         delay: i32,
         position: CaptionPosition,
         scales: CaptionScales,
-        fullscreen: Signal<bool>,
+        presentation: Signal<Presentation>,
     ) -> Self {
         Self {
             choice: stored(choice),
@@ -62,7 +62,7 @@ impl State {
             delay: signal(delay),
             position: signal(position),
             scales: stored(scales),
-            fullscreen,
+            presentation,
             actions: stored(Vec::new()),
             catalog: signal_with(None, SignalEquals::Never),
             lookup: Task::new(),
@@ -71,7 +71,9 @@ impl State {
     }
 
     pub(super) fn scale(self) -> u16 {
-        self.scales.get().current(self.fullscreen.get_untracked())
+        self.scales
+            .get()
+            .current(self.presentation.get_untracked().is_fullscreen())
     }
 
     pub(super) fn reset(self) {
@@ -348,7 +350,7 @@ impl Player {
             Action::Size(scale) => {
                 state
                     .scales
-                    .with(|scales| scales.set(self.full.get_untracked(), scale));
+                    .with(|scales| scales.set(self.is_fullscreen_untracked(), scale));
                 self.draw_layers(self.position());
                 return;
             }

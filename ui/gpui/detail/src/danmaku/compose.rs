@@ -27,7 +27,7 @@ use crate::chrome::ControlPanel;
 use ui_core::shortcuts::ShowDanmakuStyle;
 use ui_kit::ui::player::{self, compose, vod};
 
-use super::{Account, Id, Phase, Playback};
+use super::{Account, Id, Phase};
 
 const DEFAULT_COLOR: u32 = 0xffffff;
 const COLORS: [(u32, &str); 8] = [
@@ -783,11 +783,12 @@ impl DetailView {
                             && style.opacity > 0.
                             && !state.has_closed_danmaku()
                             && state.cues.iter().any(|cue| cue.occurrences.iter().any(|entry| entry.id == id))
-                            && matches!(&view.playback, Playback::Active { status, .. }
-                                if status.phase != Phase::Ended
-                                    && status.danmaku_clock.position(Instant::now()).is_some_and(|(now, _)|
+                            && view.playback.active().is_some_and(|active| {
+                                active.status.phase != Phase::Ended
+                                    && active.status.danmaku_clock.position(Instant::now()).is_some_and(|(now, _)|
                                         (0. ..f64::from(visible_duration))
-                                            .contains(&(now - position.as_secs_f64()))));
+                                            .contains(&(now - position.as_secs_f64())))
+                            });
                         if !visible {
                             view.danmaku.send_confirmation = Some(cx.spawn(async |view, cx| {
                                 cx.background_executor()

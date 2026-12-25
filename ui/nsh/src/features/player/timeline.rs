@@ -113,7 +113,7 @@ impl Player {
             return;
         }
         let heat = index.clone();
-        let duration = self.status.with_untracked(|s| s.duration_ms);
+        let duration = self.duration_ms_untracked();
         self.shell.load(
             guide.load_heat,
             Priority::Background,
@@ -324,7 +324,7 @@ impl Player {
         if event.phase == TouchPhase::Start {
             self.cancel_hold();
             guide.moved.replace(false);
-            let duration = self.status.with_untracked(|s| s.duration_ms);
+            let duration = self.duration_ms_untracked();
             if duration == 0 {
                 return;
             }
@@ -504,7 +504,7 @@ impl Player {
     }
 
     pub(super) fn chapter_ticks(self) -> impl IntoElement {
-        let duration = computed(move || self.status.with(|s| s.duration_ms / 1000));
+        let duration = computed(move || self.duration_ms() / 1000);
         dynamic(move || {
             let total = duration.get() as f64;
             let state = self.guide.chapters.get()?.ok()?;

@@ -42,7 +42,7 @@ use ui_kit::ui::{
     player::shell::{details_chevron, details_drawer, footer_action_row},
 };
 
-use super::{DetailView, OpenRelated, Playback, SearchText, join_metadata};
+use super::{DetailView, OpenRelated, SearchText, join_metadata};
 use actions::{ActionState, Change};
 pub(super) use panels::PanelOrigin;
 use panels::{Panel, PanelLayout};
@@ -925,10 +925,10 @@ impl DetailView {
     }
 
     pub(super) fn share_position(&self) -> Option<Duration> {
-        match &self.playback {
-            Playback::Active { status, .. } if !self.video()?.interactive => status.confirmed_position,
-            _ => None,
-        }
+        let active = self.playback.active()?;
+        (!self.video()?.interactive)
+            .then_some(active.status.confirmed_position)
+            .flatten()
     }
 
     fn video_button(&self, id: impl Into<gpui_kit::ElementId>, label: &str, selected: bool) -> Button {

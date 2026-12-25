@@ -9,31 +9,44 @@ private struct GiliGiliVideoViewport: Equatable, Sendable {
 
 @MainActor
 final class GiliGiliVideoOverlay: UIView {
+    private struct WeakMpv {
+        weak var value: MpvPlayback?
+    }
+
+    private enum ClockSource {
+        case detached
+        case avPlayer(player: AVPlayer, observations: [NSKeyValueObservation], notifications: [NSObjectProtocol])
+        case mpv(WeakMpv)
+    }
+
+    private enum RenderSchedule {
+        case idle
+        case displayLink(CADisplayLink)
+        case boundary(player: AVPlayer, observer: Any, time: Double, revision: Int)
+    }
+
+    private enum LayoutState {
+        case empty
+        case preparing(Task<Void, Never>)
+        case ready(layout: GiliGiliOverlayLayout, subjectChanges: [Int: [Double]], maskTask: Task<Void, Never>?)
+        case disposed
+    }
+
     private let preparation = GiliGiliOverlayPreparation()
-    private var task: Task<Void, Never>?
-    private var maskTask: Task<Void, Never>?
+    private var layoutState: LayoutState = .empty
+    private var clockSource: ClockSource = .detached
+    private var renderSchedule: RenderSchedule = .idle
     private var subjectKey: Int64 = 0
     private var viewport = GiliGiliVideoViewport(rect: CGRect(x: 0, y: 0, width: 1, height: 1), transform: .identity)
-    private var subjectChanges: [Int: [Double]] = [:]
     private var generation = 0
     private var lastJSON = ""
     private var preparedSize = CGSize.zero
     private var preparedScale: CGFloat = 0
-    private var layout: GiliGiliOverlayLayout?
     private var sessionID: Int64 = -1
-    private var player: AVPlayer?
-    private weak var mpv: MpvPlayback?
-    private var playing: Bool { mpv?.playing ?? (player?.timeControlStatus == .playing) }
-    private var observations: [NSKeyValueObservation] = []
-    private var notifications: [NSObjectProtocol] = []
     private var active = true
     private var danmakuEnabled = true
     private var subtitlesEnabled = true
-    private var disposed = false
-    private var displayLink: CADisplayLink?
     private lazy var displayTarget = GiliGiliOverlayDisplayTarget(self)
-    private var boundary: Any?
-    private var boundaryTime = Double.infinity
     private var boundaryRevision = 0
     private var nextChange = Double.infinity
     private var lastPosition = 0.0
@@ -55,7 +68,28 @@ final class GiliGiliVideoOverlay: UIView {
     private var controlsTop: CGFloat = 0
     private var controlsBottom: CGFloat = 0
 
-    var isAnimating: Bool { displayLink != nil }
+    private var isDisposed: Bool {
+        switch layoutState {
+        case .disposed: return true
+        case .empty, .preparing, .ready: return false
+        }
+    }
+
+    private var playing: Bool {
+        switch clockSource {
+        case .detached: return false
+        case .avPlayer(let player, _, _): return player.timeControlStatus == .playing
+        case .mpv(let ref): return ref.value?.playing ?? false
+        }
+    }
+
+    var isAnimating: Bool {
+        switch renderSchedule {
+        case .displayLink: return true
+        case .idle, .boundary: return false
+        }
+    }
+
     var visibleLayerCount: Int { visible.count + (subtitle == nil ? 0 : 1) }
 
     override init(frame: CGRect) {
@@ -69,57 +103,87 @@ final class GiliGiliVideoOverlay: UIView {
     required init?(coder: NSCoder) { nil }
 
     deinit {
-        task?.cancel()
-        maskTask?.cancel()
-        displayLink?.invalidate()
-        if let boundary, let player { player.removeTimeObserver(boundary) }
-        for observer in notifications { NotificationCenter.default.removeObserver(observer) }
+        switch layoutState {
+        case .empty, .disposed:
+            break
+        case .preparing(let task):
+            task.cancel()
+        case .ready(_, _, let maskTask):
+            maskTask?.cancel()
+        }
+        switch renderSchedule {
+        case .idle:
+            break
+        case .displayLink(let link):
+            link.invalidate()
+        case .boundary(let player, let observer, _, _):
+            player.removeTimeObserver(observer)
+        }
+        switch clockSource {
+        case .detached, .mpv:
+            break
+        case .avPlayer(_, _, let notifications):
+            for observer in notifications { NotificationCenter.default.removeObserver(observer) }
+        }
     }
 
     func setTimeline(_ json: String) {
-        guard !disposed, json != lastJSON else { return }
+        guard !isDisposed, json != lastJSON else { return }
         lastJSON = json.utf8.count <= 2 * 1024 * 1024 ? json : ""
         prepare()
     }
 
     func setViewport(_ rect: CGRect, transform: CGAffineTransform) {
         let next = GiliGiliVideoViewport(rect: rect, transform: transform)
-        guard !disposed, viewport != next else { return }
+        guard !isDisposed, viewport != next else { return }
         viewport = next
         guard subjectKey != 0 else { return }
-        maskTask?.cancel()
-        subjectChanges.removeAll()
-        if task == nil, preparedSize == bounds.size { updateSubjects() }
+        switch layoutState {
+        case .ready(let layout, _, let maskTask):
+            maskTask?.cancel()
+            layoutState = .ready(layout: layout, subjectChanges: [:], maskTask: nil)
+            if preparedSize == bounds.size { updateSubjects() }
+        case .empty, .preparing, .disposed:
+            break
+        }
     }
 
     func setSubjects(_ key: Int64) {
-        guard !disposed, subjectKey != key else { return }
+        guard !isDisposed, subjectKey != key else { return }
         subjectKey = key
-        maskTask?.cancel()
-        maskTask = nil
-        if key == 0 {
-            subjectChanges.removeAll()
-            refresh()
-        } else if task == nil {
-            updateSubjects()
+        switch layoutState {
+        case .ready(let layout, let existingChanges, let maskTask):
+            maskTask?.cancel()
+            if key == 0 {
+                layoutState = .ready(layout: layout, subjectChanges: [:], maskTask: nil)
+                refresh()
+            } else {
+                layoutState = .ready(layout: layout, subjectChanges: existingChanges, maskTask: nil)
+                updateSubjects()
+            }
+        case .empty, .preparing, .disposed:
+            break
         }
     }
 
     // Updating coverage must never recreate text or stop an active clock.
     private func updateSubjects() {
-        guard let layout, subjectKey > 0 else { return }
+        guard case .ready(let layout, let existingChanges, let existingMask) = layoutState, subjectKey > 0 else { return }
+        existingMask?.cancel()
         let key = subjectKey
         let crop = viewport
         let token = generation
         let size = preparedSize
         let preparation = preparation
-        maskTask = Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
             let changes = await preparation.occlusions(layout, size: size, key: key, crop: crop)
-            guard !Task.isCancelled, let self, !self.disposed, self.generation == token, self.subjectKey == key, self.viewport == crop else { return }
-            self.subjectChanges = changes
-            self.maskTask = nil
+            guard !Task.isCancelled, let self,
+                  case .ready(let currentLayout, _, _) = self.layoutState,
+                  self.generation == token, self.subjectKey == key, self.viewport == crop else { return }
+            self.layoutState = .ready(layout: currentLayout, subjectChanges: changes, maskTask: nil)
             self.refresh()
         }
+        layoutState = .ready(layout: layout, subjectChanges: existingChanges, maskTask: task)
     }
 
     func setSessionID(_ id: Int64) {
@@ -127,20 +191,23 @@ final class GiliGiliVideoOverlay: UIView {
         sessionID = id
         refresh()
     }
+
     func setCaptionLayout(position: String, top: CGFloat, bottom: CGFloat, custom: CGFloat?, draggable: Bool) {
         placement = position
         self.draggable = draggable
         customPosition = custom.flatMap { (0...1).contains($0) ? $0 : nil }
         controlsTop = max(0, min(1, top))
         controlsBottom = max(0, min(1, bottom))
-        if layout != nil { refresh() }
+        if case .ready = layoutState { refresh() }
     }
+
     func setEnabled(danmaku: Bool, subtitles: Bool) {
         guard danmakuEnabled != danmaku || subtitlesEnabled != subtitles else { return }
         danmakuEnabled = danmaku
         subtitlesEnabled = subtitles
         refresh()
     }
+
     func setActive(_ value: Bool) {
         guard active != value else { return }
         active = value
@@ -148,14 +215,26 @@ final class GiliGiliVideoOverlay: UIView {
     }
 
     func attach(_ next: AVPlayer?, mpv: MpvPlayback? = nil) {
-        guard player !== next || self.mpv !== mpv else { return }
+        switch clockSource {
+        case .detached:
+            if next == nil && mpv == nil { return }
+        case .avPlayer(let current, _, _):
+            if mpv == nil && current === next { return }
+        case .mpv(let ref):
+            if next == nil && ref.value === mpv { return }
+        }
         cancelSchedule()
-        observations.removeAll()
-        for observer in notifications { NotificationCenter.default.removeObserver(observer) }
-        notifications.removeAll()
-        self.mpv = mpv
-        player = next
-        if let next {
+        switch clockSource {
+        case .detached, .mpv:
+            break
+        case .avPlayer(_, _, let notifications):
+            for observer in notifications { NotificationCenter.default.removeObserver(observer) }
+        }
+        if let mpv {
+            clockSource = .mpv(WeakMpv(value: mpv))
+        } else if let next {
+            var observations: [NSKeyValueObservation] = []
+            var notifications: [NSObjectProtocol] = []
             observations.append(next.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
                 Task { @MainActor in self?.refresh() }
             })
@@ -167,22 +246,20 @@ final class GiliGiliVideoOverlay: UIView {
                     Task { @MainActor in self?.refresh() }
                 })
             }
+            clockSource = .avPlayer(player: next, observations: observations, notifications: notifications)
+        } else {
+            clockSource = .detached
         }
         refresh()
     }
 
     func dispose() {
-        guard !disposed else { return }
+        guard !isDisposed else { return }
         attach(nil)
-        disposed = true
-        maskTask?.cancel()
-        maskTask = nil
-        subjectChanges.removeAll()
         generation += 1
-        task?.cancel()
-        task = nil
+        cancelLayoutTasks()
+        layoutState = .disposed
         lastJSON = ""
-        layout = nil
         clearLayers()
         let preparation = preparation
         Task { await preparation.clear() }
@@ -193,22 +270,31 @@ final class GiliGiliVideoOverlay: UIView {
         let scale = max(1, min(2, traitCollection.displayScale))
         if preparedSize != bounds.size || preparedScale != scale { prepare() }
     }
+
     override func didMoveToWindow() { super.didMoveToWindow(); refresh() }
 
+    private func cancelLayoutTasks() {
+        switch layoutState {
+        case .empty, .disposed:
+            break
+        case .preparing(let task):
+            task.cancel()
+        case .ready(_, _, let maskTask):
+            maskTask?.cancel()
+        }
+    }
+
     private func prepare() {
+        guard !isDisposed else { return }
         generation += 1
         let token = generation
         let key = subjectKey
         let crop = viewport
-        maskTask?.cancel()
-        maskTask = nil
-        task?.cancel()
-        task = nil
+        cancelLayoutTasks()
         preparedSize = bounds.size
         preparedScale = max(1, min(2, traitCollection.displayScale))
-        guard !disposed, !lastJSON.isEmpty, bounds.width > 0, bounds.height > 0 else {
-            layout = nil
-            subjectChanges.removeAll()
+        guard !lastJSON.isEmpty, bounds.width > 0, bounds.height > 0 else {
+            layoutState = .empty
             clearLayers()
             cancelSchedule()
             return
@@ -216,31 +302,31 @@ final class GiliGiliVideoOverlay: UIView {
         let json = lastJSON
         let size = bounds.size
         let preparation = preparation
-        task = Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
             do {
                 let result = try await preparation.prepare(json, size: size)
                 let changes = await preparation.occlusions(result, size: size, key: key, crop: crop)
                 try Task.checkCancellation()
-                guard let self, self.generation == token, !self.disposed else { return }
-                self.task = nil
-                self.layout = result
-                self.subjectChanges = self.subjectKey == key && self.viewport == crop ? changes : [:]
+                guard let self, case .preparing = self.layoutState, self.generation == token else { return }
+                let matched = self.subjectKey == key && self.viewport == crop
+                self.layoutState = .ready(layout: result, subjectChanges: matched ? changes : [:], maskTask: nil)
                 self.clearLayers()
                 self.refresh()
-                if self.subjectKey != key || self.viewport != crop { self.updateSubjects() }
+                if !matched { self.updateSubjects() }
             } catch {
-                guard let self, self.generation == token, !self.disposed else { return }
-                self.task = nil
-                self.layout = nil
-                self.subjectChanges.removeAll()
+                guard let self, case .preparing = self.layoutState, self.generation == token else { return }
+                self.layoutState = .empty
                 self.clearLayers()
                 self.cancelSchedule()
             }
         }
+        layoutState = .preparing(task)
     }
 
     private func eligible() -> Bool {
-        guard !disposed, active, window != nil, let layout, layout.id == sessionID, sessionID >= 0 else { return false }
+        guard active, window != nil, sessionID >= 0,
+              case .ready(let layout, _, _) = layoutState,
+              layout.id == sessionID else { return false }
         var ancestor: UIView? = self
         while let view = ancestor {
             if view.isHidden || view.alpha <= 0 { return false }
@@ -250,19 +336,39 @@ final class GiliGiliVideoOverlay: UIView {
     }
 
     private func position() -> Double {
-        if let mpv { return Double(mpv.position) }
-        let time = (player?.currentTime().seconds ?? 0) * 1000
-        return time.isFinite ? max(0, time) : 0
+        switch clockSource {
+        case .detached:
+            return 0
+        case .avPlayer(let player, _, _):
+            let time = player.currentTime().seconds * 1000
+            return time.isFinite ? max(0, time) : 0
+        case .mpv(let ref):
+            return Double(ref.value?.position ?? 0)
+        }
     }
 
     func clockChanged() {
-        guard let mpv else { return }
+        guard case .mpv(let ref) = clockSource, let mpv = ref.value else { return }
         let now = position()
-        if !mpv.playing || (!moving.isEmpty && displayLink == nil) || now < lastPosition || now >= nextChange { refresh() }
+        if !mpv.playing || (!moving.isEmpty && !isAnimating) || now < lastPosition || now >= nextChange { refresh() }
     }
 
     private func refresh() {
-        guard eligible(), player != nil || mpv != nil, let layout else { cancelSchedule(); clearLayers(); return }
+        guard eligible(), case .ready(let layout, let subjectChanges, _) = layoutState else {
+            cancelSchedule()
+            clearLayers()
+            return
+        }
+        switch clockSource {
+        case .detached:
+            cancelSchedule()
+            clearLayers()
+            return
+        case .avPlayer:
+            break
+        case .mpv(let ref):
+            guard ref.value != nil else { cancelSchedule(); clearLayers(); return }
+        }
         let now = position()
         lastPosition = now
         nextChange = .infinity
@@ -355,7 +461,7 @@ final class GiliGiliVideoOverlay: UIView {
     }
 
     fileprivate func frameTick() {
-        guard eligible(), playing, layout != nil else { refresh(); return }
+        guard eligible(), playing else { refresh(); return }
         let now = position()
         if now >= nextChange || now < lastPosition - 100 { refresh(); return }
         lastPosition = now
@@ -368,49 +474,60 @@ final class GiliGiliVideoOverlay: UIView {
     private func schedule(playing: Bool) {
         guard playing else { cancelSchedule(); return }
         if !moving.isEmpty {
-            if let boundary, let player { player.removeTimeObserver(boundary); self.boundary = nil; boundaryRevision += 1 }
-            boundaryTime = .infinity
-            if displayLink == nil {
-                let link = CADisplayLink(target: displayTarget, selector: #selector(GiliGiliOverlayDisplayTarget.tick(_:)))
-                link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
-                link.add(to: .main, forMode: .common)
-                displayLink = link
+            switch renderSchedule {
+            case .displayLink:
+                return
+            case .boundary(let player, let observer, _, _):
+                player.removeTimeObserver(observer)
+                boundaryRevision += 1
+            case .idle:
+                break
             }
+            let link = CADisplayLink(target: displayTarget, selector: #selector(GiliGiliOverlayDisplayTarget.tick(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            link.add(to: .main, forMode: .common)
+            renderSchedule = .displayLink(link)
         } else {
-            displayLink?.invalidate()
-            displayLink = nil
-            guard let player else { return }
-            guard nextChange.isFinite else {
-                if let boundary { player.removeTimeObserver(boundary); self.boundary = nil; boundaryRevision += 1 }
-                boundaryTime = .infinity
+            if case .displayLink(let link) = renderSchedule {
+                link.invalidate()
+                renderSchedule = .idle
+            }
+            guard case .avPlayer(let player, _, _) = clockSource, nextChange.isFinite else {
+                cancelSchedule()
                 return
             }
-            if boundary == nil || boundaryTime != nextChange {
-                if let boundary { player.removeTimeObserver(boundary) }
-                boundaryTime = nextChange
-                boundaryRevision += 1
-                let revision = boundaryRevision
-                let time = CMTime(seconds: nextChange / 1000, preferredTimescale: 60000)
-                boundary = player.addBoundaryTimeObserver(forTimes: [NSValue(time: time)], queue: .main) { [weak self, weak player] in
-                    Task { @MainActor in
-                        guard let self, let player, self.player === player, self.boundaryRevision == revision else { return }
-                        if let boundary = self.boundary { player.removeTimeObserver(boundary) }
-                        self.boundary = nil
-                        self.boundaryTime = .infinity
-                        self.refresh()
-                    }
+            if case .boundary(let boundPlayer, _, let boundTime, _) = renderSchedule,
+               boundPlayer === player && boundTime == nextChange {
+                return
+            }
+            cancelSchedule()
+            let revision = boundaryRevision
+            let time = CMTime(seconds: nextChange / 1000, preferredTimescale: 60000)
+            let observer = player.addBoundaryTimeObserver(forTimes: [NSValue(time: time)], queue: .main) { [weak self] in
+                Task { @MainActor in
+                    guard let self,
+                          case .boundary(let activePlayer, let activeObserver, _, let activeRevision) = self.renderSchedule,
+                          activeRevision == revision else { return }
+                    activePlayer.removeTimeObserver(activeObserver)
+                    self.renderSchedule = .idle
+                    self.refresh()
                 }
             }
+            renderSchedule = .boundary(player: player, observer: observer, time: nextChange, revision: revision)
         }
     }
 
     private func cancelSchedule() {
         boundaryRevision += 1
-        displayLink?.invalidate()
-        displayLink = nil
-        if let boundary, let player { player.removeTimeObserver(boundary) }
-        boundary = nil
-        boundaryTime = .infinity
+        switch renderSchedule {
+        case .idle:
+            break
+        case .displayLink(let link):
+            link.invalidate()
+        case .boundary(let player, let observer, _, _):
+            player.removeTimeObserver(observer)
+        }
+        renderSchedule = .idle
     }
 
     private func publishCaption(_ glyph: CGRect, margin: CGFloat) {

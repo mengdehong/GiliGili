@@ -15,7 +15,7 @@ use media_core::playback::SubtitlePolicy;
 use ui_kit::ui::{self, Palette, player};
 
 use crate::chrome::ControlPanel;
-use super::{DetailView, Playback, Selection, Subtitles, Track, TrackSource};
+use super::{DetailView, Selection, Subtitles, Track, TrackSource};
 
 const MENU_WIDTH: f32 = 252.;
 
@@ -83,10 +83,10 @@ impl DetailView {
 
     fn subtitle_options(&self, window: &Window, cx: &Context<Self>) -> Div {
         let palette = self.palette.player();
-        let status = match &self.playback {
-            Playback::Active { status, .. } => self.subtitles.status(status),
-            _ => None,
-        };
+        let status = self
+            .playback
+            .active()
+            .and_then(|active| self.subtitles.status(&active.status));
         let message = self
             .subtitles
             .notice

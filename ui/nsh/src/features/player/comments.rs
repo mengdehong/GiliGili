@@ -28,12 +28,12 @@ impl Player {
                 Menu::Comments(None),
                 Control::ALL.iter().position(|other| *other == c),
             );
-        } else if self.more_parent.get().is_some() {
+        } else if let Some(parent) = self.menu_parent_untracked() {
             self.triggers.pin();
-            self.open_more_tools();
+            self.open_more_tools_at(Some(parent));
         } else {
             self.triggers.pin();
-            self.menu.set(None);
+            self.set_surface(PlayerSurface::None);
             self.reveal();
         }
     }

@@ -330,3 +330,77 @@ fn only_stable_playback_rearms_route_refresh() {
     recovery.observe(&sample(Phase::Playing, 136), at(333));
     assert_eq!(recovery.advance(at(333)), Some(RecoveryStep::Refresh));
 }
+
+#[test]
+fn begin_seek_clears_previous_restarted_state_without_begin_poll() {
+    let mut stream = StreamState::new(false, true);
+    stream.observe(StreamEvent::Loaded);
+    stream.observe(StreamEvent::Restarted);
+    assert_eq!(stream.prepare(Duration::ZERO, false, || true), Ok(true));
+
+    let now = Instant::now();
+    stream.begin_seek(10., 1, now);
+    stream.observe(StreamEvent::Seeking);
+    stream.observe(StreamEvent::Restarted);
+    assert!(stream.should_report(false));
+
+    stream.begin_seek(25., 2, now + Duration::from_millis(50));
+    assert!(!stream.should_report(false));
+    let mut status = Status::default();
+    stream.update_status(
+        &mut status,
+        PositionSample {
+            position: Some(25.),
+            seeking: Some(false),
+            ..PositionSample::default()
+        },
+        now + Duration::from_millis(60),
+    );
+    assert_eq!(status.seek_revision, 0);
+    assert_eq!(status.confirmed_position, None);
+}
+
+#[test]
+fn reopen_resets_initial_progress_and_ignores_restarted_before_loaded() {
+    let mut stream = StreamState::new(true, true);
+    stream.observe(StreamEvent::Restarted);
+    assert!(stream.waiting_for_restart());
+    assert_eq!(stream.prepare(Duration::ZERO, true, || true), Ok(false));
+
+    stream.observe(StreamEvent::Loaded);
+    stream.observe(StreamEvent::Restarted);
+    assert_eq!(stream.prepare(Duration::ZERO, true, || true), Ok(true));
+    assert!(stream.waiting_for_progress());
+
+    assert_eq!(stream.reopen(true), None);
+    assert!(!stream.waiting_for_progress());
+    assert!(stream.waiting_for_restart());
+    assert!(!stream.ready());
+}
+
+#[test]
+fn suspend_pauses_stall_watch_without_discarding_retried_anchor() {
+    let mut stream = StreamState::new(true, true);
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    let mut status = Status {
+        phase: Phase::Playing,
+        confirmed_position: Some(Duration::from_secs(10)),
+        ..Status::default()
+    };
+
+    assert_eq!(stream.stalled_position(&status, at(0), None), Ok(None));
+    status.confirmed_position = None;
+    assert_eq!(
+        stream.stalled_position(&status, at(4), None),
+        Ok(Some(Duration::from_secs(10)))
+    );
+
+    stream.suspend();
+    assert_eq!(stream.stalled_position(&status, at(20), None), Ok(None));
+    assert_eq!(stream.stalled_position(&status, at(31), None), Ok(None));
+    assert_eq!(
+        stream.stalled_position(&status, at(32), None),
+        Err(StreamError::Timeout)
+    );
+}

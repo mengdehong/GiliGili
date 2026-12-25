@@ -51,7 +51,7 @@ use super::{
     finished::MAX_FINISHED_RECOMMENDATIONS, video_icon,
 };
 use crate::{
-    Playback, Progress, RelatedAction, SeasonEvent, episodes::SidebarRow, join_metadata,
+    Progress, RelatedAction, SeasonEvent, episodes::SidebarRow, join_metadata,
     pgc::SeasonRecommendations, timestamp,
 };
 
@@ -628,9 +628,10 @@ impl DetailView {
         {
             return;
         }
-        let Playback::Active { status, progress, .. } = &self.playback else {
+        let Some(active) = self.playback.active() else {
             return;
         };
+        let (status, progress) = (&active.status, &active.progress);
         if status.phase != Phase::Ended && !near_playback_end(status, progress) {
             return;
         }

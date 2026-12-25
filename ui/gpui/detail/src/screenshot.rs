@@ -6,7 +6,7 @@ use ui_core::{export::ScreenshotKind, services::CurrentSettings};
 use ui_kit::ui;
 use ui_kit::ui::player::frame::{ScreenshotCapture, save_screenshot};
 
-use super::{DetailView, Load, Playback, PlaybackKind};
+use super::{DetailView, Load, PlaybackKind};
 
 impl DetailView {
     pub(super) fn screenshot_button(&self, cx: &Context<Self>) -> Button {
@@ -27,15 +27,16 @@ impl DetailView {
             self.player_hint("截图失败，当前画面尚未就绪。", window, cx);
             return;
         };
-        let (player, position) = match &self.playback {
-            Playback::Active { player, status, .. } => {
+        let (player, position) = match self.playback.active() {
+            Some(active) => {
+                let status = &active.status;
                 let position = status.confirmed_position.or_else(|| {
                     (status.position.is_finite() && status.position >= 0.)
                         .then(|| Duration::from_secs_f64(status.position))
                 });
-                (Some(player.as_ref()), position)
+                (Some(active.player.as_ref()), position)
             }
-            _ => (None, None),
+            None => (None, None),
         };
         let playback_kind = self.playback_kind();
         let online = playback_kind.is_online();

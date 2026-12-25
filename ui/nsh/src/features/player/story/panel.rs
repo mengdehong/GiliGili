@@ -2,7 +2,9 @@ use super::*;
 
 impl Player {
     pub(in crate::features) fn showing_story(self) -> bool {
-        self.story.panel.with(Option::is_some) && !self.shell.in_pip.get()
+        self.surface.get() == PlayerSurface::Story
+            && self.story.panel.with(Option::is_some)
+            && !self.shell.in_pip.get()
     }
 
     pub(in crate::features) fn story_layer(
@@ -11,7 +13,7 @@ impl Player {
         close: impl Fn() + Copy + 'static,
     ) -> impl IntoElement {
         dynamic(move || {
-            if self.shell.in_pip.get() {
+            if self.shell.in_pip.get() || self.surface.get() != PlayerSurface::Story {
                 return None;
             }
             self.story

@@ -21,7 +21,7 @@ use ui_core::services::CurrentSettings;
 use ui_core::shortcuts::Shortcut;
 use ui_kit::ui::{self, player::statistics};
 
-use super::super::{FullscreenMode, Load, Playback, seek};
+use super::super::{FullscreenMode, Load, seek};
 use super::{ControlLayout, ControlPanel, DetailView};
 
 impl DetailView {
@@ -35,7 +35,7 @@ impl DetailView {
         if self.controls_locked(window) {
             return stage.into_any_element();
         }
-        let active = matches!(self.playback, Playback::Active { .. });
+        let active = self.playback.is_active();
         let video = !self.media.audio_only;
         let can_capture = video && self.frame.read(cx).current.is_some();
         let can_copy = self.share_position().is_some();
@@ -214,10 +214,7 @@ impl DetailView {
         cx: &Context<Self>,
     ) -> Div {
         statistics::Panel {
-            status: match &self.playback {
-                Playback::Active { status, .. } => Some(status),
-                _ => None,
-            },
+            status: self.playback.active().map(|active| active.status.as_ref()),
             media_id: self.statistics_media_id(),
             mode: Mode::vod(self.media.audio_only),
             rates: if self.media.audio_only {

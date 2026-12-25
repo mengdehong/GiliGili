@@ -47,7 +47,7 @@ fn dolby_vision_switches_mpv_targets_with_shared_hdr_output() {
             state.caps.range = Some(source);
             state.hdr = hdr;
             state.prepare_output(&mpv, [1920, 1080], supported).unwrap();
-            assert_eq!(state.presentation.range, expected);
+            assert_eq!(state.presentation().range, expected);
             if expected == VideoRange::Pq {
                 assert_eq!(target(), ["bt.2020", "pq", "1000"]);
             } else {
@@ -159,14 +159,14 @@ fn shader_failure_recovers_and_switches_while_paused() {
         "//!HOOK MAIN\n//!BIND HOOKED\nvec4 hook() { return syntax_error; }\n",
     )
     .unwrap();
-    renderer.super_resolution.shaders = Some(shaders);
+    renderer.super_resolution.mpv_shaders.shaders = Some(shaders);
     load(&mpv, file.path());
     draw(&mut renderer, [128, 128]);
-    assert_eq!(renderer.super_resolution.status.state, EnhancementState::Failed);
+    assert_eq!(renderer.super_resolution.status().state, EnhancementState::Failed);
     assert!(!renderer.super_resolution.active());
     renderer.set_super_resolution(SuperResolution::Anime4kS);
     draw(&mut renderer, [128, 128]);
-    assert_eq!(renderer.super_resolution.status.state, EnhancementState::Submitted);
+    assert_eq!(renderer.super_resolution.status().state, EnhancementState::Submitted);
     draw(&mut renderer, [64, 64]);
     assert_eq!(renderer.enhancement().state, EnhancementState::Submitted);
     assert!(matches!(renderer.enhancement().pipeline, Some(Pipeline::Anime4kRestore(_))));
@@ -351,8 +351,16 @@ fn benchmark_super_resolution() {
                     .unwrap();
                 }
                 submit(&mpv, &paths).unwrap();
-                renderer.super_resolution.shaders = Some(shaders);
-                renderer.super_resolution.submitted = Some(Pipeline::Preset(mode));
+                renderer.super_resolution.mpv_shaders.shaders = Some(shaders);
+                renderer.super_resolution.mpv_shaders.installed = Some(Pipeline::Preset(mode));
+                renderer.super_resolution.phase = EnhancementPhase::Active {
+                    selected: mode,
+                    mode: ActiveMode::Submitted {
+                        pipeline: Pipeline::Preset(mode),
+                        resource_size: None,
+                    },
+                    basic_only: false,
+                };
             }
             let mut samples = Vec::new();
             let mut mse = 0.;
@@ -421,11 +429,11 @@ fn corevideo_skips_redundant_bilinear_downgrades() {
         let mut state = SuperResolutionState::new(mode, true, false);
         state.caps.native_filters = true;
         state.downgrade();
-        assert_eq!(state.status.selected, Off);
+        assert_eq!(state.status().selected, Off);
         state.caps.native_filters = false;
         state.request(mode);
         state.downgrade();
-        assert_eq!(state.status.selected, Eco);
+        assert_eq!(state.status().selected, Eco);
     }
 }
 
@@ -435,21 +443,43 @@ fn general_hd_submits_only_the_requested_filters() {
     let mut state = SuperResolutionState::new(SuperResolution::ArtCnnC4F16, true, false);
     let caps = Capabilities { chroma: true, ..Default::default() };
     let pipeline = caps
-        .select(state.status.selected, Some([1920, 1080]), [1280, 720], 2048)
+        .select(state.status().selected, Some([1920, 1080]), [1280, 720], 2048)
         .1
         .unwrap();
     assert_eq!(stages(pipeline, false), &[DEBAND, CAS, CFL]);
     assert_eq!(stages(Pipeline::CasDeband, false), &[DEBAND, CAS]);
     assert_eq!(stages(Pipeline::Cas, true), &[CAS]);
-    state.apply(&mpv, Some(pipeline)).unwrap();
-    state.submitted = Some(pipeline);
+    state
+        .mpv_shaders
+        .sync(
+            &mpv,
+            Some(pipeline),
+            false,
+            #[cfg(not(target_os = "macos"))]
+            None,
+        )
+        .unwrap();
+    state.phase = EnhancementPhase::Active {
+        selected: SuperResolution::ArtCnnC4F16,
+        mode: ActiveMode::Submitted { pipeline, resource_size: Some([1920, 1080]) },
+        basic_only: false,
+    };
     state.fallback(&mpv, [1280, 720], 2048).unwrap();
-    assert_eq!(state.status.pipeline, Some(Pipeline::Cas));
+    assert_eq!(state.status().pipeline, Some(Pipeline::Cas));
     let paths = mpv.get_property::<String>("glsl-shaders").unwrap();
     assert!(paths.ends_with("CAS.glsl") && !paths.contains("Deband") && !paths.contains("CfL"));
     state.downgrade();
-    assert_eq!(state.status.selected, SuperResolution::Off);
-    state.apply(&mpv, None).unwrap();
+    assert_eq!(state.status().selected, SuperResolution::Off);
+    state
+        .mpv_shaders
+        .sync(
+            &mpv,
+            None,
+            false,
+            #[cfg(not(target_os = "macos"))]
+            None,
+        )
+        .unwrap();
     assert!(mpv.get_property::<String>("glsl-shaders").unwrap().is_empty());
 }
 
@@ -756,7 +786,7 @@ fn general_quality_falls_back_after_a_broken_stage_and_downgrades() {
     assert_eq!(mpv.get_property::<String>("cscale").unwrap(), original);
     let shaders = Shaders::new(&mpv).unwrap();
     let paths = shaders.paths(pipeline, renderer.super_resolution.compute).unwrap();
-    renderer.super_resolution.shaders = Some(shaders);
+    renderer.super_resolution.mpv_shaders.shaders = Some(shaders);
     fs::write(
         paths[0].to_str().unwrap(),
         "//!HOOK MAIN\n//!BIND HOOKED\nvec4 hook() { return syntax_error; }\n",
@@ -871,24 +901,180 @@ fn software_ten_bit_keeps_precision_in_corevideo() {
 
 #[test]
 fn preparation_needs_continuous_delivery_at_a_stable_size() {
-    let mut startup = Startup::default();
+    let mut prep = PreparationState::Idle;
     let start = Instant::now();
-    let pipeline = Pipeline::MetalArtCnn;
-    let size = [1920, 1080];
-    assert!(!startup.stable(pipeline, size));
+    let target = PrepTarget { pipeline: Pipeline::MetalArtCnn, size: [1920, 1080] };
+    assert_eq!(prep.poll_or_spawn(target, || Ok(None)).unwrap(), PrepOutcome::Pending);
+    assert!(matches!(prep, PreparationState::Stabilizing { target: t, .. } if t == target));
     for ms in [0, 100, 200, 300, 400, 900, 1000, 1100, 1200, 1300] {
-        startup.delivered(start + Duration::from_millis(ms), Some(30.));
-        assert!(!startup.stable(pipeline, size));
+        prep.delivered(start + Duration::from_millis(ms), Some(30.));
+        assert_eq!(prep.poll_or_spawn(target, || Ok(None)).unwrap(), PrepOutcome::Pending);
     }
-    startup.delivered(start + Duration::from_millis(1400), Some(30.));
-    assert!(startup.stable(pipeline, size));
-    assert!(!startup.stable(pipeline, [2560, 1440]));
-    assert!(!startup.stable(pipeline, size));
+    prep.delivered(start + Duration::from_millis(1400), Some(30.));
+    assert_eq!(prep.poll_or_spawn(target, || Ok(None)).unwrap(), PrepOutcome::Immediate);
+    assert!(matches!(prep, PreparationState::Idle));
+
+    let resized = PrepTarget { pipeline: Pipeline::MetalArtCnn, size: [2560, 1440] };
+    assert_eq!(prep.poll_or_spawn(resized, || Ok(None)).unwrap(), PrepOutcome::Pending);
+    assert_eq!(prep.poll_or_spawn(target, || Ok(None)).unwrap(), PrepOutcome::Pending);
     for ms in [1500, 2000] {
-        startup.delivered(start + Duration::from_millis(ms), Some(2.));
+        prep.delivered(start + Duration::from_millis(ms), Some(2.));
     }
-    assert!(startup.stable(pipeline, size));
-    assert!(!startup.stable(Pipeline::MetalFsrcnnx, size));
+    assert_eq!(prep.poll_or_spawn(target, || Ok(None)).unwrap(), PrepOutcome::Immediate);
+
+    let other = PrepTarget { pipeline: Pipeline::MetalFsrcnnx, size: [1920, 1080] };
+    assert_eq!(prep.poll_or_spawn(other, || Ok(None)).unwrap(), PrepOutcome::Pending);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn preparation_state_transitions_through_running_cancelling_and_ready() {
+    use std::sync::mpsc;
+
+    let mut prep = PreparationState::Idle;
+    let start = Instant::now();
+    let target_a = PrepTarget { pipeline: Pipeline::Preset(SuperResolution::Fsr), size: [1920, 1080] };
+    let target_b = PrepTarget { pipeline: Pipeline::Preset(SuperResolution::Anime4kS), size: [1920, 1080] };
+
+    assert_eq!(prep.poll_or_spawn(target_a, || unreachable!()).unwrap(), PrepOutcome::Pending);
+    for ms in [0, 100, 200, 300, 400, 500] {
+        prep.delivered(start + Duration::from_millis(ms), Some(30.));
+    }
+
+    let (gate_tx, gate_rx) = mpsc::channel::<()>();
+    let outcome = prep
+        .poll_or_spawn(target_a, || {
+            let handle = thread::spawn(move || {
+                let _ = gate_rx.recv();
+                let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+                Ok(Prepared { directory, paths: Vec::new() })
+            });
+            Ok(Some(handle))
+        })
+        .unwrap();
+    assert_eq!(outcome, PrepOutcome::Pending);
+    assert!(matches!(prep, PreparationState::Running { target, .. } if target == target_a));
+
+    assert_eq!(prep.poll_or_spawn(target_b, || unreachable!()).unwrap(), PrepOutcome::Pending);
+    assert!(matches!(prep, PreparationState::Cancelling { next: Some((target, _)), .. } if target == target_b));
+
+    for ms in [600, 700, 800, 900, 1000, 1100] {
+        prep.delivered(start + Duration::from_millis(ms), Some(30.));
+    }
+    drop(gate_tx);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut spawned_b = false;
+    while Instant::now() < deadline {
+        let outcome = prep
+            .poll_or_spawn(target_b, || {
+                spawned_b = true;
+                let handle = thread::spawn(move || {
+                    let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+                    Ok(Prepared { directory, paths: Vec::new() })
+                });
+                Ok(Some(handle))
+            })
+            .unwrap();
+        if spawned_b {
+            assert_eq!(outcome, PrepOutcome::Pending);
+            break;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(spawned_b);
+    assert!(matches!(prep, PreparationState::Running { target, .. } if target == target_b));
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let outcome = prep.poll_or_spawn(target_b, || unreachable!()).unwrap();
+        if outcome == PrepOutcome::Ready {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(matches!(prep, PreparationState::Ready { target, .. } if target == target_b));
+    assert!(prep.take_ready().is_some());
+    assert!(matches!(prep, PreparationState::Idle));
+}
+
+#[test]
+fn enhancement_phase_downgrade_and_request_maintain_consistent_status() {
+    let mut state = SuperResolutionState::new(SuperResolution::Anime4kM, true, false);
+    assert_eq!(state.status().state, EnhancementState::Pending);
+    assert_eq!(state.status().selected, SuperResolution::Anime4kM);
+    assert_eq!(state.status().pipeline, None);
+    assert!(!state.has_active_pipeline());
+
+    state.phase = EnhancementPhase::Active {
+        selected: SuperResolution::Anime4kM,
+        mode: ActiveMode::Submitted {
+            pipeline: Pipeline::Anime4kMCfl,
+            resource_size: Some([640, 360]),
+        },
+        basic_only: false,
+    };
+    assert_eq!(state.status().state, EnhancementState::Submitted);
+    assert_eq!(state.status().pipeline, Some(Pipeline::Anime4kMCfl));
+    assert!(state.active());
+
+    state.downgrade();
+    assert_eq!(state.status().state, EnhancementState::Pending);
+    assert_eq!(state.status().selected, SuperResolution::Anime4kS);
+    assert_eq!(state.status().requested, SuperResolution::Anime4kM);
+    assert_eq!(state.status().pipeline, None);
+    assert!(!state.active());
+    assert!(state.has_unapplied_change());
+
+    state.downgrade();
+    assert_eq!(state.status().state, EnhancementState::Off);
+    assert_eq!(state.status().selected, SuperResolution::Off);
+    assert_eq!(state.status().pipeline, None);
+    assert!(state.has_unapplied_change());
+
+    let unavailable = SuperResolutionState::new(SuperResolution::Fsr, false, false);
+    assert_eq!(unavailable.status().state, EnhancementState::Unavailable);
+    assert_eq!(unavailable.status().pipeline, None);
+}
+
+#[test]
+fn output_color_state_reconciles_after_partial_failure() {
+    use video_frame::{Presentation, VideoRange};
+
+    let mut color = OutputColorState::default();
+    let pq_presentation = Presentation { range: VideoRange::Pq, ..Default::default() };
+    let sdr_presentation = Presentation { range: VideoRange::Sdr, ..Default::default() };
+
+    let err = color
+        .apply_with(pq_presentation, FrameBackend::DmaBuf, |pq| {
+            assert!(pq);
+            Err("target-trc failed".into())
+        })
+        .unwrap_err();
+    assert!(err.contains("target-trc"));
+    assert_eq!(color.target, ColorTarget::Unknown);
+
+    let mut called = None;
+    let changed = color
+        .apply_with(sdr_presentation, FrameBackend::DmaBuf, |pq| {
+            called = Some(pq);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(called, Some(false));
+    assert!(changed);
+    assert_eq!(color.target, ColorTarget::Auto);
+
+    let mut called_again = false;
+    let changed_again = color
+        .apply_with(sdr_presentation, FrameBackend::DmaBuf, |_| {
+            called_again = true;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!called_again);
+    assert!(!changed_again);
 }
 
 #[cfg(target_os = "macos")]

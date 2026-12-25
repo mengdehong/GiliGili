@@ -18,7 +18,7 @@ use ui_kit::ui;
 
 use ui_core::format::{format_time, parse_time};
 
-use super::{DetailView, Playback, Status, chrome::ControlPanel};
+use super::{DetailView, Status, chrome::ControlPanel};
 
 pub(super) struct SeekInput {
     input: Entity<InputState>,
@@ -56,9 +56,10 @@ impl DetailView {
                 .label("跳转到时间")
                 .track_focus(&self.seek_input.trigger)
                 .on_click(cx.listener(|view, _, window, cx| {
-                    let Playback::Active { status, progress, .. } = &view.playback else {
+                    let Some(active) = view.playback.active() else {
                         return;
                     };
+                    let (status, progress) = (&active.status, &active.progress);
                     let current = format_time(progress.position(status.position));
                     view.control_menu.replace_content(ControlPanel::Seek);
                     view.seek_input.error = None;
@@ -128,9 +129,10 @@ impl DetailView {
     }
 
     fn submit_seek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Playback::Active { status, .. } = &self.playback else {
+        let Some(active) = self.playback.active() else {
             return;
         };
+        let status = &active.status;
         if !can_seek(status) || self.interaction_waiting() {
             return;
         }

@@ -15,7 +15,7 @@ use ui_kit::ui;
 use media_core::playback::{Phase, Start, Status};
 use media_output::Command;
 
-use super::{DetailView, Playback};
+use super::{DetailView, PlaybackSession};
 
 #[derive(Default)]
 pub(super) struct InteractiveState {
@@ -83,12 +83,11 @@ impl DetailView {
             Load::Ready(video) => video.start.as_ref().ok().and_then(|start| start.position.time()),
             _ => None,
         };
-        self.playback = Playback::Resolving(Start::default());
         window.focus(&self.focus, cx);
         let api = self.api.clone();
         let identity = ui_core::feed::BrowseIdentity::playback(cx);
         let mut owner = PlaybackWindow::new(window, cx);
-        self.interaction.request = Some(cx.spawn_in(window, async move |view, cx| {
+        let task = cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn_read(Priority::Playback, async move {
@@ -96,22 +95,20 @@ impl DetailView {
                 })
                 .await;
             owner.reattach(cx).await;
-            let _ = update_in_owner_window(&view, cx, |view, window, cx| {
-                view.interaction.request = None;
-                match result {
-                    Ok(scene) => {
-                        let bvid = scene.bvid().clone();
-                        view.interaction.current = Some(InteractiveNode::new(scene));
-                        view.play_media(bvid, cid, Start { position: start, paused: false }, window, cx);
-                    }
-                    Err(error) => {
-                        view.end_startup(media_core::playback::StartupStage::PlaybackFailed);
-                        view.playback = Playback::failed(error);
-                        cx.notify();
-                    }
+            let _ = update_in_owner_window(&view, cx, |view, window, cx| match result {
+                Ok(scene) => {
+                    let bvid = scene.bvid().clone();
+                    view.interaction.current = Some(InteractiveNode::new(scene));
+                    view.play_media(bvid, cid, Start { position: start, paused: false }, window, cx);
+                }
+                Err(error) => {
+                    view.end_startup(media_core::playback::StartupStage::PlaybackFailed);
+                    view.playback = PlaybackSession::failed(error);
+                    cx.notify();
                 }
             });
-        }));
+        });
+        self.playback = PlaybackSession::Resolving { start: Start::default(), _task: task };
         cx.notify();
     }
 
@@ -151,8 +148,8 @@ impl DetailView {
     }
 
     fn pause_interaction(&self) {
-        if let Playback::Active { player, .. } = &self.playback {
-            player.send(Command::SetPaused(true));
+        if let Some(active) = self.playback.active() {
+            active.player.send(Command::SetPaused(true));
         }
     }
 
@@ -234,12 +231,12 @@ impl DetailView {
         let prompt = current.prompt?;
         let question_index = prompt.question;
         let title = current.scene.prompt_title(prompt);
-        let countdown = match &self.playback {
-            Playback::Active { status, .. } if current.failure.is_none() => prompt
-                .remaining(status.position)
-                .map(|seconds| format!("剩余 {seconds} 秒")),
-            _ => None,
-        };
+        let countdown = self
+            .playback
+            .active()
+            .filter(|_| current.failure.is_none())
+            .and_then(|active| prompt.remaining(active.status.position))
+            .map(|seconds| format!("剩余 {seconds} 秒"));
         let retry = current
             .failure
             .as_ref()

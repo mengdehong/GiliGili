@@ -11,10 +11,7 @@ pub(super) enum Item {
 
 impl Player {
     pub(super) fn can_listen(self) -> bool {
-        self.shell.online_audio
-            && self
-                .catalog
-                .with(|c| c.as_ref().is_some_and(Playback::can_listen))
+        self.shell.online_audio && self.with_catalog(|c| c.is_some_and(Playback::can_listen))
     }
 
     pub(super) fn toggle_audio(self) {
@@ -27,8 +24,8 @@ impl Player {
     }
 
     fn stream_items(self, menu: Menu) -> Vec<(String, Item)> {
-        self.catalog.with(|c| {
-            let Some(playback) = c.as_ref() else {
+        self.with_catalog(|c| {
+            let Some(playback) = c else {
                 return vec![];
             };
             let mut items = vec![];
@@ -75,8 +72,8 @@ impl Player {
     }
 
     pub(super) fn stream_index(self, menu: Menu) -> usize {
-        let active = self.catalog.with(|c| {
-            let playback = c.as_ref()?;
+        let active = self.with_catalog(|c| {
+            let playback = c?;
             if menu == Menu::Audio || playback.audio_only() {
                 playback.audio_choice().map(Choice::Audio)
             } else {
@@ -106,11 +103,12 @@ impl Player {
         if !self.shell.background_audio || !self.audio_only() {
             return;
         }
-        if self
-            .status
-            .with_untracked(|s| s.background_audio || (s.audio_ready && s.playing))
+        if let Some(id) = self.session_id()
+            && self.with_native_untracked(|s| {
+                s.is_some_and(|s| s.background_audio || (s.audio_ready && s.playing))
+            })
         {
-            self.video.command("backgroundAudio", json!(self.id.get()));
+            self.video.command("backgroundAudio", json!(id));
         } else {
             self.message("开始播放音频后可开启后台播放");
         }
@@ -119,7 +117,7 @@ impl Player {
 
     pub(super) fn background_button(self) -> View {
         let ctx = self.shell.ui_ctx;
-        let active = computed(move || self.status.with(|s| s.background_audio));
+        let active = computed(move || self.with_native(|s| s.is_some_and(|s| s.background_audio)));
         let focused = move || self.tool.get() == Some(Tool::Background);
         kit::player_chrome::hud_chip(
             ctx,
@@ -166,7 +164,7 @@ impl Player {
         } else {
             "仅播放音频"
         };
-        let header = move || if self.full.get() { 64. } else { 54. };
+        let header = move || if self.is_fullscreen() { 64. } else { 54. };
         let space = move || (height.get() - header() - self.controls_height.get()).max(0.);
         let compact = computed(move || !tv && space() < 156.);
         let cover_width = move || {

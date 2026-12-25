@@ -114,7 +114,7 @@ impl Render for DetailView {
         }
         self.sync_player_sidebar(mode.is_some(), window, cx);
         self.sync_control_visibility(false, window, cx);
-        if !self.history_pending {
+        if !self.playback.is_history_deferred() {
             if !self.tools.load_secondary_content && matches!(self.detail, Load::Ready(_)) {
                 self.tools.load_secondary_content = !self.starting_video(cx);
             }
@@ -154,7 +154,7 @@ impl Render for DetailView {
 
 impl DetailView {
     fn ensure_recommendations(&mut self, access: ContentAccess, cx: &mut Context<Self>) {
-        if self.history_pending
+        if self.playback.is_history_deferred()
             || access == ContentAccess::Automatic && !self.tools.load_secondary_content
         {
             return;

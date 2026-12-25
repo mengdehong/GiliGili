@@ -1,33 +1,79 @@
 import Foundation
 
-/// AVAudioSession is process-wide. Keep at most one transition in flight
-/// and the last requested mode. Completions from a removed player must
-/// neither restart it nor deactivate the one that replaced it.
 @MainActor
 final class PlaybackAudio {
     enum Mode: Sendable { case ambient, movie }
     typealias Completed = @MainActor @Sendable (Bool) -> Void
     typealias Transition = (Mode?, Mode?, @escaping Completed) -> Void
 
+    private struct WeakOwner {
+        let id: ObjectIdentifier
+        weak var value: AnyObject?
+
+        init(_ object: AnyObject) {
+            id = ObjectIdentifier(object)
+            value = object
+        }
+
+        var isAlive: Bool { value != nil }
+    }
+
+    private struct ActiveSession {
+        let owner: WeakOwner
+        let mode: Mode
+    }
+
+    private struct DesiredActivation {
+        let owner: WeakOwner
+        let mode: Mode
+        let requestId: UInt64
+        let ready: (Bool) -> Void
+    }
+
+    private enum PendingIntent {
+        case activate(DesiredActivation)
+        case deactivate
+    }
+
+    private enum InFlightTransition {
+        case activate(DesiredActivation)
+        case deactivate(requestId: UInt64)
+
+        var requestId: UInt64 {
+            switch self {
+            case .activate(let request): return request.requestId
+            case .deactivate(let id): return id
+            }
+        }
+    }
+
+    private enum SessionState {
+        case inactive
+        case active(ActiveSession)
+        case transitioning(current: ActiveSession?, inFlight: InFlightTransition, pending: PendingIntent?)
+    }
+
     private let transition: Transition
-    private var active: Mode?
-    private var desired: Mode?
-    private weak var owner: AnyObject?
-    private var prepared: ((Bool) -> Void)?
-    private var changing = false
+    private var state: SessionState = .inactive
+    private var nextId: UInt64 = 0
 
     init(transition: @escaping Transition) {
         self.transition = transition
     }
 
-    /// True when the audio session is already active for `owner` (including
-    /// while switching between `.ambient` and `.movie` without deactivating).
     func isActive(for owner: AnyObject) -> Bool {
-        self.owner === owner && active != nil
+        let ownerId = ObjectIdentifier(owner)
+        switch state {
+        case .inactive:
+            return false
+        case .active(let session):
+            return session.owner.id == ownerId && session.owner.isAlive
+        case .transitioning(let current, _, _):
+            guard let current else { return false }
+            return current.owner.id == ownerId && current.owner.isAlive
+        }
     }
 
-    /// Classifies CoreAudio HAL POSIX 35 (`EAGAIN`) and AudioQueue output
-    /// startup failures so playback skips futile CDN/composition retries.
     nonisolated static func isAudioOutputError(_ error: NSError?) -> Bool {
         guard let root = error, root.domain != NSURLErrorDomain else { return false }
         var current: NSError? = root
@@ -48,51 +94,138 @@ final class PlaybackAudio {
         return false
     }
 
-    /// A true return value means playback can start now. Otherwise only
-    /// the most recent requester receives a completion on the main actor.
     func activate(_ owner: AnyObject, mixing: Bool, ready: @escaping (Bool) -> Void) -> Bool {
-        self.owner = owner
-        desired = mixing ? .ambient : .movie
-        if !changing && desired == active {
-            prepared = nil
-            return true
+        let mode: Mode = mixing ? .ambient : .movie
+        let weakOwner = WeakOwner(owner)
+        switch state {
+        case .inactive:
+            let request = DesiredActivation(owner: weakOwner, mode: mode, requestId: allocateRequestId(), ready: ready)
+            startActivation(request, previousMode: nil, current: nil)
+            return false
+        case .active(let session):
+            if session.mode == mode {
+                state = .active(ActiveSession(owner: weakOwner, mode: mode))
+                return true
+            }
+            let retainedCurrent: ActiveSession? = session.owner.id == weakOwner.id && session.owner.isAlive ? session : nil
+            let request = DesiredActivation(owner: weakOwner, mode: mode, requestId: allocateRequestId(), ready: ready)
+            startActivation(request, previousMode: session.mode, current: retainedCurrent)
+            return false
+        case .transitioning(let current, let inFlight, _):
+            let retainedCurrent: ActiveSession?
+            if let current, current.owner.id == weakOwner.id && current.owner.isAlive {
+                retainedCurrent = current
+            } else {
+                retainedCurrent = nil
+            }
+            let request = DesiredActivation(owner: weakOwner, mode: mode, requestId: allocateRequestId(), ready: ready)
+            state = .transitioning(current: retainedCurrent, inFlight: inFlight, pending: .activate(request))
+            return false
         }
-        prepared = ready
-        advance()
-        return false
     }
 
     func deactivate(_ owner: AnyObject) {
-        guard self.owner === owner else { return }
-        self.owner = nil
-        desired = nil
-        prepared = nil
-        advance()
+        let ownerId = ObjectIdentifier(owner)
+        switch state {
+        case .inactive:
+            return
+        case .active(let session):
+            guard session.owner.id == ownerId || !session.owner.isAlive else { return }
+            startDeactivation(previousMode: session.mode)
+        case .transitioning(let current, let inFlight, let pending):
+            switch pending {
+            case .activate(let queued):
+                guard queued.owner.id == ownerId || !queued.owner.isAlive else { return }
+                let nextCurrent = current?.owner.id == ownerId ? nil : current
+                state = .transitioning(current: nextCurrent, inFlight: inFlight, pending: .deactivate)
+            case .deactivate:
+                return
+            case nil:
+                switch inFlight {
+                case .activate(let activeRequest):
+                    guard activeRequest.owner.id == ownerId || !activeRequest.owner.isAlive else { return }
+                    let nextCurrent = current?.owner.id == ownerId ? nil : current
+                    state = .transitioning(current: nextCurrent, inFlight: inFlight, pending: .deactivate)
+                case .deactivate:
+                    return
+                }
+            }
+        }
     }
 
-    private func advance() {
-        guard !changing else { return }
-        if active == desired {
-            let ready = prepared
-            prepared = nil
-            ready?(true)
-            return
+    private func allocateRequestId() -> UInt64 {
+        nextId &+= 1
+        return nextId
+    }
+
+    private func startActivation(_ request: DesiredActivation, previousMode: Mode?, current: ActiveSession?) {
+        let requestId = request.requestId
+        state = .transitioning(current: current, inFlight: .activate(request), pending: nil)
+        transition(previousMode, request.mode) { [weak self] success in
+            self?.finishTransition(requestId: requestId, success: success)
         }
-        let next = desired
-        changing = true
-        transition(active, next) { [weak self] success in
-            guard let self else { return }
-            self.changing = false
-            self.active = success ? next : nil
-            if !success && self.desired == next {
-                let failed = self.prepared
-                self.prepared = nil
-                self.desired = nil
-                self.owner = nil
-                failed?(false)
+    }
+
+    private func startDeactivation(previousMode: Mode) {
+        let requestId = allocateRequestId()
+        state = .transitioning(current: nil, inFlight: .deactivate(requestId: requestId), pending: nil)
+        transition(previousMode, nil) { [weak self] success in
+            self?.finishTransition(requestId: requestId, success: success)
+        }
+    }
+
+    private func finishTransition(requestId: UInt64, success: Bool) {
+        guard case .transitioning(_, let inFlight, let pending) = state,
+              inFlight.requestId == requestId else { return }
+        let achievedMode: Mode?
+        switch inFlight {
+        case .activate(let request):
+            achievedMode = success ? request.mode : nil
+        case .deactivate:
+            achievedMode = nil
+        }
+
+        switch pending {
+        case .activate(let queued):
+            guard queued.owner.isAlive else {
+                if let achievedMode {
+                    startDeactivation(previousMode: achievedMode)
+                } else {
+                    state = .inactive
+                }
                 return
             }
-            self.advance()
+            if let achievedMode, achievedMode == queued.mode {
+                state = .active(ActiveSession(owner: queued.owner, mode: achievedMode))
+                queued.ready(true)
+            } else {
+                startActivation(queued, previousMode: achievedMode, current: nil)
+            }
+        case .deactivate:
+            if let achievedMode {
+                startDeactivation(previousMode: achievedMode)
+            } else {
+                state = .inactive
+            }
+        case nil:
+            switch inFlight {
+            case .activate(let request):
+                if success {
+                    if request.owner.isAlive {
+                        state = .active(ActiveSession(owner: request.owner, mode: request.mode))
+                        request.ready(true)
+                    } else {
+                        startDeactivation(previousMode: request.mode)
+                    }
+                } else {
+                    state = .inactive
+                    if request.owner.isAlive {
+                        request.ready(false)
+                    }
+                }
+            case .deactivate:
+                state = .inactive
+            }
         }
     }
 }

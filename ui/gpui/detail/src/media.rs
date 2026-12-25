@@ -53,7 +53,10 @@ use media_core::{
 };
 use media_output::Command;
 
-use super::{DetailView, Load, Playback, VideoFrame, chrome::ControlPanel};
+use super::{
+    ActiveVisibility, DeferredResume, DetailView, Load, PlaybackSession, VideoFrame,
+    chrome::ControlPanel,
+};
 
 pub(super) enum ResolvedPlayback {
     Local(Box<LocalMedia>),
@@ -269,16 +272,22 @@ impl DetailView {
         self.media_prefs.anime_repair.clone_from(&prefs.anime_repair);
         self.media_prefs.enhancement = prefs.enhancement;
         self.media_prefs.hdr = prefs.hdr;
-        if let Playback::Active { player, .. } = &self.playback {
+        if let Some(active) = self.playback.active() {
             let mode = self.super_resolution(cx);
             if previous != mode {
-                player.send(Command::Video(VideoCommand::SetSuperResolution(mode)));
+                active
+                    .player
+                    .send(Command::Video(VideoCommand::SetSuperResolution(mode)));
             }
             if previous_interpolation != prefs.interpolation {
-                player.send(Command::Video(VideoCommand::SetInterpolation(prefs.interpolation)));
+                active
+                    .player
+                    .send(Command::Video(VideoCommand::SetInterpolation(prefs.interpolation)));
             }
             if previous_hdr != prefs.hdr {
-                player.send(Command::Video(VideoCommand::SetHdrOutput(prefs.hdr)));
+                active
+                    .player
+                    .send(Command::Video(VideoCommand::SetHdrOutput(prefs.hdr)));
             }
         }
         cx.notify();
@@ -364,9 +373,11 @@ impl DetailView {
 
     fn apply_volume_change(&mut self, change: VolumeChange, cx: &mut Context<Self>) {
         if let Some(level) = change.level {
-            if let Playback::Active { player, media_track, .. } = &self.playback {
-                player.send(Command::SetVolume(level));
-                media_track.update_menu_controls(|controls| controls.muted = level == 0);
+            if let Some(active) = self.playback.active() {
+                active.player.send(Command::SetVolume(level));
+                active
+                    .media_track
+                    .update_menu_controls(|controls| controls.muted = level == 0);
             }
             if change.mute_changed {
                 self.sync_subtitles(cx);
@@ -382,58 +393,72 @@ impl DetailView {
     }
 
     pub fn playing_vod(&self) -> bool {
-        matches!(&self.playback, Playback::Active { status, .. }
-            if status.duration > 0. && matches!(status.phase, Phase::Playing | Phase::Buffering))
+        self.playback.active().is_some_and(|active| {
+            active.status.duration > 0.
+                && matches!(active.status.phase, Phase::Playing | Phase::Buffering)
+        })
     }
 
     pub fn pause_for_timer(&mut self, cx: &mut Context<Self>) {
-        self.play_on_load = false;
-        self.return_playback = None;
-        if matches!(self.playback, Playback::Idle | Playback::Resolving(_)) {
-            self.end_startup(media_core::playback::StartupStage::PlaybackCancelled);
-        }
-        self.paused_while_hidden = false;
         match &mut self.playback {
-            Playback::Active { player, initial, status, .. } => {
-                player.send(Command::SetPaused(true));
-                if status.phase == Phase::Loading {
-                    initial.paused = true;
+            PlaybackSession::Active { active, visibility } => {
+                *visibility = ActiveVisibility::Normal;
+                active.player.send(Command::SetPaused(true));
+                if active.status.phase == Phase::Loading {
+                    active.initial.paused = true;
                 }
             }
-            Playback::Resolving(_) => {
-                self.playback_request.take();
-                self.playback = Playback::Idle;
+            PlaybackSession::Resolving { .. } => {
+                self.playback = PlaybackSession::Idle;
+                self.end_startup(media_core::playback::StartupStage::PlaybackCancelled);
                 self.fullscreen.on_start.cancel();
                 self.clear_timeline(cx);
                 cx.notify();
             }
-            _ => {}
+            PlaybackSession::Idle
+            | PlaybackSession::PendingAutoplay
+            | PlaybackSession::PendingRestart(_) => {
+                self.playback = PlaybackSession::Idle;
+                self.end_startup(media_core::playback::StartupStage::PlaybackCancelled);
+            }
+            PlaybackSession::HistoryDeferred { resume, .. } => {
+                *resume = DeferredResume::Idle;
+                self.end_startup(media_core::playback::StartupStage::PlaybackCancelled);
+            }
+            PlaybackSession::SuspendedHot { .. } | PlaybackSession::Failed { .. } => {}
         }
     }
 
     pub(super) fn selection_start(&self) -> Option<media_core::playback::Start> {
-        let (status, initial, checkpoint, progress) = match &self.playback {
-            Playback::Active { status, initial, checkpoint, progress, .. } => {
-                (status, initial, checkpoint, progress)
+        let (active, paused_while_hidden) = match &self.playback {
+            PlaybackSession::Active { active, visibility } => {
+                (active, *visibility == ActiveVisibility::AutoPausedWhileHidden)
             }
-            Playback::Failed { retry, .. } => return *retry,
-            _ => return None,
+            PlaybackSession::Failed { retry, .. } => return *retry,
+            PlaybackSession::Idle
+            | PlaybackSession::PendingAutoplay
+            | PlaybackSession::PendingRestart(_)
+            | PlaybackSession::HistoryDeferred { .. }
+            | PlaybackSession::Resolving { .. }
+            | PlaybackSession::SuspendedHot { .. } => return None,
         };
-        Some(if status.phase == Phase::Loading {
-            *initial
+        Some(if active.status.phase == Phase::Loading {
+            active.initial
         } else {
-            let position = match progress {
+            let position = match active.progress {
                 super::Progress::Seeking { position, .. } | super::Progress::Dragging(position) => {
-                    Duration::try_from_secs_f64(*position).ok()
+                    Duration::try_from_secs_f64(position).ok()
                 }
-                super::Progress::Following => status
+                super::Progress::Following => active
+                    .status
                     .confirmed_position
-                    .or_else(|| checkpoint.position())
-                    .or(initial.position),
+                    .or_else(|| active.checkpoint.position())
+                    .or(active.initial.position),
             };
             media_core::playback::Start {
                 position,
-                paused: self.paused_while_hidden || matches!(status.phase, Phase::Paused | Phase::Ended),
+                paused: paused_while_hidden
+                    || matches!(active.status.phase, Phase::Paused | Phase::Ended),
             }
         })
     }
@@ -487,7 +512,7 @@ impl DetailView {
                 Ok(media) => Source::Local(media),
                 Err(error) => {
                     self.hold_frame(window, cx);
-                    self.playback = Playback::Failed {
+                    self.playback = PlaybackSession::Failed {
                         error: RequestError::Retryable(format!("无法读取缓存媒体。{error}")),
                         retry: Some(start),
                     };
@@ -584,7 +609,8 @@ impl DetailView {
     }
 
     fn active_streams(&self) -> Option<&SelectedStreams> {
-        matches!(self.playback, Playback::Active { .. })
+        self.playback
+            .is_active()
             .then_some(self.media.streams.as_ref())
             .flatten()
     }
@@ -822,10 +848,8 @@ impl DetailView {
     }
 
     fn current_cdn(&self) -> Option<&str> {
-        let Playback::Active { status, .. } = &self.playback else {
-            return None;
-        };
-        ui::cdn::playing_cdn(status, false)
+        let active = self.playback.active()?;
+        ui::cdn::playing_cdn(&active.status, false)
     }
 
     pub(super) fn stream_kind(&self) -> Option<&'static str> {
@@ -926,22 +950,22 @@ impl DetailView {
     fn switch_track(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.cancel_player_input(cx);
         let audio = self.media.audio_only;
-        let Playback::Active { player, status, media_track, .. } = &mut self.playback else {
+        let Some(active) = self.playback.active_mut() else {
             return false;
         };
-        if !matches!(status.phase, Phase::Playing | Phase::Paused | Phase::Buffering)
-            || status.info.as_ref().is_none_or(|info| info.audio.is_none())
-            || !player.switch_audio_only(audio)
+        if !matches!(active.status.phase, Phase::Playing | Phase::Paused | Phase::Buffering)
+            || active.status.info.as_ref().is_none_or(|info| info.audio.is_none())
+            || !active.player.switch_audio_only(audio)
         {
             return false;
         }
-        media_track.set_vod_mode(audio);
-        let position = status.confirmed_position.unwrap_or_default();
+        active.media_track.set_vod_mode(audio);
+        let position = active.status.confirmed_position.unwrap_or_default();
         if audio {
             self.frame.update(cx, |frame, cx| frame.clear(Some(window), cx));
             self.danmaku.release_overlay(cx);
         } else {
-            VideoFrame::bind_display(&self.frame, player.as_ref(), window, cx);
+            VideoFrame::bind_display(&self.frame, active.player.as_ref(), window, cx);
             if self.playback_kind().supports_danmaku_controls() {
                 self.start_danmaku(position, cx);
             }
@@ -966,7 +990,9 @@ impl DetailView {
                 self.toggle_theater(window, cx);
             }
         }
-        if self.media.audio_only && matches!(self.playback, Playback::Idle) {
+        if self.media.audio_only
+            && (self.playback.is_inactive_unstarted() || self.playback.is_history_deferred())
+        {
             self.play(window, cx);
         } else if !self.switch_track(window, cx) {
             self.restart_selection(None, window, cx);
@@ -1127,10 +1153,11 @@ impl DetailView {
     }
 
     fn super_resolution_options(&self, cx: &Context<Self>) -> Div {
-        let status = match &self.playback {
-            Playback::Active { status, .. } if status.phase != Phase::Loading => Some(status),
-            _ => None,
-        };
+        let status = self
+            .playback
+            .active()
+            .filter(|active| active.status.phase != Phase::Loading)
+            .map(|active| active.status.as_ref());
         let available = status.is_none_or(|s| s.supports_super_resolution);
         let note = if !available {
             Some("当前不可用".into())
@@ -1163,8 +1190,8 @@ impl DetailView {
                 })
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.media.super_resolution = preset;
-                    if let Playback::Active { player, .. } = &view.playback {
-                        player.send(Command::Video(VideoCommand::SetSuperResolution(
+                    if let Some(active) = view.playback.active() {
+                        active.player.send(Command::Video(VideoCommand::SetSuperResolution(
                             view.super_resolution(cx),
                         )));
                     }

@@ -32,11 +32,72 @@ public final class ListeningService extends Service {
     private static final String TICKET = "ticket";
     private static final int NOTIFICATION = 2;
     static final long PAUSE_GRACE_MS = 60_000;
+    enum State {
+        IDLE,
+        STARTING,
+        FOREGROUND_PLAYING,
+        FOREGROUND_PAUSED_GRACE,
+        STOPPED;
+
+        boolean isForeground() {
+            return switch (this) {
+                case FOREGROUND_PLAYING, FOREGROUND_PAUSED_GRACE -> true;
+                case IDLE, STARTING, STOPPED -> false;
+            };
+        }
+
+        boolean isOpen() {
+            return switch (this) {
+                case STARTING, FOREGROUND_PLAYING, FOREGROUND_PAUSED_GRACE -> true;
+                case IDLE, STOPPED -> false;
+            };
+        }
+    }
+
+    enum Event {
+        START_REQUESTED,
+        START_FAILED,
+        PROMOTED_PLAYING,
+        PROMOTED_PAUSED,
+        PLAYBACK_PLAYING,
+        PLAYBACK_PAUSED,
+        STOP
+    }
+
+    static State nextState(State current, Event event) {
+        return switch (event) {
+            case START_REQUESTED -> switch (current) {
+                case IDLE -> State.STARTING;
+                case STARTING, FOREGROUND_PLAYING, FOREGROUND_PAUSED_GRACE, STOPPED -> current;
+            };
+            case START_FAILED -> switch (current) {
+                case IDLE, STARTING -> State.STOPPED;
+                case FOREGROUND_PLAYING, FOREGROUND_PAUSED_GRACE, STOPPED -> current;
+            };
+            case PROMOTED_PLAYING -> switch (current) {
+                case STARTING -> State.FOREGROUND_PLAYING;
+                case IDLE, FOREGROUND_PLAYING, FOREGROUND_PAUSED_GRACE, STOPPED -> current;
+            };
+            case PROMOTED_PAUSED -> switch (current) {
+                case STARTING -> State.FOREGROUND_PAUSED_GRACE;
+                case IDLE, FOREGROUND_PLAYING, FOREGROUND_PAUSED_GRACE, STOPPED -> current;
+            };
+            case PLAYBACK_PLAYING -> switch (current) {
+                case FOREGROUND_PAUSED_GRACE -> State.FOREGROUND_PLAYING;
+                case IDLE, STARTING, FOREGROUND_PLAYING, STOPPED -> current;
+            };
+            case PLAYBACK_PAUSED -> switch (current) {
+                case FOREGROUND_PLAYING -> State.FOREGROUND_PAUSED_GRACE;
+                case IDLE, STARTING, FOREGROUND_PAUSED_GRACE, STOPPED -> current;
+            };
+            case STOP -> State.STOPPED;
+        };
+    }
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable expire = () -> end(false);
     private Session current;
     private int lastStart;
-    private boolean requested;
 
     public static boolean supported(Context context) {
         int mode = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_TYPE_MASK;
@@ -50,6 +111,7 @@ public final class ListeningService extends Service {
         final Player player;
         final SystemPlayback system;
         final boolean local;
+        private State state = State.IDLE;
         private ListeningService service;
 
         Session(long id, VideoSurface owner, Player player, SystemPlayback system, boolean local) {
@@ -60,26 +122,34 @@ public final class ListeningService extends Service {
             this.local = local;
         }
 
+        State state() { return state; }
+
+        void transition(Event event) {
+            state = nextState(state, event);
+        }
+
         boolean start(Application application) {
+            if (state != State.IDLE) return false;
             try {
-                // Issued only by a resumed Activity. A normal start can
-                // be cancelled before dispatch. startForegroundService
-                // would require promotion even after the track is gone.
-                return application.startService(new Intent(application, ListeningService.class)
+                boolean accepted = application.startService(new Intent(application, ListeningService.class)
                         .putExtra(TICKET, id)) != null;
+                transition(accepted ? Event.START_REQUESTED : Event.START_FAILED);
+                return accepted;
             } catch (RuntimeException denied) {
+                transition(Event.START_FAILED);
                 return false;
             }
         }
 
-        boolean active() { return service != null; }
+        boolean active() { return state.isForeground(); }
 
         void update() {
-            if (service != null) service.refresh();
+            if (service != null && state.isForeground()) service.refresh();
         }
 
         void close() {
             if (service != null) service.detach(true);
+            else transition(Event.STOP);
         }
     }
 
@@ -101,8 +171,9 @@ public final class ListeningService extends Service {
             return START_NOT_STICKY;
         }
         if (current == next) return START_NOT_STICKY;
-        if (current != null || !next.owner.canStartListening(next)) {
+        if (current != null || next.state() != State.STARTING || !next.owner.canStartListening(next)) {
             if (current == null) stopSelfResult(startId);
+            next.transition(Event.START_FAILED);
             next.owner.listeningStopped(next, true);
             return START_NOT_STICKY;
         }
@@ -111,12 +182,13 @@ public final class ListeningService extends Service {
             NotificationManager manager = getSystemService(NotificationManager.class);
             manager.createNotificationChannel(new NotificationChannel(CHANNEL, "后台播放",
                     NotificationManager.IMPORTANCE_LOW));
-            requested = VideoSurface.playRequested(next.player);
+            boolean playing = VideoSurface.playRequested(next.player);
+            next.transition(playing ? Event.PROMOTED_PLAYING : Event.PROMOTED_PAUSED);
             startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
             next.service = this;
             if (next.player instanceof MpvPlayer mpv) mpv.background(true);
             else ((ExoPlayer) next.player).setWakeMode(next.local ? C.WAKE_MODE_LOCAL : C.WAKE_MODE_NETWORK);
-            if (!requested) handler.postDelayed(expire, PAUSE_GRACE_MS);
+            if (next.state() == State.FOREGROUND_PAUSED_GRACE) handler.postDelayed(expire, PAUSE_GRACE_MS);
             next.owner.listeningStarted(next);
         } catch (RuntimeException denied) {
             end(true);
@@ -124,8 +196,6 @@ public final class ListeningService extends Service {
         return START_NOT_STICKY;
     }
 
-    // On Android 13+ the system can also derive these controls from the
-    // platform MediaSession. Keep both paths tied to the same identity.
     private PendingIntent control(String action) {
         Intent intent = new Intent(this, ListeningService.class).setAction(action)
                 .setIdentifier(Long.toString(current.id)).putExtra(TICKET, current.id);
@@ -134,6 +204,7 @@ public final class ListeningService extends Service {
     }
 
     private Notification notification() {
+        boolean playing = current.state() == State.FOREGROUND_PLAYING;
         PendingIntent open = PendingIntent.getActivity(this, 0,
                 new Intent(this, MainActivity.class).setAction(Intent.ACTION_MAIN)
                         .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP),
@@ -147,15 +218,15 @@ public final class ListeningService extends Service {
                 .setCategory(Notification.CATEGORY_TRANSPORT)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setOnlyAlertOnce(true)
-                .setOngoing(requested)
+                .setOngoing(playing)
                 .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
                 .setDeleteIntent(control("stop"))
                 .setStyle(new Notification.MediaStyle().setMediaSession(current.system.token())
                         .setShowActionsInCompactView(0, 1))
                 .addAction(new Notification.Action.Builder(
-                        android.graphics.drawable.Icon.createWithResource(this, requested
+                        android.graphics.drawable.Icon.createWithResource(this, playing
                                 ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play),
-                        requested ? "暂停" : "播放", control(requested ? "pause" : "play")).build())
+                        playing ? "暂停" : "播放", control(playing ? "pause" : "play")).build())
                 .addAction(new Notification.Action.Builder(
                         android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_delete),
                         "停止", control("stop")).build())
@@ -163,11 +234,17 @@ public final class ListeningService extends Service {
     }
 
     private void refresh() {
+        if (current == null || !current.state().isForeground()) return;
         boolean play = VideoSurface.playRequested(current.player);
-        if (requested == play) return;
-        requested = play;
+        State before = current.state();
+        current.transition(play ? Event.PLAYBACK_PLAYING : Event.PLAYBACK_PAUSED);
+        State after = current.state();
+        if (before == after) return;
         handler.removeCallbacks(expire);
-        if (!play) handler.postDelayed(expire, PAUSE_GRACE_MS);
+        switch (after) {
+            case FOREGROUND_PAUSED_GRACE -> handler.postDelayed(expire, PAUSE_GRACE_MS);
+            case FOREGROUND_PLAYING, IDLE, STARTING, STOPPED -> {}
+        }
         try {
             getSystemService(NotificationManager.class).notify(NOTIFICATION, notification());
         } catch (RuntimeException denied) {
@@ -180,6 +257,7 @@ public final class ListeningService extends Service {
         current = null;
         handler.removeCallbacks(expire);
         previous.service = null;
+        previous.transition(Event.STOP);
         if (previous.player instanceof MpvPlayer mpv) mpv.background(false);
         else ((ExoPlayer) previous.player).setWakeMode(C.WAKE_MODE_NONE);
         previous.system.setActivity(null);

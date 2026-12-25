@@ -25,7 +25,7 @@ use ui_nsh_widgets::{
 pub(super) struct Chat {
     pub enabled: Signal<bool>,
     pub room: Signal<Option<NonZeroU64>>,
-    pub reading: Signal<bool>,
+    overlay: Signal<LiveOverlay>,
     status: Signal<String>,
     rows: Signal<Vec<Arc<Row>>>,
     highlights: Signal<Vec<Arc<Highlight>>>,
@@ -59,11 +59,11 @@ pub(super) struct Chat {
 }
 
 impl Chat {
-    pub fn new(shell: Shell) -> Self {
+    pub fn new(shell: Shell, overlay: Signal<LiveOverlay>) -> Self {
         let chat = Self {
             enabled: signal(!shell.tv),
             room: signal(None),
-            reading: signal(false),
+            overlay,
             status: signal(String::new()),
             rows: signal(Vec::new()),
             highlights: signal(Vec::new()),
@@ -112,7 +112,9 @@ impl Chat {
     fn connect(self, shell: Shell, room: Option<NonZeroU64>) {
         self.read.cancel();
         self.expiry.cancel();
-        self.reading.set(false);
+        if self.overlay.get_untracked() == LiveOverlay::ChatTranscript {
+            self.overlay.set(LiveOverlay::None);
+        }
         self.rows.set(vec![]);
         self.highlights.set(vec![]);
         self.status.set("等待直播消息…".into());
@@ -206,15 +208,14 @@ impl Chat {
 
     pub fn open(self) {
         self.focus.set(0);
-        self.reading.set(true);
     }
 
-    pub fn key(self, key: &str) {
+    pub fn key(self, key: &str, close: impl FnOnce()) {
         let step = step_key(key, false);
         let index = self.focus.get_untracked();
         let last = self.length.get().saturating_sub(1);
         let next = match step {
-            "back" | "left" | "ok" => return self.reading.set(false),
+            "back" | "left" | "ok" => return close(),
             "up" => index.saturating_sub(1),
             "down" => (index + 1).min(last),
             "pageUp" => index.saturating_sub(5),
@@ -226,7 +227,12 @@ impl Chat {
             .scroll_to_index(next as u32, Percentage(0.5), px(0.), false);
     }
 
-    pub fn preview(self, ctx: Memo<UiContext>, controls: Signal<bool>) -> View {
+    pub fn preview(
+        self,
+        ctx: Memo<UiContext>,
+        controls: Signal<bool>,
+        on_open: impl Fn() + Copy + 'static,
+    ) -> View {
         let line = move |offset| {
             let row = move || {
                 self.rows
@@ -295,7 +301,7 @@ impl Chat {
             .p(px(tokens::space::SM + 2.))
             .gap(px(tokens::space::XS + 1.))
             .rounded(px(tokens::radius::MD))
-            .on_press(move || self.open())
+            .on_press(on_open)
             .child(when(
                 move || !self.status.get().is_empty(),
                 move || {
@@ -325,11 +331,10 @@ impl Chat {
             .child(line(0))
     }
 
-    pub fn transcript(self, ctx: Memo<UiContext>) -> View {
+    pub fn transcript(self, ctx: Memo<UiContext>, close: impl Fn() + Copy + 'static) -> View {
         let items = self.rows.get_untracked();
         let n = items.len();
         self.length.replace(n);
-        let close = move || self.reading.set(false);
         let rows = stored(items);
         let config = SheetConfig::new("live-transcript", "最近消息")
             .with_subtitle("已暂停滚动")
@@ -771,7 +776,7 @@ impl Chat {
             name,
             avatar,
             space: self.anchor_id.get(),
-            status: if r.loading.get() {
+            status: if r.is_loading() {
                 "连接中"
             } else if self.room.get().is_some() {
                 "直播中"
@@ -843,7 +848,8 @@ impl Chat {
                 status: if !self.enabled.get() {
                     "直播消息已关闭".into()
                 } else if self.room.get().is_none() {
-                    r.error.get().unwrap_or_else(|| "正在连接直播间…".into())
+                    r.error_message()
+                        .unwrap_or_else(|| "正在连接直播间…".into())
                 } else {
                     self.status.get()
                 },

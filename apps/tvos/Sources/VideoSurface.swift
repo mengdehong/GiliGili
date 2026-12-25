@@ -784,9 +784,9 @@ final class GiliGiliVideoSurface: UIView {
         overlay.attach(nil, mpv: mpv)
         updateOverlay()
         let started = mpv.start(source: source, server: prep.relay, base: base, candidate: selected,
-                                position: position, speed: speed, volume: muted ? 0 : volume) { [weak self] in
+                                position: position, speed: speed, volume: muted ? 0 : volume) { [weak self] event in
             guard let self else { return }
-            self.receivePlayback(token: token)
+            self.receivePlayback(token: token, event: event)
         }
         guard started else { retryWithAVPlayer(); return }
         applyPlayback()
@@ -925,13 +925,13 @@ final class GiliGiliVideoSurface: UIView {
         }
     }
 
-    private func receivePlayback(token: Int) {
+    private func receivePlayback(token: Int, event: MpvPlayback.PollEvent) {
         guard case .active(.mpv(let session)) = state,
               session.token == token,
               generation == token,
               let source else { return }
         let mpv = session.mpv
-        if mpv.phase == "failed" || (!source.live && mpv.duration > 0 && !source.acceptsDuration(Double(mpv.duration) / 1000)) {
+        if mpv.phase == .failed || (!source.live && mpv.duration > 0 && !source.acceptsDuration(Double(mpv.duration) / 1000)) {
             retryWithAVPlayer()
             return
         }
@@ -942,13 +942,23 @@ final class GiliGiliVideoSurface: UIView {
             session.watchdog = nil
         }
         if mpv.duration > 0 { duration = mpv.duration }
-        if mpv.phase == "ended" {
+        let isBuffering: Bool
+        switch mpv.phase {
+        case .ended:
             session.runState = .ended
             desiredPlaying = false
             updateAudio()
+            isBuffering = false
+        case .buffering:
+            isBuffering = true
+        case .playing, .paused:
+            isBuffering = false
+        case .failed:
+            retryWithAVPlayer()
+            return
         }
-        updateStallWatchdog(waiting: !session.runState.isEnded && mpv.phase == "buffering" && session.firstFrame.isRendered)
-        if mpv.resized { setNeedsLayout() }
+        updateStallWatchdog(waiting: !session.runState.isEnded && isBuffering && session.firstFrame.isRendered)
+        if event.resized { setNeedsLayout() }
         overlay.clockChanged()
         emitStatus()
     }
@@ -1141,7 +1151,7 @@ final class GiliGiliVideoSurface: UIView {
             guard session.token == token, case .running(let heldSpeed, _) = session.runState else { return }
             session.runState = .running(heldSpeed: heldSpeed, stallWatchdog: nil)
             guard desiredPlaying, currentPosition() <= before + 250 else { return }
-            if session.mpv.phase == "buffering" { retryWithAVPlayer() }
+            if session.mpv.phase == .buffering { retryWithAVPlayer() }
         case .active(.avPlayer(let session)):
             guard session.token == token, case .running(let heldSpeed, _) = session.runState else { return }
             session.runState = .running(heldSpeed: heldSpeed, stallWatchdog: nil)
@@ -1446,8 +1456,20 @@ final class GiliGiliVideoSurface: UIView {
             data["droppedFrames"] = mpv.facts["droppedFrames"]
             data["speed"] = Double(mpv.speed)
             data["bufferedMs"] = (mpv.facts["bufferEnd"] as? NSNumber)?.int64Value ?? 0
-            data["phase"] = ended ? "ended" : !firstFrame.isRendered ? "loading" :
-                mpv.seeking || mpv.phase == "buffering" ? "buffering" : "ready"
+            if ended {
+                data["phase"] = "ended"
+            } else if !firstFrame.isRendered {
+                data["phase"] = "loading"
+            } else if mpv.seeking {
+                data["phase"] = "buffering"
+            } else {
+                switch mpv.phase {
+                case .buffering: data["phase"] = "buffering"
+                case .playing, .paused: data["phase"] = "ready"
+                case .ended: data["phase"] = "ended"
+                case .failed: data["phase"] = "loading"
+                }
+            }
         case .active(.avPlayer(let session)):
             let item = session.player.currentItem
             let ended = session.runState.isEnded

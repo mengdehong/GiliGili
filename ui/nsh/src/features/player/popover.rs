@@ -10,7 +10,6 @@ pub(super) struct Triggers {
     pub(super) more: ElementRef,
     pub(super) hover: Stored<Option<Tool>>,
     pub(super) parent: Stored<usize>,
-    pub(super) settings: Signal<bool>,
     pub(super) feedback: Signal<&'static str>,
     pub(super) saving: Signal<bool>,
     pub(super) save: Task,
@@ -24,7 +23,6 @@ impl Triggers {
             more: element_ref(),
             hover: stored(None),
             parent: stored(0),
-            settings: signal(false),
             feedback: signal(""),
             saving: signal(false),
             save: Task::new(),
@@ -53,17 +51,17 @@ impl Triggers {
 
 impl Player {
     pub(super) fn use_popover(self) -> bool {
-        (self.shell.tv || !self.full.get()) && self.can_anchor()
+        (self.shell.tv || !self.is_fullscreen()) && self.can_anchor()
     }
 
     fn can_anchor(self) -> bool {
         self.shell.family == UiFamily::LargeScreen
             && self.width.get() >= COMPACT_WIDTH
-            && (!self.shell.tv || self.full.get())
+            && (!self.shell.tv || self.is_fullscreen())
     }
 
     pub(super) fn popover_tool(self, menu: Menu) -> Option<Tool> {
-        if !self.shell.tv && self.use_popover() && self.more_parent.get().is_some() {
+        if !self.shell.tv && self.use_popover() && self.menu_parent_untracked().is_some() {
             return Some(Tool::More);
         }
         let tool = self.menu_tool(menu)?;
@@ -104,7 +102,7 @@ impl Player {
                     return;
                 }
                 self.triggers.leave.cancel();
-                if let Some(active) = self.menu.get_untracked() {
+                if let Some(active) = self.active_menu_untracked() {
                     if self.popover_tool(active) == Some(tool)
                         || self.triggers.hover.get().is_none()
                     {
@@ -119,7 +117,7 @@ impl Player {
                 } else {
                     self.show_menu(menu);
                 }
-                if self.menu.get_untracked().is_none() {
+                if self.active_menu_untracked().is_none() {
                     self.triggers.pin();
                 }
             })
@@ -135,10 +133,13 @@ impl Player {
             self.triggers.leave.start(async move {
                 timer(Duration::from_millis(260)).await;
                 if self.triggers.hover.get() == Some(tool)
-                    && self.menu.get_untracked().and_then(|m| self.popover_tool(m)) == Some(tool)
+                    && self
+                        .active_menu_untracked()
+                        .and_then(|m| self.popover_tool(m))
+                        == Some(tool)
                 {
                     self.triggers.hover.replace(None);
-                    self.menu.set(None);
+                    self.set_surface(PlayerSurface::None);
                     self.reveal();
                 }
             });

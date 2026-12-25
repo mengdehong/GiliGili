@@ -3,51 +3,74 @@
 use super::*;
 use std::time::Duration;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LockState {
+    Unlocked,
+    Locked { hint_visible: bool },
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct ControlLock {
-    pub active: Signal<bool>,
-    shown: Signal<bool>,
+    state: Signal<LockState>,
     hide: Task,
 }
 
 impl ControlLock {
     pub fn new(locked: bool) -> Self {
         Self {
-            active: signal(locked),
-            shown: signal(false),
+            state: signal(if locked {
+                LockState::Locked {
+                    hint_visible: false,
+                }
+            } else {
+                LockState::Unlocked
+            }),
             hide: Task::new(),
         }
     }
 
     pub fn set(self, locked: bool) {
         self.hide.cancel();
-        self.shown.set(false);
-        self.active.set(locked);
         if locked {
+            self.state.set(LockState::Locked {
+                hint_visible: false,
+            });
             self.reveal();
+        } else {
+            self.state.set(LockState::Unlocked);
         }
     }
 
     pub fn reveal(self) {
-        if !self.active.get_untracked() || self.shown.get_untracked() {
-            return;
+        match self.state.get_untracked() {
+            LockState::Unlocked | LockState::Locked { hint_visible: true } => return,
+            LockState::Locked {
+                hint_visible: false,
+            } => {}
         }
-        self.shown.set(true);
+        self.state.set(LockState::Locked { hint_visible: true });
         self.hide.start(async move {
             timer(Duration::from_secs(3)).await;
-            self.shown.set(false);
+            if matches!(
+                self.state.get_untracked(),
+                LockState::Locked { hint_visible: true }
+            ) {
+                self.state.set(LockState::Locked {
+                    hint_visible: false,
+                });
+            }
         });
     }
 
     pub fn intercept(self, key: &str, unlock: impl FnOnce()) -> bool {
-        if !self.active.get_untracked() {
-            return false;
-        }
+        let hint_visible = match self.state.get_untracked() {
+            LockState::Unlocked => return false,
+            LockState::Locked { hint_visible } => hint_visible,
+        };
         match key {
-            // Preserve platform transport events and the remote play/pause key.
             "play" | "pause" | "toggle" => return false,
             "back" => unlock(),
-            "ok" if self.shown.get_untracked() => unlock(),
+            "ok" if hint_visible => unlock(),
             _ => self.reveal(),
         }
         true
@@ -75,12 +98,15 @@ impl ControlLock {
                     })
                     .on_wheel(move |_: &WheelEvent| self.reveal()),
             )
-            .child(when(self.shown, move || {
-                ui_nsh_widgets::player::unlock_button(ctx, move || {
-                    shell.note_touch_input();
-                    unlock();
-                })
-            }))
+            .child(when(
+                move || matches!(self.state.get(), LockState::Locked { hint_visible: true }),
+                move || {
+                    ui_nsh_widgets::player::unlock_button(ctx, move || {
+                        shell.note_touch_input();
+                        unlock();
+                    })
+                },
+            ))
     }
 }
 

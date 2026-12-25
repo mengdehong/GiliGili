@@ -10,7 +10,7 @@ use ui_kit::ui::player::{MiniPlayerToggle, frame::render_frame};
 
 use ui_kit::ui::{player, theme::player as color};
 
-use super::{DetailView, Playback};
+use super::DetailView;
 
 const INSET: Pixels = px(12.);
 
@@ -95,9 +95,8 @@ impl DetailView {
         {
             return None;
         }
-        let Playback::Active { player, status, .. } = &self.playback else {
-            return None;
-        };
+        let active = self.playback.active()?;
+        let (player, status) = (&active.player, &active.status);
         let playback = self.mini_player_toggle()?;
         let viewport = size(px(width), self.scroll.bounds().size.height);
         let width = (viewport.width * 0.48)

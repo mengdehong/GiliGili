@@ -65,22 +65,87 @@ impl AudioMeter {
     }
 }
 
-struct GainFade {
-    gain: f64,
-    level: f64,
-    last: Option<Instant>,
+#[derive(Default)]
+enum FadeState {
+    #[default]
+    Disabled,
+    Silent { gain: f64 },
+    Audible { gain: f64 },
+    Ramping { gain: f64, level: f64, last: Option<Instant> },
 }
 
-impl GainFade {
-    fn advance(&mut self, now: Instant, paused: bool) -> f64 {
-        let elapsed = self
-            .last
-            .replace(now)
-            .map_or(0., |last| now.duration_since(last).as_secs_f64());
-        let step = elapsed / 0.15;
-        self.level = (self.level + if paused { -step } else { step }).clamp(0., 1.);
-        (self.gain + 20. * self.level.log10()).max(-96.)
+impl FadeState {
+    fn is_audible(&self) -> bool {
+        match self {
+            Self::Disabled | Self::Silent { .. } => false,
+            Self::Audible { .. } => true,
+            Self::Ramping { level, .. } => *level > 0.,
+        }
     }
+
+    fn pause_ramp(&mut self) {
+        match self {
+            Self::Disabled | Self::Silent { .. } | Self::Audible { .. } => {}
+            Self::Ramping { last, .. } => *last = None,
+        }
+    }
+
+    fn plan_step(&self, now: Instant, fading_out: bool) -> Option<(Self, f64, bool)> {
+        let (gain, level, last) = match *self {
+            Self::Disabled => return None,
+            Self::Silent { .. } if fading_out => return None,
+            Self::Audible { .. } if !fading_out => return None,
+            Self::Silent { gain } => (gain, 0., None),
+            Self::Audible { gain } => (gain, 1., None),
+            Self::Ramping { gain, level, last } => (gain, level, last),
+        };
+        let elapsed = last.map_or(0., |previous| now.duration_since(previous).as_secs_f64());
+        let step = elapsed / 0.15;
+        let next_level = (level + if fading_out { -step } else { step }).clamp(0., 1.);
+        let db = (gain + 20. * next_level.log10()).max(-96.);
+        let goal = if fading_out { 0. } else { 1. };
+        if next_level == goal {
+            let next = if fading_out {
+                Self::Silent { gain }
+            } else {
+                Self::Audible { gain }
+            };
+            Some((next, db, true))
+        } else {
+            Some((Self::Ramping { gain, level: next_level, last: Some(now) }, db, false))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum UserPause {
+    #[default]
+    Playing,
+    Paused,
+}
+
+impl UserPause {
+    fn from_bool(paused: bool) -> Self {
+        if paused {
+            Self::Paused
+        } else {
+            Self::Playing
+        }
+    }
+
+    fn is_paused(self) -> bool {
+        match self {
+            Self::Playing => false,
+            Self::Paused => true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PauseEffect {
+    Held,
+    Playing,
+    Paused,
 }
 
 #[derive(Default)]
@@ -96,6 +161,35 @@ impl CacheCap {
         match self {
             Self::Suspended(_) => true,
             Self::Uncapped | Self::Preload(_) => false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct PauseGate {
+    user: UserPause,
+    startup_hold: bool,
+    cache: CacheCap,
+}
+
+impl PauseGate {
+    fn effect(&self) -> PauseEffect {
+        match (self.startup_hold, &self.cache, self.user) {
+            (true, _, _) | (false, CacheCap::Suspended(_), _) => PauseEffect::Held,
+            (false, CacheCap::Uncapped | CacheCap::Preload(_), UserPause::Playing) => {
+                PauseEffect::Playing
+            }
+            (false, CacheCap::Uncapped | CacheCap::Preload(_), UserPause::Paused) => {
+                PauseEffect::Paused
+            }
+        }
+    }
+
+    fn release_preload(&mut self, target: &impl PauseTarget) {
+        match std::mem::take(&mut self.cache) {
+            CacheCap::Uncapped => {}
+            CacheCap::Preload(cache) => cache.restore(target),
+            CacheCap::Suspended(cache) => self.cache = CacheCap::Suspended(cache),
         }
     }
 }
@@ -122,26 +216,28 @@ impl PauseTarget for Mpv {
 
 #[derive(Default)]
 pub struct PlaybackPause {
-    fade: Option<GainFade>,
-    pub(super) paused: bool,
-    startup_hold: bool,
-    cache: CacheCap,
+    fade: FadeState,
+    gate: PauseGate,
 }
 
 impl PlaybackPause {
+    pub(super) fn is_paused(&self) -> bool {
+        self.gate.user.is_paused()
+    }
+
     pub(super) fn restore_cache(&self, mpv: &Mpv) {
         self.restore_cache_with(mpv);
     }
 
     fn restore_cache_with(&self, target: &impl PauseTarget) {
-        match &self.cache {
+        match &self.gate.cache {
             CacheCap::Uncapped => {}
             CacheCap::Preload(cache) | CacheCap::Suspended(cache) => cache.restore(target),
         }
     }
 
     pub(super) fn is_suspended(&self) -> bool {
-        self.cache.is_suspended()
+        self.gate.cache.is_suspended()
     }
 
     pub fn new(mpv: &Mpv, paused: bool, initial_read_ahead: Option<Duration>) -> Self {
@@ -157,7 +253,14 @@ impl PlaybackPause {
             Some(limit) => CacheCap::Preload(CacheReadAhead::limit(target, limit)),
             None => CacheCap::Uncapped,
         };
-        Self { paused, cache, ..Self::default() }
+        Self {
+            fade: FadeState::Disabled,
+            gate: PauseGate {
+                user: UserPause::from_bool(paused),
+                startup_hold: false,
+                cache,
+            },
+        }
     }
 
     pub fn begin_fade(&mut self, mpv: &Mpv, gain: f64, seamless: bool) {
@@ -169,11 +272,11 @@ impl PlaybackPause {
             .set_f64("volume-gain", if seamless { gain } else { -96. })
             .is_ok()
         {
-            self.fade = Some(GainFade {
-                gain,
-                level: if seamless { 1. } else { 0. },
-                last: None,
-            });
+            self.fade = if seamless {
+                FadeState::Audible { gain }
+            } else {
+                FadeState::Silent { gain }
+            };
         }
     }
 
@@ -187,21 +290,25 @@ impl PlaybackPause {
         ready: bool,
         now: Instant,
     ) -> libmpv2::Result<Option<Instant>> {
-        let Some(fade) = &mut self.fade else {
+        if !ready {
+            self.fade.pause_ramp();
+            return Ok(None);
+        }
+        let fading_out = match self.gate.effect() {
+            PauseEffect::Held => {
+                self.fade.pause_ramp();
+                return Ok(None);
+            }
+            PauseEffect::Playing => false,
+            PauseEffect::Paused => true,
+        };
+        let Some((next, db, finished)) = self.fade.plan_step(now, fading_out) else {
             return Ok(None);
         };
-        if !ready || self.startup_hold || self.cache.is_suspended() {
-            fade.last = None;
-            return Ok(None);
-        }
-        let goal = if self.paused { 0. } else { 1. };
-        if fade.level == goal {
-            return Ok(None);
-        }
-        target.set_f64("volume-gain", fade.advance(now, self.paused))?;
-        if fade.level == goal {
-            fade.last = None;
-            if self.paused {
+        target.set_f64("volume-gain", db)?;
+        self.fade = next;
+        if finished {
+            if fading_out {
                 target.set_bool("pause", true)?;
             }
             return Ok(None);
@@ -214,27 +321,25 @@ impl PlaybackPause {
     }
 
     fn set_paused_with(&mut self, target: &impl PauseTarget, paused: bool) -> libmpv2::Result<()> {
-        self.paused = paused;
+        self.gate.user = UserPause::from_bool(paused);
         self.apply_with(target)
     }
 
     fn apply_with(&mut self, target: &impl PauseTarget) -> libmpv2::Result<()> {
-        let paused = self.paused || self.startup_hold || self.is_suspended();
-        if !paused {
-            match std::mem::take(&mut self.cache) {
-                CacheCap::Uncapped => {}
-                CacheCap::Preload(cache) => cache.restore(target),
-                CacheCap::Suspended(cache) => self.cache = CacheCap::Suspended(cache),
+        match self.gate.effect() {
+            PauseEffect::Held => target.set_bool("pause", true),
+            PauseEffect::Playing => {
+                self.gate.release_preload(target);
+                target.set_bool("pause", false)
+            }
+            PauseEffect::Paused => {
+                if self.fade.is_audible() {
+                    Ok(())
+                } else {
+                    target.set_bool("pause", true)
+                }
             }
         }
-        if self.paused
-            && !self.startup_hold
-            && !self.is_suspended()
-            && self.fade.as_ref().is_some_and(|fade| fade.level > 0.)
-        {
-            return Ok(());
-        }
-        target.set_bool("pause", paused)
     }
 
     pub fn suspend(&mut self, mpv: &Mpv) -> libmpv2::Result<bool> {
@@ -242,22 +347,22 @@ impl PlaybackPause {
     }
 
     fn suspend_with(&mut self, target: &impl PauseTarget) -> libmpv2::Result<bool> {
-        match std::mem::take(&mut self.cache) {
+        match std::mem::take(&mut self.gate.cache) {
             CacheCap::Suspended(cache) => {
-                self.cache = CacheCap::Suspended(cache);
+                self.gate.cache = CacheCap::Suspended(cache);
                 Ok(false)
             }
             CacheCap::Preload(cache) => {
                 if let Err(error) = target.set_bool("pause", true) {
-                    self.cache = CacheCap::Preload(cache);
+                    self.gate.cache = CacheCap::Preload(cache);
                     return Err(error);
                 }
-                self.cache = CacheCap::Suspended(cache.tighten(target, Duration::ZERO));
+                self.gate.cache = CacheCap::Suspended(cache.tighten(target, Duration::ZERO));
                 Ok(true)
             }
             CacheCap::Uncapped => {
                 target.set_bool("pause", true)?;
-                self.cache = CacheCap::Suspended(CacheReadAhead::limit(target, Duration::ZERO));
+                self.gate.cache = CacheCap::Suspended(CacheReadAhead::limit(target, Duration::ZERO));
                 Ok(true)
             }
         }
@@ -268,11 +373,11 @@ impl PlaybackPause {
     }
 
     fn resume_with(&mut self, target: &impl PauseTarget, paused: bool) -> libmpv2::Result<()> {
-        match std::mem::take(&mut self.cache) {
+        match std::mem::take(&mut self.gate.cache) {
             CacheCap::Suspended(cache) => cache.restore(target),
-            other @ (CacheCap::Uncapped | CacheCap::Preload(_)) => self.cache = other,
+            other @ (CacheCap::Uncapped | CacheCap::Preload(_)) => self.gate.cache = other,
         }
-        self.paused = paused;
+        self.gate.user = UserPause::from_bool(paused);
         self.apply_with(target)
     }
 
@@ -281,8 +386,8 @@ impl PlaybackPause {
     }
 
     fn set_startup_hold_with(&mut self, target: &impl PauseTarget, held: bool) -> libmpv2::Result<()> {
-        if self.startup_hold != held {
-            self.startup_hold = held;
+        if self.gate.startup_hold != held {
+            self.gate.startup_hold = held;
             self.apply_with(target)?;
         }
         Ok(())
@@ -465,5 +570,41 @@ mod tests {
         *mpv.fail_pause.borrow_mut() = false;
         pause.set_startup_hold_with(&mpv, false).unwrap();
         assert_eq!(mpv.state(), (37.0, 2.0, false));
+    }
+
+    #[test]
+    fn fade_ramp_delays_pause_until_silent_and_pauses_while_held() {
+        let mpv = FakeMpv::new(37.0, 2.0, false);
+        let mut pause = PlaybackPause::new_with(&mpv, false, None);
+        pause.begin_fade_with(&mpv, -4.0, false);
+        assert_eq!(mpv.floats.borrow()["volume-gain"], -96.0);
+
+        let t0 = Instant::now();
+        assert!(pause.tick_with(&mpv, false, t0).unwrap().is_none());
+        assert!(pause.tick_with(&mpv, true, t0).unwrap().is_some());
+        let t1 = t0 + Duration::from_millis(160);
+        assert!(pause.tick_with(&mpv, true, t1).unwrap().is_none());
+        assert_eq!(mpv.floats.borrow()["volume-gain"], -4.0);
+
+        pause.set_paused_with(&mpv, true).unwrap();
+        assert!(!mpv.state().2);
+        assert!(pause.tick_with(&mpv, true, t1).unwrap().is_some());
+
+        pause.suspend_with(&mpv).unwrap();
+        assert!(mpv.state().2);
+        assert!(pause.tick_with(&mpv, true, t1 + Duration::from_millis(200)).unwrap().is_none());
+
+        pause.resume_with(&mpv, true).unwrap();
+        let t2 = t1 + Duration::from_millis(300);
+        assert!(pause.tick_with(&mpv, true, t2).unwrap().is_some());
+        assert_eq!(mpv.floats.borrow()["volume-gain"], -4.0);
+        assert!(
+            pause
+                .tick_with(&mpv, true, t2 + Duration::from_millis(160))
+                .unwrap()
+                .is_none()
+        );
+        assert!(mpv.state().2);
+        assert!(mpv.floats.borrow()["volume-gain"] <= -90.0);
     }
 }

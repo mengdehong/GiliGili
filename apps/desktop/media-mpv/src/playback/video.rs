@@ -364,7 +364,7 @@ impl VideoOutput for DesktopVideo<'_, '_> {
         if let Some(renderer) = self.renderer.as_mut().filter(|_| !self.audio_only) {
             let sr = &mut renderer.super_resolution;
             let fps = target_fps(current, &self.geometry.pacer);
-            if !playing || sr.status.pipeline.is_none() || current.speed != status.speed {
+            if !playing || !sr.has_active_pipeline() || current.speed != status.speed {
                 sr.monitor = Default::default();
             } else if sr.monitor.overloaded(observed_at, &current.stats, fps) {
                 sr.downgrade();
@@ -389,7 +389,7 @@ impl VideoOutput for DesktopVideo<'_, '_> {
         let requested = self
             .renderer
             .take()
-            .map_or(self.output.super_resolution, |r| r.super_resolution.status.requested);
+            .map_or(self.output.super_resolution, |r| r.super_resolution.requested());
         let mut renderer = Renderer::software(self.mpv, self.output.hardware, requested)?;
         renderer.set_wake(Some(self.wake.clone()));
         *self.renderer = Some(renderer);

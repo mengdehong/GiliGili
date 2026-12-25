@@ -20,7 +20,7 @@ use gpui_kit::{
 use super::{DanmakuPreferences, Fetch, Id, SegmentRequest};
 use ui_core::snapshot::Load;
 use crate::{
-    DetailView, Phase, Playback, Progress,
+    DetailView, Phase, Progress,
     chrome::{ControlLayout, ControlPanel},
     episodes::SidebarTab,
     timestamp,
@@ -342,9 +342,11 @@ impl DetailView {
     }
 
     pub(super) fn danmaku_position(&self) -> Option<Duration> {
-        let Playback::Active { status, progress: Progress::Following, .. } = &self.playback else {
-            return None;
-        };
+        let active = self
+            .playback
+            .active()
+            .filter(|active| matches!(active.progress, Progress::Following))?;
+        let status = &active.status;
         status.confirmed_position
     }
 
@@ -352,8 +354,8 @@ impl DetailView {
         if let Some(Load::Ready(index)) = &self.danmaku.index {
             return Some(index.segments.max(1));
         }
-        if let Playback::Active { status, .. } = &self.playback
-            && let Ok(duration) = Duration::try_from_secs_f64(status.duration)
+        if let Some(active) = self.playback.active()
+            && let Ok(duration) = Duration::try_from_secs_f64(active.status.duration)
             && !duration.is_zero()
         {
             return Some(segment_index(duration.saturating_sub(Duration::from_millis(1))));
@@ -960,8 +962,9 @@ impl DetailView {
     }
 
     pub(super) fn hovered_danmaku(&self, id: Id, cx: &App) -> Option<&Danmaku> {
-        if !matches!(&self.playback, Playback::Active { status, progress, .. }
-            if status.phase != Phase::Ended && !matches!(progress, Progress::Seeking { .. }))
+        if !self.playback.active().is_some_and(|active| {
+            active.status.phase != Phase::Ended && !matches!(active.progress, Progress::Seeking { .. })
+        })
             || !self.danmaku.prefs.enabled
             || !self.danmaku.prefs.hover_actions
             || !self.danmaku.overlay.read(cx).is_hovering(id)

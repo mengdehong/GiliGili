@@ -54,10 +54,12 @@ impl Playlist {
 }
 
 impl Intent {
-    fn for_move(action: &Move, status: &Status) -> Self {
+    fn for_move(action: &Move, session: &SessionState) -> Self {
         match action {
             Move::Select(_) => Self::Play,
-            Move::Next | Move::Previous if status.requested || status.playing => Self::Play,
+            Move::Next | Move::Previous if session.is_requested() || session.is_playing() => {
+                Self::Play
+            }
             Move::Next | Move::Previous => Self::Pause,
         }
     }
@@ -161,7 +163,9 @@ impl Player {
     }
 
     pub(in crate::features) fn step(self, action: Move) {
-        let intent = self.status.with_untracked(|s| Intent::for_move(&action, s));
+        let intent = self
+            .session
+            .with_untracked(|s| Intent::for_move(&action, s));
         if self.playlist.queued() {
             if let Some(target) = self.playlist.change(action) {
                 self.transfer_to(target, intent);
@@ -323,12 +327,12 @@ impl Player {
         self.persist();
         self.playlist.transfer.replace(Some(Transfer {
             state: self.checkpoint(),
-            full: self.full.get_untracked(),
-            locked: self.lock.active.get_untracked(),
+            full: self.is_fullscreen_untracked(),
+            locked: self.is_locked_untracked(),
             intent,
             pause_by: self.shell.sleep.deadline(),
         }));
-        self.id.replace(0);
+        self.session.set(SessionState::Idle);
         self.stall.cancel();
         self.video.command("pause", Value::Null);
         self.replace.with(|replace| replace(target));
@@ -341,14 +345,29 @@ mod tests {
 
     #[test]
     fn skip_preserves_pause_and_buffering_while_selection_starts_playback() {
-        let mut status = Status::default();
-        assert_eq!(Intent::for_move(&Move::Previous, &status), Intent::Pause);
-        assert_eq!(Intent::for_move(&Move::Next, &status), Intent::Pause);
-        assert_eq!(Intent::for_move(&Move::Select(2), &status), Intent::Play);
-        status.requested = true;
-        assert_eq!(Intent::for_move(&Move::Next, &status), Intent::Play);
-        status.requested = false;
-        status.playing = true;
-        assert_eq!(Intent::for_move(&Move::Previous, &status), Intent::Play);
+        let idle = SessionState::Idle;
+        assert_eq!(Intent::for_move(&Move::Previous, &idle), Intent::Pause);
+        assert_eq!(Intent::for_move(&Move::Next, &idle), Intent::Pause);
+        assert_eq!(Intent::for_move(&Move::Select(2), &idle), Intent::Play);
+        let mut native = NativeStatus::from(RawStatus::default());
+        native.requested = true;
+        let active = SessionState::Active {
+            session_id: 1,
+            clip: Clip::from(NonZeroU32::MIN),
+            catalog: None,
+            native: native.clone(),
+            pending_seek: None,
+        };
+        assert_eq!(Intent::for_move(&Move::Next, &active), Intent::Play);
+        native.requested = false;
+        native.playing = true;
+        let playing = SessionState::Active {
+            session_id: 1,
+            clip: Clip::from(NonZeroU32::MIN),
+            catalog: None,
+            native,
+            pending_seek: None,
+        };
+        assert_eq!(Intent::for_move(&Move::Previous, &playing), Intent::Play);
     }
 }

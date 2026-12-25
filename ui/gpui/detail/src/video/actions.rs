@@ -287,7 +287,7 @@ enum Feedback {
 
 impl DetailView {
     pub fn video_account_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.history_pending {
+        if self.playback.is_history_deferred() {
             return;
         }
         self.refresh_season_follow(false, cx);

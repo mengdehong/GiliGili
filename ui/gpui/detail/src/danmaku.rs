@@ -31,7 +31,7 @@ use ui_kit::ui::player::danmaku::{
     Cue, Occurrence, Overlay, Style, Timeline, VideoInteraction, VideoMask, VideoOverlay,
 };
 
-use super::{DetailView, Phase, Playback, Progress, Status};
+use super::{DetailView, Phase, Progress, Status};
 use compose::Composer;
 use mask::Mask;
 use panel::List;
@@ -430,8 +430,9 @@ impl DetailView {
         self.danmaku.video.as_ref().is_some_and(|video| video.cid == cid)
             && !self.danmaku.cues.is_empty()
             && !self.frame.read(cx).waiting_for_first_paint()
-            && matches!(&self.playback, Playback::Active { status, .. }
-                if status.phase == Phase::Playing && status.position >= 0.25)
+            && self.playback.active().is_some_and(|active| {
+                active.status.phase == Phase::Playing && active.status.position >= 0.25
+            })
     }
 
     pub(super) fn cloud_rules_changed(&mut self, cx: &mut Context<Self>) {
@@ -609,9 +610,10 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Playback::Active { status, .. } = &self.playback else {
+        let Some(active) = self.playback.active() else {
             return false;
         };
+        let status = &active.status;
         let clock = status.danmaku_clock;
         let page = self.danmaku.timeline_page;
         self.update_danmaku(cx);
@@ -625,10 +627,12 @@ impl DetailView {
         if self.media.audio_only || !self.danmaku.prefs.enabled || self.danmaku.has_closed_danmaku() {
             return;
         }
-        if let Playback::Active { status, progress: Progress::Following, .. } = &self.playback
-            && let Some(position) = status.confirmed_position
+        if let Some(active) = self.playback.active()
+            && matches!(active.progress, Progress::Following)
+            && let Some(position) = active.status.confirmed_position
         {
-            self.danmaku_at(position, Duration::try_from_secs_f64(status.duration).ok(), cx);
+            let duration = Duration::try_from_secs_f64(active.status.duration).ok();
+            self.danmaku_at(position, duration, cx);
         }
     }
 
@@ -773,7 +777,10 @@ impl DetailView {
                     let target = seconds as f64;
                     if !view.controls_locked(window)
                         && view.hovered_danmaku(id, cx).is_some()
-                        && matches!(&view.playback, Playback::Active { status, .. } if target < status.duration)
+                        && view
+                            .playback
+                            .active()
+                            .is_some_and(|active| target < active.status.duration)
                     {
                         view.pending_stage_click = None;
                         view.seek_to(target);

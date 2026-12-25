@@ -317,7 +317,7 @@ impl Details {
                         true
                     }
                     Shortcut::VideoDetails => {
-                        self.player.theater.set(false);
+                        self.player.set_theater(false);
                         if self.inline.get_untracked().two_pane && self.data.get().local().is_none()
                         {
                             self.player.set_full(false);
@@ -330,7 +330,7 @@ impl Details {
                             .iter()
                             .position(|&t| t == Tab::About)
                         {
-                            if self.player.full.get_untracked() {
+                            if self.player.is_fullscreen_untracked() {
                                 self.player.set_full(false);
                             }
                             self.switch(Tab::About);
@@ -419,7 +419,7 @@ impl Details {
             }
             let mut layout = Layout::read(policy, false, player.inline_aspect());
             if tablet_upload {
-                if layout.two_pane && player.theater.get() {
+                if layout.two_pane && player.is_theater() {
                     let pad = policy.overscan_padding();
                     let width = layout.panel().2;
                     layout.x = pad.left;
@@ -452,7 +452,7 @@ impl Details {
         });
         let inspector_open = signal(false);
         effect(move || {
-            if !player.theater.get() {
+            if !player.is_theater() {
                 inspector_open.set(false);
             }
         });
@@ -460,12 +460,12 @@ impl Details {
             tablet_upload
                 && inspector_open.get()
                 && inline.get().two_pane
-                && player.theater.get()
-                && !player.full.get()
+                && player.is_theater()
+                && !player.is_fullscreen()
                 && !shell.in_pip.get()
                 && !player.showing_story()
                 && !player.reading()
-                && player.drawer.get().is_none()
+                && player.drawer_tab().is_none()
         });
         let layout = computed(move || {
             let policy = shell.policy();
@@ -474,7 +474,7 @@ impl Details {
             } else {
                 inline.get()
             };
-            if player.theater.get() && !player.full.get() && !shell.in_pip.get() {
+            if player.is_theater() && !player.is_fullscreen() && !shell.in_pip.get() {
                 if theater_sidebar.get() {
                     return inline.get();
                 }
@@ -487,7 +487,7 @@ impl Details {
             if player.showing_story() {
                 layout.story(policy.is_tv())
             } else {
-                if (player.drawer.get().is_some() || player.reading() && player.fills_window())
+                if (player.drawer_tab().is_some() || player.reading() && player.fills_window())
                     && !shell.in_pip.get()
                 {
                     let panel = policy.playback_panel_insets();
@@ -629,7 +629,7 @@ impl Details {
             }
         });
         effect(move || {
-            if this.player.drawer.get() == Some(FullscreenDrawerTab::Comments) {
+            if this.player.drawer_tab() == Some(FullscreenDrawerTab::Comments) {
                 this.discussion.show();
             }
         });
@@ -702,7 +702,7 @@ impl Details {
                 let wants_related = tab == Tab::Related
                     || (this.inline.get().two_pane && !player.fills_window())
                     || ((phone.is_some() || tablet_upload) && tab == Tab::About)
-                    || player.drawer.get() == Some(FullscreenDrawerTab::Related)
+                    || player.drawer_tab() == Some(FullscreenDrawerTab::Related)
                     || player.needs_recommendations()
                     || (shell.policy().is_tablet() && player.ended());
                 if wants_related && this.related_state.get_untracked() == RelatedState::Idle {
@@ -880,7 +880,7 @@ impl Details {
         if self.locator.back() || self.links.key("back") {
             return;
         }
-        if self.player.drawer.get_untracked().is_none()
+        if self.player.drawer_tab_untracked().is_none()
             && self.player.selecting()
             && self.player.back()
         {
@@ -1180,7 +1180,7 @@ impl Details {
                 } else if let Some(&next) =
                     tabs.get(if key == "left" { index - 1 } else { index + 1 })
                 {
-                    self.player.drawer.set(Some(next));
+                    self.player.open_drawer(next);
                 }
                 return;
             }
@@ -1234,7 +1234,7 @@ impl Details {
         if self.locator_key(key) || self.links.key(key) {
             return;
         }
-        if let Some(drawer_tab) = self.player.drawer.get_untracked() {
+        if let Some(drawer_tab) = self.player.drawer_tab_untracked() {
             return self.drawer_key(key, drawer_tab);
         }
         if self.player.fills_window()
@@ -2024,7 +2024,7 @@ impl Details {
                     )),
                 );
             }
-            let current = self.player.drawer.get()?;
+            let current = self.player.drawer_tab()?;
             let tabs = self.drawer_tabs();
             let backing = self.drawer_backing_tab(current);
             let has_tabs = tabs.len() > 1;
@@ -2043,7 +2043,7 @@ impl Details {
                 if tab != current && self.discussion.in_replies() {
                     self.discussion.close_replies();
                 }
-                self.player.drawer.set(Some(tab));
+                self.player.open_drawer(tab);
             };
             let tab_bar = has_tabs.then(|| {
                 view()
@@ -2098,7 +2098,7 @@ impl Details {
                                 .collect()
                         },
                         move || {
-                            let active = self.player.drawer.get();
+                            let active = self.player.drawer_tab();
                             self.drawer_tabs()
                                 .into_iter()
                                 .position(|t| Some(t) == active)

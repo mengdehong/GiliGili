@@ -70,7 +70,6 @@ struct Panel {
 #[derive(Clone, Copy)]
 pub(super) struct Story {
     pub title: Signal<Option<String>>,
-    pub resolving: Stored<Option<Clip>>,
     trail: Stored<VecDeque<Decision>>,
     restore: Stored<Option<(Stage, usize)>>,
     panel: Signal<Option<Arc<Panel>>>,
@@ -87,7 +86,6 @@ impl Story {
     pub fn new(previous: Option<&Bookmark>) -> Self {
         Self {
             title: signal(None),
-            resolving: stored(None),
             trail: stored(previous.map(|p| p.trail.clone()).unwrap_or_default()),
             restore: stored(previous.and_then(|p| p.prompt)),
             panel: signal(None),
@@ -107,6 +105,10 @@ impl Story {
 
     pub fn open(self) -> bool {
         self.panel.with_untracked(Option::is_some)
+    }
+
+    pub fn close_panel(self) {
+        self.panel.set(None);
     }
 
     pub fn bookmark(self) -> Bookmark {
@@ -131,7 +133,6 @@ impl Story {
         self.remaining.set(None);
         self.busy.set(false);
         self.error.set(None);
-        self.resolving.replace(None);
     }
 
     fn record(self, decision: Decision) {
@@ -176,14 +177,19 @@ impl Player {
             return false;
         }
         let story = self.story;
-        let status = self.status.get_untracked();
+        let Some(session_id) = self.session_id() else {
+            return true;
+        };
+        let Some(status) = self.with_native_untracked(|s| s.cloned()) else {
+            return true;
+        };
         if !status.output_ready()
             || !status.foreground
-            || status.released
-            || status.id != self.id.get()
+            || status.is_released()
+            || status.id != session_id
             || self.shell.in_pip.get_untracked()
             || untracked(lifecycle) == Lifecycle::Background
-            || self.error.get_untracked().is_some()
+            || self.has_error_untracked()
         {
             return true;
         }
@@ -204,7 +210,7 @@ impl Player {
             return false;
         };
         let position = status.position_ms as f64 / 1000.;
-        let ended = status.phase == "ended";
+        let ended = matches!(status.state, NativeState::Ended { .. });
         let restore = story.restore.replace(None);
         let stage = restore.map(|p| p.0).or_else(|| {
             scene
@@ -214,7 +220,11 @@ impl Player {
         });
         let Some(stage) = stage else {
             if previous.is_some() {
-                story.panel.set(None);
+                if self.surface.get_untracked() == PlayerSurface::Story {
+                    self.set_surface(PlayerSurface::None);
+                } else {
+                    story.panel.set(None);
+                }
             }
             return false;
         };
@@ -225,17 +235,13 @@ impl Player {
         {
             return true;
         }
+        self.set_surface(PlayerSurface::Story);
         self.cancel_hold();
         self.end_sample();
         self.levels.clear();
-        self.statistics.close();
-        self.sleep_menu.dismiss();
         self.stall.cancel();
-        self.menu.set(None);
-        if self.reader.open.get_untracked() {
-            self.close_reader();
-        }
         self.tool.set(None);
+        self.chrome.hide();
         let mut rows = Vec::new();
         let question = if let Stage::Question(prompt) = stage {
             rows.extend(scene.buttons(prompt).map(|(index, choice)| Row {
@@ -284,7 +290,6 @@ impl Player {
         });
         story.panel.set(Some(panel.clone()));
         story.focus(focus);
-        self.tools.set(false);
         match stage.action() {
             Action::Automatic(index) => {
                 // A malformed graph of immediate invisible edges must not
@@ -322,7 +327,7 @@ impl Player {
     fn choose_story(self, panel: &Panel, pick: Pick, automatic: bool) {
         let story = self.story;
         if story.busy.get_untracked()
-            || panel.session != self.id.get()
+            || self.session_id() != Some(panel.session)
             || !story
                 .panel
                 .with_untracked(|p| p.as_ref().is_some_and(|p| p.stage == panel.stage))
@@ -384,7 +389,7 @@ impl Player {
                 Ok((playback, source))
             },
             move |result| {
-                if self.id.get() != origin || !story.busy.get_untracked() {
+                if self.session_id() != Some(origin) || !story.busy.get_untracked() {
                     return;
                 }
                 match result {
@@ -398,11 +403,16 @@ impl Player {
                             Pick::Restart => story.restart(),
                             _ => {}
                         }
-                        self.reset_media(playback.clip().number());
-                        self.catalog.replace(Some(playback));
+                        let clip = playback.clip().clone();
+                        self.reset_media(clip.number());
                         let play =
                             pick != Pick::Previous && untracked(lifecycle) != Lifecycle::Background;
-                        self.present(source, play);
+                        self.present_session(
+                            clip,
+                            Some(Rc::new(RefCell::new(playback))),
+                            source,
+                            play,
+                        );
                     }
                     Err(error) => {
                         log::warn!("story: {}", error.diagnostic());
@@ -423,7 +433,7 @@ impl Player {
         let Some(panel) = story.panel.get_untracked() else {
             // While seeking back to a question, an early confirmation must
             // not unpause the old answer or move focus to the player tools.
-            return story.restoring() && self.error.get_untracked().is_none();
+            return story.restoring() && !self.has_error_untracked();
         };
         if story.busy.get_untracked() {
             return true;

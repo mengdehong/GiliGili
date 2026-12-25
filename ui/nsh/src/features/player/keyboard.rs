@@ -15,7 +15,9 @@ impl Player {
             .shell
             .preferences
             .with_untracked(|p| p.shortcuts.resolve(key));
-        if self.statistics.visible.get_untracked() && action == Some(Shortcut::Stats) {
+        if self.surface.get_untracked() == PlayerSurface::Statistics
+            && action == Some(Shortcut::Stats)
+        {
             self.hide_statistics();
             return;
         }
@@ -29,14 +31,14 @@ impl Player {
         }) {
             return;
         }
-        if self.lock.active.get_untracked() && !action.is_some_and(Shortcut::allowed_while_locked) {
+        if self.is_locked_untracked() && !action.is_some_and(Shortcut::allowed_while_locked) {
             self.lock.reveal();
             return;
         }
         if let Some(fraction) = shortcuts::seek_fraction(key) {
-            let duration = self
-                .status
-                .with_untracked(|s| s.output_ready().then_some(s.duration_ms));
+            let duration = self.with_native_untracked(|s| {
+                s.and_then(|s| s.output_ready().then_some(s.duration_ms))
+            });
             if let Some(duration) = duration.filter(|&value| value > 0) {
                 let target = (duration as f64 * fraction).round() as u64;
                 self.command("seek", json!(target));
@@ -63,7 +65,7 @@ impl Player {
         self.cancel_hold();
         match action {
             Shortcut::Fullscreen => self.activate(Tool::Expand),
-            Shortcut::Lock if self.full.get_untracked() && video => self.activate(Tool::Lock),
+            Shortcut::Lock if self.is_fullscreen_untracked() && video => self.activate(Tool::Lock),
             Shortcut::Pip if self.shell.pip && video => self.activate(Tool::Picture),
             Shortcut::Mute => self.activate(Tool::Sound),
             Shortcut::Stats => self.activate(Tool::Statistics),
@@ -104,7 +106,7 @@ impl Player {
         let rate = f64::from(rate) / 100.;
         self.speed.set(rate);
         self.command("rate", json!(rate));
-        if self.menu.get_untracked() != Some(Menu::Speed)
+        if self.active_menu_untracked() != Some(Menu::Speed)
             || self.popover_tool(Menu::Speed).is_none()
         {
             self.message(format!("播放速度 · {rate}×"));

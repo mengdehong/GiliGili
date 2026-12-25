@@ -8,7 +8,7 @@ use gpui_kit::{
 
 use ui_core::services::LocalHistory;
 
-use super::{DetailView, Playback, fullscreen::HoldTrigger, input::Direction};
+use super::{DetailView, fullscreen::HoldTrigger, input::Direction};
 
 const DOUBLE_CLICK_DELAY: Duration = Duration::from_millis(500);
 
@@ -124,7 +124,7 @@ impl DetailView {
         let double_click = matches!(event, ClickEvent::Mouse(mouse) if mouse.up.click_count == 2);
         if window.last_input_was_touch()
             && !self.media.audio_only
-            && matches!(self.playback, Playback::Active { .. })
+            && self.playback.is_active()
         {
             self.pending_stage_click.take();
             if double_click && let Some(direction) = direction {
@@ -140,8 +140,7 @@ impl DetailView {
         if let Some(pending) = self.pending_stage_click.take() {
             if double_click {
                 let seek_direction = direction.filter(|direction| {
-                    Some(*direction) == pending.direction
-                        && matches!(self.playback, Playback::Active { .. })
+                    Some(*direction) == pending.direction && self.playback.is_active()
                 });
                 if let Some(direction) = seek_direction {
                     self.seek_stage(direction, cx);

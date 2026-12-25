@@ -18,7 +18,7 @@ use gpui_kit::{
 use ui_core::services::application;
 use ui_kit::ui;
 
-use super::{Command, DetailView, Load, Playback};
+use super::{Command, DetailView, Load};
 
 #[derive(Default)]
 pub(super) struct Cast {
@@ -107,10 +107,11 @@ impl DetailView {
         let episode = self.mode.season().and_then(|season| season.playback_episode());
         let quality = self.media.quality().unwrap_or(VideoQuality::default().code());
         let app = application(cx);
-        let position = match &self.playback {
-            Playback::Active { status, .. } if status.position.is_finite() => status.position.max(0.),
-            _ => 0.,
-        };
+        let position = self
+            .playback
+            .active()
+            .filter(|active| active.status.position.is_finite())
+            .map_or(0., |active| active.status.position.max(0.));
         let pending = Arc::new(AtomicBool::new(false));
         self.cast.pending = Some(pending.clone());
         self.cast.message = Some(format!("正在连接 {}…", device.name));
@@ -146,8 +147,8 @@ impl DetailView {
                 view.cast.message = match result {
                     Ok(session) => {
                         previous = view.cast.session.replace(session);
-                        if let Playback::Active { player, .. } = &view.playback {
-                            player.send(Command::SetPaused(true));
+                        if let Some(active) = view.playback.active() {
+                            active.player.send(Command::SetPaused(true));
                         }
                         None
                     }

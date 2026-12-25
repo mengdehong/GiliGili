@@ -53,17 +53,20 @@ impl Tools {
 
 impl Player {
     pub(in crate::features) fn confirmed(self) -> Option<u64> {
-        let status = self.status.get_untracked();
-        if !status.output_ready()
-            || status.duration_ms == 0
-            || status.released
-            || self.access.get_untracked().is_limited()
-            || self.pending_seek.get().is_some()
-            || self.error.get_untracked().is_some()
+        if self.access.get_untracked().is_limited()
+            || self
+                .session
+                .with_untracked(SessionState::pending_seek)
+                .is_some()
+            || self.has_error_untracked()
         {
             return None;
         }
-        Some(status.position_ms.min(status.duration_ms))
+        self.with_native_untracked(|s| {
+            let s = s?;
+            (s.output_ready() && s.duration_ms > 0 && !s.is_released())
+                .then_some(s.position_ms.min(s.duration_ms))
+        })
     }
 
     pub(in crate::features) fn public_address(self, at: Option<u64>) -> Option<String> {
@@ -75,10 +78,9 @@ impl Player {
     pub(super) fn time_labels(self) -> Vec<String> {
         let mut labels = Vec::new();
         let mut actions = Vec::new();
-        if self
-            .status
-            .with_untracked(|s| s.output_ready() && !s.released && s.duration_ms > 0)
-        {
+        if self.with_native_untracked(|s| {
+            s.is_some_and(|s| s.output_ready() && !s.is_released() && s.duration_ms > 0)
+        }) {
             labels.push("跳转到时间".to_owned());
             actions.push(Action::Seek);
         }
@@ -119,7 +121,7 @@ impl Player {
             return false;
         }
         if self.time.direct.get() {
-            self.menu.set(None);
+            self.set_surface(PlayerSurface::None);
         }
         true
     }
@@ -175,16 +177,16 @@ impl Player {
     }
 
     fn submit_time(self, input: &str) {
-        if self.menu.get_untracked() != Some(Menu::Time)
+        if self.active_menu_untracked() != Some(Menu::Time)
             || self.time.active.get_untracked() != Some(Action::Seek)
         {
             return;
         }
-        let duration = self.status.with_untracked(|s| s.duration_ms) as f64 / 1000.;
+        let duration = self.duration_ms_untracked() as f64 / 1000.;
         match seek_position(input, duration) {
             Ok(seconds) => {
                 self.time.close();
-                self.menu.set(None);
+                self.set_surface(PlayerSurface::None);
                 let target = (seconds * 1000.).round() as u64;
                 self.command("seek", json!(target));
                 self.show_sample(target, true);
@@ -241,7 +243,7 @@ impl Player {
                 "seek-time",
                 Prompt::Seek(tools.field),
                 move || {
-                    let duration = self.status.with_untracked(|s| s.duration_ms);
+                    let duration = self.duration_ms_untracked();
                     if !tools.hint.get().is_empty()
                         && let Err(reason) =
                             seek_position(&tools.input.get(), duration as f64 / 1000.)

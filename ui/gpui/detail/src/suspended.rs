@@ -4,7 +4,9 @@ use media_output::Command;
 
 use ui_core::playback::ResumeScope;
 
-use super::{DetailView, Playback, PlaybackSurface, Progress, RestartPlayback};
+use super::{
+    ActiveVisibility, DetailView, PlaybackSession, PlaybackSurface, Progress, RestartPlayback,
+};
 
 impl DetailView {
     pub(super) fn suspend_for_history(
@@ -20,33 +22,29 @@ impl DetailView {
         {
             return false;
         }
-        let Playback::Active {
-            player,
-            media_track,
-            status,
-            checkpoint,
-            progress: Progress::Following,
-            quality_switch,
-            ..
-        } = &mut self.playback
+        let can_suspend = self.playback.active().is_some_and(|active| {
+            matches!(active.progress, Progress::Following)
+                && active.player.is_running()
+                && active.status.confirmed_position.is_some()
+                && matches!(active.status.phase, Phase::Playing | Phase::Paused)
+        });
+        if !can_suspend {
+            return false;
+        }
+        let PlaybackSession::Active { mut active, .. } =
+            std::mem::replace(&mut self.playback, PlaybackSession::Idle)
         else {
             return false;
         };
-        if !player.is_running()
-            || status.confirmed_position.is_none()
-            || !matches!(status.phase, Phase::Playing | Phase::Paused)
-        {
-            return false;
-        }
-        let position = checkpoint.latest;
-        media_track.suspend();
-        *quality_switch = None;
-        player.send(Command::Suspend);
+        let position = active.checkpoint.latest;
+        active.media_track.suspend();
+        active.quality_switch = None;
+        active.player.send(Command::Suspend);
+        self.playback = PlaybackSession::SuspendedHot { active, restart };
         self.watched.break_continuity();
         self.detach_player_surface(Some(window), cx);
         self.danmaku.clear_overlay(cx);
         self.frame.update(cx, |frame, cx| frame.clear(Some(window), cx));
-        self.return_playback = Some(restart);
         if let Some(watch) = &mut self.watch {
             watch.flush(cx);
         }
@@ -58,26 +56,28 @@ impl DetailView {
         true
     }
 
-    pub(super) fn waiting_in_hot_slot(&self) -> bool {
-        self.surface == PlaybackSurface::Hidden
-            && self.return_playback.is_some()
-            && matches!(self.playback, Playback::Active { .. })
-    }
-
     pub fn is_suspended_for_history(&self) -> bool {
-        self.waiting_in_hot_slot()
-            && matches!(&self.playback,
-            Playback::Active { player, .. } if player.is_running())
+        matches!(
+            &self.playback,
+            PlaybackSession::SuspendedHot { active, .. } if active.player.is_running()
+        )
     }
 
     pub fn resume_suspended(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(restart) = self.return_playback.take() else {
+        if !matches!(self.playback, PlaybackSession::SuspendedHot { .. }) {
+            return;
+        }
+        let PlaybackSession::SuspendedHot { mut active, restart } =
+            std::mem::replace(&mut self.playback, PlaybackSession::Idle)
+        else {
             return;
         };
-        if let Playback::Active { player, media_track, .. } = &mut self.playback {
-            media_track.resume(window, cx);
-            player.send(Command::Resume { paused: restart.start.paused });
-            self.surface = PlaybackSurface::Page;
-        }
+        active.media_track.resume(window, cx);
+        active.player.send(Command::Resume { paused: restart.start.paused });
+        self.playback = PlaybackSession::Active {
+            active,
+            visibility: ActiveVisibility::Normal,
+        };
+        self.surface = PlaybackSurface::Page;
     }
 }

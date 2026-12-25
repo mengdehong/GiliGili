@@ -94,10 +94,7 @@ impl Player {
             return;
         }
         let detail = self.detail.get();
-        let Some(target) = self
-            .catalog
-            .with(|session| session.as_ref()?.community_target(&detail))
-        else {
+        let Some(target) = self.with_catalog(|session| session?.community_target(&detail)) else {
             return;
         };
         let client = self.shell.client.get();
@@ -110,10 +107,8 @@ impl Player {
                     return;
                 }
             };
-            let attached = self.catalog.with(|session| {
-                session
-                    .as_mut()
-                    .is_some_and(|s| s.set_community(&self.detail.get(), &target, clips))
+            let attached = self.with_catalog_mut(|session| {
+                session.is_some_and(|s| s.set_community(&self.detail.get(), &target, clips))
             });
             if attached {
                 self.credits.revision.update(|r| *r += 1);
@@ -123,9 +118,12 @@ impl Player {
     }
 
     pub(super) fn check_credits(self) {
-        if self.pending_seek.get().is_some()
+        if self
+            .session
+            .with_untracked(SessionState::pending_seek)
+            .is_some()
             || self.scrub.with_untracked(Option::is_some)
-            || self.error.with_untracked(Option::is_some)
+            || self.has_error_untracked()
             || self.downloading.get_untracked()
             || self.access.get_untracked().is_limited()
             || self.shell.in_pip.get_untracked()
@@ -135,16 +133,17 @@ impl Player {
             self.credits.set_muted(false);
             return;
         }
-        let result = self.catalog.with(|session| {
-            let clips = session.as_ref()?.segments();
+        let result = self.with_catalog(|session| {
+            let clips = session?.segments();
             if clips.pgc.is_empty() && clips.community.is_empty() {
                 return None;
             }
-            self.status.with_untracked(|s| {
-                if s.phase != "ready"
+            self.with_native_untracked(|s| {
+                let s = s?;
+                if !s.is_ready()
                     || !s.output_ready()
                     || !s.foreground
-                    || s.released
+                    || s.is_released()
                     || s.duration_ms == 0
                 {
                     return None;
@@ -174,29 +173,28 @@ impl Player {
 
     fn active_skip(self) -> Option<Manual> {
         if self.access.get().is_limited()
-            || self.menu.get().is_some()
+            || self.active_menu().is_some()
             || self.scrub.with(Option::is_some)
-            || self.error.with(Option::is_some)
+            || self.has_error()
             || self.tool.get().is_some()
         {
             return None;
         }
-        let (position, duration) = self.status.with(|s| {
-            (s.output_ready() && !s.released && s.phase == "ready")
+        let (position, duration) = self.with_native(|s| {
+            let s = s?;
+            (s.output_ready() && !s.is_released() && s.is_ready())
                 .then_some((s.position_ms as f64 / 1000., s.duration_ms as f64 / 1000.))
         })?;
         self.credits.revision.get();
         self.credits.muted.get();
-        self.catalog.with(|session| {
-            self.credits
-                .manual(session.as_ref()?.segments(), position, duration)
-        })
+        self.with_catalog(|session| self.credits.manual(session?.segments(), position, duration))
     }
 
     pub(super) fn credit_marks(self) -> impl IntoElement {
         let media = computed(move || {
-            self.status.with(|s| {
-                (s.output_ready() && !s.released && s.duration_ms > 0)
+            self.with_native(|s| {
+                let s = s?;
+                (s.output_ready() && !s.is_released() && s.duration_ms > 0)
                     .then_some((s.id, s.duration_ms))
             })
         });
@@ -204,8 +202,8 @@ impl Player {
             let (_, duration) = media.get()?;
             self.credits.revision.get();
             let duration = duration as f64 / 1000.;
-            self.catalog.with(|session| {
-                let clips = session.as_ref()?.segments();
+            self.with_catalog(|session| {
+                let clips = session?.segments();
                 self.credits.prefs.with(|prefs| {
                     let mut marks = clips
                         .visible(prefs, duration)
@@ -242,9 +240,9 @@ impl Player {
     }
 
     pub(super) fn has_markers(self) -> bool {
-        let duration = self.status.with_untracked(|s| s.duration_ms as f64 / 1000.);
-        self.catalog.with(|session| {
-            session.as_ref().is_some_and(|s| {
+        let duration = self.duration_ms_untracked() as f64 / 1000.;
+        self.with_catalog(|session| {
+            session.is_some_and(|s| {
                 self.credits
                     .prefs
                     .with(|p| s.segments().visible(p, duration).next().is_some())
@@ -254,9 +252,8 @@ impl Player {
 
     pub(super) fn marker_labels(self) -> Vec<String> {
         let (id, duration) = self
-            .status
-            .with_untracked(|s| (s.id, s.duration_ms as f64 / 1000.));
-        let mut items: Vec<_> = self.catalog.with(|session| {
+            .with_native_untracked(|s| s.map_or((0, 0.), |s| (s.id, s.duration_ms as f64 / 1000.)));
+        let mut items: Vec<_> = self.with_catalog(|session| {
             let Some(session) = session else {
                 return Vec::new();
             };
@@ -286,7 +283,7 @@ impl Player {
 
     pub(super) fn choose_marker(self, index: usize) {
         let (id, starts) = self.credits.targets.replace((0, Vec::new()));
-        if id == self.id.get()
+        if Some(id) == self.session_id()
             && let Some(&seconds) = starts.get(index)
         {
             self.seek_to(seconds);
@@ -324,19 +321,19 @@ impl Player {
                     .test_id("skip-credits")
                     .absolute()
                     .right(move || {
-                        px(if self.full.get() {
+                        px(if self.is_fullscreen() {
                             ctx.get().playback_hud_insets().right
                         } else {
                             tokens::space::LG
                         })
                     })
                     .bottom(move || {
-                        let base = if self.full.get() {
+                        let base = if self.is_fullscreen() {
                             ctx.get().playback_hud_insets().bottom
                         } else {
                             0.
                         };
-                        px(base + if self.tools.get() { 96. } else { 22. })
+                        px(base + if self.chrome.is_visible() { 96. } else { 22. })
                     })
                     .role(AccessibilityRole::Button)
                     .label(title.clone())

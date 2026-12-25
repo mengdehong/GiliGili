@@ -13,7 +13,7 @@ use gpui_kit::{Context, Entity, Rgba, Task, rgb};
 use media_core::playback::Phase;
 use media_output::Command;
 
-use super::{DetailView, Playback, Progress};
+use super::{DetailView, Progress};
 use ui_core::sponsor;
 use ui_kit::ui::{Palette, theme::segment_color};
 
@@ -157,16 +157,20 @@ impl DetailView {
     }
 
     pub(super) fn update_segments(&mut self) {
-        let Playback::Active { status, progress, .. } = &self.playback else {
+        let Some(active) = self.playback.active() else {
             return;
         };
-        if !matches!(progress, Progress::Following) || status.confirmed_position.is_none() {
+        if !matches!(active.progress, Progress::Following)
+            || active.status.confirmed_position.is_none()
+        {
             return;
         }
+        let status = &active.status;
         let (position, duration, revision) = (status.position, status.duration, status.seek_revision);
+        let ended = status.phase == Phase::Ended;
+        let playing = status.phase == Phase::Playing;
         if let Some(preview) = &self.segments.preview {
-            if revision >= preview.revision && (position >= preview.end || status.phase == Phase::Ended)
-            {
+            if revision >= preview.revision && (position >= preview.end || ended) {
                 self.cancel_segment_preview();
             }
             return;
@@ -175,11 +179,10 @@ impl DetailView {
             self.set_segment_mute(false);
             return;
         }
-        if status.phase == Phase::Ended {
+        if ended {
             self.release_segment_effects();
             return;
         }
-        let playing = status.phase == Phase::Playing;
         let Segments { clips, prefs, run, .. } = &mut self.segments;
         match run.effect_at(clips, prefs, position, duration, revision, playing) {
             Effect::Skip(end) => {
@@ -192,9 +195,9 @@ impl DetailView {
 
     fn set_segment_mute(&mut self, muted: bool) {
         if self.segments.run.set_muted(muted)
-            && let Playback::Active { player, .. } = &self.playback
+            && let Some(active) = self.playback.active()
         {
-            player.send(Command::SetSegmentMute(muted));
+            active.player.send(Command::SetSegmentMute(muted));
         }
     }
 
@@ -214,22 +217,19 @@ impl DetailView {
 
     pub(super) fn cancel_segment_preview(&mut self) {
         if self.segments.preview.take().is_some()
-            && let Playback::Active { player, .. } = &self.playback
+            && let Some(active) = self.playback.active()
         {
-            player.send(Command::SetPaused(true));
+            active.player.send(Command::SetPaused(true));
         }
     }
 
     fn preview_segment(&mut self, start: f64, end: f64) {
         self.seek_to(start);
-        if let Playback::Active {
-            player,
-            progress: Progress::Seeking { revision, .. },
-            ..
-        } = &self.playback
+        if let Some(active) = self.playback.active()
+            && let Progress::Seeking { revision, .. } = active.progress
         {
-            self.segments.preview = Some(Preview { end, revision: *revision });
-            player.send(Command::SetPaused(false));
+            self.segments.preview = Some(Preview { end, revision });
+            active.player.send(Command::SetPaused(false));
         }
     }
 
@@ -254,17 +254,17 @@ impl DetailView {
     }
 
     fn manual_segments(&self) -> impl Iterator<Item = Behavior> {
-        let status = match &self.playback {
-            Playback::Active { status, progress: Progress::Following, .. }
-                if status.confirmed_position.is_some()
+        let status = self
+            .playback
+            .active()
+            .filter(|active| {
+                matches!(active.progress, Progress::Following)
+                    && active.status.confirmed_position.is_some()
                     && !self.editing_segments()
                     && !self.interaction_waiting()
-                    && !self.previewing_segment() =>
-            {
-                Some(status)
-            }
-            _ => None,
-        };
+                    && !self.previewing_segment()
+            })
+            .map(|active| active.status.as_ref());
         status.into_iter().flat_map(|status| {
             self.segments
                 .run

@@ -22,7 +22,7 @@ use gpui_kit::{Context, PathPromptOptions, Pixels, Task, Window, component::Wind
 use media_core::playback::{Status, SubtitleFile};
 use media_output::{Backend, Command, Player};
 
-use super::{DetailView, Playback};
+use super::DetailView;
 
 #[derive(Default)]
 pub(super) struct Subtitles {
@@ -362,10 +362,10 @@ impl DetailView {
     fn select_subtitle(&mut self, selection: Selection, cx: &mut Context<Self>) {
         self.subtitles.selection = selection;
         self.subtitles.notice = None;
-        if let Playback::Active { status, .. } = &self.playback
+        if let Some(active) = self.playback.active()
             && self
                 .subtitles
-                .status(status)
+                .status(&active.status)
                 .is_some_and(|status| status.subtitle_error.is_some())
         {
             self.apply_subtitle(None, cx);
@@ -377,8 +377,8 @@ impl DetailView {
     fn apply_subtitle(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
         self.subtitles.active = index;
         self.subtitles.revision = self.subtitles.revision.wrapping_add(1);
-        if let Playback::Active { player, .. } = &self.playback {
-            self.subtitles.restore(player.as_ref());
+        if let Some(active) = self.playback.active() {
+            self.subtitles.restore(active.player.as_ref());
         }
         cx.notify();
     }

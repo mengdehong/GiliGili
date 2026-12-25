@@ -20,24 +20,49 @@ public final class PlayerPictureInPicture {
     private final PlaybackLifecycle lifecycle;
     private final Consumer<Boolean> mode;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private VideoSurface video;
-    private boolean requested, uiHidden, disposed;
+    private VideoSurface boundVideo;
+    private boolean uiHidden;
     private final Runnable admissionTimeout = this::checkAdmission;
     private final Runnable exitTimeout = this::checkExit;
     private final View.OnLayoutChangeListener layout = (view, l, t, r, b, ol, ot, or, ob) -> layoutChanged();
 
+    private void cancelTimers() {
+        main.removeCallbacks(admissionTimeout);
+        main.removeCallbacks(exitTimeout);
+    }
+
     private void checkAdmission() {
-        if (disposed || !requested) return;
-        if (activity.isInPictureInPictureMode()) changed(true);
-        else failAdmission();
+        PlaybackLifecycle.PipState state = lifecycle.pipState(activity);
+        switch (state.kind()) {
+            case ENTERING -> {
+                if (activity.isInPictureInPictureMode()) changed(true);
+                else failAdmission();
+            }
+            case IDLE, ACTIVE, EXITING_GRACE, DISPOSED -> {}
+        }
     }
+
     private void checkExit() {
-        if (disposed || activity.isInPictureInPictureMode()) return;
-        if (!requested) lifecycle.clearPip(activity);
-        lifecycle.releasePaused(activity);
+        PlaybackLifecycle.PipState state = lifecycle.pipState(activity);
+        if (state.kind() == PlaybackLifecycle.PipState.Kind.DISPOSED || activity.isInPictureInPictureMode()) return;
+        switch (state.kind()) {
+            case EXITING_GRACE -> {
+                lifecycle.clearPip(activity);
+                lifecycle.releasePaused(activity);
+            }
+            case IDLE -> lifecycle.releasePaused(activity);
+            case ENTERING, ACTIVE, DISPOSED -> {}
+        }
     }
+
     private void layoutChanged() {
-        if (requested && video != null && activity.isInPictureInPictureMode()) updateBounds();
+        PlaybackLifecycle.PipState state = lifecycle.pipState(activity);
+        boolean active = switch (state.kind()) {
+            case ENTERING, ACTIVE -> true;
+            case IDLE, EXITING_GRACE, DISPOSED -> false;
+        };
+        VideoSurface target = state.video();
+        if (active && target != null && activity.isInPictureInPictureMode()) updateBounds(target);
     }
 
     public PlayerPictureInPicture(Activity activity, Consumer<Boolean> mode) {
@@ -47,7 +72,8 @@ public final class PlayerPictureInPicture {
     }
 
     public boolean supported() {
-        if (disposed || activity.isFinishing() || activity.isDestroyed()) return false;
+        if (lifecycle.pipState(activity).kind() == PlaybackLifecycle.PipState.Kind.DISPOSED
+                || activity.isFinishing() || activity.isDestroyed()) return false;
         PackageManager manager = activity.getPackageManager();
         int type = activity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_TYPE_MASK;
         if (type == Configuration.UI_MODE_TYPE_TELEVISION || manager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
@@ -61,94 +87,113 @@ public final class PlayerPictureInPicture {
 
     public boolean request() {
         if (!supported() || secure() || !lifecycle.resumed(activity) || !activity.hasWindowFocus()) return false;
-        if (requested || activity.isInPictureInPictureMode()) return requested;
+        PlaybackLifecycle.PipState current = lifecycle.pipState(activity);
+        Boolean immediate = switch (current.kind()) {
+            case DISPOSED -> false;
+            case ENTERING, ACTIVE -> true;
+            case IDLE, EXITING_GRACE -> activity.isInPictureInPictureMode() ? false : null;
+        };
+        if (immediate != null) return immediate;
         VideoSurface candidate = lifecycle.candidate(activity);
         if (candidate == null) return false;
         Rect bounds = candidate.pipBounds();
         if (bounds == null || bounds.isEmpty()) return false;
-        video = candidate;
-        requested = true;
+        cancelTimers();
         lifecycle.requestPip(activity, candidate);
-        candidate.view().addOnLayoutChangeListener(layout);
+        bind(candidate);
         boolean accepted;
-        try { accepted = activity.enterPictureInPictureMode(params(bounds)); }
+        try { accepted = activity.enterPictureInPictureMode(params(candidate, bounds)); }
         catch (RuntimeException ignored) { accepted = false; }
         if (!accepted) { failAdmission(); return false; }
-        // UI visibility includes the accepted transition, so controls can leave before the small window settles.
         publish(true);
-        main.postDelayed(admissionTimeout, 2000);
+        main.postDelayed(admissionTimeout, PlaybackLifecycle.ADMISSION_MS);
         return true;
     }
 
     public void changed(boolean inPictureInPicture) {
-        if (disposed) return;
-        main.removeCallbacks(admissionTimeout);
-        main.removeCallbacks(exitTimeout);
+        PlaybackLifecycle.PipState state = lifecycle.pipState(activity);
+        if (state.kind() == PlaybackLifecycle.PipState.Kind.DISPOSED) return;
+        cancelTimers();
         if (inPictureInPicture) {
-            if (secure() || !requested || video == null || !lifecycle.keepPlaying(activity, video)) {
+            boolean requested = switch (state.kind()) {
+                case ENTERING, ACTIVE -> true;
+                case IDLE, EXITING_GRACE, DISPOSED -> false;
+            };
+            VideoSurface target = state.video();
+            if (secure() || !requested || target == null || !lifecycle.keepPlaying(activity, target)) {
                 secureActivated();
                 return;
             }
             lifecycle.confirmPip(activity);
             publish(true);
         } else {
-            if (!activity.isFinishing() && !activity.isDestroyed()) lifecycle.beginExitingPip(activity);
-            else lifecycle.clearPip(activity);
+            boolean keepGrace = !activity.isFinishing() && !activity.isDestroyed();
+            PlaybackLifecycle.PipState next = lifecycle.exitPip(activity, keepGrace);
             unbind();
-            requested = false;
             publish(false);
-            // Expansion calls onResume; dismissal calls onStop. Hold a short grace lease so
-            // intermediate pause/intent transitions do not destroy the decoder mid-expansion.
-            main.postDelayed(exitTimeout, PlaybackLifecycle.EXIT_GRACE_MS);
+            if (next.kind() == PlaybackLifecycle.PipState.Kind.EXITING_GRACE) {
+                main.postDelayed(exitTimeout, PlaybackLifecycle.EXIT_GRACE_MS);
+            }
         }
     }
 
     public void onResumed() {
-        if (disposed) return;
+        if (lifecycle.pipState(activity).kind() == PlaybackLifecycle.PipState.Kind.DISPOSED) return;
         main.removeCallbacks(exitTimeout);
-        if (!requested && !activity.isInPictureInPictureMode()) {
-            lifecycle.clearPip(activity);
-        }
+        lifecycle.onPipResumed(activity);
     }
 
     public void secureActivated() {
-        if (!requested && !activity.isInPictureInPictureMode()) return;
+        PlaybackLifecycle.PipState state = lifecycle.pipState(activity);
+        if (state.kind() == PlaybackLifecycle.PipState.Kind.DISPOSED) return;
+        boolean inSession = switch (state.kind()) {
+            case ENTERING, ACTIVE -> true;
+            case IDLE, EXITING_GRACE, DISPOSED -> false;
+        };
+        if (!inSession && !activity.isInPictureInPictureMode()) return;
+        VideoSurface target = state.video();
+        cancelTimers();
         lifecycle.clearPip(activity);
-        if (video != null) video.onHostPause();
+        if (target != null) target.onHostPause();
         unbind();
-        requested = false;
-        main.removeCallbacksAndMessages(null);
         publish(false);
         activity.finish();
     }
 
     public void stopped() {
-        main.removeCallbacksAndMessages(null);
+        cancelTimers();
         lifecycle.clearPip(activity);
         unbind();
-        requested = false;
         publish(false);
         lifecycle.releasePaused(activity);
     }
 
     public void dispose() {
-        if (disposed) return;
-        stopped();
-        disposed = true;
-    }
-
-    private void failAdmission() {
-        lifecycle.clearPip(activity);
+        if (lifecycle.pipState(activity).kind() == PlaybackLifecycle.PipState.Kind.DISPOSED) return;
+        cancelTimers();
+        lifecycle.disposePip(activity);
         unbind();
-        requested = false;
-        main.removeCallbacks(admissionTimeout);
         publish(false);
         lifecycle.releasePaused(activity);
     }
 
+    private void failAdmission() {
+        cancelTimers();
+        lifecycle.clearPip(activity);
+        unbind();
+        publish(false);
+        lifecycle.releasePaused(activity);
+    }
+
+    private void bind(VideoSurface video) {
+        unbind();
+        boundVideo = video;
+        video.view().addOnLayoutChangeListener(layout);
+    }
+
     private void unbind() {
-        if (video != null) video.view().removeOnLayoutChangeListener(layout);
-        video = null;
+        if (boundVideo != null) boundVideo.view().removeOnLayoutChangeListener(layout);
+        boundVideo = null;
     }
 
     private boolean secure() {
@@ -161,20 +206,19 @@ public final class PlayerPictureInPicture {
         mode.accept(value);
     }
 
-    private PictureInPictureParams params(Rect bounds) {
+    private PictureInPictureParams params(VideoSurface video, Rect bounds) {
         double ratio = video == null ? 16.0 / 9 : video.pipRatio();
         if (!Double.isFinite(ratio) || ratio <= 0) ratio = 16.0 / 9;
-        // Leave rounding headroom inside the API 31 normal-aspect bounds (about 1/2.39 .. 2.39).
         ratio = Math.max(.42, Math.min(2.38, ratio));
         return new PictureInPictureParams.Builder().setAutoEnterEnabled(false)
                 .setSeamlessResizeEnabled(true).setAspectRatio(new Rational((int) Math.round(ratio * 10000), 10000))
                 .setSourceRectHint(bounds).build();
     }
 
-    private void updateBounds() {
+    private void updateBounds(VideoSurface video) {
         Rect rect = video.pipBounds();
         if (rect == null || rect.isEmpty()) return;
-        try { activity.setPictureInPictureParams(params(rect)); }
-        catch (RuntimeException ignored) { /* Framework transition can reject a stale window. */ }
+        try { activity.setPictureInPictureParams(params(video, rect)); }
+        catch (RuntimeException ignored) {}
     }
 }

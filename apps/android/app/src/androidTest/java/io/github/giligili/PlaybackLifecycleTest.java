@@ -1,6 +1,7 @@
 package io.github.giligili;
 
 import androidx.media3.common.util.UnstableApi;
+import java.lang.ref.WeakReference;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -9,34 +10,95 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @UnstableApi
 final class PlaybackLifecycleTest {
     static void run() throws Exception {
+        pipTransitions();
+        transformGating();
+        stopTransitions();
+        fallbackDrainingTransitions();
+        listeningStateTransitions();
+        overlayPlanAndMaskTransitions();
+        mpvSurfaceDetachAndRetire();
+    }
+
+    private static void pipTransitions() {
         long start = 10_000;
         long deadline = start + PlaybackLifecycle.ADMISSION_MS;
-        // Admission window before entering PiP.
-        if (!PlaybackLifecycle.keepLease(false, false, deadline, 0, start + 500)) {
+        PlaybackLifecycle.PipState idle = PlaybackLifecycle.PipState.Idle.INSTANCE;
+        if (PlaybackLifecycle.keepLease(idle, true, start)) {
+            throw new AssertionError("idle lease must not keep playback");
+        }
+        PlaybackLifecycle.PipState entering = PlaybackLifecycle.reduce(
+                idle, new PlaybackLifecycle.PipEvent.Request(new WeakReference<>(null), 42), start);
+        if (!(entering instanceof PlaybackLifecycle.PipState.Entering e) || e.deadline() != deadline || e.source() != 42) {
+            throw new AssertionError("request must enter admission");
+        }
+        if (!PlaybackLifecycle.keepLease(entering, false, start + 500)) {
             throw new AssertionError("admission window");
         }
-        if (PlaybackLifecycle.keepLease(false, false, deadline, 0, deadline)) {
+        if (PlaybackLifecycle.keepLease(entering, false, deadline)) {
             throw new AssertionError("admission expired");
         }
-        // Active PiP keeps playback alive regardless of admission deadline.
-        if (!PlaybackLifecycle.keepLease(true, true, deadline, 0, deadline + 50_000)) {
-            throw new AssertionError("active pip");
-        }
-        // Exiting PiP grace window preserves ExoPlayer across intermediate onPause/Intent dispatch.
-        long exitStart = 70_000;
-        long exitingUntil = exitStart + PlaybackLifecycle.EXIT_GRACE_MS;
-        if (!PlaybackLifecycle.keepLease(false, true, deadline, exitingUntil, exitStart + 400)) {
-            throw new AssertionError("exiting pip grace");
-        }
-        if (PlaybackLifecycle.keepLease(false, true, deadline, exitingUntil, exitingUntil)) {
-            throw new AssertionError("exiting pip grace expired");
-        }
-        // Cleared exiting grace does not retain playback once out of PiP.
-        if (PlaybackLifecycle.keepLease(false, true, deadline, 0, exitStart + 100)) {
-            throw new AssertionError("cleared pip lease");
+        if (PlaybackLifecycle.reduce(entering, new PlaybackLifecycle.PipEvent.Resumed(false), start + 100) != entering) {
+            throw new AssertionError("resumed must not clobber entering");
         }
 
-        // VideoSurface TextureView transform gating across PiP and expand transitions.
+        PlaybackLifecycle.PipState active = PlaybackLifecycle.reduce(
+                entering, PlaybackLifecycle.PipEvent.Confirm.INSTANCE, start + 300);
+        if (active.kind() != PlaybackLifecycle.PipState.Kind.ACTIVE) {
+            throw new AssertionError("confirm must activate pip");
+        }
+        if (!PlaybackLifecycle.keepLease(active, true, deadline + 50_000)) {
+            throw new AssertionError("active pip");
+        }
+        if (PlaybackLifecycle.keepLease(active, false, deadline + 50_000)) {
+            throw new AssertionError("active pip without inPip");
+        }
+
+        long exitStart = 70_000;
+        long exitingUntil = exitStart + PlaybackLifecycle.EXIT_GRACE_MS;
+        PlaybackLifecycle.PipState grace = PlaybackLifecycle.reduce(
+                active, new PlaybackLifecycle.PipEvent.Exit(true), exitStart);
+        if (!(grace instanceof PlaybackLifecycle.PipState.ExitingGrace g) || g.until() != exitingUntil) {
+            throw new AssertionError("exit with grace");
+        }
+        if (!PlaybackLifecycle.keepLease(grace, false, exitStart + 400)) {
+            throw new AssertionError("exiting pip grace");
+        }
+        if (PlaybackLifecycle.keepLease(grace, false, exitingUntil)) {
+            throw new AssertionError("exiting pip grace expired");
+        }
+
+        PlaybackLifecycle.PipState resumedOnce = PlaybackLifecycle.reduce(
+                grace, new PlaybackLifecycle.PipEvent.Resumed(false), exitStart + 500);
+        if (resumedOnce.kind() != PlaybackLifecycle.PipState.Kind.IDLE) {
+            throw new AssertionError("resume outside pip clears grace");
+        }
+        PlaybackLifecycle.PipState resumedTwice = PlaybackLifecycle.reduce(
+                resumedOnce, new PlaybackLifecycle.PipEvent.Resumed(false), exitStart + 500);
+        if (resumedTwice.kind() != PlaybackLifecycle.PipState.Kind.IDLE) {
+            throw new AssertionError("idempotent resume");
+        }
+
+        PlaybackLifecycle.PipState immediateExit = PlaybackLifecycle.reduce(
+                active, new PlaybackLifecycle.PipEvent.Exit(false), exitStart);
+        if (immediateExit.kind() != PlaybackLifecycle.PipState.Kind.IDLE) {
+            throw new AssertionError("exit without grace clears immediately");
+        }
+
+        PlaybackLifecycle.PipState disposed = PlaybackLifecycle.reduce(
+                active, PlaybackLifecycle.PipEvent.Dispose.INSTANCE, exitStart);
+        if (disposed.kind() != PlaybackLifecycle.PipState.Kind.DISPOSED
+                || PlaybackLifecycle.keepLease(disposed, true, exitStart)) {
+            throw new AssertionError("disposed pip must be terminal");
+        }
+        if (PlaybackLifecycle.reduce(disposed, new PlaybackLifecycle.PipEvent.Request(new WeakReference<>(null), 1), exitStart)
+                .kind() != PlaybackLifecycle.PipState.Kind.DISPOSED
+                || PlaybackLifecycle.reduce(disposed, PlaybackLifecycle.PipEvent.Clear.INSTANCE, exitStart)
+                .kind() != PlaybackLifecycle.PipState.Kind.DISPOSED) {
+            throw new AssertionError("disposed pip must ignore subsequent events");
+        }
+    }
+
+    private static void transformGating() {
         if (!VideoSurface.shouldTransform(true, false, true, true, false)) {
             throw new AssertionError("resumed foreground vod allows transform");
         }
@@ -52,28 +114,44 @@ final class PlaybackLifecycleTest {
         if (VideoSurface.shouldTransform(false, false, true, true, false)) {
             throw new AssertionError("audio-only disables transform");
         }
-
-        stopTransitions();
-        fallbackDrainingTransitions();
-        mpvSurfaceDetachAndRetire();
     }
 
     private static void stopTransitions() {
-        if (VideoSurface.stopAction(true, VideoSurface.PlaybackState.Kind.ACTIVE, true)
+        if (!VideoSurface.inForeground(VideoSurface.HostVisibility.FOREGROUND)
+                || !VideoSurface.inForeground(VideoSurface.HostVisibility.PIP)
+                || VideoSurface.inForeground(VideoSurface.HostVisibility.BACKGROUND_LISTENING)
+                || VideoSurface.inForeground(VideoSurface.HostVisibility.HIDDEN)) {
+            throw new AssertionError("host visibility foreground mapping");
+        }
+        if (!VideoSurface.allowsPlayback(VideoSurface.HostVisibility.BACKGROUND_LISTENING, true)
+                || VideoSurface.allowsPlayback(VideoSurface.HostVisibility.BACKGROUND_LISTENING, false)
+                || VideoSurface.allowsPlayback(VideoSurface.HostVisibility.HIDDEN, true)) {
+            throw new AssertionError("host visibility playback permission");
+        }
+        if (VideoSurface.stopAction(VideoSurface.HostVisibility.FOREGROUND,
+                VideoSurface.PlaybackState.Kind.ACTIVE, ListeningService.State.FOREGROUND_PLAYING)
                 != VideoSurface.StopAction.PAUSE_ACTIVE_LISTENING) {
             throw new AssertionError("foreground active listening stop should pause");
         }
-        if (VideoSurface.stopAction(true, VideoSurface.PlaybackState.Kind.ACTIVE, false)
-                != VideoSurface.StopAction.RELEASE) {
-            throw new AssertionError("inactive listening stop should release");
+        if (VideoSurface.stopAction(VideoSurface.HostVisibility.FOREGROUND,
+                VideoSurface.PlaybackState.Kind.ACTIVE, ListeningService.State.FOREGROUND_PAUSED_GRACE)
+                != VideoSurface.StopAction.PAUSE_ACTIVE_LISTENING) {
+            throw new AssertionError("foreground paused-grace listening stop should pause");
         }
-        if (VideoSurface.stopAction(false, VideoSurface.PlaybackState.Kind.ACTIVE, true)
+        if (VideoSurface.stopAction(VideoSurface.HostVisibility.FOREGROUND,
+                VideoSurface.PlaybackState.Kind.ACTIVE, ListeningService.State.STARTING)
+                != VideoSurface.StopAction.RELEASE) {
+            throw new AssertionError("starting listening stop should release");
+        }
+        if (VideoSurface.stopAction(VideoSurface.HostVisibility.BACKGROUND_LISTENING,
+                VideoSurface.PlaybackState.Kind.ACTIVE, ListeningService.State.FOREGROUND_PLAYING)
                 != VideoSurface.StopAction.RELEASE) {
             throw new AssertionError("background listening stop should release");
         }
         for (VideoSurface.PlaybackState.Kind kind : VideoSurface.PlaybackState.Kind.values()) {
             if (kind == VideoSurface.PlaybackState.Kind.ACTIVE) continue;
-            if (VideoSurface.stopAction(true, kind, true) != VideoSurface.StopAction.RELEASE) {
+            if (VideoSurface.stopAction(VideoSurface.HostVisibility.FOREGROUND, kind,
+                    ListeningService.State.FOREGROUND_PLAYING) != VideoSurface.StopAction.RELEASE) {
                 throw new AssertionError("non-active stop must release for " + kind);
             }
         }
@@ -110,6 +188,114 @@ final class PlaybackLifecycleTest {
         }
         if (!VideoSurface.activeForMemoryPressure(VideoSurface.PlaybackState.Kind.FALLBACK_DRAINING)) {
             throw new AssertionError("memory pressure must cancel fallback draining");
+        }
+    }
+
+    private static void listeningStateTransitions() {
+        ListeningService.State s = ListeningService.State.IDLE;
+        if (s.isOpen() || s.isForeground()) throw new AssertionError("idle listening");
+        s = ListeningService.nextState(s, ListeningService.Event.START_REQUESTED);
+        if (s != ListeningService.State.STARTING || !s.isOpen() || s.isForeground()) {
+            throw new AssertionError("starting listening");
+        }
+        s = ListeningService.nextState(s, ListeningService.Event.PROMOTED_PLAYING);
+        if (s != ListeningService.State.FOREGROUND_PLAYING || !s.isForeground()) {
+            throw new AssertionError("promoted playing");
+        }
+        s = ListeningService.nextState(s, ListeningService.Event.PLAYBACK_PAUSED);
+        if (s != ListeningService.State.FOREGROUND_PAUSED_GRACE || !s.isForeground()) {
+            throw new AssertionError("paused grace");
+        }
+        s = ListeningService.nextState(s, ListeningService.Event.PLAYBACK_PLAYING);
+        if (s != ListeningService.State.FOREGROUND_PLAYING) {
+            throw new AssertionError("resumed playing");
+        }
+        s = ListeningService.nextState(s, ListeningService.Event.STOP);
+        if (s != ListeningService.State.STOPPED || s.isOpen() || s.isForeground()) {
+            throw new AssertionError("stopped listening");
+        }
+        if (ListeningService.nextState(s, ListeningService.Event.PROMOTED_PLAYING) != ListeningService.State.STOPPED) {
+            throw new AssertionError("stopped listening must stay stopped");
+        }
+        ListeningService.State abortedStart = ListeningService.nextState(
+                ListeningService.State.STARTING, ListeningService.Event.STOP);
+        if (abortedStart != ListeningService.State.STOPPED
+                || ListeningService.nextState(abortedStart, ListeningService.Event.PROMOTED_PAUSED) != ListeningService.State.STOPPED) {
+            throw new AssertionError("cancelled start cannot promote");
+        }
+        if (ListeningService.nextState(ListeningService.State.STARTING, ListeningService.Event.PROMOTED_PAUSED)
+                != ListeningService.State.FOREGROUND_PAUSED_GRACE) {
+            throw new AssertionError("promoted paused grace");
+        }
+    }
+
+    private static void overlayPlanAndMaskTransitions() {
+        VideoOverlay.Plan plan = new VideoOverlay.Plan(
+                1, 1280, 720, 2f, 20f, 30f, null, 1f, 1f, -15f, 5f,
+                22f, 32f, -16f, 6f, null, 4000, null, null, 0);
+        VideoOverlay.Crop cropA = new VideoOverlay.Crop(0, 0, 1, 1, PictureTransform.IDENTITY);
+        VideoOverlay.Crop cropB = new VideoOverlay.Crop(0.1, 0, 0.8, 1, PictureTransform.IDENTITY);
+        double[] edges = new double[] { 4, 99 };
+
+        VideoOverlay.PlanState computingMask = new VideoOverlay.PlanState.Ready(
+                plan, new VideoOverlay.SubjectMaskState.Computing(5, 99, cropA));
+        if (VideoOverlay.PlanState.isPlanReady(computingMask)) {
+            throw new AssertionError("computing mask should not report planReady");
+        }
+        VideoOverlay.PlanState cancelledMask = VideoOverlay.PlanState.cancel(computingMask);
+        if (!(cancelledMask instanceof VideoOverlay.PlanState.Ready readyAfterCancel)
+                || readyAfterCancel.plan() != plan
+                || readyAfterCancel.mask().kind() != VideoOverlay.SubjectMaskState.Kind.NONE
+                || !VideoOverlay.PlanState.isPlanReady(cancelledMask)) {
+            throw new AssertionError("cancel during mask refresh must preserve valid plan");
+        }
+        if (!VideoOverlay.PlanState.needsMaskRefresh(cancelledMask, 99, cropA)) {
+            throw new AssertionError("preserved plan after mask cancel needs mask refresh");
+        }
+
+        VideoOverlay.PlanState building = new VideoOverlay.PlanState.Building(6, plan);
+        if (VideoOverlay.PlanState.isPlanReady(building)
+                || VideoOverlay.PlanState.cancel(building).kind() != VideoOverlay.PlanState.Kind.NONE) {
+            throw new AssertionError("cancel during build must clear building state");
+        }
+
+        VideoOverlay.PlanState builtWithCropChange = VideoOverlay.PlanState.completeBuild(
+                building, 6, plan, 99, cropA, edges, 99, cropB);
+        if (!(builtWithCropChange instanceof VideoOverlay.PlanState.Ready r1)
+                || r1.mask().kind() != VideoOverlay.SubjectMaskState.Kind.NONE
+                || VideoOverlay.PlanState.activeSubjects(builtWithCropChange) != null
+                || !VideoOverlay.PlanState.needsMaskRefresh(builtWithCropChange, 99, cropB)) {
+            throw new AssertionError("crop change during build must drop stale edges and trigger refresh");
+        }
+
+        VideoOverlay.PlanState builtMatching = VideoOverlay.PlanState.completeBuild(
+                building, 6, plan, 99, cropA, edges, 99, cropA);
+        if (VideoOverlay.PlanState.activeSubjects(builtMatching) != edges
+                || VideoOverlay.PlanState.needsMaskRefresh(builtMatching, 99, cropA)) {
+            throw new AssertionError("matching build must install edges");
+        }
+
+        VideoOverlay.PlanState maskCropChanged = VideoOverlay.PlanState.completeMask(
+                computingMask, 5, edges, 99, cropB);
+        if (VideoOverlay.PlanState.activeSubjects(maskCropChanged) != null
+                || !VideoOverlay.PlanState.needsMaskRefresh(maskCropChanged, 99, cropB)) {
+            throw new AssertionError("crop change during mask compute must drop stale edges");
+        }
+        if (VideoOverlay.PlanState.completeMask(computingMask, 4, edges, 99, cropA) != computingMask) {
+            throw new AssertionError("stale mask ticket must be ignored");
+        }
+        VideoOverlay.PlanState maskMatched = VideoOverlay.PlanState.completeMask(
+                computingMask, 5, edges, 99, cropA);
+        if (VideoOverlay.PlanState.activeSubjects(maskMatched) != edges
+                || !VideoOverlay.PlanState.isPlanReady(maskMatched)) {
+            throw new AssertionError("matching mask completion must become ready");
+        }
+        if (VideoOverlay.PlanState.invalidateMask(building) != building) {
+            throw new AssertionError("invalidateMask must not drop in-flight build");
+        }
+        VideoOverlay.PlanState invalidated = VideoOverlay.PlanState.invalidateMask(maskMatched);
+        if (VideoOverlay.PlanState.activeSubjects(invalidated) != null || invalidated.activePlan() != plan) {
+            throw new AssertionError("invalidateMask must keep plan and clear mask");
         }
     }
 

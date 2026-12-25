@@ -19,7 +19,7 @@ use ui_core::accounts::AccountChanges;
 use ui_account::{AccountView, membership_status};
 use ui_kit::ui::{self, theme::player as player_color};
 
-use super::{DetailView, Load, Playback};
+use super::{DetailView, Load};
 use crate::PlaybackLoad;
 
 pub(super) struct PlaybackAccounts {
@@ -67,7 +67,7 @@ impl DetailView {
         let Ok(saved) = accounts.snapshot() else {
             return Vec::new();
         };
-        let current = if matches!(self.playback, Playback::Active { .. }) {
+        let current = if self.playback.is_active() {
             self.catalog_identity()
                 .unwrap_or_else(|| saved.selected(Purpose::Playback))
         } else {
@@ -113,7 +113,10 @@ impl DetailView {
             .selection_start()
             .unwrap_or_else(|| Start { position: selection.position.time(), paused: false });
         if matches!(self.media.access(), PlaybackAccess::Preview { .. })
-            && matches!(&self.playback, Playback::Active { status, .. } if status.phase == Phase::Ended)
+            && self
+                .playback
+                .active()
+                .is_some_and(|active| active.status.phase == Phase::Ended)
         {
             start.paused = false;
         }
@@ -175,7 +178,7 @@ impl DetailView {
     }
 
     pub(crate) fn access_banner(&self, cx: &Context<Self>) -> Option<Div> {
-        if !matches!(self.playback, Playback::Active { .. }) {
+        if !self.playback.is_active() {
             return None;
         }
         let (notice, account) = match self.media.access() {

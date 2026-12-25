@@ -148,7 +148,9 @@ impl Player {
             layers.data.set(Value::Null);
             return;
         }
-        let id = self.id.get();
+        let Some(id) = self.session_id() else {
+            return;
+        };
         if comments
             && !covers(layers.requested.get(), position)
             && let Some(loader) = layers.loader.get()
@@ -176,7 +178,7 @@ impl Player {
                         .map_err(|_| overlay_error())
                 },
                 move |result| {
-                    if id == 0 || id != self.id.get() {
+                    if self.session_id() != Some(id) {
                         return;
                     }
                     match result {
@@ -207,10 +209,9 @@ impl Player {
     }
 
     pub(super) fn draw_layers(self, position: u64) {
-        let id = self.id.get();
-        if id == 0 {
+        let Some(id) = self.session_id() else {
             return;
-        }
+        };
         let layers = self.layers;
         let window = layers
             .comments
@@ -223,7 +224,7 @@ impl Player {
         let display = Display {
             settings: self.danmaku.get_untracked(),
             cloud: self.shell.cloud.rules.get_untracked(),
-            fullscreen: self.full.get_untracked(),
+            fullscreen: self.is_fullscreen_untracked(),
             offset_ms: self.captions.delay.get_untracked(),
             caption_scale: self.captions.scale(),
             caption_style: self.shell.preferences.with_untracked(|p| p.caption_style),
@@ -241,7 +242,7 @@ impl Player {
                     .map_err(|_| overlay_error())
             },
             move |result| {
-                if id != self.id.get() {
+                if self.session_id() != Some(id) {
                     return;
                 }
                 match result {

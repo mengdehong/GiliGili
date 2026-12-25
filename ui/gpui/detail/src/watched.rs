@@ -16,7 +16,7 @@ use ui_core::{
     services::{LocalHistory, WatchedCleared, local_data},
 };
 
-use super::{DetailView, Playback, SAVE_INTERVAL};
+use super::{DetailView, PlaybackSession, SAVE_INTERVAL};
 
 #[derive(PartialEq, Eq)]
 pub(super) enum PlaybackItem {
@@ -228,15 +228,16 @@ impl DetailView {
         if cx.global::<Incognito>().is_enabled()
             && matches!(
                 self.playback,
-                Playback::Resolving(_)
-                    | Playback::Active { .. }
-                    | Playback::Failed { retry: Some(_), .. }
+                PlaybackSession::Resolving { .. }
+                    | PlaybackSession::Active { .. }
+                    | PlaybackSession::SuspendedHot { .. }
+                    | PlaybackSession::Failed { retry: Some(_), .. }
             )
         {
             self.private_playback = true;
         }
         if self.sync_watched_context(Scope::read(self.private_playback, cx), cx) {
-            if matches!(self.playback, Playback::Active { .. }) {
+            if self.playback.is_active() {
                 self.bind_watched(cx);
             }
             cx.notify();

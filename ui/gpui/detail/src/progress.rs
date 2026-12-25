@@ -11,7 +11,7 @@ use media_core::playback::{Phase, ProgressStyle, Status};
 
 use ui_kit::ui::{player::vod, tabular_numbers, theme::player as player_color};
 
-use super::{DetailView, Load, Playback, Progress, timeline::WatchedLayer};
+use super::{DeferredResume, DetailView, Load, PlaybackSession, Progress, timeline::WatchedLayer};
 
 pub(super) const STRIP_INSET: f32 = 12.;
 
@@ -26,22 +26,31 @@ struct Sample {
 
 impl Sample {
     fn for_playback(
-        playback: &Playback,
-        resume_position: Option<Duration>,
+        playback: &PlaybackSession,
         part_duration: impl FnOnce() -> Option<Duration>,
     ) -> Self {
         let (position, duration) = match playback {
-            Playback::Active { status, progress, initial, .. } => {
-                if status.phase != Phase::Loading || initial.position.is_none() {
-                    return Self::from((status.as_ref(), progress));
+            PlaybackSession::Active { active, .. } => {
+                if active.status.phase != Phase::Loading || active.initial.position.is_none() {
+                    return Self::from((active.status.as_ref(), &active.progress));
                 }
-                (initial.position, status.duration)
+                (active.initial.position, active.status.duration)
             }
-            Playback::Idle => (resume_position, 0.),
-            Playback::Resolving(start) | Playback::Failed { retry: Some(start), .. } => {
-                (start.position, 0.)
+            PlaybackSession::PendingRestart(restart)
+            | PlaybackSession::HistoryDeferred {
+                resume: DeferredResume::Restart(restart),
+                ..
             }
-            Playback::Failed { retry: None, .. } => return Self::default(),
+            | PlaybackSession::SuspendedHot { restart, .. } => (restart.start.position, 0.),
+            PlaybackSession::Resolving { start, .. }
+            | PlaybackSession::Failed { retry: Some(start), .. } => (start.position, 0.),
+            PlaybackSession::Idle
+            | PlaybackSession::PendingAutoplay
+            | PlaybackSession::HistoryDeferred {
+                resume: DeferredResume::Idle | DeferredResume::Autoplay,
+                ..
+            }
+            | PlaybackSession::Failed { retry: None, .. } => return Self::default(),
         };
         let Some(position) = position else {
             return Self::default();
@@ -555,19 +564,18 @@ impl DetailView {
         {
             return;
         }
-        let sample = Sample::for_playback(
-            &self.playback,
-            self.return_playback.and_then(|resume| resume.start.position),
-            || {
-                let Load::Ready(video) = &self.detail else {
-                    return None;
-                };
-                let start = video.start.as_ref().ok()?;
-                video.detail.part(Some(start.part)).ok()?.duration
-            },
-        );
+        let sample = Sample::for_playback(&self.playback, || {
+            let Load::Ready(video) = &self.detail else {
+                return None;
+            };
+            let start = video.start.as_ref().ok()?;
+            video.detail.part(Some(start.part)).ok()?.duration
+        });
         let force = force
-            || !matches!(&self.playback, Playback::Active { status, progress: Progress::Following, .. } if status.phase == super::Phase::Playing);
+            || !self.playback.active().is_some_and(|active| {
+                matches!(active.progress, Progress::Following)
+                    && active.status.phase == super::Phase::Playing
+            });
         let scale = window.scale_factor();
         let accent = self.palette.player().accent;
         let visible = self.controls_shown(window);
@@ -596,7 +604,9 @@ impl DetailView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, Paint, Playback, Sample, TimeLabel};
+    use super::{DeferredResume, Duration, Paint, PlaybackSession, Sample, TimeLabel};
+    use crate::RestartPlayback;
+    use gpui_kit::Task;
     use media_core::playback::Start;
 
     #[test]
@@ -713,12 +723,18 @@ mod tests {
             position: Some(Duration::from_secs(29)),
             paused: true,
         };
+        let restart = RestartPlayback { start, selection: None, private: false };
         let duration = || Some(Duration::from_secs(212));
         let mut time = TimeLabel::default();
-        for (playback, resume_position) in
-            [(Playback::Idle, start.position), (Playback::Resolving(start), None)]
-        {
-            let sample = Sample::for_playback(&playback, resume_position, duration);
+        for playback in [
+            PlaybackSession::HistoryDeferred {
+                resume: DeferredResume::Restart(restart),
+                waiting_for_queue: false,
+            },
+            PlaybackSession::PendingRestart(restart),
+            PlaybackSession::Resolving { start, _task: Task::ready(()) },
+        ] {
+            let sample = Sample::for_playback(&playback, duration);
             time.update(sample);
             assert_eq!((time.position, time.duration), (29, 212));
             assert!(!sample.seekable);
@@ -727,21 +743,21 @@ mod tests {
 
     #[test]
     fn retry_keeps_the_failed_position_without_enabling_seek() {
-        let playback = Playback::Failed {
+        let playback = PlaybackSession::Failed {
             error: app_core::RequestError::Retryable("interrupted".into()),
             retry: Some(Start {
                 position: Some(Duration::from_secs(29)),
                 paused: true,
             }),
         };
-        let sample = Sample::for_playback(&playback, None, || Some(Duration::from_secs(212)));
+        let sample = Sample::for_playback(&playback, || Some(Duration::from_secs(212)));
         assert_eq!((sample.position, sample.duration), (29., 212.));
         assert!(!sample.seekable);
     }
 
     #[test]
     fn idle_player_without_a_pending_resume_stays_at_zero() {
-        let sample = Sample::for_playback(&Playback::Idle, None, || Some(Duration::from_secs(212)));
+        let sample = Sample::for_playback(&PlaybackSession::Idle, || Some(Duration::from_secs(212)));
         assert_eq!((sample.position, sample.duration), (0., 0.));
         assert!(!sample.seekable);
     }

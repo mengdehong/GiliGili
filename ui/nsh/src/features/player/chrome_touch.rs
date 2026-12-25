@@ -9,14 +9,11 @@ impl Player {
     fn progress_meter(self) -> impl IntoElement {
         let height = computed(move || {
             if !self.shell.policy().is_tablet()
-                || self.tools.get()
+                || self.chrome.is_visible()
                 || self.audio_only()
                 || self.shell.in_pip.get()
-                || self.error.with(Option::is_some)
-                || self.lock.active.get()
-                || self.drawer.with(Option::is_some)
-                || self.more_open.get()
-                || self.menu.with(Option::is_some)
+                || self.has_error()
+                || self.surface.get().hides_progress_meter()
             {
                 return None;
             }
@@ -24,9 +21,11 @@ impl Player {
                 .shell
                 .preferences
                 .with(|p| ui_model::playlist::progress_height(p.progress_style))?;
-            self.status.with(|s| {
-                (s.foreground && !s.released && s.first_frame && s.duration_ms > 0)
-                    .then_some(height)
+            self.with_native(|s| {
+                s.is_some_and(|s| {
+                    s.foreground && !s.is_released() && s.first_frame && s.duration_ms > 0
+                })
+                .then_some(height)
             })
         });
         dynamic(move || {
@@ -50,12 +49,14 @@ impl Player {
     ) -> View {
         let ctx = self.shell.ui_ctx;
         let width = self.width;
-        let inline =
-            move || self.shell.family == UiFamily::Phone && !self.full.get() && !self.audio_only();
+        let inline = move || {
+            self.shell.family == UiFamily::Phone && !self.is_fullscreen() && !self.audio_only()
+        };
         let visible = move || {
-            (self.tools.get() || self.error.get().is_some())
-                && self.drawer.get().is_none()
-                && (!self.more_open.get() || self.use_popover())
+            let surface = self.surface.get();
+            (self.chrome.is_visible() || self.has_error())
+                && !matches!(surface, PlayerSurface::Drawer(_))
+                && (surface != PlayerSurface::MoreTools || self.use_popover())
                 && !(inline() && keyboard_height().0 > ctx.get().safe_area.bottom)
         };
         let touch = move |t: Tool| {
@@ -94,10 +95,10 @@ impl Player {
                                 self.command("toggle", Value::Null)
                             }
                         } else if !self.audio_only()
-                            && self.tools.get_untracked()
-                            && self.status.with_untracked(|s| s.playing)
+                            && self.chrome.is_visible_untracked()
+                            && self.is_playing_untracked()
                         {
-                            self.tools.set(false);
+                            self.chrome.hide();
                         } else {
                             self.reveal()
                         }
@@ -108,7 +109,7 @@ impl Player {
             )
             .child(self.buffering_message())
             .child(dynamic(move || {
-                let (message, cta) = self.error.get()?.notice();
+                let (message, cta) = self.error_snapshot()?.notice();
                 Some(status_overlay(
                     ctx,
                     message,
@@ -121,7 +122,7 @@ impl Player {
             .child(self.skip_button())
             // Fullscreen edge Lock (left) and Rotate (right) inside cutout-safe insets.
             .child(when(
-                move || visible() && self.full.get() && !self.audio_only(),
+                move || visible() && self.is_fullscreen() && !self.audio_only(),
                 move || {
                     stage_side(true).child(
                         floating_pill_button(
@@ -139,7 +140,7 @@ impl Player {
                 move || {
                     visible()
                         && self.shell.can_rotate.get()
-                        && self.full.get()
+                        && self.is_fullscreen()
                         && !self.audio_only()
                 },
                 move || {
@@ -164,7 +165,7 @@ impl Player {
                         .test_id("partial-source")
                         .absolute()
                         .pointer_events(PointerEvents::None)
-                        .top(move || px(if self.full.get() { 64. } else { 52. }))
+                        .top(move || px(if self.is_fullscreen() { 64. } else { 52. }))
                         .left(px(tokens::space::MD))
                         .bg(tokens::player::floating_btn_bg())
                         .border_1()
@@ -213,7 +214,7 @@ impl Player {
             self.tool.set(None);
             self.activate(t);
         };
-        let is_full = self.full;
+        let is_full = move || self.is_fullscreen();
 
         view()
             .absolute()
@@ -221,7 +222,7 @@ impl Player {
             .left_0()
             .right_0()
             .pt(move || {
-                px(if is_full.get() {
+                px(if is_full() {
                     ctx.get().playback_hud_insets().top
                 } else {
                     tokens::space::XS
@@ -229,7 +230,7 @@ impl Player {
             })
             .pointer_events(PointerEvents::BoxNone)
             .child(dynamic(move || {
-                let height = if is_full.get() {
+                let height = if is_full() {
                     108. + ctx.get().safe_area.top
                 } else {
                     84.
@@ -241,14 +242,14 @@ impl Player {
             .child(
                 hud_bar_container(ctx, false)
                     .pl(move || {
-                        px(if is_full.get() {
+                        px(if is_full() {
                             ctx.get().playback_hud_insets().left
                         } else {
                             tokens::space::SM
                         })
                     })
                     .pr(move || {
-                        px(if is_full.get() {
+                        px(if is_full() {
                             ctx.get().playback_hud_insets().right
                         } else {
                             tokens::space::SM
@@ -301,8 +302,8 @@ impl Player {
                     // Portrait Phone Inline: Floating Back button (reclaims 54dp top Detail header!)
                     .child(when(
                         move || {
-                            !is_full.get()
-                                && !self.theater.get()
+                            !is_full()
+                                && !self.is_theater()
                                 && (self.shell.family == UiFamily::Phone
                                     || !ctx.get().detail_two_pane())
                         },
@@ -319,7 +320,7 @@ impl Player {
                     ))
                     // Spacer when inline so right-cluster stays flush right
                     .child(when(
-                        move || !is_full.get(),
+                        move || !is_full(),
                         || view().flex_1().pointer_events(PointerEvents::None),
                     ))
                     .child(when(
@@ -336,7 +337,7 @@ impl Player {
                     .child(self.shell.sleep.badge(ctx))
                     .child(when(
                         move || {
-                            is_full.get()
+                            is_full()
                                 && self.shell.policy().is_tablet()
                                 && self.width.get() >= 660.
                                 && self.reactions.get().is_some()
@@ -367,7 +368,7 @@ impl Player {
                             self.shell.pip
                                 && !self.audio_only()
                                 && (!self.shell.policy().is_tablet()
-                                    || self.full.get()
+                                    || is_full()
                                     || self.width.get() < COMPACT_WIDTH)
                         },
                         move || {

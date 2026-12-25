@@ -4,7 +4,7 @@ use gpui_kit::{Context, Div, Task, Window, div, prelude::*, rgb};
 
 use ui_kit::ui;
 
-use super::{DetailView, Load, Playback};
+use super::{DetailView, Load};
 
 #[derive(Default)]
 pub(super) struct TranslationState {
@@ -87,11 +87,12 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Load::Ready(video), Playback::Active { .. }, Some(streams)) =
-            (&self.detail, &self.playback, &self.media.streams)
-        else {
+        let (Load::Ready(video), Some(streams)) = (&self.detail, &self.media.streams) else {
             return;
         };
+        if !self.playback.is_active() {
+            return;
+        }
         self.media.translation = TranslationState::default();
         if streams.catalog.translation == translation {
             cx.notify();
@@ -126,8 +127,8 @@ impl DetailView {
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.media.translation.request = None;
-                if let (Some(streams), Playback::Active { .. }) =
-                    (&mut view.media.streams, &view.playback)
+                if view.playback.is_active()
+                    && let Some(streams) = &mut view.media.streams
                 {
                     match result {
                         Ok(mut catalog) => {

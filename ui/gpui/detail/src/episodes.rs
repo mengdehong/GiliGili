@@ -49,8 +49,8 @@ use ui_kit::ui::{
 use media_core::playback::Phase;
 
 use super::{
-    DetailView, MediaCommand, OpenRelated, Playback, PlaybackKind, PlaybackMode, RelatedAction,
-    SeasonEvent, detail_preview,
+    DetailView, MediaCommand, OpenRelated, PlaybackKind, PlaybackMode, PlaybackSession,
+    RelatedAction, SeasonEvent, detail_preview,
     startup::{NextEpisode, EpisodeMedia},
 };
 
@@ -718,10 +718,8 @@ impl DetailView {
         {
             return None;
         }
-        let Playback::Active { checkpoint, .. } = &self.playback else {
-            return None;
-        };
-        checkpoint.latest.map(Progress::from)
+        let active = self.playback.active()?;
+        active.checkpoint.latest.map(Progress::from)
     }
 
     pub(super) fn request_episode_history(&self, cx: &mut Context<Self>) {
@@ -845,8 +843,7 @@ impl DetailView {
             return;
         }
         self.episode_queue.reveal_current.set(true);
-        self.history_pending = false;
-        self.return_playback = None;
+        self.playback.clear_deferred_start();
         let same_video = self.same_video(&link);
         let changing_episode = !self.is_current_episode(&link);
         let start = match &self.detail {
@@ -890,7 +887,7 @@ impl DetailView {
                 .as_ref()
                 .and_then(|card| ui::decoded_poster(card.cover.as_deref()?, cx));
             self.player_related_scroll.set_offset(Default::default());
-            self.play_on_load = true;
+            self.playback = PlaybackSession::PendingAutoplay;
             self.fetch_detail_with_hint(hint, window, cx);
         }
     }
@@ -949,13 +946,18 @@ impl DetailView {
         if !from_beginning && self.is_current_episode(&link) {
             self.sync_media_episode_neighbors();
             match &self.playback {
-                Playback::Resolving(_) => {}
-                Playback::Active { status, .. } => {
-                    if matches!(status.phase, Phase::Paused | Phase::Ended) {
+                PlaybackSession::Resolving { .. } => {}
+                PlaybackSession::Active { active, .. } => {
+                    if matches!(active.status.phase, Phase::Paused | Phase::Ended) {
                         self.toggle(window, cx);
                     }
                 }
-                _ => self.open_episode(link, window, cx),
+                PlaybackSession::Idle
+                | PlaybackSession::PendingAutoplay
+                | PlaybackSession::PendingRestart(_)
+                | PlaybackSession::HistoryDeferred { .. }
+                | PlaybackSession::SuspendedHot { .. }
+                | PlaybackSession::Failed { .. } => self.open_episode(link, window, cx),
             }
         } else {
             self.open_episode(link, window, cx);
@@ -1099,10 +1101,14 @@ impl DetailView {
     }
 
     pub(super) fn prepare_next_episode(&mut self, cx: &mut Context<Self>) {
-        let Playback::Active { status, progress: super::Progress::Following, .. } = &self.playback
+        let Some(active) = self
+            .playback
+            .active()
+            .filter(|active| matches!(active.progress, super::Progress::Following))
         else {
             return;
         };
+        let status = &active.status;
         if status.phase != Phase::Playing || status.confirmed_position.is_none() {
             return;
         }
@@ -1414,8 +1420,8 @@ impl DetailView {
     }
 
     pub(super) fn sync_media_episode_neighbors(&self) {
-        if let Playback::Active { media_track, .. } = &self.playback {
-            media_track.update_neighbors(self.media_episode_neighbors());
+        if let Some(active) = self.playback.active() {
+            active.media_track.update_neighbors(self.media_episode_neighbors());
         }
     }
 
@@ -1793,11 +1799,15 @@ impl DetailView {
             }
         }
         match self.playback {
-            Playback::Idle | Playback::Failed { .. } => self.toggle(window, cx),
-            Playback::Active { .. } => {
+            PlaybackSession::Idle
+            | PlaybackSession::PendingAutoplay
+            | PlaybackSession::PendingRestart(_)
+            | PlaybackSession::HistoryDeferred { .. }
+            | PlaybackSession::Failed { .. } => self.toggle(window, cx),
+            PlaybackSession::Active { .. } => {
                 self.media_command(super::TrackCommand::System(MediaCommand::Play), window, cx)
             }
-            Playback::Resolving(_) => {}
+            PlaybackSession::Resolving { .. } | PlaybackSession::SuspendedHot { .. } => {}
         }
     }
 

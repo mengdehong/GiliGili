@@ -15,8 +15,11 @@ impl Details {
                 frame.player_w.min(frame.player_h * 16. / 9.),
                 frame.player_h - 100.,
             ];
-            let row =
-                RecommendationRow::fit(size, self.player.full.get(), self.related.with(Vec::len));
+            let row = RecommendationRow::fit(
+                size,
+                self.player.is_fullscreen(),
+                self.related.with(Vec::len),
+            );
             let panel = FinishedPanel::Mobile {
                 card_width: row.as_ref().map_or(0., |row| row.card_width),
                 gap: CARD_GAP,
@@ -68,12 +71,7 @@ impl Details {
     }
 
     pub(super) fn toggle_theater(self) {
-        if self.player.full.get_untracked() {
-            self.player.set_full(false);
-            self.player.theater.set(true);
-        } else {
-            self.player.theater.update(|v| *v = !*v);
-        }
+        self.player.toggle_theater();
         self.focus.set(Focus::Player);
     }
 
@@ -86,7 +84,9 @@ impl Details {
             .test_id("large-detail")
             .child(when(
                 move || {
-                    self.player.theater.get() && !self.player.full.get() && !self.shell.in_pip.get()
+                    self.player.is_theater()
+                        && !self.player.is_fullscreen()
+                        && !self.shell.in_pip.get()
                 },
                 move || self.titlebar(),
             ))
@@ -464,7 +464,7 @@ impl Details {
         use kit::navigation as chrome;
         chrome::toolbar_at(
             ctx,
-            move || !self.player.theater.get(),
+            move || !self.player.is_theater(),
             chrome::actions()
                 .child(
                     chrome::history_button(
@@ -498,7 +498,7 @@ impl Details {
             ),
             chrome::actions()
                 .child(when(
-                    move || self.split_available() && self.player.theater.get(),
+                    move || self.split_available() && self.player.is_theater(),
                     move || {
                         chrome::toolbar_button(
                             ctx,
@@ -513,7 +513,7 @@ impl Details {
                 ))
                 .child(self.shell.policy_untracked().is_tablet().then(|| {
                     dynamic(move || {
-                        let active = self.player.theater.get();
+                        let active = self.player.is_theater();
                         chrome::toolbar_button(
                             ctx,
                             if active { SMALL } else { FRAME },

@@ -7,7 +7,10 @@ use ui_kit::ui::player as chrome;
 use media_core::playback::Phase;
 use media_output::Command;
 
-use super::{DetailView, FullscreenMode, Playback, StartPosition, player_sidebar::Sidebar};
+use super::{
+    ActiveVisibility, DetailView, FullscreenMode, PlaybackSession, StartPosition,
+    player_sidebar::Sidebar,
+};
 
 pub struct PlayerContinuation {
     mode: Option<FullscreenMode>,
@@ -206,7 +209,10 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) {
         if self.controls_locked(window)
-            || !matches!(&self.playback, Playback::Active { status, .. } if status.phase == Phase::Playing)
+            || !self
+                .playback
+                .active()
+                .is_some_and(|active| active.status.phase == Phase::Playing)
         {
             return;
         }
@@ -229,10 +235,12 @@ impl DetailView {
     }
 
     fn apply_speed_hold(&mut self, trigger: HoldTrigger, cx: &mut Context<Self>) {
-        if let Playback::Active { player, status, .. } = &self.playback
-            && status.phase == Phase::Playing
+        if let Some(active) = self.playback.active()
+            && active.status.phase == Phase::Playing
         {
-            player.send(Command::SetSpeed(f64::from(self.hold_rate()) / 100.));
+            active
+                .player
+                .send(Command::SetSpeed(f64::from(self.hold_rate()) / 100.));
             self.speed_hold = SpeedHold::Applied(trigger);
             cx.notify();
         }
@@ -259,8 +267,10 @@ impl DetailView {
 
     pub(super) fn release_speed_hold(&mut self, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.speed_hold).applied() {
-            if let Playback::Active { player, .. } = &self.playback {
-                player.send(Command::SetSpeed(f64::from(self.video_options().rate) / 100.));
+            if let Some(active) = self.playback.active() {
+                active
+                    .player
+                    .send(Command::SetSpeed(f64::from(self.video_options().rate) / 100.));
             }
             cx.notify();
         }
@@ -283,21 +293,22 @@ impl DetailView {
             self.overlay.suspend(cx);
             self.hint.clear();
         }
-        let Playback::Active { player, status, .. } = &self.playback else {
-            self.paused_while_hidden = false;
+        let PlaybackSession::Active { active, visibility: active_visibility } = &mut self.playback
+        else {
             return;
         };
         if visibility.is_visible() {
-            if std::mem::take(&mut self.paused_while_hidden) {
-                player.send(Command::SetPaused(false));
+            if *active_visibility == ActiveVisibility::AutoPausedWhileHidden {
+                *active_visibility = ActiveVisibility::Normal;
+                active.player.send(Command::SetPaused(false));
             }
         } else if self.options.pause_hidden
             && !self.media.audio_only
-            && !self.paused_while_hidden
-            && matches!(status.phase, Phase::Playing | Phase::Buffering)
+            && *active_visibility == ActiveVisibility::Normal
+            && matches!(active.status.phase, Phase::Playing | Phase::Buffering)
         {
-            self.paused_while_hidden = true;
-            player.send(Command::SetPaused(true));
+            *active_visibility = ActiveVisibility::AutoPausedWhileHidden;
+            active.player.send(Command::SetPaused(true));
         }
     }
 
@@ -321,10 +332,10 @@ impl DetailView {
     }
 
     pub(super) fn reload_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let current = match (&self.playback, &self.detail) {
-            (Playback::Active { checkpoint, .. }, super::Load::Ready(video)) => {
+        let current = match (self.playback.active(), &self.detail) {
+            (Some(active), super::Load::Ready(video)) => {
                 video.start.as_ref().ok().copied().map(|mut start| {
-                    let position = checkpoint.position().or_else(|| start.position.time());
+                    let position = active.checkpoint.position().or_else(|| start.position.time());
                     start.position = StartPosition::Resume(position.unwrap_or_default());
                     start
                 })

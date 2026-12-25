@@ -17,7 +17,7 @@ impl Player {
                             "选集"
                         },
                         move || self.tool.get() == Some(Tool::Episodes),
-                        move || self.drawer.get() == Some(FullscreenDrawerTab::Episodes),
+                        move || self.drawer_tab() == Some(FullscreenDrawerTab::Episodes),
                         move || self.hud_press(Tool::Episodes),
                     )
                     .test_id("player-drawer-episodes")

@@ -30,7 +30,7 @@ use heat::HeatLayer;
 
 use ui_kit::ui::{player::vod, theme::player as color};
 
-use super::{DetailView, Playback, timestamp};
+use super::{DetailView, timestamp};
 
 #[derive(Default)]
 pub(super) struct Timeline {
@@ -373,9 +373,10 @@ impl DetailView {
     }
 
     fn load_hovered_sheet(&mut self, cx: &mut Context<Self>) {
-        let Playback::Active { status, .. } = &self.playback else {
+        let Some(active) = self.playback.active() else {
             return;
         };
+        let status = &active.status;
         let Some(hover) = self.timeline.hover else {
             return;
         };
@@ -407,9 +408,10 @@ impl DetailView {
                 let cancel = view.clone();
                 ui_kit::ui::player::input::on_touch_drag_cancel(window, move |window, cx| {
                     let _ = cancel.update(cx, |view, cx| {
-                        if let Playback::Active { progress, .. } = &mut view.playback
-                            && matches!(progress, super::Progress::Dragging(_))
+                        if let Some(active) = view.playback.active_mut()
+                            && matches!(active.progress, super::Progress::Dragging(_))
                         {
+                            let progress = &mut active.progress;
                             *progress = super::Progress::Following;
                             view.sync_progress(true, window, cx);
                             view.refresh_controls(window, cx);

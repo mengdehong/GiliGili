@@ -110,10 +110,18 @@ pub(super) enum Event {
     Failed(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ScalerState {
+    Starting,
+    Ready,
+    Busy,
+    Unavailable,
+    Failed,
+}
+
 pub(super) struct Scaler {
     pub(super) config: Config,
-    pub(super) state: EnhancementState,
-    pub(super) pending: bool,
+    state: ScalerState,
     jobs: SyncSender<Arc<Frame>>,
     events: Receiver<Event>,
 }
@@ -170,35 +178,53 @@ impl Scaler {
             .map_err(|error| error.to_string())?;
         Ok(Self {
             config,
-            state: EnhancementState::Pending,
-            pending: false,
+            state: ScalerState::Starting,
             jobs,
             events,
         })
     }
 
+    pub(super) fn enhancement_state(&self) -> EnhancementState {
+        match self.state {
+            ScalerState::Starting => EnhancementState::Pending,
+            ScalerState::Ready | ScalerState::Busy => EnhancementState::Submitted,
+            ScalerState::Unavailable => EnhancementState::Unavailable,
+            ScalerState::Failed => EnhancementState::Failed,
+        }
+    }
+
+    pub(super) fn is_ready(&self) -> bool {
+        self.state == ScalerState::Ready
+    }
+
     pub(super) fn submit(&mut self, frame: Arc<Frame>) -> Result<(), String> {
+        if self.state != ScalerState::Ready {
+            return Err("Apple 低延迟超分尚未就绪".into());
+        }
         self.jobs.try_send(frame).map_err(|_| "Apple 低延迟超分队列不可用")?;
-        self.pending = true;
+        self.state = ScalerState::Busy;
         Ok(())
     }
 
     pub(super) fn poll(&mut self) -> Option<Event> {
-        if self.state == EnhancementState::Unavailable {
-            return None;
+        match self.state {
+            ScalerState::Unavailable | ScalerState::Failed => return None,
+            ScalerState::Starting | ScalerState::Ready | ScalerState::Busy => {}
         }
         match self.events.try_recv() {
             Ok(event) => {
-                self.pending = false;
                 self.state = match &event {
-                    Event::Ready | Event::Output(_) => EnhancementState::Submitted,
-                    Event::Unavailable => EnhancementState::Unavailable,
-                    Event::Failed(_) => EnhancementState::Failed,
+                    Event::Ready | Event::Output(_) => ScalerState::Ready,
+                    Event::Unavailable => ScalerState::Unavailable,
+                    Event::Failed(_) => ScalerState::Failed,
                 };
                 Some(event)
             }
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Event::Failed("Apple 低延迟超分线程已退出".into())),
+            Err(TryRecvError::Disconnected) => {
+                self.state = ScalerState::Failed;
+                Some(Event::Failed("Apple 低延迟超分线程已退出".into()))
+            }
         }
     }
 }
