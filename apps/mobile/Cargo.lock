@@ -4702,6 +4702,14 @@ dependencies = [
  "serde_json",
  "tempfile",
  "ui-model",
+ "ui-nsh-widgets",
+]
+
+[[package]]
+name = "ui-nsh-widgets"
+version = "0.1.0"
+dependencies = [
+ "nsh-core",
 ]
 
 [[package]]

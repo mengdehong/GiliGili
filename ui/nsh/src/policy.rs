@@ -133,16 +133,7 @@ impl InputMode {
     }
 }
 
-/// Ergonomic viewing distance driving typography and control sizing scales.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ViewingDistance {
-    /// 10-foot living-room UI (Android TV & Apple TV).
-    TenFoot,
-    /// Arm's-length UI (landscape & portrait tablets, foldables).
-    ArmsLength,
-    /// Close-range one- or two-handed UI (portrait & landscape phones).
-    Handheld,
-}
+pub use ui_nsh_widgets::tokens::ViewingDistance;
 
 /// Canonical viewport size class derived from safe window dimensions and host `smallest_width_dp`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
