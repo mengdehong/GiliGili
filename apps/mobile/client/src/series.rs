@@ -203,6 +203,74 @@ pub fn episode(season: &Season, id: NonZeroU64) -> Result<&SeasonEpisode, Reques
         .ok_or_else(|| RequestError::Unavailable("此作品中没有所选分集，请刷新后重试。".into()))
 }
 
+pub fn reviews(
+    app: &Application,
+    media_id: NonZeroU64,
+    kind: app_core::pgc_reviews::ReviewKind,
+    sort: app_core::pgc_reviews::ReviewSort,
+    cursor: Option<app_core::pgc_reviews::ReviewCursor>,
+) -> Result<app_core::pgc_reviews::ReviewPage, RequestError> {
+    let viewer = VideoIdentity::selected(app)?;
+    let page = app.reviews().pgc_reviews(
+        media_id,
+        kind,
+        sort,
+        cursor.as_ref(),
+        viewer.as_ref().map(|v| v.account().cookie),
+    )?;
+    app.verify_reader(
+        Purpose::Main,
+        viewer
+            .as_ref()
+            .map_or(Identity::Guest, |v| Identity::Saved(v.mid())),
+    )?;
+    Ok(page)
+}
+
+pub fn related(
+    app: &Application,
+    season: NonZeroU64,
+) -> Result<crate::catalog::Page, RequestError> {
+    use crate::catalog::{Card, Target};
+    let account = app.playback_account()?;
+    let cards = app
+        .seasons()
+        .related_seasons(season, account.cookie.as_ref())?;
+    app.verify_reader(
+        Purpose::Playback,
+        account.uid.map_or(Identity::Guest, Identity::Saved),
+    )?;
+    Ok(crate::catalog::Page {
+        items: cards
+            .into_iter()
+            .filter(|item| item.season_id != season)
+            .map(|item| Card {
+                target: Target::Series(SeasonLink::Season(item.season_id)),
+                title: item.title,
+                cover: item.cover,
+                owner: item.subtitle.unwrap_or_default(),
+                badge: item
+                    .rating_score
+                    .map(|score| format!("{score:.1} 分"))
+                    .or(item.badge),
+                views: match item.stat {
+                    Some(app_core::pgc::RelatedSeasonStat::Views(n)) => Some(n),
+                    _ => None,
+                },
+                document: None,
+                post: None,
+                published: None,
+                owner_id: None,
+                danmaku: None,
+                history_key: None,
+                progress: None,
+                duration: None,
+            })
+            .collect(),
+        next: None,
+    })
+}
+
 pub fn episode_detail(season: &Season, id: NonZeroU64) -> Result<VideoDetail, RequestError> {
     episode(season, id)?
         .detail(season)

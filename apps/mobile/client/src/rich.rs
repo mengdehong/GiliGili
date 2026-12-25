@@ -218,14 +218,17 @@ pub(crate) fn images(pictures: &[app_core::comments::Picture]) -> Vec<Picture> {
 }
 
 pub fn thumbnail(url: &str, side: u16) -> Option<String> {
+    thumbnail_size(url, side, side)
+}
+
+pub fn thumbnail_size(url: &str, width: u16, height: u16) -> Option<String> {
     let original = catalog::image_source(url)?;
-    let side = side.try_into().ok()?;
     Some(
         adapter::sized_cover_url(
             &original,
             app_core::CoverSize {
-                width: side,
-                height: side,
+                width: width.try_into().ok()?,
+                height: height.try_into().ok()?,
             },
         )?
         .into(),

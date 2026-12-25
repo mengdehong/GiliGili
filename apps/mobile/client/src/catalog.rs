@@ -329,6 +329,7 @@ impl Browse {
 }
 
 pub struct Loaded {
+    pub bios: search::Bios,
     pub favorite_ids: library::ResourceIds,
     pub issue: Option<app_core::feed::WeeklyIssue>,
     pub weekly_issues: Vec<app_core::feed::WeeklyIssue>,
@@ -340,6 +341,7 @@ pub struct Loaded {
 impl From<Page> for Loaded {
     fn from(page: Page) -> Self {
         Self {
+            bios: Default::default(),
             favorite_ids: Default::default(),
             page,
             identity: None,
@@ -426,6 +428,7 @@ fn browse_content(
     prefs: &FeedPrefs,
     filters: &app_core::dynamics::Filters,
 ) -> Result<Loaded, RequestError> {
+    let mut bios = search::Bios::default();
     let mut issue = None;
     let mut identity = None;
     let mut page = match route {
@@ -439,7 +442,9 @@ fn browse_content(
             identity = loaded.identity;
             loaded.page
         }
-        Browse::Search(query) => search::results(app, query, page_number(cursor)?)?,
+        Browse::Search(query) => {
+            search::results_with_bios(app, query, page_number(cursor)?, &mut bios)?
+        }
         Browse::Creator(query) => {
             let cursor = match cursor {
                 None => None,
@@ -500,6 +505,7 @@ fn browse_content(
         page.hide_blocked(app)?;
     }
     Ok(Loaded {
+        bios,
         issue,
         identity,
         ..page.into()
@@ -997,6 +1003,53 @@ mod tests {
                 position: Duration::from_secs(30),
             }),
         }
+    }
+
+    #[test]
+    fn collection_navigation_advances_and_wraps_only_when_requested() {
+        use crate::playlist::{Finish, Trail};
+        use media_core::playlist::EndBehavior;
+        let mut detail = fixture_detail();
+        let part = NonZeroU32::MIN;
+        let current = app_core::Episode {
+            link: detail.requested.clone(),
+            cid: Some(NonZeroU64::MIN),
+            title: "First".into(),
+            cover: None,
+            duration: None,
+        };
+        let second = app_core::Episode {
+            link: direct("https://www.bilibili.com/video/BV1et411b73Z").unwrap(),
+            cid: NonZeroU64::new(3),
+            title: "Next".into(),
+            cover: None,
+            duration: None,
+        };
+        detail.video.collection = Some(app_core::Collection {
+            id: None,
+            owner: None,
+            title: "Group".into(),
+            episodes: vec![current, second.clone()],
+        });
+        assert!(detail.collection_neighbor(part, true, false).is_none());
+        detail.video.parts.truncate(1);
+        let mut trail = Trail::default();
+        assert!(matches!(
+            trail.finish(None, &detail, part, None, &[]),
+            Finish::Stop
+        ));
+        assert!(
+            matches!(trail.finish(Some(EndBehavior::Advance),&detail,part,None,&[]),Finish::Queue(Target::Online(link)) if link==second.playback_link(true))
+        );
+        detail.video.collection.as_mut().unwrap().episodes.reverse();
+        assert!(detail.collection_neighbor(part, true, false).is_none());
+        assert_eq!(
+            detail.collection_neighbor(part, false, false).unwrap().cid,
+            second.cid
+        );
+        assert!(
+            matches!(trail.finish(Some(EndBehavior::RepeatList),&detail,part,None,&[]),Finish::Queue(Target::Online(link)) if link==second.playback_link(true))
+        );
     }
 
     #[test]

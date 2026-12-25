@@ -492,6 +492,7 @@ pub fn load(
         }))
     });
     Ok(Loaded {
+        bios: Default::default(),
         favorite_ids: Default::default(),
         issue: None,
         weekly_issues: Vec::new(),

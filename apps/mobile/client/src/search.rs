@@ -185,8 +185,10 @@ fn card(item: SearchItem) -> Option<Card> {
         }
         SearchKind::User(user) => {
             let info = [
-                user.followers.map(|v| format!("{v} 粉丝")),
-                user.videos.map(|v| format!("{v} 投稿")),
+                user.followers
+                    .map(|v| format!("{} 粉丝", ui_model::format::abbreviated_count(v))),
+                user.videos
+                    .map(|v| format!("{} 视频", ui_model::format::abbreviated_count(v))),
             ]
             .into_iter()
             .flatten()
@@ -227,6 +229,17 @@ fn card(item: SearchItem) -> Option<Card> {
 }
 
 pub fn results(app: &Application, query: &Query, number: NonZeroU32) -> Result<Page, RequestError> {
+    results_with_bios(app, query, number, &mut Default::default())
+}
+
+pub type Bios = std::collections::HashMap<std::num::NonZeroU64, String>;
+
+pub(crate) fn results_with_bios(
+    app: &Application,
+    query: &Query,
+    number: NonZeroU32,
+    bios: &mut Bios,
+) -> Result<Page, RequestError> {
     let term = query.term.trim();
     if term.is_empty() || looks_like_url(term) || term.chars().count() > 200 {
         return Err(unsupported());
@@ -237,7 +250,19 @@ pub fn results(app: &Application, query: &Query, number: NonZeroU32) -> Result<P
         .search(term, query.category, query.filters, number, cookie.as_ref())?;
     let page = crate::blocks::filter_search(app, page)?;
     Ok(Page {
-        items: page.items.into_iter().filter_map(card).collect(),
+        items: page
+            .items
+            .into_iter()
+            .filter_map(|mut item| {
+                if let SearchKind::User(user) = &mut item.kind
+                    && let Some(uid) = item.uid
+                    && let Some(bio) = user.bio.take().filter(|s| !s.trim().is_empty())
+                {
+                    bios.insert(uid, bio);
+                }
+                card(item)
+            })
+            .collect(),
         next: if page.has_next {
             number.checked_add(1).map(Cursor::Page)
         } else {

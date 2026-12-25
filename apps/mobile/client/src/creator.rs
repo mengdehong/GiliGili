@@ -38,6 +38,9 @@ impl Section {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Shelf {
+    Start,
+    Overview,
+    Courses,
     Uploads,
     Charging,
     Audio,
@@ -72,6 +75,8 @@ impl Shelf {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Start | Self::Overview => "主页",
+            Self::Courses => "课堂",
             Self::Uploads => "全部",
             Self::Charging => "充电专属",
             Self::Audio => "音频",
@@ -151,7 +156,7 @@ impl From<NonZeroU64> for Location {
     fn from(uid: NonZeroU64) -> Self {
         Self {
             uid,
-            shelf: Shelf::Videos,
+            shelf: Shelf::Start,
         }
     }
 }
@@ -264,13 +269,14 @@ pub fn direct(input: &str) -> Option<Location> {
     }
     let link = SpaceLink::from_url(&url)?;
     let shelf = match link.section {
-        SpaceSection::Videos | SpaceSection::Home => Shelf::Videos,
+        SpaceSection::Home => Shelf::Start,
+        SpaceSection::Videos => Shelf::Videos,
         SpaceSection::Collections => Shelf::Collections,
         SpaceSection::Articles => Shelf::Articles,
         SpaceSection::Dynamics => Shelf::Posts,
         SpaceSection::Favorites => Shelf::Favorites,
         SpaceSection::Bangumi => Shelf::Series,
-        SpaceSection::Courses => return None,
+        SpaceSection::Courses => Shelf::Courses,
     };
     Some(Location {
         uid: link.uid,
@@ -405,6 +411,25 @@ pub(crate) fn card(owner: Location, item: ContentItem) -> Option<Card> {
     })
 }
 
+pub fn overview(profile: Profile) -> Page {
+    let at = Location {
+        uid: profile.uid,
+        shelf: Shelf::Overview,
+    };
+    let items = profile
+        .previews
+        .into_iter()
+        .flat_map(|(kind, page)| {
+            page.items.into_iter().filter_map(move |item| {
+                let mut card = card(at, item)?;
+                card.badge.get_or_insert_with(|| kind.label().into());
+                Some(card)
+            })
+        })
+        .collect();
+    Page { items, next: None }
+}
+
 pub fn page(
     app: &Application,
     query: &Query,
@@ -425,7 +450,7 @@ pub(crate) fn filtered_page(
         .map(|position| position.validate(query, reader))
         .transpose()?;
     let Location { uid, shelf } = query.at;
-    if (query.mine || shelf.directory()) && reader != Some(uid) {
+    if (query.mine || matches!(shelf, Shelf::Following | Shelf::Fans)) && reader != Some(uid) {
         return Err(RequestError::Unavailable("主账号已变更".into()));
     }
     let get = |kind| space.content(uid, kind, &query.keyword, cursor);
@@ -435,7 +460,9 @@ pub(crate) fn filtered_page(
         }
         Shelf::RecentCoins => get(ContentKind::RecentCoins),
         Shelf::RecentLikes => get(ContentKind::RecentLikes),
-        Shelf::Videos => get(ContentKind::Videos),
+        Shelf::Start | Shelf::Videos => get(ContentKind::Videos),
+        Shelf::Overview => return Ok(overview(profile(app, uid)?)),
+        Shelf::Courses => get(ContentKind::Courses),
         Shelf::Collections => get(ContentKind::Collections),
         Shelf::Articles => get(ContentKind::Articles),
         Shelf::Uploads => get(ContentKind::AllUploads),
@@ -504,7 +531,10 @@ pub(crate) fn filtered_page(
                 let next = result.has_more.then(|| Cursor::next(number.get(), None));
                 (items, next)
             };
-            app.verify_reader(Purpose::Main, Identity::Saved(uid))?;
+            app.verify_reader(
+                Purpose::Main,
+                reader.map_or(Identity::Guest, Identity::Saved),
+            )?;
             return Ok(Page {
                 items,
                 next: next_position(query, reader, cursor, next),
@@ -536,11 +566,7 @@ pub(crate) fn filtered_page(
                             return None;
                         }
                         crate::social::apply_cards(filters, &mut post);
-                        Some(if query.mine {
-                            crate::article::social_card(*post, identity)
-                        } else {
-                            crate::article::post_card(*post, identity, false)
-                        })
+                        Some(crate::article::social_card(*post, identity))
                     }
                     FeedItem::Folded(_) => None,
                 })
@@ -620,6 +646,14 @@ mod tests {
 
     #[test]
     fn space_links_keep_the_creator_id_without_capturing_plain_numeric_searches() {
+        for (path, shelf) in [("", Shelf::Start), ("/video", Shelf::Videos)] {
+            assert_eq!(
+                direct(&format!("https://space.bilibili.com/42{path}"))
+                    .unwrap()
+                    .shelf,
+                shelf
+            );
+        }
         for link in [
             "https://space.bilibili.com/42",
             "https://space.bilibili.com/42/video?from=share",
@@ -658,7 +692,11 @@ mod tests {
     #[test]
     fn scoped_positions_cannot_cross_a_creator_tab_query_or_reader() {
         let owner = NonZeroU64::MIN;
-        let query = Query::from(Location::from(owner)).search(" abc ");
+        let query = Query::from(Location {
+            uid: owner,
+            shelf: Shelf::Videos,
+        })
+        .search(" abc ");
         let cursor = Position {
             reader: None,
             at: query.at,
@@ -699,7 +737,10 @@ mod tests {
             direct("space.bilibili.com/42/favlist").unwrap().shelf,
             Shelf::Favorites
         );
-        assert!(direct("https://space.bilibili.com/42/cheese").is_none());
+        assert_eq!(
+            direct("space.bilibili.com/42/cheese").unwrap().shelf,
+            Shelf::Courses
+        );
     }
 
     struct Reader(Identity);
