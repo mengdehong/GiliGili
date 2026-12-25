@@ -38,7 +38,6 @@ const POST_DRAG_THRESHOLD: f64 = 2.;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Layout {
     Detail,
-    Standard,
     Feed,
     Grid,
     Quote,
@@ -93,6 +92,15 @@ fn video_slot(
 
 fn video_inset(scale: f32) -> f32 {
     14. * scale + 2.
+}
+
+fn video_cover_width(layout: Layout, content_width: f32, scale: f32, content_scale: f32) -> f32 {
+    let base_width = ui::page::ATTACHMENT_WIDTH * scale;
+    match layout {
+        Layout::Quote => base_width,
+        Layout::Grid => (content_width * 0.38).clamp(base_width, 256. * content_scale),
+        Layout::Feed | Layout::Detail => (content_width * 0.44).clamp(base_width, 320. * scale),
+    }
 }
 
 fn fitted_cover_width(base: f32, height: f32, width: f32, scale: f32) -> f32 {
@@ -342,10 +350,8 @@ impl DynamicsView {
             Layout::Detail
         } else if self.feed_grid().is_some() {
             Layout::Grid
-        } else if self.panel.is_none() && matches!(self.body, crate::Body::Feed(_)) {
-            Layout::Feed
         } else {
-            Layout::Standard
+            Layout::Feed
         }
     }
 
@@ -403,12 +409,7 @@ impl DynamicsView {
             && media.is_some_and(|m| m.cover.is_some() && matches!(m.kind, MediaKind::Video { .. }));
         let side_video = video_cover && preview.pairs_media(has_text, content_width, content_scale);
         let fit_video = matches!(preview, Layout::Grid | Layout::Quote) && !has_text && video_cover;
-        let base_width = ui::page::ATTACHMENT_WIDTH * scale;
-        let video_width = if quote {
-            base_width
-        } else {
-            (content_width * 0.38).clamp(base_width, 256. * content_scale)
-        };
+        let video_width = video_cover_width(preview, content_width, scale, content_scale);
         let text_width = if side_video {
             preview_text_width(content_width, video_width, scale)
         } else {
@@ -960,6 +961,15 @@ fn media_count(count: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_cover_scales_larger_in_single_column_feeds_and_stays_compact_in_quotes() {
+        assert_eq!(video_cover_width(Layout::Quote, 682., 1., 1.), ui::page::ATTACHMENT_WIDTH);
+        assert!((video_cover_width(Layout::Feed, 562., 1., 1.) - 562. * 0.44).abs() < 0.01);
+        assert!((video_cover_width(Layout::Feed, 682., 1., 1.1) - 682. * 0.44).abs() < 0.01);
+        assert_eq!(video_cover_width(Layout::Feed, 960., 1., 1.25), 320.);
+        assert_eq!(video_cover_width(Layout::Grid, 800., 1., 1.), 256.);
+    }
 
     #[test]
     fn video_cover_uses_only_the_extra_space_and_leaves_room_for_the_title() {

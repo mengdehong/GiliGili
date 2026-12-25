@@ -362,9 +362,13 @@ impl ImageCache {
             if variant == requested.variant {
                 continue;
             }
-            let (CoverVariant::Contained(size), CoverVariant::Contained(target)) =
-                (variant, requested.variant)
-            else {
+            let Some((size, target)) = (match (variant, requested.variant) {
+                (CoverVariant::Contained(size), CoverVariant::Contained(target))
+                | (CoverVariant::TopCropped(size), CoverVariant::TopCropped(target)) => {
+                    Some((size, target))
+                }
+                _ => None,
+            }) else {
                 continue;
             };
             let source = CoverSource { url: requested.url.clone(), variant };

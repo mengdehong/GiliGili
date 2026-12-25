@@ -83,33 +83,38 @@ impl Photos {
                     available.min(480. * content_scale)
                 };
                 preview.width = limit.min((cell + gap) * columns as f32 - gap);
+            } else if mode == Layout::Feed {
+                preview.visible = count.min(9);
+                let limit = (available * 0.68).clamp(320. * scale, 432. * scale);
+                preview.width = available.min(limit);
             }
             preview.height = preview.cell_width();
             preview.crop = true;
         } else if matches!(mode, Layout::Feed | Layout::Grid) {
             preview.tall = aspect < 0.5;
             let ratio = if preview.tall { 0.75 } else { aspect };
-            let limit = if preview.beside {
-                preview.width = (available * 0.44).min(320. * content_scale);
-                180.
-            } else if compact {
-                252.
+            if compact {
+                let limit = if preview.beside {
+                    preview.width = (available * 0.44).min(320. * content_scale);
+                    180.
+                } else {
+                    252.
+                };
+                preview.width = preview.width.min(limit * content_scale * ratio);
             } else {
-                360.
-            };
-            preview.width = preview.width.min(limit * content_scale * ratio);
+                let max_width = (available * 0.72).clamp(320. * scale, 460. * scale);
+                let max_height = 320. * scale;
+                preview.width = available.min(max_width).min(max_height * ratio);
+            }
             preview.height = preview.width / ratio;
             preview.crop = preview.tall;
-        } else if mode == Layout::Detail {
+        } else {
             let height = if aspect <= 1. {
                 (available * 0.46).clamp(300. * scale, 660. * scale)
             } else {
                 (available * 0.75).min(880. * scale)
             };
             preview.width = available.min(height * aspect);
-            preview.height = preview.width / aspect;
-        } else {
-            preview.width = available.min(360. * scale).min(280. * scale * aspect);
             preview.height = preview.width / aspect;
         }
         Some(preview)
@@ -209,7 +214,9 @@ impl Photos {
                     ObjectFit::Contain
                 };
                 match measured {
+                    Some(images) if self.tall => images.top_cover(url),
                     Some(images) => images.cover(url, fit),
+                    None if self.tall => ui::top_cover(Some(url)),
                     None => ui::cover(Some(url), fit),
                 }
                 .relative()
@@ -246,7 +253,8 @@ mod tests {
         assert!((portrait.width / portrait.height - 2. / 3.).abs() < 0.001);
         let feed =
             Photos::layout(&photos, Layout::Feed, true, 560., 1., 1.).ok_or("missing photo layout")?;
-        assert!(!feed.beside && feed.tall && feed.width > 240.);
+        assert!(!feed.beside && feed.tall && feed.crop);
+        assert_eq!((feed.width, feed.height), (240., 320.));
         let detail =
             Photos::layout(&photos, Layout::Detail, true, 560., 1., 1.).ok_or("missing photo layout")?;
         assert!(!detail.beside && !detail.crop);
@@ -266,9 +274,12 @@ mod tests {
                 .ok_or("missing photo layout")?;
             assert!(quote.beside && quote.height <= 100.);
             assert_eq!(quote.visible, 1);
-            let full = Photos::layout(&album, Layout::Feed, true, 630., 1., 1.)
+            let feed = Photos::layout(&album, Layout::Feed, true, 630., 1., 1.)
                 .ok_or("missing photo layout")?;
-            assert_eq!(full.visible, count);
+            assert_eq!(feed.visible, count.min(9));
+            let detail = Photos::layout(&album, Layout::Detail, true, 630., 1., 1.)
+                .ok_or("missing photo layout")?;
+            assert_eq!(detail.visible, count);
         }
         Ok(())
     }
@@ -291,16 +302,45 @@ mod tests {
     }
 
     #[test]
-    fn single_column_albums_fill_the_body_and_keep_partial_rows_aligned() -> Result<(), &'static str> {
+    fn single_column_albums_stay_compact_and_keep_partial_rows_aligned() -> Result<(), &'static str> {
         for count in [2, 4, 7, 9, 12] {
             let album = vec![photo(800, 1200); count];
-            let layout = Photos::layout(&album, Layout::Feed, true, 978., 0.9, 1.125)
-                .ok_or("missing photo layout")?;
             let columns = if matches!(count, 2 | 4) { 2. } else { 3. };
-            assert_eq!(layout.visible, count);
-            assert!(!layout.beside);
-            assert!((columns * layout.height + (columns - 1.) * layout.gap - 978.).abs() < 0.01);
+            let wide = Photos::layout(&album, Layout::Feed, true, 978., 0.9, 1.125)
+                .ok_or("missing photo layout")?;
+            assert_eq!(wide.visible, count.min(9));
+            assert!(!wide.beside);
+            assert!((wide.width - 432. * 0.9).abs() < 0.01);
+            assert!((columns * wide.height + (columns - 1.) * wide.gap - wide.width).abs() < 0.01);
+
+            let standard = Photos::layout(&album, Layout::Feed, true, 562., 1., 1.)
+                .ok_or("missing photo layout")?;
+            assert!((standard.width - 562. * 0.68).abs() < 0.01);
+
+            let narrow = Photos::layout(&album, Layout::Feed, true, 300., 1., 1.)
+                .ok_or("missing photo layout")?;
+            assert_eq!(narrow.width, 300.);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn single_column_single_photo_bounds_both_axes_without_distortion() -> Result<(), &'static str> {
+        let landscape = Photos::layout(&[photo(1920, 1080)], Layout::Feed, true, 682., 1., 1.)
+            .ok_or("missing photo layout")?;
+        assert!(!landscape.crop && !landscape.tall);
+        assert_eq!(landscape.width, 460.);
+        assert!((landscape.width / landscape.height - 16. / 9.).abs() < 0.001);
+
+        let portrait = Photos::layout(&[photo(900, 1200)], Layout::Feed, true, 682., 1., 1.)
+            .ok_or("missing photo layout")?;
+        assert!(!portrait.crop && !portrait.tall);
+        assert_eq!((portrait.width, portrait.height), (240., 320.));
+
+        let tall = Photos::layout(&[photo(400, 3200)], Layout::Feed, true, 682., 1., 1.)
+            .ok_or("missing photo layout")?;
+        assert!(tall.crop && tall.tall);
+        assert_eq!((tall.width, tall.height), (240., 320.));
         Ok(())
     }
 
@@ -344,7 +384,7 @@ mod tests {
         app.update(gpui_kit::init);
         let album: Arc<[Picture]> = vec![photo(800, 600); 18].into();
         let layout =
-            Photos::layout(&album, Layout::Feed, true, 296., 1., 1.).ok_or("missing album layout")?;
+            Photos::layout(&album, Layout::Detail, true, 296., 1., 1.).ok_or("missing album layout")?;
         let (view, cx) = app.add_window_view(|window, _| {
             window.set_rem_size(ui::BASE_REM_SIZE);
             View { album, layout, offset: 100., opens: 0 }

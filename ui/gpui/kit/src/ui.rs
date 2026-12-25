@@ -384,6 +384,7 @@ pub struct CoverSource {
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 enum CoverVariant {
     Contained(CoverSize),
+    TopCropped(CoverSize),
     Emote,
 }
 
@@ -459,6 +460,17 @@ impl Asset for CoverImage {
                 CoverVariant::Contained(size) => {
                     let decode = |bytes: Arc<[u8]>| {
                         raster::decode(&bytes, |_| (size, Fit::Inside)).map(|decoded| decoded.image)
+                    };
+                    static_cover(
+                        &source.url,
+                        || catalog.width_cover(&source.url, size.width),
+                        decode,
+                        || decode(catalog.original_cover(&source.url).ok()?),
+                    )
+                }
+                CoverVariant::TopCropped(size) => {
+                    let decode = |bytes: Arc<[u8]>| {
+                        raster::decode(&bytes, |_| (size, Fit::Top)).map(|decoded| decoded.image)
                     };
                     static_cover(
                         &source.url,
@@ -571,6 +583,11 @@ pub fn cover(url: Option<&String>, fit: ObjectFit) -> Div {
     display_cover(url.map(String::as_str), fit, COVER_RADIUS)
 }
 
+pub fn top_cover(url: Option<&String>) -> Div {
+    let image = url.map(|url| display_top_picture(url.as_str().into(), COVER_RADIUS));
+    DisplayCover::container(image, COVER_RADIUS)
+}
+
 pub fn display_cover(url: Option<&str>, fit: ObjectFit, radius: Pixels) -> Div {
     let image = url.map(|url| display_picture(url.into(), fit, radius, None));
     DisplayCover::container(image, radius)
@@ -620,6 +637,28 @@ fn display_picture(
         move |bounds, loaded, window, cx| {
             if let Some((image, fit)) = loaded {
                 let image_bounds = fit.get_bounds(bounds, image.size(0));
+                ImageCache::paint(bounds, image_bounds, radius, image, window, cx);
+            }
+        },
+    )
+    .size_full()
+    .into_any_element()
+}
+
+fn display_top_picture(url: Arc<str>, radius: Pixels) -> gpui_kit::AnyElement {
+    canvas(
+        move |bounds, window, cx| {
+            let size = cover_size(bounds.size.width, bounds.size.height, window.scale_factor());
+            let source = CoverSource { url, variant: CoverVariant::TopCropped(size) };
+            if !ImageCache::visible::<CoverImage>(&source, bounds, window, cx) {
+                return None;
+            }
+            ImageCache::cover(&source, window, cx)
+        },
+        move |bounds, loaded, window, cx| {
+            if let Some(image) = loaded {
+                let mut image_bounds = ObjectFit::Cover.get_bounds(bounds, image.size(0));
+                image_bounds.origin.y = bounds.origin.y;
                 ImageCache::paint(bounds, image_bounds, radius, image, window, cx);
             }
         },

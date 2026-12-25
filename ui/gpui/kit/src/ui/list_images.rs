@@ -13,9 +13,16 @@ use super::{
 #[derive(Clone, Default)]
 pub struct ListImages(Rc<RefCell<Vec<Image>>>);
 
+#[derive(Clone, Copy)]
+enum Mode {
+    Contained,
+    Cover,
+    TopCover,
+}
+
 struct Image {
     url: Arc<str>,
-    crop: bool,
+    mode: Mode,
     position: Position,
 }
 
@@ -31,9 +38,20 @@ impl ListImages {
 
     pub fn cover(&self, url: &str, fit: ObjectFit) -> Div {
         let url: Arc<str> = url.into();
-        let crop = matches!(fit, ObjectFit::Cover);
+        let mode = if matches!(fit, ObjectFit::Cover) {
+            Mode::Cover
+        } else {
+            Mode::Contained
+        };
         let child = super::display_picture(url.clone(), fit, super::COVER_RADIUS, None);
-        let tracked = TrackedImage { child, url, crop, images: self.clone() };
+        let tracked = TrackedImage { child, url, mode, images: self.clone() };
+        super::DisplayCover::container(Some(tracked.into_any_element()), super::COVER_RADIUS)
+    }
+
+    pub fn top_cover(&self, url: &str) -> Div {
+        let url: Arc<str> = url.into();
+        let child = super::display_top_picture(url.clone(), super::COVER_RADIUS);
+        let tracked = TrackedImage { child, url, mode: Mode::TopCover, images: self.clone() };
         super::DisplayCover::container(Some(tracked.into_any_element()), super::COVER_RADIUS)
     }
 
@@ -61,14 +79,24 @@ impl ListImages {
                 continue;
             };
             let size = cover_size(bounds.size.width, bounds.size.height, window.scale_factor());
-            if image.crop {
-                feed_cover::load(image.url.clone(), size, Visibility::Nearby(distance), window, cx);
-            } else {
-                let source = super::CoverSource {
-                    url: image.url.clone(),
-                    variant: CoverVariant::Contained(size),
-                };
-                ImageCache::nearby(ImageKey::Cover(source), distance, size.rgba_bytes(), window, cx);
+            match image.mode {
+                Mode::Cover => {
+                    feed_cover::load(image.url.clone(), size, Visibility::Nearby(distance), window, cx);
+                }
+                Mode::Contained => {
+                    let source = super::CoverSource {
+                        url: image.url.clone(),
+                        variant: CoverVariant::Contained(size),
+                    };
+                    ImageCache::nearby(ImageKey::Cover(source), distance, size.rgba_bytes(), window, cx);
+                }
+                Mode::TopCover => {
+                    let source = super::CoverSource {
+                        url: image.url.clone(),
+                        variant: CoverVariant::TopCropped(size),
+                    };
+                    ImageCache::nearby(ImageKey::Cover(source), distance, size.rgba_bytes(), window, cx);
+                }
             }
         }
     }
@@ -77,7 +105,7 @@ impl ListImages {
 struct TrackedImage {
     child: AnyElement,
     url: Arc<str>,
-    crop: bool,
+    mode: Mode,
     images: ListImages,
 }
 
@@ -103,7 +131,7 @@ impl Element for TrackedImage {
         let id = self.child.request_layout(window, cx);
         self.images.0.borrow_mut().push(Image {
             url: self.url.clone(),
-            crop: self.crop,
+            mode: self.mode,
             position: Position::Pending(window.frame_time(), id),
         });
         (id, ())
