@@ -149,18 +149,21 @@ impl Directory {
                     return;
                 }
                 self.parent.replace(Some(index - 1));
-                let mut items = vec![Choice::new("全部", "", active == section)];
-                items.extend(area.children.iter().map(|child| {
+                let items = ui_nsh_widgets::browse::subareas(
+                    area.children.iter().map(|c| (c.id, c.name.as_str())),
+                )
+                .map(|(child, label)| {
                     Choice::new(
-                        child.name.clone(),
+                        label,
                         "",
                         active
                             == Section::Area {
                                 parent: area.id,
-                                child: Some(child.id),
+                                child,
                             },
                     )
-                }));
+                })
+                .collect();
                 self.picker.set(area.name.clone(), items, None);
             });
         }

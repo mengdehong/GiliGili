@@ -1,3 +1,4 @@
+use ui_nsh_widgets::status::Notice;
 use ui_core::network::{Priority, ReadExecutor};
 use std::{
     cell::RefCell,
@@ -42,7 +43,7 @@ use crate::{
     ui::{
         self, DialogSize, Palette,
         reveal::{CoverReveal, CoverStyle},
-        browse::{BrowseSections, StripPlacement, sub_tab, sub_tab_bar, sub_tab_row},
+        browse::{BrowseSections, sub_tab_row},
     },
 };
 
@@ -609,29 +610,41 @@ impl MainView {
         };
         let areas = match &state.areas.read {
             Read::Idle | Read::Loading { .. } => {
-                return ui::notice(palette, "正在加载分区…", None);
+                return ui_search::host::notice(palette, Notice::Loading, "正在加载分区…", None);
             }
             Read::Failed(error) => {
-                return ui::notice(palette, "分区加载失败", Some(&error.to_string())).child(retry());
+                return ui_search::host::notice(
+                    palette,
+                    Notice::Error,
+                    "分区加载失败",
+                    Some(error.to_string()),
+                )
+                .child(retry());
             }
             Read::Ready(areas) if areas.is_empty() => {
-                return ui::notice(palette, "暂无直播分区", None).child(retry());
+                return ui_search::host::notice(palette, Notice::Empty, "暂无直播分区", None)
+                    .child(retry());
             }
             Read::Ready(areas) => areas,
         };
         let selection = state.area;
-        let tabs = sub_tab_bar(
+        let visit = Rc::downgrade(page);
+        let owner = cx.weak_entity();
+        let parents = areas.iter().map(|a| a.id).collect::<Vec<_>>();
+        let selected = parents.iter().position(|&p| selection.is_some_and(|s| s.parent == p));
+        let tabs = ui_search::host::tabs(
             "live-area-tabs",
-            areas.iter().map(|area| {
-                let parent = area.id;
-                let selected = selection.is_some_and(|selection| selection.parent == parent);
-                sub_tab(("live-area", parent.get()), area.name.clone(), None, selected, palette)
-                    .on_click(Self::live_click(page, cx, move |view, page, window, cx| {
-                        view.select_live_area(page, AreaSelection { parent, child: None }, window, cx);
-                    }))
-            }),
             palette,
-            StripPlacement::InPage,
+            areas.iter().map(|a| a.name.clone()),
+            selected,
+            move |index, _, window, cx| {
+                let Some(&parent) = parents.get(index) else { return };
+                let _ = owner.update(cx, |view, cx| {
+                    if let Some(page) = view.active_page(&visit) {
+                        view.select_live_area(&page, AreaSelection { parent, child: None }, window, cx);
+                    }
+                });
+            },
         );
         let tools = selection.and_then(|selection| {
             let area = areas.iter().find(|area| area.id == selection.parent)?;
@@ -662,39 +675,43 @@ impl MainView {
         let state = page.live().borrow();
         let list = &state.list;
         let empty = list.rooms.is_empty();
-        let status = match &list.load {
-            AppendPage::Available(_) | AppendPage::Loading { .. } if empty => {
-                Some(ui::notice(palette, "正在加载直播…", None).into_any_element())
-            }
-            AppendPage::Loading { .. } => Some(ui::append_loading(cx).into_any_element()),
-            AppendPage::Failed { error, .. } => {
-                let retry = ui::button("live-load-rooms", "重新加载", false).on_click(Self::live_click(
-                    page,
-                    cx,
-                    |_, page, _, cx| Self::load_live_rooms(page, cx),
-                ));
-                Some(
-                    ui::status(palette, ui::Notice::Error, "直播列表加载失败", Some(&error.to_string()))
+        let status =
+            match &list.load {
+                AppendPage::Available(_) | AppendPage::Loading { .. } if empty => Some(
+                    ui_search::host::notice(palette, Notice::Loading, "正在加载直播…", None)
+                        .into_any_element(),
+                ),
+                AppendPage::Loading { .. } => Some(ui::append_loading(cx).into_any_element()),
+                AppendPage::Failed { error, .. } => {
+                    let retry = ui::button("live-load-rooms", "重新加载", false).on_click(
+                        Self::live_click(page, cx, |_, page, _, cx| Self::load_live_rooms(page, cx)),
+                    );
+                    Some(
+                        ui_search::host::notice(
+                            palette,
+                            Notice::Error,
+                            "直播列表加载失败",
+                            Some(error.to_string()),
+                        )
                         .child(retry)
                         .into_any_element(),
-                )
-            }
-            AppendPage::LoginRequired => {
-                Some(
-                    ui::status(palette, ui::Notice::SignIn, "登录后查看关注的直播", None)
+                    )
+                }
+                AppendPage::LoginRequired => Some(
+                    ui_search::host::notice(palette, Notice::SignIn, "登录后查看关注的直播", None)
                         .child(ui::button("live-sign-in", "账号与登录", true).on_click(
                             Self::live_click(page, cx, |view, _, window, cx| {
                                 view.open_settings(OpenSettings::Section(Section::Accounts), window, cx)
                             }),
                         ))
                         .into_any_element(),
-                )
-            }
-            AppendPage::Finished if empty => {
-                Some(ui::notice(palette, state.tab.empty_text(), None).into_any_element())
-            }
-            AppendPage::Available(_) | AppendPage::Finished => None,
-        };
+                ),
+                AppendPage::Finished if empty => Some(
+                    ui_search::host::notice(palette, Notice::Empty, state.tab.empty_text(), None)
+                        .into_any_element(),
+                ),
+                AppendPage::Available(_) | AppendPage::Finished => None,
+            };
 
         list.keyboard
             .borrow_mut()
@@ -758,38 +775,41 @@ impl MainView {
                                     window,
                                     cx,
                                 );
-                                rows.render(|index| {
-                                    let room = &state.list.rooms[index];
-                                    let cover = batch.render(index, room_cover(room), cx);
-                                    let menu = ui_kit::gallery::CardMenu::live(room.room);
-                                    let tile = div()
-                                        .id(("live-room-card", room.room.get()))
-                                        .relative()
-                                        .child(ui::wallpaper::card_background(palette))
-                                        .child(
-                                            Self::live_room_card(
-                                                &page,
-                                                menu.window_opener(),
-                                                room,
-                                                view.live_card_cover(room, cover, size, window, cx),
-                                                |cover| {
-                                                    Self::live_card_hover(
-                                                        cover, &page, scope, room, size, cx,
-                                                    )
-                                                },
-                                                card_style,
-                                                cx,
+                                rows.render_region(
+                                    ui::grid::Region::new("live-rooms", cx),
+                                    |index, _| {
+                                        let room = &state.list.rooms[index];
+                                        let cover = batch.render(index, room_cover(room), cx);
+                                        let menu = ui_kit::gallery::CardMenu::live(room.room);
+                                        let tile = div()
+                                            .id(("live-room-card", room.room.get()))
+                                            .relative()
+                                            .child(ui::wallpaper::card_background(palette))
+                                            .child(
+                                                Self::live_room_card(
+                                                    &page,
+                                                    menu.window_opener(),
+                                                    room,
+                                                    view.live_card_cover(room, cover, size, window, cx),
+                                                    |cover| {
+                                                        Self::live_card_hover(
+                                                            cover, &page, scope, room, size, cx,
+                                                        )
+                                                    },
+                                                    card_style,
+                                                    cx,
+                                                )
+                                                .track_focus(&keyboard.card_focus(&room.room, cx)),
                                             )
-                                            .track_focus(&keyboard.card_focus(&room.room, cx)),
+                                            .when(keyboard.active() == Some(&room.room), |card| {
+                                                card.child(selection_outline(palette))
+                                            });
+                                        ui::page::scaled_content(
+                                            layout.scale,
+                                            menu.attach(keyboard.track_hover(tile, room.room)),
                                         )
-                                        .when(keyboard.active() == Some(&room.room), |card| {
-                                            card.child(selection_outline(palette))
-                                        });
-                                    ui::page::scaled_content(
-                                        layout.scale,
-                                        menu.attach(keyboard.track_hover(tile, room.room)),
-                                    )
-                                })
+                                    },
+                                )
                             })
                             .unwrap_or_default()
                         },
@@ -827,13 +847,20 @@ impl MainView {
     ) -> Button {
         let visual = cover.visual;
         let room = card.room;
-        let details = card
-            .streamer
-            .iter()
-            .chain(card.area.iter())
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(" · ");
+        let model = ui_search::host::Live(ui_nsh_widgets::browse::LiveCard {
+            title: card.title.clone(),
+            streamer: card.streamer.clone(),
+            area: card.area.clone(),
+            status: show_status.then_some(card.live),
+            audience: card.online.map(|online| format!("{online} 人在线")),
+            scale: layout.scale,
+            height: layout.cover_height.into(),
+            title_size: layout.title_size.into(),
+            title_line: layout.title_line.into(),
+            artwork_opacity: visual.opacity,
+            text_opacity: visual.text,
+        });
+        let art = cover.image.id(("live-cover", room.get())).when(card.live, hover);
         Button::new(format!("live-room-{room}"))
             .ghost()
             .p_0()
@@ -855,44 +882,12 @@ impl MainView {
                     open(event, window, cx);
                 }
             })
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        cover
-                            .image
-                            .id(("live-cover", room.get()))
-                            .when(card.live, hover)
-                            .when(show_status, |cover| {
-                                cover.child(
-                                    div().absolute().opacity(visual.opacity).top_2().left_2().child(
-                                        ui::badge(
-                                            palette,
-                                            if card.live { "直播中" } else { "未开播" },
-                                            card.live.then_some(palette.danger),
-                                            false,
-                                        ),
-                                    ),
-                                )
-                            })
-                            .children(card.online.map(|online| {
-                                div().absolute().opacity(visual.opacity).right_2().bottom_2().child(
-                                    ui::badge(Palette::DARK, format!("{online} 人在线"), None, false),
-                                )
-                            })),
-                    )
-                    .child(
-                        layout
-                            .title_container(layout.title_line * 2., palette)
-                            .opacity(visual.text)
-                            .whitespace_normal()
-                            .child(card.title.clone()),
-                    )
-                    .child(layout.metadata(palette, details).opacity(visual.text).pr(ui::rem(24.))),
-            )
+            .child(div().w_full().min_w_0().child(ui::nsh_host::Surface {
+                id: "live-card".into(),
+                model,
+                palette,
+                slots: vec![art.into_any_element()],
+            }))
     }
 }
 

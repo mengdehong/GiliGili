@@ -9,6 +9,15 @@ pub(super) enum Tab {
 }
 
 impl Tab {
+    pub(super) fn group(self) -> ui_nsh_widgets::search::Group {
+        use ui_nsh_widgets::search::Group;
+        match self {
+            Self::History => Group::History,
+            Self::Discovery => Group::Discovery,
+            Self::Hot => Group::Hot,
+            Self::Suggestions => Group::Suggestions,
+        }
+    }
     pub(super) const ALL: [Self; 4] =
         [Self::History, Self::Hot, Self::Discovery, Self::Suggestions];
 

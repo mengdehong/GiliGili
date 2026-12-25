@@ -10,19 +10,17 @@ use app_core::{
 };
 use gpui_kit::{
     App, Context, Div,
-    assets::IconName,
     component::{
         Disableable, Sizable,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
+        button::{Button, ButtonVariants},
     },
     div,
     prelude::*,
-    px, rgb,
+    rgb,
 };
 
 use ui_core::accounts::{AccountChanges, VideoIdentity};
 use ui_core::card_follow::{CardFollows, FollowTarget, FollowState};
-use ui_kit::ui::page::soft_accent_colors;
 
 use super::{LiveFollowing, SearchAccount, SearchView};
 
@@ -186,12 +184,7 @@ impl SearchView {
         cx.notify();
     }
 
-    pub(super) fn follow_control(
-        &self,
-        uid: NonZeroU64,
-        label: &'static str,
-        cx: &Context<Self>,
-    ) -> Div {
+    pub(super) fn follow_control(&self, uid: NonZeroU64, cx: &Context<Self>) -> Div {
         let target = FollowTarget::User(uid);
         let state = CardFollows::state(target, cx);
         let results = self.results.as_ref();
@@ -218,35 +211,30 @@ impl SearchView {
             });
         };
         let saving = matches!(state, Some(FollowState::Saving));
-        let colors = if !saving && !followed {
-            const FOLLOW_PRESSED_OPACITY: f32 = 0.28;
-            soft_accent_colors(self.palette, cx)
-                .active(rgb(self.palette.accent).opacity(FOLLOW_PRESSED_OPACITY).into())
-        } else {
-            ButtonCustomVariant::new(cx)
-                .color(self.palette.subtle_fill().into())
-                .foreground(rgb(self.palette.muted).into())
-                .hover(self.palette.pressed_fill().into())
-                .active(self.palette.pressed_fill().into())
-        };
-
-        let button = Button::new("follow-search-result")
-            .small()
-            .custom(colors)
-            .h(ui_kit::ui::rem(26.))
-            .px_2p5()
-            .rounded(px(6.))
-            .disabled(saving)
-            .when(!saving && !followed, |button| button.icon(IconName::Plus).label(label))
-            .when(saving, |button| button.label("处理中"))
-            .when(!saving && followed, |button| {
-                button
-                    .icon(IconName::Check)
-                    .label(format!("已{label}"))
-                    .tooltip(format!("取消{label}"))
-                    .accessibility_label(format!("已{label}，点击取消{label}"))
-            })
-            .on_click(move |_, _, cx| CardFollows::toggle(target, None, followed, cx).detach());
+        let revision = AccountChanges::revision(cx, Purpose::Main);
+        let button = crate::host::actions(
+            ("follow-search-result", uid.get()),
+            self.palette,
+            (followed, saving),
+            |&(followed, saving), send| {
+                ui_nsh_widgets::UserCard::follow_button(
+                    crate::host::style(),
+                    move || followed,
+                    move || saving,
+                    || true,
+                    move || {
+                        let _ = send.try_send(());
+                    },
+                )
+            },
+            move |(), _, cx| {
+                if revision == AccountChanges::revision(cx, Purpose::Main)
+                    && !matches!(CardFollows::state(target, cx), Some(FollowState::Saving))
+                {
+                    CardFollows::toggle(target, None, followed, cx).detach();
+                }
+            },
+        );
         div()
             .min_w_0()
             .flex()

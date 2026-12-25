@@ -2,6 +2,9 @@ pub mod account;
 #[cfg(test)]
 mod account_tests;
 pub mod article;
+pub mod browse;
+#[cfg(test)]
+mod browse_tests;
 pub mod comments;
 #[cfg(test)]
 mod comments_tests;
@@ -24,9 +27,11 @@ mod mine_tests;
 mod palette;
 pub mod relations;
 pub mod rich_text;
+pub mod search;
 pub mod settings;
 pub mod sheet;
 pub mod shortcuts;
+pub mod space;
 pub mod status;
 pub mod tabs;
 pub mod tokens;

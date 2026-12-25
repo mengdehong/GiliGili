@@ -4,10 +4,7 @@ use mobile_client::search::hints;
 
 use super::*;
 use crate::{
-    kit::{
-        controls::icon_button,
-        focus::{focus_chrome, shows_focus},
-    },
+    kit::controls::icon_button,
     tokens::{self, ControlScale, TypeScale},
 };
 
@@ -270,96 +267,29 @@ impl Search {
     pub(super) fn word_list(self) -> impl IntoElement {
         let ctx = self.shell.ui_ctx;
         let current = self.words.tab;
-        let recent = move || current.get() == Tab::History;
-        list(
+        ui_nsh_widgets::search::word_list(
+            ctx,
+            self.list,
+            move || current.get().group(),
             move || self.rows(current.get()).with(Vec::len),
-            move |at| {
-                let term = move || list_item(self.rows(current.get()), at).unwrap_or_default();
-                let focused = move || self.active(Item::Row(at.index()));
-                let row_btn = focus_chrome(
-                    view()
-                        .flex_row()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .items_center()
-                        .gap(px(tokens::space::MD))
-                        .px(px(tokens::space::MD))
-                        .role(AccessibilityRole::Button)
-                        .bind_test_id(move || format!("search-word-{}", at.index()))
-                        .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
-                        .label(term)
-                        .on_press(move || {
-                            self.shell.note_touch_input();
-                            self.activate(Item::Row(at.index()));
-                        })
-                        .child(
-                            when(
-                                move || current.get() == Tab::Hot,
-                                move || {
-                                    text(move || format!("{:02}", at.index() + 1))
-                                        .text_size(move || {
-                                            px(TypeScale::for_distance(ctx.get().distance).label)
-                                        })
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(move || {
-                                            (if at.index() < 3 {
-                                                tokens::ACCENT
-                                            } else {
-                                                tokens::MUTED
-                                            })
-                                            .rgba()
-                                        })
-                                        .number_of_lines(1)
-                                },
-                            )
-                            .otherwise(move || {
-                                when(recent, || icon(HISTORY, 19., || tokens::MUTED.rgba()))
-                                    .otherwise(|| icon(SEARCH, 19., || tokens::MUTED.rgba()))
-                            }),
-                        )
-                        .child(
-                            text(term)
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(move || {
-                                    px(TypeScale::for_distance(ctx.get().distance).body)
-                                })
-                                .text_color(tokens::INK)
-                                .number_of_lines(1),
-                        ),
-                    ctx,
-                    focused,
-                    || false,
-                    tokens::radius::MD,
-                );
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(tokens::space::XS))
-                    .h(move || px(ControlScale::for_distance(ctx.get().distance).button))
-                    .child(row_btn)
-                    .child(when(recent, move || {
-                        icon_button(
-                            ctx,
-                            CLOSE,
-                            "移除搜索记录",
-                            move || self.active(Item::Delete(at.index())),
-                            || false,
-                            move || {
-                                self.shell.note_touch_input();
-                                self.activate(Item::Delete(at.index()));
-                            },
-                        )
-                    }))
+            |at| view().bind_test_id(move || format!("search-word-{}", at.index())),
+            move |at| list_item(self.rows(current.get()), at).unwrap_or_default(),
+            move |i, delete| {
+                self.active(if delete {
+                    Item::Delete(i)
+                } else {
+                    Item::Row(i)
+                })
             },
+            move |i, delete| {
+                self.shell.note_touch_input();
+                self.activate(if delete {
+                    Item::Delete(i)
+                } else {
+                    Item::Row(i)
+                });
+            },
+            move || self.shell.note_touch_input(),
         )
-        .test_id("search-words")
-        .keyboard_taps(KeyboardTaps::Handled)
-        .element_ref(&self.list)
-        .flex_1()
-        .content_padding_y(px(tokens::space::XS))
-        .estimated_item_size(move || px(ControlScale::for_distance(ctx.get().distance).button))
-        .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
     }
 }

@@ -1,3 +1,4 @@
+use ui_nsh_widgets::status::Notice;
 use std::{
     rc::{Rc, Weak},
     time::Duration,
@@ -30,7 +31,7 @@ use crate::{
         self, Palette,
         grid::{Region, TileTitle},
         reveal::CoverStyle,
-        browse::{BrowseSections, StripPlacement, sub_tab, sub_tab_bar},
+        browse::BrowseSections,
     },
 };
 
@@ -214,12 +215,23 @@ impl MainView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let region = page.feed().borrow().region;
-        let tabs = RankCategory::ALL.map(|category| {
-            let label = category.label();
-            sub_tab(label, label, None, region == category, palette)
-                .on_click(cx.listener(move |view, _, _, cx| view.select_ranking(category, cx)))
-        });
-        sub_tab_bar("ranking-categories", tabs, palette, StripPlacement::InPage)
+        let owner = cx.weak_entity();
+        let visit = Rc::downgrade(page);
+        ui_search::host::tabs(
+            "ranking-categories",
+            palette,
+            RankCategory::ALL.map(|c| c.label()),
+            RankCategory::ALL.iter().position(|c| *c == region),
+            move |index, _, _, cx| {
+                if let Some(&category) = RankCategory::ALL.get(index) {
+                    let _ = owner.update(cx, |view, cx| {
+                        if view.active_page(&visit).is_some() {
+                            view.select_ranking(category, cx)
+                        }
+                    });
+                }
+            },
+        )
     }
 
     fn feed_items(
@@ -419,17 +431,29 @@ impl MainView {
             Status::Failed(kind, error) => {
                 let kind = *kind;
                 body = body.child(
-                    ui::status(palette, ui::Notice::Error, "列表加载失败", Some(&error.to_string()))
-                        .child(
-                            Button::new("retry-feed")
-                                .primary()
-                                .mt_2()
-                                .label("重试")
-                                .on_click(retry(kind)),
-                        ),
+                    ui_search::host::notice(
+                        palette,
+                        Notice::Error,
+                        "列表加载失败",
+                        Some(error.to_string()),
+                    )
+                    .child(
+                        Button::new("retry-feed")
+                            .primary()
+                            .mt_2()
+                            .label("重试")
+                            .on_click(retry(kind)),
+                    ),
                 );
             }
-            Status::Ready if !any => body = body.child(ui::notice(palette, "暂无符合条件的内容", None)),
+            Status::Ready if !any => {
+                body = body.child(ui_search::host::notice(
+                    palette,
+                    Notice::Empty,
+                    "暂无符合条件的内容",
+                    None,
+                ))
+            }
             Status::Ready if matches!(feed, Feed::Recommended(_)) && state.next.is_none() => {
                 body = body.child(ui::browse::pagination_footer(palette).child("— 已显示全部结果 —"));
             }
@@ -486,39 +510,21 @@ impl MainView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let card_width = grid.width;
         let card = VideoTile::feed(grid.width, self.settings.scale(), window);
-        let scale = card.scale;
-        let placeholder = |width: f32, height: f32| {
-            div()
-                .w(px(width))
-                .h(px(height))
-                .rounded(px(4.))
-                .bg(palette.subtle_fill())
+        let model = Skeleton {
+            columns: grid.columns,
+            height: card.cover_height.into(),
+            gap: grid.gap,
+            row_gap: card.row_gap(),
+            scale: card.scale,
+            loading: cx.reduce_motion(),
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(grid.container().gap_y(px(card.row_gap())).children(
-                (0..usize::from(grid.columns) * 2).map(|_| {
-                    div()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            placeholder(card_width, f32::from(card.cover_height))
-                                .relative()
-                                .rounded(ui::COVER_RADIUS)
-                                .child(ui::CoverOutline(ui::COVER_RADIUS)),
-                        )
-                        .child(placeholder(card_width * 0.9, 14. * scale))
-                        .child(placeholder(card_width * 0.66, 14. * scale))
-                        .child(placeholder(card_width * 0.42, 12. * scale))
-                }),
-            ))
-            .when(cx.reduce_motion(), |status| status.child(div().text_center().child("加载中")))
+        div().w_full().child(ui::nsh_host::Surface {
+            id: "feed-skeleton".into(),
+            model,
+            palette,
+            slots: vec![],
+        })
     }
 
     fn feed_card(
@@ -887,5 +893,31 @@ impl MenuAction {
             Self::Hide(uid, name) => view.hide_creator(uid, &name, window, cx),
             Self::Block(uid, name) => view.confirm_creator_block(uid, &name, window, cx),
         }
+    }
+}
+
+#[derive(PartialEq)]
+struct Skeleton {
+    columns: u16,
+    height: f32,
+    gap: f32,
+    row_gap: f32,
+    scale: f32,
+    loading: bool,
+}
+impl ui::nsh_host::Widget for Skeleton {
+    fn render(&self) -> nsh_core::element::View {
+        use nsh_core::prelude::*;
+        ui_nsh_widgets::browse::skeleton(
+            self.columns.into(),
+            self.height,
+            self.gap,
+            self.row_gap,
+            self.scale,
+        )
+        .children(
+            self.loading
+                .then(|| text("加载中").text_color(ui_nsh_widgets::tokens::MUTED)),
+        )
     }
 }

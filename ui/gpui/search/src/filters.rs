@@ -1,7 +1,7 @@
 use chrono::{Local, NaiveDate};
 
 use gpui_kit::{
-    Anchor, App, Context, Entity, Rems, Subscription, Window,
+    Anchor, App, Context, Entity, Rems, Subscription, Window, Div,
     component::{
         Sizable,
         calendar::Date,
@@ -18,7 +18,7 @@ use app_core::search::{
     ArticleRegion, Category, ContentSort, Filters, PublishedRange, UserKind, VideoDuration, VideoRegion,
 };
 
-use ui_kit::ui::browse::{FilterBar, FilterSelection, filter_select, reset_filters, sort_select};
+use ui_kit::ui::browse::{FilterBar, FilterSelection, reset_filters, BrowseSections, sub_tab_row};
 
 use super::SearchView;
 
@@ -169,7 +169,7 @@ pub(super) struct FilterVisit {
 }
 
 impl SearchFilters {
-    pub(super) const TAB_WIDTH: Rems = rems(22.);
+    pub(super) const TAB_WIDTH: Rems = rems(25.);
     const DATE_WIDTH: Rems = rems(14.);
 
     pub(super) fn visit(&self, cx: &App) -> FilterVisit {
@@ -209,7 +209,7 @@ impl SearchFilters {
         FILTERS.iter().any(|(group, _, _)| *group == category)
     }
 
-    fn has_changes(&self, category: Category) -> bool {
+    pub(super) fn has_changes(&self, category: Category) -> bool {
         FILTERS
             .iter()
             .zip(self.selected)
@@ -232,7 +232,25 @@ impl SearchFilters {
         Self::TAB_WIDTH + rems(controls + reset) + date
     }
 
-    fn reset(&mut self, category: Category, window: &mut Window, cx: &mut App) {
+    fn video_order() -> Option<usize> {
+        FILTERS
+            .iter()
+            .position(|(group, control, _)| *group == Category::All && matches!(control, Control::Sort))
+    }
+
+    pub(super) fn video_sorted(&self) -> bool {
+        Self::video_order().is_some_and(|index| self.selected[index] != Default)
+    }
+
+    pub(super) fn videos(&mut self) {
+        if let Some(index) = Self::video_order()
+            && self.selected[index] == Default
+        {
+            self.selected[index] = Sort(ContentSort::Views);
+        }
+    }
+
+    pub(super) fn reset(&mut self, category: Category, window: &mut Window, cx: &mut App) {
         for ((group, _, choices), choice) in FILTERS.iter().zip(&mut self.selected) {
             if *group == category {
                 *choice = Default;
@@ -309,10 +327,17 @@ impl SearchFilters {
                 }),
             };
             let id = ("search-filter", index);
+            let model = ui_nsh_widgets::browse::Filter::new(
+                selection.label(),
+                selection.active(),
+                matches!(control, Control::Sort),
+            );
+            let button = crate::host::filter(id, model, palette);
             let button = match control {
-                Control::Filter(label) => filter_select(id, selection, palette, cx)
-                    .accessibility_label(format!("{label} · {}", selection.label())),
-                Control::Sort => sort_select(id, &selection.label(), palette, cx),
+                Control::Filter(label) => {
+                    button.accessibility_label(format!("{label} · {}", selection.label()))
+                }
+                Control::Sort => button,
             };
             let anchor = Anchor::TopCenter;
             let view = cx.weak_entity();
@@ -366,5 +391,49 @@ impl SearchFilters {
                 .children(reset)
                 .child(sort)
         }))
+    }
+}
+
+impl SearchView {
+    pub(super) fn results_header(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let owner = cx.weak_entity();
+        let tabs = super::host::tabs(
+            "search-category-tabs",
+            self.palette,
+            super::RESULT_TABS.map(|tab| tab.label(Category::label)),
+            super::RESULT_TABS.iter().position(|tab| *tab == self.result_tab()),
+            move |index, twice, window, cx| {
+                if let Some(&tab) = super::RESULT_TABS.get(index) {
+                    let _ = owner.update(cx, |view, cx| {
+                        if twice && view.result_tab() == tab {
+                            view.scroll_to_top(cx)
+                        } else {
+                            view.select_result_tab(tab, window, cx)
+                        }
+                    });
+                }
+            },
+        );
+        let header = if SearchFilters::available(self.category) {
+            let controls = self.filters.render(self.category, self.palette, cx);
+            let rem = window.rem_size();
+            if self.layout.width >= self.filters.inline_width(self.category).to_pixels(rem) {
+                let leading = sub_tab_row()
+                    .flex_none()
+                    .child(div().w(SearchFilters::TAB_WIDTH).child(tabs))
+                    .child(
+                        div()
+                            .h(rems(1.))
+                            .w(px(1.))
+                            .bg(self.palette.panel_border().opacity(0.65)),
+                    );
+                div().child(controls.leading_filter(leading))
+            } else {
+                div().flex().flex_col().gap_2().child(tabs).child(controls)
+            }
+        } else {
+            div().child(tabs)
+        };
+        BrowseSections::tabbed(header, self.palette).render()
     }
 }

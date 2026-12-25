@@ -14,10 +14,7 @@ use gpui_kit::{
 };
 
 use super::{AreaSelection, MainView, PageState, Palette};
-use crate::ui::{
-    browse::{FilterSelection, filter_select},
-    search_picker::{self, DismissOnConfirm},
-};
+use crate::ui::search_picker::{self, DismissOnConfirm};
 
 #[derive(Clone)]
 struct SubareaOption {
@@ -51,23 +48,24 @@ impl MainView {
             .find(|subarea| Some(subarea.id) == child)
             .map(|subarea| subarea.name.as_str());
         let parent = area.id;
-        let items = std::iter::once(SubareaOption { id: None, label: "全部".into() })
-            .chain(area.children.iter().map(|subarea| SubareaOption {
-                id: Some(subarea.id),
-                label: subarea.name.clone().into(),
-            }))
-            .collect::<Vec<_>>();
+        let items =
+            ui_nsh_widgets::browse::subareas(area.children.iter().map(|c| (c.id, c.name.as_str())))
+                .map(|(id, label)| SubareaOption { id, label: label.to_owned().into() })
+                .collect::<Vec<_>>();
         let view = cx.weak_entity();
         let visit = Rc::downgrade(page);
         Popover::new(("live-subareas-popover", parent.get()))
             .anchor(Anchor::TopCenter)
             .w(px(203.))
             .p_1()
-            .trigger(filter_select(
+            .trigger(ui_search::host::filter(
                 "live-subareas",
-                FilterSelection::ValueOnly { placeholder: "子分区", selected },
+                ui_nsh_widgets::browse::Filter::new(
+                    selected.unwrap_or("子分区"),
+                    selected.is_some(),
+                    false,
+                ),
                 palette,
-                cx,
             ))
             .content(move |_, window, cx| {
                 let view = view.clone();

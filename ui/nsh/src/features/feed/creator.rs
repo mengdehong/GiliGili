@@ -190,15 +190,12 @@ impl Header {
             .as_ref()
             .filter(|room| room.online)
             .map(|room| room.room);
-        let subtitle = [
-            profile.followers.map(|n| format!("{} 粉丝", number(n))),
-            profile.following.map(|n| format!("{} 关注", number(n))),
-            (!profile.description.trim().is_empty()).then(|| profile.description.clone()),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("   ·   ");
+        let subtitle = ui_nsh_widgets::space::Stats {
+            following: profile.following,
+            fans: profile.followers,
+            likes: None,
+        }
+        .summary(&profile.description, |n| number(n).to_string());
         let mut tabs = sections(&profile.tabs);
         if tabs.is_empty() {
             tabs.push(Section {
@@ -330,33 +327,17 @@ impl Header {
                         } else {
                             profile.name
                         };
-                        let row = view()
-                            .flex_row()
-                            .min_w_0()
-                            .items_center()
-                            .gap(px(12.))
-                            .child(crate::kit::media::avatar(profile.avatar.as_deref(), 56.))
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(4.))
-                                    .child(
-                                        label(name, 17., white)
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .test_id("creator-name"),
-                                    )
-                                    .child(
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap(px(8.))
-                                            .child(label(format!("UID {uid}"), 12., white))
-                                            .child(profile.level.map(|level| {
-                                                label(format!("Lv.{level}"), 12., white)
-                                            })),
-                                    ),
-                            );
+                        let row = ui_nsh_widgets::space::Identity {
+                            name,
+                            avatar: profile.avatar,
+                            level: profile.level,
+                            ..Default::default()
+                        }
+                        .view(
+                            1.,
+                            label(format!("UID {uid}"), 12., white),
+                            None::<View>,
+                        );
                         let metrics = view()
                             .flex_row()
                             .items_center()
@@ -364,6 +345,22 @@ impl Header {
                             .rounded(px(6.))
                             .bg(tokens::CHROME)
                             .child(browser.follows.button(browser, uid))
+                            .child(
+                                (browser.shell.secure_storage
+                                    && browser.main_uid() != Some(uid)
+                                    && ctx.get().content_width() - ctx.get().rail_width() >= 650.)
+                                    .then(|| {
+                                        ui_nsh_widgets::space::Action::Whisper.view(
+                                            ctx,
+                                            false,
+                                            || false,
+                                            move || {
+                                                browser.shell.note_touch_input();
+                                                browser.sheet.set(Some(Sheet::Chat(uid)));
+                                            },
+                                        )
+                                    }),
+                            )
                             .child(profile.room.map(|room| {
                                 crate::kit::controls::pill_button(
                                     ctx,
@@ -397,12 +394,18 @@ impl Header {
                                     },
                                 ),
                             );
-                        Some(mine::space::profile_banner(
-                            ctx,
-                            profile.banner,
-                            row,
-                            metrics,
-                        ))
+                        let policy = ctx.get();
+                        let narrow = policy.content_width() - policy.rail_width() < 650.;
+                        let height = if policy.content_height() < 460. {
+                            if narrow { 118. } else { 86. }
+                        } else {
+                            150.
+                        };
+                        Some(
+                            ui_nsh_widgets::space::banner(profile.banner, narrow, row, metrics)
+                                .min_h(px(height))
+                                .h(px(height)),
+                        )
                     })),
             )
             .child(when(
@@ -431,12 +434,16 @@ impl Header {
                         if i == tabs.primary {
                             line = line.child(view().flex_1().min_w(px(12.)));
                         }
-                        line = line.child(bar.tab(
+                        line = line.child(ui_nsh_widgets::browse::tab(
+                            ctx,
                             &format!("space-tab-{i}"),
                             label,
                             active,
                             move || browser.focused(Focus::Filter(i)),
-                            move || self.activate(browser, i),
+                            move || {
+                                browser.shell.note_touch_input();
+                                self.activate(browser, i)
+                            },
                         ));
                     }
                     if q.at.shelf.playable() && browser.count.get() > 0 {

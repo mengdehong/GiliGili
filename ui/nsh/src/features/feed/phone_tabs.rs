@@ -67,69 +67,15 @@ impl Browser {
 
     pub(super) fn popular_entries(self) -> View {
         let ctx = self.shell.ui_ctx;
-        view()
-            .test_id("popular-entries")
-            .w_full()
-            .flex_row()
-            .gap(px(6.))
-            .pb(px(6.))
-            .children(
-                CHARTS
-                    .into_iter()
-                    .zip([TROPHY, CALENDAR, FLAME])
-                    .enumerate()
-                    .map(move |(i, (home, glyph))| {
-                        let focused = move || self.focused(Focus::Popular(i));
-                        let title = home.label();
-                        let surface = view()
-                            .w_full()
-                            .h(px(36.))
-                            .rounded(px(8.))
-                            .flex_row()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(4.))
-                            .child(icon(glyph, 16., || tokens::INK.rgba()))
-                            .child(
-                                text(title)
-                                    .number_of_lines(1)
-                                    .text_color(tokens::INK)
-                                    .text_size(move || {
-                                        px(if ctx.get().safe_width() < 350. {
-                                            12.
-                                        } else {
-                                            13.
-                                        })
-                                    }),
-                            );
-                        view()
-                            .test_id(&format!("popular-entry-{i}"))
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(44.))
-                            .justify_center()
-                            .role(AccessibilityRole::Button)
-                            .label(title)
-                            .accessibility_state(move || {
-                                selection(shows_focus(ctx.get(), focused()))
-                            })
-                            .on_press(move || {
-                                self.shell.note_touch_input();
-                                self.open_grid(Browse::Home(home), None);
-                            })
-                            .child(
-                                focus_chrome(surface, ctx, focused, || false, 8.)
-                                    .bg(move || {
-                                        if shows_focus(ctx.get(), focused()) {
-                                            tokens::FOCUS_SURFACE.rgba()
-                                        } else {
-                                            rgb(0xffffff).opacity(0.05)
-                                        }
-                                    })
-                                    .pointer_events(PointerEvents::None),
-                            )
-                    }),
-            )
+        ui_nsh_widgets::browse::popular(
+            ctx,
+            CHARTS.map(|h| h.label()),
+            move |i| self.focused(Focus::Popular(i)),
+            move |i| {
+                self.shell.note_touch_input();
+                self.open_grid(Browse::Home(CHARTS[i]), None);
+            },
+        )
     }
 
     pub(super) fn chart_header(self) -> View {

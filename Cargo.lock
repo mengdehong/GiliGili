@@ -9500,13 +9500,17 @@ name = "ui-search"
 version = "0.1.24"
 dependencies = [
  "app-core",
+ "async-channel",
  "chrono",
  "gpui-kit",
  "http",
  "media-core",
+ "nsh-core",
+ "nsh-platform-gpui",
  "serde",
  "ui-core",
  "ui-kit",
+ "ui-nsh-widgets",
  "url",
 ]
 

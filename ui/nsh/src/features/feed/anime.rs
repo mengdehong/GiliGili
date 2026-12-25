@@ -1,6 +1,6 @@
 use super::*;
 use crate::kit::{
-    controls::{ButtonVariant, button, divider},
+    controls::divider,
     focus::reveal_focused,
     media::{TileState, Video, VideoCover, VideoTile},
 };
@@ -148,35 +148,18 @@ impl Featured {
     pub(super) fn header(self, b: Browser) -> View {
         let ctx = b.shell.ui_ctx;
         let heading = move |title, action, entry, id| {
-            view()
-                .flex_row()
-                .items_center()
-                .px(px(TileMetrics::INSET))
-                .child(
-                    label(
-                        title,
-                        TypeScale::for_distance(ctx.get_untracked().distance).section,
-                        tokens::INK,
-                    )
-                    .font_weight(FontWeight::MEDIUM),
-                )
-                .child(view().flex_1())
-                .child(
-                    button(
-                        ctx,
-                        None,
-                        action,
-                        ButtonVariant::Ghost,
-                        move || b.focused(Focus::Anime(entry)),
-                        || false,
-                        || true,
-                        move || {
-                            b.shell.note_touch_input();
-                            self.open(b, entry);
-                        },
-                    )
-                    .test_id(id),
-                )
+            ui_nsh_widgets::browse::heading(
+                ctx,
+                title,
+                action,
+                move || b.focused(Focus::Anime(entry)),
+                move || {
+                    b.shell.note_touch_input();
+                    self.open(b, entry);
+                },
+                id,
+            )
+            .px(px(TileMetrics::INSET))
         };
         view()
             .w_full()
