@@ -90,13 +90,11 @@ pub fn check_button(
         .h(px(30.))
         .px(px(CHECK_PADDING))
         .when(desktop, |button| {
-            button
-                .w(move || px(check_width(ctx.get(), caption)))
-                .px(px(0.))
-                .gap(px(CHECK_GAP))
-                .child(view().size(px(CHECK_ICON)).child(when(checked, move || {
+            button.px(px(6.)).gap(px(CHECK_GAP)).child(
+                view().size(px(CHECK_ICON)).child(when(checked, move || {
                     icon(tokens::icons::DONE, CHECK_ICON, ink)
-                })))
+                })),
+            )
         })
         .child(
             text(caption)

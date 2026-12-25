@@ -475,15 +475,72 @@ fn desktop_photo_geometry_and_gallery_targets() -> Result<(), String> {
     Ok(())
 }
 
-fn has_icon(batch: &MountBatch, name: &str, svg: &str) -> bool {
+thread_local! {
+    static SAMPLE_SVG: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
+#[component]
+fn SampleIcon() -> impl IntoElement {
+    crate::icons::icon(SAMPLE_SVG.get(), 14., Rgba::default)
+}
+
+fn shape_ops(drawing: &nsh_core::canvas::Drawing) -> Vec<String> {
+    drawing
+        .ops
+        .iter()
+        .filter(|op| {
+            matches!(
+                op,
+                nsh_core::canvas::CanvasOp::Path(_)
+                    | nsh_core::canvas::CanvasOp::Fill(..)
+                    | nsh_core::canvas::CanvasOp::Stroke(..)
+            )
+        })
+        .map(|op| format!("{op:?}"))
+        .collect()
+}
+
+fn has_icon(batch: &MountBatch, name: &str, svg: &'static str) -> bool {
     let Some(button) = node(batch, name) else {
         return false;
     };
+    SAMPLE_SVG.set(svg);
+    let mut sample = Core::new(
+        ApproxTextEngine,
+        Size {
+            width: px(24.),
+            height: px(24.),
+        },
+    );
+    sample.mount_root(&Root::of::<SampleIcon>());
+    let expected = sample.commit().and_then(|batch| {
+        batch.items.into_iter().find_map(|item| match item {
+            MountItem::Canvas { drawing, .. } => Some(shape_ops(&drawing)),
+            _ => None,
+        })
+    });
     batch.items.iter().any(|item| {
-        let MountItem::Insert { parent, child, .. } = item else { return false; };
-        *parent == button && batch.items.iter().any(|icon| matches!(icon,
-            MountItem::Image { id, source: Some(source), .. }
-                if id == child && source.data.as_ref().is_some_and(|data| data.bytes() == svg.as_bytes())))
+        let MountItem::Insert { parent, child, .. } = item else {
+            return false;
+        };
+        *parent == button
+            && batch.items.iter().any(|icon| match icon {
+                MountItem::Image {
+                    id,
+                    source: Some(source),
+                    ..
+                } => {
+                    id == child
+                        && source
+                            .data
+                            .as_ref()
+                            .is_some_and(|data| data.bytes() == svg.as_bytes())
+                }
+                MountItem::Canvas { id, drawing } => {
+                    id == child && expected.as_ref() == Some(&shape_ops(drawing))
+                }
+                _ => false,
+            })
     })
 }
 

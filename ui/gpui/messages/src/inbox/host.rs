@@ -329,7 +329,6 @@ impl MessagesView {
         let target = match entry {
             InboxEntry::Conversation(c) => {
                 row.pinned = c.pinned;
-                row.muted = c.muted;
                 actions = m::session_actions(c.pinned, c.muted, c.id.is_direct())
                     .into_iter()
                     .map(|(title, op)| {
