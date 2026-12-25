@@ -155,16 +155,21 @@ pub(crate) fn set_asset_base(surface: &Rc<Surface>, base: Option<AssetBase>) {
 /// served by the dev server during development, change as the app does:
 /// never kept).
 fn context(surface: &Surface, uri: &str) -> Context {
-    let remote = uri.starts_with("http://") || uri.starts_with("https://");
+    let (transport, disk) = if uri.starts_with("http://") || uri.starts_with("https://") {
+        match surface.image_transport.borrow().clone() {
+            Some(transport) => (Some(transport), None),
+            None => (None, surface.image_cache.borrow().clone()),
+        }
+    } else {
+        (None, None)
+    };
     Context {
         asset_base: surface.asset_base.borrow().clone(),
         read_asset: None,
         access: surface.access.borrow().clone(),
         media_files: surface.media_files.borrow().clone(),
-        disk: remote
-            .then(|| surface.image_cache.borrow().clone())
-            .flatten(),
-        transport: None,
+        disk,
+        transport,
     }
 }
 

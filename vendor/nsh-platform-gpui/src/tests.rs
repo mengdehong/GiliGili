@@ -153,26 +153,34 @@ mount(App);
 /// An overlay under a strip at the top of a short surface: it is taller
 /// than the room below the strip, so it shows past the surface's bottom
 /// edge when the surface is embedded in part of its window.
-const OVERLAY_PAST_THE_SURFACE: &str = r#"
+const OVERLAY_PAST_THE_SURFACE: &str = r##"
 import { Overlay, mount, signal, View, type ViewRef } from "nsh";
 import { Input } from "nsh/base";
 
 function App() {
   const text = signal("none");
   const pressed = (name: string) => text.set(`${text()} ${name}`);
+  const open = signal(false);
+  let hovered = false;
   let anchor: ViewRef | undefined;
   return (
     <View style={{ flex: 1 }}>
-      <View ref={anchor} style={{ width: 60, height: 20 }} />
+      <View ref={anchor} focusable={false} style={{ width: 60, height: 20, backgroundColor: "#121418c7" }}
+        onContextMenu={(e) => { open.set(true); pressed(`menu ${e.position.x} ${e.position.y}`); }} />
       <Input autoFocus value={text()} onChange={({ value }) => text.set(value)} style={{ height: 30 }} />
-      <Overlay anchor={anchor} placement="bottom" align="start" onPressOutside={() => pressed("outside")}>
-        <View focusable={false} onPress={() => pressed("overlay")} style={{ width: 120, height: 120 }} />
-      </Overlay>
+      <If when={open()}>
+        <Overlay anchor={anchor} placement="bottom" align="start" onPressOutside={() => { open.set(false); pressed("outside"); }}>
+          <View focusable={false} style={{ width: 120, height: 120, backgroundColor: "#121418c7" }}
+            onMouseEnter={() => { hovered = true; pressed("enter"); }}
+            onMouseLeave={() => { hovered = false; }}
+            onPress={() => pressed(hovered ? "overlay" : "lost-hover")} />
+        </Overlay>
+      </If>
     </View>
   );
 }
 mount(App);
-"#;
+"##;
 
 /// A host that gives its surface a 300 x 80 strip 100 points down its
 /// window, as an app's panel.
@@ -182,13 +190,14 @@ struct PanelHost {
 
 impl gpui::Render for PanelHost {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        use gpui::{ParentElement as _, px};
+        use gpui::{InteractiveElement as _, ParentElement as _, px};
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(div().h(px(100.0)))
             .child(div().w(px(300.0)).h(px(80.0)).child(self.view.clone()))
+            .child(div().size(px(120.0)).occlude())
     }
 }
 
@@ -391,6 +400,8 @@ fn windows(cx: &mut TestAppContext) {
     keys_reach_the_fields_of_a_surface_showing_a_native_component(cx);
     views_over_a_component_that_leaves_the_pointer_take_presses(cx);
     an_embedded_surface_s_overlay_shows_past_its_edge_and_takes_presses(cx);
+    #[cfg(feature = "svg")]
+    hosted_images::cache_follows_the_transport(cx);
     a_captured_key_release_is_kept_from_the_window(cx);
     compositions_are_reported_and_hold_values_until_they_end(cx);
     menu_shortcuts_leave_a_focused_field_the_keys_it_uses(cx);
@@ -487,7 +498,11 @@ fn an_embedded_surface_s_overlay_shows_past_its_edge_and_takes_presses(cx: &mut 
     use gpui::AppContext as _;
     let code = nsh_bundler::compile_module("App.tsx", OVERLAY_PAST_THE_SURFACE, &[]).unwrap();
     let (host, cx) = cx.add_window_view(|window, cx| PanelHost {
-        view: cx.new(|cx| AppView::new(inline_options(), window, cx)),
+        view: cx.new(|cx| {
+            AppView::new(inline_options(), window, cx)
+                .hosted(window)
+                .with_host_colors([nsh_core::color::rgb(0x121418).opacity(0.78)])
+        }),
     });
     let view = host.read_with(cx, |host, _| host.view.clone());
     view.update(cx, |view, _| view.load(App::Js(Bundle::source(code))));
@@ -495,19 +510,142 @@ fn an_embedded_surface_s_overlay_shows_past_its_edge_and_takes_presses(cx: &mut 
     wait_for(&view, cx, "none");
     let (x, y) = view.read_with(cx, |view, _| view.surface().origin.get());
     assert_eq!((x, y), (0.0, 100.0));
+    let position = gpui::point(gpui::px(x + 30.0), gpui::px(y + 10.0));
+    cx.simulate_event(gpui::MouseDownEvent {
+        position,
+        button: gpui::MouseButton::Right,
+        click_count: 1,
+        ..Default::default()
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        position,
+        button: gpui::MouseButton::Right,
+        click_count: 1,
+        ..Default::default()
+    });
+    wait_for(&view, cx, "none menu 30 10");
+    let fills = |cx: &mut VisualTestContext, alpha| {
+        cx.update(|window, _| {
+            let color = gpui::Background::from(gpui::rgb(0x121418).opacity(alpha));
+            window
+                .rendered_scene()
+                .quads
+                .iter()
+                .filter(|q| q.background == color)
+                .count()
+        })
+    };
+    assert_eq!(fills(cx, 0.78), 2);
+    let over_menu = gpui::point(gpui::px(x + 30.0), gpui::px(y + 110.0));
+    cx.simulate_mouse_move(over_menu, None, gpui::Modifiers::default());
+    wait_for(&view, cx, "none menu 30 10 enter");
+    view.update(cx, |view, cx| {
+        view.set_host_colors([nsh_core::color::rgb(0x121418).opacity(0.781)], cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(fills(cx, 0.781), 2);
     // The overlay is placed below its anchor in the window: from 20 to 140
     // in the root view, past the surface's 80. A press at 110 is on it.
-    cx.simulate_click(
-        gpui::point(gpui::px(x + 30.0), gpui::px(y + 110.0)),
-        gpui::Modifiers::default(),
-    );
-    wait_for(&view, cx, "none overlay");
+    cx.simulate_click(over_menu, gpui::Modifiers::default());
+    wait_for(&view, cx, "none menu 30 10 enter overlay");
     // Above the surface, on the host: outside the overlay.
     cx.simulate_click(
         gpui::point(gpui::px(x + 200.0), gpui::px(40.0)),
         gpui::Modifiers::default(),
     );
-    wait_for(&view, cx, "none overlay outside");
+    wait_for(&view, cx, "none menu 30 10 enter overlay outside");
+    assert_eq!(fills(cx, 0.781), 1);
+}
+
+#[cfg(feature = "svg")]
+mod hosted_images {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use nsh_core::{
+        geometry::DevicePixels,
+        image::{
+            Fetched,
+            loader::{Get, Transport},
+        },
+        prelude::*,
+    };
+
+    use super::{App, AppView, Root, TestAppContext, test_options};
+
+    const URL: &str = "https://images.example.org/cover.svg";
+
+    struct Covers {
+        width: u32,
+        calls: AtomicUsize,
+    }
+
+    impl Transport for Covers {
+        fn get(&self, get: Get<'_>) -> Result<Fetched, String> {
+            if get.url != URL || get.cached {
+                return Err("unexpected image request".into());
+            }
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="24"><circle cx="12" cy="12" r="8"/></svg>"#,
+                self.width
+            );
+            Ok(Fetched::new(200, Default::default(), svg.into_bytes()))
+        }
+    }
+
+    #[component]
+    fn Cover() -> impl IntoElement {
+        let width = signal(0);
+        view()
+            .child(
+                image(URL)
+                    .size(px(24.))
+                    .on_load(move |size: &Size<DevicePixels>| width.set(size.width.0))
+                    .bind_test_id(move || format!("cover-{}", width.get())),
+            )
+            .child(svg(URL).size(px(24.)))
+    }
+
+    pub(super) fn cache_follows_the_transport(cx: &mut TestAppContext) {
+        for width in [24, 48] {
+            let covers = Arc::new(Covers {
+                width,
+                calls: AtomicUsize::new(0),
+            });
+            for _ in 0..2 {
+                let (view, cx) = cx.add_window_view(|window, cx| {
+                    let view = AppView::new(test_options(), window, cx)
+                        .hosted(window)
+                        .with_image_transport(covers.clone());
+                    view.load(App::Rust(Root::of::<Cover>()));
+                    view
+                });
+                let start = std::time::Instant::now();
+                loop {
+                    cx.run_until_parked();
+                    let mut name = String::new();
+                    view.read_with(cx, |view, _| {
+                        view.visit_element_bounds(|id, _| name = id.to_owned());
+                    });
+                    let drawn =
+                        cx.update(|window, _| window.rendered_scene().polychrome_sprites.len());
+                    if drawn == 2 && !name.is_empty() && name != "cover-0" {
+                        assert_eq!(name, format!("cover-{width}"));
+                        break;
+                    }
+                    assert!(
+                        start.elapsed() < std::time::Duration::from_secs(5),
+                        "{name} {drawn}"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+            assert_eq!(covers.calls.load(Ordering::Relaxed), 1);
+        }
+    }
 }
 
 mod captured_keys {

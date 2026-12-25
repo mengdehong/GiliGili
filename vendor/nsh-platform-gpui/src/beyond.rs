@@ -178,6 +178,15 @@ pub(crate) fn hovered_at(
         .any(|h| h.is_hovered_at(position, window))
 }
 
+pub(crate) fn hovered(surface: &Surface, window: &Window) -> bool {
+    surface
+        .beyond
+        .hitboxes
+        .borrow()
+        .iter()
+        .any(|h| h.is_hovered(window))
+}
+
 /// Whether a scroll over one of those overlays is the surface's.
 pub(crate) fn should_handle_scroll(surface: &Surface, window: &Window) -> bool {
     surface
@@ -269,12 +278,11 @@ impl Element for Layer {
         cx: &mut App,
     ) {
         let surface = self.surface.clone();
-        let dark = crate::system::dark(&surface);
         let viewport = window.viewport_size();
         let clip = Bounds::new(point(px(0.0), px(0.0)), viewport);
         let mut drawn = std::mem::take(&mut *surface.beyond.drawn.borrow_mut());
         {
-            let mut dcx = DrawCx::new(window, cx, clip, dark);
+            let mut dcx = DrawCx::new(window, cx, clip, &surface);
             for view in &self.views {
                 let (root, local) = child_world(&surface, view);
                 draw_view(&mut dcx, view, root, local);

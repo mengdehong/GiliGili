@@ -170,7 +170,8 @@ pub(crate) fn install<V: gpui::EntityInputHandler>(
 
     let hovered = hitbox.is_hovered(window);
     if root.is_none() && surface.is_hosted() && surface.input_pressed.get() == 0 {
-        let position = hovered.then(|| root_point(surface, window.mouse_position()));
+        let position = (hovered || crate::beyond::hovered(surface, window))
+            .then(|| root_point(surface, window.mouse_position()));
         crate::input::host_hover(surface, position);
     }
     if hovered {

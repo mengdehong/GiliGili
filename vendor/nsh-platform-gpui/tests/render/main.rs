@@ -755,6 +755,26 @@ fn EmbeddedTheme() -> impl nsh_core::element::IntoElement {
             .p(Points(20.0))
             .gap(Points(12.0))
             .child(
+                svg(nsh_core::element::ImageSrc::svg_markup(include_str!(concat!(
+                    env!("ROOT"), "/assets/icons/iconoir/plus.svg"
+                ))))
+                .absolute()
+                .top(px(8.))
+                .right(px(8.))
+                .size(px(48.))
+                .text_color(rgb(0xe23675)),
+            )
+            .child(
+                svg(nsh_core::element::ImageSrc::svg_markup(include_str!(concat!(
+                    env!("ROOT"), "/assets/icons/custom/more.svg"
+                ))))
+                .absolute()
+                .top(px(20.))
+                .right(px(60.))
+                .size(px(24.))
+                .text_color(rgb(0x2099cd)),
+            )
+            .child(
                 text("Embedded section")
                     .text_size(Points(20.0))
                     .font_weight(FontWeight::SEMIBOLD),
@@ -826,7 +846,15 @@ fn embedding_screenshots(cx: &mut HeadlessAppContext, output: &Path) {
         let path = output.join(format!("embedding-{name}.png"));
         let shot = cx.capture_screenshot(window.into()).unwrap();
         let scale = shot.width() as f32 / 360.;
-        if name == "season" {
+        if matches!(name, "light" | "dark") && cfg!(feature = "svg") {
+            for position in [(328., 26.), (334., 32.)] {
+                assert!(near(pixel(&shot, scale, position), [0xe2, 0x36, 0x75]));
+            }
+            assert!(!near(pixel(&shot, scale, (334., 26.)), [0xe2, 0x36, 0x75]));
+            for x in [280., 288., 296.] {
+                assert!(near(pixel(&shot, scale, (x, 32.)), [0x20, 0x99, 0xcd]));
+            }
+        } else if name == "season" {
             for y in [32., 120.] {
                 assert!(near(pixel(&shot, scale, (25., y)), [0x33, 0x55, 0x77]));
             }

@@ -214,6 +214,7 @@ pub(crate) struct Surface {
     pub(crate) overflow_visible: Cell<bool>,
     pub(crate) host_font: RefCell<Option<(gpui::Font, f32)>>,
     pub(crate) label_ellipsis: Cell<&'static str>,
+    pub(crate) host_colors: RefCell<crate::render::HostColors>,
     pub(crate) host_style: RefCell<Option<gpui::TextStyleRefinement>>,
     /// Where the surface was drawn last, in window coordinates (points):
     /// input arrives in window coordinates.
@@ -281,6 +282,7 @@ pub(crate) struct Surface {
     pub(crate) asset_base: RefCell<Option<crate::image::AssetBase>>,
     /// The disk cache of downloaded images ([`crate::image::set_disk_cache`]).
     pub(crate) image_cache: RefCell<Option<nsh_core::image::DiskCache>>,
+    pub(crate) image_transport: RefCell<Option<Arc<dyn nsh_core::image::loader::Transport>>>,
     /// The roots the app's `<Image>` files are read under
     /// ([`nsh_engine::Engine::media_files`]).
     pub(crate) media_files: RefCell<Arc<nsh_core::access::MediaFiles>>,
@@ -366,6 +368,7 @@ impl Surface {
             host_font: RefCell::new(None),
             label_ellipsis: Cell::new("…"),
             host_style: RefCell::new(None),
+            host_colors: RefCell::default(),
             origin: Cell::new((0.0, 0.0)),
             invalid: Cell::new(false),
             input_pressed: Cell::new(0),
@@ -393,6 +396,7 @@ impl Surface {
             generation: Cell::new(0),
             asset_base: RefCell::new(None),
             image_cache: RefCell::new(None),
+            image_transport: RefCell::default(),
             media_files: RefCell::default(),
             access: RefCell::new(Arc::default()),
             native: Default::default(),

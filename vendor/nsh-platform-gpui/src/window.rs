@@ -2335,7 +2335,7 @@ impl Element for WindowElement {
         let drawn = {
             let _in = enter(&surface, Some(w.id));
             crate::canvas::begin_pass(surface.key());
-            let mut dcx = crate::render::DrawCx::new(window, cx, bounds, dark);
+            let mut dcx = crate::render::DrawCx::new(window, cx, bounds, &surface);
             let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
             let local = crate::render::root_matrix(&w.view, origin);
             crate::render::draw_view(&mut dcx, &w.view, Mat4::new(), local);

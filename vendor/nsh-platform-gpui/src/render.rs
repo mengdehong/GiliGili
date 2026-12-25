@@ -84,7 +84,7 @@ struct Saved {
     clip_polygon: Option<Rc<[shape::Pt]>>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct HostColors(Option<Rc<rustc_hash::FxHashMap<Color, [f32; 4]>>>);
 
 impl HostColors {
@@ -149,7 +149,7 @@ impl<'a> DrawCx<'a> {
         window: &'a mut Window,
         app: &'a mut App,
         clip: Bounds<Pixels>,
-        dark: bool,
+        surface: &Surface,
     ) -> Self {
         let scale = window.scale_factor();
         crate::decor::new_pass();
@@ -158,7 +158,7 @@ impl<'a> DrawCx<'a> {
             app,
             transform: Mat4::new(),
             scale,
-            dark,
+            dark: crate::system::dark(surface),
             opacity: 1.0,
             clip,
             matrix: None,
@@ -169,7 +169,7 @@ impl<'a> DrawCx<'a> {
             measured: None,
             skip_beyond: false,
             host_ink: None,
-            host_colors: HostColors::default(),
+            host_colors: surface.host_colors.borrow().clone(),
         }
     }
 
@@ -835,7 +835,6 @@ pub(crate) fn draw_children(
 pub(crate) struct SurfaceElement {
     pub(crate) surface: Rc<Surface>,
     pub(crate) fit_height: bool,
-    pub(crate) host_colors: HostColors,
     pub(crate) focus: gpui::FocusHandle,
     pub(crate) view: gpui::WeakEntity<crate::app::AppView>,
 }
@@ -986,8 +985,7 @@ impl Element for SurfaceElement {
             } else {
                 bounds.intersect(&viewport)
             };
-            let mut dcx = DrawCx::new(window, cx, clip, dark);
-            dcx.host_colors = self.host_colors.clone();
+            let mut dcx = DrawCx::new(window, cx, clip, &surface);
             dcx.skip_beyond = surface.beyond.deferred.get();
             if surface.stats.borrow().is_some() {
                 dcx.measured = Some((0, 0.0));

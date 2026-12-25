@@ -447,6 +447,7 @@ fn svg_drawing(
     src: impl IntoReactive<super::ImageSrc>,
 ) -> super::reactive::Signal<Option<Arc<Drawing>>> {
     use super::reactive::{SignalEquals, render_effect, signal_with, stored, untracked};
+    use crate::image::loader::Transport;
     let src = src.into_reactive();
     let shown = signal_with(None::<Arc<Drawing>>, SignalEquals::Never);
     let lease = stored(crate::image::Lease::none());
@@ -458,7 +459,13 @@ fn svg_drawing(
         };
         untracked(|| {
             drop(task.replace(None));
-            let context = crate::image::loader::context();
+            let mut context = crate::image::loader::context();
+            if (src.uri.starts_with("https://") || src.uri.starts_with("http://"))
+                && let Some(transport) = super::engine_context::<Arc<dyn Transport>>()
+            {
+                context.transport = Some(transport.as_ref().clone());
+                context.disk = None;
+            }
             let source = crate::ImageSource {
                 uri: src.uri.as_str().into(),
                 size: None,
@@ -472,7 +479,7 @@ fn svg_drawing(
                 lease.replace(crate::image::Lease::none());
                 return;
             };
-            if let Some((drawing, held)) = crate::svg::drawings::now(&location) {
+            if let Some((drawing, held)) = crate::svg::drawings::now(&location, &context) {
                 shown.set(Some(drawing));
                 lease.replace(held);
                 return;

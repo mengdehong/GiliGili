@@ -22,8 +22,8 @@ fn drawings() -> &'static MemoryCache<String, Arc<Drawing>> {
 
 /// The drawing of `location` here and now: in memory, or parsed from the
 /// bytes it carries (inline markup).
-pub(crate) fn now(location: &Location) -> Option<(Arc<Drawing>, Lease)> {
-    let key = location.key();
+pub(crate) fn now(location: &Location, context: &Context) -> Option<(Arc<Drawing>, Lease)> {
+    let key = context.key(location);
     if let Some(hit) = drawings().get(&key) {
         return Some(hit);
     }
@@ -41,7 +41,7 @@ pub(crate) fn load(
     context: Context,
 ) -> impl Future<Output = (Arc<Drawing>, Lease)> {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let key = location.key();
+    let key = context.key(&location);
     let ticket = loader().read(
         location,
         &context,

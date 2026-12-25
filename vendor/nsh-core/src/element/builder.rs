@@ -2765,6 +2765,14 @@ pub trait Interactive: Element {
         self
     }
 
+    #[expect(missing_docs)]
+    fn bind_test_id(mut self, id: impl IntoReactive<SharedString>) -> Self {
+        super::host::bind_prop(self.node(), id, |id: SharedString| {
+            Prop::TestId(Some(id.to_arc()))
+        });
+        self
+    }
+
     /// The HTML element the web draws the view as (a paragraph, a
     /// landmark, a list), for search engines and readers of the page's
     /// markup, where `role` cannot say it: headings are
@@ -3972,6 +3980,12 @@ pub trait ComponentBuilder: Element {
     /// component), as [`Interactive::test_id`] names a view.
     fn test_id(mut self, id: &str) -> Self {
         super::host::set(self.node(), Prop::TestId(Some(id.into())));
+        self
+    }
+
+    #[expect(missing_docs)]
+    fn bind_test_id(mut self, id: impl IntoReactive<SharedString>) -> Self {
+        give_host(self.node(), |n| n.bind_test_id(id));
         self
     }
 

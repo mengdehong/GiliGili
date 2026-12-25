@@ -369,7 +369,6 @@ pub enum CloseRequest {
 pub struct AppView {
     surface: Rc<Surface>,
     fit_height: bool,
-    host_colors: crate::render::HostColors,
     focus: FocusHandle,
     options: RefCell<AppOptions>,
     /// Tab into the view from the host's widgets ([`AppView::tab_entered`]).
@@ -435,7 +434,6 @@ impl AppView {
         AppView {
             surface,
             fit_height: false,
-            host_colors: Default::default(),
             focus: cx.focus_handle().tab_stop(true),
             options: RefCell::new(options),
             tabbed: std::cell::Cell::new(false),
@@ -486,8 +484,36 @@ impl AppView {
     }
 
     #[expect(missing_docs)]
-    pub fn with_host_colors(mut self, colors: impl IntoIterator<Item = nsh_core::Rgba>) -> Self {
-        self.host_colors = crate::render::HostColors::new(colors);
+    pub fn with_host_colors(self, colors: impl IntoIterator<Item = nsh_core::Rgba>) -> Self {
+        self.surface
+            .host_colors
+            .replace(crate::render::HostColors::new(colors));
+        self
+    }
+
+    #[expect(missing_docs)]
+    pub fn set_host_colors(
+        &self,
+        colors: impl IntoIterator<Item = nsh_core::Rgba>,
+        cx: &mut GpuiApp,
+    ) {
+        let colors = crate::render::HostColors::new(colors);
+        if *self.surface.host_colors.borrow() != colors {
+            self.surface.host_colors.replace(colors);
+            self.surface.invalidate();
+            crate::window::invalidate_all(&self.surface);
+            crate::rt::flush(cx);
+        }
+    }
+
+    #[expect(missing_docs)]
+    pub fn with_image_transport(
+        mut self,
+        transport: Arc<dyn nsh_core::image::loader::Transport>,
+    ) -> Self {
+        let options = self.options.get_mut();
+        options.context = options.context.clone().with(transport.clone());
+        self.surface.image_transport.replace(Some(transport));
         self
     }
 
@@ -1114,7 +1140,6 @@ impl Render for AppView {
         let surface = SurfaceElement {
             surface: self.surface.clone(),
             fit_height: self.fit_height,
-            host_colors: self.host_colors.clone(),
             focus: self.focus.clone(),
             view: cx.entity().downgrade(),
         };

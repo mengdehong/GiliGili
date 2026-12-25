@@ -328,12 +328,12 @@ impl<V: Clone + Send + Sync + 'static> Images<V> {
     /// The key `request`'s image, of natural size `natural`, is kept under
     /// (to count what it costs elsewhere: [`MemoryCache::add_cost`]).
     pub fn key_of(&self, request: &Request, natural: Natural) -> Key {
-        self.key(request, &request.location.key(), Some(natural)).0
+        self.key(request, &request.context.key(&request.location), Some(natural)).0
     }
 
     /// The decoded image `request` asks for, when it is in memory.
     pub fn cached(&self, request: &Request) -> Option<(Decoded<V>, Lease)> {
-        let source = request.location.key();
+        let source = request.context.key(&request.location);
         let natural = self.natural(&source)?;
         self.memory
             .get(&self.key(request, &source, Some(natural)).0)
@@ -351,7 +351,7 @@ impl<V: Clone + Send + Sync + 'static> Images<V> {
         let stage = Arc::new(Mutex::new(Stage::default()));
         let images = self.clone();
         let decode_stage = stage.clone();
-        let source = request.location.key();
+        let source = request.context.key(&request.location);
         let priority = request.priority;
         let read_request = request.clone();
         let read = self.loader.read(

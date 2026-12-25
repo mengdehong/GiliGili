@@ -109,7 +109,7 @@ impl ContentSlot {
         };
         let clip = bounds.intersect(&window.content_mask().bounds);
         let origin = Mat4::new().translate(bounds.origin.x.into(), bounds.origin.y.into());
-        let mut dcx = DrawCx::new(window, cx, clip, crate::system::dark(&surface));
+        let mut dcx = DrawCx::new(window, cx, clip, &surface);
         dcx.host_ink = ink;
         draw_children(&mut dcx, &view, origin, |_| true);
         true

@@ -147,7 +147,10 @@ impl AssetBase {
 }
 
 /// Reads an `asset:/…` URI (the engine's [`Context::read_asset`]): blocking.
-pub type ReadAsset = Arc<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
+pub type ReadAsset = Arc<AssetReader>;
+
+type AssetReader = dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync;
+type ReaderIds<T> = Mutex<(u64, Vec<(std::sync::Weak<T>, u64)>)>;
 
 /// What a surface's loads go through.
 #[derive(Clone, Default)]
@@ -232,6 +235,14 @@ impl std::fmt::Debug for Context {
 }
 
 impl Context {
+    pub(crate) fn key(&self, location: &Location) -> String {
+        if let (Location::Url(url), Some(transport)) = (location, &self.transport) {
+            static TRANSPORTS: ReaderIds<dyn Transport> = Mutex::new((0, Vec::new()));
+            return format!("transport:{}:{url}", reader_id(transport, &TRANSPORTS));
+        }
+        location.key()
+    }
+
     /// Where `source`'s bytes are: in the source (a `data:` URI, a blob),
     /// or where its URI points.
     pub fn locate(&self, source: &ImageSource) -> Option<Location> {
@@ -314,7 +325,10 @@ impl Location {
             Location::Data(uri) => uri.clone(),
             Location::Memory(uri, _) => uri.to_string(),
             // An engine's reader resolves for that engine's app alone.
-            Location::Asset(uri, read) => format!("{uri}#{}", reader_id(read)),
+            Location::Asset(uri, read) => {
+                static READERS: ReaderIds<AssetReader> = Mutex::new((0, Vec::new()));
+                format!("{uri}#{}", reader_id(read, &READERS))
+            }
         }
     }
 
@@ -348,13 +362,8 @@ impl Location {
 /// the decoded images, the remembered failures) outlive an engine and its
 /// reader, and the next engine's reader may be allocated at the same address,
 /// whose `asset:/` URIs would then find the earlier app's bytes.
-fn reader_id(read: &ReadAsset) -> u64 {
-    type Weak = std::sync::Weak<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
-    /// The last id given, and the readers alive with theirs. A reader that
-    /// ended is forgotten, which frees what its weak reference kept: until
-    /// then no other reader can take its address.
-    static READERS: Mutex<(u64, Vec<(Weak, u64)>)> = Mutex::new((0, Vec::new()));
-    let mut readers = lock(&READERS);
+fn reader_id<T: ?Sized>(read: &Arc<T>, ids: &ReaderIds<T>) -> u64 {
+    let mut readers = lock(ids);
     let (last, alive) = &mut *readers;
     alive.retain(|(weak, _)| weak.strong_count() > 0);
     if let Some((_, id)) = alive
@@ -595,7 +604,7 @@ impl Loader {
         progress: Option<Progress>,
         done: BytesDone,
     ) -> Ticket {
-        let key = location.key();
+        let key = context.key(&location);
         if let Location::Memory(_, data) = &location {
             done(Ok(data.clone()));
             return Ticket::done();
@@ -970,16 +979,14 @@ fn read(
         Location::Data(uri) => super::decode_data_uri(uri).map(|(_, bytes)| bytes.into()),
         Location::Memory(_, data) => Ok(data.clone()),
         Location::Asset(uri, read) => read(uri).map(ImageData::from),
-        Location::Url(url) => {
-            fetch(url, context, cancelled, progress).map_err(|e| format!("{url}: {e}"))
-        }
+        Location::Url(url) => fetch(url, context, cancelled, progress),
     }
 }
 
 /// Reads `location`'s bytes here and now (blocking; the engine's bundled
 /// fonts), through L3 but no queue.
 pub fn read_now(location: &Location, context: &Context) -> Result<ImageData, String> {
-    if let Some(bytes) = loader().encoded(&location.key()) {
+    if let Some(bytes) = loader().encoded(&context.key(location)) {
         return Ok(bytes);
     }
     read(location, context, &AtomicBool::new(false), &mut |_, _| {})

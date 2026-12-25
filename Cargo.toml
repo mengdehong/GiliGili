@@ -64,7 +64,7 @@ media-mpv = { path = "shared/media-mpv" }
 media-mpv-desktop = { path = "apps/desktop/media-mpv" }
 media-output = { path = "apps/desktop/media-output" }
 nsh-core = "=0.11.0"
-nsh-platform-gpui = { path = "vendor/nsh-platform-gpui", default-features = false }
+nsh-platform-gpui = { path = "vendor/nsh-platform-gpui", default-features = false, features = ["svg"] }
 memory-allocator = { path = "apps/desktop/memory-allocator" }
 mpris-server = "0.11"
 notify-rust = "4.19"
