@@ -22,6 +22,27 @@ pub fn key(ui: &mut Headless, key: &'static str) -> Result<(), &'static str> {
 #[allow(dead_code)]
 pub fn open_setting(ui: &mut Headless, id: &'static str) -> Result<(), &'static str> {
     expect(ui, "id:settings")?;
+    if ui
+        .screen()
+        .accessibility_state("id:settings-account")
+        .is_ok_and(|s| s.selected)
+    {
+        ui.press("id:settings-viewing")
+            .map_err(|_| "viewing settings")?;
+    }
+    if ui.screen().id("id:settings-viewing").is_ok() && ui.screen().id(id).is_err() {
+        let route: &[&str] = match id {
+            "id:settings-navigation" | "id:settings-density" => &["left", "left", "ok"],
+            "id:settings-feed" => &["left", "right", "ok"],
+            "id:settings-remember" => &["left", "right", "right", "ok"],
+            "id:settings-comment-rules" => &["left", "down", "right", "ok"],
+            "id:settings-subtitles" => &["left", "down", "right", "right", "ok"],
+            _ => &[],
+        };
+        for action in route {
+            key(ui, action)?;
+        }
+    }
     for _ in 0..40 {
         if ui
             .screen()
@@ -33,6 +54,13 @@ pub fn open_setting(ui: &mut Headless, id: &'static str) -> Result<(), &'static 
         key(ui, "down")?;
     }
     Err(id)
+}
+
+#[allow(dead_code)]
+pub fn wait_selected(ui: &mut Headless, id: &'static str) -> Result<(), String> {
+    ui.wait_until(id, Duration::from_secs(4), |s| {
+        s.accessibility_state(id).is_ok_and(|a| a.selected)
+    })
 }
 
 #[track_caller]
@@ -81,12 +109,22 @@ pub fn guest_platform(
     pip: bool,
     offline: bool,
 ) -> Result<(tempfile::TempDir, Headless), &'static str> {
+    guest_with_device(tv, pip, offline, false, None)
+}
+
+pub fn guest_with_device(
+    tv: bool,
+    pip: bool,
+    offline: bool,
+    secure_storage: bool,
+    smallest_width_dp: Option<u16>,
+) -> Result<(tempfile::TempDir, Headless), &'static str> {
     let private = tempfile::tempdir().map_err(|_| "temporary root")?;
     let dir = private.path();
     let root = windowed_root::<ui_nsh::App>()
         .app_id("io.github.giligili.test")
         .links(ui_nsh::incoming_links())
-        .capabilities_json(r#"{"clipboard":true,"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.keyUp","giligili.shortcut","giligili.codecs","giligili.fullscreen","giligili.rotate","giligili.canRotate","giligili.finish","giligili.canBack","giligili.pip","giligili.pipMode"],"network":{"hosts":["hdslb.com","*.hdslb.com"]}}"#);
+        .capabilities_json(r#"{"clipboard":true,"picker":true,"host":["giligili.secure","giligili.environment","giligili.getEnvironment","giligili.key","giligili.keyUp","giligili.shortcut","giligili.codecs","giligili.fullscreen","giligili.rotate","giligili.canRotate","giligili.finish","giligili.canBack","giligili.pip","giligili.pipMode"],"network":{"hosts":["hdslb.com","*.hdslb.com"]}}"#);
     let mut cfg = EngineConfig::new(root);
     cfg.environment.os = Os::Android;
     cfg.viewport = Size {
@@ -95,11 +133,14 @@ pub fn guest_platform(
     };
     cfg.support_dir = Some(dir.join("runtime"));
     cfg.data_dir = Some(dir.join("state"));
-    let launch = json!({"tv":tv, "can_rotate":false, "online_audio":true, "background_audio":!tv, "pip":pip, "secure_storage":false, "system_menu":true, "offline":offline, "incoming":true,"clipboard":true,
+    let launch = json!({"tv":tv, "smallest_width_dp":smallest_width_dp, "can_rotate":false, "online_audio":true, "system_media":true, "audio_disconnect":true,"playback_tuning":true,"caption_drag":true, "background_audio":!tv, "pip":pip, "secure_storage":secure_storage, "system_menu":true, "offline":offline, "incoming":true,"clipboard":true,
         "files":dir.join("files"),"cache":dir.join("cache")});
     cfg.host
         .send("giligili.environment", launch)
         .map_err(|_| "launch environment")?;
+    cfg.host.handle("giligili.secure", move |call| {
+        call.resolve(json!(secure_storage))
+    });
     cfg.host
         .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
     for name in ["giligili.canBack", "giligili.fullscreen", "giligili.finish"] {
@@ -110,4 +151,37 @@ pub fn guest_platform(
     let mut ui = Headless::start(cfg).map_err(|_| "headless start")?;
     ui.first_render().map_err(|_| "initial render")?;
     Ok((private, ui))
+}
+
+#[allow(dead_code)]
+pub fn open_upload(ui: &mut Headless, url: &str) -> Result<i64, &'static str> {
+    ui.answer_dialogs_myself();
+    ui.send_url_scheme(url);
+    ui.wait_until("offer", Duration::from_secs(5), |s| !s.dialogs().is_empty())
+        .map_err(|_| "link")?;
+    ui.answer_dialog(nsh_testing::DialogAnswer::Press("打开".into()))
+        .map_err(|_| "accept")?;
+    wait_media(ui, 0)
+}
+
+#[allow(dead_code)]
+pub fn stage_size(ui: &Headless) -> Result<Size<Points>, &'static str> {
+    ui.screen()
+        .layout("id:native-player")
+        .ok()
+        .flatten()
+        .map(|l| l.bounds.size)
+        .ok_or("stage")
+}
+
+#[allow(dead_code)]
+pub fn open_cdn(ui: &mut Headless) -> Result<(), String> {
+    expect(ui, "id:rail-settings")?;
+    ui.press("id:rail-settings")?;
+    ui.wait_for("id:settings-cat-4")?;
+    ui.press("id:settings-cat-4")?;
+    ui.press("id:settings-data")?;
+    ui.press("id:settings-cdn")?;
+    ui.wait_for("id:cdn-settings")?;
+    Ok(())
 }

@@ -1,6 +1,6 @@
 //! Explicit queue, local parts and PGC sections share player handoff and
 //! session guards. Permission and track resolution still run for each item.
-use app_core::pgc::SeasonLink;
+use app_core::{pgc::SeasonLink, system_media::EpisodeNeighbors};
 use mobile_client::{
     catalog::{Destination, Target},
     playlist::{Finish, Queue},
@@ -64,6 +64,44 @@ impl Intent {
 }
 
 impl Player {
+    fn collection_neighbor(self, forward: bool) -> Option<Target> {
+        if self.playlist.queued() {
+            return None;
+        }
+        let data = self.detail.get();
+        let episode = data.collection_neighbor(self.part.get_untracked(), forward, false)?;
+        Some(Target::Online(episode.playback_link(false)))
+    }
+
+    pub(in crate::features) fn can_step(self, forward: bool) -> bool {
+        self.has_neighbor(forward) || self.collection_neighbor(forward).is_some()
+    }
+
+    fn media_neighbors(self) -> EpisodeNeighbors {
+        EpisodeNeighbors {
+            previous: self.can_step(false),
+            next: self.can_step(true),
+        }
+    }
+
+    fn seek_tracks(self, neighbors: EpisodeNeighbors) -> bool {
+        let has_queue = self.playlist.queued() || neighbors.previous || neighbors.next;
+        self.shell
+            .preferences
+            .with_untracked(|p| p.system_media.track_buttons.seeks(has_queue))
+    }
+
+    pub(super) fn media_keys_seek(self) -> bool {
+        self.shell.system_media && self.seek_tracks(self.media_neighbors())
+    }
+
+    pub(super) fn media_navigation(self, source: &mut Value) {
+        let neighbors = self.media_neighbors();
+        source["hasPrevious"] = json!(neighbors.previous);
+        source["hasNext"] = json!(neighbors.next);
+        source["seekTrackKeys"] = json!(self.seek_tracks(neighbors));
+    }
+
     pub(super) fn has_neighbor(self, forward: bool) -> bool {
         if self.playlist.queued() {
             self.playlist.queue.with(|queue| {
@@ -89,7 +127,7 @@ impl Player {
         }
         self.order_changed.get();
         self.part.get();
-        !self.has_neighbor(true)
+        !self.can_step(true)
     }
 
     pub(super) fn finished(self) {
@@ -107,7 +145,7 @@ impl Player {
             })
         });
         match finished {
-            Finish::Stop => self.set_locked(false),
+            Finish::Stop => self.stop_at_end(),
             Finish::Replay => self.command("play", Value::Null),
             Finish::Local(next) => self.go_to(next, Intent::Advance),
             Finish::Queue(target) => self.transfer_to(target, Intent::Advance),
@@ -116,7 +154,7 @@ impl Player {
                 self.transfer_to(target, Intent::Advance);
             }
             Finish::NoRecommendation => {
-                self.set_locked(false);
+                self.stop_at_end();
                 self.message("暂无可连播的推荐视频");
             }
         }
@@ -137,6 +175,11 @@ impl Player {
             )
         {
             self.go_to(next, intent);
+            return;
+        } else if !matches!(action, Move::Select(_))
+            && let Some(next) = self.collection_neighbor(matches!(action, Move::Next))
+        {
+            self.transfer_to(next, intent);
             return;
         }
         self.message("已到列表边界");
@@ -266,8 +309,7 @@ impl Player {
         // Keep the same source ID, playhead and decoder.
         self.source.update(|source| {
             if source.is_object() {
-                source["hasPrevious"] = json!(self.has_neighbor(false));
-                source["hasNext"] = json!(self.has_neighbor(true));
+                self.media_navigation(source);
             }
         });
         self.message(format!("播放顺序 · {title}"));

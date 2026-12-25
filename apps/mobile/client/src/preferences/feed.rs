@@ -7,9 +7,22 @@ use app_core::feed::{
     preferences::{FilterField, parse_keywords},
 };
 
+pub(crate) fn source(prefs: &FeedPrefs, session: Option<&app_core::accounts::Session>) -> Source {
+    prefs.source.unwrap_or_else(|| {
+        if session
+            .and_then(|s| s.access_key())
+            .is_some_and(|key| !key.is_empty())
+        {
+            Source::App
+        } else {
+            Source::Web
+        }
+    })
+}
+
 pub const MAX_INPUT: u32 = 240;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextField {
     Titles,
     Categories,
@@ -123,6 +136,32 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_feed_follows_app_credentials_and_respects_overrides() {
+        use app_core::accounts::{Account, Cookies, LoginMethod, Session};
+        let session = |key: Option<String>| {
+            Session::new(
+                Account {
+                    mid: 1.try_into().unwrap(),
+                    name: "test".into(),
+                    method: LoginMethod::App,
+                },
+                Cookies::parse("SESSDATA=test").unwrap(),
+                key,
+            )
+        };
+        let mut prefs = FeedPrefs::default();
+        let app = session(Some("app".into()));
+        assert_eq!(source(&prefs, Some(&app)), Source::App);
+        assert_eq!(source(&prefs, None), Source::Web);
+        assert_eq!(source(&prefs, Some(&session(None))), Source::Web);
+        for manual in [Source::Desktop, Source::Web, Source::App] {
+            prefs.source = Some(manual);
+            assert_eq!(source(&prefs, Some(&app)), manual);
+            assert_eq!(source(&prefs, None), manual);
+        }
+    }
 
     #[test]
     fn validated_edits_survive_a_settings_round_trip_without_overwriting_other_keys() {

@@ -65,7 +65,8 @@ impl Details {
             )
             .child((count > 1).then(|| self.locator_button(true)))
             .child(prev.then(|| {
-                action(
+                crate::kit::controls::sized_icon_button(
+                    self.shell.ui_ctx,
                     PREV,
                     "上一条",
                     size,
@@ -76,7 +77,8 @@ impl Details {
                 .test_id("queue-prev")
             }))
             .child(next.then(|| {
-                action(
+                crate::kit::controls::sized_icon_button(
+                    self.shell.ui_ctx,
                     NEXT,
                     "下一条",
                     size,
@@ -119,73 +121,68 @@ impl Details {
                         })
                     };
                     let selected = move || at.index() == current;
-                    self.row(at)
-                        .role(AccessibilityRole::Button)
-                        .label(move || {
+                    let row = widgets::episode_button(
+                        self.row(at),
+                        move || {
                             item().map_or_else(String::new, |c| {
                                 format!("第 {} 条  {}", at.index() + 1, c.title())
                             })
-                        })
-                        .accessibility_state(move || selection(selected()))
-                        .bg(move || {
-                            if selected() {
-                                rgb(ACTIVE)
-                            } else {
-                                transparent()
-                            }
-                        })
-                        .flex_row()
-                        .items_center()
-                        .gap(px(9.))
-                        .h(px(if tv { 83. } else { 76. }))
-                        .child(
-                            view()
-                                .w(px(if tv { 100. } else { 91. }))
-                                .aspect_ratio(16. / 9.)
-                                .rounded(px(5.))
-                                .overflow_hidden()
-                                .bg(rgb(RAISED))
-                                .child(
-                                    image(move || {
-                                        ImageSrc::from(
-                                            item()
-                                                .and_then(|v| v.cover_url(224))
-                                                .unwrap_or_default(),
-                                        )
-                                    })
-                                    .size_full()
-                                    .object_fit(ResizeMode::Cover),
+                        },
+                        selected,
+                    )
+                    .bg(move || {
+                        if selected() {
+                            ACTIVE.rgba()
+                        } else {
+                            transparent()
+                        }
+                    });
+                    if self.shell.family == UiFamily::LargeScreen {
+                        let cover = VideoCover::new(self.shell.ui_ctx, move || {
+                            item().map_or_else(Default::default, |v| kit::media::Video {
+                                title: v.title().to_owned(),
+                                duration: v.duration(),
+                                cover: v.cover_url(224),
+                                ..Default::default()
+                            })
+                        });
+                        return row
+                            .h(px(if tv { 62. } else { 50. }))
+                            .justify_center()
+                            .child(cover.playlist_entry(selected));
+                    }
+                    row.h(px(76.)).justify_center().child(dynamic(move || {
+                        let v = item()?;
+                        Some(
+                            widgets::Episode {
+                                title: v.title().to_owned(),
+                                number: format!(
+                                    "{}第 {} 条",
+                                    if selected() { "当前  " } else { "" },
+                                    at.index() + 1
                                 ),
+                                cover: v.cover_url(224),
+                                artwork: Some([91., 51.]),
+                                selected: selected(),
+                                lines: 2,
+                                duration: v.duration().map(|t| clock(t.as_secs())),
+                                ..Default::default()
+                            }
+                            .render(),
                         )
-                        .child(
-                            view()
-                                .flex_1()
-                                .gap(px(4.))
-                                .child(
-                                    text(move || {
-                                        item().map_or_else(String::new, |v| v.title().to_owned())
-                                    })
-                                    .text_size(px(if tv { 16. } else { 14. }))
-                                    .text_color(move || {
-                                        rgb(if selected() { ACCENT } else { PRIMARY })
-                                    })
-                                    .number_of_lines(2),
-                                )
-                                .child(label(
-                                    move || {
-                                        let length = item()
-                                            .and_then(|c| c.duration())
-                                            .map_or_else(String::new, |v| clock(v.as_secs()));
-                                        let tag = if selected() { "当前  " } else { "" };
-                                        format!("{tag}第 {} 条   {length}", at.index() + 1)
-                                    },
-                                    if tv { 14. } else { 12. },
-                                    MUTED,
-                                )),
-                        )
+                    }))
                 })
                 .element_ref(&self.panel)
-                .estimated_item_size(px(if tv { 83. } else { 76. }))
+                .on_scroll(move |event: &ScrollEvent| {
+                    self.scroll.replace(*event);
+                })
+                .estimated_item_size(px(if tv {
+                    62.
+                } else if self.shell.family == UiFamily::LargeScreen {
+                    50.
+                } else {
+                    76.
+                }))
                 .content_padding(px(6.))
                 .row_gap(px(4.))
                 .flex_1(),

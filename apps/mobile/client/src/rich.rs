@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use app_core::{
     VideoDetail,
-    comments::{Comment, EmoteSize},
+    comments::{Comment, Emote, EmoteSize},
     links::LinkTarget,
 };
 use ui_model::comments::{self, Fragment, InlineAction};
@@ -130,6 +130,21 @@ impl Prose {
             comment.map_or(&empty_links, |c| &c.links),
             timestamps,
         );
+        Self::from_body(message, body, follow)
+    }
+
+    pub fn preview(message: &str, emotes: &BTreeMap<String, Emote>) -> Self {
+        if message.len() > MAX_MESSAGE || emotes.len() > MAX_META {
+            return Self::plain(message);
+        }
+        let body = comments::CommentBody {
+            fragments: comments::emote_parts(message, emotes),
+            additional_links: vec![],
+        };
+        Self::from_body(message, body, false)
+    }
+
+    fn from_body(message: &str, body: comments::CommentBody<'_>, follow: bool) -> Self {
         if body.fragments.len() > MAX_RUNS {
             return Self::plain(message);
         }
@@ -186,8 +201,11 @@ pub struct Picture {
 }
 
 pub fn pictures(comment: &Comment) -> Vec<Picture> {
-    comment
-        .pictures
+    images(&comment.pictures, MAX_IMAGES)
+}
+
+pub(crate) fn images(pictures: &[app_core::comments::Picture], limit: usize) -> Vec<Picture> {
+    pictures
         .iter()
         .filter_map(|p| {
             Some(Picture {
@@ -195,19 +213,22 @@ pub fn pictures(comment: &Comment) -> Vec<Picture> {
                 size: (p.width > 0 && p.height > 0).then_some((p.width, p.height)),
             })
         })
-        .take(MAX_IMAGES)
+        .take(limit)
         .collect()
 }
 
 pub fn thumbnail(url: &str, side: u16) -> Option<String> {
+    thumbnail_size(url, side, side)
+}
+
+pub fn thumbnail_size(url: &str, width: u16, height: u16) -> Option<String> {
     let original = catalog::image_source(url)?;
-    let side = side.try_into().ok()?;
     Some(
         adapter::sized_cover_url(
             &original,
             app_core::CoverSize {
-                width: side,
-                height: side,
+                width: width.try_into().ok()?,
+                height: height.try_into().ok()?,
             },
         )?
         .into(),

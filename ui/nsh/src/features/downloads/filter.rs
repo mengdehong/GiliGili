@@ -7,7 +7,7 @@ pub(super) struct Search {
     pub(super) editing: Signal<bool>,
     previous: Stored<Option<Key>>,
     pending: Stored<bool>,
-    reveal: Task,
+    pub(super) reveal: Task,
 }
 
 impl Search {
@@ -27,7 +27,11 @@ impl Manager {
     pub(super) fn title(self) -> String {
         self.filter.term.with(|term| {
             if term.is_empty() {
-                "离线下载".into()
+                if self.shell.family == UiFamily::LargeScreen {
+                    "离线缓存".into()
+                } else {
+                    "离线下载".into()
+                }
             } else {
                 format!("搜索  ·  {term}")
             }
@@ -77,6 +81,8 @@ impl Manager {
         self.error.set(None);
         self.rows.set(Vec::new());
         self.hidden_complete.replace(Vec::new());
+        self.other_rows.replace(Vec::new());
+        self.counts.set((0, 0));
         self.loading.set(true);
         self.refresh();
     }

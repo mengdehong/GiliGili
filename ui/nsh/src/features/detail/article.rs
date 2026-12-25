@@ -2,7 +2,8 @@
 //! screens, discussion and the document have independent scroll positions.
 use app_core::article::TextKind;
 use mobile_client::article::{self as service, Block, Document, Run};
-use nsh_core::ResizeMode;
+use mobile_client::catalog::engagement;
+use ui_nsh_widgets::{article as reader, rich_text::Run as RichRun};
 
 use super::*;
 use crate::picker::{Choice, Picker};
@@ -33,14 +34,20 @@ enum Focus {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Menu {
+    Unfollow,
     Scale,
     Contents,
 }
 
 #[derive(Clone, Copy)]
 enum Entry {
+    Cancel,
+    Unfollow,
     Scale(usize),
     Author,
+    Copy,
+    Web,
+    Post,
     Section(usize),
     Link(usize),
     Pictures,
@@ -60,7 +67,16 @@ fn visible_media(blocks: &[Block], first: usize, last: usize) -> Option<Inline> 
     let mut distance = usize::MAX;
     for row in first.max(1)..=last.min(blocks.len()) {
         match &blocks[row - 1] {
+            Block::Repost(items) => {
+                if let Some(media) = visible_media(items, 1, items.len()) {
+                    return Some(media);
+                }
+            }
             Block::Media { reference, .. } => return Some(Inline::Link(*reference)),
+            Block::Album(range) if row.abs_diff(middle) < distance => {
+                image = Some(Inline::Picture(range.start));
+                distance = row.abs_diff(middle);
+            }
             Block::Image(i) if row.abs_diff(middle) < distance => {
                 image = Some(Inline::Picture(*i));
                 distance = row.abs_diff(middle);
@@ -72,6 +88,15 @@ fn visible_media(blocks: &[Block], first: usize, last: usize) -> Option<Inline> 
 }
 
 const ZOOM: [f32; 5] = [0.88, 1., 1.13, 1.28, 1.5];
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Relation {
+    Hidden,
+    Guest,
+    Loading,
+    Failed,
+    Ready(engagement::Follow),
+}
 
 #[derive(Clone, Copy)]
 struct Reader {
@@ -89,6 +114,10 @@ struct Reader {
     picker: Picker,
     menu: Signal<Option<Menu>>,
     entries: Stored<Vec<Entry>>,
+    working: Signal<bool>,
+    following: Signal<Relation>,
+    follow_read: Task,
+    feedback: Signal<String>,
     links: rich::Links,
     comments: Signal<bool>,
     discussion: Discussion,
@@ -106,10 +135,11 @@ pub(super) fn page(
     let job = Task::new();
     let load = move || {
         state.set(None);
+        let filters = shell.preferences.with_untracked(|p| p.dynamics.clone());
         shell.load(
             job,
             Priority::Interactive,
-            move |app| service::read(app, source),
+            move |app| service::read_filtered(app, source, &filters),
             move |result| {
                 state.set(Some(result.map(Location::start).map_err(|e| {
                     log::warn!("article: {}", e.diagnostic());
@@ -145,17 +175,18 @@ pub(super) fn page(
             }
         }
     });
-    view()
+    crate::kit::transition::page(shell.ui_ctx)
         .test_id("article")
         .absolute()
         .inset_0()
-        .bg(rgb(BG))
+        .bg(BG)
         .child(dynamic(move || match state.get() {
             Some(Ok(saved)) => untracked(|| Reader::new(shell, nav, grid_link, saved).render()),
             pending => view()
                 .flex_1()
                 .pt(move || safe_area().top)
-                .child(action(
+                .child(crate::kit::controls::sized_icon_button(
+                    shell.ui_ctx,
                     BACK,
                     "返回",
                     50.,
@@ -164,13 +195,15 @@ pub(super) fn page(
                     move || nav.pop(),
                 ))
                 .child(match pending {
-                    Some(Err((reason, true))) => {
-                        notice(reason, Some(("重试", load))).into_element()
-                    }
-                    Some(Err((reason, false))) => {
-                        notice(reason, Some(("返回", move || nav.pop()))).into_element()
-                    }
-                    _ => waiting("正在读取图文").into_element(),
+                    Some(Err((reason, true))) => Notice::Error
+                        .action(shell.ui_ctx, reason, "重试", || true, load)
+                        .into_element(),
+                    Some(Err((reason, false))) => Notice::Error
+                        .action(shell.ui_ctx, reason, "返回", || true, move || nav.pop())
+                        .into_element(),
+                    _ => Notice::Loading
+                        .panel(shell.ui_ctx, "正在读取图文", None)
+                        .into_element(),
                 }),
         }))
 }
@@ -191,20 +224,33 @@ impl Reader {
             progress: signal(0),
             visible_media: signal(None),
             focus: signal(Focus::Body),
-            picker: Picker::new(shell.tv),
+            picker: Picker::for_shell(shell),
             menu: signal(None),
             entries: stored(vec![]),
+            working: signal(false),
+            following: signal(Relation::Hidden),
+            follow_read: Task::new(),
+            feedback: signal(String::new()),
             links,
             comments: signal(false),
             discussion: Discussion::new(shell, document.get().topic, links),
             panel: element_ref(),
         };
+        if !shell.tv && shell.secure_storage && document.get().author.is_some() {
+            effect(move || {
+                shell.identity_epoch.get();
+                untracked(move || this.load_follow());
+            });
+        }
         if shell.incoming {
             nav.article_departure(move || this.location());
         }
         if let Some(anchor) = document.get().source.anchor {
             this.discussion.anchor.replace(Some(anchor));
             this.toggle_comments();
+        } else if !shell.tv && document.get().topic.is_some() {
+            this.comments.set(true);
+            this.discussion.show();
         }
         links.bind(move |action| {
             if let mobile_client::rich::Action::Open(target) = action {
@@ -242,9 +288,11 @@ impl Reader {
     }
 
     fn go_to(self, index: usize) {
-        self.comments.set(false);
+        if self.shell.tv {
+            self.comments.set(false);
+        }
         self.focus.set(Focus::Body);
-        self.list
+        self.body_list()
             .scroll_to_index(index as u32, Percentage(0.), px(0.), false);
     }
 
@@ -262,6 +310,11 @@ impl Reader {
             entries.push(entry);
         };
         let title = match menu {
+            Menu::Unfollow => {
+                add(Entry::Cancel, "取消".into(), "", false);
+                add(Entry::Unfollow, "取消关注".into(), "", false);
+                "取消关注这位 UP 主？"
+            }
             Menu::Scale => {
                 for (i, scale) in ZOOM.iter().enumerate() {
                     add(
@@ -277,6 +330,15 @@ impl Reader {
                 add(Entry::Section(0), "回到开头".into(), "", false);
                 if let Some(author) = &doc.author {
                     add(Entry::Author, author.name.clone(), "作者主页", false);
+                }
+                if !self.shell.tv {
+                    if self.shell.clipboard {
+                        add(Entry::Copy, "复制链接".into(), "", false);
+                    }
+                    add(Entry::Web, "网页打开".into(), "", false);
+                    if doc.source.as_post() != doc.source {
+                        add(Entry::Post, "查看动态".into(), "", false);
+                    }
                 }
                 if !doc.body.images.is_empty() {
                     add(
@@ -311,7 +373,25 @@ impl Reader {
             return;
         };
         match entry {
+            Entry::Cancel => {}
+            Entry::Unfollow => {
+                if let Relation::Ready(status) = self.following.get_untracked()
+                    && status.following
+                {
+                    self.change_follow(status)
+                }
+            }
             Entry::Section(row) => self.go_to(row),
+            Entry::Post => self.follow(Target::Reading(self.document.get().source.as_post())),
+            Entry::Copy => self.copy_link(),
+            Entry::Web => {
+                let url = self.document.get().source.url();
+                spawn(async move {
+                    if !open_url(url.to_string()).await {
+                        self.feedback.set("无法打开链接".into());
+                    }
+                });
+            }
             Entry::Author => {
                 if let Some(author) = &self.document.get().author {
                     self.follow(Target::Creator(author.id.into()));
@@ -337,11 +417,40 @@ impl Reader {
         }
     }
 
+    fn wide(self) -> bool {
+        let ctx = self.shell.policy();
+        ctx.detail_two_pane() && (ctx.is_tv() || ctx.viewport.width.0 > ctx.viewport.height.0)
+    }
+
+    fn body_list(self) -> ElementRef {
+        if !self.shell.tv && self.comments.get_untracked() && !untracked(|| self.wide()) {
+            self.panel
+        } else {
+            self.list
+        }
+    }
+
+    fn comment_start(self) -> usize {
+        self.document.get().body.blocks.len() + 2
+    }
+
     fn toggle_comments(self) {
         if self.document.get().topic.is_none() {
             return;
         }
-        if self.comments.get_untracked() {
+        if !self.shell.tv && self.comments.get_untracked() {
+            self.focus.set(Focus::Discussion(0));
+            if !untracked(|| self.wide()) {
+                self.panel.scroll_to_index(
+                    self.comment_start() as u32,
+                    Percentage(0.),
+                    px(0.),
+                    false,
+                );
+            } else {
+                self.panel.scroll_to_offset(px(0.), false);
+            }
+        } else if self.comments.get_untracked() {
             self.comments.set(false);
             self.focus.set(Focus::Body);
         } else {
@@ -355,7 +464,7 @@ impl Reader {
         match tool {
             0 => self.nav.pop(),
             1 => self.open_menu(Menu::Scale),
-            2 => self.open_menu(Menu::Contents),
+            2 if !self.document.get().body.headings.is_empty() => self.open_menu(Menu::Contents),
             _ => self.toggle_comments(),
         }
     }
@@ -374,21 +483,24 @@ impl Reader {
         }
         let watching_comments = self.comments.get_untracked();
         if key == "back" {
-            if watching_comments {
+            if watching_comments && self.shell.tv {
                 self.toggle_comments();
             } else {
                 self.nav.pop();
             }
             return;
         }
-        let last = if self.document.get().topic.is_some() {
-            3
-        } else {
-            2
-        };
+        let doc = self.document.get();
+        let last = 1
+            + usize::from(!doc.body.headings.is_empty())
+            + usize::from(self.shell.tv && doc.topic.is_some());
         let current = self.focus.get_untracked();
         match (current, key) {
-            (_, "menu") if !watching_comments => self.open_menu(Menu::Contents),
+            (Focus::Body, "menu") | (Focus::Toolbar(_), "menu")
+                if !watching_comments || !self.shell.tv =>
+            {
+                self.open_menu(Menu::Contents)
+            }
             (Focus::Toolbar(i), "left" | "shiftTab") => {
                 self.focus.set(Focus::Toolbar(i.saturating_sub(1)))
             }
@@ -401,7 +513,8 @@ impl Reader {
             } else {
                 Focus::Body
             }),
-            (Focus::Discussion(_), "left") => self.toggle_comments(),
+            (Focus::Discussion(_), "left") if self.shell.tv => self.toggle_comments(),
+            (Focus::Discussion(_), "left") => self.focus.set(Focus::Body),
             (Focus::Discussion(_), "menu" | "right") => {
                 self.focus.set(Focus::Discussion(0));
                 self.discussion.toggle_sort(self.panel);
@@ -422,8 +535,13 @@ impl Reader {
                     (i + step).min(self.discussion.len().saturating_sub(1))
                 };
                 self.focus.set(Focus::Discussion(at));
+                let index = if self.body_list() == self.panel {
+                    at + self.comment_start() + 1
+                } else {
+                    at
+                };
                 self.panel
-                    .scroll_to_index(at as u32, Percentage(0.4), px(0.), false);
+                    .scroll_to_index(index as u32, Percentage(0.4), px(0.), false);
             }
             (Focus::Body, "ok") => match self.visible_media.get_untracked() {
                 Some(Inline::Link(i)) => self.link(i),
@@ -431,7 +549,7 @@ impl Reader {
                 None => self.focus.set(Focus::Toolbar(1)),
             },
             (Focus::Body, "tab" | "shiftTab") => self.focus.set(Focus::Toolbar(1)),
-            (Focus::Body, "right") if last == 3 => self.toggle_comments(),
+            (Focus::Body, "right") if doc.topic.is_some() => self.toggle_comments(),
             (Focus::Body, "left") => self.open_menu(Menu::Contents),
             (Focus::Body, "up" | "down" | "pageUp" | "pageDown") => {
                 let scroll = self.scroll.get();
@@ -446,7 +564,7 @@ impl Reader {
                     (window().height.0 - 80.).max(100.)
                 };
                 let delta = viewport * if key.starts_with("page") { 0.85 } else { 0.48 };
-                self.list.scroll_to_offset(
+                self.body_list().scroll_to_offset(
                     px((scroll.offset.y.0 + if forward { delta } else { -delta }).max(0.)),
                     true,
                 );
@@ -479,13 +597,13 @@ impl Reader {
                 .border_2()
                 .border_color(move || {
                     if self.focused(i) {
-                        rgb(ACCENT)
+                        ACCENT.rgba()
                     } else {
                         transparent()
                     }
                 })
                 .rounded(px(6.))
-                .hover(|s| s.bg(rgb(RAISED)))
+                .hover(|s| s.bg(RAISED))
                 .on_press(move || {
                     self.shell.keys.set(false);
                     self.activate(i)
@@ -493,7 +611,7 @@ impl Reader {
                 .child(label(title, font, PRIMARY))
         };
         view()
-            .bg(rgb(BAR))
+            .bg(BAR)
             .flex_none()
             .child(
                 view()
@@ -502,7 +620,8 @@ impl Reader {
                     .gap(px(3.))
                     .px(px(6.))
                     .py(px(4.))
-                    .child(action(
+                    .child(crate::kit::controls::sized_icon_button(
+                        self.shell.ui_ctx,
                         BACK,
                         "返回",
                         size,
@@ -510,15 +629,37 @@ impl Reader {
                         || false,
                         move || self.nav.pop(),
                     ))
-                    .child(label(doc.source.label(), font, MUTED).flex_1())
+                    .child(
+                        label(
+                            move || {
+                                let feedback = self.feedback.get();
+                                if feedback.is_empty() {
+                                    self.document.get().source.label().to_owned()
+                                } else {
+                                    feedback
+                                }
+                            },
+                            font,
+                            MUTED,
+                        )
+                        .flex_1(),
+                    )
                     .child(tool(1, "字号", "article-scale"))
-                    .child(tool(2, "目录", "article-contents"))
-                    .child(doc.topic.is_some().then(|| {
-                        action(
+                    .child(
+                        (!doc.body.headings.is_empty())
+                            .then(|| tool(2, "目录", "article-contents")),
+                    )
+                    .child((self.shell.tv && doc.topic.is_some()).then(|| {
+                        crate::kit::controls::sized_icon_button(
+                            self.shell.ui_ctx,
                             CHAT,
                             "评论",
                             size,
-                            move || self.focused(3),
+                            move || {
+                                self.focused(
+                                    2 + usize::from(!self.document.get().body.headings.is_empty()),
+                                )
+                            },
                             move || self.comments.get(),
                             move || {
                                 self.shell.keys.set(false);
@@ -529,10 +670,10 @@ impl Reader {
                     })),
             )
             .child(
-                view().h(px(2.)).bg(rgb(DIVIDER)).child(
+                view().h(px(2.)).bg(DIVIDER).child(
                     view()
                         .h_full()
-                        .bg(rgb(ACCENT))
+                        .bg(ACCENT)
                         .w(move || relative(f32::from(self.progress.get()) / 100.)),
                 ),
             )
@@ -540,12 +681,19 @@ impl Reader {
 
     fn render(self) -> View {
         let ctx = self.shell.ui_ctx;
-        let wide = move || ctx.get().detail_two_pane();
+        let wide = move || self.wide();
+        let body_fraction = if self.shell.tv {
+            0.62
+        } else if matches!(self.document.get().source.kind, service::Kind::Post(_)) {
+            0.58
+        } else {
+            0.61
+        };
         let hidden = move || self.links.visible() || self.menu.get().is_some();
         view()
             .absolute()
             .inset_0()
-            .bg(rgb(tokens::BG))
+            .bg(tokens::BG)
             .child(
                 view()
                     .size_full()
@@ -555,29 +703,23 @@ impl Reader {
                     .pr(move || px(ctx.get().overscan_padding().right))
                     .accessibility_elements_hidden(hidden)
                     .child(self.header())
-                    .child(
-                        view()
-                            .flex_1()
-                            .flex_row()
-                            .child(
+                    .child(reader::discussion(
+                        self.shell.tv,
+                        body_fraction,
+                        wide,
+                        self.comments,
+                        move || self.body(),
+                        move || {
+                            if self.shell.tv {
+                                self.comments_view(wide)
+                            } else {
                                 view()
-                                    .w(move || {
-                                        relative(if self.comments.get() && wide() {
-                                            0.62
-                                        } else {
-                                            1.
-                                        })
-                                    })
-                                    .h_full()
-                                    .flex_none()
-                                    .items_center()
-                                    .accessibility_elements_hidden(move || {
-                                        self.comments.get() && !wide()
-                                    })
-                                    .child(self.body()),
-                            )
-                            .child(when(self.comments, move || self.comments_view(wide))),
-                    ),
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(dynamic(move || self.conversation(!wide())))
+                            }
+                        },
+                    )),
             )
             .child(when(
                 move || self.menu.get().is_some(),
@@ -589,6 +731,69 @@ impl Reader {
             .child(self.links.layer())
     }
 
+    fn sort_bar(self) -> View {
+        self.discussion.toolbar(
+            || None,
+            move |tool| {
+                if self.discussion.activate(tool, self.panel) && !untracked(|| self.wide()) {
+                    self.panel.scroll_to_index(
+                        self.comment_start() as u32,
+                        Percentage(0.),
+                        px(0.),
+                        false,
+                    );
+                }
+            },
+        )
+    }
+
+    fn conversation(self, combined: bool) -> View {
+        let login = move || self.feedback.set("登录主账号后可评论".into());
+        let start = if combined {
+            self.comment_start() + 1
+        } else {
+            0
+        };
+        view()
+            .flex_1()
+            .min_h_0()
+            .child(when(
+                move || !combined && !self.discussion.in_replies(),
+                move || self.sort_bar(),
+            ))
+            .child(self.discussion.with_content(
+                self.panel,
+                move |i| self.focus.get() == Focus::Discussion(i),
+                move |i| {
+                    self.focus.set(Focus::Discussion(i));
+                    self.discussion.open(i)
+                },
+                login,
+                (start, move |i| {
+                    if i == start - 1 {
+                        view()
+                            .border_t_1()
+                            .border_color(DIVIDER)
+                            .child(self.sort_bar())
+                    } else {
+                        view().px(px(18.)).py(px(7.)).child(self.row(i))
+                    }
+                }),
+                move |list| if combined { self.track(list) } else { list },
+            ))
+            .child(self.discussion.phone_replies(self.panel, login))
+    }
+
+    fn row(self, index: usize) -> View {
+        if index == 0 {
+            self.title()
+        } else if index == self.comment_start() - 1 {
+            self.interactions()
+        } else {
+            self.block(self.document.get().body.blocks.get(index - 1))
+        }
+    }
+
     fn comments_view(self, wide: impl Fn() -> bool + 'static) -> View {
         view()
             .absolute()
@@ -596,13 +801,13 @@ impl Reader {
             .bottom_0()
             .right_0()
             .w(move || relative(if wide() { 0.38 } else { 1. }))
-            .bg(rgb(BG))
+            .bg(BG)
             .border_l_1()
-            .border_color(rgb(DIVIDER))
+            .border_color(DIVIDER)
             .child(
                 view()
                     .flex_1()
-                    .accessibility_elements_hidden(move || self.discussion.in_replies())
+                    .accessibility_elements_hidden(move || self.discussion.reading())
                     .child(
                         view()
                             .flex_row()
@@ -631,7 +836,8 @@ impl Reader {
                                         ACCENT,
                                     )),
                             )
-                            .child(action(
+                            .child(crate::kit::controls::sized_icon_button(
+                                self.shell.ui_ctx,
                                 CLOSE,
                                 "收起评论",
                                 44.,
@@ -642,6 +848,7 @@ impl Reader {
                     )
                     .child(self.discussion.view(
                         self.panel,
+                        |list| list.element_ref(&self.panel),
                         move |i| self.focus.get() == Focus::Discussion(i),
                         move |i| {
                             self.focus.set(Focus::Discussion(i));
@@ -649,47 +856,208 @@ impl Reader {
                         },
                     )),
             )
-            .child(self.discussion.replies())
+            .child(self.discussion.replies(self.panel))
     }
 
     fn body(self) -> impl IntoElement {
-        let count = self.document.get().body.blocks.len() + 1;
-        list(count, move |at| {
-            view().w_full().child(dynamic(move || {
-                let index = at.index();
-                untracked(|| {
-                    if index == 0 {
-                        self.title()
-                    } else {
-                        self.block(index - 1)
+        let count = self.comment_start() - usize::from(self.shell.tv);
+        self.track(
+            list(count, move |at| {
+                view().w_full().child(dynamic(move || {
+                    let index = at.index();
+                    untracked(|| self.row(index))
+                }))
+            })
+            .estimated_item_size(px(136.))
+            .content_padding(px(18.))
+            .row_gap(px(14.))
+            .flex_1()
+            .w_full()
+            .max_w(px(if self.shell.tv { 920. } else { 760. }))
+            .element_ref(&self.list),
+        )
+    }
+
+    fn track(self, list: List) -> List {
+        list.test_id("article-body")
+            .initial_scroll_index(self.top.get().min(self.comment_start() - 1))
+            .on_viewable_items_change(move |v: &ViewableItems| {
+                if self.discussion.in_replies() {
+                    return;
+                }
+                self.visible_media.set(v.viewable.and_then(|(first, last)| {
+                    self.top.replace(first.min(self.comment_start() - 1));
+                    let doc = self.document.get();
+                    visible_media(&doc.body.blocks, first, last)
+                }));
+            })
+            .on_scroll_drag_start(move |_: &Point<Points>| self.shell.keys.set(false))
+            .event_throttle(65.)
+            .on_scroll(move |e: &ScrollEvent| {
+                self.scroll.replace(*e);
+                let extent = (e.content_size.height.0 - e.size.height.0).max(1.);
+                self.progress
+                    .set((100. * e.offset.y.0 / extent).clamp(0., 100.) as u8);
+            })
+    }
+
+    fn load_follow(self) {
+        let Some(uid) = self.document.get().author.as_ref().map(|a| a.id) else {
+            return;
+        };
+        self.following.set(Relation::Loading);
+        self.shell.load(
+            self.follow_read,
+            Priority::Interactive,
+            move |app| engagement::follow_status(app, uid),
+            move |result| {
+                self.following.set(match result {
+                    Ok(status) if status.actor == uid || status.blocked => Relation::Hidden,
+                    Ok(status) => Relation::Ready(status),
+                    Err(error) if error.needs_sign_in() => Relation::Guest,
+                    Err(_) => Relation::Failed,
+                });
+            },
+        );
+    }
+
+    fn change_follow(self, status: engagement::Follow) {
+        let client = self.shell.client.get();
+        let epoch = self.shell.identity_epoch.get_untracked();
+        self.following.set(Relation::Loading);
+        self.feedback.set(String::new());
+        Owner::detached().run(|| {
+            spawn(async move {
+                let result = client
+                    .write(move |app| {
+                        engagement::set_follow(app, status.actor, status.owner, !status.following)
+                    })
+                    .await;
+                if self.following.try_get().is_none()
+                    || self.shell.identity_epoch.try_get() != Some(epoch)
+                {
+                    return;
+                }
+                match result {
+                    Ok(updated) => self.following.set(Relation::Ready(updated)),
+                    Err(e) => {
+                        self.following.set(Relation::Failed);
+                        self.feedback.set(describe(&e));
                     }
+                }
+            })
+        });
+    }
+
+    fn author_button(self) -> impl IntoElement {
+        use crate::kit::controls::{ButtonVariant, button};
+        when(
+            move || self.following.get() != Relation::Hidden,
+            move || {
+                button(
+                    self.shell.ui_ctx,
+                    None,
+                    move || match self.following.get() {
+                        Relation::Failed => "重查关注状态",
+                        Relation::Loading => "处理中…",
+                        Relation::Ready(s) if s.following => "已关注",
+                        _ => "＋ 关注",
+                    },
+                    ButtonVariant::Ghost,
+                    || false,
+                    move || !matches!(self.following.get(),Relation::Ready(s) if s.following),
+                    move || self.following.get() != Relation::Loading,
+                    move || {
+                        self.shell.note_touch_input();
+                        match self.following.get_untracked() {
+                            Relation::Ready(s) if s.following => self.open_menu(Menu::Unfollow),
+                            Relation::Ready(s) => self.change_follow(s),
+                            Relation::Guest => self.feedback.set("登录主账号后可关注".into()),
+                            Relation::Failed => self.load_follow(),
+                            _ => {}
+                        }
+                    },
+                )
+                .test_id("article-follow")
+            },
+        )
+    }
+
+    fn update(self, action: app_core::article::ArticleUpdate) {
+        if self.working.get_untracked() {
+            return;
+        }
+        self.feedback.set(String::new());
+        self.working.set(true);
+        let doc = self.document.get();
+        let client = self.shell.client.get();
+        let epoch = self.shell.identity_epoch.get_untracked();
+        Owner::detached().run(|| {
+            spawn(async move {
+                let result = client.write(move |app| doc.update(app, action)).await;
+                if self.working.try_get().is_some()
+                    && self.shell.identity_epoch.try_get() == Some(epoch)
+                {
+                    self.working.set(false);
+                    if let Err(error) = result {
+                        self.feedback.set(describe(&error));
+                    }
+                }
+            })
+        });
+    }
+
+    fn copy_link(self) {
+        let copy = set_clipboard_text(self.document.get().source.url().to_string());
+        spawn(async move {
+            let message = match copy.await {
+                ClipboardWrite::Written => "已复制链接",
+                ClipboardWrite::Requested => "已请求复制链接",
+                ClipboardWrite::Failed => "无法复制链接",
+            };
+            self.feedback.set(message.into());
+        });
+    }
+    fn interactions(self) -> View {
+        use app_core::article::ArticleUpdate;
+        use reader::Action;
+        #[derive(Clone, Copy)]
+        enum Command {
+            Update(ArticleUpdate),
+            Copy,
+            Comments,
+        }
+        view().w_full().child(dynamic(move || {
+            let doc = self.document.get();
+            let ready = !self.working.get();
+            let mut items = doc
+                .interaction_state()
+                .actions()
+                .map(|(update, stat)| {
+                    let kind = match update {
+                        ArticleUpdate::Like(..) => Action::Like,
+                        ArticleUpdate::Favorite(..) => Action::Favorite,
+                    };
+                    kind.tool(stat.count.map(number), stat.active, Command::Update(update))
+                        .enabled(ready)
                 })
-            }))
-        })
-        .test_id("article-body")
-        .estimated_item_size(px(136.))
-        .content_padding(px(18.))
-        .row_gap(px(14.))
-        .flex_1()
-        .w_full()
-        .max_w(px(if self.shell.tv { 920. } else { 760. }))
-        .element_ref(&self.list)
-        .initial_scroll_index(self.top.get())
-        .on_viewable_items_change(move |v: &ViewableItems| {
-            self.visible_media.set(v.viewable.and_then(|(first, last)| {
-                self.top.replace(first);
-                let doc = self.document.get();
-                visible_media(&doc.body.blocks, first, last)
-            }));
-        })
-        .on_scroll_drag_start(move |_: &Point<Points>| self.shell.keys.set(false))
-        .event_throttle(65.)
-        .on_scroll(move |e: &ScrollEvent| {
-            self.scroll.replace(*e);
-            let extent = (e.content_size.height.0 - e.size.height.0).max(1.);
-            self.progress
-                .set((100. * e.offset.y.0 / extent).clamp(0., 100.) as u8);
-        })
+                .collect::<Vec<_>>();
+            if self.shell.clipboard {
+                items.push(Action::Share.tool(None, false, Command::Copy));
+            }
+            if doc.topic.is_some() {
+                items.push(Action::Comments.tool(
+                    doc.comments.map(number),
+                    false,
+                    Command::Comments,
+                ));
+            }
+            reader::actions(&items, move |command| match command {
+                Command::Copy => self.copy_link(),
+                Command::Update(update) => self.update(update),
+                Command::Comments => self.toggle_comments(),
+            })
+        }))
     }
 
     fn title(self) -> View {
@@ -699,45 +1067,59 @@ impl Reader {
         if let Some(date) = &doc.published {
             info.push(date.to_owned());
         }
-        if let Some(likes) = doc.likes {
+        let interactive = !tv;
+        let interactions = doc.interaction_state();
+        if (!interactive
+            || !interactions
+                .actions()
+                .any(|(a, _)| matches!(a, app_core::article::ArticleUpdate::Like(..))))
+            && let Some(likes) = interactions.like_count()
+        {
             info.push(format!("{} 赞", number(likes)));
         }
         if let Some(comments) = doc.comments {
             info.push(format!("{} 评论", number(comments)));
         }
-        view()
-            .w_full()
-            .pb(px(15.))
-            .border_b_1()
-            .border_color(rgb(DIVIDER))
-            .child(
-                text(doc.title.clone())
-                    .text_size(px(if tv { 31. } else { 25. }))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(PRIMARY)),
-            )
-            .child(doc.author.as_ref().map(|person| {
-                let uid = person.id;
-                view()
-                    .test_id("article-author")
-                    .flex_row()
-                    .items_center()
-                    .h(px(if tv { 52. } else { 44. }))
-                    .role(AccessibilityRole::Button)
-                    .label(format!("作者  {}", person.name))
-                    .on_press(move || self.follow(Target::Creator(uid.into())))
-                    .child(label(person.name.clone(), if tv { 20. } else { 16. }, ACCENT).flex_1())
-            }))
-            .child((!info.is_empty()).then(|| {
-                text(info.join("  ·  "))
-                    .text_color(rgb(MUTED))
-                    .text_size(px(if tv { 17. } else { 14. }))
-            }))
+        let uid = doc.author.as_ref().map(|a| a.id);
+        reader::Header {
+            title: doc.title.clone(),
+            author: doc
+                .author
+                .as_ref()
+                .map(|a| (a.name.clone(), a.avatar.clone())),
+            meta: info.join("  ·  "),
+        }
+        .render(
+            tv,
+            move || {
+                if let Some(uid) = uid {
+                    self.follow(Target::Creator(uid.into()));
+                }
+            },
+            interactive.then(|| self.author_button()),
+        )
     }
 
-    fn block(self, index: usize) -> View {
+    fn block(self, block: Option<&Block>) -> View {
         let doc = self.document.get();
-        match doc.body.blocks.get(index) {
+        match block {
+            Some(Block::Repost(items)) => view()
+                .w_full()
+                .bg(tokens::SURFACE)
+                .border_1()
+                .border_color(DIVIDER)
+                .rounded(px(10.))
+                .p(px(12.))
+                .gap(px(10.))
+                .children(items.iter().map(|b| self.block(Some(b)))),
+            Some(Block::Tag(label)) => view().flex_row().child(
+                view()
+                    .bg(RAISED)
+                    .rounded_full()
+                    .px(px(9.))
+                    .py(px(3.))
+                    .child(text(label.clone()).text_size(px(12.)).text_color(MUTED)),
+            ),
             Some(Block::Paragraph(kind, runs)) => self.paragraph(*kind, runs),
             Some(Block::Media { reference, cover }) => {
                 let idx = *reference;
@@ -748,218 +1130,76 @@ impl Reader {
                         && self.focus.get() == Focus::Body
                         && self.visible_media.get() == Some(Inline::Link(idx))
                 };
-                view()
-                    .test_id(&format!("post-media-{idx}"))
-                    .border_2()
-                    .border_color(move || {
-                        if selected() {
-                            rgb(ACCENT)
-                        } else {
-                            transparent()
-                        }
-                    })
-                    .accessibility_state(move || selection(selected()))
-                    .w_full()
-                    .flex_row()
-                    .p(px(9.))
-                    .items_center()
-                    .rounded(px(8.))
-                    .bg(rgb(RAISED))
-                    .gap(px(10.))
-                    .role(AccessibilityRole::Button)
-                    .label(format!("打开{label}"))
-                    .on_press(move || self.link(idx))
-                    .child(cover.clone().map(|source| {
-                        image(ImageSrc::from(source))
-                            .w(move || {
-                                px((window().width.0 * 0.32).min(if tv { 240. } else { 195. }))
-                            })
-                            .aspect_ratio(16_f32 / 9.)
-                            .object_fit(ResizeMode::Cover)
-                            .rounded(px(5.))
-                    }))
-                    .child(
-                        view()
-                            .flex_1()
-                            .gap(px(7.))
-                            .child(
-                                text(label.clone())
-                                    .text_color(rgb(PRIMARY))
-                                    .text_size(px(if tv { 20. } else { 16. }))
-                                    .number_of_lines(3),
-                            )
-                            .child(crate::style::label(
-                                move || {
-                                    if selected() {
-                                        "按确定键打开  ›"
-                                    } else if tv {
-                                        "从目录打开  ›"
-                                    } else {
-                                        "打开  ›"
-                                    }
-                                },
-                                if tv { 17. } else { 14. },
-                                ACCENT,
-                            )),
-                    )
+                reader::media(idx, label.clone(), cover.clone(), tv, selected, move || {
+                    self.link(idx)
+                })
             }
-            Some(Block::Rule) => view().h(px(1.)).bg(rgb(DIVIDER)),
+            Some(Block::Rule) => reader::rule(),
+            Some(Block::Album(range)) => {
+                let start = range.start;
+                view().items_center().child(rich::post_grid(
+                    &format!("article-{start}"),
+                    &doc.body.images[range.clone()],
+                    range.len(),
+                    move |i| self.show_picture(start + i),
+                ))
+            }
             Some(&Block::Image(i)) => {
                 let picture = &doc.body.images[i];
-                let ratio = signal(picture.size.map_or(1.78, |(w, h)| w as f32 / h as f32));
-                let long = computed(move || ui_model::gallery::tall(ratio.get(), 1.));
-                let selected = move || {
-                    self.shell.keys.get()
-                        && self.focus.get() == Focus::Body
-                        && self.visible_media.get() == Some(Inline::Picture(i))
-                };
-                let failed = signal(false);
-                let retry = signal_with((), SignalEquals::Never);
-                let url = picture.url.clone();
-                view()
-                    .w_full()
-                    .aspect_ratio(move || {
-                        if long.get() {
-                            1.25
-                        } else {
-                            ratio.get().clamp(0.55, 2.5)
-                        }
-                    })
-                    .rounded(px(6.))
-                    .overflow_hidden()
-                    .test_id(&format!("article-image-{i}"))
-                    .accessibility_state(move || selection(selected()))
-                    .bg(rgb(BAR))
-                    .items_center()
-                    .justify_center()
-                    .role(AccessibilityRole::Button)
-                    .label(move || {
-                        if failed.get() {
-                            "重新加载图片".into()
-                        } else {
-                            format!("查看第 {} 张图片", i + 1)
-                        }
-                    })
-                    .on_press(move || {
+                reader::picture(
+                    i,
+                    picture.url.clone(),
+                    picture.size,
+                    move || {
+                        self.shell.keys.get()
+                            && self.focus.get() == Focus::Body
+                            && self.visible_media.get() == Some(Inline::Picture(i))
+                    },
+                    move || {
                         self.shell.keys.set(false);
-                        if failed.get_untracked() {
-                            failed.set(false);
-                            retry.set(());
-                        } else {
-                            self.show_picture(i);
-                        }
-                    })
-                    .child(dynamic(move || {
-                        retry.get();
-                        image(ImageSrc::from(url.clone()))
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .object_fit(move || {
-                                if long.get() {
-                                    ResizeMode::Cover
-                                } else {
-                                    ResizeMode::Contain
-                                }
-                            })
-                            .object_top()
-                            .on_load(move |size: &Size<DevicePixels>| {
-                                let aspect =
-                                    size.width.0.max(1) as f32 / size.height.0.max(1) as f32;
-                                ratio.set(aspect);
-                            })
-                            .on_error(move |_: &str| failed.set(true))
-                    }))
-                    .child(when(
-                        move || selected() && !failed.get(),
-                        move || {
-                            view()
-                                .absolute()
-                                .inset_0()
-                                .rounded(px(6.))
-                                .border_2()
-                                .border_color(rgb(ACCENT))
-                                .pointer_events(PointerEvents::None)
-                        },
-                    ))
-                    .child(when(
-                        move || (long.get() || selected()) && !failed.get(),
-                        move || {
-                            view()
-                                .absolute()
-                                .top(px(9.))
-                                .right(px(9.))
-                                .rounded(px(5.))
-                                .px(px(10.))
-                                .py(px(6.))
-                                .bg(rgb(0x05090d).opacity(0.84))
-                                .pointer_events(PointerEvents::None)
-                                .child(label(
-                                    move || match (long.get(), selected()) {
-                                        (true, true) => "长图  ·  按确定键展开",
-                                        (false, true) => "按确定键查看",
-                                        (true, false) => "长图  ·  展开阅读",
-                                        _ => "",
-                                    },
-                                    if self.shell.tv { 17. } else { 14. },
-                                    PRIMARY,
-                                ))
-                        },
-                    ))
-                    .child(when(failed, || {
-                        label("图片加载失败，轻点重试", 16., ACCENT)
-                    }))
+                        self.show_picture(i);
+                    },
+                )
             }
             None => view(),
         }
     }
-
     fn paragraph(self, kind: TextKind, runs: &[Run]) -> View {
-        let tv = self.shell.tv;
-        let base = (if tv { 21. } else { 17. })
-            * match kind {
-                TextKind::Heading => 1.25,
-                TextKind::Code => 0.92,
-                _ => 1.,
-            };
-        let size = move || base * ZOOM[self.scale.get()];
-        let code = matches!(kind, TextKind::Code);
-        let quote = matches!(kind, TextKind::Quote);
-        let heading = matches!(kind, TextKind::Heading);
-        let topic = text("")
-            .text_size(move || px(size()))
-            .line_height(move || px(size() * 1.58))
-            .text_color(rgb(if quote { MUTED } else { PRIMARY }))
-            .when(heading, |t| t.font_weight(FontWeight::BOLD))
-            .when(code, |t| t.font_family("monospace"))
-            .children(runs.iter().map(|run| {
-                let span = &run.span;
-                if let Some(emoji) = &span.emoji {
-                    return image(ImageSrc::from(emoji.clone()))
-                        .label(span.text.clone())
-                        .size(move || px(size() * 1.35))
-                        .object_fit(ResizeMode::Contain)
-                        .into_element();
+        let kind = match kind {
+            TextKind::Heading => reader::Kind::Heading,
+            TextKind::Quote => reader::Kind::Quote,
+            TextKind::Code => reader::Kind::Code,
+            TextKind::Paragraph => reader::Kind::Paragraph,
+        };
+        let spans = runs
+            .iter()
+            .map(|r| {
+                let s = &r.span;
+                let run = if let Some(source) = &s.emoji {
+                    RichRun::Emote {
+                        source: source.clone(),
+                        label: s.text.clone(),
+                        large: false,
+                    }
+                } else if let Some(i) = r.reference {
+                    RichRun::link(s.text.clone(), i)
+                } else {
+                    RichRun::Plain(s.text.clone())
+                };
+                reader::Span {
+                    run,
+                    bold: s.bold,
+                    italic: s.italic,
+                    strike: s.strike,
                 }
-                text(span.text.clone())
-                    .when(span.bold, |t| t.font_weight(FontWeight::BOLD))
-                    .when(span.italic, |t| t.italic())
-                    .when(span.strike, |t| t.line_through())
-                    .when_some(run.reference, |t, i| {
-                        t.underline()
-                            .text_color(rgb(ACCENT))
-                            .on_press(move || self.link(i))
-                    })
-                    .into_element()
-            }));
-        view()
-            .w_full()
-            .when(heading, |v| v.pt(px(8.)))
-            .when(code, |v| v.bg(rgb(BAR)).p(px(12.)).rounded(px(6.)))
-            .when(quote, |v| {
-                v.border_l(px(3.)).border_color(rgb(ACCENT)).pl(px(12.))
             })
-            .child(topic)
+            .collect();
+        reader::paragraph(
+            kind,
+            spans,
+            move || (if self.shell.tv { 21. } else { 15.5 }) * ZOOM[self.scale.get()],
+            move |i| self.link(i),
+        )
     }
 }
 

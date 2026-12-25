@@ -130,27 +130,7 @@ impl Clock {
                     text
                 }
             };
-            Some(
-                view()
-                    .test_id("sleep-badge")
-                    .px(px(tokens::space::SM))
-                    .py(px(2.))
-                    .rounded_full()
-                    .items_center()
-                    .justify_center()
-                    .bg(tokens::player::floating_btn_bg())
-                    .border_1()
-                    .border_color(tokens::hairline_strong())
-                    .pointer_events(PointerEvents::None)
-                    .child(
-                        nsh_core::prelude::text(move || text.get())
-                            .text_size(move || {
-                                px(tokens::TypeScale::for_distance(ctx.get().distance).badge)
-                            })
-                            .text_color(rgb(tokens::ACCENT))
-                            .number_of_lines(1),
-                    ),
-            )
+            Some(ui_nsh_widgets::player::sleep_badge(ctx, text))
         })
     }
 }
@@ -162,14 +142,7 @@ enum Mode {
     Custom,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OptionRow {
-    Cancel,
-    Current,
-    ToggleWait,
-    Custom,
-    Minutes(u16),
-}
+use ui_nsh_widgets::player::SleepOption as OptionRow;
 
 #[derive(Clone, Copy)]
 pub(super) struct Menu {
@@ -189,7 +162,7 @@ impl Menu {
         let menu = Self {
             shell,
             vod,
-            picker: Picker::new(shell.tv),
+            picker: Picker::for_shell(shell),
             visible: signal(Mode::Closed),
             rows: stored(vec![]),
             wait: stored(false),
@@ -228,60 +201,16 @@ impl Menu {
     }
 
     fn options(self, focus: Option<OptionRow>) {
-        let mut rows = vec![];
-        let mut choices = vec![];
-        let mut add = |key, title: String, hint: String, checked| {
-            rows.push(key);
-            choices.push(Choice::new(title, hint, checked));
+        let summary = match self.shell.sleep.state.get_untracked() {
+            State::Idle => None,
+            State::Counting { deadline, .. } => Some(format!("剩余 {}", remaining(deadline))),
+            State::Waiting(_) => Some("本集结束后暂停".to_owned()),
         };
-        match self.shell.sleep.state.get_untracked() {
-            State::Idle => {}
-            State::Counting { deadline, .. } => add(
-                OptionRow::Cancel,
-                "取消定时".into(),
-                format!("剩余 {}", remaining(deadline)),
-                false,
-            ),
-            State::Waiting(_) => add(
-                OptionRow::Cancel,
-                "取消定时".into(),
-                "本集结束后暂停".into(),
-                false,
-            ),
-        }
-        if self.vod {
-            add(
-                OptionRow::Current,
-                "播完本集暂停".into(),
-                "仅此一次".into(),
-                false,
-            );
-            add(
-                OptionRow::ToggleWait,
-                "倒计时结束后".into(),
-                if self.wait.get() {
-                    "播完当集"
-                } else {
-                    "立即暂停"
-                }
-                .into(),
-                self.wait.get(),
-            );
-        }
-        add(
-            OptionRow::Custom,
-            "自定义时长".into(),
-            "分钟或时:分:秒".into(),
-            false,
-        );
-        for &m in MINUTE_STOPS {
-            add(
-                OptionRow::Minutes(m),
-                format!("{m} 分钟"),
-                String::new(),
-                false,
-            );
-        }
+        let (rows, choices): (Vec<_>, Vec<_>) =
+            ui_nsh_widgets::player::sleep_choices(self.vod, self.wait.get(), summary, MINUTE_STOPS)
+                .into_iter()
+                .map(|(key, title, hint, checked)| (key, Choice::new(title, hint, checked)))
+                .unzip();
         let index = rows.iter().position(|r| Some(*r) == focus).unwrap_or(0);
         self.rows.replace(rows);
         self.picker.set("定时暂停", choices, Some(index));

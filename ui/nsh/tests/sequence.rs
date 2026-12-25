@@ -121,15 +121,16 @@ fn repeat_temporarily_overrides_stop_and_reversing_keeps_the_current_session()
     }
     ui.send_host_event("giligili.shortcut", json!("f"))
         .map_err(|_| "full")?;
-    expect(&mut ui, "id:lock-controls")?;
-    ui.press("id:lock-controls").map_err(|_| "lock queue")?;
+    ui.send_host_event("giligili.shortcut", json!("l"))
+        .map_err(|_| "lock queue")?;
     expect(&mut ui, "id:locked-stage")?;
     report(&mut ui, first, "ended")?;
     let last = wait_media(&mut ui, first)?;
     expect(&mut ui, "id:locked-stage")?;
     assert!(ui.screen().id("id:player-stage").is_err());
     key(&mut ui, "back")?;
-    expect(&mut ui, "id:player-exit-fullscreen")?;
+    expect(&mut ui, "id:tv-fullscreen-top-bar")?;
+    assert!(ui.screen().id("id:locked-stage").is_err());
     assert_eq!(controls(&ui), Some((false, true)));
     report(&mut ui, first, "ended")?;
     assert_eq!(media_id(ui.screen()), Some(last));

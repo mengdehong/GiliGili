@@ -11,7 +11,7 @@ fn remote_filters_reject_invalid_input_and_continue_after_an_empty_page() -> Res
     for step in ["up", "menu", "ok"] {
         key(&mut ui, step)?;
     }
-    expect(&mut ui, "text:跟随推荐账号")?;
+    expect(&mut ui, "text:自动")?;
     for step in ["down", "ok"] {
         key(&mut ui, step)?;
     }

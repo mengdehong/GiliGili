@@ -1,30 +1,36 @@
+mod sections;
+use mobile_client::live::Browse as LiveSection;
+pub(super) use sections::Sections;
 use std::sync::Arc;
+use ui_model::navigation::{FilmTab, LiveTab, PgcMode};
 
 use app_core::{
     feed::RankCategory,
-    pgc_browse::{FilmCategory, IndexCategory, IndexFilters},
+    pgc::FollowStatus,
+    pgc_browse::{BrowseKind, FilmCategory, IndexCategory, IndexFilters},
 };
 use mobile_client::{
-    catalog::channels::{self as directory, BroadcastDay, Year},
+    catalog::channels::{self as directory, BroadcastDay, FollowQuery, Year},
     series,
 };
 
 use super::*;
 use crate::{
-    kit::{
-        controls::icon_button,
-        focus::{focus_chrome, shows_focus},
-    },
     picker::{Choice, Picker},
-    tokens::{self, ControlScale, TypeScale},
+    tokens::{self, TypeScale},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Directory {
+    Following(FollowQuery),
     Ranks,
     Weeks,
     Calendar,
     Index(IndexCategory),
+}
+
+pub(super) fn rank_queue(route: &Browse) -> bool {
+    route.tab() == Some(Home::Ranking) && !route.portrait()
 }
 
 pub(super) fn controls(route: &Browse) -> Option<(usize, usize)> {
@@ -32,7 +38,7 @@ pub(super) fn controls(route: &Browse) -> Option<(usize, usize)> {
         Home::Ranking | Home::Weekly => Some((0, usize::from(!route.portrait()))),
         Home::Anime => Some((
             match route {
-                Browse::Channel(Channel::Schedule { .. }) => 1,
+                Browse::Channel(Channel::Today | Channel::Schedule { .. }) => 1,
                 Browse::Channel(Channel::Index(..)) => 2,
                 _ => 0,
             },
@@ -43,7 +49,92 @@ pub(super) fn controls(route: &Browse) -> Option<(usize, usize)> {
     }
 }
 
+pub(super) fn focus_range(b: Browser, route: &Browse) -> Option<(usize, usize)> {
+    if let Browse::Live(section, _) = route
+        && b.shell.policy_untracked().is_tablet()
+    {
+        return Some((section.tab() as usize, LiveTab::TABS.len() - 1));
+    }
+    let (active, last) = controls(route)?;
+    if b.shell.family == UiFamily::LargeScreen
+        && matches!(route.tab(), Some(Home::Ranking | Home::Weekly))
+    {
+        return None;
+    }
+    if b.shell.family == UiFamily::LargeScreen
+        && matches!(route.tab(), Some(Home::Anime | Home::Film))
+    {
+        let active = if matches!(route, Browse::Channel(Channel::Following(_))) {
+            1
+        } else if active > 0 {
+            active + 1
+        } else {
+            0
+        };
+        return Some((active, last + 1));
+    }
+    Some((active, last))
+}
+
 pub(super) fn activate(b: Browser, tab: Home, index: usize) {
+    if b.shell.family == UiFamily::LargeScreen && matches!(tab, Home::Anime | Home::Film) {
+        if b.route.with_untracked(|route| {
+            focus_range(b, route).is_some_and(|(active, _)| active == index)
+        }) {
+            return;
+        }
+        let previous = b.previous.with(|stack| {
+            stack
+                .iter()
+                .find(|page| {
+                    page.grid.route.tab() == Some(tab)
+                        && focus_range(b, &page.grid.route).is_some_and(|(i, _)| i == index)
+                })
+                .map(|page| page.grid.route.clone())
+        });
+        if let Some(route) = previous {
+            return b.go(route);
+        }
+        return b.go(channel_route(tab, index));
+    }
+    select(b, tab, index)
+}
+
+fn channel_route(tab: Home, index: usize) -> Browse {
+    let channel = match (tab, index) {
+        (_, 0) => return Browse::Home(tab),
+        (_, 1) => Channel::Following(FollowQuery {
+            kind: if tab == Home::Anime {
+                BrowseKind::Anime
+            } else {
+                BrowseKind::Film
+            },
+            status: None,
+        }),
+        (Home::Anime, 2) => Channel::Today,
+        (Home::Anime, _) => Channel::Index(IndexCategory::Anime, Arc::default()),
+        _ => Channel::Index(IndexCategory::Film(FilmCategory::Movie), Arc::default()),
+    };
+    Browse::Channel(channel)
+}
+
+pub(super) fn start(
+    tab: Home,
+    nav: &mobile_client::preferences::navigation::Navigation,
+) -> Option<Browse> {
+    let index = match tab {
+        Home::Anime => PgcMode::ANIME_TABS
+            .iter()
+            .position(|&(mode, _)| Some(mode) == nav.anime_start),
+        Home::Film => FilmTab::tabs(FilmTab::DEFAULT_CATEGORY)
+            .iter()
+            .position(|&(mode, _)| Some(mode) == nav.film_start),
+        _ => None,
+    }?;
+    Some(channel_route(tab, index))
+}
+
+fn select(b: Browser, tab: Home, index: usize) {
     let panel = match (tab, index) {
         (Home::Ranking | Home::Weekly, 1) => return b.offer_queue(None),
         (Home::Ranking, _) => Directory::Ranks,
@@ -62,10 +153,15 @@ pub(super) fn activate(b: Browser, tab: Home, index: usize) {
 
 pub(super) fn open(b: Browser) {
     let route = b.route.get_untracked();
+    if let Browse::Channel(Channel::Following(query)) = route {
+        b.sheet
+            .set(Some(Sheet::Channels(Directory::Following(query))));
+        return;
+    }
     if let Some((active, _)) = controls(&route)
         && let Some(tab) = route.tab()
     {
-        activate(
+        select(
             b,
             tab,
             if matches!(tab, Home::Anime | Home::Film) {
@@ -87,7 +183,7 @@ fn label_for(route: &Browse, i: usize) -> String {
         }
         _ => match (route.tab(), i) {
             (Some(Home::Ranking), _) => "分区榜  ·  全站",
-            (Some(Home::Weekly), _) => "最新一期  ·  选期",
+            (Some(Home::Weekly), _) => "最新一期",
             (Some(Home::Film), 1) => "影视索引",
             (Some(Home::Anime), 1) => "时间表",
             (Some(Home::Anime), 2) => "分类索引",
@@ -113,7 +209,6 @@ fn context_label(route: &Browse) -> String {
             .map(|o| o.name.as_str())
             .collect::<Vec<_>>()
             .join(" · "),
-        Browse::Home(Home::Weekly) => "按年份查看往期视频".into(),
         _ => String::new(),
     }
 }
@@ -126,18 +221,16 @@ pub(super) fn bar(b: Browser) -> View {
         .items_center()
         .test_id("channel-bar")
         .h(move || px(if ctx.get().is_tv() { 56. } else { 48. }))
-        .bg(rgb(tokens::CHROME))
+        .bg(tokens::CHROME)
         .border_b_1()
-        .border_color(tokens::hairline())
+        .border_color(tokens::hairline)
         .pl(move || {
-            let p = ctx.get();
-            let pad = p.overscan_padding();
-            let rail_offset = if b.geometry.get().bottom {
-                tokens::space::SM
-            } else {
-                p.rail_width() + tokens::space::MD
-            };
-            px(pad.left + rail_offset)
+            px(b.left_inset()
+                + if b.geometry.get().bottom {
+                    tokens::space::SM
+                } else {
+                    tokens::space::MD
+                })
         })
         .pr(move || px(ctx.get().overscan_padding().right + tokens::space::MD))
         .gap(move || {
@@ -147,6 +240,91 @@ pub(super) fn bar(b: Browser) -> View {
                 tokens::space::SM
             })
         });
+    filters(b, row)
+}
+
+pub(super) fn large_swipe(b: Browser, swipe: Swipe) -> bool {
+    let route = b.route.get_untracked();
+    if !matches!(route.tab(), Some(Home::Anime | Home::Film)) && !matches!(route, Browse::Live(..))
+    {
+        return false;
+    };
+    if let Some((active, last)) = focus_range(b, &route)
+        && let Some(index) = swipe.adjacent(active, last + 1)
+    {
+        select_tab(b, index);
+    }
+    true
+}
+
+pub(super) fn live_route(b: Browser, tab: LiveTab) -> Browse {
+    let section = match tab {
+        LiveTab::Area => {
+            if let Some(route) = b.previous.with(|stack| {
+                stack.iter().find_map(|page| {
+                    matches!(page.grid.route, Browse::Live(LiveSection::Area { .. }, _))
+                        .then(|| page.grid.route.clone())
+                })
+            }) {
+                return route;
+            }
+            LiveSection::All
+        }
+        LiveTab::Hot => LiveSection::Hot,
+        LiveTab::Following => LiveSection::Following,
+    };
+    Browse::Live(section, LiveTab::TABS[tab as usize].1.into())
+}
+
+pub(super) fn select_tab(b: Browser, index: usize) {
+    let route = b.route.get_untracked();
+    if let Browse::Live(section, _) = route {
+        if let Some(&(tab, _)) = LiveTab::TABS.get(index)
+            && tab != section.tab()
+        {
+            b.go(live_route(b, tab));
+        }
+    } else if let Some(tab) = route.tab() {
+        activate(b, tab, index);
+    }
+}
+
+pub(super) fn large_toolbar(b: Browser) -> View {
+    let ctx = b.shell.ui_ctx;
+    use crate::kit::tabs::{ScrollableTabs, TabItem};
+    let selected = move || {
+        b.route
+            .with(|route| focus_range(b, route).map_or(0, |range| range.0))
+    };
+    ScrollableTabs::new().view(
+        ctx,
+        move || {
+            let titles: Vec<_> = b.route.with(|route| match route {
+                Browse::Live(..) => LiveTab::TABS.map(|(_, label)| label).to_vec(),
+                _ if route.tab() == Some(Home::Anime) => {
+                    PgcMode::ANIME_TABS.map(|(_, label)| label).to_vec()
+                }
+                _ => FilmTab::tabs(FilmTab::DEFAULT_CATEGORY)
+                    .map(|(_, label)| label)
+                    .to_vec(),
+            });
+            titles
+                .iter()
+                .enumerate()
+                .map(|(i, title)| TabItem::new(*title).with_test_id(format!("channel-option-{i}")))
+                .collect()
+        },
+        selected,
+        move || match b.focus.get() {
+            Focus::Filter(i) => Some(i),
+            _ => None,
+        },
+        b.grid_tab_press(selected, move |index| select_tab(b, index)),
+    )
+}
+
+fn filters(b: Browser, row: View) -> View {
+    let ctx = b.shell.ui_ctx;
     row.child(dynamic(move || {
         let route = b.route.get();
         let (Some(tab), Some((active, last))) = (route.tab(), controls(&route)) else {
@@ -163,64 +341,32 @@ pub(super) fn bar(b: Browser) -> View {
                 let directory = last == 0 || i > 0;
                 let focused = move || b.focused(Focus::Filter(i));
                 let is_active = i == active;
-                let base = view()
-                    .test_id(&format!("channel-option-{i}"))
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .px(move || {
-                        px(if ctx.get().is_phone() {
-                            tokens::space::SM
-                        } else {
-                            tokens::space::MD
-                        })
-                    })
-                    .h(move || px(ControlScale::for_distance(ctx.get().distance).pill_height))
-                    .gap(px(tokens::space::XS))
-                    .role(AccessibilityRole::Button)
-                    .label(label_text.clone())
-                    .accessibility_state(move || {
-                        selection(is_active || shows_focus(ctx.get(), focused()))
-                    })
-                    .on_press(move || {
+                crate::kit::controls::pill_button(
+                    ctx,
+                    directory.then_some(FILTER),
+                    label_text,
+                    focused,
+                    move || is_active,
+                    move || {
                         b.shell.note_touch_input();
                         activate(b, tab, i);
+                    },
+                )
+                .px(move || {
+                    px(if ctx.get().is_phone() {
+                        tokens::space::SM
+                    } else {
+                        tokens::space::MD
                     })
-                    .child(
-                        text(label_text)
-                            .text_size(
-                                move || px(TypeScale::for_distance(ctx.get().distance).label),
-                            )
-                            .text_color(move || {
-                                let is_focused = shows_focus(ctx.get(), focused());
-                                rgb(if is_focused || is_active {
-                                    tokens::ACCENT
-                                } else {
-                                    tokens::INK
-                                })
-                            })
-                            .number_of_lines(1),
-                    )
-                    .child(directory.then(|| {
-                        dynamic(move || {
-                            let size = ControlScale::for_distance(ctx.get().distance).icon * 0.78;
-                            icon(FILTER, size, move || {
-                                rgb(if is_active {
-                                    tokens::ACCENT
-                                } else {
-                                    tokens::MUTED
-                                })
-                            })
-                        })
-                    }));
-                focus_chrome(base, ctx, focused, move || is_active, tokens::radius::MD)
+                })
+                .test_id(&format!("channel-option-{i}"))
             })
             .collect::<Vec<_>>()
     }))
     .child(
         text(move || b.route.with(context_label))
             .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-            .text_color(rgb(tokens::MUTED))
+            .text_color(tokens::MUTED)
             .number_of_lines(1)
             .flex_1()
             .min_w_0(),
@@ -267,7 +413,6 @@ struct Panel {
 }
 
 pub(super) fn page(b: Browser, directory: Directory) -> View {
-    let ctx = b.shell.ui_ctx;
     let p = Panel {
         browser: b,
         picker: Picker::for_shell(b.shell),
@@ -302,22 +447,14 @@ pub(super) fn page(b: Browser, directory: Directory) -> View {
     });
     view().absolute().inset_0().child(
         when(p.ready, move || p.picker.view(back, choose)).otherwise(move || {
-            view()
-                .absolute()
-                .inset_0()
-                .bg(rgb(tokens::BG).opacity(0.96))
-                .pt(move || px(ctx.get().overscan_padding().top))
-                .pl(move || px(ctx.get().overscan_padding().left))
-                .pr(move || px(ctx.get().overscan_padding().right))
-                .pb(move || px(ctx.get().overscan_padding().bottom))
-                .child(icon_button(ctx, BACK, "返回", || false, || false, back))
-                .child(dynamic(move || match p.error.get() {
-                    Some(error) => {
-                        notice(error, Some(("重试", move || p.fetch(p.directory.get()))))
-                            .into_element()
-                    }
-                    None => waiting("正在加载选项…").into_element(),
-                }))
+            crate::kit::status::pending_choices(
+                b.shell,
+                "频道选项",
+                "正在加载选项…",
+                move || p.error.get(),
+                back,
+                ("重试", move || p.fetch(p.directory.get())),
+            )
         }),
     )
 }
@@ -329,7 +466,7 @@ impl Panel {
         self.error.set(None);
         let shell = self.browser.shell;
         match directory {
-            Directory::Ranks => self.root(None),
+            Directory::Ranks | Directory::Following(_) => self.root(None),
             Directory::Weeks => shell.load(
                 self.request,
                 Priority::Interactive,
@@ -395,6 +532,33 @@ impl Panel {
     fn root(self, focus: Option<usize>) {
         let route = self.browser.route.get_untracked();
         match self.directory.get() {
+            Directory::Following(query) => {
+                let rows = std::iter::once(None)
+                    .chain(FollowStatus::FOLLOWING.into_iter().map(Some))
+                    .map(|status| {
+                        (
+                            Choice::new(
+                                status.map_or("全部", FollowStatus::label),
+                                "",
+                                query.status == status,
+                            ),
+                            Action::Visit(Browse::Channel(Channel::Following(FollowQuery {
+                                status,
+                                ..query
+                            }))),
+                        )
+                    })
+                    .collect();
+                self.show(
+                    match query.kind {
+                        BrowseKind::Anime => "我的追番",
+                        BrowseKind::Film => "我的追剧",
+                    },
+                    rows,
+                    None,
+                    focus,
+                );
+            }
             Directory::Ranks => {
                 let active = if let Browse::Channel(Channel::Rank(c)) = route {
                     c
@@ -486,10 +650,7 @@ impl Panel {
                     }));
                 });
                 rows.push((Choice::new("重置筛选", "保留排序", false), Action::Reset));
-                rows.push((
-                    Choice::new("查看结果", "应用所选条件", false),
-                    Action::Apply,
-                ));
+                rows.push((Choice::new("查看结果", "", false), Action::Apply));
                 self.show("分类索引", rows, None, focus);
             }
         }

@@ -60,7 +60,7 @@ fn groups_search_and_cancel_keep_original_rows() -> Result<(), &'static str> {
         .map_err(|_| "accept")?;
     let first = wait_media(&mut ui, 0)?;
     key(&mut ui, "back")?;
-    ui.press("id:detail-tab-1").map_err(|_| "parts")?;
+    ui.press("text:选集").map_err(|_| "parts")?;
     expect(&mut ui, "text:2 / 314")?;
     selected(&mut ui, 1)?;
     ui.press("id:find-episode").map_err(|_| "open")?;

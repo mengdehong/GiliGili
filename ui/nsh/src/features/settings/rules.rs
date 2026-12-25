@@ -3,12 +3,21 @@
 use super::*;
 use crate::{
     kit::{
-        controls::icon_button,
-        focus::{focus_border_width, focus_chrome, shows_focus},
+        controls::{icon_button, pill_button},
+        focus::focus_chrome,
+        search::search_field,
+        sheet::{confirmation_dialog, confirmation_key},
     },
     tokens::{self, ControlScale, TypeScale},
 };
-use mobile_client::comments::{Comments, Rule};
+use mobile_client::comments::{Comments, Rule, RuleKind, matching_rules};
+
+const FILTERS: [Option<RuleKind>; 4] = [
+    None,
+    Some(RuleKind::Keyword),
+    Some(RuleKind::Regex),
+    Some(RuleKind::User),
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Focus {
@@ -16,6 +25,8 @@ enum Focus {
     Mode,
     Input,
     Save,
+    Search,
+    Filter(usize),
     Row(usize),
     Delete(usize),
 }
@@ -26,8 +37,12 @@ pub(super) struct Rules {
     shell: Shell,
     input: ElementRef,
     list: ElementRef,
+    search: ElementRef,
+    query: Signal<String>,
+    filter: Signal<Option<RuleKind>>,
+    matched: Memo<Vec<usize>>,
     draft: Signal<String>,
-    regex: Signal<bool>,
+    kind: Signal<RuleKind>,
     editing: Signal<Option<usize>>,
     focus: Signal<Focus>,
     remove: Signal<Option<usize>>,
@@ -40,13 +55,30 @@ pub(super) struct Rules {
 
 impl Rules {
     pub(super) fn new(shell: Shell) -> Self {
+        let open = signal(false);
+        let query = signal(String::new());
+        let filter = signal(None);
+        let matched = computed(move || {
+            if !open.get() {
+                return Vec::new();
+            }
+            shell.preferences.with(|p| {
+                query.with(|q| {
+                    matching_rules(p.danmaku.rules().iter().map(Rule::parts), filter.get(), q)
+                })
+            })
+        });
         Self {
-            open: signal(false),
+            open,
             shell,
+            query,
+            filter,
+            matched,
+            search: element_ref(),
             input: element_ref(),
             list: element_ref(),
             draft: signal(String::new()),
-            regex: signal(false),
+            kind: signal(RuleKind::Keyword),
             editing: signal(None),
             focus: signal(Focus::Input),
             remove: signal(None),
@@ -60,6 +92,7 @@ impl Rules {
 
     pub(super) fn show(self) {
         self.reset();
+        self.clear_filter();
         self.focus.set(Focus::Input);
         self.open.set(true);
     }
@@ -69,11 +102,48 @@ impl Rules {
         self.remove.set(None);
         self.message.set("");
         self.draft.set(String::new());
-        self.regex.set(false);
+        self.kind.set(RuleKind::Keyword);
+    }
+
+    fn clear_filter(self) {
+        self.query.set(String::new());
+        self.filter.set(None);
+    }
+
+    fn filtered(self) -> bool {
+        self.filter.get().is_some() || self.query.with(|q| !q.is_empty())
+    }
+
+    fn filtering_available(self) -> bool {
+        self.shell.policy().is_tablet() && self.total() > 0
+    }
+
+    fn source_index(self, slot: usize) -> Option<usize> {
+        self.matched.with(|rows| rows.get(slot).copied())
+    }
+
+    fn restore_row(self, source: usize) {
+        let slot = self.matched.with_untracked(|rows| {
+            if rows.is_empty() {
+                return None;
+            }
+            Some(rows.partition_point(|&i| i < source).min(rows.len() - 1))
+        });
+        self.select(slot.map_or_else(
+            || {
+                if untracked(|| self.filtering_available()) {
+                    Focus::Search
+                } else {
+                    Focus::Input
+                }
+            },
+            Focus::Row,
+        ));
     }
 
     fn select(self, f: Focus) {
         self.focus.set(f);
+        self.search.blur();
         self.input.blur();
         dismiss_keyboard();
         if let Focus::Row(i) | Focus::Delete(i) = f {
@@ -88,6 +158,10 @@ impl Rules {
     }
 
     fn count(self) -> usize {
+        self.matched.with(Vec::len)
+    }
+
+    fn total(self) -> usize {
         self.shell.preferences.with(|p| p.danmaku.rules().len())
     }
     fn focused(self, f: Focus) -> bool {
@@ -102,13 +176,15 @@ impl Rules {
             self.remove.set(None);
             return;
         }
-        let editing = self.editing.get_untracked();
-        self.input.blur();
-        dismiss_keyboard();
-        self.reset();
-        if let Some(i) = editing {
-            self.select(Focus::Row(i));
+        if let Some(i) = self.editing.get_untracked() {
+            self.reset();
+            self.restore_row(i);
+        } else if untracked(|| self.filtered()) {
+            self.clear_filter();
+            self.select(Focus::Search);
         } else {
+            self.select(Focus::Input);
+            self.reset();
             self.open.set(false);
         }
     }
@@ -134,9 +210,13 @@ impl Rules {
                     self.shell.preferences.set(updated);
                     self.reset();
                     self.message.set(if deleted { "已删除" } else { "已保存" });
-                    if n > 0 {
-                        self.select(Focus::Row(select.min(n - 1)));
+                    if n == 0
+                        || (index.is_none()
+                            && !self.matched.with_untracked(|rows| rows.contains(&select)))
+                    {
+                        self.clear_filter();
                     }
+                    self.restore_row(select);
                 }
                 Err(error) => self.message.set(error),
             }
@@ -144,12 +224,10 @@ impl Rules {
     }
 
     fn save(self, value: &str) {
-        let rule = if self.regex.get_untracked() {
-            Rule::Regex(value.to_owned())
-        } else {
-            Rule::Keyword(value.trim().to_owned())
-        };
-        self.persist(self.editing.get_untracked(), Some(rule));
+        match self.kind.get_untracked().draft(value) {
+            Ok(rule) => self.persist(self.editing.get_untracked(), Some(rule)),
+            Err(error) => self.message.set(error),
+        }
     }
 
     fn activate(self, target: Focus) {
@@ -160,7 +238,13 @@ impl Rules {
             Focus::Back => self.back(),
             Focus::Mode => {
                 self.select(target);
-                self.regex.update(|on| *on = !*on);
+                self.kind.update(|kind| {
+                    *kind = match kind {
+                        RuleKind::Keyword => RuleKind::Regex,
+                        RuleKind::Regex => RuleKind::User,
+                        RuleKind::User => RuleKind::Keyword,
+                    }
+                });
                 self.message.set("");
             }
             Focus::Input => {
@@ -168,7 +252,19 @@ impl Rules {
                 self.input.focus();
             }
             Focus::Save => self.save(&self.draft.get_untracked()),
-            Focus::Row(i) => {
+            Focus::Search => {
+                self.focus.set(target);
+                self.search.focus();
+            }
+            Focus::Filter(i) => {
+                self.select(target);
+                self.filter.set(FILTERS[i]);
+                self.list.scroll_to_offset(px(0.), false);
+            }
+            Focus::Row(slot) => {
+                let Some(i) = self.source_index(slot) else {
+                    return;
+                };
                 let Some(rule) = self
                     .shell
                     .preferences
@@ -176,16 +272,17 @@ impl Rules {
                 else {
                     return;
                 };
-                self.regex.set(matches!(rule, Rule::Regex(_)));
-                let (Rule::Keyword(s) | Rule::Regex(s)) = rule else {
-                    return;
-                };
-                self.draft.set(s);
+                let (kind, text) = rule.parts();
+                self.kind.set(kind);
+                self.draft.set(text.into_owned());
                 self.editing.set(Some(i));
                 self.message.set("");
                 self.activate(Focus::Input);
             }
-            Focus::Delete(i) => {
+            Focus::Delete(slot) => {
+                let Some(i) = self.source_index(slot) else {
+                    return;
+                };
                 self.select(target);
                 self.yes.set(false);
                 self.remove.set(Some(i));
@@ -202,22 +299,25 @@ impl Rules {
             self.back();
             return;
         }
-        if let Some(i) = self.remove.get_untracked() {
-            match key {
-                "left" => self.yes.set(false),
-                "right" => self.yes.set(true),
-                "ok" if self.yes.get_untracked() => self.persist(Some(i), None),
-                "ok" => self.back(),
-                _ => {}
-            }
+        if self.remove.get_untracked().is_some() {
+            confirmation_key(key, self.yes, move |yes| self.finish_removal(yes));
             return;
         }
         let at = self.focus.get_untracked();
         let n = untracked(|| self.count());
         let last = n.saturating_sub(1);
+        let filters = untracked(|| self.filtering_available());
         let next = match (at, key) {
             (_, "ok") => return self.activate(at),
+            (_, "search") if filters => return self.activate(Focus::Search),
             (_, "search") => return self.activate(Focus::Input),
+            (Focus::Search | Focus::Filter(_), "up") => Focus::Input,
+            (Focus::Search, "right") => Focus::Filter(0),
+            (Focus::Filter(0), "left") => Focus::Search,
+            (Focus::Filter(i), "left") => Focus::Filter(i.saturating_sub(1)),
+            (Focus::Filter(i), "right") => Focus::Filter((i + 1).min(FILTERS.len() - 1)),
+            (Focus::Mode | Focus::Input | Focus::Save, "down") if filters => Focus::Search,
+            (Focus::Row(0) | Focus::Delete(0), "up") if filters => Focus::Search,
             (Focus::Back, "right" | "down") | (Focus::Mode, "right") | (Focus::Save, "left") => {
                 Focus::Input
             }
@@ -242,20 +342,58 @@ impl Rules {
         self.activate(f);
     }
 
+    fn filters(self) -> View {
+        let ctx = self.shell.ui_ctx;
+        let input = search_field(
+            ctx,
+            "搜索本机规则",
+            Comments::MAX_LENGTH as u32,
+            move || self.focused(Focus::Search),
+        )
+        .test_id("rule-search")
+        .element_ref(&self.search)
+        .min_w(px(150.))
+        .value(self.query)
+        .on_focus(move || self.focus.set(Focus::Search))
+        .on_change(move |value: &str| {
+            self.query.set(value.to_owned());
+            self.list.scroll_to_offset(px(0.), false);
+        })
+        .on_submit(move |_: &str| {
+            self.select(if untracked(|| self.count()) > 0 {
+                Focus::Row(0)
+            } else {
+                Focus::Search
+            });
+        });
+        view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tokens::space::XS))
+            .child(input)
+            .children(FILTERS.into_iter().enumerate().map(move |(index, kind)| {
+                let focus = Focus::Filter(index);
+                pill_button(
+                    ctx,
+                    None,
+                    kind.map_or("全部", RuleKind::label),
+                    move || self.focused(focus),
+                    move || self.filter.get() == kind,
+                    move || self.touch(focus),
+                )
+                .test_id(&format!("rule-filter-{index}"))
+            }))
+    }
+
     pub(super) fn view(self) -> View {
         let ctx = self.shell.ui_ctx;
-        let mode = move || {
-            if self.regex.get() {
-                "正则"
-            } else {
-                "关键词"
-            }
-        };
+        let mode = move || self.kind.get().label();
         let limit = Comments::MAX_LENGTH as u32;
         view()
             .absolute()
             .inset_0()
-            .bg(rgb(tokens::BG))
+            .bg(tokens::BG)
             .test_id("comment-rules")
             .child(
                 view()
@@ -264,9 +402,9 @@ impl Rules {
                     .accessibility_elements_hidden(move || self.remove.get().is_some())
                     .child(
                         view()
-                            .bg(rgb(tokens::CHROME))
+                            .bg(tokens::CHROME)
                             .border_b_1()
-                            .border_color(tokens::hairline())
+                            .border_color(move || tokens::INK.rgba().opacity(0.05))
                             .pt(move || px(ctx.get().overscan_padding().top + tokens::space::SM))
                             .pl(move || px(ctx.get().overscan_padding().left + tokens::space::MD))
                             .pr(move || px(ctx.get().overscan_padding().right + tokens::space::MD))
@@ -292,27 +430,35 @@ impl Rules {
                                     .child(
                                         text(move || {
                                             if self.editing.get().is_some() {
-                                                "编辑屏蔽词"
+                                                "编辑屏蔽规则"
                                             } else {
-                                                "弹幕屏蔽词"
+                                                "弹幕屏蔽规则"
                                             }
                                         })
                                         .text_size(move || {
                                             px(TypeScale::for_distance(ctx.get().distance).section)
                                         })
-                                        .text_color(rgb(tokens::INK))
+                                        .text_color(tokens::INK)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .number_of_lines(1),
                                     )
                                     .child(view().flex_1())
                                     .child(
                                         text(move || {
-                                            format!("{} / {}", self.count(), Comments::MAX_RULES)
+                                            if self.filtered() {
+                                                format!("匹配 {} / {}", self.count(), self.total())
+                                            } else {
+                                                format!(
+                                                    "{} / {}",
+                                                    self.total(),
+                                                    Comments::MAX_RULES
+                                                )
+                                            }
                                         })
                                         .text_size(move || {
                                             px(TypeScale::for_distance(ctx.get().distance).meta)
                                         })
-                                        .text_color(rgb(tokens::MUTED))
+                                        .text_color(tokens::MUTED)
                                         .number_of_lines(1)
                                         .mr(px(tokens::space::SM)),
                                     ),
@@ -343,7 +489,7 @@ impl Rules {
                                                         )
                                                         .label)
                                                     })
-                                                    .text_color(rgb(tokens::ACCENT))
+                                                    .text_color(tokens::ACCENT)
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .number_of_lines(1),
                                             ),
@@ -353,46 +499,22 @@ impl Rules {
                                         tokens::radius::MD,
                                     ))
                                     .child(
-                                        nsh_core::element::input()
-                                            .element_ref(&self.input)
-                                            .test_id("rule-input")
-                                            .flex_1()
-                                            .h(move || {
-                                                px(ControlScale::for_distance(ctx.get().distance)
-                                                    .button)
-                                            })
-                                            .px(px(tokens::space::MD))
-                                            .rounded(px(tokens::radius::MD))
-                                            .bg(rgb(tokens::RAISED))
-                                            .border(move || px(focus_border_width(ctx.get())))
-                                            .border_color(move || {
-                                                if shows_focus(
-                                                    ctx.get(),
-                                                    self.focused(Focus::Input),
-                                                ) {
-                                                    rgb(tokens::FOCUS_RING)
-                                                } else {
-                                                    tokens::hairline()
-                                                }
-                                            })
-                                            .placeholder("输入要屏蔽的内容")
-                                            .placeholder_color(Hsla::from(rgb(tokens::MUTED)))
-                                            .max_length(limit)
-                                            .value(self.draft)
-                                            .text_color(rgb(tokens::INK))
-                                            .text_size(move || {
-                                                px(TypeScale::for_distance(ctx.get().distance).body)
-                                            })
-                                            .disabled(move || {
-                                                self.busy.get() || self.remove.get().is_some()
-                                            })
-                                            .return_key_type(ReturnKeyType::Done)
-                                            .on_focus(move || self.focus.set(Focus::Input))
-                                            .on_change(move |s: &str| {
-                                                self.draft.set(s.to_owned());
-                                                self.message.set("");
-                                            })
-                                            .on_submit(move |s: &str| self.save(s)),
+                                        settings::field(
+                                            ctx,
+                                            "rule-input",
+                                            "输入要屏蔽的内容",
+                                            limit,
+                                            self.input,
+                                            self.draft,
+                                            move || self.focused(Focus::Input),
+                                            move || !self.busy.get() && self.remove.get().is_none(),
+                                        )
+                                        .on_focus(move || self.focus.set(Focus::Input))
+                                        .on_change(move |s: &str| {
+                                            self.draft.set(s.to_owned());
+                                            self.message.set("");
+                                        })
+                                        .on_submit(move |s: &str| self.save(s)),
                                     )
                                     .child(
                                         icon_button(
@@ -410,19 +532,29 @@ impl Rules {
                                 text(move || {
                                     if !self.message.get().is_empty() {
                                         self.message.get()
-                                    } else if self.regex.get() {
-                                        "Rust 正则，不带斜杠。用 (?i) 忽略大小写。"
                                     } else {
-                                        "关键词区分大小写。选择已有内容可以编辑。"
+                                        match self.kind.get() {
+                                            RuleKind::Keyword => {
+                                                "区分大小写。点「关键词」切换正则或 UID。"
+                                            }
+                                            RuleKind::Regex => {
+                                                "Rust 正则，不带斜杠。用 (?i) 忽略大小写。"
+                                            }
+                                            RuleKind::User => "UID 仅限数字。",
+                                        }
                                     }
                                 })
                                 .text_size(move || {
                                     px(TypeScale::for_distance(ctx.get().distance).meta)
                                 })
-                                .text_color(rgb(tokens::MUTED))
+                                .text_color(tokens::MUTED)
                                 .mx(px(tokens::space::XS))
                                 .number_of_lines(2),
-                            ),
+                            )
+                            .child(when(
+                                move || self.filtering_available(),
+                                move || self.filters(),
+                            )),
                     )
                     .child(when(
                         move || self.count() == 0,
@@ -431,19 +563,31 @@ impl Rules {
                                 .items_center()
                                 .mt(px(32.))
                                 .child(
-                                    text("暂无屏蔽词")
-                                        .text_size(move || {
-                                            px(TypeScale::for_distance(ctx.get().distance).body)
-                                        })
-                                        .text_color(rgb(tokens::INK)),
+                                    text(move || {
+                                        if self.filtered() {
+                                            "没有匹配的规则"
+                                        } else {
+                                            "暂无屏蔽规则"
+                                        }
+                                    })
+                                    .text_size(move || {
+                                        px(TypeScale::for_distance(ctx.get().distance).body)
+                                    })
+                                    .text_color(tokens::INK),
                                 )
                                 .child(
-                                    text("规则只在本机生效")
-                                        .text_size(move || {
-                                            px(TypeScale::for_distance(ctx.get().distance).meta)
-                                        })
-                                        .text_color(rgb(tokens::MUTED))
-                                        .mt(px(tokens::space::SM)),
+                                    text(move || {
+                                        if self.filtered() {
+                                            "试试其他关键词或类别"
+                                        } else {
+                                            "规则只在本机生效"
+                                        }
+                                    })
+                                    .text_size(move || {
+                                        px(TypeScale::for_distance(ctx.get().distance).meta)
+                                    })
+                                    .text_color(tokens::MUTED)
+                                    .mt(px(tokens::space::SM)),
                                 )
                         },
                     ))
@@ -459,31 +603,32 @@ impl Rules {
                                     move || self.count(),
                                     move |at| {
                                         let row = move || {
-                                            let i = at.index();
+                                            let i = self.source_index(at.index())?;
                                             self.shell
                                                 .preferences
                                                 .with(|p| p.danmaku.rules().get(i).cloned())
                                         };
-                                        let value = move || match row() {
-                                            Some(Rule::Keyword(s) | Rule::Regex(s)) => s,
-                                            _ => String::new(),
+                                        let value = move || {
+                                            row().map_or_else(String::new, |r| {
+                                                r.parts().1.into_owned()
+                                            })
                                         };
-                                        let kind = move || match row() {
-                                            Some(Rule::Keyword(_)) => "关键词",
-                                            Some(Rule::Regex(_)) => "正则",
-                                            _ => "用户规则",
-                                        };
+                                        let kind =
+                                            move || row().map_or("", |r| r.parts().0.label());
                                         let row_focused =
                                             move || self.focused(Focus::Row(at.index()));
-                                        let row_editing =
-                                            move || self.editing.get() == Some(at.index());
+                                        let row_editing = move || {
+                                            self.editing.get().is_some_and(|i| {
+                                                self.source_index(at.index()) == Some(i)
+                                            })
+                                        };
                                         view()
                                             .flex_row()
                                             .items_center()
                                             .gap(px(tokens::space::SM))
                                             .p(px(tokens::space::SM))
                                             .border_b_1()
-                                            .border_color(tokens::hairline())
+                                            .border_color(move || tokens::INK.rgba().opacity(0.05))
                                             .child(focus_chrome(
                                                 view()
                                                     .flex_1()
@@ -509,11 +654,11 @@ impl Rules {
                                                                 )
                                                                 .meta)
                                                             })
-                                                            .text_color(rgb(tokens::ACCENT)),
+                                                            .text_color(tokens::ACCENT),
                                                     )
                                                     .child(
                                                         text(value)
-                                                            .text_color(rgb(tokens::INK))
+                                                            .text_color(tokens::INK)
                                                             .text_size(move || {
                                                                 px(TypeScale::for_distance(
                                                                     ctx.get().distance,
@@ -543,7 +688,7 @@ impl Rules {
                                             )
                                     },
                                 )
-                                .key_at(Some)
+                                .key_at(move |i| self.source_index(i))
                                 .element_ref(&self.list)
                                 .estimated_item_size(move || {
                                     px(ControlScale::for_distance(ctx.get().distance).button + 24.)
@@ -562,71 +707,33 @@ impl Rules {
             ))
     }
 
+    fn finish_removal(self, yes: bool) {
+        if let Some(i) = self.remove.get_untracked() {
+            if yes {
+                self.persist(Some(i), None);
+            } else {
+                self.back();
+            }
+        }
+    }
+
     fn confirm(self) -> View {
-        let ctx = self.shell.ui_ctx;
-        view()
-            .absolute()
-            .inset_0()
-            .bg(rgb(tokens::player::SCRIM).opacity(0.76))
-            .items_center()
-            .justify_center()
-            .p(px(tokens::space::LG))
-            .test_id("rule-confirm")
-            .child(
-                view()
-                    .rounded(px(tokens::radius::XL))
-                    .bg(rgb(tokens::POPOVER))
-                    .border_1()
-                    .border_color(tokens::hairline())
-                    .p(px(tokens::space::LG))
-                    .gap(px(tokens::space::MD))
-                    .w_full()
-                    .max_w(px(450.))
-                    .child(
-                        text("删除这条本机屏蔽规则？")
-                            .text_size(move || {
-                                px(TypeScale::for_distance(ctx.get().distance).section)
-                            })
-                            .text_color(rgb(tokens::INK)),
-                    )
-                    .child(view().flex_row().gap(px(tokens::space::MD)).children(
-                        [false, true].map(move |yes| {
-                            let name = if yes { "删除" } else { "取消" };
-                            let focused = move || self.shell.keys.get() && self.yes.get() == yes;
-                            let base =
-                                view()
-                                    .flex_1()
-                                    .h(move || {
-                                        px(ControlScale::for_distance(ctx.get().distance).button)
-                                    })
-                                    .items_center()
-                                    .justify_center()
-                                    .role(AccessibilityRole::Button)
-                                    .label(name)
-                                    .on_press(move || {
-                                        self.shell.note_touch_input();
-                                        if let Some(i) = self.remove.get_untracked() {
-                                            if yes {
-                                                self.persist(Some(i), None);
-                                            } else {
-                                                self.back();
-                                            }
-                                        }
-                                    })
-                                    .child(
-                                        text(name)
-                                            .text_size(move || {
-                                                px(TypeScale::for_distance(ctx.get().distance).body)
-                                            })
-                                            .text_color(rgb(if yes {
-                                                tokens::status::DANGER
-                                            } else {
-                                                tokens::INK
-                                            })),
-                                    );
-                            focus_chrome(base, ctx, focused, || false, tokens::radius::MD)
-                        }),
-                    )),
-            )
+        let message = self.remove.get_untracked().and_then(|i| {
+            self.shell.preferences.with_untracked(|p| {
+                let (kind, text) = p.danmaku.rules().get(i)?.parts();
+                Some(format!("{} · {text}", kind.label()).into())
+            })
+        });
+        confirmation_dialog(
+            self.shell,
+            "删除这条本机屏蔽规则？",
+            message,
+            "删除",
+            true,
+            self.yes,
+            move || !self.busy.get(),
+            move |yes| self.finish_removal(yes),
+        )
+        .test_id("rule-confirm")
     }
 }

@@ -5,19 +5,37 @@ mod order;
 use super::*;
 use crate::{
     picker::{Choice, Picker},
+    sidebar::Sidebar,
     tokens,
 };
 use mobile_client::{catalog::Home, preferences::navigation::Navigation};
-use ui_model::navigation::{NavigationLayout, Placement};
+use ui_model::navigation::Placement;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Group {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Group {
     Tabs,
     Rail,
 }
 
 impl Group {
-    fn title(self) -> &'static str {
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::Tabs => "settings-home-tabs",
+            Self::Rail => "settings-rail-order",
+        }
+    }
+
+    pub(super) fn summary(self, prefs: &Preferences, shell: Shell) -> String {
+        format!(
+            "显示 {} 个",
+            self.entries(&prefs.navigation, shell)
+                .iter()
+                .filter(|item| item.visible)
+                .count()
+        )
+    }
+
+    pub(super) fn title(self) -> &'static str {
         match self {
             Self::Tabs => "首页栏目",
             Self::Rail => "导航栏入口",
@@ -44,7 +62,7 @@ impl Group {
                     item: Item::Link(e.item),
                     visible: e.visible,
                     can_toggle: e.item.can_hide(),
-                    startup: false,
+                    startup: e.item.section() == Some(nav.home_start),
                 })
                 .collect(),
         }
@@ -64,11 +82,10 @@ impl Group {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
-    Main,
     Start,
     Order(Group),
-    Layout,
     Restore(Group),
+    Width(Sidebar),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -104,12 +121,10 @@ struct Entry {
 impl Entry {
     fn detail(self) -> &'static str {
         match self {
-            Self {
-                item: Item::Link(Primary::Search),
-                ..
-            } => "始终显示",
-            Self { visible: false, .. } => "已隐藏",
             Self { startup: true, .. } => "启动页",
+            Self {
+                can_toggle: false, ..
+            } => "始终显示",
             _ => "",
         }
     }
@@ -151,63 +166,73 @@ impl Panel {
     }
 }
 
+fn start_choices(nav: &Navigation, phone: bool) -> Vec<Home> {
+    if phone {
+        Home::ALL.to_vec()
+    } else {
+        nav.start_choices().collect()
+    }
+}
+
+fn widths(side: Sidebar, current: Option<u16>, tv: bool) -> Vec<Option<u16>> {
+    let presets: &[u16] = match side {
+        Sidebar::Navigation => &[104, 110, 120, 132, 144],
+        Sidebar::Detail if tv => &[312, 320, 360, 400, 440, 480],
+        Sidebar::Detail => &[240, 280, 320, 360, 400, 440, 480],
+        Sidebar::Fullscreen => &[320, 340, 360, 380, 400, 440, 480, 520],
+    };
+    let mut options = vec![None];
+    options.extend(presets.iter().copied().map(Some));
+    if let Err(i) = options.binary_search(&current) {
+        options.insert(i, current);
+    }
+    options
+}
+
+pub(super) fn width_label(side: Sidebar, width: Option<u16>) -> String {
+    match width {
+        None if side == Sidebar::Navigation => "仅图标".into(),
+        None => "自动".into(),
+        Some(n) => n.to_string(),
+    }
+}
+
 impl Editor {
     pub(super) fn open_navigation(self) {
         self.message.set(String::new());
-        self.show_navigation(Step::Main, 0);
+        self.show_navigation(Step::Start, 0);
+    }
+
+    pub(super) fn open_width(self, side: Sidebar) {
+        self.show_navigation(Step::Width(side), 0)
+    }
+
+    pub(super) fn open_order(self, group: Group) {
+        self.show_navigation(Step::Order(group), 0)
     }
 
     fn show_navigation(self, step: Step, focus: usize) {
         let panel = self.navigation;
         panel.reveal.cancel();
-        let is_tv = self.shell.policy_untracked().is_tv();
+        let phone = self.shell.family == UiFamily::Phone;
         self.shell.preferences.with_untracked(|prefs| {
             let nav = &prefs.navigation;
             let picker = panel.picker;
             match step {
-                Step::Main => {
-                    let rail = nav
-                        .primary()
-                        .filter(|&item| self.shell.supports(item))
-                        .count();
-                    let mut items = vec![
-                        Choice::new("启动时打开", nav.home_start.label(), false),
-                        Choice::new(
-                            Group::Tabs.title(),
-                            format!("显示 {} 个", nav.tabs().count()),
-                            false,
-                        ),
-                        Choice::new(Group::Rail.title(), format!("显示 {rail} 个"), false),
-                    ];
-                    if !is_tv {
-                        let layout = match nav.layout {
-                            NavigationLayout::Sidebar => "优先侧栏",
-                            NavigationLayout::Bottom => "底栏",
-                        };
-                        items.push(Choice::new("宽屏导航位置", layout, false));
-                    }
-                    picker.set("首页与导航", items, Some(focus));
+                Step::Width(side) => {
+                    let current = side.value(prefs.sidebars);
+                    let choices = widths(side, current, self.shell.tv)
+                        .into_iter()
+                        .map(|width| Choice::new(width_label(side, width), "", width == current))
+                        .collect();
+                    picker.set(side.title(), choices, None);
                 }
                 Step::Start => {
-                    let items = nav
-                        .tabs()
+                    let items = start_choices(nav, phone)
+                        .into_iter()
                         .map(|tab| Choice::new(tab.label(), "", tab == nav.home_start))
                         .collect();
                     picker.set("启动时打开", items, None);
-                }
-                Step::Layout => {
-                    picker.set(
-                        "宽屏导航位置",
-                        vec![
-                            Choice::new(
-                                "优先侧栏",
-                                "高度不足时下移",
-                                nav.layout == NavigationLayout::Sidebar,
-                            ),
-                            Choice::new("始终使用底栏", "", nav.layout == NavigationLayout::Bottom),
-                        ],
-                        None,
-                    );
                 }
                 Step::Restore(group) => {
                     picker.set(
@@ -247,14 +272,10 @@ impl Editor {
             self.message.set(String::new());
         }
         match panel.step.get_untracked() {
-            Some(Step::Main) | None => {
+            Some(Step::Start | Step::Order(_) | Step::Width(_)) | None => {
                 panel.reveal.cancel();
                 panel.step.set(None);
             }
-            Some(Step::Start) => self.show_navigation(Step::Main, 0),
-            Some(Step::Order(Group::Tabs)) => self.show_navigation(Step::Main, 1),
-            Some(Step::Order(Group::Rail)) => self.show_navigation(Step::Main, 2),
-            Some(Step::Layout) => self.show_navigation(Step::Main, 3),
             Some(Step::Restore(group)) => {
                 self.show_navigation(Step::Order(group), panel.focus.get_untracked())
             }
@@ -268,32 +289,26 @@ impl Editor {
         let Some(step) = self.navigation.step.get_untracked() else {
             return;
         };
-        let is_tv = self.shell.policy_untracked().is_tv();
+        let phone = self.shell.family == UiFamily::Phone;
         let mut prefs = self.shell.preferences.get_untracked();
         let nav = &mut prefs.navigation;
         match step {
-            Step::Main => {
-                let next = match index {
-                    0 => Step::Start,
-                    1 => Step::Order(Group::Tabs),
-                    2 => Step::Order(Group::Rail),
-                    3 if !is_tv => Step::Layout,
-                    _ => return,
-                };
-                return self.show_navigation(next, 0);
-            }
             Step::Start => {
-                let Some(tab) = nav.tabs().nth(index) else {
+                let Some(tab) = start_choices(nav, phone).get(index).copied() else {
                     return;
                 };
+                if !nav.start_choices().any(|t| t == tab) {
+                    nav.toggle_home(tab);
+                }
                 nav.home_start = tab;
             }
-            Step::Layout => {
-                nav.layout = if index == 0 {
-                    NavigationLayout::Sidebar
-                } else {
-                    NavigationLayout::Bottom
-                }
+            Step::Width(side) => {
+                let Some(&value) =
+                    widths(side, side.value(prefs.sidebars), self.shell.tv).get(index)
+                else {
+                    return;
+                };
+                side.set(&mut prefs.sidebars, value);
             }
             Step::Restore(group) if index == 1 => {
                 group.reset(nav);
@@ -319,7 +334,8 @@ impl Editor {
             }
             return;
         };
-        let Some(to) = index.checked_add_signed(delta) else {
+        let Some(to) = settings::destination(index, delta, panel.rows.with_untracked(Vec::len))
+        else {
             return;
         };
         let Some(other) = row(to) else { return };
@@ -383,7 +399,11 @@ impl Editor {
         let ctx = self.shell.ui_ctx;
         let panel = self.navigation;
         view()
-            .test_id("navigation-settings")
+            .test_id(if self.shell.family == UiFamily::Phone {
+                "navigation-settings"
+            } else {
+                "navigation-picker"
+            })
             .absolute()
             .inset_0()
             .child(dynamic(move || match panel.step.get() {
@@ -404,9 +424,9 @@ impl Editor {
                         .top(move || px(ctx.get().overscan_padding().top + tokens::space::SM))
                         .left(move || px(ctx.get().overscan_padding().left + tokens::space::MD))
                         .rounded(px(tokens::radius::MD))
-                        .bg(rgb(tokens::SELECTION))
+                        .bg(tokens::SELECTION)
                         .border_1()
-                        .border_color(rgb(tokens::ACCENT))
+                        .border_color(tokens::ACCENT)
                         .px(px(tokens::space::MD))
                         .py(px(tokens::space::SM))
                         .pointer_events(PointerEvents::None)

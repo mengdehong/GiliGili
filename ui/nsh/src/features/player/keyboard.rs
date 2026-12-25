@@ -11,9 +11,11 @@ impl Player {
         blocked: impl FnOnce() -> bool,
         page: impl FnOnce(Shortcut) -> bool,
     ) {
-        if self.statistics.visible.get_untracked()
-            && shortcuts::default_player(key) == Some(Shortcut::Stats)
-        {
+        let action = self
+            .shell
+            .preferences
+            .with_untracked(|p| p.shortcuts.resolve(key));
+        if self.statistics.visible.get_untracked() && action == Some(Shortcut::Stats) {
             self.hide_statistics();
             return;
         }
@@ -27,7 +29,6 @@ impl Player {
         }) {
             return;
         }
-        let action = shortcuts::default_player(key);
         if self.lock.active.get_untracked() && !action.is_some_and(Shortcut::allowed_while_locked) {
             self.lock.reveal();
             return;
@@ -43,7 +44,7 @@ impl Player {
             }
             return;
         }
-        if shortcuts::default_app(key) == Some(Shortcut::Search) {
+        if action == Some(Shortcut::Search) {
             if !page(Shortcut::Search) && !self.audio_only() {
                 self.find_caption();
             }
@@ -78,8 +79,8 @@ impl Player {
             Shortcut::SkipSegment => {
                 self.skip_credits();
             }
-            Shortcut::NextEpisode if self.has_neighbor(true) => self.step(Move::Next),
-            Shortcut::PreviousEpisode if self.has_neighbor(false) => self.step(Move::Previous),
+            Shortcut::NextEpisode if self.can_step(true) => self.step(Move::Next),
+            Shortcut::PreviousEpisode if self.can_step(false) => self.step(Move::Previous),
             Shortcut::RateNormal => self.apply_rate(NORMAL_RATE),
             Shortcut::RateDown | Shortcut::RateUp => {
                 let current = (100. * self.speed.get_untracked()).round() as u16;
@@ -88,7 +89,10 @@ impl Player {
                 } else {
                     Direction::Forward
                 };
-                if let Some(rate) = step_rate(RATES, current, direction) {
+                if let Some(rate) = self
+                    .rates
+                    .with(|rates| step_rate(rates, current, direction))
+                {
                     self.apply_rate(rate);
                 }
             }
@@ -100,6 +104,10 @@ impl Player {
         let rate = f64::from(rate) / 100.;
         self.speed.set(rate);
         self.command("rate", json!(rate));
-        self.message(format!("播放速度 · {rate}×"));
+        if self.menu.get_untracked() != Some(Menu::Speed)
+            || self.popover_tool(Menu::Speed).is_none()
+        {
+            self.message(format!("播放速度 · {rate}×"));
+        }
     }
 }

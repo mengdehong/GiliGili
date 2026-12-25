@@ -1,11 +1,13 @@
+mod cloud;
 mod features;
 pub mod kit;
 mod layouts;
 pub mod policy;
+mod sidebar;
 pub mod theme;
 
 use features::{library, sleep_timer};
-use kit::{picker, style};
+use kit::{picker, status::Notice, style};
 pub use theme::tokens;
 
 use std::{future::Future, path::PathBuf};
@@ -16,6 +18,7 @@ use nsh_core::{platform::Lifecycle, prelude::*};
 use serde::Deserialize;
 use serde_json::Value;
 
+use policy::UiFamily;
 use style::*;
 
 // The host lists playable formats in its preferred order. A missing or
@@ -56,6 +59,14 @@ struct Platform {
     #[serde(default)]
     background_audio: bool,
     #[serde(default)]
+    system_media: bool,
+    #[serde(default)]
+    audio_disconnect: bool,
+    #[serde(default)]
+    playback_tuning: bool,
+    #[serde(default)]
+    caption_drag: bool,
+    #[serde(default)]
     flv: bool,
     #[serde(default)]
     system_menu: bool,
@@ -69,6 +80,17 @@ struct Platform {
     clipboard: bool,
     #[serde(default)]
     fullscreen_input: bool,
+}
+
+impl Platform {
+    fn device(&self) -> policy::DeviceKind {
+        policy::DeviceKind::from_platform(
+            self.device_kind.as_deref(),
+            self.tv,
+            self.fullscreen_input,
+            try_os() == Some(nsh_core::platform::Os::Ios),
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -86,6 +108,11 @@ struct Shell {
     offline: bool,
     online_audio: bool,
     background_audio: bool,
+    system_media: bool,
+    audio_disconnect: bool,
+    playback_tuning: bool,
+    caption_drag: bool,
+    owner: Owner,
     flv: bool,
     system_menu: bool,
     pip: bool,
@@ -95,16 +122,21 @@ struct Shell {
     fullscreen_input: bool,
     in_pip: Signal<bool>,
     tv: bool,
+    family: UiFamily,
     device_kind: policy::DeviceKind,
     ui_ctx: Memo<policy::UiContext>,
+    sidebars: sidebar::Sidebars,
     keys: Signal<bool>,
     codecs: Stored<Vec<Codec>>,
+    cdn_sample: Stored<Option<app_core::streams::CdnSample>>,
     session: Stored<i64>,
     sleep: sleep_timer::Clock,
     secure_storage: bool,
     identity_epoch: Signal<u64>,
+    cloud: cloud::Cloud,
     creator_change: Signal<Option<library::CreatorChange>>,
-    saved: Signal<Option<(app_core::links::Bvid, mobile_client::saved::State)>>,
+    platform_blocks: Stored<std::collections::HashSet<std::num::NonZeroU64>>,
+    block_load: Task,
     preferences: Signal<mobile_client::preferences::Preferences>,
 }
 
@@ -132,6 +164,16 @@ impl Task {
         self.cancel();
         let running = self.owner.run(|| spawn(job));
         self.current.replace(Some(running));
+    }
+}
+
+impl From<Shell> for kit::InputContext {
+    fn from(shell: Shell) -> Self {
+        Self {
+            ui_ctx: shell.ui_ctx,
+            keys: shell.keys,
+            fullscreen_input: shell.fullscreen_input,
+        }
     }
 }
 
@@ -166,24 +208,37 @@ impl Shell {
 
     #[allow(dead_code)]
     fn note_touch_input(self) {
-        if !self.device_kind.is_tv() {
-            self.keys.set(false);
-        }
+        kit::InputContext::from(self).note_touch();
     }
 
     // The host exports this string to system media controls. Never reuse
     // the in-app label for a session without local recording.
-    fn media_title(self, hide: bool, title: impl FnOnce() -> String) -> String {
-        if hide || !self.preferences.with_untracked(|p| p.remember()) {
-            "GiliGili".into()
-        } else {
-            title()
-        }
+    fn media_options(
+        self,
+        source: &mut Value,
+        records_progress: bool,
+        title: impl FnOnce() -> String,
+    ) {
+        let (publish, media, step) = self.preferences.with_untracked(|p| {
+            (
+                p.publish_media_title(records_progress),
+                p.system_media,
+                p.skip_seconds,
+            )
+        });
+        source["title"] = Value::String(if publish { title() } else { "GiliGili".into() });
+        source["systemMedia"] = media.enabled.into();
+        source["pauseOnDisconnect"] = media.pause_on_disconnect.into();
+        source["skipSeconds"] = step.into();
+    }
+
+    fn can_tune_playback(self) -> bool {
+        self.playback_tuning && self.policy_untracked().is_tablet()
     }
 
     fn supports(self, item: Primary) -> bool {
         match item {
-            Primary::Downloads => self.offline,
+            Primary::Search | Primary::Downloads | Primary::History => false,
             Primary::Account => self.secure_storage,
             _ => true,
         }
@@ -320,6 +375,19 @@ pub fn App() -> impl IntoElement {
     with_shell(features::feed::page)
 }
 
+fn startup_error(
+    ctx: Memo<policy::UiContext>,
+    message: impl IntoReactive<SharedString>,
+    retry: impl Fn() + Copy + 'static,
+) -> View {
+    on_host_event("giligili.key", move |key| {
+        if key.as_str() == Some("ok") {
+            retry()
+        }
+    });
+    Notice::Error.action(ctx, message, "重试", || true, retry)
+}
+
 fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
     let ready = signal_with(None, SignalEquals::Never);
     let open = Task::new();
@@ -398,20 +466,38 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
     on_host_event("giligili.environment", move |value| {
         accept_environment(value.clone());
     });
+    let startup = move || {
+        let platform = environment
+            .get()
+            .and_then(|value| serde_json::from_value::<Platform>(value).ok());
+        let device = platform
+            .as_ref()
+            .map_or(policy::DeviceKind::Handheld, Platform::device);
+        policy::reactive_context(
+            device,
+            signal(device.is_tv()),
+            platform.and_then(|p| p.smallest_width_dp),
+        )
+    };
     view()
         .size_full()
-        .bg(rgb(BG))
+        .bg(BG)
         .child(dynamic(move || match ready.get() {
             Some(Ok((client, platform))) => untracked(|| {
+                let device_kind = platform.device();
                 let Platform {
-                    tv,
-                    device_kind,
+                    tv: _,
+                    device_kind: _,
                     smallest_width_dp,
                     report_home,
                     secure_storage,
                     offline,
                     online_audio,
                     background_audio,
+                    system_media,
+                    audio_disconnect,
+                    playback_tuning,
+                    caption_drag,
                     flv,
                     system_menu,
                     pip,
@@ -420,16 +506,22 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                     clipboard,
                     fullscreen_input,
                 } = platform;
-                let is_apple_os = try_os() == Some(nsh_core::platform::Os::Ios);
-                let device_kind = policy::DeviceKind::from_platform(
-                    device_kind.as_deref(),
-                    tv,
-                    fullscreen_input,
-                    is_apple_os,
-                );
                 let tv = device_kind.is_tv();
                 let keys = signal(tv);
-                let ui_ctx = policy::reactive_context(device_kind, keys, smallest_width_dp);
+                let base = policy::reactive_context(device_kind, keys, smallest_width_dp);
+                let preferences = signal(client.preferences());
+                if !tv {
+                    theme::local::install(client.clone(), preferences);
+                }
+                theme::install(preferences);
+                let sidebars = sidebar::Sidebars::new();
+                let ui_ctx = computed(move || {
+                    let mut ctx = base.get();
+                    if !ctx.is_phone() {
+                        ctx.sidebars = sidebars.widths(preferences);
+                    }
+                    ctx
+                });
                 let can_rotate = signal(!tv && initial_rotation == Some(true));
                 if !tv && initial_rotation.is_some() {
                     on_host_event("giligili.canRotate", move |value| {
@@ -448,12 +540,18 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                 let visible = computed(|| lifecycle() != Lifecycle::Background);
                 effect(move || guard.with(|client| client.0.set_visible(visible.get())));
                 let shell = Shell {
+                    owner: Owner::current(),
                     initial_page: stored(report_home.then_some("load")),
-                    preferences: signal(client.preferences()),
+                    preferences,
+                    sidebars,
                     sleep: sleep_timer::Clock::new(),
                     offline,
                     online_audio,
                     background_audio: background_audio && !tv,
+                    system_media,
+                    audio_disconnect,
+                    playback_tuning,
+                    caption_drag,
                     flv,
                     system_menu,
                     pip,
@@ -464,16 +562,26 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                     in_pip,
                     client: stored(client),
                     tv,
+                    family: ui_ctx.get_untracked().family(),
                     device_kind,
                     ui_ctx,
                     keys,
                     codecs: stored(vec![Codec::Avc]),
+                    cdn_sample: stored(None),
                     session: stored(0),
                     secure_storage,
                     identity_epoch: signal(0),
+                    cloud: cloud::Cloud::new(),
                     creator_change: signal_with(None, SignalEquals::Never),
-                    saved: signal_with(None, SignalEquals::Never),
+                    platform_blocks: stored(Default::default()),
+                    block_load: Task::new(),
                 };
+                let recording = computed(move || preferences.with(|p| p.remember()));
+                effect(move || {
+                    shell.identity_epoch.get();
+                    recording.get();
+                    shell.cdn_sample.replace(None);
+                });
                 spawn(async move {
                     if let Ok(Value::Array(available)) =
                         host_call("giligili.codecs", Value::Null).await
@@ -481,16 +589,25 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                         shell.codecs.replace(codec_order(&available));
                     }
                 });
+                shell.observe_cloud();
                 page(shell).into_element()
             }),
-            Some(Err(reason)) => notice(reason, Some(("重试", start))).into_element(),
-            None if missing.get() => notice(
-                "未收到启动配置，请重新打开应用".into(),
-                Some(("重试", retry_missing)),
-            )
-            .into_element(),
-            None => waiting("正在打开 GiliGili").into_element(),
+            Some(Err(reason)) => startup_error(startup(), reason, start).into_element(),
+            None if missing.get() => {
+                startup_error(startup(), "未收到启动配置，请重新打开应用", retry_missing)
+                    .into_element()
+            }
+            None => Notice::Loading
+                .panel(startup(), "正在打开 GiliGili", None)
+                .into_element(),
         }))
+}
+
+#[cfg(test)]
+fn fixture_storage() -> &'static std::path::Path {
+    static ROOT: std::sync::LazyLock<tempfile::TempDir> =
+        std::sync::LazyLock::new(|| tempfile::tempdir().unwrap());
+    ROOT.path()
 }
 
 #[cfg(test)]

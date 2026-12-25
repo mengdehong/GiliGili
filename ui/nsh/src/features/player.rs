@@ -1,14 +1,21 @@
 mod audio;
+mod caption_drag;
 mod captions;
 mod chrome_touch;
 mod chrome_tv;
 mod comments;
+mod controls;
 mod credits;
 mod hold;
+mod inline;
 mod keyboard;
+mod large_screen;
 mod layers;
 mod levels;
+mod options;
+mod phone;
 mod picture;
+mod popover;
 mod recovery;
 mod sequence;
 pub(super) use sequence::Playlist;
@@ -36,12 +43,13 @@ use mobile_client::{
     comments::{Comments, Control},
     playback::{Choices, Playback, Source},
     playlist::{Move, Trail},
-    preferences::{CaptionPosition, RATES},
+    preferences::{CaptionPosition, subtitles::Scales as CaptionScales},
 };
 use nsh_core::{TouchEvent, TouchPhase};
 use serde_json::json;
 
 use super::*;
+use crate::policy::UiFamily;
 
 #[derive(Default, Clone, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -78,6 +86,18 @@ impl Status {
         self.first_frame || self.audio_ready
     }
 
+    fn playback_phase(&self) -> media_core::playback::Phase {
+        use media_core::playback::Phase;
+        match self.phase.as_str() {
+            "ended" => Phase::Ended,
+            "error" => Phase::Loading,
+            _ if self.released => Phase::Paused,
+            "loading" | "buffering" => Phase::Buffering,
+            _ if self.playing => Phase::Playing,
+            _ => Phase::Paused,
+        }
+    }
+
     fn is_audio_output_error(&self) -> bool {
         self.phase == "error" && self.error_category == "audio_output"
     }
@@ -106,6 +126,7 @@ enum Menu {
     Audio,
     Speed,
     Time,
+    Markers,
     End,
     Order,
     Sound,
@@ -121,6 +142,7 @@ impl Menu {
             Self::Audio => "音轨",
             Self::Speed => "播放速度",
             Self::Time => "时间与分享",
+            Self::Markers => "片段标记",
             Self::End => "本次播放 · 播完后",
             Self::Order => "播放顺序",
             Self::Sound => "播放器音量",
@@ -138,6 +160,7 @@ pub(in crate::features) enum FullscreenDrawerTab {
     Episodes,
     Related,
     Comments,
+    Danmaku,
 }
 
 impl FullscreenDrawerTab {
@@ -146,6 +169,7 @@ impl FullscreenDrawerTab {
             Self::Episodes => "选集",
             Self::Related => "推荐",
             Self::Comments => "评论",
+            Self::Danmaku => "弹幕列表",
         }
     }
 }
@@ -161,6 +185,7 @@ enum MoreToolAction {
     Fit,
     EndBehavior,
     TimeShare,
+    Markers,
     Timer,
     Statistics,
     Lock,
@@ -170,16 +195,19 @@ enum MoreToolAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tool {
     Play,
+    Next,
     Rewind,
     Forward,
-    Sound,
     Episodes,
     Related,
     Comments,
+    DanmakuList,
     Danmaku,
-    Subtitles,
+    DanmakuSettings,
     Video,
     Rate,
+    Subtitles,
+    Sound,
     More,
     Expand,
     Fit,
@@ -192,18 +220,21 @@ enum Tool {
 }
 
 impl Tool {
-    const ALL: [Tool; 20] = [
+    const ALL: [Tool; 23] = [
         Self::Play,
+        Self::Next,
         Self::Rewind,
         Self::Forward,
-        Self::Sound,
         Self::Episodes,
         Self::Related,
         Self::Comments,
+        Self::DanmakuList,
         Self::Danmaku,
-        Self::Subtitles,
+        Self::DanmakuSettings,
         Self::Video,
         Self::Rate,
+        Self::Subtitles,
+        Self::Sound,
         Self::More,
         Self::Expand,
         Self::Fit,
@@ -216,8 +247,11 @@ impl Tool {
     ];
 }
 
-#[derive(Clone, Copy, Default)]
+const COMPACT_WIDTH: f32 = 540.;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Toolbar {
+    compact: bool,
     tv: bool,
     phone: bool,
     small: bool,
@@ -227,6 +261,8 @@ struct Toolbar {
     pip: bool,
     rotate: bool,
     full: bool,
+    has_next: bool,
+    wide: bool,
     has_episodes: bool,
     has_related: bool,
     has_comments: bool,
@@ -234,45 +270,32 @@ struct Toolbar {
 
 impl Toolbar {
     fn visible(self, tool: Tool) -> bool {
-        if self.tv {
-            // TV slim bar: 6-7 focused items, zero touch-only lock shield or +/-15s buttons.
-            return match tool {
-                Tool::Play | Tool::Rate | Tool::More => true,
-                Tool::Video => !self.offline,
-                Tool::Danmaku => !self.audio_only,
-                Tool::Episodes => self.full && self.has_episodes,
-                Tool::Related => self.full && !self.has_episodes && self.has_related,
-                Tool::Comments => self.full && self.has_comments,
-                Tool::Sound => self.audio_only,
-                Tool::Expand => !self.full,
-                _ => false,
-            };
-        }
-        if self.phone && !self.full {
-            // Portrait Phone minimal inline HUD: 5 bottom controls + top-right PiP / More.
-            return match tool {
-                Tool::Play | Tool::Expand | Tool::More => true,
-                Tool::Danmaku => !self.audio_only,
-                Tool::Video => !self.offline,
-                Tool::Rate => self.offline || self.audio_only,
-                Tool::Sound => self.audio_only,
-                Tool::Picture => self.pip && !self.audio_only,
-                Tool::Background => self.background_audio && self.audio_only,
-                _ => false,
-            };
-        }
-        // Tablet inline/fullscreen and Phone Landscape fullscreen.
         match tool {
-            Tool::Play | Tool::Sound | Tool::Rate | Tool::Expand | Tool::More => true,
-            Tool::Rewind | Tool::Forward => !self.phone && !self.small,
-            Tool::Episodes => self.full && self.has_episodes,
+            Tool::Episodes => return self.full && self.has_episodes,
+            Tool::Related => {
+                return self.full && !self.phone && !self.has_episodes && self.has_related;
+            }
+            Tool::Comments => return self.full && !self.phone && self.has_comments,
+            _ => {}
+        }
+        match tool {
+            Tool::Play | Tool::More => true,
+            Tool::Next => self.has_next && !self.phone && !self.compact,
+            Tool::DanmakuList => self.full && !self.phone && (!self.offline || !self.audio_only),
+            Tool::DanmakuSettings => self.wide && !self.phone && !self.audio_only,
+            Tool::Expand => !self.tv || !self.full,
+            Tool::Sound => !self.compact || self.audio_only,
+            Tool::Rate => !self.compact || self.offline || self.audio_only || self.tv,
+            Tool::Rewind | Tool::Forward => {
+                !self.tv && !self.phone && !self.small && (self.full || self.audio_only)
+            }
             Tool::Video => !self.offline,
             Tool::Danmaku => !self.audio_only,
-            Tool::Subtitles => !self.audio_only && !self.small,
-            Tool::Picture => self.pip && !self.audio_only,
-            Tool::Background => self.background_audio && self.audio_only,
-            Tool::Rotate => self.rotate && self.full && !self.audio_only,
-            Tool::Lock => self.full && !self.audio_only,
+            Tool::Subtitles => !self.audio_only && !self.compact,
+            Tool::Picture => !self.tv && self.pip && !self.audio_only,
+            Tool::Background => !self.tv && self.background_audio && self.audio_only,
+            Tool::Rotate => !self.tv && self.rotate && self.full && !self.audio_only,
+            Tool::Lock => !self.tv && self.full && !self.audio_only,
             _ => false,
         }
     }
@@ -323,10 +346,10 @@ pub(super) struct Transfer {
 }
 
 impl Transfer {
-    pub(super) fn manual(state: Checkpoint, clock: sleep_timer::Clock) -> Self {
+    pub(super) fn manual(state: Checkpoint, clock: sleep_timer::Clock, full: bool) -> Self {
         Self {
             state,
-            full: false,
+            full,
             locked: false,
             intent: Intent::Play,
             pause_by: clock.deadline(),
@@ -336,6 +359,7 @@ impl Transfer {
 
 #[derive(Clone)]
 pub(super) struct Checkpoint {
+    theater: bool,
     clip: Clip,
     story: story::Bookmark,
     position: Duration,
@@ -350,14 +374,23 @@ pub(super) struct Checkpoint {
     choices: Option<Choices>,
     subtitle: CaptionChoice,
     caption_position: CaptionPosition,
-    caption_scale: u16,
+    caption_scales: CaptionScales,
     delay: i32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DrawerBookmark {
+    pub tab: FullscreenDrawerTab,
+    pub row: usize,
+    trigger: Option<Tool>,
 }
 
 pub(super) struct Launch {
     pub playlist: Playlist,
     pub start_audio: bool,
+    pub opened_from_drawer: bool,
     pub returning: Option<Checkpoint>,
+    pub drawer: Option<DrawerBookmark>,
 }
 
 type ExitCallback = Stored<Option<Rc<dyn Fn()>>>;
@@ -372,6 +405,7 @@ pub(super) struct Player {
     mode: Signal<Mode>,
     catalog: Stored<Option<Playback>>,
     restore_choices: Stored<Option<Choices>>,
+    on_start: Stored<media_core::playback::AutoFullscreen>,
     auto_transfer: Stored<bool>,
     behavior: Signal<Option<EndBehavior>>,
     before_repeat: Stored<Option<EndBehavior>>,
@@ -380,6 +414,8 @@ pub(super) struct Player {
     pub(super) order_changed: Signal<Option<Order>>,
     locator_open: Memo<bool>,
     captions: captions::State,
+    caption_bounds: Stored<Option<caption_drag::CaptionBounds>>,
+    caption_preview: Signal<Option<u8>>,
     layers: layers::Layers,
     reader: transcript::Reader,
     stall: Task,
@@ -391,6 +427,9 @@ pub(super) struct Player {
     id: Stored<i64>,
     status: Signal<Status>,
     progress: Stored<Option<(u64, bool)>>,
+    resume_check: Task,
+    watch: Stored<Option<mobile_client::watch::Tracker>>,
+    rates: Stored<Vec<u16>>,
     speed: Signal<f64>,
     picture: Signal<Picture>,
     source_aspect: Signal<f32>,
@@ -398,6 +437,7 @@ pub(super) struct Player {
     video: ElementRef,
     pub part: Signal<NonZeroU32>,
     pub full: Signal<bool>,
+    pub(in crate::features) theater: Signal<bool>,
     width: Signal<f32>,
     pub downloading: Signal<bool>,
     tools: Signal<bool>,
@@ -411,12 +451,13 @@ pub(super) struct Player {
     time: time::Tools,
     pause_on_open: Stored<bool>,
     pending_seek: Stored<Option<PendingSeek>>,
-    credits: Stored<credits::Credits>,
+    credits: credits::Credits,
     menu: Signal<Option<Menu>>,
     menu_labels: Stored<Vec<String>>,
     stream_actions: Stored<Vec<audio::Item>>,
     checked: Stored<usize>,
     item: Signal<usize>,
+    triggers: popover::Triggers,
     menu_list: ElementRef,
     menu_reveal: Task,
     more_open: Signal<bool>,
@@ -425,9 +466,12 @@ pub(super) struct Player {
     more_entries: Signal<Vec<kit::player_chrome::ToolEntry>>,
     more_actions: Stored<Vec<Option<MoreToolAction>>>,
     more_focus: Signal<usize>,
+    more_parent: Stored<Option<MoreToolAction>>,
     pub(in crate::features) inline_focused: Signal<bool>,
     pub(in crate::features) drawer: Signal<Option<FullscreenDrawerTab>>,
     exit_detail: ExitCallback,
+    pub(in crate::features) compose: ExitCallback,
+    pub(in crate::features) reactions: ExitCallback,
     danmaku: Signal<Comments>,
     hint: Signal<Option<String>>,
     clear_hint: Task,
@@ -437,6 +481,57 @@ pub(super) struct Player {
 }
 
 impl Player {
+    pub(super) fn drawer_bookmark(
+        self,
+        row: impl FnOnce(FullscreenDrawerTab) -> Option<usize>,
+    ) -> Option<DrawerBookmark> {
+        let tab = self.drawer.get_untracked()?;
+        Some(DrawerBookmark {
+            tab,
+            row: row(tab)?,
+            trigger: self.tool.get_untracked(),
+        })
+    }
+
+    fn drawer_buttons(self, activate: impl Fn(Tool) + Copy + 'static) -> impl IntoElement {
+        let ctx = self.shell.ui_ctx;
+        let queued = self.playlist.queued();
+        when(
+            move || self.full.get() && (self.offline != Some(Kind::Audio) || queued),
+            move || {
+                let bar = self.toolbar();
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens::space::XS))
+                    .children(
+                        [
+                            (
+                                Tool::Episodes,
+                                if queued { "队列" } else { "选集" },
+                                "player-drawer-episodes",
+                            ),
+                            (Tool::Related, "推荐", "player-drawer-related"),
+                            (Tool::Comments, "评论", "player-drawer-comments"),
+                            (Tool::DanmakuList, "弹幕列表", "player-drawer-danmaku"),
+                        ]
+                        .into_iter()
+                        .filter(move |(tool, _, _)| bar.visible(*tool))
+                        .map(move |(tool, title, id)| {
+                            kit::hud_chip(
+                                ctx,
+                                title,
+                                move || self.tool.get() == Some(tool),
+                                || false,
+                                move || activate(tool),
+                            )
+                            .test_id(id)
+                        }),
+                    )
+            },
+        )
+    }
+
     pub fn stage(self) -> View {
         let width = self.width;
         let height = signal(1.0_f32);
@@ -449,14 +544,8 @@ impl Player {
             .on_layout(move |bounds: &Bounds<Points>| {
                 width.set(bounds.size.width.0);
                 height.set(bounds.size.height.0.max(1.));
-                if !self
-                    .shell
-                    .policy_untracked()
-                    .player_shows_skip_buttons(bounds.size.width.0)
-                    && matches!(
-                        self.tool.get_untracked(),
-                        Some(Tool::Rewind | Tool::Forward)
-                    )
+                if let Some(tool) = self.tool.get_untracked()
+                    && !self.toolbar().visible(tool)
                 {
                     self.tool.set(Some(Tool::Play));
                 }
@@ -467,7 +556,13 @@ impl Player {
                     .element_ref(&self.video)
                     .absolute()
                     .inset_0()
-                    .prop("volume", move || json!(self.levels.volume.get().fraction()))
+                    .prop("volume", move || {
+                        if self.credits.muted.get() {
+                            json!(0.)
+                        } else {
+                            json!(self.levels.volume.get().fraction())
+                        }
+                    })
                     .prop("windowBrightness", move || {
                         let override_level =
                             !ctx.get().is_tv() && !self.audio_only() && !self.shell.in_pip.get();
@@ -496,8 +591,10 @@ impl Player {
                         Value::Bool(self.captions.active.get().is_some())
                     })
                     .prop("captionLayout", move || {
-                        let shown =
-                            self.tools.get() && !self.shell.in_pip.get() && !self.showing_story();
+                        let shown = self.tools.get()
+                            && self.drawer.get().is_none()
+                            && !self.shell.in_pip.get()
+                            && !self.showing_story();
                         let top = if !shown {
                             self.hold.reserved()
                         } else if self.full.get() {
@@ -506,13 +603,20 @@ impl Player {
                             51.
                         };
                         let bottom = if shown {
-                            self.controls_height.get()
+                            (self.controls_height.get() - 26.).max(0.)
                         } else {
                             0.
                         };
-                        let h = height.get();
+                        let h = height.get().max(1.);
+                        let position = self.captions.position.get();
+                        let custom = self.caption_preview.get()
+                            .map(CaptionPosition::Custom)
+                            .unwrap_or(position)
+                            .fraction();
                         json!({
-                            "position": self.captions.position.get(),
+                            "position": if custom.is_some() { CaptionPosition::Bottom } else { position },
+                            "custom": custom,
+                            "draggable": self.drag_captions(),
                             "top": top / h,
                             "bottom": bottom / h,
                         })
@@ -529,21 +633,17 @@ impl Player {
                     when(self.lock.active, move || {
                         self.lock.layer(self.shell, move || self.set_locked(false))
                     })
-                    .otherwise(move || {
-                        dynamic(move || {
-                            if ctx.get().is_tv() {
-                                self.chrome_tv(height).into_element()
-                            } else {
-                                self.chrome_touch(height).into_element()
-                            }
-                        })
+                    .otherwise(move || match self.shell.family {
+                        UiFamily::Phone => self.phone(height),
+                        UiFamily::LargeScreen => self.large_screen(height),
                     })
                 },
             ))
     }
 
     pub(super) fn menu_open(self) -> bool {
-        (self.menu.get().is_some()
+        (self.triggers.settings.get()
+            || self.menu.get().is_some()
             || self.more_open.get()
             || self.drawer.get().is_some()
             || self.statistics.visible.get()
@@ -562,6 +662,21 @@ impl Player {
             if self.shell.in_pip.get() {
                 return None;
             }
+            if self.triggers.settings.get() {
+                let before = stored(self.shell.preferences.with_untracked(|p| p.danmaku.clone()));
+                return Some(view().absolute().inset_0().child(super::settings::page_for(
+                    self.shell,
+                    None,
+                    move || {
+                        let after = self.shell.preferences.with_untracked(|p| p.danmaku.clone());
+                        if before.get() != after {
+                            self.edit_comment(|p| p.apply_defaults(&before.get(), after));
+                        }
+                        self.triggers.settings.set(false);
+                        self.reveal();
+                    },
+                )));
+            }
             if self.statistics.visible.get() {
                 return Some(
                     self.statistics
@@ -569,9 +684,10 @@ impl Player {
                 );
             }
             if self.more_open.get() {
-                return Some(kit::player_chrome::more_tools_sheet_with_quick_actions(
+                return Some(kit::player_chrome::tools_menu(
                     ctx,
                     "更多播放工具",
+                    self.use_popover().then_some(self.triggers.more),
                     self.more_quick_actions,
                     self.more_entries,
                     self.more_focus,
@@ -586,7 +702,8 @@ impl Player {
             {
                 return Some(layer);
             }
-            Some(untracked(|| self.popup_sheet(menu)))
+            let tool = self.popover_tool(menu);
+            Some(untracked(|| self.popup_sheet(menu, tool)))
         })
     }
 }
@@ -636,6 +753,28 @@ mod tests {
     }
 
     #[test]
+    fn tablet_fullscreen_offers_browsing_without_crowding_the_phone_toolbar() {
+        let mut bar = Toolbar {
+            full: true,
+            has_related: true,
+            has_comments: true,
+            ..Toolbar::default()
+        };
+        assert_eq!(bar.step(Some(Tool::Forward), true), Some(Tool::Related));
+        assert_eq!(bar.step(Some(Tool::Related), true), Some(Tool::Comments));
+        bar.has_episodes = true;
+        assert_eq!(bar.step(Some(Tool::Forward), true), Some(Tool::Episodes));
+        assert_eq!(bar.step(Some(Tool::Episodes), true), Some(Tool::Comments));
+        bar.phone = true;
+        assert_eq!(bar.step(Some(Tool::Episodes), true), Some(Tool::Danmaku));
+        bar.phone = false;
+        bar.full = false;
+        assert!(!bar.visible(Tool::Rewind));
+        assert!(!bar.visible(Tool::Forward));
+        assert_eq!(bar.step(Some(Tool::Forward), true), Some(Tool::Danmaku));
+    }
+
+    #[test]
     fn tv_fullscreen_toolbar_omits_lock_and_skip_buttons_and_exposes_drawers() {
         let tv_full = Toolbar {
             tv: true,
@@ -659,13 +798,44 @@ mod tests {
             .into_iter()
             .filter(|&t| tv_full.visible(t))
             .count();
-        assert_eq!(count, 7);
+        assert!(tv_full.visible(Tool::Sound));
+        assert!(tv_full.visible(Tool::Subtitles));
+        assert_eq!(count, 10);
+        assert_eq!(
+            tv_full.step(Some(Tool::Comments), true),
+            Some(Tool::DanmakuList)
+        );
+        let wide = Toolbar {
+            wide: true,
+            has_next: true,
+            ..tv_full
+        };
+        assert_eq!(wide.step(Some(Tool::Play), true), Some(Tool::Next));
+        assert_eq!(
+            wide.step(Some(Tool::Danmaku), true),
+            Some(Tool::DanmakuSettings)
+        );
+        assert!(
+            !Toolbar {
+                phone: true,
+                ..wide
+            }
+            .visible(Tool::DanmakuList)
+        );
+        assert!(
+            !Toolbar {
+                compact: true,
+                ..wide
+            }
+            .visible(Tool::Next)
+        );
     }
 
     #[test]
     fn phone_inline_toolbar_has_minimal_five_bottom_controls_plus_more() {
         let phone = Toolbar {
             phone: true,
+            compact: true,
             full: false,
             pip: true,
             ..Toolbar::default()
@@ -675,6 +845,8 @@ mod tests {
         assert!(phone.visible(Tool::Video));
         assert!(phone.visible(Tool::Expand));
         assert!(phone.visible(Tool::More));
+        assert!(!phone.visible(Tool::Rate));
+        assert!(!phone.visible(Tool::Subtitles));
         assert!(phone.visible(Tool::Picture));
         assert!(!phone.visible(Tool::Rewind));
         assert!(!phone.visible(Tool::Forward));
@@ -703,6 +875,19 @@ mod tests {
             background_audio: true,
             ..Toolbar::default()
         };
+        let cached = Toolbar {
+            offline: true,
+            full: true,
+            ..Toolbar::default()
+        };
+        assert!(cached.visible(DanmakuList));
+        assert!(
+            !Toolbar {
+                audio_only: true,
+                ..cached
+            }
+            .visible(DanmakuList)
+        );
         assert!(!audio.visible(Video));
         assert!(!audio.visible(Danmaku));
         assert!(!audio.visible(Picture));

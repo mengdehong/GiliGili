@@ -67,7 +67,7 @@ fn KitFixture() -> impl IntoElement {
 
     view()
         .size_full()
-        .bg(rgb(tokens::BG))
+        .bg(tokens::BG)
         .child(view().flex_row().items_center().h(px(48.)).child(tabs.view(
             ctx,
             || {
@@ -94,12 +94,12 @@ fn KitFixture() -> impl IntoElement {
         .child(
             text(move || format!("chosen:{}", chosen_tool.get()))
                 .test_id("chosen-tool")
-                .text_color(rgb(tokens::INK)),
+                .text_color(tokens::INK),
         )
         .child(
             text(move || format!("quick:{}", chosen_quick.get()))
                 .test_id("chosen-quick")
-                .text_color(rgb(tokens::INK)),
+                .text_color(tokens::INK),
         )
         .child(floating_pill_button(
             ctx,
@@ -127,7 +127,7 @@ fn KitFixture() -> impl IntoElement {
                         .child(
                             svg(ImageSrc::svg_markup(tokens::icons::UNLOCK))
                                 .size(px(20.))
-                                .text_color(|| rgb(tokens::ACCENT)),
+                                .text_color(|| tokens::ACCENT.rgba()),
                         ),
                 )
                 .child(
@@ -152,7 +152,7 @@ fn KitFixture() -> impl IntoElement {
                     Some(tokens::icons::FRAME),
                     "常规设置",
                     Some("主题与启动项".into()),
-                    text("默认").text_color(rgb(tokens::MUTED)),
+                    text("默认").text_color(tokens::MUTED),
                     true,
                     48.,
                     || false,
@@ -163,7 +163,7 @@ fn KitFixture() -> impl IntoElement {
                     Some(tokens::icons::REPEAT),
                     "播放设置",
                     None,
-                    text("硬解").text_color(rgb(tokens::MUTED)),
+                    text("硬解").text_color(tokens::MUTED),
                     false,
                     48.,
                     || false,
@@ -199,17 +199,14 @@ fn TvSheetFixture() -> impl IntoElement {
     let keyboard = signal(true);
     let ctx = reactive_context(DeviceKind::AndroidTv, keyboard, Some(540.));
     let open = signal(true);
-    view()
-        .size_full()
-        .bg(rgb(tokens::BG))
-        .child(when(open, move || {
-            adaptive_sheet(
-                ctx,
-                SheetConfig::new("tv-drawer", "播放选项").translucent(),
-                move || open.set(false),
-                text("画质选择").text_color(rgb(tokens::INK)),
-            )
-        }))
+    view().size_full().bg(tokens::BG).child(when(open, move || {
+        adaptive_sheet(
+            ctx,
+            SheetConfig::new("tv-drawer", "播放选项").translucent(),
+            move || open.set(false),
+            text("画质选择").text_color(tokens::INK),
+        )
+    }))
 }
 
 #[test]
@@ -231,13 +228,22 @@ fn scrollable_tabs_and_more_tools_sheet_work_across_resize_and_keys() -> Result<
     assert!(ui.shows("常规设置"));
     assert!(ui.shows("播放设置"));
     // Phone BottomSheet displays the top 4-tile Quick Actions row.
-    assert!(ui.shows("更多工具"));
+    assert!(ui.screen().id("id:player-more-tools").is_ok());
+    assert!(!ui.shows("更多工具"));
     assert!(ui.shows("倍速"));
     assert!(ui.shows("1.25×"));
     assert!(ui.shows("清晰度"));
     assert!(ui.shows("仅音频"));
     assert!(ui.shows("定时暂停"));
     assert!(ui.shows("单集循环"));
+    assert_eq!(
+        ui.screen().accessibility_state("id:tool-repeat")?.checked,
+        Some(nsh_core::Checked::True)
+    );
+    assert_eq!(
+        ui.screen().accessibility_state("id:tool-picture")?.checked,
+        None
+    );
     assert!(ui.shows("画面调整"));
 
     // Pressing a quick action tile invokes on_quick_action.
@@ -258,14 +264,20 @@ fn scrollable_tabs_and_more_tools_sheet_work_across_resize_and_keys() -> Result<
     // Quick action row hides on RightDrawer while grouped entries remain accessible.
     ui.set_viewport(Size {
         width: px(915.),
-        height: px(412.),
+        height: px(226.),
     })?;
-    assert!(ui.shows("更多工具"));
+    assert!(ui.screen().id("id:player-more-tools").is_ok());
+    assert!(!ui.shows("更多工具"));
     assert!(!ui.shows("1.25×"));
+    ui.send_host_event("giligili.key", json!("up"))?;
+    ui.send_host_event("giligili.key", json!("down"))?;
+    let lock = ui.screen().layout("id:tool-lock")?.ok_or("lock")?;
+    assert!(!lock.clipped && lock.bounds.origin.y.0 + lock.bounds.size.height.0 <= 226.);
 
     // Back key dismisses the adaptive sheet cleanly.
     ui.send_host_event("giligili.key", json!("back"))?;
-    assert!(!ui.shows("更多工具"));
+    assert!(ui.screen().id("id:player-more-tools").is_err());
+    assert!(ui.screen().id("id:tool-lock").is_err());
 
     // New Wave 1 kit primitives & obsidian HUD pills render and report a11y state cleanly.
     assert!(

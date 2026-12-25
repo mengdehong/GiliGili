@@ -36,7 +36,7 @@ fn release(ui: &mut Headless, cancelled: bool) -> Result<(), &'static str> {
 
 #[test]
 #[ignore = "resolves a public guest video"]
-fn right_tap_hold_repeat_cancel_and_touch() -> Result<(), &'static str> {
+fn remote_right_tap_hold_repeat_and_cancel_in_fullscreen() -> Result<(), &'static str> {
     let (_private, mut ui) = guest()?;
     ui.answer_dialogs_myself();
     ui.send_url_scheme("https://www.bilibili.com/video/BV1B7411m7LV?t=12");
@@ -54,12 +54,13 @@ fn right_tap_hold_repeat_cancel_and_touch() -> Result<(), &'static str> {
     };
     status(&mut ui, true)?;
     ui.clear_commands();
-    for arrow in ["down", "right", "up"] {
-        key(&mut ui, arrow)?;
-    }
+    key(&mut ui, "ok")?;
+    key(&mut ui, "menu")?;
+    expect(&mut ui, "id:more-time")?;
+    ui.press("id:more-time").map_err(|_| "time tools")?;
     expect(&mut ui, "text:时间与分享")?;
     key(&mut ui, "back")?;
-    key(&mut ui, "down")?;
+    key(&mut ui, "back")?;
     assert!(inputs(&ui).is_empty());
     down(&mut ui)?;
     ui.wait(Duration::from_millis(170)).map_err(|_| "wait")?;
@@ -107,9 +108,6 @@ fn right_tap_hold_repeat_cancel_and_touch() -> Result<(), &'static str> {
     release(&mut ui, true)?;
     ui.wait(Duration::from_millis(510)).map_err(|_| "cancel")?;
     assert!(inputs(&ui).is_empty());
-    ui.long_press("id:player-stage").map_err(|_| "stage")?;
-    assert_eq!(inputs(&ui), [("hold", 2.), ("hold", 0.)]);
-    ui.clear_commands();
     down(&mut ui)?;
     expect(&mut ui, "id:player-hold")?;
     status(&mut ui, false)?;

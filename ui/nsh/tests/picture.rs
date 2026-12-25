@@ -35,7 +35,8 @@ fn transform(ui: &Headless, expected: [i8; 4], id: i64) -> Result<(), &'static s
 }
 
 fn menu(ui: &mut Headless) -> Result<(), &'static str> {
-    ui.press("id:player-fit").map_err(|_| "fit action")?;
+    ui.press("id:player-more").map_err(|_| "more")?;
+    ui.press("id:more-picture").map_err(|_| "fit action")?;
     expect(ui, "id:player-options")
 }
 
@@ -62,11 +63,8 @@ fn fit_menu_works_while_paused_without_replacing_the_media() -> Result<(), &'sta
     )
     .map_err(|_| "player status")?;
     expect_fit(&ui, PictureFit::Auto, id)?;
-    key(&mut ui, "down")?;
-    for _ in 0..8 {
-        key(&mut ui, "right")?;
-    }
-    for step in ["up", "ok", "down", "down", "ok"] {
+    menu(&mut ui)?;
+    for step in ["down", "down", "ok"] {
         key(&mut ui, step)?;
     }
     expect_fit(&ui, PictureFit::Crop, id)?;
@@ -75,23 +73,31 @@ fn fit_menu_works_while_paused_without_replacing_the_media() -> Result<(), &'sta
             .map_err(|_| "picture in picture")?;
         expect_fit(&ui, fit, id)?;
     }
-    expect(&mut ui, "id:player-fit")?;
-    ui.press("id:player-fit").map_err(|_| "touch")?;
-    expect(&mut ui, "id:player-options")?;
+    menu(&mut ui)?;
     key(&mut ui, "down")?;
     key(&mut ui, "ok")?;
     expect_fit(&ui, PictureFit::Width, id)?;
-    ui.press("id:player-fit").map_err(|_| "reopen")?;
+    menu(&mut ui)?;
     key(&mut ui, "back")?;
     expect_fit(&ui, PictureFit::Width, id)?;
+    expect(&mut ui, "id:more-picture")?;
+    ui.send_host_event("giligili.shortcut", json!("shift-r"))
+        .map_err(|_| "ignored rotation")?;
     transform(&ui, [1, 0, 0, 1], id)?;
+    key(&mut ui, "back")?;
     ui.send_host_event("giligili.shortcut", json!("shift-r"))
         .map_err(|_| "rotate")?;
     transform(&ui, [0, -1, 1, 0], id)?;
     menu(&mut ui)?;
     key(&mut ui, "pageUp")?;
-    key(&mut ui, "down")?;
-    key(&mut ui, "ok")?;
+    let mirrored = |ui: &Headless| {
+        ui.screen()
+            .accessibility_state("id:player-choice-1")
+            .ok()
+            .and_then(|state| state.checked)
+    };
+    assert_eq!(mirrored(&ui), Some(nsh_core::Checked::False));
+    ui.press("id:player-choice-1").map_err(|_| "mirror")?;
     transform(&ui, [0, -1, -1, 0], id)?;
     ui.send_host_event("giligili.pipMode", json!(true))
         .map_err(|_| "pip")?;
@@ -100,9 +106,12 @@ fn fit_menu_works_while_paused_without_replacing_the_media() -> Result<(), &'sta
         .map_err(|_| "pip return")?;
     transform(&ui, [0, -1, -1, 0], id)?;
     menu(&mut ui)?;
+    key(&mut ui, "pageUp")?;
+    assert_eq!(mirrored(&ui), Some(nsh_core::Checked::True));
     ui.press("id:player-choice-2").map_err(|_| "rotate touch")?;
     transform(&ui, [-1, 0, 0, 1], id)?;
     menu(&mut ui)?;
+    key(&mut ui, "pageUp")?;
     ui.press("id:player-choice-0").map_err(|_| "reset touch")?;
     transform(&ui, [1, 0, 0, 1], id)?;
     expect_fit(&ui, PictureFit::Width, id)?;

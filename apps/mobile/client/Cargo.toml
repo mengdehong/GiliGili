@@ -9,7 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-adapter.workspace = true
+adapter = { workspace = true, features = ["native-login"] }
 app-core.workspace = true
 async-channel.workspace = true
 chrono.workspace = true

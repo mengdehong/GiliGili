@@ -112,10 +112,10 @@ pub(super) struct Locator {
 }
 
 impl Locator {
-    pub(super) fn new(tv: bool) -> Self {
+    pub(super) fn new(shell: Shell) -> Self {
         Self {
             mode: signal(Mode::Closed),
-            picker: Picker::new(tv),
+            picker: Picker::for_shell(shell),
             directory: stored(None),
             field: element_ref(),
             query: signal(String::new()),
@@ -238,6 +238,11 @@ impl Locator {
                 self.close();
                 // The first collection row is an action, not an episode.
                 let row = row + usize::from(tab == Tab::Collection);
+                let details = if untracked(|| details.dual() && details.split.bottom.get() == tab) {
+                    details.lower_pane()
+                } else {
+                    details
+                };
                 if details.tab.get_untracked() != tab || row >= details.count() {
                     return;
                 }
@@ -255,7 +260,7 @@ impl Locator {
 
 impl Details {
     pub(super) fn open_locator(self, edit: bool) -> bool {
-        if self.player.fills_window() || self.player.selecting() || self.player.showing_story() {
+        if self.inspector_hidden() || self.player.selecting() || self.player.showing_story() {
             return false;
         }
         let tab = self.tab.get_untracked();
@@ -319,20 +324,43 @@ impl Details {
 
     pub(super) fn locator_button(self, compact: bool) -> View {
         let tv = self.shell.tv;
-        let size = if tv { 48. } else { 44. };
+        let size = if tv {
+            48.
+        } else if compact && self.shell.policy_untracked().is_tablet() {
+            ui_model::design::TOOLBAR_BUTTON
+        } else {
+            44.
+        };
         let press = move || {
             self.shell.keys.set(false);
             self.open_locator(false);
         };
-        if compact {
-            return action(SEARCH, "查找队列", size, || false, || false, press)
-                .test_id("find-episode");
-        }
         let tab = self.tab.get_untracked();
+        if compact && tab == Tab::Queue {
+            return crate::kit::controls::sized_icon_button(
+                self.shell.ui_ctx,
+                SEARCH,
+                "查找队列",
+                size,
+                || false,
+                || false,
+                press,
+            )
+            .test_id("find-episode");
+        }
         let count = self
             .count()
             .saturating_sub(usize::from(tab == Tab::Collection));
-        let title = format!("查找{}", tab.label());
+        let name = if tab == Tab::Parts && self.shell.policy_untracked().is_tablet() {
+            if self.data.get().series().is_some() {
+                "分集"
+            } else {
+                "分 P"
+            }
+        } else {
+            tab.label()
+        };
+        let title = format!("查找{name}");
         let font = if tv { 16. } else { 14. };
         view()
             .test_id("find-episode")
@@ -341,13 +369,13 @@ impl Details {
             .flex_row()
             .items_center()
             .gap(px(8.))
-            .px(px(16.))
+            .px(px(if compact { 5. } else { 16. }))
             .role(AccessibilityRole::Button)
             .label(title.clone())
-            .hover(|v| v.bg(rgb(RAISED)))
+            .hover(|v| v.bg(RAISED))
             .on_press(press)
-            .child(icon(SEARCH, font + 3., || rgb(ACCENT)))
-            .child(label(title, font, ACCENT))
+            .child(icon(SEARCH, font + 3., || ACCENT.rgba()))
+            .child((!compact).then(|| label(title, font, ACCENT)))
             .child(
                 label(
                     move || {
@@ -359,13 +387,10 @@ impl Details {
                     font,
                     MUTED,
                 )
-                .flex_1(),
+                .when(!compact, |v| v.flex_1()),
             )
             .child(
-                self.shell
-                    .policy_untracked()
-                    .input
-                    .is_dpad_remote()
+                (!compact && self.shell.policy_untracked().input.is_dpad_remote())
                     .then(|| label("菜单键", 14., MUTED)),
             )
     }
@@ -410,7 +435,7 @@ impl Details {
                     if locator.failed.get() {
                         "暂时无法查找，请重试"
                     } else {
-                        "输入编号或标题 · 例如 #12 或多个关键词"
+                        "支持 #12 或多个关键词"
                     }
                 },
                 back,
@@ -422,7 +447,7 @@ impl Details {
                     .inset_0()
                     .bg(rgb(0).opacity(0.6))
                     .on_press(back)
-                    .child(waiting("正在查找…")),
+                    .child(Notice::Loading.panel(self.shell.ui_ctx, "正在查找…", None)),
             ),
         })
     }

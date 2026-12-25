@@ -15,11 +15,33 @@ pub use app_core::live_browse::{LiveArea, LiveRoomCard, LiveSubarea};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Browse {
+    All,
+    Following,
     Hot,
     Area {
         parent: NonZeroU32,
         child: Option<NonZeroU32>,
     },
+}
+
+impl Browse {
+    pub fn tab(self) -> ui_model::navigation::LiveTab {
+        use ui_model::navigation::LiveTab;
+        match self {
+            Self::All | Self::Area { .. } => LiveTab::Area,
+            Self::Hot => LiveTab::Hot,
+            Self::Following => LiveTab::Following,
+        }
+    }
+}
+
+pub fn room_input(input: &str) -> Option<NonZeroU64> {
+    let input = input.trim();
+    if input.bytes().all(|c| c.is_ascii_digit()) {
+        input.parse().ok()
+    } else {
+        direct(input)
+    }
 }
 
 pub struct Page {
@@ -34,6 +56,29 @@ pub fn areas(app: &Application) -> Result<Vec<LiveArea>, RequestError> {
 
 pub fn page(app: &Application, browse: Browse, number: NonZeroU32) -> Result<Page, RequestError> {
     let page = match browse {
+        Browse::All => {
+            let areas = areas(app)?;
+            let Some(first) = areas.first() else {
+                return Ok(Page {
+                    rooms: Vec::new(),
+                    next: None,
+                });
+            };
+            app.live_directory().live_area_rooms(
+                first.id,
+                None,
+                number,
+                app.search_cookie(false)?.as_ref(),
+            )?
+        }
+        Browse::Following => {
+            let account = app.playback_account_for(Purpose::Main)?;
+            let cookie = account
+                .cookie
+                .as_ref()
+                .ok_or_else(|| RequestError::SignIn("登录主账号后可查看关注的直播。".into()))?;
+            app.live_directory().live_following(number, cookie)?
+        }
         Browse::Hot => {
             let (session, buvid) = app.selected_session(Purpose::Recommendations)?;
             app.live_directory()
@@ -220,6 +265,25 @@ pub struct Source {
     pub mime: &'static str,
     pub transport: Transport,
     pub quality: u32,
+}
+
+impl Source {
+    pub fn lines(&self) -> Vec<usize> {
+        let mut hosts = HashSet::new();
+        self.urls
+            .iter()
+            .enumerate()
+            .filter_map(|(index, url)| {
+                let parsed = app_core::https_url(url)?;
+                hosts.insert(parsed.host_str()?.to_owned()).then_some(index)
+            })
+            .collect()
+    }
+
+    pub fn prefer_line(mut self, index: usize) -> Option<Self> {
+        self.urls.get_mut(..=index)?.rotate_right(1);
+        Some(self)
+    }
 }
 
 fn transport(url: &Url) -> Option<Transport> {
@@ -658,6 +722,22 @@ mod tests {
     }
 
     #[test]
+    fn line_selection_deduplicates_hosts_and_retains_fallbacks() {
+        let urls = [
+            "https://a.invalid/a.m3u8",
+            "https://a.invalid/b.m3u8",
+            "https://b.invalid/c.m3u8",
+        ];
+        let source = playback(&urls).source(Transport::Hls).unwrap();
+        assert_eq!(source.lines(), [0, 2]);
+        assert!(source.clone().prefer_line(3).is_none());
+        assert_eq!(
+            source.prefer_line(2).unwrap().urls,
+            [urls[2], urls[0], urls[1]]
+        );
+    }
+
+    #[test]
     fn absent_metadata_preserves_legacy_candidate_order_and_limit() {
         let sources = [
             "https://a.invalid/one.m3u8",
@@ -679,6 +759,24 @@ mod tests {
                 .len(),
             4
         );
+    }
+
+    #[test]
+    fn room_field_accepts_positive_numbers_and_live_links_only() {
+        assert_eq!(room_input(" 234 "), NonZeroU64::new(234));
+        assert_eq!(
+            room_input("https://live.bilibili.com/blanc/234?from=app"),
+            NonZeroU64::new(234)
+        );
+        for invalid in [
+            "",
+            "0",
+            "-1",
+            "18446744073709551616",
+            "https://www.bilibili.com/video/234",
+        ] {
+            assert_eq!(room_input(invalid), None);
+        }
     }
 
     #[test]

@@ -1,43 +1,19 @@
-//! Navigation across form factors (Portrait Phone 4+更多 Bottom Sheet, Landscape
-//! Phone 56dp compact rail, Tablet labeled rail/bottom bar, and route reordering).
 mod common;
+#[path = "common/navigation.rs"]
+mod navigation;
 use common::*;
+use navigation::{position, selected};
 use nsh_core::{
     platform::Os,
-    prelude::{Size, px},
+    prelude::{Size, point, px},
 };
 use nsh_engine::EngineConfig;
-use nsh_testing::{Headless, Screen, windowed_root};
+use nsh_testing::{DragOptions, Headless, windowed_root};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-fn selected(screen: &Screen, id: &str) -> bool {
-    screen.accessibility_state(id).is_ok_and(|a| a.selected)
-}
-
-fn position(screen: &Screen, id: &str) -> Option<(f32, f32)> {
-    let item = screen.layout(id).ok()??;
-    let at = item.bounds.origin;
-    (!item.hidden && !item.clipped).then_some((at.x.0, at.y.0))
-}
-
-fn steps(ui: &mut Headless, keys: &[&'static str]) -> Result<(), &'static str> {
-    for step in keys {
-        key(ui, step)?;
-    }
-    Ok(())
-}
-
-fn edit(ui: &mut Headless) -> Result<(), &'static str> {
-    ui.send_host_event("giligili.shortcut", json!("secondary-,"))
-        .map_err(|_| "settings")?;
-    open_setting(ui, "id:settings-navigation")?;
-    expect(ui, "id:navigation-settings")
-}
-
 #[test]
-fn responsive_phone_overflow_sheet_shortwide_rail_tablet_two_pane_and_b12_hiding()
--> Result<(), String> {
+fn handheld_navigation_survives_rotation_split_screen_and_settings() -> Result<(), String> {
     let private = tempfile::tempdir().map_err(|e| e.to_string())?;
     let dir = private.path();
     let root = windowed_root::<ui_nsh::App>()
@@ -46,7 +22,6 @@ fn responsive_phone_overflow_sheet_shortwide_rail_tablet_two_pane_and_b12_hiding
         .capabilities_json(r#"{"clipboard":true,"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.keyUp","giligili.shortcut","giligili.codecs","giligili.fullscreen","giligili.rotate","giligili.canRotate","giligili.finish","giligili.canBack","giligili.pip","giligili.pipMode"],"network":{"hosts":[]}}"#);
     let mut cfg = EngineConfig::new(root);
     cfg.environment.os = Os::Android;
-    // Start in Portrait Phone (Compact, sw=412) with offline enabled (7 primary destinations -> 4 + 更多).
     cfg.viewport = Size {
         width: px(412.),
         height: px(915.),
@@ -80,26 +55,148 @@ fn responsive_phone_overflow_sheet_shortwide_rail_tablet_two_pane_and_b12_hiding
     let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
     ui.first_render().map_err(|e| e.to_string())?;
 
-    // 1. Portrait Phone: 5-slot labeled bottom bar (4 primary + 更多), zero duplicate Search, no Refresh.
     ui.wait_for("id:bottom-nav")?;
-    assert!(ui.screen().id("id:rail-more").is_ok());
+    assert!(ui.screen().id("id:rail-more").is_err());
     assert!(ui.screen().id("id:rail-search").is_err());
     assert!(ui.screen().id("id:rail-settings").is_err());
     assert!(ui.screen().id("id:search-open").is_ok());
     assert!(ui.screen().id("id:refresh").is_err());
-    assert!(ui.shows("每周必看"));
-    assert!(ui.shows("入站必刷"));
+    let mut widths = Vec::new();
+    for id in ["id:rail-home", "id:rail-social", "id:nav-mine"] {
+        let item = ui.screen().layout(id)?.ok_or(id)?;
+        assert!(!item.hidden && !item.clipped);
+        widths.push(item.bounds.size.width.0);
+    }
+    assert!(widths.iter().all(|w| (*w - widths[0]).abs() <= 1.));
+    ui.press("id:rail-social")?;
+    ui.wait_for("id:social-heading")?;
+    ui.press("id:rail-home")?;
+    assert!(!ui.shows("每周必看"));
+    assert!(!ui.shows("入站必刷"));
+    for width in [390., 320.] {
+        ui.set_viewport(Size {
+            width: px(width),
+            height: px(660.),
+        })?;
+        assert!(position(ui.screen(), "id:bottom-nav").is_some());
+        assert!(position(ui.screen(), "id:home-tab-5").is_some());
+        assert!(position(ui.screen(), "id:home-tab-6").is_some());
+        assert!(ui.screen().id("id:rail-anime").is_err());
+        assert!(ui.screen().id("id:rail-film").is_err());
+    }
+    let mut last = 0.;
+    for item in ["live", "0", "1", "5", "6"] {
+        let id = format!("id:home-tab-{item}");
+        let bounds = ui.screen().layout(&id)?.ok_or("tab")?;
+        assert!(
+            !bounds.clipped && !bounds.hidden && bounds.bounds.origin.x.0 >= last,
+            "{id}"
+        );
+        last = bounds.bounds.origin.x.0 + bounds.bounds.size.width.0;
+    }
+    let button = ui.screen().layout("id:search-open")?.ok_or("search")?;
+    assert_eq!(
+        button.bounds.size,
+        Size {
+            width: px(48.),
+            height: px(48.)
+        }
+    );
+    assert!(button.bounds.origin.x.0 >= last - 0.1);
+    assert!(!ui.shows("搜索"));
 
-    // Open "更多" Bottom Sheet -> Settings and Downloads are reachable.
-    ui.press("id:rail-more")?;
-    ui.wait_for("id:nav-more-sheet")?;
-    assert!(ui.screen().id("id:rail-downloads").is_ok());
-    assert!(ui.screen().id("id:rail-settings").is_ok());
+    let left = point(px(-156.), px(12.));
+    let right = point(px(156.), px(-12.));
+    ui.drag("id:videos", right, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:home-tab-live"));
+    assert!(selected(ui.screen(), "id:rail-home"));
+    ui.wait_for("id:areas-open")?;
+    ui.wait_for("id:search-open")?;
+    ui.drag("id:videos", right, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:home-tab-live"));
+    ui.drag("id:videos", left, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:home-tab-0"));
+    ui.press("id:home-tab-live")?;
+    ui.send_host_event("giligili.key", json!("back"))?;
+    assert!(selected(ui.screen(), "id:home-tab-0"));
+    for delta in [point(px(-18.), px(0.)), point(px(-80.), px(-160.))] {
+        ui.drag("id:videos", delta, DragOptions::default())?;
+        assert!(selected(ui.screen(), "id:home-tab-0"));
+    }
+    ui.drag("id:home-tab-1", left, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:home-tab-0"));
+    ui.drag_and_hold("id:videos", left, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:home-tab-0"));
+    ui.drop_held()?;
+    assert!(selected(ui.screen(), "id:home-tab-1"));
 
-    // Open Settings from overflow sheet -> grouped list (not 2-pane) + B12 hides Browse container.
-    ui.press("id:rail-settings")?;
+    assert!(ui.screen().id("id:popular-chips").is_err());
+    let mut widths = Vec::new();
+    for i in 0..3 {
+        let id = format!("id:popular-entry-{i}");
+        assert!(position(ui.screen(), &id).is_some());
+        widths.push(ui.screen().layout(&id)?.unwrap().bounds.size.width.0);
+        ui.press(&id)?;
+        ui.wait_for("id:chart-title")?;
+        for hidden in [
+            "id:home-tab-1",
+            "id:channel-bar",
+            "id:bottom-nav",
+            "id:search-open",
+        ] {
+            assert!(ui.screen().id(hidden).is_err(), "{hidden}");
+        }
+        ui.wait_for("id:play-list")?;
+        ui.drag("id:videos", left, DragOptions::default())?;
+        ui.drag("id:videos", right, DragOptions::default())?;
+        assert!(position(ui.screen(), "id:chart-title").is_some());
+        if i == 0 {
+            ui.press("id:chart-title")?;
+            ui.wait_for("text:排行榜分区")?;
+            key(&mut ui, "back")?;
+            assert!(position(ui.screen(), "id:chart-title").is_some());
+            ui.press("id:chart-back")?;
+        } else {
+            key(&mut ui, "back")?;
+        }
+        assert!(selected(ui.screen(), "id:home-tab-1"));
+        ui.wait_for("id:bottom-nav")?;
+    }
+    assert!(widths.iter().all(|w| (*w - widths[0]).abs() <= 1.));
+    ui.drag("id:videos", left, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:home-tab-5"));
+    ui.drag("id:videos", right, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:home-tab-1"));
+    ui.wait_for("id:popular-entries")?;
+    ui.set_viewport(Size {
+        width: px(412.),
+        height: px(915.),
+    })?;
+    ui.press("id:search-open")?;
+    ui.wait_for("id:search-recent")?;
+    ui.wait_for("id:search-hot")?;
+    ui.wait_until("default hot tab", Duration::from_secs(3), |s| {
+        selected(s, "id:search-hot")
+    })?;
+    let bounds = ui.screen().layout("id:search-box")?.ok_or("search")?.bounds;
+    assert_eq!(bounds.size.width, px(412.));
+    assert_eq!(bounds.size.height, px(915.));
+    ui.type_text("id:search-input", "C++")?;
+    ui.press("id:search-clear")?;
+    assert!(ui.screen().id("id:search-clear").is_err());
+    ui.press("id:search-recent")?;
+    ui.drag("text:暂无搜索记录", left, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:search-hot"));
+    ui.send_host_event("giligili.key", json!("back"))?;
+    assert!(selected(ui.screen(), "id:home-tab-1"));
+
+    ui.press("id:nav-mine")?;
+    ui.wait_for("id:mine-downloads")?;
+    assert!(ui.screen().id("id:mine-account").is_err());
+    ui.press("id:mine-settings")?;
     ui.wait_for("id:settings")?;
-    assert!(ui.screen().id("id:settings-cat-0").is_err());
+    assert!(selected(ui.screen(), "id:settings-viewing"));
+    assert!(selected(ui.screen(), "id:settings-cat-0"));
     assert!(ui.shows("播放与画质"));
     let browse_hidden = ui
         .screen()
@@ -112,13 +209,12 @@ fn responsive_phone_overflow_sheet_shortwide_rail_tablet_two_pane_and_b12_hiding
         "Browse chrome should be invisible behind opaque Settings"
     );
 
-    // Back closes Settings cleanly.
     ui.send_host_event("giligili.key", json!("back"))?;
     ui.wait_until("settings closed", Duration::from_secs(2), |s| {
         s.id("id:settings").is_err()
     })?;
 
-    // 2. Rotate to Landscape Phone (ShortWide, 915x412, sw=412) -> switches to 56dp compact side rail.
+    ui.wait_for("id:mine-history")?;
     ui.set_viewport(Size {
         width: px(915.),
         height: px(412.),
@@ -126,127 +222,18 @@ fn responsive_phone_overflow_sheet_shortwide_rail_tablet_two_pane_and_b12_hiding
     ui.wait_for("id:side-rail")?;
     assert!(ui.screen().id("id:bottom-nav").is_err());
     assert!(ui.screen().id("id:rail-brand").is_err());
-    assert!(ui.screen().id("id:rail-search").is_ok());
-    assert!(ui.screen().id("id:rail-settings").is_ok());
-    assert!(ui.screen().id("id:search-open").is_err());
+    assert!(selected(ui.screen(), "id:nav-mine"));
+    ui.press("id:rail-home")?;
+    assert!(selected(ui.screen(), "id:home-tab-1"));
+    assert!(ui.screen().id("id:rail-search").is_err());
+    assert!(ui.screen().id("id:search-open").is_ok());
     assert!(!ui.shows("首页"));
     assert!(!ui.shows("设置"));
 
-    // 3. Resize to 50/50 Split-Screen Tablet (Medium, 640x800) -> 5-slot bottom bar (4 + 更多), zero duplicate Search, no Refresh, brand visible.
-    ui.set_viewport(Size {
-        width: px(640.),
-        height: px(800.),
-    })?;
-    ui.wait_for("id:bottom-nav")?;
-    assert!(ui.screen().id("id:rail-more").is_ok());
-    assert!(ui.screen().id("id:rail-search").is_err());
-    assert!(ui.screen().id("id:rail-settings").is_err());
-    assert!(ui.screen().id("id:search-open").is_ok());
-    assert!(ui.screen().id("id:refresh").is_err());
-    assert!(ui.shows("GiliGili"));
-
-    // 4. Resize to Landscape Tablet (Expanded, 1280x800) -> labeled side rail, no duplicate search, no top-bar Refresh.
-    ui.set_viewport(Size {
-        width: px(1280.),
-        height: px(800.),
-    })?;
-    ui.wait_for("id:side-rail")?;
-    assert!(ui.screen().id("id:rail-brand").is_ok());
-    assert!(ui.screen().id("id:rail-search").is_err());
-    assert!(ui.screen().id("id:search-open").is_ok());
-    assert!(ui.shows("搜索视频、番剧、UP主"));
-    assert!(!ui.shows("GiliGili"));
-    assert!(!ui.shows("首页"));
-    assert!(!ui.shows("设置"));
-    assert!(ui.screen().id("id:refresh").is_err());
-
-    // Opening Settings on Expanded Tablet uses 2-pane categorized layout.
-    ui.press("id:rail-settings")?;
-    ui.wait_for("id:settings-cat-0")?;
-    assert!(ui.screen().id("id:settings-cat-1").is_ok());
-    ui.press("id:settings-cat-1")?;
-    ui.wait_for("id:settings-navigation")?;
-    assert!(ui.screen().id("id:settings-density").is_ok());
-    Ok(())
-}
-
-#[test]
-#[ignore = "uses the public home and popular lists"]
-fn reordered_routes_keep_identity_and_hidden_tabs_leave_the_back_stack() -> Result<(), &'static str>
-{
-    let (_private, mut ui) = guest_platform(false, false, true)?;
-    expect(&mut ui, "id:video-card-0")?;
-    key(&mut ui, "up")?;
-    for _ in 0..7 {
-        key(&mut ui, "right")?;
-    }
-    // On Expanded Tablet with side rail, Search is in the rail and top-bar Refresh is removed.
-    assert!(ui.screen().id("id:refresh").is_err());
-    assert!(selected(ui.screen(), "id:home-tab-6"));
-    for (width, height, bottom, end_id) in [
-        (390., 780., true, "id:rail-more"),
-        (640., 800., true, "id:rail-more"),
-        (960., 540., false, "id:rail-settings"),
-    ] {
-        ui.set_viewport(Size {
-            width: px(width),
-            height: px(height),
-        })
-        .map_err(|_| "viewport")?;
-        expect(&mut ui, end_id)?;
-        let home = position(ui.screen(), "id:rail-home").ok_or("first rail button")?;
-        let end = position(ui.screen(), end_id).ok_or("last rail button")?;
-        assert_eq!(home.1 == end.1, bottom);
-    }
-    steps(&mut ui, &["down", "right"])?;
-    assert!(selected(ui.screen(), "id:video-card-1"));
-    edit(&mut ui)?;
-    steps(&mut ui, &["down", "ok", "down", "left"])?;
-    ui.wait_until("popular first", Duration::from_secs(3), |s| {
-        position(s, "id:nav-tab-1")
-            .zip(position(s, "id:nav-tab-0"))
-            .is_some_and(|(popular, recommended)| popular.1 < recommended.1)
-    })
-    .map_err(|_| "reorder tabs")?;
-    assert!(selected(ui.screen(), "id:nav-tab-1"));
-    steps(&mut ui, &["back", "down", "ok"])?;
-    expect(&mut ui, "id:nav-link-2-up")?;
-    ui.press("id:nav-link-2-up").map_err(|_| "move history")?;
-    ui.wait_until("history first", Duration::from_secs(3), |s| {
-        position(s, "id:nav-link-2")
-            .zip(position(s, "id:nav-link-1"))
-            .is_some_and(|(history, search)| history.1 < search.1)
-    })
-    .map_err(|_| "reorder rail")?;
-    steps(&mut ui, &["back", "back", "back"])?;
-    assert!(selected(ui.screen(), "id:video-card-1"));
-    ui.send_host_event("giligili.shortcut", json!("secondary-2"))
-        .map_err(|_| "shortcut")?;
-    expect(&mut ui, "id:history-heading")?;
+    ui.press("id:nav-mine")?;
+    ui.press("id:mine-history")?;
+    ui.wait_for("id:library-section-0")?;
     key(&mut ui, "back")?;
-    assert!(selected(ui.screen(), "id:video-card-1"));
-    edit(&mut ui)?;
-    steps(&mut ui, &["down", "ok", "down", "ok"])?;
-    expect(&mut ui, "text:已隐藏")?;
-    steps(&mut ui, &["back", "back", "back"])?;
-    expect(&mut ui, "id:video-card-0")?;
-    assert!(ui.screen().id("id:home-tab-0").is_err());
-    assert!(selected(ui.screen(), "id:home-tab-1"));
-    key(&mut ui, "left")?;
-    key(&mut ui, "down")?;
-    assert!(selected(ui.screen(), "id:rail-history"));
-    steps(&mut ui, &["ok", "back"])?;
-    assert!(selected(ui.screen(), "id:home-tab-1"));
-    assert!(ui.screen().id("id:home-tab-0").is_err());
-    edit(&mut ui)?;
-    steps(&mut ui, &["down", "ok", "pageDown", "ok"])?;
-    expect(&mut ui, "text:恢复默认首页栏目？")?;
-    key(&mut ui, "ok")?;
-    expect(&mut ui, "text:已隐藏")?;
-    steps(&mut ui, &["ok", "down", "ok"])?;
-    expect(&mut ui, "id:navigation-order")?;
-    steps(&mut ui, &["back", "back", "back"])?;
-    expect(&mut ui, "id:home-tab-0")?;
-    assert!(selected(ui.screen(), "id:home-tab-1"));
+    ui.wait_for("id:mine-history")?;
     Ok(())
 }

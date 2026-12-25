@@ -16,11 +16,17 @@ use app_core::{
     },
 };
 
-use media_core::source::LocalTracks;
+use media_core::source::{LocalMedia, LocalTracks, TrackVolume};
 use serde::Serialize;
 use url::Url;
 
 use crate::catalog;
+
+pub struct StreamOptions {
+    pub video: VideoQualityPreference,
+    pub audio: AudioQualityPreference,
+    pub codecs: Vec<Codec>,
+}
 
 pub struct Playback {
     clip: catalog::Clip,
@@ -48,6 +54,7 @@ pub struct Source {
     pub audio: Vec<String>,
     pub referer: String,
     pub quality: String,
+    volume: Option<TrackVolume>,
     pub access: PlaybackAccess,
     pub position: Duration,
 }
@@ -59,7 +66,15 @@ impl Source {
         )
     }
 
-    pub fn local(tracks: LocalTracks, position: Duration) -> Result<Self, RequestError> {
+    pub fn volume_gain(&self, balance: bool) -> f64 {
+        self.volume
+            .as_ref()
+            .filter(|_| balance)
+            .map_or(0., TrackVolume::gain)
+    }
+
+    pub fn local(media: LocalMedia, position: Duration) -> Result<Self, RequestError> {
+        let LocalMedia { tracks, volume } = media;
         let invalid = || RequestError::Unavailable("本地媒体轨道不可用。".into());
         let (parts, audio, audio_only) = match tracks {
             LocalTracks::Video { parts, audio } => (parts, audio, false),
@@ -98,6 +113,7 @@ impl Source {
             audio: audio.map(uri).transpose()?.into_iter().collect(),
             quality: if audio_only { "仅音频" } else { "离线" }.into(),
             referer: String::new(),
+            volume,
             access: PlaybackAccess::Full,
             position,
         })
@@ -109,23 +125,22 @@ impl Playback {
         app: &Application,
         detail: &catalog::Detail,
         clip: impl Into<catalog::Clip>,
-        codecs: &[Codec],
-        quality: VideoQualityPreference,
+        options: StreamOptions,
         restored: Option<Choices>,
     ) -> Result<Self, RequestError> {
+        let StreamOptions {
+            video,
+            audio,
+            codecs,
+        } = options;
         let bandwidth = app.online_playback();
         let clip = clip.into().resolve(app, detail)?;
         let mut catalog = detail.stream_catalog(app, &clip)?;
         catalog
             .video
             .retain(|track| track.codec.is_none_or(|c| codecs.contains(&c)));
-        let selected = catalog::selection(
-            &catalog,
-            quality,
-            AudioQualityPreference::Fixed(30280),
-            codecs,
-        )?;
-        let mut plan = Plan::new(&catalog, selected, codecs, quality, restored);
+        let selected = catalog::selection(&catalog, video, audio, &codecs)?;
+        let mut plan = Plan::new(&catalog, selected, &codecs, video, restored);
         let interactive = detail.video.interactive || clip.scene().is_some();
         if interactive {
             plan.audio_only = false;
@@ -141,7 +156,7 @@ impl Playback {
             plan,
             interactive,
             catalog,
-            codecs: codecs.to_vec(),
+            codecs,
             routes: Routes::default(),
             bandwidth,
         })
@@ -153,6 +168,30 @@ impl Playback {
 
     pub fn update(&mut self, phase: &media_core::playback::Phase) {
         self.bandwidth.update(phase);
+    }
+
+    pub fn cdn_sample(&self, detail: &catalog::Detail) -> Option<app_core::streams::CdnSample> {
+        if self.plan.audio_only || !detail.records_progress() || self.catalog.access.is_limited() {
+            return None;
+        }
+        let episode = match detail.series() {
+            Some(series) => Some(
+                crate::series::episode(&series.info, series.selected)
+                    .ok()?
+                    .playback(series.info.kind)?,
+            ),
+            None if detail.is_upload() => None,
+            None => return None,
+        };
+        let track = self.catalog.video.get(self.plan.tracks.video)?;
+        Some(app_core::streams::CdnSample {
+            bvid: detail.video.bvid.clone(),
+            cid: self.clip.cid(detail).ok()?,
+            episode,
+            title: detail.video.title.clone(),
+            quality: track.quality,
+            codec: track.codec,
+        })
     }
 
     pub fn quality_count(&self) -> usize {
@@ -180,6 +219,33 @@ impl Playback {
             .iter()
             .map(|track| track.label.clone())
             .collect()
+    }
+
+    pub fn community_target(&self, detail: &catalog::Detail) -> Option<crate::sponsor::Target> {
+        if self.interactive
+            || self.catalog.access.is_limited()
+            || detail.series().is_some()
+            || detail.local().is_some()
+        {
+            return None;
+        }
+        Some(crate::sponsor::Target {
+            bvid: detail.video.bvid.clone(),
+            cid: self.clip.cid(detail).ok()?,
+        })
+    }
+
+    pub fn set_community(
+        &mut self,
+        detail: &catalog::Detail,
+        target: &crate::sponsor::Target,
+        clips: Vec<app_core::segments::CommunitySegment>,
+    ) -> bool {
+        if self.community_target(detail).as_ref() != Some(target) {
+            return false;
+        }
+        self.segments.community = clips;
+        true
     }
 
     pub fn segments(&self) -> &Clips {
@@ -297,6 +363,7 @@ impl Playback {
             audio,
             quality,
             referer: media.referer,
+            volume: media.volume,
             access: self.catalog.access,
             position: self
                 .catalog
@@ -337,10 +404,40 @@ impl Playback {
 mod tests {
     use super::*;
 
+    fn local(tracks: LocalTracks, position: Duration) -> Result<Source, RequestError> {
+        Source::local(
+            LocalMedia {
+                tracks,
+                volume: None,
+            },
+            position,
+        )
+    }
+
+    #[test]
+    fn volume_balance_uses_track_peak_limits_and_can_be_disabled() {
+        let tracks = LocalTracks::Audio("/private/a".into());
+        let volume = TrackVolume {
+            measured_i: -20.,
+            measured_tp: -3.,
+            target_i: -14.,
+            target_tp: -1.,
+        };
+        let media = LocalMedia {
+            tracks,
+            volume: Some(volume),
+        };
+        let source = Source::local(media, Duration::ZERO).unwrap();
+        assert_eq!(source.volume_gain(true), 2.);
+        assert_eq!(source.volume_gain(false), 0.);
+        let unmeasured = local(LocalTracks::Audio("/private/a".into()), Duration::ZERO).unwrap();
+        assert_eq!(unmeasured.volume_gain(true), 0.);
+    }
+
     #[test]
     fn local_audio_preserves_the_track_kind_position_and_private_uri() {
         let tracks = LocalTracks::Audio("/private/独立 #音轨".into());
-        let source = Source::local(tracks, Duration::from_millis(7300)).unwrap();
+        let source = local(tracks, Duration::from_millis(7300)).unwrap();
         assert!(source.video.is_empty() && source.segments.is_empty());
         assert!(source.mode().audio_only());
         assert_eq!(
@@ -348,12 +445,12 @@ mod tests {
             ["file:///private/%E7%8B%AC%E7%AB%8B%20%23%E9%9F%B3%E8%BD%A8"]
         );
         assert_eq!(source.position.as_millis(), 7300);
-        assert!(Source::local(LocalTracks::Audio("file".into()), Duration::ZERO).is_err());
+        assert!(local(LocalTracks::Audio("file".into()), Duration::ZERO).is_err());
         let empty = LocalTracks::Video {
             parts: vec![],
             audio: Some("/private/a".into()),
         };
-        assert!(Source::local(empty, Duration::ZERO).is_err());
+        assert!(local(empty, Duration::ZERO).is_err());
     }
 
     #[test]
@@ -362,7 +459,7 @@ mod tests {
             parts: vec![("/private/视频 #2".into(), 0)],
             audio: Some("/private/a&b".into()),
         };
-        let source = Source::local(tracks, Duration::from_secs(16)).unwrap();
+        let source = local(tracks, Duration::from_secs(16)).unwrap();
         assert_eq!(source.audio, ["file:///private/a&b"]);
         assert_eq!(source.video, ["file:///private/%E8%A7%86%E9%A2%91%20%232"]);
         assert!(source.segments.is_empty());
@@ -376,7 +473,7 @@ mod tests {
             parts: parts.clone(),
             audio: None,
         };
-        let source = Source::local(tracks, Duration::ZERO).unwrap();
+        let source = local(tracks, Duration::ZERO).unwrap();
         assert!(source.video.is_empty());
         assert_eq!(source.segments.len(), 2);
         assert_eq!(source.segments[1].duration_ms, 5000);
@@ -384,6 +481,6 @@ mod tests {
             parts,
             audio: Some("/private/audio".into()),
         };
-        assert!(Source::local(mixed, Duration::ZERO).is_err());
+        assert!(local(mixed, Duration::ZERO).is_err());
     }
 }

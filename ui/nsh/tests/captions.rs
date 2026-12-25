@@ -37,7 +37,7 @@ fn press(ui: &mut Headless, id: &'static str) -> Result<(), &'static str> {
 #[ignore = "uses a public tutorial with one automatic Chinese subtitle track"]
 fn mute_policy_transcript_search_and_return() -> Result<(), &'static str> {
     let (_private, mut ui) = guest()?;
-    expect(&mut ui, "id:video-card-0")?;
+    expect(&mut ui, "id:rail-home")?;
     press(&mut ui, "id:rail-settings")?;
     open_setting(&mut ui, "id:settings-subtitles")?;
     expect(&mut ui, "text:默认字幕")?;
@@ -70,13 +70,14 @@ fn mute_policy_transcript_search_and_return() -> Result<(), &'static str> {
     .map_err(|_| "AI track absent or not selected when muted")?;
     press(&mut ui, "id:player-unmute")?;
     assert!(selecting(ui.screen(), false));
-    press(&mut ui, "id:player-captions")?;
+    press(&mut ui, "id:player-more")?;
+    press(&mut ui, "id:more-captions")?;
     expect(&mut ui, "text:字幕文本与搜索")?;
     for step in ["down", "down", "down", "ok"] {
         key(&mut ui, step)?;
     }
     expect(&mut ui, "id:transcript")?;
-    assert!(selecting(ui.screen(), true));
+    assert!(selecting(ui.screen(), false));
     let filter = "id:caption-filter";
     ui.type_text(filter, "G2").map_err(|_| "filter")?;
     ui.submit(filter).map_err(|_| "submit")?;
@@ -90,14 +91,14 @@ fn mute_policy_transcript_search_and_return() -> Result<(), &'static str> {
     ui.type_text(filter, "NoMatchingCue007")
         .map_err(|_| "empty filter")?;
     ui.submit(filter).map_err(|_| "empty submit")?;
-    expect(&mut ui, "text:没有匹配的字幕，换个词或清除筛选")?;
+    expect(&mut ui, "text:没有匹配的字幕")?;
     key(&mut ui, "ok")?;
     ui.wait_until("unfiltered", Duration::from_secs(3), |s| {
         s.texts().iter().any(|v| v.ends_with("跟随播放"))
     })
     .map_err(|_| "follow")?;
     key(&mut ui, "back")?;
-    expect(&mut ui, "id:player-exit-fullscreen")?;
+    assert_eq!(stage_size(&ui)?.width.0, 960.);
     assert!(ui.screen().id("id:transcript").is_err());
     assert_eq!(media_id(ui.screen()), Some(id));
     key(&mut ui, "back")?;

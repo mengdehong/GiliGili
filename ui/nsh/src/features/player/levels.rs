@@ -129,7 +129,7 @@ impl Player {
         }
     }
 
-    fn set_level(self, level: u16) {
+    pub(super) fn set_level(self, level: u16) {
         if self.levels.set_level(level) {
             self.mute_changed();
         }
@@ -156,10 +156,9 @@ impl Player {
     }
 
     pub(super) fn sound_labels(self) -> Vec<String> {
-        let silent = self.silent_untracked();
         self.sound_steps()
             .into_iter()
-            .map(|step| sound_step_label(step, silent))
+            .map(sound_step_label)
             .collect()
     }
 
@@ -208,9 +207,8 @@ fn build_sound_steps(
         .collect()
 }
 
-fn sound_step_label(step: SoundStep, silent: bool) -> String {
+fn sound_step_label(step: SoundStep) -> String {
     match step {
-        SoundStep::ToggleMute if silent => "取消静音".into(),
         SoundStep::ToggleMute => "静音".into(),
         SoundStep::ResetBrightness => "亮度恢复跟随系统".into(),
         SoundStep::Level(level) => Levels::label(level),
@@ -225,10 +223,9 @@ mod tests {
     fn sound_menu_places_explicit_mute_toggle_first() {
         let steps = build_sound_steps(false, [100, 90, 0]);
         assert_eq!(steps[0], SoundStep::ToggleMute);
-        assert_eq!(sound_step_label(steps[0], true), "取消静音");
-        assert_eq!(sound_step_label(steps[0], false), "静音");
+        assert_eq!(sound_step_label(steps[0]), "静音");
         assert_eq!(steps[1], SoundStep::Level(100));
-        assert_eq!(sound_step_label(steps[1], false), "100%  ·  原始音量");
+        assert_eq!(sound_step_label(steps[1]), "100%  ·  原始音量");
 
         let with_reset = build_sound_steps(true, [100]);
         assert_eq!(
@@ -239,7 +236,7 @@ mod tests {
                 SoundStep::Level(100)
             ]
         );
-        assert_eq!(sound_step_label(with_reset[1], false), "亮度恢复跟随系统");
+        assert_eq!(sound_step_label(with_reset[1]), "亮度恢复跟随系统");
     }
 
     #[test]

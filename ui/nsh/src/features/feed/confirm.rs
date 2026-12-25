@@ -38,6 +38,7 @@ impl Confirm {
                 || b.search.get()
                 || b.sheet.get().is_some()
                 || b.detail.current.get().is_some()
+                || b.gallery.visible()
                 || !b.shell.keys.get()
             {
                 self.cancel();

@@ -1,6 +1,7 @@
 //! Read-only columns and Opus posts. Turn the desktop parser's blocks into
 //! bounded paragraphs on the worker. No HTML or arbitrary URL reaches a webview.
 mod post;
+pub(crate) use post::social_card;
 pub use post::{PostCache, post_card};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -90,6 +91,14 @@ impl Source {
         }
     }
 
+    pub fn url(self) -> Url {
+        match self.kind {
+            Kind::Article(source) => source.url(),
+            Kind::Post(DetailTarget::Dynamic(id)) => id.url(),
+            Kind::Post(DetailTarget::Album(id)) => id.url(),
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self.kind {
             Kind::Article(ArticleSource::Read(_)) => "专栏",
@@ -109,12 +118,42 @@ impl Source {
     }
 }
 
+#[derive(Default, Clone, Copy)]
+pub struct Interactions {
+    identity: Identity,
+    dynamic: Option<DynamicId>,
+    source: Option<ArticleSource>,
+    likes: Option<app_core::article::Toggle>,
+    favorites: Option<app_core::article::Toggle>,
+}
+
+impl Interactions {
+    pub fn like_count(self) -> Option<u64> {
+        self.likes.and_then(|t| t.count)
+    }
+
+    pub fn actions(
+        self,
+    ) -> impl Iterator<Item = (app_core::article::ArticleUpdate, app_core::article::Toggle)> {
+        use app_core::article::ArticleUpdate;
+        self.dynamic
+            .zip(self.likes)
+            .map(|(id, t)| (ArticleUpdate::Like(!t.active, id), t))
+            .into_iter()
+            .chain(
+                self.source
+                    .zip(self.favorites)
+                    .map(|(id, t)| (ArticleUpdate::Favorite(!t.active, id), t)),
+            )
+    }
+}
+
 pub struct Document {
     pub source: Source,
     pub title: String,
     pub author: Option<Person>,
     pub published: Option<String>,
-    pub likes: Option<u64>,
+    pub interactions: std::sync::Mutex<Interactions>,
     pub comments: Option<u64>,
     pub topic: Option<Topic>,
     pub body: Body,
@@ -129,8 +168,11 @@ pub struct Body {
 }
 
 pub enum Block {
+    Repost(Vec<Block>),
+    Tag(String),
     Paragraph(TextKind, Vec<Run>),
     Image(usize),
+    Album(std::ops::Range<usize>),
     Media {
         reference: usize,
         cover: Option<String>,
@@ -150,14 +192,56 @@ pub struct Reference {
     pub target: Target,
 }
 
+impl Document {
+    pub fn interaction_state(&self) -> Interactions {
+        *self.interactions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn update(
+        &self,
+        app: &Application,
+        action: app_core::article::ArticleUpdate,
+    ) -> Result<(), RequestError> {
+        let current = self.interaction_state();
+        let (session, buvid) = app.selected_session(Purpose::Main)?;
+        let session = session.ok_or_else(|| RequestError::SignIn("登录主账号后可互动".into()))?;
+        if current.identity != Identity::Saved(session.account().mid)
+            || !current.actions().any(|(update, _)| update == action)
+        {
+            return Err(RequestError::Unavailable(
+                "账号或互动状态已变化，请重新打开内容".into(),
+            ));
+        }
+        action.submit(app, &session, &session.cookie_header(buvid.as_ref()))?;
+        let mut state = self.interactions.lock().unwrap_or_else(|e| e.into_inner());
+        let stat = match action {
+            app_core::article::ArticleUpdate::Like(..) => &mut state.likes,
+            app_core::article::ArticleUpdate::Favorite(..) => &mut state.favorites,
+        };
+        if let Some(toggle) = stat {
+            toggle.toggle();
+        }
+        Ok(())
+    }
+}
+
 pub fn read(app: &Application, source: Source) -> Result<Arc<Document>, RequestError> {
+    read_filtered(app, source, &Default::default())
+}
+
+pub fn read_filtered(
+    app: &Application,
+    source: Source,
+    filters: &app_core::dynamics::Filters,
+) -> Result<Arc<Document>, RequestError> {
     let account = app.playback_account_for(Purpose::Main)?;
     let identity = account.uid.map_or(Identity::Guest, Identity::Saved);
     let cookie = account.cookie.as_ref();
     let article = match source.kind {
         Kind::Article(article) => app.articles().article(article, cookie)?,
         Kind::Post(target) => {
-            let post = app.dynamic_feed().dynamic_detail(target, cookie)?;
+            let mut post = app.dynamic_feed().dynamic_detail(target, cookie)?;
+            crate::social::apply_cards(filters, &mut post);
             app.verify_reader(Purpose::Main, identity)?;
             return post::document(source, post, identity).map(Arc::new);
         }
@@ -175,7 +259,14 @@ pub fn read(app: &Application, source: Source) -> Result<Arc<Document>, RequestE
         author: article.author,
         published: article.published,
         comments: article.comments,
-        likes: article.likes.and_then(|t| t.count),
+        interactions: Interactions {
+            identity,
+            dynamic: article.dynamic,
+            source: Some(article.source),
+            likes: article.likes,
+            favorites: article.favorites,
+        }
+        .into(),
         topic,
         body,
     }))
@@ -195,6 +286,10 @@ fn target(span: &mut ArticleSpan) -> Option<Target> {
 
 impl Body {
     fn prepare(blocks: Vec<ArticleBlock>) -> Result<Self, RequestError> {
+        Self::from_blocks(blocks, false)
+    }
+
+    fn from_blocks(blocks: Vec<ArticleBlock>, group_photos: bool) -> Result<Self, RequestError> {
         if blocks.len() > MAX_BLOCKS {
             return Err(unavailable());
         }
@@ -207,7 +302,14 @@ impl Body {
                 ArticleBlock::Image(image) => {
                     if let Some(url) = image_source(&image.still) {
                         bytes += url.len();
-                        doc.blocks.push(Block::Image(doc.images.len()));
+                        let i = doc.images.len();
+                        match doc.blocks.last_mut() {
+                            Some(last @ Block::Image(_)) if group_photos => {
+                                *last = Block::Album(i - 1..i + 1)
+                            }
+                            Some(Block::Album(range)) => range.end = i + 1,
+                            _ => doc.blocks.push(Block::Image(i)),
+                        }
                         doc.images.push(Image {
                             url,
                             size: image.size.filter(|(w, h)| *w > 0 && *h > 0),

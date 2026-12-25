@@ -1,35 +1,184 @@
-//! Toolbar, side rail, and adaptive bottom bar driven by [`crate::policy::UiContext`].
-//!
-//! Navigation order shares stable page identities with Settings. TV and Tablet
-//! rails display icons + short labels; Portrait Phone caps the bottom bar at 5
-//! slots (`4 primary + 更多` Bottom Sheet) so all enabled destinations stay reachable.
 use super::*;
-use crate::{
-    kit::{
-        focus::{focus_chrome, nav_icon_pill, shows_focus},
-        sheet::{SheetConfig, adaptive_sheet, sheet_key, sheet_row},
-        tabs::{ScrollableTabs, TabItem},
-    },
-    tokens::{self, ControlScale, TypeScale},
+use crate::kit::{
+    navigation::{RailItem, RailPlacement, Reselect, destinations},
+    tabs::{ScrollableTabs, TabItem},
 };
 use mobile_client::preferences::navigation::Navigation;
 use ui_model::navigation::NavigationLayout;
 
+#[derive(Clone, Copy)]
+enum RailOwner {
+    Browse,
+    Detail,
+    Page(PageRail),
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::features) struct PageRail {
+    browser: Option<Stored<Browser>>,
+    active: Primary,
+    focus: Signal<Option<Primary>>,
+    busy: Memo<bool>,
+}
+
+impl PageRail {
+    pub(in crate::features) fn new(
+        browser: Option<Browser>,
+        active: Primary,
+        busy: impl Fn() -> bool + 'static,
+    ) -> Self {
+        let browser = browser.filter(|b| b.shell.family == UiFamily::LargeScreen);
+        let focus = signal(None);
+        if let Some(b) = browser {
+            effect(move || {
+                if !b.shell.keys.get() {
+                    focus.set(None);
+                }
+            });
+        }
+        Self {
+            browser: browser.map(stored),
+            active,
+            focus,
+            busy: computed(busy),
+        }
+    }
+
+    pub(in crate::features) fn open_history(self) {
+        let Some(browser) = self.browser else { return };
+        let browser = browser.get();
+        browser.sheet.set(None);
+        browser.go(Browse::History(String::new()));
+    }
+
+    pub(in crate::features) fn open_space(
+        self,
+        uid: std::num::NonZeroU64,
+        section: mobile_client::creator::Section,
+    ) {
+        use mobile_client::creator::{Query, Shelf};
+        let Some(browser) = self.browser else { return };
+        let browser = browser.get();
+        browser.sheet.set(None);
+        browser.go(Browse::Creator(Query::mine(uid, Shelf::Account(section))));
+    }
+
+    pub(in crate::features) fn content_width(self, ctx: UiContext) -> f32 {
+        ctx.content_width()
+            - if self.browser.is_some() {
+                ctx.rail_width()
+            } else {
+                0.
+            }
+    }
+
+    pub(in crate::features) fn body(
+        self,
+        ctx: Memo<UiContext>,
+        content: View,
+        covered: impl Fn() -> bool + Copy + 'static,
+    ) -> View {
+        let Some(b) = self.browser.map(|browser| browser.get()) else {
+            return content.pl(move || px(ctx.get().overscan_padding().left));
+        };
+        crate::kit::navigation::workspace_body(
+            b.workspace_rail(RailOwner::Page(self), covered),
+            content,
+        )
+    }
+
+    pub(in crate::features) fn focused(self) -> bool {
+        self.focus.get().is_some()
+    }
+
+    pub(in crate::features) fn key(self, key: &str, at_back: bool) -> bool {
+        let Some(b) = self.browser.map(|browser| browser.get()) else {
+            return false;
+        };
+        let key = if key == "left" && at_back && !self.focused() {
+            "rail"
+        } else {
+            key
+        };
+        b.rail_key(key, self.focus, self.active, |item| self.select(item))
+    }
+
+    pub(in crate::features) fn select(self, item: Primary) {
+        let Some(b) = self.browser.map(|browser| browser.get()) else {
+            return;
+        };
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.focus.set(None);
+        if matches!(self.active, Primary::Settings | Primary::Notifications) && item == self.active
+        {
+            return;
+        }
+        if self.active == Primary::Search {
+            b.search.set(false);
+            dismiss_keyboard();
+            b.select_rail(item);
+            return;
+        }
+        b.sheet.set(None);
+        if b.route.with_untracked(|r| destination(r, b.shell.family)) != item {
+            b.select_rail(item);
+        } else {
+            b.focus.set(Focus::Rail(item));
+        }
+    }
+}
+
 #[derive(PartialEq, Eq)]
 pub(super) struct Chrome {
     pub(super) start: Home,
+    pub(super) home: Home,
     pub(super) layout: NavigationLayout,
     pub(super) primary: Vec<Primary>,
-    pub(super) tabs: Vec<Home>,
+    pub(super) tabs: Vec<Tab>,
 }
 
 impl Chrome {
-    pub(super) fn new(prefs: &Navigation, supported: impl Fn(Primary) -> bool) -> Self {
-        let tabs: Vec<_> = prefs.tabs().collect();
+    pub(super) fn new(
+        prefs: &Navigation,
+        family: UiFamily,
+        supported: impl Fn(Primary) -> bool,
+    ) -> Self {
+        let desktop = family == UiFamily::LargeScreen;
+        let (tabs, primary) = if desktop {
+            (
+                prefs.tabs().map(Tab::Feed).collect(),
+                prefs
+                    .primary()
+                    .filter(|&item| {
+                        !matches!(
+                            item,
+                            Primary::Account
+                                | Primary::Downloads
+                                | Primary::History
+                                | Primary::Settings
+                        ) && supported(item)
+                    })
+                    .chain([Primary::Notifications, Primary::Settings, Primary::Mine])
+                    .collect(),
+            )
+        } else {
+            (
+                PHONE_TABS.to_vec(),
+                vec![Primary::Home, Primary::Social, Primary::Mine],
+            )
+        };
+        let start = if !desktop && CHARTS.contains(&prefs.home_start) {
+            Home::Popular
+        } else {
+            prefs.home_start
+        };
         Self {
-            start: prefs.home_start,
+            start,
+            home: if desktop { prefs.home_tab() } else { start },
             layout: prefs.layout,
-            primary: prefs.primary().filter(|&item| supported(item)).collect(),
+            primary,
             tabs,
         }
     }
@@ -38,119 +187,47 @@ impl Chrome {
         ctx.uses_bottom_nav(self.layout, self.primary.len())
     }
 
+    #[cfg(test)]
     pub(super) fn uses_rail(&self, ctx: crate::policy::UiContext) -> bool {
         ctx.uses_side_rail(self.layout, self.primary.len())
     }
 
-    pub(super) fn search_in_rail(&self, ctx: crate::policy::UiContext) -> bool {
-        self.uses_rail(ctx) && ctx.rail_includes_search() && self.primary.contains(&Primary::Search)
-    }
-
-    pub(super) fn shows_rail_brand(&self, ctx: crate::policy::UiContext) -> bool {
-        self.uses_rail(ctx) && !ctx.is_phone()
-    }
-
-    /// Split enabled destinations into directly visible items and overflow items
-    /// placed into `"更多"`.
-    ///
-    /// On bottom-nav layouts (Phone AND Split-Screen / Medium Tablet), excludes
-    /// `Primary::Search` when `!ctx.bottom_nav_includes_search()` so Search lives
-    /// once in the top-right header, and caps the bar at 5 slots (`4 direct + 更多`).
-    pub(super) fn split_primary(
-        &self,
-        ctx: crate::policy::UiContext,
-        horizontal: bool,
-    ) -> (Vec<Primary>, Vec<Primary>) {
-        if horizontal {
-            let candidates: Vec<Primary> = self
-                .primary
-                .iter()
-                .copied()
-                .filter(|&item| ctx.bottom_nav_includes_search() || item != Primary::Search)
-                .collect();
-            if ctx.bottom_nav_overflows(candidates.len()) {
-                let direct = ctx
-                    .bottom_nav_direct_slots(candidates.len())
-                    .min(candidates.len());
-                let (left, right) = candidates.split_at(direct);
-                (left.to_vec(), right.to_vec())
-            } else {
-                (candidates, Vec::new())
-            }
-        } else {
-            let items = self
-                .primary
-                .iter()
-                .copied()
-                .filter(|&item| ctx.rail_includes_search() || item != Primary::Search)
-                .collect();
-            (items, Vec::new())
-        }
-    }
-
     /// Group side-rail destinations into Primary Browse (top) and System Utilities
     /// (bottom), preserving user order within each group.
-    pub(super) fn side_rail_groups(
-        &self,
-        ctx: crate::policy::UiContext,
-    ) -> (Vec<Primary>, Vec<Primary>) {
-        let include_search = ctx.rail_includes_search();
-        let mut browse = Vec::new();
-        let mut utility = Vec::new();
-        for &item in &self.primary {
-            if item == Primary::Search && !include_search {
-                continue;
-            }
-            if matches!(
-                item,
-                Primary::Downloads | Primary::Account | Primary::Settings
-            ) {
-                utility.push(item);
-            } else {
-                browse.push(item);
-            }
+    pub(super) fn side_rail_groups(&self) -> (Vec<Primary>, Vec<Primary>) {
+        let mut split = self.primary.len();
+        while split > 0
+            && matches!(
+                self.primary[split - 1],
+                Primary::Downloads | Primary::Notifications | Primary::Settings | Primary::Mine
+            )
+        {
+            split -= 1;
         }
-        (browse, utility)
+        let (browse, utility) = self.primary.split_at(split);
+        (browse.to_vec(), utility.to_vec())
     }
 
     pub(super) fn focus(&self, ctx: crate::policy::UiContext, item: Primary) -> Focus {
-        let horizontal = self.uses_bottom(ctx);
-        let search_excluded = if horizontal {
-            !ctx.bottom_nav_includes_search()
-        } else {
-            !ctx.rail_includes_search()
-        };
-        if search_excluded && item == Primary::Search {
+        if item == Primary::Search {
             return Focus::Tool(SEARCH_TOOL);
         }
-        let (direct, overflow) = self.split_primary(ctx, horizontal);
-        if direct.contains(&item) {
-            Focus::Rail(item)
-        } else if overflow.contains(&item) {
-            Focus::NavMore
+        let item = primary(ctx, item);
+        Focus::Rail(if self.primary.contains(&item) {
+            item
         } else {
-            Focus::Rail(Primary::Home)
-        }
+            Primary::Home
+        })
     }
 
     pub(super) fn adjacent(
         &self,
-        ctx: crate::policy::UiContext,
+        _ctx: crate::policy::UiContext,
         current: Focus,
         forward: bool,
     ) -> Focus {
-        let horizontal = self.uses_bottom(ctx);
-        let slots: Vec<Focus> = if horizontal {
-            let (direct, overflow) = self.split_primary(ctx, true);
-            let mut list: Vec<Focus> = direct.into_iter().map(Focus::Rail).collect();
-            if !overflow.is_empty() {
-                list.push(Focus::NavMore);
-            }
-            list
-        } else {
-            let (browse, utility) = self.side_rail_groups(ctx);
-            browse.into_iter().chain(utility).map(Focus::Rail).collect()
-        };
+        let (browse, utility) = self.side_rail_groups();
+        let slots: Vec<_> = browse.into_iter().chain(utility).map(Focus::Rail).collect();
         let Some(index) = slots.iter().position(|&slot| slot == current) else {
             return slots.first().copied().unwrap_or(Focus::Rail(Primary::Home));
         };
@@ -162,20 +239,54 @@ impl Chrome {
         slots.get(next).copied().unwrap_or(current)
     }
 
+    pub(super) fn primary_tab(&self, tab: Tab) -> Tab {
+        if self.tabs.contains(&Tab::Live) {
+            tab.primary()
+        } else {
+            tab
+        }
+    }
+
     fn visible(&self, route: &Browse) -> bool {
-        route.tab().is_none_or(|tab| self.tabs.contains(&tab))
+        if !self.tabs.contains(&Tab::Live)
+            && let Some(item) = route.tab().and_then(Primary::channel)
+        {
+            return self.primary.contains(&item);
+        }
+        route
+            .tab()
+            .map(Tab::Feed)
+            .is_none_or(|tab| self.tabs.contains(&self.primary_tab(tab)))
     }
 }
 
-pub(super) fn tool(tab: Home) -> usize {
-    tab as usize
+pub(super) fn tool(tab: Tab) -> usize {
+    match tab {
+        Tab::Feed(home) => home as usize,
+        Tab::Live => LIVE_TOOL,
+    }
 }
 
-pub(super) fn destination(route: &Browse) -> Primary {
+fn primary(ctx: UiContext, item: Primary) -> Primary {
+    match item {
+        Primary::History => Primary::Mine,
+        Primary::Live if ctx.family() == UiFamily::Phone => Primary::Home,
+        _ => item,
+    }
+}
+
+pub(super) fn destination(route: &Browse, family: UiFamily) -> Primary {
+    if family == UiFamily::LargeScreen
+        && let Some(item) = route.tab().and_then(Primary::channel)
+    {
+        return item;
+    }
     match route {
+        Browse::Mine => Primary::Mine,
+        Browse::Creator(q) if q.mine => Primary::Mine,
         Browse::Home(_) | Browse::Channel(_) => Primary::Home,
         Browse::Search(_) | Browse::Creator(_) => Primary::Search,
-        Browse::History(_) | Browse::Library(..) | Browse::Saved(_) => Primary::History,
+        Browse::History(_) | Browse::Library(..) => Primary::History,
         Browse::Live(..) => Primary::Live,
         Browse::Social(_) => Primary::Social,
     }
@@ -187,9 +298,13 @@ pub(super) fn short_label(item: Primary) -> &'static str {
         Primary::Search => "搜索",
         Primary::History => "历史",
         Primary::Live => "直播",
+        Primary::Anime => "番剧",
+        Primary::Film => "影视",
         Primary::Social => "动态",
+        Primary::Mine => "我的",
         Primary::Downloads => "离线",
         Primary::Account => "账号",
+        Primary::Notifications => "消息",
         Primary::Settings => "设置",
     }
 }
@@ -199,33 +314,130 @@ pub(super) fn rail_icon(item: Primary) -> (&'static str, &'static str) {
         Primary::Home => (HOME, "rail-home"),
         Primary::Search => (SEARCH, "rail-search"),
         Primary::History => (HISTORY, "rail-history"),
-        Primary::Live => (LIVE, "rail-live"),
-        Primary::Social => (SOCIAL, "rail-social"),
+        Primary::Live => (BROADCAST, "rail-live"),
+        Primary::Anime => (ANIME, "rail-anime"),
+        Primary::Film => (FILM, "rail-film"),
+        Primary::Social => (ACTIVITY, "rail-social"),
+        Primary::Mine => (PROFILE, "nav-mine"),
         Primary::Downloads => (DOWNLOAD, "rail-downloads"),
         Primary::Account => (PROFILE, "rail-account"),
+        Primary::Notifications => (BELL, "rail-notifications"),
         Primary::Settings => (SETTINGS, "rail-settings"),
     }
 }
 
+fn double_tap<T: Copy + Eq + 'static>() -> impl Fn(T) -> bool + Copy {
+    use std::time::{Duration, Instant};
+    let last = stored(None::<(T, Instant)>);
+    move |item| {
+        let now = Instant::now();
+        if last.get().is_some_and(|(previous, at)| {
+            previous == item && now.duration_since(at) <= Duration::from_millis(350)
+        }) {
+            last.replace(None);
+            true
+        } else {
+            last.replace(Some((item, now)));
+            false
+        }
+    }
+}
+
 impl Browser {
+    pub(super) fn step_focus(self, current: Focus, next: Focus) {
+        if matches!(next, Focus::Rail(_)) && !matches!(current, Focus::Rail(_)) {
+            self.rail_origin.replace(current);
+        }
+        self.focus.set(next);
+    }
+
+    pub(super) fn dismiss_tv_rail(self) -> bool {
+        if !self.shell.tv || !matches!(self.focus.get_untracked(), Focus::Rail(_)) {
+            return false;
+        }
+        let target = match self.rail_origin.get() {
+            Focus::Card(i) => Focus::Card(i.min(self.count.get_untracked().saturating_sub(1))),
+            other => other,
+        };
+        self.focus.set(target);
+        true
+    }
+
+    pub(super) fn grid_top(self) {
+        if self.away.get_untracked() || self.shell.tv {
+            self.focus.set(Focus::Card(0));
+            self.anchor.replace(0);
+            self.list.scroll_to_offset(px(0.), !reduce_motion());
+        }
+    }
+
+    pub(super) fn grid_tab_press(
+        self,
+        selected: impl Fn() -> usize + Copy + 'static,
+        activate: impl Fn(usize) + Copy + 'static,
+    ) -> impl Fn(usize) + Copy {
+        let double = double_tap();
+        move |index| {
+            self.shell.note_touch_input();
+            if self.shell.policy_untracked().is_tablet() && selected() == index {
+                if double(index) {
+                    self.grid_top();
+                }
+            } else {
+                activate(index);
+            }
+        }
+    }
+
+    fn rail_action(self, item: Primary) -> Reselect {
+        let current = self.route.with(|route| {
+            destination(route, self.shell.family) == item
+                && (matches!(route, Browse::Mine)
+                    || matches!(
+                        route,
+                        Browse::Home(_) | Browse::Channel(_) | Browse::Live(..)
+                    )
+                    || social::timeline(route))
+        });
+        if !current {
+            Reselect::Open
+        } else if self.away.get() {
+            Reselect::Top
+        } else if self.loading.get() {
+            Reselect::Loading
+        } else {
+            Reselect::Refresh
+        }
+    }
+
     pub(super) fn reconcile_navigation(self, nav: &Chrome) {
         if !self.route.with_untracked(|r| nav.visible(r)) {
-            self.home(nav.start);
+            self.home(Tab::Feed(nav.home));
         }
         self.tabs.with(|tabs| {
-            tabs.saved.retain(|saved| nav.visible(&saved.route));
-            if !nav.tabs.contains(&tabs.active) {
-                tabs.active = nav.start;
+            tabs.retain(|r| nav.visible(r));
+            if !nav
+                .tabs
+                .contains(&nav.primary_tab(Tab::Feed(tabs.last_feed)))
+            {
+                tabs.last_feed = nav.home;
+            }
+            if !nav.tabs.contains(&nav.primary_tab(tabs.active)) {
+                tabs.active = Tab::Feed(nav.home);
             }
         });
-        self.previous
-            .with(|stack| stack.retain(|origin| nav.visible(&origin.grid.route)));
+        for pages in [self.previous, self.forward] {
+            pages.with(|stack| stack.retain(|origin| nav.visible(&origin.grid.route)));
+        }
         match self.focus.get_untracked() {
             Focus::Rail(item) if !nav.primary.contains(&item) => {
                 self.focus.set(Focus::Rail(Primary::Home))
             }
             Focus::Tool(id) if id < SEARCH_TOOL && !nav.tabs.iter().any(|&t| tool(t) == id) => {
-                let tab = self.route.with_untracked(Browse::tab).unwrap_or(nav.start);
+                let tab = self
+                    .route
+                    .with_untracked(Tab::of)
+                    .unwrap_or(Tab::Feed(nav.home));
                 self.focus.set(Focus::Tool(tool(tab)));
             }
             _ => {}
@@ -233,10 +445,59 @@ impl Browser {
     }
 
     pub(super) fn select_rail(self, item: Primary) {
+        if self.shell.tv {
+            if item == Primary::Mine && self.route.get_untracked() == Browse::Mine {
+                return self.select_mine_section(0);
+            }
+            if self.rail_action(item) != Reselect::Open {
+                return self.grid_top();
+            }
+        }
         match item {
-            Primary::Home => self.home(self.tabs.with(|tabs| tabs.active)),
+            Primary::Mine if self.shell.policy_untracked().is_tablet() => self.enter_mine(),
+            Primary::Mine => self.go(Browse::Mine),
+            Primary::Home if self.shell.family == UiFamily::Phone => {
+                self.home(self.tabs.with(|tabs| tabs.active))
+            }
+            Primary::Home | Primary::Anime | Primary::Film => {
+                let current = self.route.get_untracked();
+                let route = if destination(&current, self.shell.family) == item {
+                    current
+                } else {
+                    let home = self.chrome.with_untracked(|c| c.home);
+                    let fixed = if self.shell.policy_untracked().is_tablet() {
+                        item.section().and_then(|tab| {
+                            self.shell
+                                .preferences
+                                .with_untracked(|p| channels::start(tab, &p.navigation))
+                        })
+                    } else {
+                        None
+                    };
+                    fixed.unwrap_or_else(|| self.tabs.with(|tabs| tabs.restore_section(item, home)))
+                };
+                self.go(route)
+            }
             Primary::Search => self.search.set(true),
             Primary::History => self.go(Browse::History(String::new())),
+            Primary::Live if self.shell.policy_untracked().is_tablet() => {
+                if !matches!(self.route.get_untracked(), Browse::Live(..)) {
+                    let tab = self
+                        .shell
+                        .preferences
+                        .with_untracked(|p| p.navigation.live_start)
+                        .or_else(|| {
+                            self.previous.with(|stack| {
+                                stack.iter().find_map(|page| match page.grid.route {
+                                    Browse::Live(section, _) => Some(section.tab()),
+                                    _ => None,
+                                })
+                            })
+                        })
+                        .unwrap_or_default();
+                    self.go(channels::live_route(self, tab));
+                }
+            }
             Primary::Live if matches!(self.route.get_untracked(), Browse::Live(..)) => {
                 self.sheet.set(Some(Sheet::Areas))
             }
@@ -244,337 +505,219 @@ impl Browser {
                 mobile_client::live::Browse::Hot,
                 "热门".into(),
             )),
-            Primary::Social => self.go(Browse::Social(mobile_client::social::Query::topics(""))),
+            Primary::Social => self.social_page(),
             Primary::Downloads => self.sheet.set(Some(Sheet::Downloads)),
             Primary::Account => self.sheet.set(Some(Sheet::Account)),
+            Primary::Notifications => self.sheet.set(Some(Sheet::Notifications)),
             Primary::Settings => self.sheet.set(Some(Sheet::Settings)),
         }
     }
 
-    pub(super) fn rail(self, horizontal: bool) -> View {
-        let ctx = self.shell.ui_ctx;
-        let nav = self.chrome.get();
-        let policy = ctx.get();
-        let (direct, overflow) = nav.split_primary(policy, horizontal);
-        let has_overflow = !overflow.is_empty();
-
-        if horizontal {
-            let overflow_stored = stored(overflow);
-            let more_active = move || {
-                let active_dest = self.route.with(destination);
-                overflow_stored.with(|list| list.contains(&active_dest))
-            };
-            let more_focused = move || self.focused(Focus::NavMore);
-            let more_button = move || {
-                view()
-                    .test_id("rail-more")
-                    .flex_1()
-                    .h(move || px(ctx.get().bottom_nav_height() - 4.))
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(3.))
-                    .role(AccessibilityRole::Button)
-                    .label("更多导航入口")
-                    .accessibility_state(move || {
-                        selection(shows_focus(ctx.get(), more_focused()) || more_active())
-                    })
-                    .active(|s| s.opacity(0.76))
-                    .on_press(move || {
-                        self.shell.note_touch_input();
-                        self.sheet.set(Some(Sheet::NavMore));
-                    })
-                    .child(nav_icon_pill(ctx, more_active, more_focused).child(dynamic(
-                        move || {
-                            let size = ControlScale::for_distance(ctx.get().distance).icon;
-                            icon(tokens::icons::MORE_HORIZ, size, move || {
-                                let is_focused = shows_focus(ctx.get(), more_focused());
-                                rgb(if is_focused || more_active() {
-                                    tokens::ACCENT
-                                } else {
-                                    tokens::MUTED
-                                })
-                            })
-                        },
-                    )))
-                    .child(
-                        text("更多")
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(move || {
-                                let is_focused = shows_focus(ctx.get(), more_focused());
-                                rgb(if is_focused || more_active() {
-                                    tokens::ACCENT
-                                } else {
-                                    tokens::MUTED
-                                })
-                            })
-                            .number_of_lines(1),
-                    )
-            };
-
-            return view()
-                .test_id("bottom-nav")
-                .bg(rgb(tokens::CHROME))
-                .flex_none()
-                .w_full()
-                .border_t_1()
-                .border_color(tokens::hairline())
-                .pb(move || px(ctx.get().overscan_padding().bottom))
-                .pl(move || px(ctx.get().overscan_padding().left + tokens::space::XS))
-                .pr(move || px(ctx.get().overscan_padding().right + tokens::space::XS))
-                .child(
-                    view()
-                        .flex_row()
-                        .w_full()
-                        .h(move || px(ctx.get().bottom_nav_height()))
-                        .items_center()
-                        .justify_center()
-                        .gap(px(tokens::space::XS))
-                        .children(direct.into_iter().map(move |item| {
-                            let (glyph, id) = rail_icon(item);
-                            let focused = move || self.focused(Focus::Rail(item));
-                            let active =
-                                move || self.route.with(|route| destination(route) == item);
-                            view()
-                                .test_id(id)
-                                .flex_1()
-                                .h(move || px(ctx.get().bottom_nav_height() - 4.))
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .gap(px(3.))
-                                .role(AccessibilityRole::Button)
-                                .label(item.label())
-                                .accessibility_state(move || {
-                                    selection(shows_focus(ctx.get(), focused()) || active())
-                                })
-                                .active(|s| s.opacity(0.76))
-                                .on_press(move || {
-                                    self.shell.note_touch_input();
-                                    self.select_rail(item);
-                                })
-                                .child(nav_icon_pill(ctx, active, focused).child(dynamic(
-                                    move || {
-                                        let size =
-                                            ControlScale::for_distance(ctx.get().distance).icon;
-                                        icon(glyph, size, move || {
-                                            let is_focused = shows_focus(ctx.get(), focused());
-                                            rgb(if is_focused || active() {
-                                                tokens::ACCENT
-                                            } else {
-                                                tokens::MUTED
-                                            })
-                                        })
-                                    },
-                                )))
-                                .child(
-                                    text(short_label(item))
-                                        .text_size(px(10.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(move || {
-                                            let is_focused = shows_focus(ctx.get(), focused());
-                                            rgb(if is_focused || active() {
-                                                tokens::ACCENT
-                                            } else {
-                                                tokens::MUTED
-                                            })
-                                        })
-                                        .number_of_lines(1),
-                                )
-                        }))
-                        .children(has_overflow.then(more_button)),
-                );
-        }
-
-        let (browse_items, utility_items) = nav.side_rail_groups(policy);
-        let has_groups = !browse_items.is_empty() && !utility_items.is_empty();
-        let show_brand = nav.shows_rail_brand(policy);
-        let count = (browse_items.len() + utility_items.len()).max(1) as f32;
-        let intra_gaps =
-            browse_items.len().saturating_sub(1) + utility_items.len().saturating_sub(1);
-        let measured = signal(None::<f32>);
-        let item_size = move || {
-            let p = ctx.get();
-            let room = measured
-                .get()
-                .unwrap_or_else(|| (p.content_height() - p.top_bar_height()).max(120.));
-            let target = if p.is_tv() { 48. } else { 40. };
-            let brand_slot = if show_brand {
-                if p.is_tv() { 44. } else { 40. }
-            } else {
-                0.
-            };
-            let v_pad = if p.is_tv() { 22. } else { 18. };
-            let group_spacer = if has_groups {
-                if p.is_tv() { 10. } else { 8. }
-            } else {
-                0.
-            };
-            let gaps = intra_gaps as f32 * 4.;
-            ((room - brand_slot - v_pad - group_spacer - gaps) / count).clamp(32., target)
-        };
-        let render_item = move |item: Primary| {
-            let (glyph, id) = rail_icon(item);
-            let focused = move || self.focused(Focus::Rail(item));
-            let active = move || self.route.with(|route| destination(route) == item);
-            let base = view()
-                .test_id(id)
-                .w(move || px(if ctx.get().is_tv() { 48. } else { 40. }))
-                .h(move || px(item_size()))
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .role(AccessibilityRole::Button)
-                .label(item.label())
-                .accessibility_state(move || {
-                    selection(shows_focus(ctx.get(), focused()) || active())
-                })
-                .on_press(move || {
-                    self.shell.note_touch_input();
-                    self.select_rail(item);
-                })
-                .child(dynamic(move || {
-                    let size = if ctx.get().is_tv() { 24. } else { 22. };
-                    icon(glyph, size, move || {
-                        let is_focused = shows_focus(ctx.get(), focused());
-                        rgb(if is_focused || active() {
-                            tokens::ACCENT
-                        } else {
-                            tokens::MUTED
-                        })
-                    })
-                }));
-            focus_chrome(base, ctx, focused, active, tokens::radius::LG)
-        };
-
-        view()
-            .test_id("side-rail")
-            .bg(rgb(tokens::CHROME))
-            .flex_none()
-            .flex_col()
-            .border_r_1()
-            .border_color(tokens::hairline())
-            .pl(move || px(ctx.get().overscan_padding().left))
-            .pb(move || px(ctx.get().overscan_padding().bottom))
-            .child(
-                view()
-                    .flex_1()
-                    .flex_col()
-                    .w(move || px(ctx.get().rail_width()))
-                    .items_center()
-                    .pt(move || {
-                        px(if ctx.get().is_tv() {
-                            12.
-                        } else {
-                            tokens::space::SM
-                        })
-                    })
-                    .pb(move || {
-                        px(if ctx.get().is_tv() {
-                            12.
-                        } else {
-                            tokens::space::SM + 2.
-                        })
-                    })
-                    .on_layout(move |bounds: &Bounds<Points>| {
-                        if bounds.size.height.0 > 0. {
-                            measured.set(Some(bounds.size.height.0));
-                        }
-                    })
-                    .children(show_brand.then(move || {
-                        view()
-                            .test_id("rail-brand")
-                            .flex_none()
-                            .w_full()
-                            .pb(move || px(if ctx.get().is_tv() { 14. } else { 12. }))
-                            .items_center()
-                            .justify_center()
-                            .pointer_events(PointerEvents::None)
-                            .child(dynamic(move || {
-                                let size = if ctx.get().is_tv() { 30. } else { 26. };
-                                icon(tokens::icons::BRAND_MARK, size, || rgb(tokens::INK))
-                            }))
-                    }))
-                    .child(
-                        view()
-                            .w_full()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(4.))
-                            .children(browse_items.into_iter().map(render_item)),
-                    )
-                    .children(has_groups.then(|| {
-                        view()
-                            .flex_grow(1.)
-                            .min_h(move || px(if ctx.get().is_tv() { 10. } else { 8. }))
-                    }))
-                    .child(
-                        view()
-                            .w_full()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(4.))
-                            .children(utility_items.into_iter().map(render_item)),
-                    ),
-            )
+    pub(super) fn browse_rail(self) -> impl IntoElement {
+        self.workspace_rail(RailOwner::Browse, move || {
+            self.search.get() || self.page_open() || self.detail.current.get().is_some()
+        })
     }
 
-    pub(super) fn nav_more_sheet(self) -> View {
-        let ctx = self.shell.ui_ctx;
-        let overflow: Vec<Primary> = self.chrome.with_untracked(|nav| {
-            let policy = ctx.get_untracked();
-            nav.split_primary(policy, true).1
-        });
-        let items = stored(overflow);
-        let focus = signal(0usize);
-        let close = move || self.sheet.set(None);
-        let activate = move |index: usize| {
-            let picked = items.with(|list| list.get(index).copied());
-            close();
-            if let Some(dest) = picked {
-                self.select_rail(dest);
+    fn workspace_rail(
+        self,
+        owner: RailOwner,
+        covered: impl Fn() -> bool + Copy + 'static,
+    ) -> impl IntoElement {
+        when(
+            move || !covered(),
+            move || dynamic(move || self.destination_rail(false, owner)),
+        )
+        .otherwise(move || {
+            view().w(move || {
+                let p = self.shell.ui_ctx.get();
+                px(p.rail_width() + p.overscan_padding().left)
+            })
+        })
+    }
+
+    pub(super) fn rail(self, horizontal: bool) -> View {
+        self.destination_rail(horizontal, RailOwner::Browse)
+    }
+
+    pub(in crate::features) fn detail_rail(self) -> View {
+        self.destination_rail(false, RailOwner::Detail)
+    }
+
+    pub(in crate::features) fn detail_search(self) {
+        self.departed.replace(self.detail.depart());
+        self.search.set(true);
+    }
+
+    pub(in crate::features) fn detail_can_forward(self) -> bool {
+        self.can_travel(true)
+    }
+
+    pub(in crate::features) fn detail_forward(self) -> bool {
+        if !self.detail_can_forward() {
+            return false;
+        }
+        self.departed.replace(self.detail.depart());
+        self.travel(true)
+    }
+
+    pub(in crate::features) fn detail_nav_key(self, key: &str) -> bool {
+        self.rail_key(key, self.detail_focus, self.current_destination(), |item| {
+            self.leave_for(item)
+        })
+    }
+
+    fn current_destination(self) -> Primary {
+        self.route.with_untracked(|r| {
+            primary(
+                self.shell.policy_untracked(),
+                destination(r, self.shell.family),
+            )
+        })
+    }
+
+    fn rail_key(
+        self,
+        key: &str,
+        focus: Signal<Option<Primary>>,
+        active: Primary,
+        activate: impl Fn(Primary),
+    ) -> bool {
+        if key == "rail" {
+            let nav = self.chrome.get_untracked();
+            focus.set(
+                nav.primary
+                    .iter()
+                    .copied()
+                    .find(|item| *item == active)
+                    .or_else(|| nav.primary.first().copied()),
+            );
+            return true;
+        }
+        let Some(current) = focus.get_untracked() else {
+            return false;
+        };
+        match key {
+            "back" | "right" => focus.set(None),
+            "up" | "down" | "tab" | "shiftTab" => {
+                if let Focus::Rail(next) = self.chrome.get_untracked().adjacent(
+                    self.shell.policy_untracked(),
+                    Focus::Rail(current),
+                    matches!(key, "down" | "tab"),
+                ) {
+                    focus.set(Some(next));
+                }
+            }
+            "ok" => activate(current),
+            _ => {}
+        }
+        true
+    }
+
+    fn leave_for(self, item: Primary) {
+        let place = self.current_destination();
+        let path = self.detail.depart();
+        if place != item {
+            self.departed.replace(path);
+            self.select_rail(item);
+        }
+    }
+
+    fn destination_rail(self, horizontal: bool, owner: RailOwner) -> View {
+        let nav = self.chrome.get();
+        let placement = if horizontal {
+            RailPlacement::Bottom
+        } else {
+            RailPlacement::Sidebar {
+                main: nav.side_rail_groups().0.len(),
             }
         };
-        on_back_press(move || {
-            close();
-            true
-        });
-        on_host_event("giligili.key", move |event| {
-            if let Some(key) = event.as_str() {
-                self.shell.note_key_event(key);
-                let count = items.with(|list| list.len());
-                sheet_key(key, focus, count, close, activate);
-            }
-        });
-        let count = items.with(|list| list.len());
-        let body = view()
-            .flex_1()
-            .flex_col()
-            .p(px(tokens::space::SM))
-            .gap(px(tokens::space::XS))
-            .children((0..count).map(move |index| {
-                let item = items.with(|list| list[index]);
-                let (glyph, id) = rail_icon(item);
-                let row_focused = move || focus.get() == index;
-                let row_selected = move || self.route.with(|r| destination(r) == item);
-                sheet_row(
-                    ctx,
-                    Some(glyph),
-                    item.label(),
-                    None,
-                    row_focused,
-                    row_selected,
-                    true,
-                    true,
-                    move || {
-                        self.shell.note_touch_input();
-                        activate(index);
-                    },
-                )
-                .test_id(id)
-            }));
-        adaptive_sheet(ctx, SheetConfig::new("nav-more-sheet", "更多"), close, body)
+        let reselect =
+            matches!(owner, RailOwner::Browse) && self.shell.policy_untracked().is_tablet();
+        let double = double_tap();
+        let items = nav
+            .primary
+            .iter()
+            .copied()
+            .map(|value| {
+                let (glyph, id) =
+                    if value == Primary::Mine && self.shell.family == UiFamily::LargeScreen {
+                        (PROFILE, "rail-account")
+                    } else {
+                        rail_icon(value)
+                    };
+                let label = if horizontal || self.shell.family == UiFamily::LargeScreen {
+                    short_label(value)
+                } else {
+                    value.label()
+                };
+                RailItem {
+                    value,
+                    profile: (value == Primary::Mine && self.shell.family == UiFamily::LargeScreen)
+                        .then(|| self.mine_state.rail_profile()),
+                    unread: (value == Primary::Notifications).then_some(self.notices.total),
+                    reselect: (reselect
+                        && matches!(
+                            value,
+                            Primary::Home
+                                | Primary::Mine
+                                | Primary::Anime
+                                | Primary::Film
+                                | Primary::Social
+                                | Primary::Live
+                        ))
+                    .then(|| computed(move || self.rail_action(value))),
+                    id,
+                    glyph,
+                    label,
+                }
+            })
+            .collect();
+        destinations(
+            self.shell,
+            placement,
+            items,
+            move |item| {
+                if let RailOwner::Page(page) = owner {
+                    return item == page.active;
+                }
+                self.route.with(|route| {
+                    !self.search.get()
+                        && primary(
+                            self.shell.ui_ctx.get(),
+                            destination(route, self.shell.family),
+                        ) == item
+                })
+            },
+            move |item| match owner {
+                RailOwner::Page(page) => self.shell.keys.get() && page.focus.get() == Some(item),
+                RailOwner::Detail => self.shell.keys.get() && self.detail_focus.get() == Some(item),
+                RailOwner::Browse => self.focused(Focus::Rail(item)),
+            },
+            move |item| match owner {
+                RailOwner::Page(page) => page.select(item),
+                RailOwner::Detail => self.leave_for(item),
+                RailOwner::Browse => {
+                    if self.search.get_untracked() {
+                        self.search.set(false);
+                        dismiss_keyboard();
+                    }
+                    if !reselect || self.rail_action(item) == Reselect::Open {
+                        self.select_rail(item);
+                    } else if double(item) && !self.loading.get_untracked() {
+                        self.select_tool(REFRESH_TOOL);
+                    } else if item == Primary::Mine {
+                        self.mine_top();
+                    } else {
+                        self.grid_top();
+                    }
+                }
+            },
+        )
+        .when(
+            !horizontal && self.shell.family == UiFamily::LargeScreen,
+            |rail| rail.child(crate::sidebar::Sidebar::Navigation.divider(self.shell)),
+        )
     }
 
     pub(super) fn tab_strip(self, tabs_ctl: ScrollableTabs) -> View {
@@ -584,14 +727,16 @@ impl Browser {
                 nav.tabs
                     .iter()
                     .copied()
-                    .map(|tab| {
-                        TabItem::new(tab.label()).with_test_id(format!("home-tab-{}", tool(tab)))
+                    .map(|tab| match tab {
+                        Tab::Feed(home) => TabItem::new(home.label())
+                            .with_test_id(format!("home-tab-{}", tool(tab))),
+                        Tab::Live => TabItem::new("直播").with_test_id("home-tab-live"),
                     })
                     .collect()
             })
         };
         let selected = move || {
-            let active = self.route.with(Browse::tab);
+            let active = self.route.with(Tab::of);
             self.chrome.with(|nav| {
                 active
                     .and_then(|tab| nav.tabs.iter().position(|&t| t == tab))
@@ -604,208 +749,15 @@ impl Browser {
                 .with(|nav| nav.tabs.iter().position(|&t| tool(t) == id)),
             _ => None,
         };
-        let on_select = move |index: usize| {
-            self.shell.note_touch_input();
+        let on_select = self.grid_tab_press(selected, move |index: usize| {
             let tab = self
                 .chrome
                 .with_untracked(|nav| nav.tabs.get(index).copied());
             if let Some(tab) = tab {
                 self.select_tool(tool(tab));
             }
-        };
+        });
         tabs_ctl.view(ctx, items, selected, focused, on_select)
-    }
-
-    pub(super) fn toolbar_button(
-        self,
-        glyph: &'static str,
-        name: &'static str,
-        focused: impl Fn() -> bool + Copy + 'static,
-        active: impl Fn() -> bool + Copy + 'static,
-        press: impl Fn() + 'static,
-    ) -> View {
-        let ctx = self.shell.ui_ctx;
-        let base = view()
-            .size(move || {
-                let c = ControlScale::for_distance(ctx.get().distance);
-                px(c.button.min(ctx.get().top_bar_height() - 6.))
-            })
-            .flex_none()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(2.))
-            .label(name)
-            .role(AccessibilityRole::Button)
-            .accessibility_state(move || selection(shows_focus(ctx.get(), focused()) || active()))
-            .on_press(press)
-            .child(dynamic(move || {
-                let size = ControlScale::for_distance(ctx.get().distance).icon;
-                icon(glyph, size, move || {
-                    let is_focused = shows_focus(ctx.get(), focused());
-                    rgb(if is_focused || active() {
-                        tokens::ACCENT
-                    } else {
-                        tokens::INK
-                    })
-                })
-            }));
-        focus_chrome(base, ctx, focused, active, tokens::radius::MD)
-    }
-
-    pub(super) fn toolbar_pill(
-        self,
-        glyph: Option<&'static str>,
-        caption: impl IntoReactive<SharedString>,
-        focused: impl Fn() -> bool + Copy + 'static,
-        active: impl Fn() -> bool + Copy + 'static,
-        press: impl Fn() + 'static,
-    ) -> View {
-        let ctx = self.shell.ui_ctx;
-        let caption = caption.into_reactive();
-        let a11y_label = caption.clone();
-        let base = view()
-            .h(move || {
-                px(ControlScale::for_distance(ctx.get().distance)
-                    .pill_height
-                    .min(ctx.get().top_bar_height() - 8.))
-            })
-            .px(move || {
-                px(if ctx.get().is_tv() {
-                    tokens::space::MD
-                } else {
-                    tokens::space::SM
-                })
-            })
-            .flex_none()
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .gap(px(tokens::space::XS))
-            .role(AccessibilityRole::Button)
-            .label(move || a11y_label.get())
-            .accessibility_state(move || selection(shows_focus(ctx.get(), focused()) || active()))
-            .on_press(press)
-            .children(glyph.map(|source| {
-                dynamic(move || {
-                    let size = ControlScale::for_distance(ctx.get().distance).icon * 0.85;
-                    icon(source, size, move || {
-                        let is_focused = shows_focus(ctx.get(), focused());
-                        rgb(if is_focused || active() {
-                            tokens::ACCENT
-                        } else {
-                            tokens::INK
-                        })
-                    })
-                })
-            }))
-            .child(
-                text(caption)
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                    .text_color(move || {
-                        let is_focused = shows_focus(ctx.get(), focused());
-                        rgb(if is_focused || active() {
-                            tokens::ACCENT
-                        } else {
-                            tokens::INK
-                        })
-                    })
-                    .font_weight(FontWeight::MEDIUM)
-                    .number_of_lines(1),
-            );
-        focus_chrome(base, ctx, focused, active, tokens::radius::MD)
-    }
-
-    pub(super) fn search_pill(
-        self,
-        focused: impl Fn() -> bool + Copy + 'static,
-        press: impl Fn() + 'static,
-    ) -> View {
-        let ctx = self.shell.ui_ctx;
-        let full_pill = move || {
-            let p = ctx.get();
-            p.is_tablet() && (self.chrome.with(|nav| nav.uses_rail(p)) || p.safe_width() >= 720.)
-        };
-        let show_short_label = move || full_pill() || ctx.get().safe_width() >= 360.;
-        view()
-            .test_id("search-open")
-            .h(px(34.))
-            .flex_none()
-            .flex_row()
-            .items_center()
-            .justify_start()
-            .gap(px(tokens::space::XS + 2.))
-            .w(move || {
-                if full_pill() {
-                    let p = ctx.get();
-                    Length::from(px(if self.chrome.with(|nav| nav.uses_rail(p)) {
-                        236.
-                    } else {
-                        212.
-                    }))
-                } else {
-                    auto()
-                }
-            })
-            .px(move || {
-                px(if full_pill() {
-                    tokens::space::MD
-                } else {
-                    tokens::space::SM + 2.
-                })
-            })
-            .rounded(px(tokens::radius::PILL))
-            .border(move || {
-                px(if shows_focus(ctx.get(), focused()) {
-                    crate::kit::focus::focus_border_width(ctx.get())
-                } else {
-                    1.
-                })
-            })
-            .border_color(move || {
-                if shows_focus(ctx.get(), focused()) {
-                    rgb(tokens::FOCUS_RING)
-                } else {
-                    tokens::hairline()
-                }
-            })
-            .bg(move || {
-                if shows_focus(ctx.get(), focused()) {
-                    rgb(tokens::FOCUS_SURFACE)
-                } else {
-                    rgb(tokens::SURFACE)
-                }
-            })
-            .hover(|s| s.bg(rgb(tokens::RAISED)))
-            .active(|s| s.opacity(0.76))
-            .role(AccessibilityRole::Button)
-            .label("搜索")
-            .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
-            .on_press(press)
-            .child(dynamic(move || {
-                let size = if full_pill() { 16. } else { 15. };
-                icon(SEARCH, size, move || {
-                    rgb(if shows_focus(ctx.get(), focused()) {
-                        tokens::ACCENT
-                    } else {
-                        tokens::MUTED
-                    })
-                })
-            }))
-            .child(when(show_short_label, move || {
-                text(move || {
-                    if full_pill() {
-                        "搜索视频、番剧、UP主"
-                    } else {
-                        "搜索"
-                    }
-                })
-                .flex_shrink(1.)
-                .min_w_0()
-                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                .text_color(rgb(tokens::META))
-                .number_of_lines(1)
-            }))
     }
 }
 
@@ -830,24 +782,27 @@ mod tests {
     #[test]
     fn traversal_uses_visible_order_and_skips_unsupported_services() {
         for (id, tab) in Home::ALL.into_iter().enumerate() {
-            assert_eq!(tool(tab), id);
+            assert_eq!(tool(Tab::Feed(tab)), id);
         }
         let mut prefs = Navigation::default();
         prefs.move_destination(Primary::Social, Primary::Search);
         prefs.toggle_destination(Primary::History);
         prefs.move_home(Home::Film, Home::Recommended);
         prefs.toggle_home(Home::Weekly);
-        let chrome = Chrome::new(&prefs, |p| {
-            !matches!(p, Primary::Account | Primary::Downloads)
+        let chrome = Chrome::new(&prefs, UiFamily::LargeScreen, |p| {
+            !matches!(p, Primary::Account | Primary::Downloads | Primary::Search)
         });
         assert_eq!(
             chrome.primary,
             [
                 Primary::Home,
                 Primary::Social,
-                Primary::Search,
                 Primary::Live,
-                Primary::Settings
+                Primary::Anime,
+                Primary::Film,
+                Primary::Notifications,
+                Primary::Settings,
+                Primary::Mine
             ]
         );
         let tv = ctx(DeviceKind::AndroidTv, 960., 540., Some(540.));
@@ -856,144 +811,81 @@ mod tests {
             Focus::Rail(Primary::Social)
         );
         assert_eq!(
-            chrome.adjacent(tv, Focus::Rail(Primary::Search), false),
+            chrome.adjacent(tv, Focus::Rail(Primary::Live), false),
             Focus::Rail(Primary::Social)
         );
         assert_eq!(
             chrome.focus(tv, Primary::History),
-            Focus::Rail(Primary::Home)
+            Focus::Rail(Primary::Mine)
         );
         assert!(!chrome.visible(&Browse::Home(Home::Weekly)));
         assert!(chrome.visible(&Browse::History(String::new())));
     }
 
     #[test]
-    fn portrait_phone_splits_into_four_direct_slots_plus_more_and_tv_keeps_side_rail() {
-        let prefs = Navigation::default();
-        let chrome = Chrome::new(&prefs, |_| true);
-        let phone = ctx(DeviceKind::Handheld, 412., 915., Some(412.));
-        assert!(chrome.uses_bottom(phone));
-        let (direct, overflow) = chrome.split_primary(phone, true);
-        assert_eq!(direct.len(), 4);
-        assert_eq!(overflow.len(), 3);
-        assert!(!direct.contains(&Primary::Search));
-        assert!(!overflow.contains(&Primary::Search));
+    fn tablet_defaults_to_sidebar_and_preserves_every_entry_on_explicit_bottom_bar() {
+        let mut prefs: Navigation = serde_json::from_str("{}").expect("legacy settings");
+        let full = ctx(DeviceKind::Handheld, 1280., 800., Some(800.));
+        let split = ctx(DeviceKind::Handheld, 390., 800., Some(800.));
+        let desktop = |prefs: &Navigation| {
+            Chrome::new(prefs, UiFamily::LargeScreen, |item| item != Primary::Search)
+        };
+        let default = desktop(&prefs);
+        assert!(default.uses_rail(full) && default.uses_rail(split));
+        prefs.layout = NavigationLayout::Bottom;
+        let custom = desktop(&prefs);
+        assert!(custom.uses_rail(full) && custom.uses_rail(split));
+        assert_eq!(custom.primary, default.primary);
         assert_eq!(
-            chrome.focus(phone, Primary::Search),
-            Focus::Tool(SEARCH_TOOL)
+            custom.side_rail_groups().1,
+            [Primary::Notifications, Primary::Settings, Primary::Mine]
         );
-        assert_eq!(chrome.focus(phone, Primary::Settings), Focus::NavMore);
-        assert_eq!(
-            chrome.adjacent(phone, Focus::Rail(direct[3]), true),
-            Focus::NavMore
-        );
-
-        let phone_land = ctx(DeviceKind::Handheld, 915., 412., Some(412.));
-        assert!(chrome.uses_rail(phone_land));
-        assert!(!chrome.uses_bottom(phone_land));
-
-        let tv = ctx(DeviceKind::AppleTv, 1038., 584., Some(584.));
-        assert!(chrome.uses_rail(tv));
-        assert!(chrome.search_in_rail(tv));
-        assert!(!tv.shows_top_bar_search(chrome.search_in_rail(tv)));
-        let (browse, utility) = chrome.side_rail_groups(tv);
-        assert_eq!(
-            browse,
-            [
-                Primary::Home,
-                Primary::Search,
-                Primary::History,
-                Primary::Live,
-                Primary::Social,
-            ]
-        );
-        assert_eq!(
-            utility,
-            [Primary::Downloads, Primary::Account, Primary::Settings]
-        );
-        assert!(chrome.shows_rail_brand(tv));
-        assert!(!tv.shows_rail_labels());
-
-        let tablet_hd = ctx(DeviceKind::Handheld, 1280., 800., Some(800.));
-        assert!(chrome.uses_rail(tablet_hd));
-        assert!(chrome.shows_rail_brand(tablet_hd));
-        assert!(!tablet_hd.shows_rail_labels());
-        assert!(!chrome.search_in_rail(tablet_hd));
-        assert!(tablet_hd.shows_top_bar_search(chrome.search_in_rail(tablet_hd)));
-        assert!(tablet_hd.uses_top_search_pill());
-        let (tab_rail_browse, tab_rail_utility) = chrome.side_rail_groups(tablet_hd);
-        assert!(!tab_rail_browse.contains(&Primary::Search));
-        assert_eq!(
-            tab_rail_browse,
-            [
-                Primary::Home,
-                Primary::History,
-                Primary::Live,
-                Primary::Social
-            ]
-        );
-        assert_eq!(
-            tab_rail_utility,
-            [Primary::Downloads, Primary::Account, Primary::Settings]
-        );
-        assert_eq!(
-            chrome.focus(tablet_hd, Primary::Search),
-            Focus::Tool(SEARCH_TOOL)
-        );
-        assert_eq!(
-            chrome.adjacent(tablet_hd, Focus::Rail(Primary::Home), true),
-            Focus::Rail(Primary::History)
-        );
-
-        let shortwide = ctx(DeviceKind::Handheld, 915., 412., Some(412.));
-        assert!(chrome.uses_rail(shortwide));
-        assert!(!chrome.shows_rail_brand(shortwide));
-        assert!(!shortwide.shows_rail_labels());
-        assert!(chrome.search_in_rail(shortwide));
-        assert!(!shortwide.shows_top_bar_search(chrome.search_in_rail(shortwide)));
-        assert!(!shortwide.uses_top_search_pill());
-        assert!(
-            chrome
-                .side_rail_groups(shortwide)
-                .0
-                .contains(&Primary::Search)
-        );
-
-        let tablet_bottom = Chrome::new(
-            &Navigation {
-                layout: NavigationLayout::Bottom,
-                ..prefs
-            },
-            |_| true,
-        );
-        let tablet = ctx(DeviceKind::Handheld, 1280., 800., Some(800.));
-        assert!(tablet_bottom.uses_bottom(tablet));
-        let (tab_direct, tab_overflow) = tablet_bottom.split_primary(tablet, true);
-        assert_eq!(tab_direct.len(), 4);
-        assert_eq!(tab_overflow.len(), 3);
-        assert!(!tab_direct.contains(&Primary::Search));
-        assert!(!tab_overflow.contains(&Primary::Search));
     }
 
     #[test]
-    fn split_screen_tablet_caps_bottom_nav_to_five_slots_and_excludes_search() {
-        let prefs = Navigation::default();
-        let chrome = Chrome::new(&prefs, |_| true);
-        let split = ctx(DeviceKind::Handheld, 640., 800., Some(800.));
-        assert_eq!(split.window, crate::policy::WindowClass::Medium);
-        assert!(split.is_tablet());
-        assert!(chrome.uses_bottom(split));
-        assert!(!chrome.search_in_rail(split));
-        assert!(split.shows_top_bar_search(chrome.search_in_rail(split)));
-        let (direct, overflow) = chrome.split_primary(split, true);
-        assert_eq!(direct.len(), 4);
-        assert_eq!(overflow.len(), 3);
-        assert!(!direct.contains(&Primary::Search));
-        assert!(!overflow.contains(&Primary::Search));
+    fn handheld_navigation_keeps_three_entries_and_respects_configured_home() {
+        let mut prefs = Navigation {
+            home_start: Home::Popular,
+            ..Default::default()
+        };
+        for chart in CHARTS {
+            prefs.home_start = chart;
+            assert_eq!(
+                Chrome::new(&prefs, UiFamily::Phone, |_| true).start,
+                Home::Popular
+            );
+            assert_eq!(
+                Chrome::new(&prefs, UiFamily::LargeScreen, |_| true).start,
+                chart
+            );
+        }
+        prefs.toggle_destination(Primary::Social);
+        prefs.move_home(Home::Film, Home::Recommended);
+        prefs.toggle_home(Home::Weekly);
+        let nav = Chrome::new(&prefs, UiFamily::Phone, |_| true);
+        assert_eq!(nav.start, Home::Popular);
+        assert_eq!(nav.tabs, PHONE_TABS);
+        assert!(nav.visible(&Browse::Home(Home::Weekly)));
         assert_eq!(
-            chrome.focus(split, Primary::Search),
-            Focus::Tool(SEARCH_TOOL)
+            nav.primary_tab(Tab::Feed(Home::Ranking)),
+            Tab::Feed(Home::Popular)
         );
-        assert_eq!(chrome.focus(split, Primary::Settings), Focus::NavMore);
+        assert_eq!(nav.primary, [Primary::Home, Primary::Social, Primary::Mine]);
+        for policy in [
+            ctx(DeviceKind::Handheld, 412., 915., Some(412.)),
+            ctx(DeviceKind::Handheld, 915., 412., Some(412.)),
+            ctx(DeviceKind::Handheld, 640., 800., Some(412.)),
+        ] {
+            assert_eq!(
+                nav.focus(policy, Primary::History),
+                Focus::Rail(Primary::Mine)
+            );
+            assert_eq!(nav.focus(policy, Primary::Live), Focus::Rail(Primary::Home));
+            assert_eq!(nav.focus(policy, Primary::Search), Focus::Tool(SEARCH_TOOL));
+            assert_eq!(
+                nav.adjacent(policy, Focus::Rail(Primary::Social), true),
+                Focus::Rail(Primary::Mine)
+            );
+        }
     }
 }

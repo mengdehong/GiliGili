@@ -36,7 +36,10 @@ pub(super) fn listen(browser: Browser) {
     let available = computed(move || {
         lifecycle() != Lifecycle::Background
             && !browser.shell.in_pip.get()
-            && !matches!(browser.sheet.get(), Some(Sheet::Account))
+            && !matches!(
+                browser.sheet.get(),
+                Some(Sheet::Account | Sheet::AccountFor(_))
+            )
             && !browser.history.confirming()
     });
     effect(move || {

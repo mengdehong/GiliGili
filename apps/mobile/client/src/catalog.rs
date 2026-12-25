@@ -1,5 +1,6 @@
 pub mod channels;
 mod clip;
+pub mod engagement;
 pub use clip::Clip;
 mod feed;
 mod local_history;
@@ -15,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{creator, history as records, library, live, saved, search, series, social};
+use crate::{creator, history as records, library, live, search, series, social};
 use app_core::{
     Application, RequestError, VideoDetail,
     accounts::{Identity, Purpose},
@@ -84,13 +85,13 @@ impl Home {
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Browse {
+    Mine,
     Home(Home),
     Channel(Channel),
     Search(search::Query),
     Creator(creator::Query),
     Social(social::Query),
     History(String),
-    Saved(String),
     Library(library::Query, String),
     Live(live::Browse, String),
 }
@@ -106,7 +107,6 @@ pub enum Cursor {
     Page(NonZeroU32),
     Recommendation(u32),
     History(NonZeroU64),
-    Saved(u64),
     Library(library::Cursor),
     Uploads(creator::Position),
     Social(Box<social::Position>),
@@ -114,6 +114,8 @@ pub enum Cursor {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Target {
+    Course(NonZeroU64),
+    Note(NonZeroU64),
     Online(VideoLink),
     Comment(VideoLink, CommentAnchor),
     Reading(crate::article::Source),
@@ -169,6 +171,8 @@ impl Target {
             Self::Series(link) => link.address(),
             Self::Reading(source) => source.key(),
             Self::Live(room) => format!("live/{room}"),
+            Self::Course(id) => format!("course/{id}"),
+            Self::Note(id) => format!("note/{id}"),
             Self::Social(at) => at.key(),
             Self::Creator(at) => format!("creator/{}/{:?}", at.uid, at.shelf),
         }
@@ -180,6 +184,8 @@ pub struct Card {
     pub target: Target,
     pub title: String,
     pub owner: String,
+    #[serde(default)]
+    pub published: Option<i64>,
     pub owner_id: Option<NonZeroU64>,
     pub danmaku: Option<u64>,
     pub cover: Option<String>,
@@ -188,12 +194,22 @@ pub struct Card {
     /// In-memory preview for a dynamic feed. Never persist reader data in snapshots.
     #[serde(skip)]
     pub document: Option<Arc<crate::article::Document>>,
+    #[serde(skip)]
+    pub post: Option<Arc<social::PostPreview>>,
     pub history_key: Option<HistoryKey>,
     pub progress: Option<Progress>,
     pub badge: Option<String>,
 }
 
 impl Card {
+    pub fn published_label(&self) -> Option<String> {
+        let date = chrono::DateTime::from_timestamp(self.published.filter(|v| *v > 0)?, 0)?;
+        Some(ui_model::format::published_label(
+            date.with_timezone(&chrono::Local),
+            chrono::Local::now(),
+        ))
+    }
+
     pub fn display_title(&self) -> std::borrow::Cow<'_, str> {
         if self.history_key.is_some()
             && let Target::Online(link) = &self.target
@@ -241,6 +257,8 @@ impl Card {
             duration: card.duration.map(Duration::from_secs),
             views: card.views,
             document: None,
+            post: None,
+            published: card.published,
             owner_id: card.owner_id,
             danmaku: card.danmaku,
             history_key: None,
@@ -262,6 +280,8 @@ impl Card {
             duration: None,
             views: room.online,
             document: None,
+            post: None,
+            published: None,
             owner_id: None,
             danmaku: None,
             history_key: None,
@@ -307,6 +327,10 @@ impl Browse {
 }
 
 pub struct Loaded {
+    pub bios: search::Bios,
+    pub favorite_ids: library::ResourceIds,
+    pub issue: Option<app_core::feed::WeeklyIssue>,
+    pub weekly_issues: Vec<app_core::feed::WeeklyIssue>,
     pub page: Page,
     pub identity: Option<Identity>,
     pub order: Option<social::Order>,
@@ -315,8 +339,12 @@ pub struct Loaded {
 impl From<Page> for Loaded {
     fn from(page: Page) -> Self {
         Self {
+            bios: Default::default(),
+            favorite_ids: Default::default(),
             page,
             identity: None,
+            issue: None,
+            weekly_issues: Vec::new(),
             order: None,
         }
     }
@@ -332,7 +360,7 @@ impl Loaded {
 }
 
 fn local_error(_: impl std::fmt::Display) -> RequestError {
-    RequestError::Retryable("无法访问实验客户端的本地记录。".into())
+    RequestError::Retryable("无法访问本地记录。".into())
 }
 
 fn page_number(cursor: Option<&Cursor>) -> Result<NonZeroU32, RequestError> {
@@ -369,9 +397,15 @@ pub async fn load(
             })
             .await;
     }
+    let filters = client
+        .preferences
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .dynamics
+        .clone();
     client
         .read(app_core::network::Priority::Interactive, move |app| {
-            browse_with_feed(app, &route, cursor.as_ref(), &prefs)
+            browse_content(app, &route, cursor.as_ref(), &prefs, &filters)
         })
         .await
 }
@@ -382,17 +416,40 @@ pub fn browse_with_feed(
     cursor: Option<&Cursor>,
     prefs: &FeedPrefs,
 ) -> Result<Loaded, RequestError> {
+    browse_content(app, route, cursor, prefs, &Default::default())
+}
+
+fn browse_content(
+    app: &Application,
+    route: &Browse,
+    cursor: Option<&Cursor>,
+    prefs: &FeedPrefs,
+    filters: &app_core::dynamics::Filters,
+) -> Result<Loaded, RequestError> {
+    let mut bios = search::Bios::default();
+    let mut issue = None;
+    let mut identity = None;
     let mut page = match route {
-        Browse::Home(home) => home_page(app, *home, cursor, prefs, None)?,
-        Browse::Channel(channel) => channel.page(app, cursor, &prefs.filters)?,
-        Browse::Search(query) => search::results(app, query, page_number(cursor)?)?,
+        Browse::Home(home) => {
+            let loaded = home_page(app, *home, cursor, prefs, None)?;
+            issue = loaded.issue;
+            loaded.page
+        }
+        Browse::Channel(channel) => {
+            let loaded = channel.page(app, cursor, &prefs.filters)?;
+            identity = loaded.identity;
+            loaded.page
+        }
+        Browse::Search(query) => {
+            search::results_with_bios(app, query, page_number(cursor)?, &mut bios)?
+        }
         Browse::Creator(query) => {
             let cursor = match cursor {
                 None => None,
                 Some(Cursor::Uploads(cursor)) => Some(cursor),
                 _ => return Err(RequestError::Unavailable("投稿分页位置无效。".into())),
             };
-            creator::page(app, query, cursor)?
+            creator::filtered_page(app, query, cursor, filters)?
         }
         Browse::Social(query) => {
             let position = match cursor {
@@ -400,8 +457,9 @@ pub fn browse_with_feed(
                 None => None,
                 _ => return Err(RequestError::Unavailable("动态分页位置无效。".into())),
             };
-            return social::load(app, query, position);
+            return social::load(app, query, position, filters);
         }
+        Browse::Mine => return Err(RequestError::Unavailable("个人页没有视频列表。".into())),
         Browse::Live(section, _) => {
             let page = live::page(app, *section, page_number(cursor)?)?;
             Page {
@@ -413,15 +471,6 @@ pub fn browse_with_feed(
             let (identity, page) = history(app, keyword, cursor)?;
             return Ok(Loaded::owned(page, identity));
         }
-        Browse::Saved(keyword) => {
-            let before = match cursor {
-                None => None,
-                Some(Cursor::Saved(before)) => Some(*before),
-                _ => return Err(RequestError::Unavailable("片单分页位置无效。".into())),
-            };
-            let (identity, page) = saved::page(keyword, before)?;
-            return Ok(Loaded::owned(page, identity));
-        }
         Browse::Library(query, _) => {
             let cursor = match cursor {
                 None => None,
@@ -429,19 +478,27 @@ pub fn browse_with_feed(
                 _ => return Err(RequestError::Unavailable("内容库分页位置无效。".into())),
             };
             let page = library::page(app, query, cursor)?;
-            return Ok(Loaded::owned(
-                Page {
-                    items: page.items,
-                    next: page.next.map(Cursor::Library),
-                },
-                Identity::Saved(page.account),
-            ));
+            return Ok(Loaded {
+                favorite_ids: page.resources,
+                ..Loaded::owned(
+                    Page {
+                        items: page.items,
+                        next: page.next.map(Cursor::Library),
+                    },
+                    Identity::Saved(page.account),
+                )
+            });
         }
     };
     if route.filters_creators() {
         page.hide_blocked(app)?;
     }
-    Ok(page.into())
+    Ok(Loaded {
+        bios,
+        issue,
+        identity,
+        ..page.into()
+    })
 }
 
 pub fn direct(input: &str) -> Option<VideoLink> {
@@ -592,6 +649,30 @@ pub fn season(
     remember: bool,
 ) -> Result<Detail, RequestError> {
     let info = series::detail(app, target)?;
+    season_detail(app, info, target, start, remember)
+}
+
+pub fn resume_season(
+    app: &Application,
+    id: NonZeroU64,
+    resume: app_core::pgc_browse::FollowResume,
+    remember: bool,
+) -> Result<Detail, RequestError> {
+    app.verify_reader(Purpose::Main, Identity::Saved(resume.account))?;
+    let account = app.playback_account()?;
+    let target = SeasonLink::Season(id);
+    let mut info = app.seasons().playback_season(target, &account)?;
+    let start = resume.select(&mut info, account.uid);
+    season_detail(app, info, target, start, remember)
+}
+
+fn season_detail(
+    app: &Application,
+    info: Season,
+    target: SeasonLink,
+    start: Option<Duration>,
+    remember: bool,
+) -> Result<Detail, RequestError> {
     let episode = match target {
         SeasonLink::Episode(id) => series::episode(&info, id)?,
         _ => series::selected(&info)
@@ -790,7 +871,7 @@ impl Detail {
         let recording = records::recording(remember);
         let offline = queue.local(&key, recording.is_some())?;
         let position = Duration::from_millis(offline.position_ms);
-        let source = crate::playback::Source::local(offline.media.tracks, position)?;
+        let source = crate::playback::Source::local(offline.media, position)?;
         let part = offline
             .detail
             .parts
@@ -911,6 +992,53 @@ mod tests {
                 position: Duration::from_secs(30),
             }),
         }
+    }
+
+    #[test]
+    fn collection_navigation_advances_and_wraps_only_when_requested() {
+        use crate::playlist::{Finish, Trail};
+        use media_core::playlist::EndBehavior;
+        let mut detail = fixture_detail();
+        let part = NonZeroU32::MIN;
+        let current = app_core::Episode {
+            link: detail.requested.clone(),
+            cid: Some(NonZeroU64::MIN),
+            title: "First".into(),
+            cover: None,
+            duration: None,
+        };
+        let second = app_core::Episode {
+            link: direct("https://www.bilibili.com/video/BV1et411b73Z").unwrap(),
+            cid: NonZeroU64::new(3),
+            title: "Next".into(),
+            cover: None,
+            duration: None,
+        };
+        detail.video.collection = Some(app_core::Collection {
+            id: None,
+            owner: None,
+            title: "Group".into(),
+            episodes: vec![current, second.clone()],
+        });
+        assert!(detail.collection_neighbor(part, true, false).is_none());
+        detail.video.parts.truncate(1);
+        let mut trail = Trail::default();
+        assert!(matches!(
+            trail.finish(None, &detail, part, None, &[]),
+            Finish::Stop
+        ));
+        assert!(
+            matches!(trail.finish(Some(EndBehavior::Advance),&detail,part,None,&[]),Finish::Queue(Target::Online(link)) if link==second.playback_link(true))
+        );
+        detail.video.collection.as_mut().unwrap().episodes.reverse();
+        assert!(detail.collection_neighbor(part, true, false).is_none());
+        assert_eq!(
+            detail.collection_neighbor(part, false, false).unwrap().cid,
+            second.cid
+        );
+        assert!(
+            matches!(trail.finish(Some(EndBehavior::RepeatList),&detail,part,None,&[]),Finish::Queue(Target::Online(link)) if link==second.playback_link(true))
+        );
     }
 
     #[test]

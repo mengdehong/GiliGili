@@ -43,6 +43,13 @@ impl Panel {
         }
     }
 
+    pub(super) fn available(self) -> bool {
+        self.page.with(|page| {
+            page.as_ref()
+                .is_none_or(|p| p.number != NonZeroU32::MIN || !p.notes.is_empty())
+        })
+    }
+
     pub(super) fn count(self) -> usize {
         self.page
             .with_untracked(|page| page.as_deref().map_or(0, len))
@@ -71,8 +78,11 @@ impl Panel {
 
 impl Details {
     pub(super) fn show_notes(self) {
-        match self.notes.fetch.get_untracked() {
-            Fetch::Idle if self.notes.page.with_untracked(Option::is_none) => {
+        let Some(panel) = self.workspace.notes() else {
+            return;
+        };
+        match panel.fetch.get_untracked() {
+            Fetch::Idle if panel.page.with_untracked(Option::is_none) => {
                 self.load_notes(NonZeroU32::MIN)
             }
             Fetch::Failed(page, _) => self.load_notes(page),
@@ -81,31 +91,38 @@ impl Details {
     }
 
     fn load_notes(self, number: NonZeroU32) {
-        let panel = self.notes;
+        let Some(panel) = self.workspace.notes() else {
+            return;
+        };
         let detail = self.data.get();
         let Some(target) = detail.video.target().filter(|_| detail.is_upload()) else {
             return;
         };
         let owner = detail.video.owner_id;
+        let background = !untracked(|| self.split.layout().contains(Tab::Notes));
         panel.fetch.set(Fetch::Loading(number));
         self.shell.load(
             panel.request,
-            Priority::Interactive,
+            if background {
+                Priority::Background
+            } else {
+                Priority::Interactive
+            },
             move |app| {
                 app.video_notes(&target, owner, number)
                     .map(|notes| Arc::new(Page::new(number, notes)))
             },
             move |result| {
-                if self.tab.get_untracked() != Tab::Notes
-                    || panel.fetch.get_untracked() != Fetch::Loading(number)
-                {
+                if panel.fetch.get_untracked() != Fetch::Loading(number) {
                     return;
                 }
                 match result {
                     Ok(page) if self.shell.identity_epoch.get_untracked() == panel.epoch => {
                         let has_rows = len(&page) > 0;
                         panel.fetch.set(Fetch::Idle);
-                        if matches!(self.focus.get_untracked(), Focus::Row(_)) {
+                        if self.tab.get_untracked() == Tab::Notes
+                            && matches!(self.focus.get_untracked(), Focus::Row(_))
+                        {
                             if has_rows {
                                 self.focus.set(Focus::Row(0));
                             } else if let Some(index) = self
@@ -132,14 +149,17 @@ impl Details {
     }
 
     pub(super) fn choose_note(self, index: usize) {
-        let Some(page) = self.notes.page.get_untracked() else {
+        let Some(panel) = self.workspace.notes() else {
+            return;
+        };
+        let Some(page) = panel.page.get_untracked() else {
             return;
         };
         if let Some(note) = page.notes.get(index) {
-            self.notes.cancel();
+            panel.cancel();
             self.follow(Target::Reading(note.source.into()), index);
         } else if let Some((_, number)) = turn(&page, index)
-            && self.notes.fetch.get_untracked() != Fetch::Loading(number)
+            && panel.fetch.get_untracked() != Fetch::Loading(number)
         {
             self.focus.set(Focus::Row(index));
             self.load_notes(number);
@@ -147,16 +167,23 @@ impl Details {
     }
 
     pub(super) fn note_view(self) -> View {
+        let Some(panel) = self.workspace.notes() else {
+            return view();
+        };
         view()
             .flex_1()
             .test_id("video-notes")
             .child(dynamic(move || {
-                let Some(page) = self.notes.page.get() else {
-                    return match self.notes.fetch.get() {
-                        Fetch::Failed(_, message) => {
-                            notice(message, Some(("重试", move || self.show_notes())))
-                        }
-                        _ => waiting("正在加载笔记…"),
+                let Some(page) = panel.page.get() else {
+                    return match panel.fetch.get() {
+                        Fetch::Failed(_, message) => Notice::Error.action(
+                            self.shell.ui_ctx,
+                            message,
+                            "重试",
+                            move || self.focus.get() == Focus::Row(0),
+                            move || self.show_notes(),
+                        ),
+                        _ => Notice::Loading.panel(self.shell.ui_ctx, "正在加载笔记…", None),
                     };
                 };
                 let total = len(&page);
@@ -169,23 +196,28 @@ impl Details {
                 let data = stored(page);
                 view()
                     .flex_1()
-                    .child(
-                        view().flex_none().px(px(12.)).py(px(6.)).child(
-                            text(move || match self.notes.fetch.get() {
-                                Fetch::Loading(n) => format!("正在加载第 {n} 页…"),
-                                Fetch::Failed(_, msg) => format!("翻页失败，可重新选择  ·  {msg}"),
-                                Fetch::Idle if empty => format!("第 {number} 页  ·  暂无笔记"),
-                                Fetch::Idle => format!("公开笔记  ·  第 {number} 页"),
-                            })
-                            .text_color(rgb(MUTED))
-                            .number_of_lines(2)
-                            .text_size(px(if self.shell.tv { 16. } else { 14. })),
-                        ),
-                    )
+                    .child(when(
+                        move || empty || !matches!(panel.fetch.get(), Fetch::Idle),
+                        move || {
+                            view().flex_none().px(px(12.)).py(px(6.)).child(
+                                text(move || match panel.fetch.get() {
+                                    Fetch::Loading(_) => "正在加载笔记…".to_owned(),
+                                    Fetch::Failed(_, msg) => {
+                                        format!("翻页失败，可重新选择  ·  {msg}")
+                                    }
+                                    Fetch::Idle => "暂无笔记".to_owned(),
+                                })
+                                .text_color(MUTED)
+                                .number_of_lines(2)
+                                .text_size(px(if self.shell.tv { 16. } else { 14. })),
+                            )
+                        },
+                    ))
                     .child(
                         list(total, move |at| self.note_row(at, data))
                             // Each page owns a scroll position. A replaced list with
                             // the same key would inherit the previous page's offset.
+                            .test_id(&format!("notes-list-{number}"))
                             .key(format!("notes-{number}"))
                             .initial_scroll_index(initial)
                             .element_ref(&self.panel)
@@ -216,7 +248,7 @@ impl Details {
                 .justify_center()
                 .bg(move || {
                     if focused() {
-                        rgb(ACTIVE)
+                        ACTIVE.rgba()
                     } else {
                         transparent()
                     }
@@ -230,7 +262,7 @@ impl Details {
                         .child(
                             text(note.title.clone())
                                 .text_size(px(size))
-                                .text_color(rgb(PRIMARY))
+                                .text_color(PRIMARY)
                                 .number_of_lines(4),
                         )
                         .child((!note.byline.is_empty()).then(|| {

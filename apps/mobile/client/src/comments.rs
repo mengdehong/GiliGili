@@ -1,9 +1,10 @@
 //! Immutable preferences shared with playback. Compiled user patterns never
 //! cross the native boundary and are reused by all windows of a session.
+pub mod cloud;
 mod controls;
 
 pub use controls::Control;
-pub use danmaku_core::preferences::{Rule, RuleKind};
+pub use danmaku_core::preferences::{Rule, RuleKind, matching_rules};
 use danmaku_core::{Filter, RuleError, preferences::Prefs};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{fmt, sync::Arc};
@@ -41,19 +42,27 @@ impl<'de> Deserialize<'de> for Comments {
         #[serde(untagged)]
         enum Stored {
             Enabled(bool),
-            Full(Prefs),
+            Full {
+                #[serde(default)]
+                sync_rules: bool,
+                #[serde(flatten)]
+                prefs: Prefs,
+            },
         }
         let mut prefs = match Stored::deserialize(deserializer)? {
             Stored::Enabled(enabled) => Prefs {
                 enabled,
+                sync_rules: false,
                 ..Prefs::default()
             },
-            Stored::Full(prefs) => prefs,
+            Stored::Full { sync_rules, prefs } => Prefs {
+                sync_rules,
+                ..prefs
+            },
         };
         prefs.normalize();
         prefs.scroll_duration = prefs.scroll_duration.clamp(40, 120);
         prefs.fixed_duration = prefs.fixed_duration.clamp(20, 100);
-        prefs.sync_rules = false;
         let filter = Filter::compile(&prefs.rules)
             .map_err(|_| serde::de::Error::custom("invalid comment filter"))?;
         Ok(Self {
@@ -66,6 +75,16 @@ impl<'de> Deserialize<'de> for Comments {
 impl Comments {
     pub const MAX_RULES: usize = Filter::MAX_RULES;
     pub const MAX_LENGTH: usize = Filter::MAX_LENGTH;
+
+    pub fn sync_rules(&self) -> bool {
+        self.prefs.sync_rules
+    }
+
+    pub fn set_sync_rules(&mut self, enabled: bool) {
+        if enabled != self.sync_rules() {
+            Arc::make_mut(&mut self.prefs).sync_rules = enabled;
+        }
+    }
 
     pub fn enabled(&self) -> bool {
         self.prefs.enabled
@@ -133,6 +152,22 @@ impl Default for Comments {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_rule_sync_requires_saved_consent() {
+        for document in ["true", "{}", r#"{"enabled":true}"#] {
+            let config: Comments = serde_json::from_str(document).unwrap();
+            assert!(!config.sync_rules());
+        }
+        let mut config = Comments::default();
+        config.set_sync_rules(true);
+        let encoded = serde_json::to_string(&config).unwrap();
+        assert!(
+            serde_json::from_str::<Comments>(&encoded)
+                .unwrap()
+                .sync_rules()
+        );
+    }
 
     #[test]
     fn boolean_documents_and_rule_updates_preserve_local_behavior() {

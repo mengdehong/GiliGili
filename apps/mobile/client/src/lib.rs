@@ -1,5 +1,7 @@
 pub mod account;
 pub mod article;
+pub mod backup;
+pub mod blocks;
 pub mod captions;
 pub mod catalog;
 pub mod comments;
@@ -10,19 +12,23 @@ pub mod incoming;
 pub mod library;
 pub mod live;
 pub mod live_chat;
+pub mod maintenance;
+pub mod messages;
+pub mod mine;
 pub mod overlay;
 pub mod playback;
 pub mod playlist;
 pub mod preferences;
 pub mod replies;
 pub mod rich;
-pub mod saved;
 pub mod search;
 pub mod series;
 pub mod snapshots;
 pub mod social;
+pub mod sponsor;
 pub mod subjects;
 pub mod timeline;
+pub mod watch;
 
 use preferences::Preferences;
 use std::{
@@ -32,11 +38,11 @@ use std::{
 };
 
 use app_core::{
-    Application, NetworkPrefs, RequestError,
+    Application, RequestError,
     network::{Priority, ReadScope},
 };
 use async_channel::{Sender, bounded};
-use storage::{backup::WebDav, cache::Cache, offline::LocalFiles, snapshots::PageSnapshots};
+use storage::{backup::MobileWebDav, cache::Cache, offline::LocalFiles, snapshots::PageSnapshots};
 
 type Job = Box<dyn FnOnce(&Application) + Send>;
 
@@ -50,6 +56,8 @@ pub struct Client {
     playback: Sender<Job>,
     background: Sender<Job>,
     writes: Sender<Job>,
+    watch: watch::Sync,
+    sponsor: sponsor::Service,
     user_agent: &'static str,
     downloads: Option<downloads::Downloads>,
     visibility: Option<Sender<bool>>,
@@ -109,19 +117,6 @@ impl Client {
         }
         #[expect(deprecated, reason = "Keep the mobile ring provider shared with NSH")]
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let prefs = NetworkPrefs {
-            cache_max_bytes: 64 << 20,
-            ..NetworkPrefs::default()
-        };
-        let cache = Cache::open_or_memory(prefs.cache_max_bytes);
-        let app = Application::new(
-            adapter::connect(&prefs, cache, adapter::MediaBudget::Compact)
-                .map_err(|_| failure())?,
-            storage::Repositories,
-            WebDav,
-            LocalFiles,
-        )
-        .with_snapshots(PageSnapshots::open_or_memory());
         let preferences = Preferences::load().unwrap_or_else(|_| {
             log::warn!("using safe defaults for unreadable preferences");
             Preferences {
@@ -131,6 +126,15 @@ impl Client {
                 ..Preferences::default()
             }
         });
+        let prefs = &preferences.network;
+        let cache = Cache::open_or_memory(prefs.cache_max_bytes);
+        let app = Application::new(
+            adapter::connect(prefs, cache, adapter::MediaBudget::Compact).map_err(|_| failure())?,
+            storage::Repositories,
+            MobileWebDav,
+            LocalFiles,
+        )
+        .with_snapshots(PageSnapshots::open_or_memory());
         preferences.apply_history(&app);
         let downloads = offline
             .then(|| {
@@ -158,6 +162,8 @@ impl Client {
             None
         };
         let client = Self {
+            watch: watch::Sync::new(&app, &preferences)?,
+            sponsor: sponsor::Service::new(&preferences.sponsor),
             preferences: Arc::new(Mutex::new(preferences)),
             downloads,
             visibility,
@@ -183,17 +189,40 @@ impl Client {
         expected: Preferences,
         value: Preferences,
     ) -> Result<(), RequestError> {
+        self.save_preferences(expected, value, None).await
+    }
+
+    async fn save_preferences(
+        &self,
+        expected: Preferences,
+        value: Preferences,
+        import: Option<preferences::appearance::Import>,
+    ) -> Result<(), RequestError> {
         let value = value.normalized();
+        let watch = self.watch.clone();
+        let sponsor = self.sponsor.clone();
         let preferences = self.preferences.clone();
         self.write(move |app| {
             // A stale window must not re-enable recording through an
             // unrelated edit. All settings and history writes are serialized.
-            if *preferences.lock().unwrap_or_else(|e| e.into_inner()) != expected {
+            if value.search != expected.search
+                || *preferences.lock().unwrap_or_else(|e| e.into_inner()) != expected
+            {
                 return Err(RequestError::Unavailable(
                     "本机设置已变化，请重新选择。".into(),
                 ));
             }
-            value.save()?;
+            value
+                .visuals
+                .save(expected.visuals, import, || value.save())?;
+            if expected.feed.source != value.feed.source
+                || expected.feed.filters != value.feed.filters
+            {
+                snapshots::invalidate();
+            }
+            maintenance::apply(app, &expected.network, &value.network);
+            watch.configure(&value);
+            sponsor.configure(&value.sponsor);
             if expected.remember() != value.remember() {
                 value.apply_history(app);
             }

@@ -137,6 +137,8 @@ impl Incoming {
             Target::Series(SeasonLink::Season(id)) => format!("剧集  ss{id}"),
             Target::Series(_) => "番剧或影视".into(),
             Target::Offline(_) => "离线内容".into(),
+            Target::Course(_) => "课堂".into(),
+            Target::Note(_) => "笔记".into(),
         }
     }
 }

@@ -141,6 +141,7 @@ impl Sample {
                 Some("surface") => Some("SurfaceView".to_owned()),
                 Some("texture") => Some("TextureView".to_owned()),
                 Some("playerLayer") => Some("AVPlayerLayer".to_owned()),
+                Some("metal") => Some("Metal".to_owned()),
                 _ => None,
             },
         ];
@@ -153,12 +154,7 @@ impl Sample {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase {
-    Waiting,
-    Received,
-    Unavailable,
-}
+use ui_nsh_widgets::player::ReportPhase as Phase;
 
 #[derive(Clone, Copy)]
 pub(super) struct Statistics {
@@ -282,81 +278,14 @@ impl Statistics {
     ) -> View {
         let config =
             kit::sheet::SheetConfig::new("media-statistics", text::title(audio)).translucent();
-        let body = view()
-            .flex_1()
-            .p(px(tokens::space::MD))
-            .child(when(
-                move || self.phase.get() == Phase::Waiting,
-                move || {
-                    nsh_core::prelude::text("正在读取播放器信息…")
-                        .text_size(move || {
-                            px(tokens::TypeScale::for_distance(ctx.get().distance).body)
-                        })
-                        .text_color(rgb(tokens::MUTED))
-                },
-            ))
-            .child(when(
-                move || self.phase.get() == Phase::Unavailable,
-                move || {
-                    nsh_core::prelude::text("播放器未响应，可关闭后重试")
-                        .text_size(move || {
-                            px(tokens::TypeScale::for_distance(ctx.get().distance).body)
-                        })
-                        .text_color(rgb(tokens::MUTED))
-                        .number_of_lines(2)
-                },
-            ))
-            .child(when(
-                move || self.phase.get() == Phase::Received,
-                move || {
-                    scroll()
-                        .element_ref(&self.reader)
-                        .flex_1()
-                        .scrollbar(false)
-                        .on_scroll(move |e: &ScrollEvent| {
-                            self.offset.replace(e.offset.y.0);
-                        })
-                        .child(LABELS.into_iter().zip(self.rows).map(move |(key, row)| {
-                            let visible = computed(move || row.with(Option::is_some));
-                            when(visible, move || {
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(tokens::space::SM))
-                                    .px(px(tokens::space::XS))
-                                    .py(move || px(if ctx.get().is_tv() { 10. } else { 9. }))
-                                    .border_b_1()
-                                    .border_color(tokens::hairline())
-                                    .child(
-                                        nsh_core::prelude::text(key)
-                                            .text_size(move || {
-                                                px(tokens::TypeScale::for_distance(
-                                                    ctx.get().distance,
-                                                )
-                                                .meta)
-                                            })
-                                            .text_color(rgb(tokens::MUTED))
-                                            .w(move || {
-                                                px(if ctx.get().is_tv() { 84. } else { 68. })
-                                            })
-                                            .number_of_lines(1),
-                                    )
-                                    .child(
-                                        nsh_core::prelude::text(move || {
-                                            row.get().unwrap_or_default()
-                                        })
-                                        .text_size(move || {
-                                            px(tokens::TypeScale::for_distance(ctx.get().distance)
-                                                .label)
-                                        })
-                                        .text_color(rgb(tokens::player::INK))
-                                        .number_of_lines(3)
-                                        .flex_1(),
-                                    )
-                            })
-                        }))
-                },
-            ));
+        let body = ui_nsh_widgets::player::statistics(
+            ctx,
+            self.phase,
+            self.reader,
+            self.offset,
+            LABELS,
+            self.rows,
+        );
         kit::sheet::adaptive_sheet(ctx, config, close, body)
     }
 }

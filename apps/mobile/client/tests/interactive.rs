@@ -2,10 +2,7 @@
 //! playback tracks. No page body, path, media URL or variables are logged.
 mod common;
 
-use app_core::{
-    interactive::Action,
-    streams::{Codec, VideoQualityPreference},
-};
+use app_core::{interactive::Action, streams::Codec};
 use common::{guest, public};
 use mobile_client::{catalog, playback::Playback};
 use std::time::Duration;
@@ -23,8 +20,7 @@ fn public_story() -> Result<(), &'static str> {
             &app,
             &detail,
             clip,
-            &[Codec::Avc],
-            VideoQualityPreference::Automatic,
+            mobile_client::preferences::Preferences::default().streams(&[Codec::Avc]),
             selection,
         ))
     };

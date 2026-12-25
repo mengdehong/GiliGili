@@ -3,8 +3,83 @@
 use app_core::{
     Application, RequestError,
     accounts::{Identity, Purpose},
+    history::{SearchHint, SearchRecords},
     links::LinkTarget,
+    search::{SearchDefault, SearchDefaultAction},
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options {
+    pub recording: bool,
+    pub suggestions: bool,
+    pub hot: bool,
+    pub discovery: bool,
+    pub default_word: bool,
+}
+
+impl Options {
+    pub fn read(store: &dyn SearchRecords) -> app_core::history::HistoryResult<Self> {
+        Ok(Self {
+            recording: store.search_recording_enabled()?,
+            suggestions: store.search_hint_visible(SearchHint::Suggestions)?,
+            hot: store.search_hint_visible(SearchHint::Hot)?,
+            discovery: store.search_hint_visible(SearchHint::Discovery)?,
+            default_word: store.search_hint_visible(SearchHint::Default)?,
+        })
+    }
+
+    pub fn get(self, hint: Option<SearchHint>) -> bool {
+        match hint {
+            None => self.recording,
+            Some(SearchHint::Hot) => self.hot,
+            Some(SearchHint::Suggestions) => self.suggestions,
+            Some(SearchHint::Discovery) => self.discovery,
+            Some(SearchHint::Default) => self.default_word,
+        }
+    }
+}
+
+impl crate::Client {
+    pub async fn change_search(
+        &self,
+        hint: Option<SearchHint>,
+        enabled: bool,
+    ) -> Result<crate::Preferences, RequestError> {
+        let state = self.preferences.clone();
+        self.write(move |app| {
+            let failed = || RequestError::Retryable("无法保存搜索偏好，请重试。".into());
+            let store = app.history().map_err(|_| failed())?;
+            match hint {
+                Some(hint) => store.set_search_hint_visible(hint, enabled),
+                None => store.set_search_recording_enabled(enabled),
+            }
+            .map_err(|_| failed())?;
+            let result = Options::read(store.as_ref());
+            let mut prefs = state.lock().unwrap_or_else(|e| e.into_inner());
+            prefs.search = result.ok();
+            prefs.search.ok_or_else(failed)?;
+            Ok(prefs.clone())
+        })
+        .await
+    }
+}
+
+pub fn default_word(app: &Application) -> Result<Option<SearchDefault>, RequestError> {
+    let identity = reader(app)?;
+    let cookie = app.search_cookie(false)?;
+    let item = app.search().search_default(cookie.as_ref())?;
+    app.verify_reader(Purpose::Recommendations, identity)?;
+    Ok(item.filter(|item| {
+        let valid = |s: &str| !words(vec![s.to_owned()], 1).is_empty();
+        valid(&item.label)
+            && match &item.action {
+                SearchDefaultAction::Search(term) => valid(term),
+                SearchDefaultAction::Open(link) => {
+                    crate::catalog::Target::from_link(link.clone()).is_some()
+                }
+            }
+    }))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {

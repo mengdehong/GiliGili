@@ -12,6 +12,7 @@ enum Action {
     Pause,
     Resume,
     ClearPositions,
+    ClearCompleted,
     ClearFilter,
     UpdateInfo,
     Refresh,
@@ -101,14 +102,14 @@ impl Manager {
                 if entries.count() > 1 {
                     order.into()
                 } else {
-                    "本机离线播放".to_owned()
+                    String::new()
                 },
             );
             if entries.count() > 1 {
                 push(
                     Action::Play(Order::Reverse, false),
                     "倒序播放",
-                    "从末条开始".into(),
+                    String::new(),
                 );
                 push(
                     Action::Play(Order::Shuffle, entries.anchor.is_some()),
@@ -133,6 +134,17 @@ impl Manager {
             }
             if paused > 0 {
                 push(Action::Resume, "全部继续", format!("{paused} 项已暂停"));
+            }
+            if selected.is_none()
+                && self
+                    .rows
+                    .with_untracked(|rows| rows.iter().any(|r| r.state == State::Complete))
+            {
+                push(
+                    Action::ClearCompleted,
+                    "清除已完成",
+                    "删除已完成的媒体文件和离线进度".into(),
+                );
             }
             if selected.is_none() && has_progress {
                 push(
@@ -174,10 +186,10 @@ impl Manager {
                     self.nav.start_queue(queue);
                 }
             }
-            Action::Pause => self.operate(Operation::SetPaused(true)),
-            Action::Resume => {
-                self.confirm_action.set(false);
-                self.confirmation.set(Some(Confirmation::Resume));
+            Action::Pause => self.queue_action(ui_nsh_widgets::downloads::QueueAction::Pause),
+            Action::Resume => self.queue_action(ui_nsh_widgets::downloads::QueueAction::Resume),
+            Action::ClearCompleted => {
+                self.queue_action(ui_nsh_widgets::downloads::QueueAction::ClearCompleted)
             }
             Action::ClearPositions => {
                 self.confirm_action.set(false);

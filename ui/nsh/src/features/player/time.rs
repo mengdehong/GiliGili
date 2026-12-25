@@ -17,6 +17,7 @@ enum Action {
 #[derive(Clone, Copy)]
 pub(super) struct Tools {
     choices: Stored<Vec<Action>>,
+    direct: Stored<bool>,
     active: Signal<Option<Action>>,
     input: Signal<String>,
     field: ElementRef,
@@ -29,6 +30,7 @@ impl Tools {
     pub(super) fn new() -> Self {
         Self {
             choices: stored(vec![]),
+            direct: stored(false),
             active: signal(None),
             input: signal(String::new()),
             field: element_ref(),
@@ -50,7 +52,7 @@ impl Tools {
 }
 
 impl Player {
-    fn confirmed(self) -> Option<u64> {
+    pub(in crate::features) fn confirmed(self) -> Option<u64> {
         let status = self.status.get_untracked();
         if !status.output_ready()
             || status.duration_ms == 0
@@ -64,7 +66,7 @@ impl Player {
         Some(status.position_ms.min(status.duration_ms))
     }
 
-    fn public_address(self, at: Option<u64>) -> Option<String> {
+    pub(in crate::features) fn public_address(self, at: Option<u64>) -> Option<String> {
         self.detail
             .get()
             .share_address(self.part.get_untracked(), at.map(Duration::from_millis))
@@ -100,6 +102,31 @@ impl Player {
             return;
         };
         self.item.set(index);
+        self.open_time_action(action, false);
+    }
+
+    pub(in crate::features) fn share_video(self) {
+        let Some(address) = self.public_address(None) else {
+            self.message("当前视频没有可分享的链接");
+            return;
+        };
+        self.show_menu(Menu::Time);
+        self.open_time_action(Action::Share(address, None), true);
+    }
+
+    pub(super) fn close_time_action(self) -> bool {
+        if !self.time.close() {
+            return false;
+        }
+        if self.time.direct.get() {
+            self.menu.set(None);
+        }
+        true
+    }
+
+    fn open_time_action(self, action: Action, direct: bool) {
+        let tools = self.time;
+        tools.direct.replace(direct);
         tools.hint.set("");
         tools.code.set(None);
         match &action {
@@ -140,7 +167,7 @@ impl Player {
                 self.copy_address(address, true);
             }
             ("left" | "ok" | "menu", _) => {
-                self.time.close();
+                self.close_time_action();
             }
             _ => {}
         }
@@ -167,7 +194,7 @@ impl Player {
         }
     }
 
-    pub(super) fn copy_position(self) {
+    pub(in crate::features) fn copy_position(self) {
         if let Some(address) = self
             .confirmed()
             .and_then(|at| self.public_address(Some(at)))
@@ -178,16 +205,20 @@ impl Player {
         }
     }
 
-    fn copy_address(self, address: String, panel: bool) {
+    pub(in crate::features) fn copy_address(self, address: String, panel: bool) {
+        self.copy_text(address, panel, "链接已复制");
+    }
+
+    pub(in crate::features) fn copy_text(self, value: String, panel: bool, success: &'static str) {
         if !self.shell.clipboard {
             return;
         }
-        let answer = set_clipboard_text(address);
+        let answer = set_clipboard_text(value);
         spawn(async move {
             let message = match answer.await {
-                ClipboardWrite::Written => "链接已复制",
-                ClipboardWrite::Requested => "已请求复制链接",
-                ClipboardWrite::Failed => "无法复制链接",
+                ClipboardWrite::Written => success,
+                ClipboardWrite::Requested => "已请求复制",
+                ClipboardWrite::Failed => "复制失败",
             };
             if panel {
                 self.time.hint.set(message);
@@ -201,7 +232,7 @@ impl Player {
         let tools = self.time;
         let tv = self.shell.tv;
         let close = move || {
-            tools.close();
+            self.close_time_action();
         };
         match tools.active.get()? {
             Action::Seek => Some(filter_dialog(
@@ -248,7 +279,7 @@ impl Player {
                         .child(view().absolute().inset_0().on_press(close))
                         .child(
                             view()
-                                .bg(rgb(RAISED))
+                                .bg(RAISED)
                                 .rounded(px(12.))
                                 .p(px(12.))
                                 .max_w(move || px((window().width.0 - 20.).clamp(190., 460.)))
@@ -259,10 +290,19 @@ impl Player {
                                         .flex_row()
                                         .items_center()
                                         .gap(px(8.))
-                                        .child(action(BACK, "返回", 44., || false, || false, close))
+                                        .child(crate::kit::controls::sized_icon_button(
+                                            self.shell.ui_ctx,
+                                            BACK,
+                                            "返回",
+                                            44.,
+                                            || false,
+                                            || false,
+                                            close,
+                                        ))
                                         .child(label(title, if tv { 18. } else { 15. }, PRIMARY))
                                         .child(self.shell.clipboard.then(|| {
-                                            action(
+                                            crate::kit::controls::sized_icon_button(
+                                                self.shell.ui_ctx,
                                                 COPY,
                                                 "复制链接",
                                                 44.,

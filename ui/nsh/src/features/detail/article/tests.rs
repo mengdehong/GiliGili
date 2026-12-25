@@ -71,7 +71,7 @@ fn Fixture() -> impl IntoElement {
                 avatar: None,
             }),
             published: None,
-            likes: None,
+            interactions: Default::default(),
             comments: None,
             topic: None,
             body,
@@ -121,7 +121,7 @@ fn focus_outline_font_gallery_and_pop() -> Result<(), String> {
     let dir = private.path();
     cfg.support_dir = Some(dir.join("runtime"));
     cfg.data_dir = Some(dir.join("state"));
-    let start = json!({"tv":true,"secure_storage":false,"files":dir.join("files"),"cache":dir.join("cache")});
+    let start = json!({"tv":true,"secure_storage":false,"files":crate::fixture_storage().join("files"),"cache":crate::fixture_storage().join("cache")});
     cfg.host.send("giligili.environment", start)?;
     // A retained surface may hear more than one host attach. Only the
     // first launch should configure the private roots.
@@ -167,7 +167,7 @@ fn focus_outline_font_gallery_and_pop() -> Result<(), String> {
     ui.wait_for("text:2 / 2")?;
     keys(&mut ui, "back menu down down down ok")?;
     ui.wait_for(&format!("text:{}", "段落 60。".repeat(12)))?;
-    ui.wait_for("text:按确定键打开  ›")?;
+    assert!(ui.screen().accessibility_state("id:post-media-0")?.selected);
     assert!(ui.screen().id("id:post-selected").is_err());
     keys(&mut ui, "ok")?;
     ui.wait_for("id:post-selected")?;

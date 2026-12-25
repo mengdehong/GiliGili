@@ -4,7 +4,7 @@ use super::*;
 use media_core::playback::{FITS, PictureFit};
 
 const RESET: usize = 0;
-const MIRROR: usize = 1;
+pub(super) const MIRROR: usize = 1;
 const ROTATE: usize = 2;
 pub(super) const FIT_START: usize = 3;
 
@@ -42,22 +42,11 @@ impl Player {
         FIT_START + fit_index(self.picture.get_untracked().fit)
     }
 
-    pub(super) fn picture_checked(self, index: usize, selected: usize) -> bool {
-        index == selected || index == MIRROR && self.picture.get().mirrored()
-    }
-
     pub(super) fn picture_labels(self) -> Vec<String> {
         let picture = self.picture.get_untracked();
         let mut rows = vec![
             "恢复原始方向".into(),
-            format!(
-                "水平镜像  ·  {}",
-                if picture.mirrored() {
-                    "开启"
-                } else {
-                    "关闭"
-                }
-            ),
+            "水平镜像".into(),
             format!("顺时针旋转 90°  ·  当前 {}°", picture.rotation()),
         ];
         rows.extend(FITS.iter().map(|&(fit, label)| {
