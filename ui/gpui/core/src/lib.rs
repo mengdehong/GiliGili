@@ -3,7 +3,9 @@ pub mod actions;
 pub mod browser;
 pub mod card_follow;
 pub use ui_model::messages as message_settings;
-pub use ui_model::{content_links, design, format, gallery, notes, playlist, qr, space, statistics};
+pub use ui_model::{
+    content_links, design, export, format, gallery, notes, playlist, qr, space, statistics,
+};
 pub mod danmaku;
 pub mod diagnostics;
 pub mod feed;

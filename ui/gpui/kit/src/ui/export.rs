@@ -1,8 +1,74 @@
-use std::{fs::File, io::Write, path::Path};
+use std::{
+    fs::{self, File},
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use cosmic_text::{Attrs, Buffer, Color, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap};
 use image::{ExtendedColorType, ImageEncoder, Pixel, Rgba, RgbaImage, codecs::png::PngEncoder};
 use tempfile::NamedTempFile;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportKind {
+    Screenshot,
+    Cover,
+    Card,
+    Gallery,
+    Subtitle,
+}
+
+impl ExportKind {
+    fn folder_name(self) -> &'static str {
+        match self {
+            Self::Screenshot => "截图",
+            Self::Cover => "封面",
+            Self::Card => "导出",
+            Self::Gallery => "图集",
+            Self::Subtitle => "字幕",
+        }
+    }
+}
+
+pub fn default_directory(kind: ExportKind) -> Result<PathBuf, String> {
+    let base = match kind {
+        ExportKind::Subtitle => dirs::download_dir()
+            .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
+            .ok_or("找不到下载目录。")?,
+        _ => dirs::picture_dir()
+            .or_else(|| dirs::home_dir().map(|home| home.join("Pictures")))
+            .ok_or("找不到图片目录。")?,
+    };
+    Ok(base.join("GiliGili").join(kind.folder_name()))
+}
+
+pub fn screenshot_directory(custom: Option<&Path>) -> Result<PathBuf, String> {
+    match custom {
+        Some(path) if !path.as_os_str().is_empty() => Ok(path.to_path_buf()),
+        _ => default_directory(ExportKind::Screenshot),
+    }
+}
+
+pub fn prepare_directory(path: &Path) -> Result<PathBuf, String> {
+    if path.exists() && !path.is_dir() {
+        return Err("所选路径不是文件夹。".into());
+    }
+    fs::create_dir_all(path).map_err(|error| error.to_string())?;
+    Ok(path.to_path_buf())
+}
+
+pub fn prompt_directory(kind: ExportKind) -> PathBuf {
+    if let Ok(directory) = default_directory(kind)
+        && fs::create_dir_all(&directory).is_ok()
+    {
+        return directory;
+    }
+    match kind {
+        ExportKind::Subtitle => dirs::download_dir(),
+        _ => dirs::picture_dir(),
+    }
+    .or_else(dirs::home_dir)
+    .unwrap_or_else(std::env::temp_dir)
+}
 
 pub struct ExportRow {
     pub author: String,

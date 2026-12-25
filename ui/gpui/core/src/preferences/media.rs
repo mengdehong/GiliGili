@@ -15,6 +15,7 @@ pub use media_core::playback::{EnhancementPreset, EnhancementTier};
 use media_core::playback::{
     Buffer, HdrOutput, Interpolation, HardwareDecode, OutputOptions, SuperResolution, Volume,
 };
+pub use ui_model::export::{ScreenshotFormat, ScreenshotPrefs};
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(from = "StoredStreamPrefs")]
@@ -280,6 +281,8 @@ pub struct MediaPrefs {
     pub system_media: SystemMedia,
     pub home_mini_player: bool,
     pub scroll_mini_player: bool,
+    #[serde(skip_serializing_if = "ScreenshotPrefs::is_default")]
+    pub screenshot: ScreenshotPrefs,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mini_player_width: Option<MiniPlayerWidth>,
     #[serde(rename = "fullscreen_sidebar_width")]
@@ -440,6 +443,7 @@ impl Default for MediaPrefs {
             system_media: SystemMedia::default(),
             home_mini_player: false,
             scroll_mini_player: true,
+            screenshot: ScreenshotPrefs::default(),
             mini_player_width: None,
             player_sidebar_width: PlayerSidebarWidth::default(),
         }
@@ -495,6 +499,7 @@ impl MediaPrefs {
         self.live_buffer.normalize();
         self.live_display.normalize();
         self.volume.normalize();
+        self.screenshot.normalize();
     }
 }
 

@@ -3,6 +3,7 @@
 pub mod comments;
 pub mod content_links;
 pub mod design;
+pub mod export;
 pub mod format;
 pub mod gallery;
 pub mod grid;
