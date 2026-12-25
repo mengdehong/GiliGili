@@ -1,6 +1,43 @@
 use std::{num::NonZeroU64, time::Instant};
 
-use gpui_kit::{App, Bounds, Div, Pixels};
+use gpui_kit::{App, Bounds, Div, ElementId, Pixels};
+
+#[derive(Clone, PartialEq)]
+pub struct RowTarget {
+    pub id: ElementId,
+    pub title: String,
+    pub subtitle: String,
+    pub layout: crate::ui::page::MediaLayout,
+    pub menu: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct LibraryTools {
+    pub list: Option<Bounds<Pixels>>,
+    pub batch: Option<Bounds<Pixels>>,
+}
+
+impl gpui::Global for LibraryTools {}
+
+impl LibraryTools {
+    pub fn track_layout(element: Div) -> Div {
+        element.on_children_prepainted(move |bounds, _, cx| {
+            if cx.has_global::<Self>() {
+                cx.global_mut::<Self>().list = bounds.get(1).copied();
+            }
+        })
+    }
+
+    pub fn track_batch(element: Div, index: Option<usize>) -> Div {
+        element.on_children_prepainted(move |bounds, _, cx| {
+            if let Some(index) = index
+                && cx.has_global::<Self>()
+            {
+                cx.global_mut::<Self>().batch = bounds.get(index).copied();
+            }
+        })
+    }
+}
 
 #[derive(PartialEq)]
 pub struct Item<T> {
@@ -19,7 +56,29 @@ pub fn reference(cx: &App) -> bool {
     cx.try_global::<Reference>().is_some_and(|r| r.0)
 }
 
+#[derive(Default)]
+struct Regions {
+    frame: Option<Instant>,
+    hosts: Vec<(ElementId, gpui::EntityId)>,
+}
+
+impl gpui::Global for Regions {}
+
+pub(crate) fn enter_region(region: &(ElementId, gpui::EntityId), window: &gpui::Window, cx: &mut App) {
+    if !cx.has_global::<Regions>() {
+        return;
+    }
+    let regions = cx.global_mut::<Regions>();
+    if regions.frame.replace(window.frame_time()) != Some(window.frame_time()) {
+        regions.hosts.clear();
+    }
+    if !regions.hosts.contains(region) {
+        regions.hosts.push(region.clone());
+    }
+}
+
 pub struct Grid<T> {
+    regions: Option<Vec<(ElementId, gpui::EntityId)>>,
     wrong_renderer: bool,
     frame: Option<Instant>,
     items: Vec<Item<T>>,
@@ -31,10 +90,21 @@ impl<T: Clone + 'static> Grid<T> {
     pub fn begin(reference: bool, cx: &mut App) {
         cx.set_global(Reference(reference));
         cx.set_global(Self {
+            regions: None,
             wrong_renderer: false,
             frame: None,
             items: Vec::new(),
         });
+    }
+
+    pub fn begin_regions(reference: bool, cx: &mut App) {
+        Self::begin(reference, cx);
+        cx.set_global(Regions::default());
+        cx.global_mut::<Self>().regions = Some(Vec::new());
+    }
+
+    pub fn region_count(cx: &App) -> usize {
+        cx.global::<Self>().regions.as_ref().map_or(0, Vec::len)
     }
 
     pub fn take(cx: &mut App) -> Option<(Vec<Item<T>>, bool)> {
@@ -52,18 +122,60 @@ impl<T: Clone + 'static> Grid<T> {
         mounted: bool,
         cx: &App,
     ) -> Div {
+        Self::observe(element, target, owner, wallpaper, selected, Some(mounted), cx)
+    }
+
+    pub fn track_region(
+        element: Div,
+        target: &T,
+        owner: Option<NonZeroU64>,
+        wallpaper: bool,
+        selected: bool,
+        cx: &App,
+    ) -> Div {
+        Self::observe(element, target, owner, wallpaper, selected, None, cx)
+    }
+
+    fn observe(
+        element: Div,
+        target: &T,
+        owner: Option<NonZeroU64>,
+        wallpaper: bool,
+        selected: bool,
+        legacy: Option<bool>,
+        cx: &App,
+    ) -> Div {
         if !cx.has_global::<Self>() {
             return element;
         }
         let target = target.clone();
         let reference = reference(cx);
         element.on_children_prepainted(move |bounds, window, cx| {
+            let host = cx
+                .try_global::<Regions>()
+                .filter(|regions| regions.frame == Some(window.frame_time()))
+                .and_then(|regions| regions.hosts.iter().find(|(_, id)| *id == window.current_view()))
+                .cloned();
             let grid = cx.global_mut::<Self>();
             if grid.frame.replace(window.frame_time()) != Some(window.frame_time()) {
                 grid.items.clear();
                 grid.wrong_renderer = false;
+                if let Some(regions) = &mut grid.regions {
+                    regions.clear();
+                }
             }
-            grid.wrong_renderer |= reference == mounted;
+            if let Some(regions) = &mut grid.regions {
+                grid.wrong_renderer |= legacy.is_some() || reference == host.is_some();
+                if let Some(region) = host {
+                    if let Some((_, existing)) = regions.iter().find(|(key, _)| *key == region.0) {
+                        grid.wrong_renderer |= *existing != region.1;
+                    } else {
+                        regions.push(region);
+                    }
+                }
+            } else {
+                grid.wrong_renderer |= reference == legacy.unwrap_or(false);
+            }
             grid.items.push(Item {
                 target: target.clone(),
                 owner,

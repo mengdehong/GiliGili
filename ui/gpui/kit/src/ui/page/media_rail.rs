@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 use ui_core::preferences::Settings;
 use super::{CardGrid, icon_button};
+use crate::ui::grid::Region;
 
 pub struct MediaRail<'a> {
     grid: CardGrid,
@@ -101,12 +102,24 @@ impl<'a> MediaRail<'a> {
         cx: &Context<V>,
         item: impl Fn(&V, usize, f32, &Context<V>) -> Option<AnyElement> + 'static,
     ) -> Stateful<Div> {
+        self.region_items(None, cx, item)
+    }
+
+    pub fn region_items<V: 'static>(
+        &self,
+        region: impl Into<Option<Region>>,
+        cx: &Context<V>,
+        item: impl Fn(&V, usize, f32, &Context<V>) -> Option<AnyElement> + 'static,
+    ) -> Stateful<Div> {
         let width = self.width();
         let grid = CardGrid { width, ..self.grid };
-        let height = self.height();
-        self.row([grid.horizontal_items(self.count, height, cx, move |view, index, cx| {
-            item(view, index, width, cx)
-        })])
+        self.row([grid.horizontal_region_items(
+            region.into(),
+            self.count,
+            self.height(),
+            cx,
+            move |view, index, cx| item(view, index, width, cx),
+        )])
     }
 
     pub fn on_near_end<V: 'static>(
@@ -301,6 +314,76 @@ fn media_frame(id: impl Into<gpui_kit::ElementId>, cover: Div, width: f32) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "playback-test")]
+    #[test]
+    fn hosted_rail_preserves_video_row_captions() {
+        use crate::gallery::probe::{Grid, RowTarget};
+        use crate::ui::{
+            MediaRow, Palette,
+            page::{MediaLayout, RowSelection, VideoRow},
+        };
+        use gpui_kit::{TestAppContext, TestDispatcher, Window, component::Root};
+
+        struct Page(ScrollHandle);
+
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let rail = MediaRail::from_grid(CardGrid::fit(650., 16., 3), 1., &self.0, 3);
+                let region = Region::new("previews", cx);
+                div()
+                    .w(px(650.))
+                    .child(rail.region_items(region, cx, |_, index, width, _| {
+                        let row = VideoRow::new(
+                            ("preview", index),
+                            MediaLayout::List,
+                            MediaRow::new(width, 1.),
+                            Palette::DARK,
+                        )
+                        .region()
+                        .selection(Some(RowSelection::new(
+                            "选择",
+                            index == 1,
+                            false,
+                            |_, _, _| {},
+                        )));
+                        let subtitle = if index == 0 { "" } else { "作者" };
+                        let content = row.content(&format!("视频 {index}"), subtitle, None);
+                        Some(row.render(content).w(px(width)).flex_none().into_any_element())
+                    }))
+            }
+        }
+
+        let mut baseline = None;
+        for reference in [true, false] {
+            let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+            app.update(gpui_kit::init);
+            let (_, cx) = app.add_window_view(|window, cx| {
+                Grid::<RowTarget>::begin_regions(reference, cx);
+                let page = cx.new(|_| Page(ScrollHandle::new()));
+                Root::new(page, window, cx)
+            });
+            cx.run_until_parked();
+            let items = cx.update(|_, cx| {
+                let (items, wrong_renderer) = Grid::<RowTarget>::take(cx).unwrap();
+                assert!(!wrong_renderer);
+                assert_eq!(Grid::<RowTarget>::region_count(cx), usize::from(!reference));
+                items
+            });
+            assert_eq!(items.len(), 3);
+            for (index, item) in items.iter().enumerate() {
+                assert_eq!(item.target.id, ("preview", index).into());
+                assert_eq!(item.selected, index == 1);
+                assert_eq!(item.bounds.len(), if index == 0 { 1 } else { 2 });
+                assert!(item.bounds.iter().all(|bounds| !bounds.is_empty()));
+            }
+            if reference {
+                baseline = Some(items);
+            } else {
+                assert!(baseline.as_ref() == Some(&items));
+            }
+        }
+    }
 
     #[test]
     fn a_narrow_rail_reveals_keyboard_selection_without_wrapping() {

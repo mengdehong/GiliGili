@@ -9371,6 +9371,8 @@ dependencies = [
  "media-core",
  "media-output",
  "memory-allocator",
+ "nsh-core",
+ "nsh-platform-gpui",
  "platform",
  "resvg",
  "smallvec",

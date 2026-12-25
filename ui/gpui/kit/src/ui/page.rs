@@ -133,7 +133,13 @@ impl LibraryToolbar {
 
     pub fn without_title(mut self, palette: Palette, batch: Option<BatchBar>) -> Div {
         let filters = self.filters.take();
+        #[cfg(feature = "playback-test")]
+        let batch_index = self.batch.as_ref().map(|_| {
+            usize::from(self.search.is_some()) + self.primary.len() + usize::from(self.view.is_some())
+        });
         let controls = toolbar().min_w_0().ml_auto().justify_end().children(self.controls());
+        #[cfg(feature = "playback-test")]
+        let controls = crate::gallery::probe::LibraryTools::track_batch(controls, batch_index);
         div()
             .flex_none()
             .flex()
@@ -448,7 +454,10 @@ impl MediaLayout {
         cx: &Context<V>,
         set: impl Fn(&mut V, Self, &mut Context<V>) + Copy + 'static,
     ) -> Stateful<Div> {
-        div()
+        let buttons = div();
+        #[cfg(feature = "playback-test")]
+        let buttons = crate::gallery::probe::LibraryTools::track_layout(buttons);
+        buttons
             .id(id)
             .flex()
             .flex_none()

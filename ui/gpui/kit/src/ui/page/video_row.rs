@@ -45,8 +45,97 @@ impl RowSelection {
     }
 }
 
+#[derive(IntoElement)]
+struct VideoCaption {
+    #[cfg(feature = "playback-test")]
+    id: ElementId,
+    #[cfg(feature = "playback-test")]
+    selected: bool,
+    #[cfg(feature = "playback-test")]
+    region: bool,
+    layout: MediaLayout,
+    palette: Palette,
+    title: String,
+    subtitle: String,
+    natural_title: bool,
+    more: Option<Stateful<Div>>,
+}
+
+impl gpui_kit::RenderOnce for VideoCaption {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let menu = self.more.is_some();
+        let empty = self.subtitle.is_empty();
+        #[cfg(feature = "playback-test")]
+        let target = crate::gallery::probe::RowTarget {
+            id: self.id,
+            title: self.title.clone(),
+            subtitle: self.subtitle.clone(),
+            layout: self.layout,
+            menu,
+        };
+        let accent = rgb(match self.layout {
+            MediaLayout::Grid => self.palette.panel_accent(),
+            MediaLayout::List => self.palette.accent,
+        });
+        let title = div()
+            .text_sm()
+            .font_weight(self.palette.title_weight())
+            .child(self.title);
+        let subtitle = VideoRow::caption(self.palette, self.layout)
+            .text_xs()
+            .child(self.subtitle);
+        let text = div()
+            .min_w_0()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when(self.natural_title, |text| text.gap(crate::ui::rem(5.)))
+            .child(
+                title
+                    .when(self.layout == MediaLayout::Grid && self.palette.has_wallpaper(), |title| {
+                        title.text_color(rgb(self.palette.panel_ink()))
+                    })
+                    .when(self.layout == MediaLayout::Grid, |title| {
+                        title
+                            .line_height(crate::ui::rem(super::GRID_TITLE_LINE))
+                            .when(!self.natural_title, |title| {
+                                title.h(crate::ui::rem(2. * super::GRID_TITLE_LINE))
+                            })
+                    })
+                    .line_clamp(2)
+                    .group_hover(ROW, move |title| title.text_color(accent)),
+            )
+            .when_some(self.more, |text, menu| {
+                text.relative().child(menu.absolute().bottom_0().right_0())
+            })
+            .when(menu && empty, |text| text.pr(crate::ui::rem(22.)))
+            .when(!empty, |text| {
+                text.child(
+                    subtitle
+                        .when(menu, |caption| caption.pr(crate::ui::rem(22.)))
+                        .truncate(),
+                )
+            });
+        #[cfg(feature = "playback-test")]
+        if self.region {
+            return crate::gallery::probe::Grid::track_region(
+                text,
+                &target,
+                None,
+                self.palette.has_wallpaper(),
+                self.selected,
+                _cx,
+            );
+        }
+        text
+    }
+}
+
 pub struct VideoRow {
     id: ElementId,
+    #[cfg(feature = "playback-test")]
+    region: bool,
     layout: MediaLayout,
     metrics: MediaRow,
     palette: Palette,
@@ -67,6 +156,8 @@ impl VideoRow {
     ) -> Self {
         Self {
             id: id.into(),
+            #[cfg(feature = "playback-test")]
+            region: false,
             layout,
             metrics,
             palette,
@@ -91,10 +182,6 @@ impl VideoRow {
             MediaLayout::List => content.items_center().gap_3(),
             MediaLayout::Grid => content.flex_col().gap_2(),
         };
-        let accent = rgb(match self.layout {
-            MediaLayout::Grid => self.palette.panel_accent(),
-            MediaLayout::List => self.palette.accent,
-        });
         content
             .children(cover.map(|cover| {
                 match self.layout {
@@ -107,49 +194,28 @@ impl VideoRow {
                         .child(div().absolute().inset_0().child(cover)),
                 }
             }))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .when(self.natural_title, |text| text.gap(crate::ui::rem(5.)))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(self.palette.title_weight())
-                            .when(
-                                self.layout == MediaLayout::Grid && self.palette.has_wallpaper(),
-                                |title| title.text_color(rgb(self.palette.panel_ink())),
-                            )
-                            .when(self.layout == MediaLayout::Grid, |title| {
-                                title
-                                    .line_height(crate::ui::rem(super::GRID_TITLE_LINE))
-                                    .when(!self.natural_title, |title| {
-                                        title.h(crate::ui::rem(2. * super::GRID_TITLE_LINE))
-                                    })
-                            })
-                            .line_clamp(2)
-                            .group_hover(ROW, move |title| title.text_color(accent))
-                            .child(title.to_owned()),
-                    )
-                    .when_some(self.menu.as_ref(), |text, menu| {
-                        text.relative().child(menu.more().absolute().bottom_0().right_0())
-                    })
-                    .when(self.menu.is_some() && subtitle.is_empty(), |text| {
-                        text.pr(crate::ui::rem(22.))
-                    })
-                    .when(!subtitle.is_empty(), |text| {
-                        text.child(
-                            Self::caption(self.palette, self.layout)
-                                .when(self.menu.is_some(), |caption| caption.pr(crate::ui::rem(22.)))
-                                .text_xs()
-                                .truncate()
-                                .child(subtitle.to_owned()),
-                        )
-                    }),
-            )
+            .child(VideoCaption {
+                #[cfg(feature = "playback-test")]
+                id: self.id.clone(),
+                #[cfg(feature = "playback-test")]
+                selected: self.selection.as_ref().is_some_and(|selection| selection.checked),
+                #[cfg(feature = "playback-test")]
+                region: self.region,
+                layout: self.layout,
+                palette: self.palette,
+                title: title.to_owned(),
+                subtitle: subtitle.to_owned(),
+                natural_title: self.natural_title,
+                more: self.menu.as_ref().map(CardMenu::more),
+            })
+    }
+
+    pub fn region(self) -> Self {
+        Self {
+            #[cfg(feature = "playback-test")]
+            region: true,
+            ..self
+        }
     }
 
     pub fn menu(mut self, menu: Option<CardMenu>) -> Self {

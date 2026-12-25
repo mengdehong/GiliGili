@@ -1,0 +1,337 @@
+use gpui_kit::{TestAppContext, TestDispatcher};
+
+use super::*;
+use crate::gallery::probe::Grid;
+
+fn card(index: usize, height: Pixels, cx: &App) -> AnyElement {
+    Grid::track_region(div(), &index, None, false, false, cx)
+        .id(("probe-card", index))
+        .w_full()
+        .child(div().w_full().h(height))
+        .into_any_element()
+}
+
+#[test]
+fn hosted_grid_matches_gpui_at_fractional_column_widths_without_mounting_offscreen_pages() {
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(gpui_kit::init);
+    let cx = app.add_empty_window();
+    for width in [px(790.), px(790.5), px(790.)] {
+        let mut reference_items = None;
+        for reference in [true, false] {
+            cx.update(|_, cx| Grid::<usize>::begin_regions(reference, cx));
+            cx.draw(point(px(6.), px(4.)), size(width, px(280.)), |_, _| {
+                let grid = CardGrid::fit(width.into(), 9., 3);
+                div().w(width).h(px(280.)).overflow_hidden().child(grid.uniform_rows(
+                    600,
+                    px(106.),
+                    px(9.),
+                    |rows, _, cx| {
+                        rows.render_region(Region::new("feed", cx), |index, height| {
+                            card(index, height, cx)
+                        })
+                    },
+                ))
+            });
+            cx.update(|_, cx| {
+                let (items, wrong) = Grid::<usize>::take(cx).unwrap();
+                assert!(!wrong);
+                assert_eq!(Grid::<usize>::region_count(cx), usize::from(!reference));
+                assert_eq!(items.len(), 9);
+                let layout = items.into_iter().map(|i| (i.target, i.bounds)).collect::<Vec<_>>();
+                if reference {
+                    reference_items = Some(layout);
+                } else {
+                    assert_eq!(reference_items.as_ref(), Some(&layout));
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn hosted_grid_rejects_native_cards_and_legacy_markers_outside_the_backend() {
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(gpui_kit::init);
+    let cx = app.add_empty_window();
+    for legacy in [true, false] {
+        cx.update(|_, cx| Grid::<usize>::begin_regions(false, cx));
+        cx.draw(point(px(0.), px(0.)), size(px(300.), px(160.)), |_, cx| {
+            if legacy {
+                Grid::track(div(), &0usize, None, false, false, true, cx)
+                    .child(div().size_full())
+                    .into_any_element()
+            } else {
+                card(0, px(160.), cx)
+            }
+        });
+        cx.update(|_, cx| {
+            assert!(Grid::<usize>::take(cx).unwrap().1);
+            assert_eq!(Grid::<usize>::region_count(cx), 0);
+        });
+    }
+}
+
+#[test]
+fn hosted_grid_uses_mixed_card_intrinsic_heights_in_the_first_frame_and_after_resize() {
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(gpui_kit::init);
+    let cx = app.add_empty_window();
+    for width in [px(636.), px(711.5), px(636.)] {
+        let mut expected = None;
+        for reference in [true, false] {
+            cx.update(|_, cx| Grid::<usize>::begin_regions(reference, cx));
+            let bottom = Rc::new(Cell::new(None));
+            let end = bottom.clone();
+            cx.draw(point(px(8.), px(6.)), size(width, px(500.)), |_, cx| {
+                let grid = CardGrid::fit(width.into(), 7., 3);
+                let cards = [122., 139., 95., 111., 76.]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, h)| card(i, px(h), cx));
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(width)
+                    .child(grid.region(Region::new("mix", cx), px(13.), cards))
+                    .child(div().h(px(5.)))
+                    .on_children_prepainted(move |bounds, _, _| end.set(Some(bounds[1].top())))
+            });
+            let sample = cx.update(|_, cx| {
+                let (items, wrong) = Grid::<usize>::take(cx).unwrap();
+                assert!(!wrong);
+                assert_eq!(Grid::<usize>::region_count(cx), usize::from(!reference));
+                (
+                    bottom.get(),
+                    items.into_iter().map(|i| (i.target, i.bounds)).collect::<Vec<_>>(),
+                )
+            });
+            if reference {
+                assert_eq!(sample.0, Some(px(269.)));
+                expected = Some(sample);
+            } else {
+                assert_eq!(expected.as_ref(), Some(&sample));
+            }
+        }
+    }
+}
+
+#[test]
+fn hosted_grid_keeps_card_bleed_inside_the_outer_viewport() {
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(gpui_kit::init);
+    let cx = app.add_empty_window();
+    for reference in [true, false] {
+        let masks = Rc::new(RefCell::new(Vec::new()));
+        let prepaint = masks.clone();
+        let paint = masks.clone();
+        cx.update(|_, cx| Grid::<usize>::begin_regions(reference, cx));
+        cx.draw(point(px(8.), px(8.)), size(px(248.), px(132.)), |_, _| {
+            let grid = CardGrid::fit(232., 8., 1);
+            div().size_full().p(px(8.)).overflow_hidden().child(grid.uniform_rows(
+                1,
+                px(100.),
+                px(8.),
+                move |rows, _, cx| {
+                    rows.render_region(Region::new("background", cx), |_, _| {
+                        let prepaint = prepaint.clone();
+                        let paint = paint.clone();
+                        div()
+                            .relative()
+                            .size_full()
+                            .child(
+                                gpui::canvas(
+                                    move |bounds, window, _| {
+                                        prepaint
+                                            .borrow_mut()
+                                            .push(bounds.intersect(&window.content_mask().bounds))
+                                    },
+                                    move |bounds, _, window, _| {
+                                        paint
+                                            .borrow_mut()
+                                            .push(bounds.intersect(&window.content_mask().bounds))
+                                    },
+                                )
+                                .absolute()
+                                .inset(px(-10.)),
+                            )
+                            .into_any_element()
+                    })
+                },
+            ))
+        });
+        let expected = Bounds::new(point(px(8.), px(8.)), size(px(248.), px(118.)));
+        assert_eq!(*masks.borrow(), vec![expected, expected], "reference={reference}");
+    }
+}
+
+#[test]
+fn hosted_grid_stretches_short_cards_to_the_tallest_item_without_changing_virtual_row_offsets() {
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(gpui_kit::init);
+    let cx = app.add_empty_window();
+    let mut expected = None;
+    for reference in [true, false] {
+        cx.update(|_, cx| Grid::<usize>::begin_regions(reference, cx));
+        cx.draw(point(px(4.), px(8.)), size(px(504.), px(510.)), |_, _| {
+            let grid = CardGrid::fit(504., 16., 2);
+            div()
+                .size_full()
+                .child(grid.uniform_rows(4, px(242.), px(16.), |rows, _, cx| {
+                    rows.render_cards(
+                        Region::new("library", cx),
+                        Some(rows.bounds.size.width),
+                        |index, _| {
+                            let height = [212., 246., 212., 219.][index];
+                            Grid::track_region(
+                                div().relative().flex().flex_col(),
+                                &index,
+                                None,
+                                false,
+                                false,
+                                cx,
+                            )
+                            .child(div().h(px(height)).flex_none())
+                            .child(div().absolute().bottom_0().right_0().size(px(20.)))
+                            .into_any_element()
+                        },
+                    )
+                }))
+        });
+        let sample = cx.update(|_, cx| {
+            let (items, wrong) = Grid::<usize>::take(cx).unwrap();
+            assert!(!wrong);
+            items.into_iter().map(|i| i.bounds[1].bottom()).collect::<Vec<_>>()
+        });
+        if reference {
+            assert_eq!(sample, [px(254.), px(254.), px(508.), px(508.)]);
+            expected = Some(sample);
+        } else {
+            assert_eq!(expected.as_ref(), Some(&sample));
+        }
+    }
+}
+
+#[test]
+fn hosted_grid_compact_rail_preserves_fixed_card_width_and_menu_position_at_fractional_scale() {
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(gpui_kit::init);
+    let cx = app.add_empty_window();
+    for (width, stage) in [(951.8, 953.), (949.5, 949.), (953., 953.)] {
+        let mut expected = None;
+        for reference in [true, false] {
+            cx.update(|_, cx| Grid::<usize>::begin_regions(reference, cx));
+            cx.draw(point(px(0.), px(0.)), size(px(stage), px(117.)), |_, cx| {
+                let grid = CardGrid::fit(width, 19.2, 2);
+                let cards = (0..2usize).map(|index| {
+                    Grid::track_region(div(), &index, None, false, false, cx)
+                        .w(px(grid.width))
+                        .relative()
+                        .flex_none()
+                        .child(div().h(px(81.)))
+                        .child(div().absolute().right_0().bottom_0().size(px(20.)))
+                        .into_any_element()
+                });
+                let row = div().w_full().flex().gap_x(px(grid.gap));
+                if reference {
+                    row.children(cards)
+                } else {
+                    row.child(Region::new("cache", cx).rail(
+                        px(0.),
+                        grid.width,
+                        None,
+                        grid.gap,
+                        cards.collect(),
+                    ))
+                }
+            });
+            let sample = cx.update(|_, cx| {
+                let (items, wrong) = Grid::<usize>::take(cx).unwrap();
+                assert!(!wrong);
+                items.into_iter().map(|i| i.bounds[1].right()).collect::<Vec<_>>()
+            });
+            if reference {
+                assert_eq!(sample.len(), 2);
+                expected = Some(sample);
+            } else {
+                assert_eq!(expected.as_ref(), Some(&sample));
+            }
+        }
+    }
+}
+
+#[test]
+fn hosted_grid_keeps_tab_order_activation_and_focus_by_item_through_reflow() {
+    use gpui_kit::{Context, Render, component::Root};
+
+    struct Page {
+        focus: CardFocus<usize>,
+        columns: u16,
+        opened: Vec<usize>,
+    }
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let grid = CardGrid::fit(560., 10., self.columns);
+            let cards = (1..=4).map(|id| {
+                div()
+                    .id(("link", id))
+                    .h(px(90.))
+                    .track_focus(&self.focus.handle(id, cx))
+                    .on_click(cx.listener(move |page, _, _, _| page.opened.push(id)))
+                    .into_any_element()
+            });
+            div()
+                .w(px(560.))
+                .flex()
+                .flex_col()
+                .child(div().id("before").size(px(10.)).track_focus(&self.focus.handle(0, cx)))
+                .child(grid.region(Region::new("links", cx), px(6.), cards))
+                .child(div().id("after").size(px(10.)).track_focus(&self.focus.handle(5, cx)))
+        }
+    }
+
+    for reference in [true, false] {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let focus = CardFocus::default();
+        let page = app.update(|cx| {
+            Grid::<usize>::begin_regions(reference, cx);
+            cx.new(|_| Page { focus: focus.clone(), columns: 2, opened: vec![] })
+        });
+        let (_, cx) = app.add_window_view(|window, cx| Root::new(page.clone(), window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| focus.handle(0, cx).focus(window, cx));
+        let press = |cx: &mut gpui::VisualTestContext, key: &str| {
+            cx.simulate_keystrokes(key);
+            cx.update(|window, cx| {
+                let keystroke = gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap();
+                window.dispatch_event(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
+            });
+            cx.run_until_parked();
+        };
+        for (keys, id) in [
+            ("tab", 1),
+            ("tab", 2),
+            ("enter", 2),
+            ("tab", 3),
+            ("tab", 4),
+            ("tab", 5),
+            ("shift-tab", 4),
+            ("shift-tab", 3),
+        ] {
+            press(cx, keys);
+            cx.update(|window, cx| {
+                assert!(focus.handle(id, cx).is_focused(window), "reference={reference} {keys} {id}");
+            });
+        }
+        page.update(cx, |page, cx| {
+            assert_eq!(page.opened, [2], "reference={reference}");
+            page.columns = 1;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(focus.handle(3, cx).is_focused(window)));
+        press(cx, "enter");
+        page.update(cx, |page, _| assert_eq!(page.opened, [2, 3]));
+    }
+}

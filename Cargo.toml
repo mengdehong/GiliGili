@@ -63,6 +63,8 @@ media-core = { path = "shared/media-core" }
 media-mpv = { path = "shared/media-mpv" }
 media-mpv-desktop = { path = "apps/desktop/media-mpv" }
 media-output = { path = "apps/desktop/media-output" }
+nsh-core = "=0.11.0"
+nsh-platform-gpui = { path = "vendor/nsh-platform-gpui", default-features = false }
 memory-allocator = { path = "apps/desktop/memory-allocator" }
 mpris-server = "0.11"
 notify-rust = "4.19"
@@ -99,6 +101,7 @@ ui-detail = { path = "ui/gpui/detail" }
 ui-downloads = { path = "ui/gpui/downloads" }
 ui-dynamics = { path = "ui/gpui/dynamics" }
 ui-kit = { path = "ui/gpui/kit" }
+ui-nsh-widgets = { path = "ui/nsh/widgets" }
 ui-library = { path = "ui/gpui/library" }
 ui-live = { path = "ui/gpui/live" }
 ui-messages = { path = "ui/gpui/messages" }
