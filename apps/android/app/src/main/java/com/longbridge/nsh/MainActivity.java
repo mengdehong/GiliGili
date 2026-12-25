@@ -3,8 +3,10 @@ package com.longbridge.nsh;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.MutableContextWrapper;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.KeyEvent;
@@ -18,12 +20,15 @@ import io.github.giligili.ListeningService;
 import io.github.giligili.WindowRotation;
 import io.github.giligili.CredentialStore;
 import io.github.giligili.PlayerPictureInPicture;
+import java.io.File;
 import java.util.HashMap;
 import java.util.Map;
 
 public final class MainActivity extends Activity {
     private static native void prepareStorage(String files, String cache);
+    private record Retained(NshView app, SettingsDocument documents) {}
     private NshView app;
+    private SettingsDocument documents;
     private boolean fullscreen;
     private WindowRotation rotation;
     private Boolean canRotate;
@@ -44,11 +49,11 @@ public final class MainActivity extends Activity {
         VideoSurface.install(getApplication());
         pip = new PlayerPictureInPicture(this, mode -> { if (app != null) app.send("giligili.pipMode", mode); });
         DevActivity.edgeToEdge(this);
-        DevActivity.systemBars(this, true);
         rotation = new WindowRotation(this, state);
         Object retained = getLastNonConfigurationInstance();
-        if (retained instanceof NshView view) {
-            app = view;
+        if (retained instanceof Retained previous) {
+            app = previous.app();
+            documents = previous.documents();
             retainedView = true;
             if (state != null && state.getBoolean("secure")) {
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -62,8 +67,10 @@ public final class MainActivity extends Activity {
         }
         // A cold restart has no retained player, even with saved window state.
         rotation.release();
+        documents = new SettingsDocument();
         app = new NshView(new MutableContextWrapper(this));
         app.useStandaloneLimits();
+        app.ownSystemBars();
         app.setCacheOptions(NshCacheOptions.builder().imagesMaxMegabytes(96).build());
         app.registerComponent(VideoSurface.NAME, VideoSurface::new);
         connect(true);
@@ -104,12 +111,22 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private boolean accountPreviewEnabled() {
+        return (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                && "ranchu".equals(Build.HARDWARE)
+                && new File(getFilesDir(), "allow-account-preview").isFile();
+    }
+
     private Map<String, Object> environmentPayload() {
         Map<String, Object> launch = new HashMap<>();
         launch.put("report_home", launchTiming != null);
         launch.put("secure_storage", CredentialStore.initialize());
         launch.put("offline", true);
         launch.put("online_audio", true);
+        launch.put("system_media", true);
+        launch.put("audio_disconnect", true);
+        launch.put("playback_tuning", true);
+        launch.put("caption_drag", true);
         launch.put("background_audio", ListeningService.supported(this));
         launch.put("incoming", true);
         launch.put("clipboard", true);
@@ -125,8 +142,16 @@ public final class MainActivity extends Activity {
                 || getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK);
         launch.put("tv", tv);
         launch.put("device_kind", tv ? "android_tv" : "handheld");
-        if (config.smallestScreenWidthDp > 0) {
-            launch.put("smallest_width_dp", config.smallestScreenWidthDp);
+        int smallestWidth = config.smallestScreenWidthDp;
+        if (!tv && (isInMultiWindowMode() || isInPictureInPictureMode() || smallestWidth <= 0)) {
+            android.graphics.Rect display = getWindowManager().getMaximumWindowMetrics().getBounds();
+            float density = getResources().getDisplayMetrics().density;
+            if (density > 0 && !display.isEmpty()) {
+                smallestWidth = Math.round(Math.min(display.width(), display.height()) / density);
+            }
+        }
+        if (smallestWidth > 0) {
+            launch.put("smallest_width_dp", smallestWidth);
         }
         return launch;
     }
@@ -146,6 +171,7 @@ public final class MainActivity extends Activity {
         app.handle("giligili.homeVisible", (value, reply) -> {
             if (launchTiming != null && app != null) launchTiming.visible(this, app, value);
         });
+        app.handle("giligili.exportSettings", (value, reply) -> documents.create(this, value, reply));
         app.handle("giligili.codecs", (ignored, reply) -> {
             Thread t = new Thread(() -> reply.resolve(VideoCodecs.discover()), "giligili-codecs");
             t.start();
@@ -155,6 +181,11 @@ public final class MainActivity extends Activity {
             int flag = WindowManager.LayoutParams.FLAG_SECURE;
             int generation = ++secureGeneration;
             if (secure) {
+                if ((getWindow().getAttributes().flags & flag) == 0 && accountPreviewEnabled()) {
+                    pip.secureActivated();
+                    reply.resolve("emulator-preview");
+                    return;
+                }
                 getWindow().addFlags(flag);
                 pip.secureActivated();
                 reply.resolve((getWindow().getAttributes().flags & flag) != 0);
@@ -311,7 +342,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
-        DevActivity.systemBars(this, true);
+        if (app != null) app.mounter().applySystemBars();
         if (fullscreen) setFullscreen(true);
         updateRotation();
     }
@@ -322,8 +353,16 @@ public final class MainActivity extends Activity {
         if (app == null || !app.handleBack()) super.onBackPressed();
     }
 
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        if (request == SettingsDocument.CREATE) {
+            documents.finish(getApplicationContext().getContentResolver(), result, data);
+            return;
+        }
+        super.onActivityResult(request, result, data);
+    }
+
     @Override public Object onRetainNonConfigurationInstance() {
-        return app != null && app.canMove() ? app : null;
+        return app != null && app.canMove() ? new Retained(app, documents) : null;
     }
 
     @Override protected void onDestroy() {

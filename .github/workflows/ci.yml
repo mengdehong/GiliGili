@@ -108,6 +108,9 @@ jobs:
       - *checkout
       - *linux-deps
 
+      - name: Install libmpv for playback tests
+        run: sudo apt-get install -y --no-install-recommends libmpv2
+
       - name: Prepare mobile Rust toolchain and NSH
         run: scripts/mobile/dev host-setup
 

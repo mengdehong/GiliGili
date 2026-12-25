@@ -91,6 +91,7 @@ public final class DeviceTest extends Instrumentation {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             try {
                 runCase("window_light", () -> WindowLightTest.run(this, host));
+                runCase("mpv", () -> new MpvTest(this, host).run());
                 runCase("background_audio", () -> ListeningTest.run(this, host));
                 runCase("picture_transform", () -> PictureTest.run(this, host));
                 runCase("image_regions", () -> com.longbridge.nsh.ImageRegionTest.run(this, host));
@@ -120,7 +121,7 @@ public final class DeviceTest extends Instrumentation {
             passed++;
             progress.putString("status", "passed");
         } catch (Throwable failure) {
-            if ("media".equals(name) || "overlay".equals(name) || "background_audio".equals(name) || "picture_transform".equals(name) || "image_regions".equals(name)) {
+            if ("mpv".equals(name) || "media".equals(name) || "overlay".equals(name) || "background_audio".equals(name) || "picture_transform".equals(name) || "image_regions".equals(name)) {
                 progress.putString("reason", failure instanceof AssertionError ? failure.getMessage() : failure.getClass().getSimpleName());
             }
             failed++;
