@@ -88,7 +88,7 @@ impl ControlsOverlay {
         let now = cx.background_executor().now();
         let previous = self.visibility;
         self.visibility = previous.update(held, reveal, now);
-        self.cursor.sync(previous, self.visibility, hide_cursor, window, cx);
+        self.cursor.sync(self.visibility, hide_cursor, window, cx);
         if let Visibility::Grace(deadline) = self.visibility {
             if self.wake.is_none() {
                 let remaining = deadline.saturating_duration_since(now);
@@ -195,14 +195,7 @@ pub struct PlayerCursor {
 }
 
 impl PlayerCursor {
-    pub fn sync(
-        &mut self,
-        previous: Visibility,
-        current: Visibility,
-        hide_cursor: bool,
-        window: &Window,
-        cx: &App,
-    ) {
+    pub fn sync(&mut self, current: Visibility, hide_cursor: bool, window: &Window, cx: &App) {
         if current.shown()
             || !hide_cursor
             || !self.hovered
@@ -211,7 +204,7 @@ impl PlayerCursor {
             || window.last_input_was_touch()
         {
             self.restore(cx);
-        } else if matches!(previous, Visibility::Grace(_)) && cx.is_cursor_visible() {
+        } else if cx.is_cursor_visible() {
             cx.set_cursor_visibility(CursorVisibility::HiddenUntilMouseMoves);
             self.hidden = !cx.is_cursor_visible();
         }
@@ -280,31 +273,58 @@ mod tests {
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         let mut cursor = PlayerCursor::default();
-        let grace = Visibility::Grace(Instant::now());
         cx.update(|window, cx| {
             assert!(window.is_window_active());
-            cursor.sync(grace, Visibility::Hidden, true, window, cx);
+            cursor.sync(Visibility::Hidden, true, window, cx);
             assert!(cx.is_cursor_visible());
             cursor.hovered = true;
-            cursor.sync(grace, Visibility::Hidden, false, window, cx);
+            cursor.sync(Visibility::Hidden, false, window, cx);
             assert!(cx.is_cursor_visible());
-            cursor.sync(grace, Visibility::Hidden, true, window, cx);
+            cursor.sync(Visibility::Hidden, true, window, cx);
             assert_eq!(cx.is_cursor_visible(), !window.is_window_hovered());
-            cursor.sync(Visibility::Hidden, Visibility::Held, true, window, cx);
+            cursor.sync(Visibility::Held, true, window, cx);
             assert!(cx.is_cursor_visible());
         });
         cx.simulate_event(TouchEvent { phase: TouchPhase::Started, ..Default::default() });
         cx.update(|window, cx| {
             assert!(window.last_input_was_touch());
-            cursor.sync(grace, Visibility::Hidden, true, window, cx);
+            cursor.sync(Visibility::Hidden, true, window, cx);
             assert!(cx.is_cursor_visible());
         });
         cx.simulate_mouse_move(Default::default(), None, Default::default());
-        cx.update(|window, cx| cursor.sync(grace, Visibility::Hidden, true, window, cx));
+        cx.update(|window, cx| cursor.sync(Visibility::Hidden, true, window, cx));
         cx.deactivate_window();
         cx.update(|window, cx| {
-            cursor.sync(Visibility::Hidden, Visibility::Hidden, true, window, cx);
+            cursor.sync(Visibility::Hidden, true, window, cx);
             assert!(cx.is_cursor_visible());
+        });
+    }
+
+    #[test]
+    fn hidden_cursor_reasserts_after_unexpected_reveal_and_reactivation() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        let cx = app.add_empty_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let mut cursor = PlayerCursor { hovered: true, hidden: false };
+        cx.update(|window, cx| {
+            cursor.sync(Visibility::Hidden, true, window, cx);
+            assert_eq!(cx.is_cursor_visible(), !window.is_window_hovered());
+            cx.set_cursor_visibility(CursorVisibility::Visible);
+            assert!(cx.is_cursor_visible());
+            cursor.sync(Visibility::Hidden, true, window, cx);
+            assert_eq!(cx.is_cursor_visible(), !window.is_window_hovered());
+        });
+        cx.deactivate_window();
+        cx.update(|window, cx| {
+            cursor.sync(Visibility::Hidden, true, window, cx);
+            assert!(cx.is_cursor_visible());
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            cursor.sync(Visibility::Hidden, true, window, cx);
+            assert_eq!(cx.is_cursor_visible(), !window.is_window_hovered());
         });
     }
 
