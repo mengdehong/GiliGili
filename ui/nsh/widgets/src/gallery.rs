@@ -6,6 +6,7 @@ use nsh_core::{ResizeMode, TouchEvent, TouchPhase, element::ImageSrc, prelude::*
 
 #[path = "gallery_camera.rs"]
 mod camera;
+#[rustfmt::skip]
 #[path = "../../../../shared/ui-model/src/gallery.rs"]
 mod geometry;
 pub use camera::Canvas;
