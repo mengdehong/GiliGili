@@ -30,6 +30,7 @@ pub(super) struct Item {
     badges: Vec<String>,
     meta: String,
     scale: f32,
+    rem_size: gpui_kit::Pixels,
     preview: bool,
 }
 
@@ -40,14 +41,9 @@ enum Event {
     Expand,
 }
 
-fn render(item: &Item, tx: Sender<Event>) -> View {
+fn render(item: &Item, tx: Sender<Event>, ctx: Memo<ControlStyle>) -> View {
     let row = &item.row;
-    let font = 16. * item.scale;
-    let mut style = ControlStyle::default();
-    style.typography.body = font;
-    style.typography.label = 14. * item.scale;
-    style.typography.meta = 12. * item.scale;
-    let ctx = computed(move || style);
+    let font = ctx.get().typography.body;
     let expanded = signal(item.expanded);
     let folded = row.folded && !item.expanded;
     let link = tx.clone();
@@ -100,12 +96,11 @@ fn render(item: &Item, tx: Sender<Event>) -> View {
             let gallery = tx.clone();
             card.media = Some(comments::pictures(
                 row.pictures.iter().map(|picture| {
-                    let size = comments::thumbnail_size(
+                    let (width, height, _) = ui_nsh_widgets::gallery::thumbnail_layout(
                         row.pictures.len() == 1,
                         Some((picture.width, picture.height)),
-                        96.,
                     );
-                    (picture.url.clone(), size)
+                    (picture.url.clone(), (width * item.scale, height * item.scale))
                 }),
                 move |index| {
                     let _ = gallery.try_send(Event::Picture(index));
@@ -134,7 +129,7 @@ fn render(item: &Item, tx: Sender<Event>) -> View {
             .iter()
             .take(2)
             .map(|reply| {
-                let message = Message::new(&reply.message, &reply.emotes, ui::BASE_REM_SIZE);
+                let message = Message::new(&reply.message, &reply.emotes, item.rem_size);
                 text("")
                     .text_size(px(13. * item.scale))
                     .child(text(format!("{}：", reply.author)).text_color(ACCENT))
@@ -228,20 +223,31 @@ impl CommentsView {
             badges,
             meta,
             scale: ui::scale(window),
+            rem_size: window.rem_size(),
             preview: self.can_open_replies(row) && self.inline_thread().is_none_or(|t| t.root != id),
         };
         let owner = cx.weak_entity();
         let subject = self.subject();
         let links = item.links.clone();
         let row = row.clone();
-        let surface =
-            region(("comment", id.get()), self.palette, item, render, move |event, window, cx| {
+        let surface = region(
+            ("comment", id.get()),
+            self.palette,
+            item,
+            render,
+            move |event, target, window, cx| {
                 let _ = owner.update(cx, |view, cx| {
                     if view.subject() != subject {
                         return;
                     }
                     let open = |action: &InlineAction, window: &mut Window, cx: &mut Context<Self>| {
-                        super::inline::activate(action, view.seek_timestamp.as_ref(), window, cx)
+                        super::inline::activate(
+                            action,
+                            view.seek_timestamp.as_ref(),
+                            Some(target),
+                            window,
+                            cx,
+                        )
                     };
                     match event {
                         Event::Action(Action::Author) => {
@@ -284,7 +290,8 @@ impl CommentsView {
                         }
                     }
                 });
-            });
+            },
+        );
         (surface, actions)
     }
 
@@ -307,11 +314,11 @@ impl CommentsView {
             "comment-controls",
             self.palette,
             (selected, self.sent.available(), busy, count),
-            |(selected, mine, busy, count), send| {
+            |(selected, mine, busy, count), send, style| {
                 let (selected, mine, busy) = (*selected, *mine, *busy);
                 let send = stored(send);
                 comments::toolbar(
-                    computed(ControlStyle::default),
+                    style,
                     move || selected,
                     move || mine,
                     count.clone(),
@@ -322,7 +329,7 @@ impl CommentsView {
                     },
                 )
             },
-            move |tool, window, cx| {
+            move |tool, _, window, cx| {
                 let _ = owner.update(cx, |view, cx| {
                     if view.work.is_none() {
                         match tool {

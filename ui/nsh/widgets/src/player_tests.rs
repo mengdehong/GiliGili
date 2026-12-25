@@ -312,3 +312,47 @@ fn preview_never_spills_outside_the_rail() {
     assert_eq!(timeline::preview_position(500., 1.2, 160.), 340.);
     assert_eq!(timeline::preview_position(30., 1., 160.), 0.);
 }
+
+#[component]
+fn NarrowSegments() -> impl IntoElement {
+    SegmentFields::Interval.editor(1., 0, view().h(px(34.)), |i| {
+        view().flex_row().flex_wrap().gap(px(6.)).children(
+            ["input", "current", "begin", "end"].map(|name| {
+                view()
+                    .test_id(&format!("{i}-{name}"))
+                    .w(px(100.))
+                    .h(px(30.))
+                    .flex_none()
+            }),
+        )
+    })
+}
+
+#[test]
+fn wrapped_segment_controls_leave_space_for_the_next_boundary() -> Result {
+    let mut core = Core::new(
+        ApproxTextEngine,
+        Size {
+            width: px(290.),
+            height: px(600.),
+        },
+    );
+    core.mount_root(&Root::of::<NarrowSegments>());
+    let batch = core.commit().ok_or("editor")?;
+    let at = |name| {
+        batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props } if props.test_id.as_deref() == Some(name) => {
+                    core.measure(*id)
+                }
+                _ => None,
+            })
+            .ok_or("control")
+    };
+    let last = at("0-end")?;
+    assert!(last.page.y > at("0-input")?.page.y);
+    assert!(at("1-input")?.page.y >= last.page.y + last.frame.size.height);
+    Ok(())
+}

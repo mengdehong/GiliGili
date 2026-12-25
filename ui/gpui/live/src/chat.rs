@@ -71,7 +71,6 @@ struct RoomSession {
     shield_write: Option<Task<()>>,
     shield_input_error: Option<&'static str>,
     medals: MedalPanel,
-    notice: bool,
     auto_wear_attempted: bool,
     rank: Load<Vec<RankEntry>>,
     period: RankPeriod,
@@ -327,16 +326,17 @@ impl LiveView {
     }
 
     pub(super) fn chat_composer_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
-        self.host
-            .chat_app()
-            .is_some_and(|app| app.focus_handle(cx).is_focused(window))
+        ui_kit::ui::player::input::editing_input(window)
+            && self
+                .host
+                .chat_app()
+                .is_some_and(|app| app.focus_handle(cx).is_focused(window))
     }
 
     pub(super) fn focus_chat_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.chat.session.pane == Some(Pane::Rank) {
             self.toggle_chat_pane(Pane::Rank, window, cx);
         }
-        self.chat.session.notice = false;
         self.host.focus(window, cx);
     }
 
@@ -371,6 +371,7 @@ impl LiveView {
             ..Default::default()
         };
         let app = self.editor_view(model, window, cx);
+        let editing = Self::input_active(&app, window, cx);
         let editor = || {
             div()
                 .id("live-toolbar-editor")
@@ -382,7 +383,12 @@ impl LiveView {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(div().size_full().key_context("Input").child(app.clone()))
+                .child(
+                    div()
+                        .size_full()
+                        .when(editing, |v| v.key_context("Input"))
+                        .child(app.clone()),
+                )
         };
         if width >= 600. * ui::scale(window) {
             return compose::ToolbarEditor::Inline(editor().into_any_element());
@@ -473,7 +479,6 @@ impl LiveView {
             let reply = ReplyTo { uid: sender.uid, id: message.id.clone() };
             self.chat.session.reply = Some((sender, reply));
             self.chat.session.selected = None;
-            self.chat.session.notice = false;
             self.host.focus(window, cx);
         }
         cx.notify();

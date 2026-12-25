@@ -97,6 +97,13 @@ fn nested_picker(
 
 impl Render for CommentsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for editor in [Editor::Main, Editor::Reply] {
+            let composer = &self.composers[editor];
+            let _ = composer
+                .settings
+                .theme
+                .sync(&composer.input, self.palette, ui::scale(window), cx);
+        }
         let can_toggle_replies = self.sync_keyboard(window).is_some();
         if self.pending_reveal.is_some() {
             self.keyboard.clear_reveal();
@@ -351,7 +358,7 @@ impl CommentsView {
                     div()
                         .relative()
                         .when(in_sidebar, |v| v.w_full())
-                        .when(!in_sidebar, |v| v.w(rem(252.)))
+                        .when(!in_sidebar, |v| v.w(rem(if self.sent.available() { 196. } else { 150. })))
                         .child(self.toolbar(in_sidebar, cx))
                         .children(
                             self.shortcut_hints
@@ -730,11 +737,11 @@ impl CommentsView {
                 ("thread-header", root.get()),
                 self.palette,
                 (label, expanded, latest, busy),
-                |(label, expanded, latest, busy), tx| {
+                |(label, expanded, latest, busy), tx, style| {
                     use nsh_core::prelude::*;
                     let tx = stored(tx);
                     ui_nsh_widgets::comments::thread_header(
-                        computed(ui_nsh_widgets::tokens::ControlStyle::default),
+                        style,
                         label.clone(),
                         *expanded,
                         *latest,
@@ -744,7 +751,7 @@ impl CommentsView {
                         },
                     )
                 },
-                move |action, window, cx| {
+                move |action, _, window, cx| {
                     use ui_nsh_widgets::comments::ThreadAction;
                     let _ = owner.update(cx, |view, cx| match action {
                         ThreadAction::Toggle => view.open_thread_from_list(root, window, cx),
@@ -996,7 +1003,7 @@ impl CommentsView {
                         let action = action.clone();
                         let seek = seek.clone();
                         menu = menu.item(item.on_click(move |_, window, cx| {
-                            super::inline::activate(&action, seek.as_ref(), window, cx);
+                            super::inline::activate(&action, seek.as_ref(), None, window, cx);
                         }));
                     }
                     menu
@@ -1185,15 +1192,10 @@ impl CommentsView {
             id,
             self.palette,
             state,
-            |state, _: async_channel::Sender<()>| {
-                ui_nsh_widgets::comments::status(
-                    nsh_core::prelude::computed(ui_nsh_widgets::tokens::ControlStyle::default),
-                    state.clone(),
-                    || false,
-                    || {},
-                )
+            |state, _: async_channel::Sender<()>, style| {
+                ui_nsh_widgets::comments::status(style, state.clone(), || false, || {})
             },
-            |_, _, _| {},
+            |_, _, _, _| {},
         )
     }
     pub(super) fn request_notice(
@@ -1224,9 +1226,9 @@ impl CommentsView {
             title,
             self.palette,
             Status::Error(message),
-            |state, send| {
+            |state, send, style| {
                 ui_nsh_widgets::comments::status(
-                    nsh_core::prelude::computed(ui_nsh_widgets::tokens::ControlStyle::default),
+                    style,
                     state.clone(),
                     || false,
                     move || {
@@ -1234,7 +1236,7 @@ impl CommentsView {
                     },
                 )
             },
-            move |(), _, cx| {
+            move |(), _, _, cx| {
                 let _ = owner.update(cx, |view, cx| retry(view, cx));
             },
         ))

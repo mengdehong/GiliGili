@@ -208,7 +208,7 @@ pub fn action_bar(
         .when(inline, |v| {
             v.flex_row().items_center().gap(px(tokens::space::MD * s))
         })
-        .child(owner.map(|v| v.when(inline, |v| v.flex_1())))
+        .child(owner.map(|v| v.min_w_0().when(inline, |v| v.flex_1())))
         .child(tools)
 }
 
@@ -373,20 +373,20 @@ pub fn sidebar_tab(title: String, selected: impl Fn() -> bool + Copy + 'static, 
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || {
                     (if selected() {
-                        tokens::INK
+                        tokens::ACCENT
                     } else {
-                        tokens::MUTED
+                        tokens::INK
                     })
                     .rgba()
                 })
                 .number_of_lines(1),
         )
-        .child(when(selected, || {
+        .child(when(selected, move || {
             view()
                 .absolute()
-                .bottom(px(1.))
-                .w(px(22.))
-                .h(px(2.))
+                .bottom(px(font / 13.))
+                .w(px(22. * font / 13.))
+                .h(px(2. * font / 13.))
                 .rounded(px(1.))
                 .bg(tokens::ACCENT)
         }))

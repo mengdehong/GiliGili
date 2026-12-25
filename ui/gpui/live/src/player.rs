@@ -93,7 +93,7 @@ impl Render for LiveView {
                 let Some(shortcut) = ShortcutBindings::resolve(&event.keystroke, cx) else {
                     return;
                 };
-                if !view.shortcut_region(shortcut, window, cx) {
+                if !view.shortcut_region(window, cx) {
                     return;
                 }
                 if view.handle_playback_key(shortcut, event, window, cx)
@@ -192,7 +192,9 @@ impl Render for LiveView {
                     .child(self.header(window, cx)),
             );
         let chat = self.keyboard_chat_region(window, cx);
-        let related = self.related_view(player_width / scale, window, cx);
+        let strip_height =
+            sidebar.map(|_| ((viewport_height - stage_height) / scale - ROOM_INFORMATION_SPACE).max(0.));
+        let related = self.related_view(player_width / scale, strip_height, window, cx);
         let root = root.px(px(inset)).py(px(inset));
         if let Some(width) = sidebar {
             let left = div().w(px(player_width)).flex_none().flex().flex_col().min_h_0().child(
@@ -267,6 +269,8 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let app = self.chat_view(window, cx);
+        let editing = Self::input_active(&app, window, cx);
         div()
             .id("live-chat-region")
             .track_focus(self.chat_region())
@@ -279,7 +283,7 @@ impl LiveView {
             .focus_visible(|region| region.border_color(rgb(self.palette.accent)))
             .size_full()
             .min_h_0()
-            .child(div().size_full().key_context("Input").child(self.chat_view(window, cx)))
+            .child(div().size_full().when(editing, |v| v.key_context("Input")).child(app))
     }
 
     fn interactive_stage(

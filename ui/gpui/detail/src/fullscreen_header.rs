@@ -1,5 +1,5 @@
 use app_core::links::VideoId;
-use gpui_kit::{Context, Div, Window, div, prelude::*};
+use gpui_kit::{Context, Div, Window, div, prelude::*, linear_color_stop, linear_gradient, rgb};
 use ui_kit::ui::{
     self,
     nsh_host::{self, Surface, Widget},
@@ -85,6 +85,11 @@ impl DetailView {
             .right_0()
             .opacity(opacity)
             .h(ui::rem(player::FULLSCREEN_HEADER_HEIGHT))
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(rgb(ui_nsh_widgets::tokens::player::SCRIM).opacity(0.4), 0.),
+                linear_color_stop(rgb(ui_nsh_widgets::tokens::player::SCRIM).opacity(0.), 1.),
+            ))
             .child(Surface {
                 id: "vod-header".into(),
                 palette: self.palette.player(),
@@ -130,24 +135,20 @@ impl Widget for Header {
             },
         );
         let height = player::FULLSCREEN_HEADER_HEIGHT * scale;
-        view()
-            .w_full()
-            .h(px(height))
-            .child(widgets::top_scrim(height).opacity(0.48))
-            .child(
-                widgets::fullscreen_header(
-                    self.title.clone(),
-                    self.owner.clone(),
-                    scale,
-                    nsh_host::slot(0)
-                        .size(px(player::vod::CONTROL_SIZE * scale))
-                        .flex_none(),
-                    view().flex_none().child(clock),
-                    None::<View>,
-                )
-                .pl(px(DOCK_SIDE_INSET))
-                .pr(px(DOCK_SIDE_INSET + self.right)),
+        view().w_full().h(px(height)).child(
+            widgets::fullscreen_header(
+                self.title.clone(),
+                self.owner.clone(),
+                scale,
+                nsh_host::slot(0)
+                    .size(px(player::vod::CONTROL_SIZE * scale))
+                    .flex_none(),
+                view().flex_none().child(clock),
+                None::<View>,
             )
+            .pl(px(DOCK_SIDE_INSET))
+            .pr(px(DOCK_SIDE_INSET + self.right)),
+        )
     }
 }
 

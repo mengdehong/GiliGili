@@ -33,10 +33,12 @@ pub fn sort_button(
     if ctx.get_untracked().controls().layout == ControlLayout::Tv {
         return pill_button(ctx, None, title, focused, active, press);
     }
+    let desktop = ctx.get_untracked().controls().layout == ControlLayout::Desktop;
+    let scale = move || ctx.get().controls().typography.body / 14.;
     focus::focus_ring_only(
         view()
-            .h(px(26.))
-            .px(px(8.))
+            .h(move || px(if desktop { 18. * scale() } else { 26. }))
+            .px(move || px(if desktop { 10. * scale() } else { 8. }))
             .items_center()
             .justify_center()
             .role(AccessibilityRole::Button)
@@ -44,15 +46,25 @@ pub fn sort_button(
             .on_press(press)
             .child(
                 text(title)
-                    .text_size(px(12.5))
-                    .text_color(move || if active() { INK.rgba() } else { MUTED.rgba() }),
+                    .text_size(move || px(if desktop { 12.5 * scale() } else { 12.5 }))
+                    .text_color(move || {
+                        if !active() {
+                            MUTED.rgba()
+                        } else if desktop {
+                            ACCENT.rgba()
+                        } else {
+                            INK.rgba()
+                        }
+                    }),
             ),
         ctx,
         focused,
         5.,
     )
     .bg(move || {
-        if active() {
+        if active() && desktop {
+            active_fill_rgba()
+        } else if active() {
             INK.rgba().opacity(0.12)
         } else {
             transparent()
@@ -70,7 +82,10 @@ pub fn toolbar(
     busy: impl Fn() -> bool + Copy + 'static,
     tap: impl Fn(Tool) + Copy + 'static,
 ) -> View {
-    let compact = ctx.get_untracked().controls().layout != ControlLayout::Tv;
+    let style = ctx.get().controls();
+    let desktop = style.layout == ControlLayout::Desktop;
+    let compact = style.layout != ControlLayout::Tv;
+    let scale = style.typography.body / 14.;
     let filter = move |tool, title: &'static str, id: &'static str| {
         let active = move || selected() == tool;
         sort_button(
@@ -88,8 +103,9 @@ pub fn toolbar(
         .flex_none()
         .flex_row()
         .items_center()
-        .px(px(12.))
-        .when(compact, |v| {
+        .px(px(if desktop { 0. } else { 12. }))
+        .when(desktop, |v| v.justify_end())
+        .when(compact && !desktop, |v| {
             v.py(px(7.))
                 .border_b(move || px(1. / pixel_ratio().max(1.)))
                 .border_color(BORDER)
@@ -100,7 +116,10 @@ pub fn toolbar(
                 .flex_row()
                 .items_center()
                 .when(compact, |group| {
-                    group.p(px(2.)).rounded(px(7.)).bg(hairline)
+                    group
+                        .p(px(2.))
+                        .rounded(px(if desktop { 4. } else { 7. }))
+                        .bg(hairline)
                 })
                 .when(!compact, |group| group.gap(px(space::XS)))
                 .child(filter(Tool::Hot, "热门", "comment-sort-hot"))
@@ -110,16 +129,31 @@ pub fn toolbar(
                 })),
         )
         .child(
-            label(count, if compact { 12. } else { 16. }, MUTED)
-                .min_w_0()
-                .flex_1(),
+            label(
+                count,
+                if desktop {
+                    style.typography.meta
+                } else if compact {
+                    12.
+                } else {
+                    16.
+                },
+                MUTED,
+            )
+            .min_w_0()
+            .when(!desktop, |v| v.flex_1()),
         )
+        .child(desktop.then(|| view().w(px(1.)).h(px(14. * scale)).bg(BORDER)))
         .child(
             render_icon_button(
                 ctx,
                 REFRESH,
                 "刷新评论",
-                compact.then_some(30.),
+                if desktop {
+                    Some(23. * scale)
+                } else {
+                    compact.then_some(30.)
+                },
                 move || focus() == Some(Tool::Refresh),
                 || false,
                 move || !busy(),
@@ -339,10 +373,18 @@ impl Card {
                             .justify_center()
                             .gap(px(4.))
                             .min_w(px(if phone || tv { 40. } else { 28. }))
-                            .h(px(if phone || tv { 40. } else { 30. }))
+                            .h(px(if phone || tv { 40. } else { 22. * self.scale }))
                             .px(px(3.))
                             .on_press(on(kind))
-                            .child(icon(glyph, scale.body.max(16.), move || tint.rgba()))
+                            .child(icon(
+                                glyph,
+                                if phone || tv {
+                                    scale.body.max(16.)
+                                } else {
+                                    scale.body
+                                },
+                                move || tint.rgba(),
+                            ))
                             .child((!caption.is_empty()).then(|| label(caption, scale.meta, tint)));
                         focus::focus_chrome(
                             button,

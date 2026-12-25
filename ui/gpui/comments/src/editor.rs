@@ -12,7 +12,7 @@ use ui_kit::ui::{keycaps::shortcut_keycaps, picture_input::PictureInput};
 use ui_nsh_widgets::{
     composer::{self, Event, Tools},
     emote_picker::{self, Choice, Pack, Selection as Pick},
-    tokens::{UiPalette, provide_palette},
+    tokens::ControlStyle,
 };
 use super::{
     CommentsView,
@@ -43,7 +43,6 @@ const REASONS: &[(u32, &str)] = &[
 ];
 #[derive(Default, Clone, PartialEq)]
 struct Options {
-    palette: UiPalette,
     tools: Tools,
     busy: bool,
     target: Option<String>,
@@ -53,18 +52,37 @@ struct Options {
     panel: Option<emote_picker::Panel>,
 }
 
-#[derive(Default, Clone)]
-pub(super) struct Settings(Arc<Mutex<Options>>);
+#[derive(Clone)]
+pub(super) struct Settings {
+    options: Arc<Mutex<Options>>,
+    pub(super) theme: ui_kit::ui::nsh_host::DesktopTheme,
+}
+
+impl Settings {
+    fn new(window: &Window, palette: ui_kit::ui::Palette) -> Self {
+        Self {
+            options: Default::default(),
+            theme: ui_kit::ui::nsh_host::DesktopTheme::new(palette, ui_kit::ui::scale(window)),
+        }
+    }
+}
 
 pub(super) fn mount(
     editor: Editor,
     window: &mut Window,
     cx: &mut Context<CommentsView>,
 ) -> (Entity<AppView>, Settings) {
-    let settings = Settings::default();
-    let model = settings.clone();
+    let settings = Settings::new(window, ui_kit::ui::Palette::current(window, cx));
+    let model = settings.options.clone();
     let (tx, rx) = async_channel::bounded(128);
-    let app = cx.new(|cx| surface::editor(move || field_view(editor, &model, &tx), window, cx));
+    let app = cx.new(|cx| {
+        surface::mount(
+            &settings.theme,
+            move |style| field_view(editor, &model, &tx, style),
+            window,
+            cx,
+        )
+    });
     let id = app.entity_id();
     cx.spawn_in(window, async move |view, cx| {
         while let Ok(event) = rx.recv().await {
@@ -84,7 +102,12 @@ pub(super) fn mount(
     (app, settings)
 }
 
-fn field_view(editor: Editor, model: &Settings, tx: &async_channel::Sender<Event>) -> View {
+fn field_view(
+    editor: Editor,
+    model: &Arc<Mutex<Options>>,
+    tx: &async_channel::Sender<Event>,
+    style: Memo<ControlStyle>,
+) -> View {
     let draft = composer::Draft::new();
     let reply = editor == Editor::Reply;
     let mut field = composer::Composer::new(
@@ -106,11 +129,10 @@ fn field_view(editor: Editor, model: &Settings, tx: &async_channel::Sender<Event
     let panel = signal(None::<emote_picker::Panel>);
     let busy = signal(false);
     let target = signal(None::<String>);
-    let palette = signal(UiPalette::default());
-    provide_palette(computed(move || palette.get()));
+    field.style = Some(style);
     let model = model.clone();
     on_host_event("options", move |_| {
-        if let Ok(next) = model.0.lock() {
+        if let Ok(next) = model.lock() {
             tools.set(next.tools.clone());
             users.set(next.users.clone());
             show_users.set(next.show_users);
@@ -118,7 +140,6 @@ fn field_view(editor: Editor, model: &Settings, tx: &async_channel::Sender<Event
             panel.set(next.panel.clone());
             busy.set(next.busy);
             target.set(next.target.clone());
-            palette.set(next.palette);
         }
     });
     on_host_event("focus", move |_| draft.input.focus());
@@ -426,10 +447,9 @@ impl CommentsView {
             show_users,
             tools,
             busy: self.work.is_some(),
-            palette: surface::palette(self.palette),
             target: self.composers.for_editor(editor).map(|r| r.name.clone()),
         };
-        if let Ok(mut current) = composer.settings.0.lock()
+        if let Ok(mut current) = composer.settings.options.lock()
             && *current != options
         {
             *current = options;
@@ -501,9 +521,14 @@ mod tests {
 #[cfg(all(test, debug_assertions))]
 pub(super) fn test_field(app: &mut gpui_kit::TestAppContext) {
     let (tx, rx) = async_channel::bounded(64);
-    let settings = Settings::default();
     let (host, cx) = app.add_window_view(|window, cx| {
-        surface::editor(move || field_view(Editor::Main, &settings, &tx), window, cx)
+        let settings = Settings::new(window, ui_kit::ui::Palette::LIGHT);
+        surface::mount(
+            &settings.theme,
+            move |style| field_view(Editor::Main, &settings.options, &tx, style),
+            window,
+            cx,
+        )
     });
     cx.run_until_parked();
     cx.update(|window, cx| {

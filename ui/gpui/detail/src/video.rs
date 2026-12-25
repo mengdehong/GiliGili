@@ -161,7 +161,10 @@ pub(super) fn tab_button(
     palette: ui::Palette,
 ) -> Button {
     let title = title.into();
-    ui::chip(id, "", selected, palette)
+    ui::chip(id, "", false, palette)
+        .h(ui::rem(26.))
+        .py_0()
+        .aria_selected(selected)
         .accessibility_label(title.clone())
         .child(Face::Tab(title, selected).fitted("detail-tab", palette))
 }
@@ -174,7 +177,7 @@ struct ActionBar {
     sizes: Vec<gpui::Size<gpui::Pixels>>,
 }
 
-fn measure_controls(
+pub(super) fn measure_controls(
     items: &mut [AnyElement],
     window: &mut Window,
     cx: &mut App,
@@ -199,7 +202,15 @@ impl Widget for ActionBar {
     fn render(&self) -> nsh_core::element::View {
         use nsh_core::prelude::*;
         let s = nsh_host::desktop_scale();
-        let mut items = self.sizes.iter().enumerate().map(|(i, size)| {
+        let mut items = self.sizes.iter().enumerate();
+        let owner = if self.owner {
+            items
+                .next()
+                .map(|(i, size)| view().h(px(size.height.into())).child(nsh_host::slot(i).size_full()))
+        } else {
+            None
+        };
+        let mut items = items.map(|(i, size)| {
             view()
                 .w(px(size.width.into()))
                 .max_w_full()
@@ -207,11 +218,6 @@ impl Widget for ActionBar {
                 .flex_none()
                 .child(nsh_host::slot(i).size_full())
         });
-        let owner = if self.owner {
-            items.next().map(|v| widgets::creator_strip([v], 4. * s))
-        } else {
-            None
-        };
         let reactions = if self.reactions { items.next() } else { None };
         widgets::action_bar(owner, reactions, items, self.inline, s)
     }
@@ -1454,4 +1460,60 @@ mod tests {
         );
         assert_eq!(video_metadata_text(None, None, None, Some("  ".into())), None);
     }
+}
+
+#[cfg(all(test, debug_assertions))]
+#[test]
+fn long_creator_preserves_action_bounds() {
+    use gpui_kit::{Render, TestAppContext, TestDispatcher};
+    struct Bar;
+    impl Render for Bar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mut creator = Face::Creator("超长的创作者名称".repeat(40), "UP 主")
+                .fitted("creator", ui::Palette::DARK);
+            creator.0.slots.push(div().size(px(28.)).into_any_element());
+            let owner = div()
+                .min_w_0()
+                .flex()
+                .debug_selector(|| "owner".into())
+                .child(creator)
+                .child(div().flex_none().size(px(40.)).debug_selector(|| "follow".into()));
+            let button = |id: &'static str, width| {
+                div()
+                    .w(px(width))
+                    .h(px(32.))
+                    .debug_selector(move || id.into())
+                    .into_any_element()
+            };
+            div().w(px(620.)).child(Surface {
+                id: "bar".into(),
+                palette: ui::Palette::DARK,
+                model: ActionBar {
+                    inline: true,
+                    owner: true,
+                    reactions: true,
+                    sizes: vec![],
+                },
+                slots: vec![
+                    owner.into_any_element(),
+                    button("reactions", 300.),
+                    button("details", 120.),
+                ],
+            })
+        }
+    }
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(gpui_kit::init);
+    let (_, cx) = app.add_window_view(|_, _| Bar);
+    cx.run_until_parked();
+    let owner = cx.debug_bounds("owner").unwrap();
+    let reactions = cx.debug_bounds("reactions").unwrap();
+    let details = cx.debug_bounds("details").unwrap();
+    let follow = cx.debug_bounds("follow").unwrap();
+    assert!(
+        follow.right() <= owner.right() && follow.size.width == px(40.),
+        "{follow:?} {owner:?}"
+    );
+    assert!(owner.right() <= reactions.left(), "{owner:?} {reactions:?}");
+    assert!(details.right() <= px(620.) && details.size.width == px(120.), "{details:?}");
 }
