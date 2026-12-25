@@ -236,6 +236,33 @@ pub struct Cursor {
     pages: u16,
 }
 
+impl Cursor {
+    pub fn favorite_page(&self) -> Option<NonZeroU32> {
+        match self.position {
+            Position::Favorite { page, .. } => Some(page),
+            _ => None,
+        }
+    }
+
+    pub fn rewind_favorite_page(&mut self, remaining_items: usize) -> Option<NonZeroU32> {
+        let Position::Favorite { page, .. } = &mut self.position else {
+            return None;
+        };
+        let compensated =
+            u32::try_from((remaining_items as u64) / app_core::favorites::PAGE_SIZE + 1)
+                .ok()
+                .and_then(NonZeroU32::new)
+                .unwrap_or(NonZeroU32::MIN);
+        if compensated < *page {
+            let previous = *page;
+            *page = compensated;
+            Some(previous)
+        } else {
+            None
+        }
+    }
+}
+
 impl fmt::Debug for Cursor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("LibraryCursor")
@@ -881,5 +908,29 @@ mod tests {
             },
         ));
         assert!(validate(&cursor.query, Some(&cursor), NonZeroU64::MIN).is_ok());
+    }
+
+    #[test]
+    fn favorite_cursor_rewinds_page_after_in_place_removal() {
+        let uid = NonZeroU64::MIN;
+        let folder = NonZeroU64::new(9).unwrap();
+        let query = Query::Collection(Collection::new(uid, SubscriptionId::Folder(folder)));
+        let mut cursor = Cursor {
+            account: uid,
+            query,
+            position: Position::Favorite {
+                page: NonZeroU32::new(4).unwrap(),
+                media_id: folder,
+            },
+            pages: 3,
+        };
+        assert_eq!(cursor.rewind_favorite_page(60), None);
+        assert_eq!(cursor.favorite_page(), NonZeroU32::new(4));
+
+        assert_eq!(cursor.rewind_favorite_page(59), NonZeroU32::new(4));
+        assert_eq!(cursor.favorite_page(), NonZeroU32::new(3));
+
+        assert_eq!(cursor.rewind_favorite_page(19), NonZeroU32::new(3));
+        assert_eq!(cursor.favorite_page(), NonZeroU32::new(1));
     }
 }

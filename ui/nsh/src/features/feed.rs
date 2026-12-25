@@ -110,6 +110,7 @@ enum Focus {
 struct Rows {
     bios: mobile_client::search::Bios,
     favorite_ids: mobile_client::library::ResourceIds,
+    favorite_overlap_until: Option<std::num::NonZeroU32>,
     issue: Option<app_core::feed::WeeklyIssue>,
     order: Option<mobile_client::social::Order>,
     paused: bool,
@@ -147,9 +148,24 @@ impl Rows {
             }
         }
         let added = self.items.len() > before;
+        let overlapping = match (&page.next, self.favorite_overlap_until) {
+            (Some(Cursor::Library(cursor)), Some(until))
+                if cursor.favorite_page().is_some_and(|next| next <= until) =>
+            {
+                if cursor.favorite_page() == Some(until) {
+                    self.favorite_overlap_until = None;
+                }
+                true
+            }
+            _ => {
+                self.favorite_overlap_until = None;
+                false
+            }
+        };
         // A page can be entirely filtered. Keep its cursor, but never let
         // layout repeatedly issue reads in search of a visible entry.
         self.paused = !added
+            && !overlapping
             && self.items.len() < MAX_CARDS
             && (matches!(page.next, Some(Cursor::Social(_) | Cursor::Uploads(_)))
                 || (empty
@@ -160,7 +176,7 @@ impl Rows {
             && page.next != self.next;
         self.next = page
             .next
-            .filter(|_| (added || self.paused) && self.items.len() < MAX_CARDS);
+            .filter(|_| (added || self.paused || overlapping) && self.items.len() < MAX_CARDS);
     }
 
     fn prepend_recommendations(&mut self, page: catalog::Page) {

@@ -309,10 +309,12 @@ impl Menu {
         let uid = self.uid;
         let source = self.source;
         let resources = self.resources.get();
+        let count = resources.len();
         self.busy.replace(true);
         self.picker.set("正在更新收藏夹…", vec![], None);
         Owner::detached().run(|| {
             spawn(async move {
+                let removed_ids: HashSet<ResourceId> = resources.iter().copied().collect();
                 let result = client
                     .write(move |app| {
                         engagement::change_favorites(app, uid, source, operation, &resources)
@@ -328,21 +330,95 @@ impl Menu {
                     b.notify(describe(&error));
                     return;
                 }
+                let target_folder = match operation {
+                    Batch::Copy(target) | Batch::Move(target) => Some(target),
+                    Batch::Remove => None,
+                };
+                let affects = |route: &Browse| match route {
+                    Browse::Library(Query::Collection(c), _) => match c.id {
+                        SubscriptionId::Folder(id) => {
+                            id == source || target_folder == Some(id) || c.search_all.is_some()
+                        }
+                        _ => c.search_all.is_some(),
+                    },
+                    _ => false,
+                };
                 for stack in [b.previous, b.forward] {
                     stack.with(|items| {
                         for visit in items {
-                            if matches!(visit.grid.route, Browse::Library(Query::Collection(_), _))
-                            {
+                            if affects(&visit.grid.route) {
                                 visit.grid.rows = Rows::default();
                             }
                         }
                     });
                 }
-                if b.route
-                    .with_untracked(|r| matches!(r, Browse::Library(Query::Collection(_), _)))
-                {
-                    b.reset_grid();
-                    b.fetch(Load::Refresh);
+                let route = b.route.get_untracked();
+                let viewing_source = matches!(
+                    &route,
+                    Browse::Library(Query::Collection(c), _)
+                        if c.id == SubscriptionId::Folder(source) && c.search_all.is_none()
+                );
+                let viewing_target = target_folder.is_some_and(|target| {
+                    matches!(
+                        &route,
+                        Browse::Library(Query::Collection(c), _)
+                            if c.id == SubscriptionId::Folder(target) && c.search_all.is_none()
+                    )
+                });
+                match operation {
+                    Batch::Copy(_) => {
+                        self.directory.selected.set(HashSet::new());
+                        self.directory.load(b, true);
+                        if viewing_target {
+                            b.reset_grid();
+                            b.fetch(Load::Refresh);
+                        }
+                        b.notify(format!("已复制 {count} 项"));
+                    }
+                    Batch::Remove | Batch::Move(_) => {
+                        let removed_count = if viewing_source {
+                            let reverse = matches!(
+                                &route,
+                                Browse::Library(Query::Collection(c), _) if c.reversed()
+                            );
+                            let keys: HashSet<String> = b.rows.with(|rows| {
+                                rows.favorite_ids
+                                    .iter()
+                                    .filter_map(|(key, id)| {
+                                        removed_ids.contains(id).then(|| key.clone())
+                                    })
+                                    .collect()
+                            });
+                            let removed = b.remove_favorite_cards(&keys, !reverse);
+                            self.directory
+                                .selected
+                                .update(|selected| selected.retain(|id| !removed_ids.contains(id)));
+                            if b.count.get_untracked() == 0 && b.rows.with(|r| r.next.is_none()) {
+                                self.directory.finish_batch();
+                            }
+                            if removed > 0 { removed } else { count }
+                        } else {
+                            self.directory.selected.set(HashSet::new());
+                            if viewing_target {
+                                b.reset_grid();
+                                b.fetch(Load::Refresh);
+                            }
+                            count
+                        };
+                        self.directory.data.with(|d| {
+                            if let Some(folder) = d.folders.iter_mut().find(|f| f.id == source) {
+                                folder.media_count =
+                                    folder.media_count.saturating_sub(removed_count as u64);
+                            }
+                        });
+                        self.directory.changed();
+                        if matches!(operation, Batch::Move(_)) {
+                            self.directory.load(b, true);
+                            b.notify(format!("已移动 {count} 项"));
+                        } else {
+                            b.notify(format!("已移除 {count} 项"));
+                        }
+                    }
                 }
             });
         });

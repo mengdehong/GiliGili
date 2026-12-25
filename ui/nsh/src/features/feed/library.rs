@@ -100,44 +100,82 @@ impl Browser {
         self.remove_cards(|card| card.owner_id == Some(change.uid));
     }
 
+    pub(super) fn remove_favorite_cards(
+        self,
+        keys: &HashSet<String>,
+        rewind_forward: bool,
+    ) -> usize {
+        if keys.is_empty() {
+            return 0;
+        }
+        if self.loading.get_untracked() {
+            self.request.cancel();
+            self.loading.set(false);
+            self.refreshing.set(false);
+        }
+        self.remove_cards_inner(|card| keys.contains(&card.target.key()), rewind_forward)
+    }
+
     fn remove_cards(self, remove: impl Fn(&Card) -> bool) {
+        self.remove_cards_inner(remove, false);
+    }
+
+    fn remove_cards_inner(self, remove: impl Fn(&Card) -> bool, rewind_forward: bool) -> usize {
         let (removed, count, more, related) = self.rows.with(|rows| {
             let related = rows.related.as_ref().is_some_and(|item| remove(item));
             if related && let Some(card) = rows.related.take() {
-                rows.keys.remove(&card.target.key());
+                let key = card.target.key();
+                rows.keys.remove(&key);
+                rows.favorite_ids.remove(&key);
             }
             let mut removed = Vec::new();
             let mut index = 0;
             rows.items.retain(|card| {
                 let drop = remove(card);
                 if drop {
-                    rows.keys.remove(&card.target.key());
+                    let key = card.target.key();
+                    rows.keys.remove(&key);
+                    rows.favorite_ids.remove(&key);
                     removed.push(index);
                 }
                 index += 1;
                 !drop
             });
+            if rewind_forward
+                && !removed.is_empty()
+                && let Some(Cursor::Library(cursor)) = &mut rows.next
+                && let Some(previous) = cursor.rewind_favorite_page(rows.items.len())
+            {
+                rows.favorite_overlap_until = Some(
+                    rows.favorite_overlap_until
+                        .map_or(previous, |existing| existing.max(previous)),
+                );
+            }
             (removed, rows.items.len(), rows.next.is_some(), related)
         });
         if related && matches!(self.focus.get_untracked(), Focus::Related(_)) {
             self.focus.set(Focus::Card(0));
         }
         if removed.is_empty() && !related {
-            return;
+            return 0;
         }
         let restore = |i: usize| {
             i.saturating_sub(removed.partition_point(|&at| at < i))
                 .min(count.saturating_sub(1))
         };
         if let Focus::Card(i) = self.focus.get_untracked() {
-            let next = restore(i);
-            self.focus.set(Focus::Card(next));
-            if count > 0 && self.shell.keys.get_untracked() {
-                self.restore.start(async move {
-                    next_frame().await;
-                    self.list
-                        .scroll_to_index(next as u32, Percentage(0.4), px(0.), false);
-                });
+            if count == 0 {
+                self.focus.set(Focus::Filter(0));
+            } else {
+                let next = restore(i);
+                self.focus.set(Focus::Card(next));
+                if self.shell.keys.get_untracked() {
+                    self.restore.start(async move {
+                        next_frame().await;
+                        self.list
+                            .scroll_to_index(next as u32, Percentage(0.4), px(0.), false);
+                    });
+                }
             }
         }
         self.anchor.replace(restore(self.anchor.get()));
@@ -146,6 +184,7 @@ impl Browser {
         if count == 0 && more {
             self.fetch(Load::More);
         }
+        removed.len()
     }
 }
 
