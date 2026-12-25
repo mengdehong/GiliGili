@@ -1,5 +1,6 @@
 //! Compact values on video cards and in library and player controls.
 use std::{borrow::Cow, time::Duration};
+use app_core::list::Progress;
 use app_core::pgc_browse::{BrowseKind, FollowedSeason};
 use chrono::{DateTime, Datelike, Local};
 
@@ -91,6 +92,28 @@ pub fn clock(seconds: u64) -> String {
     } else {
         format!("{minutes:02}:{seconds:02}")
     }
+}
+
+pub fn history_viewed(at: DateTime<Local>, today: chrono::NaiveDate, grid: bool) -> String {
+    let date = at.date_naive();
+    let format = if date == today {
+        if grid { "今天 %H:%M" } else { "%H:%M" }
+    } else if Some(date) == today.pred_opt() {
+        if grid { "昨天 %H:%M" } else { "%H:%M" }
+    } else {
+        "%Y-%m-%d %H:%M"
+    };
+    at.format(format).to_string()
+}
+
+pub fn history_duration(duration: Option<Duration>, progress: Option<Progress>) -> Option<String> {
+    let total = duration.filter(|time| !time.is_zero())?;
+    let elapsed = match progress {
+        Some(Progress::Completed) => total,
+        Some(Progress::Elapsed(elapsed)) => elapsed.min(total),
+        None => return Some(clock(total.as_secs())),
+    };
+    Some(format!("{}/{}", clock(elapsed.as_secs()), clock(total.as_secs())))
 }
 
 pub fn format_time(position: f64) -> String {

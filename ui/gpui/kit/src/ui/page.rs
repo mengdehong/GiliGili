@@ -9,6 +9,7 @@ pub use video_row::{RowSelection, VideoRow};
 use std::{rc::Rc, time::Duration};
 
 use app_core::list::Progress;
+use ui_core::format::history_duration;
 use ui_core::preferences::Settings;
 use ui_core::playback::ListAction;
 use gpui_kit::{
@@ -1062,16 +1063,6 @@ pub fn history_thumbnail(
                     history_duration(duration, progress).map(|text| badge(text).flex_none().ml_auto()),
                 ),
         )
-}
-
-fn history_duration(duration: Option<Duration>, progress: Option<Progress>) -> Option<String> {
-    let total = duration.filter(|time| !time.is_zero())?;
-    let elapsed = match progress {
-        Some(Progress::Completed) => total,
-        Some(Progress::Elapsed(elapsed)) => elapsed.min(total),
-        None => return Some(duration_label(total)),
-    };
-    Some(format!("{}/{}", duration_label(elapsed), duration_label(total)))
 }
 
 fn thumbnail_surface(

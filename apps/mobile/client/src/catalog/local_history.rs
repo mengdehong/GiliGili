@@ -24,7 +24,13 @@ impl Card {
                 _ => None,
             },
             progress: item.progress,
-            badge: None,
+            badge: item.viewed_at.map(|at| {
+                ui_model::format::history_viewed(
+                    at.with_timezone(&chrono::Local),
+                    chrono::Local::now().date_naive(),
+                    true,
+                )
+            }),
         })
     }
 }

@@ -607,13 +607,7 @@ impl LibraryView {
         let grid = self.layout == MediaLayout::Grid;
         let history = group.is_some();
         let viewed = item.viewed_at.map(|date| {
-            let format = match (group, grid) {
-                (Some(0), true) => "今天 %H:%M",
-                (Some(1), true) => "昨天 %H:%M",
-                (Some(0 | 1), false) => "%H:%M",
-                _ => "%Y-%m-%d %H:%M",
-            };
-            date.with_timezone(&Local).format(format).to_string()
+            ui_core::format::history_viewed(date.with_timezone(&Local), Local::now().date_naive(), grid)
         });
         let image = ui::cover(item.cover.as_ref(), ObjectFit::Cover);
         let cover = if history && grid {
