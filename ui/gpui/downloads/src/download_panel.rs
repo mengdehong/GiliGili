@@ -8,34 +8,22 @@ use app_core::{
     offline::Kind,
 };
 use gpui_kit::{
-    App, Context, Div, ElementId, Entity, FocusHandle, Hsla, MouseButton, UniformListScrollHandle,
-    ScrollStrategy, Subscription, Window,
+    App, Context, Entity, Subscription, Window, Task,
     base::input::{InputEvent, InputState},
-    component::{
-        Disableable, Icon, Sizable, WindowExt,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
-        checkbox::Checkbox,
-        menu::{DropdownMenu, PopupMenuItem},
-        scroll::Scrollbar,
-        tab::Tab,
-        tooltip::{ManagedTooltipExt, Tooltip},
-    },
-    div,
+    component::WindowExt,
     prelude::*,
-    px, rgb, uniform_list,
 };
+use std::{
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
+use nsh_platform_gpui::{AppOptions, AppView, CacheOptions, NativeComponent, Root};
+use ui_nsh_widgets::downloads::{Episode as EpisodeRow, Picker as Model, PickerAction as Action, Selector};
 
 use ui_core::{actions::ShowOffline, services::application, snapshot::Read};
 use ui_kit::ui::{self, Palette};
 
 use crate::downloads;
-
-const MODES: [(Kind, &str); 2] = [(Kind::Video, "视频"), (Kind::Audio, "仅音频")];
-const EPISODE_COLUMNS: usize = 3;
-const CELL_HEIGHT: f32 = 30.;
-const CELL_GAP: f32 = 4.;
-const GRID_INSET: f32 = 6.;
-const GRID_MAX_HEIGHT: f32 = 176.;
 
 struct EpisodeAvailability {
     available: BTreeSet<EpisodeIndex>,
@@ -80,11 +68,10 @@ pub struct DownloadPanel {
     selection: Read<Selection>,
     query: Entity<InputState>,
     _query_events: Subscription,
-    episode_scroll: UniformListScrollHandle,
+    host: Option<Host>,
+    events: async_channel::Sender<Action>,
+    _dispatch: Task<()>,
     _queue_events: Subscription,
-    video_quality_focus: FocusHandle,
-    audio_quality_focus: FocusHandle,
-    group_focus: FocusHandle,
     play_info: bool,
     kind: Kind,
     notice: Option<String>,
@@ -104,11 +91,21 @@ impl DownloadPanel {
                 && let Read::Ready(selection) = &mut panel.selection
                 && selection.picker.filter(&query.read(cx).value())
             {
-                panel.episode_scroll = UniformListScrollHandle::new();
                 if let Ok(availability) = &mut selection.availability {
                     availability.update(&selection.picker);
                 }
                 cx.notify();
+            }
+        });
+        let (events, receiver) = async_channel::bounded(32);
+        let dispatch = cx.spawn_in(window, async move |this, cx| {
+            while let Ok(action) = receiver.recv().await {
+                if this
+                    .update_in(cx, |panel, window, cx| panel.handle(action, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
             }
         });
         let mut panel = Self {
@@ -117,13 +114,12 @@ impl DownloadPanel {
             selection: Read::Idle,
             query,
             _query_events: query_events,
-            episode_scroll: UniformListScrollHandle::new(),
+            host: None,
+            events,
+            _dispatch: dispatch,
             _queue_events: cx.observe(&downloads::global(cx), |panel, _, cx| {
                 panel.refresh_availability(cx);
             }),
-            video_quality_focus: cx.focus_handle(),
-            audio_quality_focus: cx.focus_handle(),
-            group_focus: cx.focus_handle(),
             play_info: true,
             kind: Kind::Video,
             notice: None,
@@ -155,7 +151,7 @@ impl DownloadPanel {
                     .map(|catalog| {
                         let reference = catalog.selected;
                         let picker = Picker::new(catalog);
-                        reveal_current(&panel.episode_scroll, &picker);
+
                         Selection {
                             availability: EpisodeAvailability::load(&picker, panel.kind, cx),
                             picker,
@@ -288,7 +284,7 @@ impl DownloadPanel {
         if let Ok(availability) = &mut selection.availability {
             availability.update(&selection.picker);
         }
-        reveal_current(&self.episode_scroll, &selection.picker);
+
         self.query.update(cx, |query, cx| query.set_value("", window, cx));
         self.notice = None;
         cx.notify();
@@ -333,483 +329,325 @@ impl DownloadPanel {
         cx.notify();
     }
 
-    fn ready(&self, selection: &Selection, palette: Palette, cx: &Context<Self>) -> Div {
-        let picker = &selection.picker;
-        let catalog = picker.catalog();
-        let availability = match &selection.availability {
-            Ok(availability) => availability,
-            Err(message) => return ui::notice(palette, message, None),
-        };
-        let count = availability.count;
-        let can_queue = count > 0
-            && self
-                .kind
-                .options(selection.video, selection.audio, self.play_info)
-                .is_some()
-            && matches!(selection.streams, Read::Ready(_));
-        let show_episodes = catalog.parts.len() > 1 || !catalog.groups.is_empty();
-        let accent: Hsla = rgb(palette.accent).into();
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(self.parameters(selection, palette, cx))
-            .when(show_episodes, |panel| {
-                panel.child(self.episodes(picker, availability, palette, cx))
-            })
-            .children(
-                self.notice
-                    .as_ref()
-                    .map(|notice| div().text_sm().text_color(rgb(palette.muted)).child(notice.clone())),
-            )
-            .child(
-                flow()
-                    .when(self.kind == Kind::Video, |row| {
-                        row.child(
-                            Checkbox::new("cache-play-info")
-                                .small()
-                                .label("缓存字幕与分段信息")
-                                .checked(self.play_info)
-                                .on_change(cx.listener(|panel, checked: &bool, _, cx| {
-                                    panel.play_info = *checked;
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .child(
-                        flow()
-                            .ml_auto()
-                            .justify_end()
-                            .when(show_episodes, |row| {
-                                row.child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(rgb(palette.muted))
-                                        .child(format!("已选 {count} 项")),
-                                )
-                                .child(
-                                    text_button("cache-none", "清空")
-                                        .disabled(picker.selected().is_empty())
-                                        .on_click(cx.listener(|panel, _, _, cx| {
-                                            panel.change_selection(None, |picker, _| picker.clear(), cx);
-                                        })),
-                                )
-                            })
-                            .child(
-                                Button::new("enqueue-cache")
-                                    .small()
-                                    .custom(
-                                        ButtonCustomVariant::new(cx)
-                                            .color(accent)
-                                            .foreground(accent)
-                                            .hover(accent.opacity(0.26))
-                                            .active(accent.opacity(0.32)),
-                                    )
-                                    .disabled(!can_queue)
-                                    .label(format!("开始缓存 · {count} 集"))
-                                    .on_click(
-                                        cx.listener(|panel, _, window, cx| panel.enqueue(window, cx)),
-                                    ),
-                            ),
-                    ),
-            )
-    }
-
-    fn parameters(&self, selection: &Selection, palette: Palette, cx: &Context<Self>) -> Div {
-        let row = div().flex().min_w_0().items_center().gap_2().child(
-            ui::page::segmented_filter("cache-kind")
-                .flex_none()
-                .last_empty_space(div())
-                .children(MODES.map(|(_, label)| Tab::from(label)))
-                .selected_index(usize::from(self.kind == Kind::Audio))
-                .on_click(cx.listener(|panel, &index: &usize, _, cx| {
-                    let kind = MODES[index].0;
-                    if panel.kind != kind {
-                        panel.kind = kind;
-                        panel.notice = None;
-                        panel.refresh_availability(cx);
-                    }
-                })),
-        );
-        let row = match &selection.streams {
-            Read::Idle | Read::Loading { .. } => row.child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(palette.muted))
-                    .child("正在读取缓存格式…"),
-            ),
-            Read::Failed(error) => {
-                row.flex_wrap().child(div().text_sm().child(error.to_string())).child(
-                    text_button("reload-cache-formats", "重试")
-                        .on_click(cx.listener(|panel, _, _, cx| panel.load_qualities(cx))),
-                )
+    fn handle(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            Action::Retry => self.load(cx),
+            Action::RetryStreams => self.load_qualities(cx),
+            Action::Manager => window.dispatch_action(Box::new(ShowOffline), cx),
+            Action::AudioOnly(audio) => {
+                self.kind = if audio { Kind::Audio } else { Kind::Video };
+                self.notice = None;
+                self.refresh_availability(cx);
             }
-            Read::Ready(available) => row
-                .when(self.kind == Kind::Video, |row| {
-                    row.child(self.quality(Kind::Video, selection, &available.streams, palette, cx))
-                })
-                .child(self.quality(Kind::Audio, selection, &available.streams, palette, cx)),
-        };
-        row.child(
-            text_button("view-offline-cache", "离线缓存")
-                .flex_none()
-                .ml_auto()
-                .child(Icon::empty().path("iconoir/external-link.svg").size(px(12.)))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowOffline), cx)),
-        )
-    }
-
-    fn quality(
-        &self,
-        kind: Kind,
-        selection: &Selection,
-        streams: &Streams,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> Div {
-        let (id, label, qualities, selected, empty, focus) = match kind {
-            Kind::Video => (
-                "cache-video-quality",
-                "画质",
-                &streams.video,
-                selection.video,
-                "无可用画质",
-                &self.video_quality_focus,
-            ),
-            Kind::Audio => (
-                "cache-audio-quality",
-                "音质",
-                &streams.audio,
-                selection.audio,
-                if self.kind == Kind::Video {
-                    "随视频流"
-                } else {
-                    "无独立音轨"
+            Action::Subtitles(enabled) => self.play_info = enabled,
+            Action::Scope(scope) => self.change_scope(
+                |picker| match scope {
+                    None => picker.show_parts(),
+                    Some(index) => picker.show_group(index),
                 },
-                &self.audio_quality_focus,
+                window,
+                cx,
             ),
-        };
-        let (value, detail) = qualities
-            .iter()
-            .find(|quality| Some(quality.id) == selected)
-            .map_or((empty, None), |quality| quality_text(kind, quality));
-        let trigger = soft_picker(id, value, palette, cx)
-            .tooltip(detail.unwrap_or(value).to_owned())
-            .accessibility_label(format!("{label} · {value}"))
-            .track_focus(focus);
-        let row = div().flex().min_w_0().items_center().gap_1().child(
-            div()
-                .flex_none()
-                .text_sm()
-                .text_color(rgb(palette.muted))
-                .whitespace_nowrap()
-                .child(label),
-        );
-        if qualities.is_empty() {
-            return row.child(trigger.disabled(true));
-        }
-        let choices = qualities
-            .iter()
-            .map(|quality| {
-                let (name, detail) = quality_text(kind, quality);
-                (quality.id, name.to_owned(), detail.map(str::to_owned))
-            })
-            .collect::<Vec<_>>();
-        let view = cx.weak_entity();
-        let focus = focus.clone();
-        let dropdown = trigger
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&focus, cx))
-            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |mut menu, _, _| {
-                for (id, name, detail) in &choices {
-                    let id = *id;
-                    let view = view.clone();
-                    menu = menu.item(
-                        quality_option(id, name, detail.as_deref())
-                            .checked(selected == Some(id))
-                            .on_click(move |_, _, cx| {
-                                let _ = view.update(cx, |panel, cx| {
-                                    if let Read::Ready(selection) = &mut panel.selection {
-                                        let quality = match kind {
-                                            Kind::Video => &mut selection.video,
-                                            Kind::Audio => &mut selection.audio,
-                                        };
-                                        *quality = Some(id);
-                                        cx.notify();
-                                    }
-                                });
-                            }),
-                    );
-                }
-                menu
-            });
-        row.child(div().min_w_0().child(dropdown))
-    }
-
-    fn episodes(
-        &self,
-        picker: &Picker,
-        availability: &EpisodeAvailability,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> Div {
-        let current = picker.catalog().selected;
-        let available = &availability.available;
-        let can_select_all = availability.can_select_all;
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                flow()
-                    .child(self.scope_selector(picker, palette, cx))
-                    .when(picker.needs_search(), |row| {
-                        row.child(ui::page::search_input(&self.query, cx).w(ui::rem(144.)))
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .ml_auto()
-                            .text_sm()
-                            .text_color(rgb(palette.muted))
-                            .child(
-                                text_button("cache-current", "仅当前集")
-                                    .disabled(!available.contains(&current))
-                                    .on_click(cx.listener(move |panel, _, _, cx| {
-                                        panel.change_selection(Some(current), Picker::only_current, cx);
-                                    })),
-                            )
-                            .child("·")
-                            .child(
-                                text_button("cache-all", "全选本组")
-                                    .tooltip("只选择本组中当前显示的分集")
-                                    .disabled(!can_select_all)
-                                    .on_click(cx.listener(|panel, _, _, cx| {
-                                        panel.change_selection(None, Picker::check_visible, cx);
-                                    })),
-                            ),
-                    ),
-            )
-            .child(self.episode_grid(picker.visible().len(), palette, cx))
-    }
-
-    fn episode_grid(&self, len: usize, palette: Palette, cx: &Context<Self>) -> Div {
-        let panel = div()
-            .relative()
-            .rounded_md()
-            .bg(palette.chrome_fill())
-            .pt(ui::rem(GRID_INSET))
-            .pb(ui::rem(GRID_INSET - CELL_GAP))
-            .pl(ui::rem(GRID_INSET))
-            .pr(px(ui::theme::SCROLLBAR_TRACK_WIDTH));
-        if len == 0 {
-            return panel.child(
-                div()
-                    .p_2()
-                    .text_sm()
-                    .text_color(rgb(palette.muted))
-                    .child("没有匹配的分集"),
-            );
-        }
-        let count = len.div_ceil(EPISODE_COLUMNS);
-        let height =
-            ((CELL_HEIGHT + CELL_GAP) * count as f32).min(GRID_MAX_HEIGHT - 2. * GRID_INSET + CELL_GAP);
-        let owner = cx.weak_entity();
-        let rows = uniform_list("cache-episode-picker", count, move |range, _, cx| {
-            owner
-                .update(cx, |panel, cx| panel.episode_rows(range, palette, cx))
-                .unwrap_or_default()
-        })
-        .w_full()
-        .h(ui::rem(height))
-        .track_scroll(&self.episode_scroll)
-        .on_scroll(ui::stop_vertical_scroll_propagation);
-        panel
-            .child(rows)
-            .child(Scrollbar::vertical(&self.episode_scroll).id("cache-episode-scrollbar"))
-    }
-
-    fn episode_rows(
-        &self,
-        range: std::ops::Range<usize>,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> Vec<Div> {
-        let Read::Ready(selection) = &self.selection else {
-            return Vec::new();
-        };
-        let Ok(availability) = &selection.availability else {
-            return Vec::new();
-        };
-        let picker = &selection.picker;
-        let visible = picker.visible();
-        let start = (range.start * EPISODE_COLUMNS).min(visible.len());
-        let end = (range.end * EPISODE_COLUMNS).min(visible.len());
-        visible[start..end]
-            .chunks(EPISODE_COLUMNS)
-            .map(|ids| {
-                div()
-                    .grid()
-                    .grid_cols(EPISODE_COLUMNS as u16)
-                    .w_full()
-                    .h(ui::rem(CELL_HEIGHT + CELL_GAP))
-                    .pb(ui::rem(CELL_GAP))
-                    .gap(ui::rem(CELL_GAP))
-                    .children(ids.iter().filter_map(|&id| {
-                        self.episode_cell(picker, id, availability.available.contains(&id), palette, cx)
-                    }))
-            })
-            .collect()
-    }
-
-    fn scope_selector(&self, picker: &Picker, palette: Palette, cx: &Context<Self>) -> Div {
-        let catalog = picker.catalog();
-        let parts_title = format!("当前分 P ({})", catalog.parts.len());
-        let mut row = div().flex().items_center().gap_2().max_w_full();
-        if picker.has_parts() && !catalog.groups.is_empty() {
-            row = row.child(
-                ui::page::segmented_filter("cache-scope")
-                    .last_empty_space(div())
-                    .child(Tab::from(parts_title))
-                    .child(Tab::from("合集"))
-                    .selected_index(usize::from(!picker.in_parts()))
-                    .on_click(cx.listener(|panel, &index: &usize, window, cx| {
-                        panel.change_scope(
-                            |picker| {
-                                if index == 0 {
-                                    picker.show_parts()
-                                } else {
-                                    picker.group().is_some_and(|group| picker.show_group(group))
-                                }
-                            },
-                            window,
-                            cx,
-                        );
-                    })),
-            );
-        } else if picker.in_parts() {
-            row = row.child(div().text_sm().child(parts_title));
-        }
-        if picker.in_parts() {
-            return row;
-        }
-        let Some(index) = picker.group() else {
-            return row;
-        };
-        let labels: Vec<_> = catalog
-            .groups
-            .iter()
-            .map(|group| format!("{} ({})", group.title, group.episodes.len()))
-            .collect();
-        let label = &labels[index];
-        if labels.len() == 1 {
-            return row.child(div().min_w_0().truncate().text_sm().child(label.clone()));
-        }
-        let view = cx.weak_entity();
-        let focus = self.group_focus.clone();
-        row.child(
-            soft_picker("cache-group", label, palette, cx)
-                .max_w(ui::rem(180.))
-                .tooltip(label.clone())
-                .accessibility_label(format!("合集 · {label}"))
-                .track_focus(&self.group_focus)
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&focus, cx))
-                .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |mut menu, window, _| {
-                    for (group, label) in labels.iter().enumerate() {
-                        let view = view.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(label.clone()).checked(index == group).on_click(
-                                move |_, window, cx| {
-                                    let _ = view.update(cx, |panel, cx| {
-                                        panel.change_scope(
-                                            |picker| picker.show_group(group),
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                                },
-                            ),
-                        );
-                    }
-                    menu.scrollable(true).max_h(ui::rem(288.).to_pixels(window.rem_size()))
-                }),
-        )
-    }
-
-    fn episode_cell(
-        &self,
-        picker: &Picker,
-        id: EpisodeIndex,
-        enabled: bool,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> Option<Checkbox> {
-        let catalog = picker.catalog();
-        let episode = catalog.episode(id)?;
-        let playing = self.origin == Origin::Playback && id == catalog.selected;
-        let checked = enabled && picker.selected().contains(&id);
-        let mut title = if episode.title.is_empty() {
-            episode.video_title.clone()
-        } else {
-            episode.title.clone()
-        };
-        if !enabled {
-            title.push_str(" · 已添加");
-        }
-        let accessibility_label = if playing {
-            format!("{title} · 播放中")
-        } else {
-            title.clone()
-        };
-        Some(
-            Checkbox::new(("cache-episode", id.get()))
-                .h(ui::rem(CELL_HEIGHT))
-                .min_w_0()
-                .px_2()
-                .items_center()
-                .rounded(px(4.))
-                .text_sm()
-                .accessibility_label(accessibility_label)
-                .tooltip(title.clone())
-                .checked(checked)
-                .disabled(!enabled)
-                .when(checked, |row| row.bg(palette.selection_fill()))
-                .when(enabled && !checked, |row| row.hover(move |row| row.bg(palette.hover_fill())))
-                .child(
-                    div()
-                        .flex()
-                        .min_w_0()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .when(!enabled, |title| title.text_color(rgb(palette.muted)))
-                                .child(title),
-                        )
-                        .when(playing, |row| {
-                            row.child(
-                                div()
-                                    .flex_none()
-                                    .rounded(px(4.))
-                                    .px_1()
-                                    .bg(palette.accent_fill(0.10))
-                                    .text_xs()
-                                    .text_color(rgb(palette.muted))
-                                    .child("播放中"),
-                            )
-                        }),
-                )
-                .on_change(cx.listener(move |panel, &checked, window, cx| {
-                    let extend = window.modifiers().shift;
-                    panel.change_selection(
+            Action::Check(index, checked, extend) => {
+                let Read::Ready(selection) = &self.selection else {
+                    return;
+                };
+                if let Some(id) = selection.picker.visible().iter().copied().find(|id| id.get() == index)
+                {
+                    self.change_selection(
                         Some(id),
                         |picker, available| picker.check(id, checked, extend, available),
                         cx,
                     );
-                })),
+                }
+            }
+            Action::Current => self.change_selection(None, Picker::only_current, cx),
+            Action::All => self.change_selection(None, Picker::check_visible, cx),
+            Action::Clear => self.change_selection(None, |picker, _| picker.clear(), cx),
+            Action::Confirm => self.enqueue(window, cx),
+            Action::Video(id) | Action::Audio(id) => {
+                if let Read::Ready(selection) = &mut self.selection
+                    && let Read::Ready(available) = &selection.streams
+                {
+                    let (choices, selected) = if matches!(action, Action::Video(_)) {
+                        (&available.streams.video, &mut selection.video)
+                    } else {
+                        (&available.streams.audio, &mut selection.audio)
+                    };
+                    if choices.iter().any(|q| q.id == id) {
+                        *selected = Some(id);
+                    }
+                }
+            }
+            Action::Codec(_) => return,
+        }
+        cx.notify();
+    }
+
+    fn model(&self) -> Model {
+        let mut model = Model::default();
+        let selection = match &self.selection {
+            Read::Ready(selection) => selection,
+            Read::Failed(e) => {
+                model.error = Some(e.to_string());
+                return model;
+            }
+            _ => {
+                model.loading = true;
+                return model;
+            }
+        };
+        let availability = match &selection.availability {
+            Ok(value) => value,
+            Err(error) => {
+                model.error = Some(error.clone());
+                return model;
+            }
+        };
+        let picker = &selection.picker;
+        let catalog = picker.catalog();
+        model.audio_only = self.kind == Kind::Audio;
+        model.subtitles = self.play_info;
+        model.selected = availability.count;
+        model.can_clear = !picker.selected().is_empty();
+        model.notice = self.notice.clone();
+        match &selection.streams {
+            Read::Ready(available) => {
+                let streams = &available.streams;
+                if !model.audio_only {
+                    model.streams.push(quality_selector(
+                        Kind::Video,
+                        &streams.video,
+                        selection.video,
+                        "无可用画质",
+                    ));
+                }
+                model.streams.push(quality_selector(
+                    Kind::Audio,
+                    &streams.audio,
+                    selection.audio,
+                    if model.audio_only {
+                        "无独立音轨"
+                    } else {
+                        "随视频流"
+                    },
+                ));
+                model.can_confirm = availability.count > 0
+                    && self
+                        .kind
+                        .options(selection.video, selection.audio, self.play_info)
+                        .is_some();
+                if model.can_confirm {
+                    model.estimate = estimate(selection, streams, availability, self.kind)
+                        .map(|bytes| format!("预计 {}", ui::format_bytes(bytes)));
+                }
+            }
+            Read::Failed(error) => model.streams_error = Some(error.to_string()),
+            _ => {}
+        }
+        if catalog.parts.len() > 1 || !catalog.groups.is_empty() {
+            let mut options = Vec::new();
+            if picker.has_parts() {
+                options.push((
+                    format!("当前分 P ({})", catalog.parts.len()),
+                    picker.in_parts(),
+                    Action::Scope(None),
+                ));
+            }
+            options.extend(catalog.groups.iter().enumerate().map(|(index, group)| {
+                (
+                    format!("{} ({})", group.title, group.episodes.len()),
+                    !picker.in_parts() && picker.group() == Some(index),
+                    Action::Scope(Some(index)),
+                )
+            }));
+            let label = options
+                .iter()
+                .find(|o| o.1)
+                .map_or_else(|| "分集".to_owned(), |o| o.0.clone());
+            model.scope = Some(Selector { label, options });
+            model.search = picker.needs_search();
+            model.current = availability
+                .available
+                .contains(&catalog.selected)
+                .then_some(catalog.selected.get());
+            model.reveal = Some(
+                picker
+                    .visible()
+                    .iter()
+                    .position(|id| *id == catalog.selected)
+                    .unwrap_or(0),
+            );
+            model.episodes = picker
+                .visible()
+                .iter()
+                .filter_map(|&id| {
+                    let episode = catalog.episode(id)?;
+                    let available = availability.available.contains(&id);
+                    let mut title = if episode.title.is_empty() {
+                        episode.video_title.clone()
+                    } else {
+                        episode.title.clone()
+                    };
+                    if !available {
+                        title.push_str(" · 已添加");
+                    }
+                    if self.origin == Origin::Playback && id == catalog.selected {
+                        title.push_str(" · 播放中");
+                    }
+                    Some(EpisodeRow {
+                        id: id.get(),
+                        title,
+                        available,
+                        selected: available && picker.selected().contains(&id),
+                    })
+                })
+                .collect();
+        }
+        model
+    }
+}
+
+fn stream_bytes(video: Option<&Quality>, audio: Option<&Quality>) -> Option<u64> {
+    if video.is_some_and(|q| q.tracks.is_empty()) || audio.is_some_and(|q| q.tracks.is_empty()) {
+        return None;
+    }
+    video
+        .into_iter()
+        .flat_map(|q| &q.tracks)
+        .chain(audio.and_then(|q| q.tracks.first()))
+        .try_fold(0u64, |n, track| n.checked_add(track.size.filter(|size| *size > 0)?))
+        .filter(|n| *n > 0)
+}
+
+fn estimate(
+    selection: &Selection,
+    streams: &Streams,
+    availability: &EpisodeAvailability,
+    kind: Kind,
+) -> Option<u64> {
+    let video = if kind == Kind::Video {
+        Some(streams.video.iter().find(|q| Some(q.id) == selection.video)?)
+    } else {
+        None
+    };
+    let audio = match selection.audio {
+        Some(id) => Some(streams.audio.iter().find(|q| q.id == id)?),
+        None => streams.audio.first(),
+    };
+    let bytes = stream_bytes(video, audio)?;
+    let picker = &selection.picker;
+    let mut selected = picker.selected().intersection(&availability.available);
+    if availability.count == 1
+        && picker.selected().contains(&selection.reference)
+        && availability.available.contains(&selection.reference)
+    {
+        return Some(bytes);
+    }
+    let duration = selected.try_fold(0u64, |acc, &id| {
+        let ms = picker.catalog().episode(id)?.duration_ms;
+        (ms > 0).then_some(())?;
+        acc.checked_add(ms)
+    })?;
+    let estimate = (bytes as u128 * duration as u128).checked_div(streams.duration_ms as u128)?;
+    u64::try_from(estimate).ok()
+}
+
+fn quality_selector(kind: Kind, qualities: &[Quality], selected: Option<u32>, empty: &str) -> Selector {
+    let title = if kind == Kind::Video { "画质" } else { "音质" };
+    let value = qualities
+        .iter()
+        .find(|q| Some(q.id) == selected)
+        .map_or(empty, |q| quality_text(kind, q).0);
+    let options = qualities
+        .iter()
+        .map(|quality| {
+            let (name, detail) = quality_text(kind, quality);
+            let label = detail.map_or_else(|| name.to_owned(), |value| format!("{name} · {value}"));
+            (
+                label,
+                Some(quality.id) == selected,
+                if kind == Kind::Video {
+                    Action::Video(quality.id)
+                } else {
+                    Action::Audio(quality.id)
+                },
+            )
+        })
+        .collect();
+    Selector { label: format!("{title} · {value}"), options }
+}
+
+struct Search(Entity<InputState>);
+
+impl NativeComponent for Search {
+    fn set_prop(&mut self, _: &str, _: Option<&nsh_core::JsonValue>, _: &mut Window, _: &mut App) {}
+    fn render(&mut self, _: &mut Window, cx: &mut App) -> Option<gpui_kit::AnyElement> {
+        Some(ui::page::search_input(&self.0, cx).w_full().into_any_element())
+    }
+}
+
+struct Host {
+    app: Entity<AppView>,
+    scene: Scene,
+}
+
+#[derive(Clone)]
+struct Scene {
+    model: Arc<Mutex<Model>>,
+    events: async_channel::Sender<Action>,
+    palette: Palette,
+    scale: f32,
+}
+
+pub(crate) mod content {
+    use nsh_core::prelude::*;
+    use ui_nsh_widgets::{
+        downloads,
+        library_list::desktop_style,
+        tokens::{UiPalette, provide_palette},
+    };
+    use super::Scene;
+
+    pub(crate) fn theme(p: super::Palette) {
+        provide_palette(computed(move || UiPalette {
+            surface: rgb(p.surface),
+            popover: rgb(p.popover),
+            ink: rgb(p.ink),
+            muted: rgb(p.muted),
+            border: rgb(p.border),
+            hover: rgb(p.hover),
+            selection: rgb(p.selection),
+            accent: rgb(p.accent),
+            ..Default::default()
+        }));
+    }
+
+    #[component]
+    pub(super) fn Panel() -> impl IntoElement {
+        let Some(scene) = engine_context::<Scene>() else {
+            return view();
+        };
+        let p = scene.palette;
+        let scale = scene.scale;
+        theme(p);
+        let source = scene.model.clone();
+        let read = move || source.lock().unwrap_or_else(|err| err.into_inner()).clone();
+        let state = signal(read());
+        on_host_event("picker", move |_| state.set(read()));
+        let events = stored(scene.events.clone());
+        downloads::picker(
+            computed(move || desktop_style(scale)),
+            state,
+            move || {
+                view()
+                    .w(px(144. * scale))
+                    .h(px(30. * scale))
+                    .child(native("episode-search").size_full())
+            },
+            move |event| {
+                let _ = events.with(|tx| tx.try_send(event));
+            },
         )
     }
 }
@@ -817,24 +655,50 @@ impl DownloadPanel {
 impl Render for DownloadPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::current(window, cx);
-        div()
-            .rounded_lg()
-            .border_1()
-            .border_color(palette.panel_border())
-            .bg(palette.surface_fill())
-            .p_3()
-            .child(match &self.selection {
-                Read::Ready(selection) => self.ready(selection, palette, cx),
-                Read::Idle | Read::Loading { .. } => ui::notice(palette, "正在读取缓存分集…", None),
-                Read::Failed(error) => ui::request_notice(
-                    palette,
-                    "无法读取缓存分集",
-                    error,
-                    Button::new("retry-download-catalog")
-                        .label("重试")
-                        .on_click(cx.listener(|panel, _, _, cx| panel.load(cx))),
-                ),
-            })
+        let scale = cx.global::<ui_core::services::CurrentSettings>().0.scale();
+        let model = self.model();
+        if let Some(host) = &self.host
+            && host.scene.palette == palette
+            && host.scene.scale == scale
+        {
+            let mut current = host.scene.model.lock().unwrap_or_else(|err| err.into_inner());
+            if *current == model {
+                return host.app.clone();
+            }
+            *current = model.clone();
+            drop(current);
+            if host
+                .app
+                .read(cx)
+                .send_host_event_now("picker", nsh_core::JsonValue::Null)
+                .is_ok()
+            {
+                return host.app.clone();
+            }
+        }
+        let scene = Scene {
+            events: self.events.clone(),
+            model: Arc::new(Mutex::new(model)),
+            palette,
+            scale,
+        };
+        let query = self.query.clone();
+        let app = cx.new(|cx| {
+            let options = AppOptions {
+                transparent: true,
+                cache: CacheOptions::off(),
+                context: nsh_core::element::EngineContext::default().with(scene.clone()),
+                ..Default::default()
+            };
+            let app = AppView::new(options, window, cx)
+                .fit_content_height(window)
+                .overflow_visible();
+            app.register_component("episode-search", Rc::new(move |_| Box::new(Search(query.clone()))));
+            app.load(nsh_platform_gpui::App::Rust(Root::of::<content::Panel>()));
+            app
+        });
+        self.host = Some(Host { app: app.clone(), scene });
+        app
     }
 }
 
@@ -858,52 +722,6 @@ fn quality_text(kind: Kind, quality: &Quality) -> (&str, Option<&str>) {
     }
 }
 
-fn quality_option(id: u32, name: &str, detail: Option<&str>) -> PopupMenuItem {
-    let Some(detail) = detail else {
-        return PopupMenuItem::new(name.to_owned());
-    };
-    let accessible = format!("{name} · {detail}");
-    let name = name.to_owned();
-    let detail = detail.to_owned();
-    PopupMenuItem::element(move |_, _| {
-        let detail = detail.clone();
-        div()
-            .id(("cache-quality-option", id as usize))
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .child(name.clone())
-            .managed_tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
-    })
-    .accessibility_label(accessible)
-}
-
-fn flow() -> Div {
-    div().flex().flex_wrap().items_center().gap_2()
-}
-
-fn soft_picker(id: impl Into<ElementId>, label: &str, palette: Palette, cx: &App) -> Button {
-    ui::browse::filter_select(
-        id,
-        ui::browse::FilterSelection::ValueOnly { placeholder: label, selected: None },
-        palette,
-        cx,
-    )
-    .h(ui::rem(24.))
-    .min_w_0()
-    .max_w_full()
-}
-
-fn reveal_current(scroll: &UniformListScrollHandle, picker: &Picker) {
-    let position = picker
-        .visible()
-        .iter()
-        .position(|&id| id == picker.catalog().selected)
-        .unwrap_or(0);
-    scroll.0.borrow().base_handle.set_offset(Default::default());
-    scroll.scroll_to_item(position / EPISODE_COLUMNS, ScrollStrategy::Nearest);
-}
-
 fn available(catalog: &Catalog, kind: Kind, cx: &App) -> Result<BTreeSet<EpisodeIndex>, String> {
     let entity = downloads::global(cx);
     let queue = entity.read(cx);
@@ -913,10 +731,6 @@ fn available(catalog: &Catalog, kind: Kind, cx: &App) -> Result<BTreeSet<Episode
         Err(_) => &[],
     };
     Ok(kind.available(catalog, entries))
-}
-
-fn text_button(id: &'static str, label: &'static str) -> Button {
-    Button::new(id).text().small().label(label)
 }
 
 #[cfg(test)]
@@ -960,5 +774,28 @@ mod tests {
         availability.update(&picker);
         assert!(availability.can_select_all);
         assert_eq!(availability.count, 2);
+    }
+
+    #[test]
+    fn storage_estimate_counts_all_video_segments_and_the_downloaded_audio_track() {
+        let quality = |sizes: &[Option<u64>]| Quality {
+            id: 1,
+            label: String::new(),
+            tracks: sizes
+                .iter()
+                .map(|size| app_core::download::Track {
+                    urls: vec![],
+                    size: *size,
+                    duration_ms: 0,
+                    identity: String::new(),
+                })
+                .collect(),
+        };
+        let video = quality(&[Some(12), Some(30)]);
+        let audio = quality(&[Some(5), Some(6)]);
+        assert_eq!(stream_bytes(Some(&video), Some(&audio)), Some(47));
+        assert_eq!(stream_bytes(None, Some(&audio)), Some(5));
+        assert_eq!(stream_bytes(Some(&quality(&[Some(12), None])), Some(&audio)), None);
+        assert_eq!(stream_bytes(Some(&quality(&[Some(u64::MAX)])), Some(&audio)), None);
     }
 }

@@ -1,384 +1,177 @@
 use super::*;
-use crate::{
-    kit::{
-        controls::{cover_scrim, icon_button},
-        focus::{focus_chrome, shows_focus},
-    },
-    tokens::{self, TypeScale},
-};
-use nsh_core::element::ImageSrc;
+use ui_model::format::format_bytes;
+use ui_nsh_widgets::downloads::{self, Phase, QueueAction, RowAction, TaskRow, Transfer};
 
-fn primary_label(state: &State) -> &'static str {
+pub(super) fn phase(state: &State) -> Phase {
     match state {
-        State::Complete => "播放",
-        State::Downloading | State::Queued => "暂停",
-        State::Paused => "继续",
-        State::Failed(_) => "重试",
-        State::Removing => "删除中",
-        State::DeleteFailed(_) => "重试删除",
+        State::Complete => Phase::Complete,
+        State::Downloading => Phase::Downloading,
+        State::Queued => Phase::Queued,
+        State::Paused => Phase::Paused,
+        State::Failed(_) => Phase::Failed,
+        State::Removing => Phase::Removing,
+        State::DeleteFailed(_) => Phase::DeleteFailed,
     }
 }
 
-fn status(row: &Row) -> String {
-    let info = transfer_status(row);
-    if row.key.kind == app_core::offline::Kind::Audio {
-        format!("音频 · {info}")
-    } else {
-        info
+fn transfer(row: &Row, remember: bool) -> Transfer {
+    Transfer {
+        phase: phase(&row.state),
+        bytes: row.progress.bytes,
+        total: row.progress.total,
+        speed: None,
+        playback: remember.then_some((row.position_ms, row.duration_ms)),
     }
 }
 
-fn transfer_status(row: &Row) -> String {
-    let state = match &row.state {
-        State::Queued => "等待下载",
-        State::Downloading => "正在下载",
-        State::Paused => "已暂停",
-        State::Failed(_) => "下载失败，请检查网络与剩余空间后重试",
-        State::Complete => {
-            let quality = row.quality.map_or("已完成", |q| q.label());
-            return format!("{quality} · {}", format_size(row.progress.bytes));
-        }
-        State::Removing => "正在删除",
-        State::DeleteFailed(_) => "删除失败，请重试",
-    };
-    match row.progress.total.filter(|total| *total > 0) {
-        Some(total) => format!(
-            "{state} · {:.0}% · {:.1} / {:.1} MiB",
-            (row.progress.bytes as f64 / total as f64 * 100.).min(100.),
-            row.progress.bytes as f64 / 1048576.,
-            total as f64 / 1048576.
-        ),
-        None if row.progress.bytes > 0 => {
-            format!("{state} · {:.1} MiB", row.progress.bytes as f64 / 1048576.)
-        }
-        None => state.into(),
-    }
-}
-
+#[cfg(test)]
 pub(super) fn fraction(row: &Row, remember: bool) -> f32 {
-    let (position, total) = if row.state == State::Complete {
-        if !remember {
-            return 0.;
-        }
-        (row.position_ms, row.duration_ms)
-    } else {
-        (row.progress.bytes, row.progress.total.unwrap_or_default())
-    };
-    if total > 0 {
-        (position as f32 / total as f32).min(1.)
-    } else {
-        0.
-    }
+    transfer(row, remember).fraction()
 }
-
-use ui_model::format::format_bytes as format_size;
 
 impl Manager {
     pub(super) fn summary(self) -> View {
-        let ctx = self.shell.ui_ctx;
-        view()
-            .flex_none()
-            .flex_row()
-            .items_center()
-            .pl(move || {
-                let p = ctx.get();
-                px(if p.is_tv() { 24. } else { 16. })
+        let running = move || {
+            self.rows.with(|rows| {
+                rows.iter()
+                    .any(|row| matches!(row.state, State::Queued | State::Downloading))
             })
-            .pr(move || {
-                let p = ctx.get();
-                px(p.overscan_padding().right + if p.is_tv() { 24. } else { 16. })
-            })
-            .py(px(tokens::space::SM))
-            .gap(px(10.))
-            .child(
-                text(move || {
-                    self.rows.with(|rows| {
-                        let complete = rows
-                            .iter()
-                            .filter(|row| row.state == State::Complete)
-                            .count();
-                        let bytes = rows
-                            .iter()
-                            .fold(0u64, |bytes, row| bytes.saturating_add(row.progress.bytes));
-                        if self.shell.family == UiFamily::LargeScreen {
-                            format_size(bytes)
-                        } else {
-                            format!("已完成 {complete}/{} · {}", rows.len(), format_size(bytes))
-                        }
-                    })
+        };
+        downloads::summary(
+            self.shell.ui_ctx,
+            move || {
+                self.rows.with(|rows| {
+                    let complete = rows
+                        .iter()
+                        .filter(|row| row.state == State::Complete)
+                        .count();
+                    let bytes = rows
+                        .iter()
+                        .fold(0u64, |sum, row| sum.saturating_add(row.progress.bytes));
+                    if self.shell.family == UiFamily::LargeScreen {
+                        format_bytes(bytes)
+                    } else {
+                        format!("已完成 {complete}/{} · {}", rows.len(), format_bytes(bytes))
+                    }
                 })
-                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                .text_color(tokens::MUTED)
-                .number_of_lines(1)
-                .flex_1()
-                .min_w_0(),
-            )
-            .child(when(
-                move || {
-                    self.rows.with(|rows| {
-                        rows.iter()
-                            .any(|row| matches!(row.state, State::Queued | State::Downloading))
-                    })
-                },
-                move || {
-                    text("离开应用会暂停下载")
-                        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                        .text_color(tokens::MUTED)
-                        .number_of_lines(1)
-                },
-            ))
+            },
+            running,
+            move |action| {
+                if self.filtered() || self.shell.family == UiFamily::LargeScreen {
+                    return false;
+                }
+                match action {
+                    QueueAction::Pause => running(),
+                    QueueAction::Resume => self
+                        .rows
+                        .with(|rows| rows.iter().any(|r| r.state == State::Paused)),
+                    QueueAction::ClearCompleted => self
+                        .rows
+                        .with(|rows| rows.iter().any(|r| r.state == State::Complete)),
+                }
+            },
+            move |action| {
+                self.shell.note_touch_input();
+                if !self.busy.get_untracked() {
+                    self.queue_action(action);
+                }
+            },
+        )
+    }
+
+    pub(super) fn queue_action(self, action: QueueAction) {
+        let confirmation = match action {
+            QueueAction::Pause => return self.operate(Operation::SetPaused(true)),
+            QueueAction::Resume => Confirmation::Resume,
+            QueueAction::ClearCompleted => {
+                let keys: Vec<_> = self.rows.with_untracked(|rows| {
+                    rows.iter()
+                        .filter(|r| r.state == State::Complete)
+                        .map(|r| r.key.clone())
+                        .collect()
+                });
+                if keys.is_empty() {
+                    return;
+                }
+                Confirmation::ClearCompleted(keys)
+            }
+        };
+        self.confirm_action.set(false);
+        self.confirmation.set(Some(confirmation));
     }
 
     pub(super) fn list(self) -> impl IntoElement {
         let ctx = self.shell.ui_ctx;
-        list(
-            move || self.rows.with(Vec::len),
-            move |at| Tile { manager: self, at }.view(),
-        )
-        .test_id("downloads-list")
-        .element_ref(&self.list)
-        .flex_1()
-        .estimated_item_size(move || px(if ctx.get().is_tv() { 142. } else { 115. }))
-        .key_at(move |index| {
-            self.rows
-                .with(|rows| rows.get(index).map(|row| row.key.clone()))
-        })
-        .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Tile {
-    manager: Manager,
-    at: Position,
-}
-
-impl Tile {
-    fn read<T>(self, read: impl FnOnce(&Row) -> T) -> Option<T> {
-        let index = self.at.index();
-        self.manager.rows.with(|rows| rows.get(index).map(read))
-    }
-
-    fn key(self) -> Option<Key> {
-        self.read(|row| row.key.clone())
-    }
-
-    fn poster(self) -> View {
-        let shell = self.manager.shell;
-        let ctx = shell.ui_ctx;
-        let cover = computed(move || self.read(|row| row.cover.clone()).flatten());
-        let duration = computed(move || self.read(|row| row.duration_ms / 1000).unwrap_or(0));
-        view()
-            .w(move || {
-                let p = ctx.get();
-                px(if p.is_tv() {
-                    180.
-                } else if self.manager.rail.content_width(p) < 540. {
-                    108.
-                } else {
-                    152.
-                })
-            })
-            .aspect_ratio(16. / 9.)
-            .flex_none()
-            .rounded(px(tokens::radius::SM))
-            .overflow_hidden()
-            .bg(tokens::SELECTION)
-            .items_center()
-            .justify_center()
-            .child(dynamic(move || {
-                icon(DOWNLOAD, if ctx.get().is_tv() { 36. } else { 25. }, || {
-                    tokens::MUTED.rgba()
-                })
-            }))
-            .child(when(
-                move || cover.with(Option::is_some),
-                move || {
-                    image(move || {
-                        ImageSrc::from(
-                            cover.with(|c| {
-                                c.as_ref().map_or_else(String::new, |c| c.uri().to_owned())
-                            }),
-                        )
-                    })
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .object_fit(ResizeMode::Cover)
-                },
-            ))
-            .child(when(move || duration.get() > 0, move || cover_scrim(28.)))
-            .child(when(
-                move || duration.get() > 0,
-                move || {
-                    view()
-                        .absolute()
-                        .bottom(px(5.))
-                        .right(px(5.))
-                        .rounded(px(tokens::radius::XS))
-                        .px(px(4.))
-                        .py(px(1.))
-                        .bg(rgb(tokens::player::COVER_BADGE)
-                            .opacity(tokens::player::COVER_BADGE_ALPHA))
-                        .child(
-                            text(move || clock(duration.get()))
-                                .text_size(move || {
-                                    px(TypeScale::for_distance(ctx.get().distance).badge)
-                                })
-                                .text_color(rgb(tokens::player::INK))
-                                .number_of_lines(1),
-                        )
-                },
-            ))
-            .child(
-                view()
-                    .absolute()
-                    .left(px(0.))
-                    .bottom(px(0.))
-                    .h(move || px(if ctx.get().is_tv() { 4. } else { 3. }))
-                    .w(move || {
-                        let remember = shell.preferences.with(|prefs| prefs.remember());
-                        relative(self.read(|row| fraction(row, remember)).unwrap_or_default())
-                    })
-                    .bg(tokens::ACCENT),
-            )
-    }
-
-    fn view(self) -> View {
-        let manager = self.manager;
-        let ctx = manager.shell.ui_ctx;
-        let narrow = move || manager.rail.content_width(ctx.get()) < 540.;
-        let selected = move || {
-            self.key()
-                .is_some_and(|k| manager.focused(&Focus::Row(k, false)))
-        };
-        let deleting = move || {
-            self.key()
-                .is_some_and(|k| manager.focused(&Focus::Row(k, true)))
-        };
-        let caption = move || {
-            self.read(|row| primary_label(&row.state))
-                .unwrap_or_default()
-        };
-        let details = move || self.read(status).unwrap_or_default();
-
-        let main_row = focus_chrome(
-            view()
-                .bind_test_id(move || format!("download-{}", self.at.index()))
-                .flex_row()
-                .items_center()
-                .flex_1()
-                .min_w_0()
-                .p(move || px(if ctx.get().is_tv() { 10. } else { 8. }))
-                .gap(move || px(if narrow() { 10. } else { 16. }))
-                .role(AccessibilityRole::Button)
-                .label(move || {
-                    format!(
-                        "{}，{}，{}",
-                        caption(),
-                        self.read(|row| row.title.clone()).unwrap_or_default(),
-                        details()
-                    )
-                })
-                .accessibility_state(move || selection(shows_focus(ctx.get(), selected())))
-                .on_press(move || {
-                    if let Some(key) = self.key() {
-                        manager.shell.note_touch_input();
-                        manager.primary(key);
-                    }
-                })
-                .on_long_press(move || {
-                    if let Some(key) = self.key() {
-                        manager.shell.note_touch_input();
-                        manager.offer(Some(key));
-                    }
-                })
-                .child(self.poster())
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(move || px(if ctx.get().is_tv() { 8. } else { 4. }))
-                        .child(
-                            text(move || self.read(|row| row.title.clone()).unwrap_or_default())
-                                .text_size(move || {
-                                    px(TypeScale::for_distance(ctx.get().distance).card_title)
-                                })
-                                .text_color(tokens::INK)
-                                .number_of_lines(2),
-                        )
-                        .child(
-                            text(details)
-                                .text_size(move || {
-                                    px(TypeScale::for_distance(ctx.get().distance).meta)
-                                })
-                                .text_color(tokens::MUTED)
-                                .number_of_lines(1),
-                        )
-                        .child(when(narrow, move || {
-                            text(caption)
-                                .text_size(px(13.))
-                                .text_color(tokens::ACCENT)
-                                .number_of_lines(1)
-                        })),
-                )
-                .child(when(
-                    move || !narrow(),
-                    move || {
-                        view()
-                            .flex_none()
-                            .px(px(16.))
-                            .h(move || px(if ctx.get().is_tv() { 46. } else { 38. }))
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(tokens::radius::MD))
-                            .bg(tokens::SELECTION)
-                            .child(
-                                text(caption)
-                                    .text_size(move || {
-                                        px(TypeScale::for_distance(ctx.get().distance).label)
-                                    })
-                                    .text_color(tokens::ACCENT)
-                                    .number_of_lines(1),
-                            )
-                    },
-                )),
+        downloads::tasks(
             ctx,
-            selected,
-            || false,
-            tokens::radius::LG,
-        );
-
-        view()
-            .flex_row()
-            .items_center()
-            .border_b_1()
-            .border_color(tokens::hairline)
-            .px(move || {
-                let p = ctx.get();
-                px(if p.is_tv() {
-                    14.
-                } else if manager.rail.content_width(p) < 540. {
-                    4.
-                } else {
-                    10.
-                })
-            })
-            .py(move || px(if ctx.get().is_tv() { 8. } else { 5. }))
-            .gap(move || px(if ctx.get().is_tv() { 10. } else { 4. }))
-            .child(main_row)
-            .child(icon_button(
-                ctx,
-                ERASE,
-                "删除离线任务",
-                deleting,
-                || false,
-                move || {
-                    if let Some(key) = self.key() {
-                        manager.shell.note_touch_input();
-                        manager.confirm(key);
-                    }
-                },
-            ))
+            self.list,
+            move || self.rows.with(Vec::len),
+            move |index| {
+                self.rows
+                    .with(|rows| rows.get(index).map(|row| row.key.clone()))
+            },
+            move |at| {
+                let key = move || {
+                    self.rows
+                        .with(|rows| rows.get(at.index()).map(|row| row.key.clone()))
+                };
+                let data = computed(move || {
+                    self.rows.with(|rows| {
+                        let Some(row) = rows.get(at.index()) else {
+                            return TaskRow::default();
+                        };
+                        let mut badges = Vec::new();
+                        if row.order.1 > 1 {
+                            badges.push(format!("P{}", row.order.1));
+                        }
+                        if row.key.kind == app_core::offline::Kind::Audio {
+                            badges.push("音频".into());
+                        }
+                        if let Some(q) = row.quality {
+                            badges.push(q.label().into());
+                        }
+                        let mut transfer =
+                            transfer(row, self.shell.preferences.with(|prefs| prefs.remember()));
+                        transfer.speed = self
+                            .speed
+                            .with(|s| s.as_ref().filter(|(k, _)| k == &row.key).map(|(_, v)| *v));
+                        TaskRow {
+                            title: row.title.clone(),
+                            badges,
+                            transfer,
+                            duration: if row.duration_ms >= 1000 {
+                                clock(row.duration_ms / 1000)
+                            } else {
+                                String::new()
+                            },
+                            cover: row.cover.as_ref().map(|c| c.uri().to_owned()),
+                            folder: false,
+                            prioritize: false,
+                        }
+                    })
+                });
+                downloads::task_row(
+                    ctx,
+                    at,
+                    data,
+                    move || self.rail.content_width(ctx.get()),
+                    format_bytes,
+                    move |delete| key().is_some_and(|k| self.focused(&Focus::Row(k, delete))),
+                    move |action| {
+                        let Some(key) = key() else {
+                            return;
+                        };
+                        self.shell.note_touch_input();
+                        match action {
+                            RowAction::Primary => self.primary(key),
+                            RowAction::Delete => self.confirm(key),
+                            RowAction::Menu => self.offer(Some(key)),
+                            RowAction::Folder => {}
+                        }
+                    },
+                )
+            },
+            move || self.shell.note_touch_input(),
+        )
     }
 }

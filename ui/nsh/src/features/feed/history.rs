@@ -1,11 +1,6 @@
 use app_core::{accounts::Identity, list::HistoryKey};
 
 use super::*;
-use crate::{
-    kit::focus::{focus_chrome, shows_focus},
-    tokens::{self, ControlScale, TypeScale},
-};
-
 #[derive(Clone, Copy)]
 enum Pending {
     Idle,
@@ -269,107 +264,22 @@ impl Manager {
                     "同时移除{target}在本机的这条续播进度。云端记录、离线文件和离线进度将保留。"
                 )
             };
-            let ctx = browser.shell.ui_ctx;
-            let button = move |approve: bool| {
-                let focused = move || browser.shell.keys.get() && self.approve.get() == approve;
-                let caption = if !approve {
-                    "取消"
-                } else if all {
-                    "清空"
-                } else {
-                    "移除"
-                };
-                let base = view()
-                    .test_id(if approve {
-                        "history-approve"
+            Some(ui_nsh_widgets::library_list::history_confirmation(
+                browser.shell.ui_ctx,
+                title,
+                removal.item.map(|(_, name)| name),
+                description,
+                (self.saving, self.failure),
+                move |approve| browser.shell.keys.get() && self.approve.get() == approve,
+                move |approve| {
+                    browser.shell.note_touch_input();
+                    if approve {
+                        self.commit(browser);
                     } else {
-                        "history-cancel"
-                    })
-                    .role(AccessibilityRole::Button)
-                    .label(caption)
-                    .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
-                    .min_w(move || px(if ctx.get().is_tv() { 108. } else { 84. }))
-                    .h(move || px(ControlScale::for_distance(ctx.get().distance).button))
-                    .items_center()
-                    .justify_center()
-                    .on_press(move || {
-                        browser.shell.note_touch_input();
-                        if approve {
-                            self.commit(browser);
-                        } else {
-                            self.back();
-                        }
-                    })
-                    .child(
-                        text(caption)
-                            .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
-                            .text_color(if approve {
-                                tokens::status::DANGER
-                            } else {
-                                tokens::INK
-                            })
-                            .number_of_lines(1),
-                    );
-                focus_chrome(base, ctx, focused, || false, tokens::radius::MD)
-            };
-            Some(
-                view()
-                    .absolute()
-                    .inset_0()
-                    .p(px(tokens::space::LG))
-                    .bg(rgb(tokens::player::SCRIM).opacity(0.68))
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        view()
-                            .test_id("history-confirm")
-                            .w_full()
-                            .max_w(px(470.))
-                            .bg(tokens::POPOVER)
-                            .border_1()
-                            .border_color(tokens::hairline)
-                            .rounded(px(tokens::radius::XL))
-                            .p(px(tokens::space::LG))
-                            .gap(px(tokens::space::MD))
-                            .child(
-                                text(title)
-                                    .text_size(move || {
-                                        px(TypeScale::for_distance(ctx.get().distance).section)
-                                    })
-                                    .text_color(tokens::INK)
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child(removal.item.map(|(_, name)| {
-                                text(name)
-                                    .text_size(move || {
-                                        px(TypeScale::for_distance(ctx.get().distance).body)
-                                    })
-                                    .text_color(tokens::INK)
-                                    .number_of_lines(2)
-                            }))
-                            .child(
-                                text(move || {
-                                    if self.saving.get() {
-                                        "正在移除…".to_owned()
-                                    } else {
-                                        self.failure.get().unwrap_or_else(|| description.clone())
-                                    }
-                                })
-                                .text_size(move || {
-                                    px(TypeScale::for_distance(ctx.get().distance).meta)
-                                })
-                                .text_color(tokens::MUTED),
-                            )
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .justify_end()
-                                    .gap(px(tokens::space::MD))
-                                    .child(button(false))
-                                    .child(button(true)),
-                            ),
-                    ),
-            )
+                        self.back();
+                    }
+                },
+            ))
         })
     }
 }

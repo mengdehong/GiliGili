@@ -1,6 +1,8 @@
 pub mod controls;
+pub mod downloads;
 pub mod focus;
 pub mod icons;
+pub mod library_list;
 mod palette;
 pub mod sheet;
 pub mod status;
