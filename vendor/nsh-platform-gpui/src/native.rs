@@ -415,6 +415,8 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
             id,
             component: RefCell::new(None),
             unsnapped: Default::default(),
+            measured: Default::default(),
+            intrinsic: Default::default(),
             element: RefCell::new(None),
             pending: RefCell::default(),
             scheduled: std::cell::Cell::new(false),
@@ -666,6 +668,7 @@ pub(crate) fn apply_focus(
 /// coordinates) and the part of it its clipping ancestors leave visible.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Geometry {
+    mask: Option<Bounds<Pixels>>,
     /// The whole box.
     pub(crate) document: Bounds<Pixels>,
     /// Its visible part (empty when clipped away, or when the box is).
@@ -698,7 +701,8 @@ pub(crate) fn geometry(surface: &Surface, view: &NshView) -> Option<Geometry> {
         let s = root.state();
         (s.frame.size.width.0, s.frame.size.height.0)
     };
-    let mut visible = document.intersect(&crate::render::bounds(ox, oy, sw, sh));
+    let mut mask = (!surface.overflow_visible.get())
+        .then(|| document.intersect(&crate::render::bounds(ox, oy, sw, sh)));
     let mut node = Some(view.clone());
     while let Some(v) = node {
         let (shows, clips, size) = {
@@ -716,11 +720,16 @@ pub(crate) fn geometry(surface: &Surface, view: &NshView) -> Option<Geometry> {
             && v != *view
             && let Some(r) = to_window(&v, size.0, size.1)
         {
-            visible = visible.intersect(&r);
+            mask = Some(mask.map_or(r, |clip| clip.intersect(&r)));
         }
         node = v.parent_view();
     }
-    Some(Geometry { document, visible })
+    let visible = mask.map_or(document, |clip| document.intersect(&clip));
+    Some(Geometry {
+        document,
+        visible,
+        mask,
+    })
 }
 
 /// True when `b` has no area.
@@ -771,6 +780,23 @@ fn queue_animated(
     pending.push(Pending::Animated(name, value));
 }
 
+pub(crate) fn measure_components(surface: &Rc<Surface>, window: &mut Window, cx: &mut App) {
+    let items: Vec<_> = surface
+        .native
+        .hosts
+        .borrow()
+        .values()
+        .filter_map(|host| match host {
+            Host::Component(item) => Some(item.clone()),
+            _ => None,
+        })
+        .collect();
+    for item in items {
+        item.deliver(window, cx);
+        item.measure(surface, window, cx);
+    }
+}
+
 pub(crate) fn component_layout(surface: &Surface, id: NodeId, layout: nsh_core::Bounds<Points>) {
     if let Some(item) = component_item(surface, id) {
         item.unsnapped.set(Some(layout));
@@ -808,6 +834,8 @@ struct ComponentItem {
     surface: Weak<Surface>,
     id: NodeId,
     unsnapped: std::cell::Cell<Option<nsh_core::Bounds<Points>>>,
+    measured: RefCell<Option<(AnyElement, bool)>>,
+    intrinsic: std::cell::Cell<Option<gpui::Size<Pixels>>>,
     /// `None` until named (or when no factory has the name), and while the
     /// app's code runs.
     component: RefCell<Option<Box<dyn NativeComponent>>>,
@@ -920,6 +948,72 @@ impl ComponentItem {
         drop(component);
     }
 
+    fn root(
+        element: AnyElement,
+        layout: Option<nsh_core::Bounds<Points>>,
+        size: gpui::Size<Pixels>,
+    ) -> AnyElement {
+        match layout {
+            Some(layout) => {
+                let mut root = gpui::div().size_full().child(element);
+                if layout.origin.x.0 != 0. || layout.origin.y.0 != 0. {
+                    root = gpui::div().size_full().child(
+                        root.relative()
+                            .left(gpui::relative(layout.origin.x.0 / layout.size.width.0))
+                            .top(gpui::relative(layout.origin.y.0 / layout.size.height.0)),
+                    );
+                }
+                root
+            }
+            None => gpui::div().w(size.width).h(size.height).child(element),
+        }
+        .into_any_element()
+    }
+
+    fn measure(&self, surface: &Surface, window: &mut Window, cx: &mut App) {
+        self.measured.take();
+        let Some(layout) = self
+            .unsnapped
+            .get()
+            .filter(|b| b.size.width.0 > 0. && b.size.height.0 > 0.)
+        else {
+            return;
+        };
+        let Some(mut component) = self.component.take() else {
+            return;
+        };
+        let element = component.render(window, cx);
+        let takes_pointer = component.takes_pointer();
+        self.put(component);
+        let Some(element) = element else {
+            return;
+        };
+        let size = gpui::size(px(layout.size.width.0), px(layout.size.height.0));
+        let mut root = Self::root(element, Some(layout), size);
+        let measured = window.with_element_namespace(("nsh-native", self.id as usize), |window| {
+            root.layout_as_root(
+                gpui::size(
+                    AvailableSpace::Definite(size.width),
+                    AvailableSpace::MaxContent,
+                ),
+                window,
+                cx,
+            )
+        });
+        if self.intrinsic.replace(Some(measured)) != Some(measured) {
+            surface.control(|control| {
+                control.set_component_size(
+                    self.id,
+                    Size::new(
+                        Points(measured.width.into()),
+                        Points(measured.height.into()),
+                    ),
+                )
+            });
+        }
+        self.measured.replace(Some((root, takes_pointer)));
+    }
+
     /// Asks the component for its element and prepaints it at `geometry`
     /// (nothing when `None`). Returns the focus handle focused inside it.
     fn prepaint(
@@ -933,10 +1027,17 @@ impl ComponentItem {
         // ([`ComponentContext::set_size`]).
         let geometry = geometry.filter(|g| g.shows() || empty(&g.document))?;
         // Taken out while the app's code runs, so it may reach the surface.
-        let mut component = self.component.borrow_mut().take()?;
-        let element = component.render_in(geometry.document, window, cx);
-        let takes_pointer = component.takes_pointer();
-        self.put(component);
+        let measured = self.measured.take();
+        let prepared = measured.is_some();
+        let (element, takes_pointer) = if let Some((root, takes_pointer)) = measured {
+            (Some(root), takes_pointer)
+        } else {
+            let mut component = self.component.borrow_mut().take()?;
+            let element = component.render_in(geometry.document, window, cx);
+            let takes_pointer = component.takes_pointer();
+            self.put(component);
+            (element, takes_pointer)
+        };
         let layout = self
             .unsnapped
             .get()
@@ -944,10 +1045,8 @@ impl ComponentItem {
         let size = layout.map_or(geometry.document.size, |layout| {
             gpui::size(px(layout.size.width.0), px(layout.size.height.0))
         });
-        let mask = ContentMask {
-            bounds: geometry.visible,
-        };
-        let (focus, element) = window.with_content_mask(Some(mask), |window| {
+        let mask = geometry.mask.map(|bounds| ContentMask { bounds });
+        let (focus, element) = window.with_content_mask(mask, |window| {
             // Under the component's own hitboxes: nsh's input (and the
             // embedding app's, under the surface) stays away from its box.
             if geometry.shows() && takes_pointer {
@@ -955,21 +1054,11 @@ impl ComponentItem {
             }
             // Given exactly the container's size.
             let element = element?;
-            let mut root = match layout {
-                Some(layout) => {
-                    let mut root = gpui::div().size_full().child(element);
-                    if layout.origin.x.0 != 0. || layout.origin.y.0 != 0. {
-                        root = gpui::div().size_full().child(
-                            root.relative()
-                                .left(gpui::relative(layout.origin.x.0 / layout.size.width.0))
-                                .top(gpui::relative(layout.origin.y.0 / layout.size.height.0)),
-                        );
-                    }
-                    root
-                }
-                None => gpui::div().w(size.width).h(size.height).child(element),
-            }
-            .into_any_element();
+            let mut root = if prepared {
+                element
+            } else {
+                Self::root(element, layout, size)
+            };
             let id = ("nsh-native", self.id as usize);
             let focus = window.with_element_namespace(id, |window| {
                 root.prepaint_as_root(

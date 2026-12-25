@@ -478,6 +478,19 @@ impl AppView {
         self
     }
 
+    #[expect(missing_docs)]
+    pub fn measure_components_at(&self, width: gpui::Pixels) {
+        self.surface
+            .measure_width
+            .set((width > gpui::px(0.)).then(|| width.into()));
+    }
+
+    #[expect(missing_docs)]
+    pub fn overflow_visible(self) -> Self {
+        self.surface.overflow_visible.set(true);
+        self
+    }
+
     /// Runs `app`, replacing what ran.
     pub fn load(&self, app: App) {
         let access = match &app {

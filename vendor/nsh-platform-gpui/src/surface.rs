@@ -209,6 +209,8 @@ pub(crate) struct Surface {
     /// The GPUI text system (fonts the engine thread shapes with, and the
     /// main thread draws with).
     pub(crate) text_system: RefCell<Option<Arc<gpui::TextSystem>>>,
+    pub(crate) measure_width: Cell<Option<f32>>,
+    pub(crate) overflow_visible: Cell<bool>,
     pub(crate) host_font: RefCell<Option<(gpui::Font, f32)>>,
     pub(crate) host_style: RefCell<Option<gpui::TextStyleRefinement>>,
     /// Where the surface was drawn last, in window coordinates (points):
@@ -356,6 +358,8 @@ impl Surface {
             entity: Cell::new(None),
             main_window: Cell::new(None),
             text_system: RefCell::new(None),
+            measure_width: Cell::new(None),
+            overflow_visible: Cell::new(false),
             host_font: RefCell::new(None),
             host_style: RefCell::new(None),
             origin: Cell::new((0.0, 0.0)),

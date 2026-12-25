@@ -837,6 +837,12 @@ impl Element for SurfaceElement {
         style.size.width = gpui::relative(1.0).into();
         if self.surface.host_font.borrow().is_some() {
             let surface = self.surface.clone();
+            if let Some(width) = surface.measure_width.get() {
+                surface.measure(width, window.scale_factor());
+                window.with_text_style(surface.host_style.borrow().clone(), |window| {
+                    crate::native::measure_components(&surface, window, cx);
+                });
+            }
             style.flex_shrink = 0.;
             let id = window.request_measured_layout(style, move |known, space, window, _| {
                 let width = known.width.unwrap_or_else(|| match space.width {
@@ -941,7 +947,12 @@ impl Element for SurfaceElement {
         );
         let drawn = {
             crate::canvas::begin_pass(surface.key());
-            let clip = bounds.intersect(&window.content_mask().bounds);
+            let viewport = window.content_mask().bounds;
+            let clip = if surface.overflow_visible.get() {
+                viewport
+            } else {
+                bounds.intersect(&viewport)
+            };
             let mut dcx = DrawCx::new(window, cx, clip, dark);
             dcx.skip_beyond = surface.beyond.deferred.get();
             if surface.stats.borrow().is_some() {
