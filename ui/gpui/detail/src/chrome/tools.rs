@@ -99,7 +99,7 @@ impl DetailView {
         layout: ControlLayout,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> (super::Control, impl IntoElement) {
         let theater_available = self.theater_available(window);
         let compact = layout == ControlLayout::Compact;
         let scale = cx.global::<CurrentSettings>().0.scale().max(1.);
@@ -200,12 +200,27 @@ impl DetailView {
                 ))
                 .child(body)
         });
-        let gear = self
-            .control_icon("playback-settings", "settings", "本场播放工具", None, cx)
-            .when_some(self.danmaku_compose_trigger().filter(|_| compact), |gear, focus| {
-                gear.track_focus(focus)
-            });
-        self.control_popover("player-controls-menu", trigger, gear, width.min(panel_width), content, cx)
+        let (face, gear) = self.hud_target(
+            "playback-settings",
+            ui_nsh_widgets::icons::SETTINGS,
+            "本场播放工具",
+            None,
+            cx,
+        );
+        let gear = gear.when_some(self.danmaku_compose_trigger().filter(|_| compact), |gear, focus| {
+            gear.track_focus(focus)
+        });
+        (
+            face,
+            self.control_popover(
+                "player-controls-menu",
+                trigger,
+                gear,
+                width.min(panel_width),
+                content,
+                cx,
+            ),
+        )
     }
 
     pub fn statistics(
@@ -295,22 +310,165 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let row = |button, icon, shortcut| self.menu_row(button, icon, shortcut, cx);
-        let button = |id, label| ui::button(id, label, false);
+        use ui_nsh_widgets::{
+            icons,
+            player::{ToolEntry, RETURN},
+        };
         let video = !self.media.audio_only;
-        let timer = self.timer.read(cx).remaining_label().unwrap_or_else(|| "未开启".into());
-        let divider = || div().my_1().h(px(1.)).flex_none().bg(rgb(self.palette.player().border));
+        let mut tools = SessionTools::default();
+        let copy_id = "fullscreen-copy-link";
+        let copy = if fullscreen && video {
+            self.external_video_link().map(|link| {
+                let link = self.share_link(self.selected_part(), None).unwrap_or_else(|| {
+                    let mut link = link.clone();
+                    link.start = None;
+                    link
+                });
+                (
+                    link.to_url().to_string(),
+                    ui::feedback::Feedback::for_control(copy_id, window, cx),
+                )
+            })
+        } else {
+            None
+        };
+        let action = |entry: ToolEntry, shortcut: Option<Shortcut>| {
+            let key = shortcut.and_then(|key| self.shortcut_label(key, cx));
+            let target = ui::player::menu_button(Button::new(entry.id))
+                .accessibility_label(entry.label.clone())
+                .disabled(!entry.enabled);
+            (entry, key, target)
+        };
+        let submenu = |tools: &mut SessionTools, entry: ToolEntry, key, panel| {
+            let (entry, key, target) = action(entry, key);
+            tools.push(
+                entry,
+                key,
+                target.on_click(cx.listener(move |view, _, window, cx| {
+                    view.open_control_panel(panel, window, cx);
+                })),
+            );
+        };
+        if video {
+            let (entry, key, target) = action(
+                ToolEntry::action("detach-player", RETURN, "独立窗口播放")
+                    .disabled(!self.can_detach(cx)),
+                None,
+            );
+            tools.push(
+                entry,
+                key,
+                target.on_click(cx.listener(|view, _, window, cx| view.detach_player(window, cx))),
+            );
+            if let Some(button) = self.audio_mode_button(cx) {
+                tools.native(self.menu_row(button, "sound-high", Some(Shortcut::AudioOnly), cx));
+            }
+            tools.divider();
+        }
         let repeat = self.end_behavior() == Some(EndBehavior::RepeatCurrent);
-        let footer = row(
-            button("open-player-preferences", "播放器设置…").on_click(cx.listener(
-                |view, _, window, cx| {
-                    view.close_control_panel();
-                    window.dispatch_action(Box::new(OpenSettings::Section(Section::Playback)), cx);
-                    cx.notify();
-                },
-            )),
-            "settings",
+        let (entry, key, target) = action(
+            ToolEntry::toggle("repeat-current", icons::REPEAT, "单集循环", repeat),
+            Some(Shortcut::Repeat),
+        );
+        tools.push(
+            entry,
+            key,
+            target
+                .selected(repeat)
+                .toggled(repeat)
+                .on_click(cx.listener(|view, _, _, cx| view.toggle_repeat(cx))),
+        );
+        if self.episode_step_available() || self.media.audio_only {
+            submenu(
+                &mut tools,
+                ToolEntry::submenu(
+                    "queue-options",
+                    icons::LIST,
+                    "播放顺序与循环",
+                    Some(self.queue_summary()),
+                ),
+                None,
+                ControlPanel::Queue,
+            );
+        }
+        let timer = self.timer.read(cx).remaining_label().unwrap_or_else(|| "未开启".into());
+        submenu(
+            &mut tools,
+            ToolEntry::submenu("sleep-timer", icons::CLOCK, "定时关闭", Some(timer)),
             None,
+            ControlPanel::Timer,
+        );
+        tools.divider();
+        if video {
+            submenu(
+                &mut tools,
+                ToolEntry::submenu(
+                    "picture-options",
+                    icons::FRAME,
+                    "画面调整",
+                    Some(self.picture.summary()),
+                ),
+                None,
+                ControlPanel::Picture,
+            );
+        }
+        if let Some(notice) = self.segment_notice(cx)
+            && let Some(button) = self.segments_button(cx)
+        {
+            tools.native(self.menu_row(button.tooltip(notice.message()), "list-video", None, cx));
+        }
+        if video && (!fullscreen || self.options.show_screenshot) {
+            tools.native(
+                self.menu_row(
+                    self.screenshot_button(cx)
+                        .label("截取当前帧")
+                        .disabled(status.is_none()),
+                    "camera",
+                    Some(Shortcut::Screenshot),
+                    cx,
+                ),
+            );
+        }
+        submenu(
+            &mut tools,
+            ToolEntry::submenu("playback-information", icons::STATS, "播放统计", None)
+                .disabled(status.is_none()),
+            Some(Shortcut::Stats),
+            ControlPanel::Info,
+        );
+        if let Some((url, feedback)) = copy {
+            let (entry, key, target) = action(
+                ToolEntry::action(copy_id, icons::COPY, feedback.read(cx).copied_label("复制视频链接")),
+                None,
+            );
+            tools.push(
+                entry,
+                key,
+                target.on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(url.clone()));
+                    feedback.update(cx, |feedback, cx| feedback.show(cx));
+                }),
+            );
+        }
+        submenu(
+            &mut tools,
+            ToolEntry::submenu("other-player-actions", icons::MORE_HORIZ, "更多操作", None),
+            None,
+            ControlPanel::OtherTools,
+        );
+        tools.divider();
+        let (entry, key, target) = action(
+            ToolEntry::action("open-player-preferences", icons::SETTINGS, "播放器设置…"),
+            None,
+        );
+        tools.push(
+            entry,
+            key,
+            target.on_click(cx.listener(|view, _, window, cx| {
+                view.close_control_panel();
+                window.dispatch_action(Box::new(OpenSettings::Section(Section::Playback)), cx);
+                cx.notify();
+            })),
         );
         div()
             .flex()
@@ -325,117 +483,12 @@ impl DetailView {
                     cx,
                 ))
             })
-            .when(video, |panel| {
-                panel
-                    .child(row(
-                        button("detach-player", "独立窗口播放")
-                            .disabled(!self.can_detach(cx))
-                            .on_click(cx.listener(|view, _, window, cx| view.detach_player(window, cx))),
-                        "external-link",
-                        None,
-                    ))
-                    .children(
-                        self.audio_mode_button(cx)
-                            .map(|button| row(button, "sound-high", Some(Shortcut::AudioOnly))),
-                    )
-                    .child(divider())
+            .child(ui::nsh_host::Surface {
+                id: "session-tools".into(),
+                model: tools.menu,
+                palette: self.palette.player(),
+                slots: tools.slots,
             })
-            .child(
-                row(
-                    button("repeat-current", "单集循环")
-                        .selected(repeat)
-                        .toggled(repeat)
-                        .on_click(cx.listener(|view, _, _, cx| view.toggle_repeat(cx))),
-                    "repeat",
-                    Some(Shortcut::Repeat),
-                )
-                .when(repeat, |row| {
-                    row.child(Icon::empty().path("iconoir/check.svg").size(ui::rem(14.)))
-                }),
-            )
-            .when(self.episode_step_available() || self.media.audio_only, |panel| {
-                panel.child(self.tool_submenu(
-                    button("queue-options", "播放顺序与循环"),
-                    "list-video",
-                    None,
-                    ControlPanel::Queue,
-                    Some(self.queue_summary()),
-                    cx,
-                ))
-            })
-            .child(self.tool_submenu(
-                button("sleep-timer", "定时关闭"),
-                "clock",
-                None,
-                ControlPanel::Timer,
-                Some(timer),
-                cx,
-            ))
-            .child(divider())
-            .when(video, |panel| {
-                panel.child(self.tool_submenu(
-                    button("picture-options", "画面调整"),
-                    "frame",
-                    None,
-                    ControlPanel::Picture,
-                    Some(self.picture.summary()),
-                    cx,
-                ))
-            })
-            .children(self.segment_notice(cx).and_then(|notice| {
-                self.segments_button(cx)
-                    .map(|button| row(button.tooltip(notice.message()), "list-video", None))
-            }))
-            .when(video && (!fullscreen || self.options.show_screenshot), |panel| {
-                panel.child(row(
-                    self.screenshot_button(cx)
-                        .label("截取当前帧")
-                        .disabled(status.is_none()),
-                    "camera",
-                    Some(Shortcut::Screenshot),
-                ))
-            })
-            .child(self.tool_submenu(
-                button("playback-information", "播放统计").disabled(status.is_none()),
-                "chart-pie",
-                Some(Shortcut::Stats),
-                ControlPanel::Info,
-                None,
-                cx,
-            ))
-            .when(fullscreen && video, |panel| {
-                panel.children(self.external_video_link().map(|link| {
-                    let link = self.share_link(self.selected_part(), None).unwrap_or_else(|| {
-                        let mut link = link.clone();
-                        link.start = None;
-                        link
-                    });
-                    let url = link.to_url().to_string();
-                    let id = "fullscreen-copy-link";
-                    let feedback = ui::feedback::Feedback::for_control(id, window, cx);
-                    self.menu_row(
-                        button(id, feedback.read(cx).copied_label("复制视频链接")).on_click(
-                            move |_, _, cx| {
-                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(url.clone()));
-                                feedback.update(cx, |feedback, cx| feedback.show(cx));
-                            },
-                        ),
-                        "copy",
-                        None,
-                        cx,
-                    )
-                }))
-            })
-            .child(self.tool_submenu(
-                button("other-player-actions", "更多操作"),
-                "more-horiz",
-                None,
-                ControlPanel::OtherTools,
-                None,
-                cx,
-            ))
-            .child(divider())
-            .child(footer)
     }
 
     fn overflow_tools(
@@ -702,5 +755,79 @@ impl DetailView {
                         .children(self.cast_buttons(cx).map(|button| row(button, "media-video", None))),
                 )
             })
+    }
+}
+
+#[derive(Default, PartialEq)]
+struct ToolMenu(Vec<ui_nsh_widgets::player::MenuRow>);
+impl ui::nsh_host::Widget for ToolMenu {
+    fn render(&self) -> nsh_core::element::View {
+        use nsh_core::prelude::*;
+        ui_nsh_widgets::player::tools_list(&self.0, ui::nsh_host::desktop_scale(), |i| {
+            ui::nsh_host::slot(i).absolute().inset_0().size_full()
+        })
+    }
+}
+
+#[derive(Default)]
+struct SessionTools {
+    menu: ToolMenu,
+    slots: Vec<AnyElement>,
+}
+impl SessionTools {
+    fn push(&mut self, entry: ui_nsh_widgets::player::ToolEntry, key: Option<String>, button: Button) {
+        self.menu.0.push(ui_nsh_widgets::player::MenuRow::Entry(entry, key));
+        self.slots.push(button.into_any_element());
+    }
+    fn divider(&mut self) {
+        self.menu.0.push(ui_nsh_widgets::player::MenuRow::Entry(
+            ui_nsh_widgets::player::ToolEntry::divider(),
+            None,
+        ));
+    }
+    fn native(&mut self, button: Button) {
+        self.menu.0.push(ui_nsh_widgets::player::MenuRow::Native);
+        self.slots.push(button.into_any_element());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{Render, TestAppContext, TestDispatcher, point};
+    use ui_nsh_widgets::{icons, player::ToolEntry};
+    struct Tools {
+        last: &'static str,
+    }
+    impl Render for Tools {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut tools = SessionTools::default();
+            for (id, label) in [("timer", "定时关闭"), ("stats", "播放统计")] {
+                if id == "stats" {
+                    tools.divider();
+                }
+                let target = ui::player::menu_button(Button::new(id))
+                    .accessibility_label(label)
+                    .on_click(cx.listener(move |view, _, _, _| view.last = id));
+                tools.push(ToolEntry::submenu(id, icons::CLOCK, label, None), None, target);
+            }
+            div().w(px(240.)).child(ui::nsh_host::Surface {
+                id: "tools".into(),
+                model: tools.menu,
+                palette: ui::Palette::DARK,
+                slots: tools.slots,
+            })
+        }
+    }
+    #[test]
+    fn divider_does_not_consume_the_next_submenu_action() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|_, _| Tools { last: "" });
+        cx.run_until_parked();
+        for (y, expected) in [(12., "timer"), (54., "stats")] {
+            cx.simulate_click(point(px(40.), px(y)), Default::default());
+            cx.update(|_, cx| assert_eq!(view.read(cx).last, expected));
+        }
     }
 }

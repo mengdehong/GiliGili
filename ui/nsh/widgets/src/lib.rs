@@ -22,6 +22,9 @@ pub mod mine;
 #[cfg(test)]
 mod mine_tests;
 mod palette;
+pub mod player;
+#[cfg(test)]
+mod player_tests;
 pub mod relations;
 pub mod rich_text;
 pub mod settings;

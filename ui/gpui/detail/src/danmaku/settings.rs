@@ -254,16 +254,13 @@ impl DetailView {
             format(value)
         };
         let palette = self.palette.player();
-        player::danmaku_setting(label)
-            .h(ui::rem(28.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .px_1()
-                    .child(Slider::new(&slider).accessibility_label(label).bg(rgb(palette.accent))),
-            )
-            .child(div().w(ui::rem(44.)).flex_none().text_right().child(display))
+        let control = div()
+            .size_full()
+            .flex()
+            .items_center()
+            .px_1()
+            .child(Slider::new(&slider).accessibility_label(label).bg(rgb(palette.accent)));
+        setting_row(label, display, control, palette)
     }
 
     fn danmaku_area(&self, cx: &Context<Self>) -> Div {
@@ -345,35 +342,33 @@ impl DetailView {
         field: fn(&mut DefaultChanges) -> &mut Option<bool>,
         cx: &Context<Self>,
     ) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .h(ui::rem(28.))
-            .child(label)
-            .child(
-                Switch::new(label)
-                    .small()
-                    .checked(enabled)
-                    .color(rgb(self.palette.player().accent))
-                    .accessibility_label(label)
-                    .on_change(cx.listener(move |view, next: &bool, _, cx| {
-                        let previous_merge = view.danmaku.merge();
-                        let previous_avoidance = view.danmaku.avoid_subjects();
-                        if let Some(quick) = view.danmaku_quick_mut(cx) {
-                            *field(&mut quick.defaults) = Some(*next);
-                            if previous_merge != view.danmaku.merge() {
-                                view.danmaku.rebuild_cues();
-                            }
-                            match (previous_avoidance, view.danmaku.avoid_subjects()) {
-                                (false, true) => view.update_danmaku(cx),
-                                (true, false) => view.danmaku.mask = Default::default(),
-                                _ => {}
-                            }
-                            view.danmaku_defaults_changed(cx);
-                        }
-                    })),
-            )
+        let switch = Switch::new(label)
+            .small()
+            .checked(enabled)
+            .color(rgb(self.palette.player().accent))
+            .accessibility_label(label)
+            .on_change(cx.listener(move |view, next: &bool, _, cx| {
+                let previous_merge = view.danmaku.merge();
+                let previous_avoidance = view.danmaku.avoid_subjects();
+                if let Some(quick) = view.danmaku_quick_mut(cx) {
+                    *field(&mut quick.defaults) = Some(*next);
+                    if previous_merge != view.danmaku.merge() {
+                        view.danmaku.rebuild_cues();
+                    }
+                    match (previous_avoidance, view.danmaku.avoid_subjects()) {
+                        (false, true) => view.update_danmaku(cx),
+                        (true, false) => view.danmaku.mask = Default::default(),
+                        _ => {}
+                    }
+                    view.danmaku_defaults_changed(cx);
+                }
+            }));
+        setting_row(
+            label,
+            String::new(),
+            div().size_full().flex().justify_end().items_center().child(switch),
+            self.palette.player(),
+        )
     }
 
     fn set_danmaku_quick_number(&mut self, kind: Numeric, value: u16, cx: &mut Context<Self>) {
@@ -393,4 +388,27 @@ impl DetailView {
         self.danmaku.defaults_feedback = None;
         cx.notify();
     }
+}
+
+#[derive(PartialEq)]
+struct Setting(&'static str, String);
+impl ui::nsh_host::Widget for Setting {
+    fn render(&self) -> nsh_core::element::View {
+        use nsh_core::prelude::*;
+        ui_nsh_widgets::player::setting_row(
+            ui::nsh_host::desktop_scale(),
+            self.0.into(),
+            self.1.clone(),
+            ui::nsh_host::slot(0).size_full(),
+        )
+    }
+}
+
+fn setting_row(label: &'static str, value: String, control: Div, palette: ui::Palette) -> Div {
+    div().w_full().child(ui::nsh_host::Surface {
+        id: label.into(),
+        palette,
+        slots: vec![control.into_any_element()],
+        model: Setting(label, value),
+    })
 }

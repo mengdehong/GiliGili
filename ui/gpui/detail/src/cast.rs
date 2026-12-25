@@ -231,40 +231,83 @@ impl DetailView {
         let (protocol, discovery) = self.cast.discovery.as_ref()?;
         let protocol = *protocol;
         let selected = self.cast.session.as_ref();
-        let status = |text: &str| {
-            div()
-                .px_2()
-                .py_3()
-                .text_sm()
-                .text_color(rgb(palette.muted))
-                .child(text.to_owned())
-        };
-        let devices = match discovery {
-            Discovery::Searching { .. } => {
-                status(&format!("正在搜索 {} 设备…", protocol_label(protocol))).into_any_element()
-            }
-            Discovery::Failed(error) => status(error).into_any_element(),
+        let refresh = Button::new("refresh-cast-devices")
+            .w_full()
+            .label("重新搜索")
+            .disabled(matches!(discovery, Discovery::Searching { .. }))
+            .on_click(
+                cx.listener(move |view, _, _: &mut Window, cx| view.discover_devices(protocol, cx)),
+            );
+        let close =
+            ui::button("close-cast", "关闭", false)
+                .w_full()
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.close_cast_panel();
+                    cx.notify();
+                }));
+        let mut slots = vec![refresh.into_any_element(), close.into_any_element()];
+        let mut count = 0;
+        let status = match discovery {
+            Discovery::Searching { .. } => Some(format!("正在搜索 {} 设备…", protocol_label(protocol))),
+            Discovery::Failed(error) => Some(error.to_string()),
             Discovery::Found(devices) if devices.is_empty() => {
-                status(&format!("未找到 {} 设备", protocol_label(protocol))).into_any_element()
+                Some(format!("未找到 {} 设备", protocol_label(protocol)))
             }
-            Discovery::Found(devices) => div()
-                .id("cast-devices")
-                .flex()
-                .flex_col()
-                .gap_1()
-                .max_h(px(216.))
-                .overflow_y_scroll()
-                .children(devices.iter().enumerate().map(|(index, device)| {
-                    let active = selected.is_some_and(|session| device == session.device());
-                    let label = format!("{} · {}", device.name, device.address);
-                    let device = device.clone();
-                    Button::new(("cast-device", index))
-                        .label(label)
-                        .disabled(busy || active)
-                        .on_click(cx.listener(move |view, _, _, cx| view.start_cast(device.clone(), cx)))
-                }))
-                .into_any_element(),
+            Discovery::Found(devices) => {
+                count = devices.len();
+                let (items, actions) = devices
+                    .iter()
+                    .enumerate()
+                    .map(|(index, device)| {
+                        let active = selected.is_some_and(|session| device == session.device());
+                        let label = format!("{} · {}", device.name, device.address);
+                        let device = device.clone();
+                        let action = Button::new(("cast-device", index))
+                            .size_full()
+                            .accessibility_label(label.clone())
+                            .disabled(busy || active)
+                            .on_click(
+                                cx.listener(move |view, _, _, cx| view.start_cast(device.clone(), cx)),
+                            );
+                        ((label, active), action.into_any_element())
+                    })
+                    .unzip();
+                slots.push(
+                    div()
+                        .id("cast-devices")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .child(ui::nsh_host::Surface {
+                            id: "cast-rows".into(),
+                            model: DeviceRows { items, busy },
+                            palette,
+                            slots: actions,
+                        })
+                        .into_any_element(),
+                );
+                None
+            }
         };
+        if selected.is_some() {
+            if count == 0 {
+                slots.push(div().into_any_element());
+            }
+            slots.push(
+                Button::new("stop-cast")
+                    .label("停止投屏")
+                    .w_full()
+                    .disabled(busy)
+                    .on_click(cx.listener(|view, _, _, cx| view.stop_cast(cx)))
+                    .into_any_element(),
+            );
+        }
+        let model = Picker(ui_nsh_widgets::player::CastPicker {
+            protocol: protocol_label(protocol),
+            status,
+            devices: count,
+            session: selected.map(|session| session.device().name.clone()),
+            message: self.cast.message.clone(),
+        });
         Some(
             div()
                 .absolute()
@@ -277,61 +320,44 @@ impl DetailView {
                 .occlude()
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
                         .w_full()
                         .max_w(px(400.))
                         .rounded_lg()
                         .p_3()
                         .bg(rgb(palette.surface))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                        .child(protocol_label(protocol)),
-                                )
-                                .child(
-                                    Button::new("refresh-cast-devices")
-                                        .label("重新搜索")
-                                        .disabled(matches!(discovery, Discovery::Searching { .. }))
-                                        .on_click(cx.listener(move |view, _, _: &mut Window, cx| {
-                                            view.discover_devices(protocol, cx)
-                                        })),
-                                )
-                                .child(ui::button("close-cast", "关闭", false).on_click(cx.listener(
-                                    |view, _, _, cx| {
-                                        view.close_cast_panel();
-                                        cx.notify();
-                                    },
-                                ))),
-                        )
-                        .child(devices)
-                        .children(selected.map(|session| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .child(format!("正在投屏到 {}", session.device().name)),
-                                )
-                                .child(
-                                    Button::new("stop-cast")
-                                        .label("停止投屏")
-                                        .disabled(busy)
-                                        .on_click(cx.listener(|view, _, _, cx| view.stop_cast(cx))),
-                                )
-                        }))
-                        .children(self.cast.message.as_deref().map(status)),
+                        .child(ui::nsh_host::Surface {
+                            id: "cast-picker".into(),
+                            model,
+                            slots,
+                            palette,
+                        }),
                 ),
+        )
+    }
+}
+#[derive(PartialEq)]
+struct Picker(ui_nsh_widgets::player::CastPicker);
+impl ui::nsh_host::Widget for Picker {
+    fn render(&self) -> nsh_core::element::View {
+        use nsh_core::prelude::*;
+        self.0
+            .view(ui::nsh_host::desktop_scale(), |i| ui::nsh_host::slot(i).size_full())
+    }
+}
+
+#[derive(PartialEq)]
+struct DeviceRows {
+    items: Vec<(String, bool)>,
+    busy: bool,
+}
+impl ui::nsh_host::Widget for DeviceRows {
+    fn render(&self) -> nsh_core::element::View {
+        use nsh_core::prelude::*;
+        ui_nsh_widgets::player::cast_devices(
+            &self.items,
+            self.busy,
+            ui::nsh_host::desktop_scale(),
+            |i| ui::nsh_host::slot(i).absolute().inset_0().size_full(),
         )
     }
 }

@@ -162,41 +162,48 @@ impl DetailView {
                 menu
             });
 
+        use ui_nsh_widgets::player::SegmentFields;
+        let fields = match action {
+            Action::Full => SegmentFields::Full(describe_time(Behavior::Full, duration)),
+            Action::Skip | Action::Mute => SegmentFields::Interval,
+            _ => SegmentFields::Point,
+        };
+        let actions = buttons()
+            .child(category_button)
+            .child(action_button)
+            .child(
+                Button::new("preview-draft")
+                    .outline()
+                    .label("预览片段")
+                    .on_click(cx.listener(move |view, _, _, cx| view.preview_draft(id, duration, cx))),
+            )
+            .child(
+                Button::new("remove-draft")
+                    .outline()
+                    .label("移除")
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.cancel_segment_preview();
+                        view.segments.panel.drafts.retain(|draft| draft.id != id);
+                        cx.notify();
+                    })),
+            );
+        let mut slots = vec![actions.into_any_element()];
+        if action != Action::Full {
+            slots.push(self.draft_time(draft, Boundary::Start, cx).into_any_element());
+        }
+        if matches!(action, Action::Skip | Action::Mute) {
+            slots.push(self.draft_time(draft, Boundary::End, cx).into_any_element());
+        }
         div()
             .id(("segment-draft", id))
             .p_2()
             .rounded_md()
             .bg(rgb(self.palette.player().background))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                buttons()
-                    .child(div().text_sm().child(format!("片段 {}", index + 1)))
-                    .child(category_button)
-                    .child(action_button)
-                    .child(Button::new("preview-draft").outline().label("预览片段").on_click(
-                        cx.listener(move |view, _, _, cx| view.preview_draft(id, duration, cx)),
-                    ))
-                    .child(
-                        Button::new("remove-draft")
-                            .outline()
-                            .label("移除")
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.cancel_segment_preview();
-                                view.segments.panel.drafts.retain(|draft| draft.id != id);
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .when(action == Action::Full, |row| {
-                row.child(div().text_sm().child(describe_time(Behavior::Full, duration)))
-            })
-            .when(action != Action::Full, |row| {
-                row.child(self.draft_time(draft, Boundary::Start, cx))
-            })
-            .when(matches!(action, Action::Skip | Action::Mute), |row| {
-                row.child(self.draft_time(draft, Boundary::End, cx))
+            .child(ui::nsh_host::Surface {
+                id: "segment-fields".into(),
+                model: DraftFields(index, fields),
+                palette: self.palette.player(),
+                slots,
             })
     }
 
@@ -208,7 +215,6 @@ impl DetailView {
         let id = draft.id;
         buttons()
             .id(field)
-            .child(div().text_sm().child(label))
             .child(
                 Input::new(input)
                     .w(rems(7.))
@@ -375,5 +381,16 @@ impl Draft {
             .ok_or_else(|| {
                 RequestError::Unavailable(format!("请检查片段 {} 的起止时间及行为。", index + 1))
             })
+    }
+}
+
+#[derive(PartialEq)]
+struct DraftFields(usize, ui_nsh_widgets::player::SegmentFields);
+impl ui::nsh_host::Widget for DraftFields {
+    fn render(&self) -> nsh_core::element::View {
+        use nsh_core::prelude::*;
+        use ui::nsh_host::{desktop_scale, slot};
+        self.1
+            .editor(desktop_scale(), self.0, slot(0).size_full(), |i| slot(i + 1).size_full())
     }
 }

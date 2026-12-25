@@ -4,15 +4,15 @@ use ui_core::network::{Priority, ReadExecutor};
 use std::{cell::Cell, num::NonZeroU64, rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    Bounds, Context, DispatchPhase, Div, HitboxBehavior, IntoElement, MouseExitEvent, MouseMoveEvent,
-    Pixels, Window, canvas,
+    Context, DispatchPhase, Div, HitboxBehavior, IntoElement, MouseExitEvent, MouseMoveEvent, Pixels,
+    Window, canvas,
     component::{
         button::Button,
         menu::{DropdownMenu, PopupMenuItem},
     },
-    div, fill, point,
+    div,
     prelude::*,
-    px, rgb, size,
+    px, rgb,
 };
 use ui_kit::ui::sprite_preview::SpritePreview;
 
@@ -27,6 +27,19 @@ use media_core::playback::Status;
 
 use super::progress::ProgressViews;
 use heat::HeatLayer;
+use ui_kit::ui::nsh_host::{Surface, Widget};
+use ui_nsh_widgets::player::timeline::{self, Mark, MarkKind, Span};
+
+#[derive(PartialEq)]
+struct Marks {
+    height: f32,
+    marks: Vec<Mark>,
+}
+impl Widget for Marks {
+    fn render(&self) -> nsh_core::element::View {
+        timeline::markers(self.height, self.marks.iter().copied())
+    }
+}
 
 use ui_kit::ui::{player::vod, theme::player as color};
 
@@ -393,6 +406,7 @@ impl DetailView {
         &self,
         status: &Status,
         progress: &ProgressViews,
+        width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -452,6 +466,7 @@ impl DetailView {
         let chapters = self.timeline.chapters.clone();
         let segments = self.segment_markers(duration).collect::<Vec<_>>();
         let marker = rgb(color::INK);
+        let width = width.max(2.);
         let appearance = self.timeline_appearance(window);
         let preview_clear = self.control_menu.active().is_none()
             && (appearance == Appearance::Standard || !self.fullscreen_reaction_feedback_visible());
@@ -463,49 +478,38 @@ impl DetailView {
             .child(cursor)
             .child(progress.watched.clone())
             .when(has_duration && (!chapters.is_empty() || !segments.is_empty()), move |bar| {
-                bar.child(
-                    canvas(
-                        |_, _, _| {},
-                        move |bounds, (), window, _| {
-                            for segment in &segments {
-                                let [start, end] = segment.behavior.times(duration);
-                                let x = bounds.left() + bounds.size.width * (start / duration) as f32;
-                                let width =
-                                    (bounds.size.width * ((end - start) / duration) as f32).max(px(2.));
-                                let (y, height) = match segment.behavior {
-                                    Behavior::Skip(_) | Behavior::Mute(_) => {
-                                        (bounds.bottom() - px(3.), px(2.))
-                                    }
-                                    Behavior::Full => (bounds.top(), px(2.)),
-                                    Behavior::Poi(_) => (bounds.bottom() - px(6.), px(6.)),
-                                };
-                                let left = x.min(bounds.right() - px(2.)).max(bounds.left());
-                                window.paint_quad(fill(
-                                    Bounds::new(
-                                        point(left, y),
-                                        size(width.min(bounds.right() - left), height),
-                                    ),
-                                    segment.color,
-                                ));
-                            }
-                            for chapter in chapters.iter().filter(|chapter| chapter.start < duration) {
-                                let x = bounds.left()
-                                    + bounds.size.width * (chapter.start / duration) as f32;
-                                window.paint_quad(fill(
-                                    Bounds::new(
-                                        point(x, bounds.bottom() - px(5.)),
-                                        size(px(2.), px(5.)),
-                                    ),
-                                    marker,
-                                ));
-                            }
-                        },
-                    )
-                    .absolute()
-                    .top_0()
-                    .w_full()
-                    .h(px(appearance.wave_bottom())),
-                )
+                let span = |start, end| Span::new(start, end, duration, 2. / width);
+                let color = |c: gpui_kit::Rgba| nsh_core::Rgba { r: c.r, g: c.g, b: c.b, a: c.a };
+                let marks = segments
+                    .iter()
+                    .filter_map(|segment| {
+                        let [start, end] = segment.behavior.times(duration);
+                        let kind = match segment.behavior {
+                            Behavior::Skip(_) | Behavior::Mute(_) => MarkKind::Range,
+                            Behavior::Full => MarkKind::Full,
+                            Behavior::Poi(_) => MarkKind::Point,
+                        };
+                        Some(Mark {
+                            kind,
+                            span: span(start, end)?,
+                            color: color(segment.color),
+                        })
+                    })
+                    .chain(chapters.iter().filter(|c| c.start < duration).filter_map(|chapter| {
+                        Some(Mark {
+                            kind: MarkKind::Chapter,
+                            span: span(chapter.start, chapter.start)?,
+                            color: color(marker),
+                        })
+                    }))
+                    .collect();
+                let height = appearance.wave_bottom();
+                bar.child(div().absolute().top_0().w_full().h(px(height)).child(Surface {
+                    id: "timeline-marks".into(),
+                    model: Marks { height, marks },
+                    palette: self.palette,
+                    slots: vec![],
+                }))
             })
             .child(progress.track.clone())
             .children(preview_clear.then(|| self.timeline_preview(duration)).flatten())
@@ -567,7 +571,7 @@ impl DetailView {
             caption.push_str(segment.label);
         }
         let width = px(160.).min(hover.width);
-        let left = (hover.width * hover.fraction - width * 0.5).clamp(px(0.), hover.width - width);
+        let left = px(timeline::preview_position(hover.width.into(), hover.fraction, width.into()));
         let picture = self
             .timeline
             .preview
@@ -587,15 +591,11 @@ impl DetailView {
                 .bg(rgb(self.palette.player().surface))
                 .shadow_md()
                 .children(picture)
-                .child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_xs()
-                        .text_color(rgb(self.palette.player().ink))
-                        .truncate()
-                        .child(caption),
-                ),
+                .child(ui_kit::ui::player::overlay::preview_caption(
+                    caption,
+                    false,
+                    self.palette.player(),
+                )),
         )
     }
 }

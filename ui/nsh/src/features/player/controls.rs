@@ -1,8 +1,8 @@
 use super::*;
-use crate::kit::player_chrome::{
-    HudAction, bottom_scrim, hud_action, hud_chip, hud_icon_button, hud_switch,
-};
 use crate::tokens::TypeScale;
+use ui_nsh_widgets::player::{
+    HudAction, bottom_scrim, hud_action, hud_chip, hud_icon_button, hud_switch, timeline::Rail,
+};
 
 impl Player {
     pub(super) fn buffering_message(self) -> impl IntoElement {
@@ -17,29 +17,11 @@ impl Player {
         when(
             move || (loading.get() || buffering.get()) && self.scrub.with(Option::is_none),
             move || {
-                view()
-                    .absolute()
-                    .inset_0()
-                    .items_center()
-                    .justify_center()
-                    .pointer_events(PointerEvents::None)
-                    .child(label(
-                        move || {
-                            if buffering.get() {
-                                "正在缓冲…"
-                            } else if self.audio_only() {
-                                "正在加载音频…"
-                            } else {
-                                "正在加载视频…"
-                            }
-                        },
-                        if self.shell.tv {
-                            TypeScale::TEN_FOOT.label
-                        } else {
-                            14.
-                        },
-                        0xffffff,
-                    ))
+                ui_nsh_widgets::player::buffering_message(
+                    buffering,
+                    move || self.audio_only(),
+                    self.shell.tv,
+                )
             },
         )
     }
@@ -115,10 +97,7 @@ impl Player {
                 13.
             })
         };
-        let available = signal(0.);
-        view()
-            .test_id("player-time")
-            .overflow_hidden()
+        ui_nsh_widgets::player::timeline::time_readout(elapsed, total, size, clock)
             .role(AccessibilityRole::Button)
             .label(Menu::Time.title())
             .tooltip(crate::kit::controls::icon_hint(Menu::Time.title()))
@@ -143,12 +122,7 @@ impl Player {
                     size().0 * 7.6
                 })
             })
-            .min_w_0()
             .h(px(44.))
-            .flex_row()
-            .items_center()
-            .gap(px(3.))
-            .on_layout(move |bounds: &Bounds<Points>| available.set(bounds.size.width.0))
             .on_press(move || {
                 if !self.shell.tv {
                     self.shell.note_touch_input();
@@ -156,32 +130,6 @@ impl Player {
                 }
                 self.show_menu(Menu::Time);
             })
-            .child(when(
-                move || available.get() >= size().0 * if elapsed.get() >= 3600 { 5. } else { 3.4 },
-                move || {
-                    text(move || clock(elapsed.get()))
-                        .text_size(size)
-                        .number_of_lines(1)
-                        .text_color(rgb(tokens::player::INK))
-                },
-            ))
-            .child(when(
-                move || {
-                    let count = if total.get() >= 3600 { 10. } else { 6.8 };
-                    available.get() >= size().0 * count
-                },
-                move || {
-                    [
-                        text("/")
-                            .text_size(size)
-                            .text_color(rgb(tokens::player::INK).opacity(0.4)),
-                        text(move || clock(total.get()))
-                            .text_size(size)
-                            .number_of_lines(1)
-                            .text_color(rgb(tokens::player::INK).opacity(0.7)),
-                    ]
-                },
-            ))
     }
 
     pub(super) fn layout(self) -> Memo<Toolbar> {
@@ -539,28 +487,7 @@ impl Player {
             self.status
                 .with(|s| s.buffered_ms.min(s.duration_ms) as f32 / s.duration_ms.max(1) as f32)
         };
-        view()
-            .rounded_full()
-            .bg(rgb(tokens::player::TRACK))
-            .child(
-                view()
-                    .absolute()
-                    .left_0()
-                    .h_full()
-                    .w(move || relative(buffer()))
-                    .bg(rgb(tokens::player::BUFFERED))
-                    .rounded_full(),
-            )
-            .child(
-                view()
-                    .absolute()
-                    .left_0()
-                    .h_full()
-                    .w(move || relative(self.played_fraction()))
-                    .test_id("player-progress-played")
-                    .bg(tokens::ACCENT)
-                    .rounded_full(),
-            )
+        Rail::playback(3.).view(move || self.played_fraction(), buffer)
     }
 
     fn progress_bar(self) -> View {

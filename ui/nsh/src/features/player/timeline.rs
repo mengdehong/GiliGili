@@ -1,6 +1,6 @@
 //! Part-scoped metadata and scrubbing. Never bind preview pixels to the
 //! playback clock. Movement within a sheet changes two offsets only.
-use std::fmt::Write;
+use ui_nsh_widgets::player::timeline;
 
 use app_core::timeline::{Chapter, Heatmap, Storyboard};
 use mobile_client::timeline::{Timeline, decode_sheet};
@@ -428,96 +428,77 @@ impl Player {
                     0_f32
                 }
             })
-            .child(
-                view()
-                    .max_w(relative(0.78))
-                    .items_center()
-                    .p(px(5.))
-                    .gap(px(4.))
-                    .rounded(px(tokens::radius::MD))
-                    .bg(rgb(tokens::player::SCRIM).opacity(tokens::player::TV_DRAWER_ALPHA))
-                    .border_1()
-                    .border_color(tokens::hairline)
-                    .child(dynamic(move || {
-                        let src = guide.sheet.get()?;
-                        let grid = guide
-                            .board
-                            .with(|board| board.as_ref().map(Storyboard::grid))?;
-                        let ratio = grid.width as f32 / grid.height as f32;
-                        let w = move || {
-                            let max = if narrow.get() {
-                                108_f32
-                            } else if self.shell.tv {
-                                240.
-                            } else {
-                                160.
-                            };
-                            max.min(max * ratio * 0.62)
+            .child(timeline::preview_card(
+                dynamic(move || {
+                    let src = guide.sheet.get()?;
+                    let grid = guide
+                        .board
+                        .with(|board| board.as_ref().map(Storyboard::grid))?;
+                    let ratio = grid.width as f32 / grid.height as f32;
+                    let w = move || {
+                        let max = if narrow.get() {
+                            108_f32
+                        } else if self.shell.tv {
+                            240.
+                        } else {
+                            160.
                         };
-                        let h = move || w() / ratio;
-                        let ready = signal(false);
-                        Some(
-                            view()
-                                .w(move || px(w()))
-                                .h(move || {
-                                    px(if ready.get() && guide.cell.get().is_some() {
-                                        h()
-                                    } else {
-                                        0.
-                                    })
+                        max.min(max * ratio * 0.62)
+                    };
+                    let h = move || w() / ratio;
+                    let ready = signal(false);
+                    Some(
+                        view()
+                            .w(move || px(w()))
+                            .h(move || {
+                                px(if ready.get() && guide.cell.get().is_some() {
+                                    h()
+                                } else {
+                                    0.
                                 })
-                                .overflow_hidden()
-                                .rounded(px(3.))
-                                .child(
-                                    image(src)
-                                        .on_load(move |_: &Size<DevicePixels>| {
-                                            ready.set(true);
-                                            if cfg!(debug_assertions) {
-                                                log::info!("storyboard mounted");
-                                            }
-                                        })
-                                        .on_error(move |_: &str| {
-                                            ready.set(false);
-                                            log::warn!("storyboard display failed");
-                                        })
-                                        .absolute()
-                                        .object_fit(ResizeMode::Stretch)
-                                        .fade_duration(0_f32)
-                                        .w(move || px(w() * grid.columns as f32))
-                                        .h(move || px(h() * grid.rows as f32))
-                                        .left(move || {
-                                            px(-w() * guide.cell.get().unwrap_or_default().0 as f32)
-                                        })
-                                        .top(move || {
-                                            px(-h() * guide.cell.get().unwrap_or_default().1 as f32)
-                                        }),
-                                ),
-                        )
-                    }))
-                    .child(
-                        label(
-                            move || caption.get(),
-                            if self.shell.tv { 19. } else { 14. },
-                            PRIMARY,
-                        )
-                        .max_w(relative(1.))
-                        .mx(px(4.)),
-                    ),
-            )
+                            })
+                            .overflow_hidden()
+                            .rounded(px(3.))
+                            .child(
+                                image(src)
+                                    .on_load(move |_: &Size<DevicePixels>| {
+                                        ready.set(true);
+                                        if cfg!(debug_assertions) {
+                                            log::info!("storyboard mounted");
+                                        }
+                                    })
+                                    .on_error(move |_: &str| {
+                                        ready.set(false);
+                                        log::warn!("storyboard display failed");
+                                    })
+                                    .absolute()
+                                    .object_fit(ResizeMode::Stretch)
+                                    .fade_duration(0_f32)
+                                    .w(move || px(w() * grid.columns as f32))
+                                    .h(move || px(h() * grid.rows as f32))
+                                    .left(move || {
+                                        px(-w() * guide.cell.get().unwrap_or_default().0 as f32)
+                                    })
+                                    .top(move || {
+                                        px(-h() * guide.cell.get().unwrap_or_default().1 as f32)
+                                    }),
+                            ),
+                    )
+                }),
+                label(
+                    move || caption.get(),
+                    if self.shell.tv { 19. } else { 14. },
+                    PRIMARY,
+                )
+                .max_w(relative(1.))
+                .mx(px(4.)),
+            ))
     }
 
     pub(super) fn heat_strip(self, offset: f32) -> impl IntoElement {
         dynamic(move || {
             self.guide.heat.get().map(|picture| {
-                image(picture)
-                    .absolute()
-                    .left_0()
-                    .bottom(px(offset))
-                    .h(px(if self.shell.tv { 19. } else { 15. }))
-                    .w_full()
-                    .object_fit(ResizeMode::Stretch)
-                    .fade_duration(0_f32)
-                    .pointer_events(PointerEvents::None)
+                timeline::heat_strip(picture, offset, if self.shell.tv { 19. } else { 15. })
             })
         })
     }
@@ -527,32 +508,7 @@ impl Player {
         dynamic(move || {
             let total = duration.get() as f64;
             let state = self.guide.chapters.get()?.ok()?;
-            if total <= 0. || state.is_empty() {
-                return None;
-            }
-            let mut path = String::new();
-            for chapter in state
-                .iter()
-                .filter(|c| c.start > 0. && c.start < total)
-                .take(128)
-            {
-                let x = (chapter.start / total * 1000.).round() as u32;
-                let _ = write!(&mut path, "M{x} 0v4");
-            }
-            if path.is_empty() {
-                return None;
-            }
-            let markup = format!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="4" viewBox="0 0 1000 4" preserveAspectRatio="none"><path d="{path}" stroke="#081018" stroke-width="3"/></svg>"##
-            );
-            Some(
-                image(ImageSrc::svg_markup(&markup))
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .object_fit(ResizeMode::Stretch)
-                    .fade_duration(0_f32),
-            )
+            timeline::chapter_ticks(state.iter().map(|chapter| chapter.start), total)
         })
     }
 }
@@ -595,9 +551,7 @@ impl Gesture {
             };
         }
         match self.mode {
-            Mode::Bar => {
-                Some(((local_x / self.width).clamp(0., 1.) as f64 * self.duration as f64) as u64)
-            }
+            Mode::Bar => Some(timeline::scrub(local_x, self.width, self.duration)),
             Mode::Relative => {
                 let span = self.duration.min(120_000);
                 let delta = (dx / self.width * span as f32) as i64;
@@ -613,32 +567,7 @@ impl Gesture {
 }
 
 fn graph(heat: &Heatmap, duration_ms: u64) -> Option<String> {
-    let seconds = duration_ms as f64 / 1000.;
-    let values = heat.points();
-    let step = heat.interval();
-    if seconds <= 0. || values.len() < 2 || step <= 0. {
-        return None;
-    }
-    // Max-pool narrow peaks and retain gaps. Time comes from the API step,
-    // independent of how many points the service provided.
-    let bins = values.len().min(250);
-    let mut heights = vec![0_u8; bins];
-    for (at, value) in values.iter().copied().enumerate() {
-        let x = (at as f64 * step / seconds * bins as f64) as usize;
-        let Some(height) = heights.get_mut(x) else {
-            break;
-        };
-        *height = (*height).max((value * 29.).round() as u8);
-    }
-    let mut path = "M0 30".to_owned();
-    for (i, height) in heights.into_iter().enumerate() {
-        let x = (i * 1000 + 500) / bins;
-        let _ = write!(&mut path, "L{x} {}", 30 - height);
-    }
-    let alpha = tokens::player::HEATMAP_ALPHA;
-    Some(format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="30" viewBox="0 0 1000 30" preserveAspectRatio="none"><path d="{path}L1000 30Z" fill="#a4d9ff" fill-opacity="{alpha:.2}"/></svg>"##
-    ))
+    timeline::heat_graph(heat.points(), heat.interval(), duration_ms as f64 / 1000.)
 }
 
 #[cfg(test)]

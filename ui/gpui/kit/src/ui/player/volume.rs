@@ -192,23 +192,25 @@ impl VolumeControl {
             return (trigger, None);
         }
         let muted = level == 0;
+        let slots = vec![
+            Slider::new(&self.slider)
+                .horizontal()
+                .accessibility_label("音量")
+                .into_any_element(),
+            ui::chip("player-mute", if muted { "取消静音" } else { "静音" }, muted, menu.palette)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    handle(view, VolumeAction::ToggleMute, window, cx)
+                }))
+                .into_any_element(),
+        ];
         let content = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .font_features(ui::tabular_numbers())
-            .child(label)
-            .child(
-                div()
-                    .px_3()
-                    .child(Slider::new(&self.slider).horizontal().accessibility_label("音量")),
-            )
-            .child(
-                ui::chip("player-mute", if muted { "取消静音" } else { "静音" }, muted, menu.palette)
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        handle(view, VolumeAction::ToggleMute, window, cx);
-                    })),
-            )
+            .w_full()
+            .child(ui::nsh_host::Surface {
+                id: "volume-panel".into(),
+                palette: menu.palette,
+                model: Panel(label),
+                slots,
+            })
             .on_scroll(scroll_listener(handle, cx));
         (trigger, Some(content))
     }
@@ -240,4 +242,19 @@ fn scroll_listener<T: 'static>(
         };
         handle(view, VolumeAction::Step(delta), window, cx);
     })
+}
+
+#[derive(PartialEq)]
+struct Panel(String);
+impl ui::nsh_host::Widget for Panel {
+    fn render(&self) -> nsh_core::element::View {
+        use nsh_core::prelude::*;
+        use ui::nsh_host::{slot, desktop_scale};
+        ui_nsh_widgets::player::volume_panel(
+            self.0.clone(),
+            desktop_scale(),
+            slot(0).size_full(),
+            slot(1).size_full(),
+        )
+    }
 }

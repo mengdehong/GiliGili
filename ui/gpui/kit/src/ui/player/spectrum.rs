@@ -4,11 +4,10 @@ use gpui_kit::{
 };
 use media_output::OutputGate;
 
-const SPREAD_SPEED: f32 = 1.5;
+use ui_nsh_widgets::player::timeline::{SAMPLES, wave_height};
+#[cfg(test)]
+use ui_nsh_widgets::player::timeline::EDGE_SAMPLE;
 const MAX_HEIGHT: f32 = 26.;
-const EDGE_SAMPLE: f32 = 79. / SPREAD_SPEED;
-const SAMPLES: usize = EDGE_SAMPLE as usize + 3;
-
 struct Spectrum {
     gate: OutputGate,
     samples: [f32; SAMPLES],
@@ -45,24 +44,6 @@ impl Spectrum {
             }));
         }
     }
-}
-
-fn smoothstep(t: f32) -> f32 {
-    t * t * (3. - 2. * t)
-}
-
-fn wave_height(samples: &[f32; SAMPLES], distance: f32) -> f32 {
-    let index = distance * EDGE_SAMPLE;
-    let j = index.floor() as usize;
-    let t = index.fract();
-    let u = 1. - t;
-    let inner_weight = |x: f32| 4. - 6. * x * x + 3. * x.powi(3);
-    let height = (smoothstep(samples[j.abs_diff(1)]) * u.powi(3)
-        + smoothstep(samples[j]) * inner_weight(t)
-        + smoothstep(samples[j + 1]) * inner_weight(u)
-        + smoothstep(samples[j + 2]) * t.powi(3))
-        / 6.;
-    height * (1. - distance.powi(4))
 }
 
 impl Render for Spectrum {

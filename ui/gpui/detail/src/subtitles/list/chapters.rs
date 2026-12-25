@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use app_core::timeline::Chapter;
 use gpui_kit::{
-    Anchor, Context, Div, FontWeight, Window,
+    Anchor, Context, Div, Window,
     component::{
         Sizable,
         button::{Button, ButtonVariants},
@@ -166,41 +166,29 @@ impl DetailView {
 }
 
 pub(super) fn heading(chapter: &Chapter, active: bool, palette: Palette) -> Div {
-    let rule = || {
-        div().flex_1().min_w(px(12.)).h(px(1.)).bg(if active {
-            palette.accent_fill(0.48)
-        } else {
-            palette.panel_border()
-        })
-    };
-    div()
-        .flex()
-        .w_full()
-        .items_center()
-        .justify_center()
-        .gap_2()
-        .py_2()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(if active { palette.accent } else { palette.ink }))
-        .child(rule())
-        .child(
-            ui::caption(palette)
-                .flex_none()
-                .text_xs()
-                .font_features(ui::tabular_numbers())
-                .px_1()
-                .py(px(2.))
-                .when(active, |time| time.text_color(rgb(palette.accent)))
-                .child(timestamp(chapter.start)),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .text_center()
-                .group_hover("subtitle-row", |title| title.text_color(rgb(palette.accent)))
-                .child(chapter.title.clone()),
-        )
-        .child(rule())
+    use ui_kit::ui::nsh_host::{self, Surface, Widget};
+    #[derive(PartialEq)]
+    struct Heading(String, String, bool);
+    impl Widget for Heading {
+        fn tracks_hover(&self) -> bool {
+            true
+        }
+        fn render(&self) -> nsh_core::element::View {
+            ui_nsh_widgets::player::chapter_heading(
+                self.0.clone(),
+                self.1.clone(),
+                self.2,
+                nsh_host::hovered(),
+                nsh_host::desktop_scale(),
+            )
+        }
+    }
+    div().w_full().child(Surface {
+        id: "subtitle-section".into(),
+        model: Heading(timestamp(chapter.start), chapter.title.clone(), active),
+        palette,
+        slots: vec![],
+    })
 }
 
 #[cfg(test)]

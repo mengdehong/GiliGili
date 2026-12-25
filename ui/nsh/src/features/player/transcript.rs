@@ -438,59 +438,25 @@ impl Player {
                                 .map(|l| l.text.clone())
                         };
                         let current = move || active.get().is_some_and(|i| index() == Some(i));
-                        view()
-                            .w_full()
-                            .p(px(10.))
-                            .rounded(px(6.))
-                            .gap(px(4.))
-                            .bind_test_id(move || format!("caption-line-{}", at.index()))
-                            .role(AccessibilityRole::Button)
-                            .label(move || {
-                                format!(
-                                    "{}，{}",
-                                    clock(stamp().unwrap_or_default() / 1000),
-                                    value().unwrap_or_default()
-                                )
-                            })
-                            .accessibility_state(move || selection(current()))
-                            .border_2()
-                            .border_color(move || {
-                                if focused(Focus::Row(at.index())) {
-                                    ACCENT.rgba()
-                                } else {
-                                    transparent()
-                                }
-                            })
-                            .bg(move || {
-                                if current() {
-                                    ACTIVE.rgba()
-                                } else {
-                                    transparent()
-                                }
-                            })
-                            .when(self.shell.clipboard && !tv, |v| {
-                                v.on_long_press(move || {
-                                    if let Some(line) = value() {
-                                        self.copy_text(line, false, "已复制本行字幕");
-                                    }
-                                })
-                            })
-                            .hover(|v| v.bg(RAISED))
-                            .active(|v| v.opacity(0.7))
-                            .on_press(move || {
+                        ui_nsh_widgets::player::transcript_line(
+                            tv,
+                            move || clock(stamp().unwrap_or_default() / 1000),
+                            move || value().unwrap_or_default(),
+                            move || focused(Focus::Row(at.index())),
+                            current,
+                            move || {
                                 self.shell.keys.set(false);
                                 self.jump_to_line(at.index());
+                            },
+                        )
+                        .bind_test_id(move || format!("caption-line-{}", at.index()))
+                        .when(self.shell.clipboard && !tv, |v| {
+                            v.on_long_press(move || {
+                                if let Some(line) = value() {
+                                    self.copy_text(line, false, "已复制本行字幕");
+                                }
                             })
-                            .child(label(
-                                move || clock(stamp().unwrap_or_default() / 1000),
-                                if tv { 15. } else { 13. },
-                                ACCENT,
-                            ))
-                            .child(
-                                text(move || value().unwrap_or_default())
-                                    .text_size(px(if tv { 18. } else { 15. }))
-                                    .text_color(PRIMARY),
-                            )
+                        })
                     },
                 )
                 .flex_1()

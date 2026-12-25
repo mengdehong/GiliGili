@@ -231,14 +231,13 @@ fn curve(
     end_y: Pixels,
     fraction: f32,
 ) -> (Point<Pixels>, Point<Pixels>, Point<Pixels>) {
-    let dx = (end_x - start.x) / 3.;
-    let dy = end_y - start.y;
-    let squared = fraction * fraction;
-    (
-        point(end_x, start.y + dy * (squared * (3. - 2. * fraction))),
-        point(start.x + dx, start.y),
-        point(end_x - dx, start.y + dy * squared),
+    let [to, first, second] = ui_nsh_widgets::player::timeline::heat_curve(
+        [start.x.into(), start.y.into()],
+        [end_x.into(), end_y.into()],
+        fraction,
     )
+    .map(|[x, y]| point(px(x), px(y)));
+    (to, first, second)
 }
 
 #[cfg(test)]
