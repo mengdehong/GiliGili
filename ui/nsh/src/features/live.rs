@@ -99,7 +99,8 @@ struct Room {
     shell: Shell,
     on_back: Stored<Rc<dyn Fn()>>,
     change: Stored<Rc<dyn Fn(bool)>>,
-    room: NonZeroU64,
+    room: Signal<NonZeroU64>,
+    original: NonZeroU64,
     request: Task,
     stall: Task,
     policy: Stored<live::Quality>,
@@ -159,7 +160,8 @@ pub(super) fn page(
         shell,
         on_back,
         change: stored(Rc::new(change)),
-        room,
+        room: signal(room),
+        original: room,
         request: Task::new(),
         stall: Task::new(),
         policy: stored(
@@ -375,7 +377,7 @@ impl Room {
         self.status.set(Status::default());
         self.source.set(Value::Null);
         self.playback.replace(None);
-        let room = self.room;
+        let room = self.room.get_untracked();
         let shell = self.shell;
         let codecs = shell
             .preferences
@@ -395,7 +397,7 @@ impl Room {
                     Ok(data) => {
                         let info = data.info;
                         if !shell.tv {
-                            self.chat.anchor(shell, info.anchor);
+                            self.chat.anchor(shell, &info);
                         }
                         self.title.set(if info.title.is_empty() {
                             "直播间".into()
@@ -468,7 +470,7 @@ impl Room {
             return;
         };
         self.policy.replace(next);
-        let room = self.room;
+        let room = self.room.get_untracked();
         let codecs = shell
             .preferences
             .with_untracked(|p| p.codecs(&shell.codecs.get()));
@@ -984,6 +986,8 @@ impl Room {
         } else if self.statistics.visible.get_untracked() {
             self.statistics.close();
             self.reveal();
+        } else if self.chat.close_popup() {
+            self.reveal();
         } else if self.chat.reading.get_untracked() {
             self.chat.reading.set(false);
             self.reveal();
@@ -1001,6 +1005,10 @@ impl Room {
             self.full.set(false);
             self.reveal();
         } else {
+            if self.room.get_untracked() != self.original {
+                self.switch_room(self.original);
+                return;
+            }
             self.leave();
             self.on_back.with(|f| f());
         }
@@ -1091,6 +1099,9 @@ impl Room {
             return;
         }
         if self.chat.reading.get_untracked() {
+            if key == "back" && self.chat.close_popup() {
+                return;
+            }
             self.chat.key(key);
             if !self.chat.reading.get_untracked() {
                 self.reveal();
@@ -1453,9 +1464,26 @@ impl Room {
         }
     }
 
-    fn split(self) -> bool {
+    fn switch_room(self, id: NonZeroU64) {
+        self.chat.reset();
+        self.room.set(id);
+        self.video.command("stop", Value::Null);
+        self.title.set("直播间".into());
+        self.info.set(String::new());
+        self.active.set(None);
+        self.load(true);
+    }
+
+    fn dock(self) -> Option<f32> {
         let ctx = self.shell.ui_ctx.get();
-        self.shell.family == UiFamily::LargeScreen && ctx.safe_width() >= 820. && ctx.is_landscape()
+        ui_nsh_widgets::live::sidebar(
+            ctx.safe_width(),
+            self.shell.family == UiFamily::LargeScreen && ctx.is_landscape(),
+        )
+    }
+
+    fn split(self) -> bool {
+        self.dock().is_some()
     }
 
     fn expanded(self) -> bool {
@@ -1468,7 +1496,7 @@ impl Room {
 
     fn sidebar(self) -> f32 {
         if !self.expanded() && self.split() {
-            (self.shell.ui_ctx.get().safe_width() * 0.31).clamp(292., 480.)
+            self.dock().unwrap_or_default()
         } else {
             0.
         }

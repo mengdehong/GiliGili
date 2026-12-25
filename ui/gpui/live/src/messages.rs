@@ -15,8 +15,8 @@ use app_core::{
     live_interaction::Shields,
 };
 use gpui_kit::{
-    Context, Div, Entity, FontWeight, IntoElement, Task, ViewElement, Window, component::WindowExt, div,
-    prelude::*, px, rgb,
+    Context, Div, Entity, IntoElement, Task, ViewElement, Window, component::WindowExt, div, prelude::*,
+    px,
 };
 
 use ui_core::preferences::media::{LiveDisplay, MediaChange, SuperChatDisplay};
@@ -279,28 +279,6 @@ impl LiveView {
             })
     }
 
-    fn super_chat_card(&self, chat: &SuperChat) -> Div {
-        let scale = f32::from(self.prefs.live_display.super_chat_scale) / 100.;
-        div()
-            .rounded_md()
-            .bg(rgb(self.palette.warning.tint))
-            .text_color(rgb(self.palette.warning.ink))
-            .px_3()
-            .py_2()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .text_size(px(14. * scale))
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_clamp(1)
-                    .child(format!("{}  ¥{}", chat.author, chat.price)),
-            )
-            .child(div().line_clamp(3).child(chat.message.clone()))
-    }
-
     pub(super) fn message_error(&self) -> Option<&str> {
         self.messages.error.as_deref()
     }
@@ -371,17 +349,8 @@ impl SuperChatTime {
         (!delay.is_zero()).then_some(Self(delay))
     }
 
-    fn seconds(&self) -> u64 {
+    pub(super) fn seconds(&self) -> u64 {
         self.0.as_secs().saturating_add(u64::from(self.0.subsec_nanos() > 0))
-    }
-
-    pub(super) fn label(&self) -> String {
-        let seconds = self.seconds();
-        if seconds > 60 {
-            format!("{} 分", seconds.div_ceil(60))
-        } else {
-            format!("{seconds} 秒")
-        }
     }
 
     fn next_tick(self) -> Duration {
@@ -637,11 +606,11 @@ mod tests {
             expires_at: start + Duration::from_millis(61_250),
         };
         let minutes = SuperChatTime::remaining(&chat, start).unwrap();
-        assert_eq!(minutes.label(), "2 分");
+        assert_eq!(ui_nsh_widgets::live::countdown(minutes.seconds()), "2 分");
         assert_eq!(minutes.next_tick(), Duration::from_millis(1250));
 
         let seconds = SuperChatTime::remaining(&chat, start + Duration::from_millis(1250)).unwrap();
-        assert_eq!(seconds.label(), "60 秒");
+        assert_eq!(ui_nsh_widgets::live::countdown(seconds.seconds()), "60 秒");
         assert_eq!(seconds.next_tick(), Duration::from_secs(1));
         assert!(SuperChatTime::remaining(&chat, chat.expires_at).is_none());
     }

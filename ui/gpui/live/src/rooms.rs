@@ -1,28 +1,199 @@
 use ui_core::network::{Priority, ReadExecutor};
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU64;
 
 use app_core::{
-    Application, RequestError,
+    RequestError,
+    space::relations::{RelationEdit, RelationshipChange},
+};
+use gpui_kit::{Context, Task, Window, component::WindowExt};
+
+use ui_core::snapshot::Load;
+
+use std::num::NonZeroU32;
+
+use app_core::{
+    Application,
     live_browse::{LiveRoomCard, LiveRoomPage},
     streams::LiveRoomInfo,
 };
-use gpui_kit::{
-    Context, Div, FontWeight,
-    component::button::{Button, ButtonVariants},
-    div,
-    prelude::*,
-    px, rgb,
-};
+use ui_nsh_widgets::live;
 use http::HeaderValue;
 
 use ui_core::accounts::VideoIdentity;
 use ui_core::feed::{BrowseIdentity, Reader};
 use ui_core::playback::PlaybackSurface;
 
-use ui_core::actions::OpenContentLink;
-use ui_kit::ui::{self, Palette, player};
+use ui_kit::ui;
 
 use super::LiveView;
+
+pub(super) struct Anchor {
+    pub(super) uid: NonZeroU64,
+    pub(super) profile: Option<Profile>,
+    pub(super) following: Load<Following>,
+    pub(super) follow_request: Option<Task<()>>,
+    profile_request: Option<Task<()>>,
+}
+
+#[derive(Clone)]
+pub(super) struct Profile {
+    pub(super) name: String,
+    pub(super) avatar: Option<String>,
+    pub(super) description: String,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Following {
+    Guest,
+    Unavailable,
+    Signed { account: NonZeroU64, follows: bool },
+}
+
+impl Anchor {
+    pub(super) fn new(uid: NonZeroU64, profile: Option<Profile>) -> Self {
+        Self {
+            uid,
+            profile,
+            profile_request: None,
+            following: Load::Loading,
+            follow_request: None,
+        }
+    }
+}
+
+impl LiveView {
+    pub(super) fn sync_anchor(&mut self, cx: &mut Context<Self>) {
+        let Some(uid) = self.info.as_ref().and_then(|info| info.anchor) else {
+            self.anchor = None;
+            return;
+        };
+        let changed = self.anchor.as_ref().is_none_or(|anchor| anchor.uid != uid);
+        if changed {
+            self.anchor = Some(Anchor::new(uid, None));
+        }
+        let Some(anchor) = &mut self.anchor else {
+            return;
+        };
+        let initial_sync = matches!(anchor.following, Load::Loading) && anchor.follow_request.is_none();
+        if (initial_sync || anchor.profile.is_none()) && anchor.profile_request.is_none() {
+            let api = ui_core::services::application(cx);
+            anchor.profile_request = Some(cx.spawn(async move |view, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn_read(Priority::Background, async move { api.space_client()?.profile(uid) })
+                    .await;
+                let _ = view.update(cx, |view, cx| {
+                    if let Some(anchor) = &mut view.anchor
+                        && anchor.uid == uid
+                    {
+                        anchor.profile_request = None;
+                        if let Ok(profile) = result {
+                            if let super::State::Active(active) = &view.state {
+                                active.media_track.update_artist(profile.name.as_str().into());
+                            }
+                            anchor.profile = Some(Profile {
+                                name: profile.name,
+                                avatar: profile.avatar,
+                                description: profile.description,
+                            });
+                        }
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+        if initial_sync {
+            self.refresh_anchor_follow(cx);
+        }
+    }
+
+    pub(super) fn refresh_anchor_follow(&mut self, cx: &mut Context<Self>) {
+        let Some(anchor) = &mut self.anchor else {
+            return;
+        };
+        let uid = anchor.uid;
+        let api = ui_core::services::application(cx);
+        anchor.following = Load::Loading;
+        anchor.follow_request = Some(cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn_read(Priority::Background, async move {
+                    let client = api.space_client()?;
+                    let Some(account) = client.uid() else {
+                        return Ok(Following::Guest);
+                    };
+                    if account == uid {
+                        return Ok(Following::Unavailable);
+                    }
+                    let relationship = client.relationship(account, uid)?;
+                    Ok(if relationship.blocked() {
+                        Following::Unavailable
+                    } else {
+                        Following::Signed { account, follows: relationship.follows() }
+                    })
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                if let Some(anchor) = &mut view.anchor {
+                    anchor.follow_request = None;
+                    anchor.following = result.into();
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn toggle_anchor_follow(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(anchor) = &mut self.anchor else {
+            return;
+        };
+        let Load::Ready(Following::Signed { account, follows }) = anchor.following else {
+            return;
+        };
+        if anchor.follow_request.is_some() {
+            return;
+        }
+        let uid = anchor.uid;
+        let api = ui_core::services::application(cx);
+        let revision =
+            ui_core::accounts::AccountChanges::revision(cx, app_core::accounts::Purpose::Main);
+        let change = if follows {
+            RelationshipChange::Unfollow
+        } else {
+            RelationshipChange::Follow
+        };
+        anchor.follow_request = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let client = api.space_client()?;
+                    if client.uid() != Some(account) {
+                        return Err(RequestError::Unavailable("主账号已切换，请重试。".into()));
+                    }
+                    client.edit_relations(account, RelationEdit::Relationship(uid, change))
+                })
+                .await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                if let Some(anchor) = &mut view.anchor {
+                    anchor.follow_request = None;
+                    match result {
+                        Ok(()) => {
+                            ui_core::card_follow::CardFollows::apply_user_change(
+                                revision, uid, change, cx,
+                            );
+                            anchor.following =
+                                Load::Ready(Following::Signed { account, follows: !follows })
+                        }
+                        Err(error) => window.push_notification(error.to_string(), cx),
+                    }
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+}
 
 const MAX_COLUMNS: usize = 4;
 const WIDE_ROW: f32 = 700.;
@@ -246,68 +417,51 @@ impl LiveView {
         cx.notify();
     }
 
-    pub(super) fn related_room_row(&self, width: f32, scale: f32, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn select_related(&mut self, following: bool, cx: &mut Context<Self>) {
+        let tab = if following { Tab::Following } else { Tab::Nearby };
+        let retry = self.related.tab == tab;
+        self.related.tab = tab;
+        self.load_related_rooms(retry, cx);
+    }
+    pub(super) fn related_model(&self, width: f32) -> Option<live::Related> {
         let request = self.related.request.as_ref()?;
-        let info = self.info.as_ref()?;
-        let palette = self.palette;
-        let tabs = [Tab::Nearby, Tab::Following].map(|tab| {
-            let label = Source::new(tab, info).label();
-            ui::chip(("live-related-tab", tab as usize), label, self.related.tab == tab, palette)
-                .rounded(px(6.))
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.related.tab = tab;
-                    view.load_related_rooms(false, cx);
-                }))
-        });
-        let caption = |label| {
-            div()
-                .text_sm()
-                .text_color(rgb(palette.muted))
-                .px_1()
-                .py_1()
-                .child(label)
+        let mut model = live::Related {
+            window_actions: true,
+            nearby: Source::new(Tab::Nearby, self.info.as_ref()?).label().into(),
+            following: self.related.tab == Tab::Following,
+            ..Default::default()
         };
-        let content = match &request.state {
-            RelatedState::Loading { .. } => caption("正在加载直播…"),
-            RelatedState::Ready(cards) if cards.is_empty() => caption(request.source.empty_label()),
-            RelatedState::Failed(error) if error.needs_sign_in() => {
-                caption("登录主账号后可查看关注在播")
+        model.status = match &request.state {
+            RelatedState::Loading { .. } => Some("正在加载直播…".into()),
+            RelatedState::Failed(e) if e.needs_sign_in() => Some("登录主账号后可查看关注在播".into()),
+            RelatedState::Failed(e) => {
+                model.retry = e.can_retry();
+                Some(format!("直播推荐加载失败 · {e}"))
             }
-            RelatedState::Failed(error) => div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    caption("直播推荐加载失败")
-                        .when(!error.can_retry(), |caption| caption.child(format!(" · {error}"))),
-                )
-                .children(error.can_retry().then(|| {
-                    ui::chip("live-related-retry", "重试", false, palette)
-                        .on_click(cx.listener(|view, _, _, cx| view.load_related_rooms(true, cx)))
-                })),
+            RelatedState::Ready(cards) if cards.is_empty() => Some(request.source.empty_label().into()),
             RelatedState::Ready(cards) => {
-                let columns = if width / scale >= WIDE_ROW { MAX_COLUMNS } else { 3 };
-                let gap = 8. * scale;
-                let card_width = (width - gap * (columns - 1) as f32) / columns as f32;
-                div().flex().gap(px(gap)).children(
-                    cards
-                        .iter()
-                        .take(columns)
-                        .map(|card| related_card(card, card_width, palette)),
-                )
+                let columns = if width >= WIDE_ROW {
+                    MAX_COLUMNS
+                } else if width < 430. {
+                    2
+                } else {
+                    3
+                };
+                model.cards = cards
+                    .iter()
+                    .take(columns)
+                    .map(|c| live::RoomCard {
+                        id: c.room,
+                        title: c.title.clone(),
+                        streamer: c.streamer.clone().unwrap_or_else(|| "主播未署名".into()),
+                        online: c.online.map(ui::abbreviated_count),
+                        cover: c.first_frame.clone().or_else(|| c.cover.clone()),
+                    })
+                    .collect();
+                None
             }
         };
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .border_t_1()
-                .border_color(palette.panel_border())
-                .pt_2()
-                .child(div().flex().items_center().gap_1().children(tabs))
-                .child(content),
-        )
+        Some(model)
     }
 }
 
@@ -325,95 +479,6 @@ fn append_cards(cards: &mut Vec<LiveRoomCard>, page: Vec<LiveRoomCard>, room: No
 fn log_failure(room: NonZeroU64, source: Source, error: &RequestError) {
     let reason = error.diagnostic();
     eprintln!("直播间 {room} 加载「{}」失败：{reason}", source.label());
-}
-
-fn related_card(card: &LiveRoomCard, width: f32, palette: Palette) -> gpui_kit::AnyElement {
-    let room = card.room;
-    let menu = ui_kit::gallery::CardMenu::live(room);
-    let opener = menu.window_opener();
-    let card = Button::new(format!("live-related-{}", card.room))
-        .ghost()
-        .w(px(width))
-        .min_w_0()
-        .h_auto()
-        .p_0()
-        .rounded(px(6.))
-        .border_1()
-        .border_color(palette.panel_border())
-        .accessibility_label(card.title.clone())
-        .on_click(move |event, window, cx| {
-            if opener
-                .as_ref()
-                .is_some_and(|opener| opener.handle_click(event, window, cx))
-            {
-                return;
-            }
-            match url::Url::parse(&format!("https://live.bilibili.com/{room}")) {
-                Ok(address) => window.dispatch_action(Box::new(OpenContentLink(address)), cx),
-                Err(error) => eprintln!("无法生成直播间 {room} 的地址：{error}"),
-            }
-        })
-        .child(
-            div()
-                .w_full()
-                .min_w_0()
-                .overflow_hidden()
-                .rounded(px(5.))
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .aspect_ratio(player::ASPECT_RATIO)
-                        .child(ui::video_cover(card.cover.as_ref().or(card.first_frame.as_ref())))
-                        .children(card.online.map(|count| {
-                            div().absolute().right_1().bottom_1().child(ui::badge(
-                                Palette::DARK,
-                                format!("{} 人气", ui::abbreviated_count(count)),
-                                None,
-                                false,
-                            ))
-                        })),
-                )
-                .child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .truncate()
-                                .text_sm()
-                                .font_weight(palette.title_weight())
-                                .child(card.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .pr(ui::rem(20.))
-                                .text_color(rgb(palette.panel_muted()))
-                                .when(palette.has_wallpaper(), |text| {
-                                    text.font_weight(FontWeight::MEDIUM)
-                                })
-                                .child(card.streamer.clone().unwrap_or_else(|| "主播未署名".into())),
-                        ),
-                ),
-        );
-    menu.attach(
-        div()
-            .id(("live-related-card", room.get()))
-            .w(px(width))
-            .flex_none()
-            .child(card),
-    )
 }
 
 #[cfg(test)]

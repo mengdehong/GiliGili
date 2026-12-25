@@ -15,6 +15,9 @@ pub mod emote_picker;
 pub mod focus;
 pub mod icons;
 pub mod library_list;
+pub mod live;
+#[cfg(test)]
+mod live_tests;
 pub mod login;
 pub mod messages;
 mod palette;

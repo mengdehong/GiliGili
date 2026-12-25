@@ -50,7 +50,6 @@ const ROOM_INFORMATION_SPACE: f32 = 76.;
 
 impl Render for LiveView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.chat.update_typography(window);
         let fullscreen = self.is_player_fullscreen(window);
         let theater = self.is_theater(window);
         let expanded = fullscreen || theater;
@@ -184,9 +183,16 @@ impl Render for LiveView {
                     cx,
                 ))
             })
-            .child(self.room_information(player_width / scale, cx));
-        let chat = self.keyboard_chat_region();
-        let related = self.related_room_row(player_width, scale, cx);
+            .child(
+                div()
+                    .id("live-interaction-region")
+                    .key_context("PlayerInteraction")
+                    .track_focus(&self.interaction_focus)
+                    .w_full()
+                    .child(self.header(window, cx)),
+            );
+        let chat = self.keyboard_chat_region(window, cx);
+        let related = self.related_view(player_width / scale, window, cx);
         let root = root.px(px(inset)).py(px(inset));
         if let Some(width) = sidebar {
             let left = div().w(px(player_width)).flex_none().flex().flex_col().min_h_0().child(
@@ -240,7 +246,11 @@ impl LiveView {
     fn theater_title_fallback(&self, chat: Option<ExpandedSidebar>, scale: f32) -> Div {
         let inset = chat.map_or(0., ExpandedSidebar::overlay_width);
         div().absolute().top_2().left_2().right(px(8. + inset)).flex().child(
-            self.room_title_row(scale)
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(self.room_status().badge(self.palette, scale))
                 .min_w_0()
                 .rounded(px(6.))
                 .bg(gpui_kit::rgba(color::OVERLAY))
@@ -252,7 +262,11 @@ impl LiveView {
         )
     }
 
-    pub(super) fn keyboard_chat_region(&self) -> Stateful<Div> {
+    pub(super) fn keyboard_chat_region(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         div()
             .id("live-chat-region")
             .track_focus(self.chat_region())
@@ -265,17 +279,22 @@ impl LiveView {
             .focus_visible(|region| region.border_color(rgb(self.palette.accent)))
             .size_full()
             .min_h_0()
-            .child(self.chat_panel.element())
+            .child(div().size_full().key_context("Input").child(self.chat_view(window, cx)))
     }
 
     fn interactive_stage(
-        &self,
+        &mut self,
         available: [f32; 2],
         expanded: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let recovery = self.has_notice().then(|| self.room_recovery(cx));
+        let recovery = match &self.state {
+            State::Offline => Some(ui_nsh_widgets::live::PlaybackStatus::Offline),
+            State::Failed(e) => Some(ui_nsh_widgets::live::PlaybackStatus::Failed(e.to_string())),
+            _ => None,
+        }
+        .map(|m| div().size_full().child(self.status_view(m, window, cx)));
         let output = FrameOutput::Window(window);
         let fullscreen = self.is_player_fullscreen(window);
         let stage = self
@@ -400,21 +419,7 @@ impl LiveView {
             },
             _ => None,
         };
-        let status = match &self.state {
-            State::Offline => Some(ui::status(
-                Palette::DARK,
-                ui::Notice::Empty,
-                "直播间未开播",
-                Some("主播开播后可在这里观看。"),
-            )),
-            State::Failed(error) => Some(ui::status(
-                Palette::DARK,
-                ui::Notice::Error,
-                "无法播放直播",
-                Some(&error.to_string()),
-            )),
-            _ => None,
-        };
+        let status = recovery.or_else(|| self.playback_notice());
         let held = self.frame.read(cx).held(fit, available, output);
         stage
             .children(
@@ -440,13 +445,13 @@ impl LiveView {
                 }),
             ))
             .children(self.overlay.brightness.shade())
-            .child(player::Waiting::from_label(waiting))
+            .children(waiting.map(|label| self.waiting_notice(label)))
             .children(status.map(|status| {
                 div()
                     .absolute()
                     .inset_0()
                     .bg(gpui_kit::rgba(color::OVERLAY))
-                    .child(status.size_full().children(recovery))
+                    .child(status)
             }))
             .children(
                 (active.is_some() && !self.audio_only)
@@ -454,27 +459,8 @@ impl LiveView {
             )
     }
 
-    fn room_recovery(&self, cx: &Context<Self>) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(ui::button("live-retry", "刷新直播", true).on_click(cx.listener(
-                |view, event, window, cx| {
-                    focus_after_pointer(event, &view.focus, window, cx);
-                    view.load(window, cx);
-                },
-            )))
-            .child(ui::button("dismiss-live-notice", "关闭提示", false).on_click(cx.listener(
-                |view, event, window, cx| {
-                    focus_after_pointer(event, &view.focus, window, cx);
-                    view.dismiss_notice(cx);
-                },
-            )))
-    }
-
     pub(super) fn controls(
-        &self,
+        &mut self,
         available: [f32; 2],
         window: &mut Window,
         palette: Palette,
@@ -640,7 +626,7 @@ impl LiveView {
         menu::render_popover(id, popover, content, activation, cx)
     }
 
-    fn open_control_panel(&mut self, panel: Panel, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn open_control_panel(&mut self, panel: Panel, window: &Window, cx: &mut Context<Self>) {
         self.control_menu.open(panel);
         self.prepare_stream_panel(panel, cx);
         self.show_controls(window, cx);

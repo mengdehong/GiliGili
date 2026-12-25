@@ -3,7 +3,7 @@ use std::{num::NonZeroU64, sync::Arc};
 use app_core::{live_events::LiveDanmaku, streams::LiveRoomInfo};
 use ui_core::preferences::media::PlaybackLayout;
 
-use super::{LiveView, anchor::Profile};
+use super::{LiveView, rooms::Profile};
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub enum LiveVisit {

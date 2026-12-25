@@ -1,13 +1,12 @@
-mod anchor;
+mod rooms;
 mod chat;
-mod info;
+mod host;
 mod input;
 mod messages;
 #[cfg(target_os = "linux")]
 mod notification;
 mod presentation;
-mod related;
-mod render;
+mod player;
 mod snapshot;
 
 use ui_core::network::{Priority, ReadExecutor};
@@ -48,11 +47,11 @@ use ui_kit::ui::{
     },
 };
 
-use self::{anchor::Anchor, chat::Chat, messages::Messages};
+use self::{rooms::Anchor, chat::Chat, messages::Messages};
 pub use presentation::RoomStatus;
 use presentation::ExpandedChat;
 use ui_kit::ui::player::overlay::ControlsOverlay;
-use related::RelatedRooms;
+use rooms::RelatedRooms;
 pub use snapshot::{LiveSnapshot, LiveVisit};
 
 const RECONNECT_LIMIT: u8 = 2;
@@ -171,7 +170,6 @@ pub struct LiveView {
     theater: bool,
     title_placement: PlaybackTitlePlacement,
     details_open: bool,
-    details_focus: FocusHandle,
     scroll: ScrollHandle,
     frame: Entity<VideoFrame>,
     player_window: PlayerWindow<Self>,
@@ -194,7 +192,7 @@ pub struct LiveView {
     cdn: CdnChoice,
     audio_only: bool,
     control_menu: ControlMenu<Panel>,
-    chat_panel: ui_kit::ui::player::CachedPanel<Self>,
+    host: host::Host,
     messages: Messages,
     chat: Chat,
     related: RelatedRooms,
@@ -266,7 +264,7 @@ impl LiveView {
                 view.sync_menu_controls(window, cx);
             }),
         ];
-        let chat = Chat::new(window, cx);
+        let chat = Chat::new(cx);
         let (room, theater) = visit.presentation(prefs.layouts.live);
         let snapshot = snapshot.filter(|snapshot| snapshot.room == room);
         let controls = snapshot.and_then(|snapshot| snapshot.playback.as_ref());
@@ -296,7 +294,6 @@ impl LiveView {
             theater,
             title_placement: PlaybackTitlePlacement::Page,
             details_open: false,
-            details_focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             frame: cx.new(|_| VideoFrame::default()),
             player_window: PlayerWindow::default(),
@@ -320,7 +317,7 @@ impl LiveView {
             audio_only: false,
             shortcut_hints: Default::default(),
             control_menu: ControlMenu::default(),
-            chat_panel: ui_kit::ui::player::CachedPanel::new(cx, |view, _, cx| view.chat_panel(cx)),
+            host: host::Host::default(),
             messages,
             chat,
             related: RelatedRooms::default(),
@@ -458,9 +455,10 @@ impl LiveView {
         }
         let room = self.info.as_ref().map(|info| info.id);
         if previous.main != next.main {
+            self.host = host::Host::default();
             self.refresh_followed_rooms(cx);
             self.refresh_anchor_follow(cx);
-            self.chat.reset(Some(window), cx);
+            self.chat.reset();
             self.refresh_live_cues();
             if let Some(room) = room {
                 self.start_chat(room, window, cx);
@@ -498,7 +496,7 @@ impl LiveView {
         }
     }
 
-    pub fn stop(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+    pub fn stop(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         if self.surface == PlaybackSurface::Embedded {
             self.surface = PlaybackSurface::Hidden;
         }
@@ -517,7 +515,8 @@ impl LiveView {
         self.streams = None;
         self.close_control_panel();
         self.messages = Messages::default();
-        self.chat.reset(window.as_deref_mut(), cx);
+        self.host = host::Host::default();
+        self.chat.reset();
         self.related = RelatedRooms::default();
         #[cfg(target_os = "linux")]
         self.media_notification.take();
