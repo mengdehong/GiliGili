@@ -72,7 +72,15 @@ impl DynamicsView {
                                 Command::Follow(Some(id)),
                             ),
                         );
-                        Some(div().w_full().min_w_0().pr_1().child(chip))
+                        let minimum = px(72. * view.scale);
+                        Some(ui::deferred_content(move |bounds, window, _| {
+                            let viewport = window.content_mask().bounds;
+                            let width = (viewport.right() - bounds.left()).min(bounds.size.width);
+                            if width < minimum.min(bounds.size.width).min(viewport.size.width) {
+                                return div();
+                            }
+                            div().w(width).min_w_0().overflow_hidden().pr_1().child(chip)
+                        }))
                     })
                     .collect()
             })
@@ -81,7 +89,7 @@ impl DynamicsView {
             .w_full();
 
         followed_row()
-            .child(div().w(ui::rem(58.)).child(self.surface(
+            .child(div().flex_none().w(ui::rem(42.)).child(self.surface(
                 "dynamic-all-followed",
                 Content::Tools(vec![Tool {
                     label: "全部".into(),
@@ -93,6 +101,7 @@ impl DynamicsView {
             .child(ui::browse::with_horizontal_wheel(
                 div()
                     .id("dynamic-followed-scroll")
+                    .overflow_hidden()
                     .relative()
                     .h_full()
                     .min_w_0()
@@ -104,7 +113,7 @@ impl DynamicsView {
             ))
             .child(self.followed_status(feed, cx))
             .child(div().flex_none().w(px(1.)).h_4().bg(self.palette.panel_border()))
-            .child(div().w(ui::rem(78.)).child(
+            .child(div().flex_none().w(ui::rem(70.)).child(
                 self.surface("dynamic-mine", Content::Tools(vec![Tool::new("我的动态", Command::Mine)])),
             ))
     }
@@ -171,6 +180,7 @@ impl DynamicsView {
         let card = Card {
             author: Some((a.name.clone(), a.avatar.clone(), Command::User(a.id))),
             byline: r.action.clone(),
+            topic: None,
             title: String::new(),
             runs: r.text.clone().map(Run::Plain).into_iter().collect(),
             pictures: vec![],

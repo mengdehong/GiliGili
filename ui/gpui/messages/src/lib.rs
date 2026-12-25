@@ -6,7 +6,6 @@ mod surface;
 #[path = "../../dynamics/src/interactive.rs"]
 mod interactive;
 use surface::{Command, Content};
-use ui_nsh_widgets::dynamics::Tool;
 mod notices;
 #[cfg(target_os = "linux")]
 mod notification;
@@ -705,18 +704,9 @@ impl Render for MessagesView {
                 matches!(self.screen, Screen::Inbox | Screen::Assistant(_))
                     .then(|| self.inbox_shortcuts(cx)),
             )
-            .child(div().w(ui::rem(208.)).child(self.surface(
+            .child(div().flex_none().w(ui::rem(248.)).child(self.surface(
                 "messages-tools",
-                Content::Tools(vec![
-                    Tool {
-                        label: "通讯录".into(),
-                        glyph: None,
-                        active: matches!(self.screen, Screen::Contacts(_)),
-                        action: Some(Command::Contacts),
-                    },
-                    Tool::new("刷新", Command::Refresh),
-                    Tool::new("消息设置", Command::Settings),
-                ]),
+                Content::Toolbar(matches!(self.screen, Screen::Contacts(_))),
             )));
         let body = match &self.screen {
             Screen::Inbox | Screen::Assistant(_) => self.inbox_view(window, cx),

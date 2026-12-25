@@ -16,7 +16,6 @@ use ui_kit::{
 };
 use ui_nsh_widgets::{
     dynamics::{self as feed, Tool},
-    icons,
     rich_text::{self, Run},
 };
 use url::Url;
@@ -336,9 +335,7 @@ impl DynamicsView {
         .collect::<Vec<_>>()
         .join(" · ");
         let mut body = runs(c.body());
-        if let Some(topic) = &post.topic {
-            body.insert(0, Run::link(format!("#{}# ", topic.name), Command::Topic(topic.clone())));
-        }
+        let topic = post.topic.as_ref().map(|t| (t.name.clone(), Command::Topic(t.clone())));
         let pictures = c
             .pictures()
             .iter()
@@ -355,11 +352,7 @@ impl DynamicsView {
                 MediaKind::Video { duration, views, danmaku } => (
                     feed::Kind::Video,
                     duration.map(ui::page::duration_label),
-                    [views.clone(), danmaku.clone()]
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                        .join(" · "),
+                    video_stats(views.as_deref(), danmaku.as_deref()),
                 ),
                 _ if m.target.as_ref().and_then(Url::host_str) == Some("live.bilibili.com") => {
                     (feed::Kind::Live, Some("直播".into()), String::new())
@@ -426,6 +419,7 @@ impl DynamicsView {
                 .as_ref()
                 .map(|a| (a.name.clone(), a.avatar.clone(), Command::User(a.id))),
             byline,
+            topic,
             title: post.title.clone(),
             runs: body,
             pictures,
@@ -457,17 +451,14 @@ impl DynamicsView {
         let ready = self.work.is_none();
         let action = |label: &str, op| Tool::new(label, Command::Action(id, op)).enabled(ready);
         let stats = &post.stats;
-        card.actions.extend([
-            action(&ui::reaction_count(stats.forwards), Op::Repost).icon(icons::REPEAT, false),
+        card.actions.extend(feed::reactions(
+            action(&ui::reaction_count(stats.likes), Op::Like(!stats.liked)),
+            stats.liked,
+            action(&ui::reaction_count(stats.forwards), Op::Repost),
             Tool::new(ui::reaction_count(stats.comments), Command::Action(id, Op::Comments(detail)))
-                .icon(icons::CHAT, self.comments.as_ref().is_some_and(|c| c.post == id))
                 .enabled(detail || post.comment_subject.is_some()),
-            action(&ui::reaction_count(stats.likes), Op::Like(!stats.liked))
-                .icon(icons::THUMB, stats.liked),
-        ]);
-        if !detail {
-            card.actions.push(Tool::new("详情", Command::Open(id)));
-        }
+            self.comments.as_ref().is_some_and(|c| c.post == id),
+        ));
         card.menu = vec![
             Tool::new("复制动态链接", Command::Action(id, Op::Copy)),
             action("分享至私信", Op::Share),
@@ -497,6 +488,11 @@ impl DynamicsView {
         }
         let width = self.post_body_width(detail);
         let layout = feed::Layout {
+            mode: if self.feed_grid().is_some() {
+                feed::Mode::Grid
+            } else {
+                feed::Mode::Feed
+            },
             width,
             detail,
             horizontal: width >= 420. * self.scale,
@@ -516,10 +512,77 @@ impl DynamicsView {
     }
 }
 
+fn video_stats(views: Option<&str>, danmaku: Option<&str>) -> String {
+    [("播放", views), ("弹幕", danmaku)]
+        .into_iter()
+        .filter_map(|(label, value)| {
+            let value = value?.trim();
+            if value.is_empty() {
+                return None;
+            }
+            if value.contains(label) {
+                return Some(value.to_owned());
+            }
+            let count = value.parse().map_or_else(|_| value.to_owned(), ui::abbreviated_count);
+            Some(format!("{label} {count}"))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui_kit::{TestAppContext, TestDispatcher, point, px};
+
+    #[test]
+    fn video_counts_keep_their_units() {
+        assert_eq!(video_stats(Some("6374"), Some("3")), "播放 6374 · 弹幕 3");
+        assert_eq!(video_stats(None, Some("弹幕 5")), "弹幕 5");
+        assert_eq!(video_stats(Some(""), None), "");
+    }
+
+    #[derive(PartialEq)]
+    struct Menu;
+
+    impl Widget for Menu {
+        fn render(&self) -> nsh_core::element::View {
+            use nsh_core::prelude::*;
+            feed::menu(view().h(px(32.)), &[Tool::new("复制动态链接", ())], |_| {})
+        }
+    }
+
+    struct MenuFixture(usize);
+
+    impl Render for MenuFixture {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(340.))
+                .on_action(cx.listener(|view, _: &ui_core::actions::Dismiss, _, _| view.0 += 1))
+                .child(Controls(Surface {
+                    id: "test-menu".into(),
+                    model: Menu,
+                    slots: vec![],
+                    palette: Palette::DARK,
+                }))
+        }
+    }
+
+    fn menu_dismissal(app: &mut TestAppContext) {
+        app.update(|cx| {
+            cx.bind_keys([gpui::KeyBinding::new("escape", ui_core::actions::Dismiss, None)])
+        });
+        let (view, cx) = app.add_window_view(|_, _| MenuFixture(0));
+        cx.run_until_parked();
+        cx.simulate_click(point(px(327.), px(16.)), Default::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.update(cx, |view, _| assert_eq!(view.0, 0));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.update(cx, |view, _| assert_eq!(view.0, 1));
+    }
 
     struct Fixture(async_channel::Sender<(u64, Command)>);
 
@@ -549,5 +612,6 @@ mod tests {
         cx.run_until_parked();
         assert!(matches!(rx.try_recv(), Ok((12, Command::Mine))));
         crate::compose::tests::native_editor_slots_preserve_toolbar_input(&mut app);
+        menu_dismissal(&mut app);
     }
 }

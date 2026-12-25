@@ -36,6 +36,118 @@ pub fn tabs(
         }))
         .collect()
 }
+pub(crate) const PRIVATE: &str = include_str!("../../../../assets/icons/iconoir/chat-bubble.svg");
+pub(crate) const MENTION: &str = include_str!("../../../../assets/icons/iconoir/at-sign.svg");
+pub(crate) const HEART: &str = include_str!("../../../../assets/icons/iconoir/heart.svg");
+pub(crate) const GROUP: &str = include_str!("../../../../assets/icons/iconoir/group.svg");
+
+pub fn desktop_tabs(
+    style: ControlStyle,
+    active: Option<usize>,
+    counts: [u64; 5],
+    select: impl Fn(usize) + Copy + 'static,
+) -> View {
+    let tabs = [
+        ("私信", PRIVATE),
+        ("回复我的", icons::CHAT),
+        ("我的", MENTION),
+        ("收到的赞", HEART),
+        ("系统通知", icons::BELL),
+    ];
+    let scale = style.scale.icon / 16.;
+    view()
+        .w_full()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(3. * scale))
+        .children(tabs.into_iter().enumerate().map(|(i, (name, glyph))| {
+            let id = if i == 0 {
+                "notifications-inbox".to_owned()
+            } else {
+                format!("notifications-tab-{}", i - 1)
+            };
+            let label = if counts[i] == 0 {
+                name.to_owned()
+            } else {
+                format!("{name}  {}", badge(counts[i]))
+            };
+            let accessible = if glyph == MENTION {
+                format!("@ {label}")
+            } else {
+                label.clone()
+            };
+            header_button(style, label, glyph, active == Some(i), move || select(i))
+                .test_id(&id)
+                .role(AccessibilityRole::Tab)
+                .label(accessible)
+        }))
+}
+
+pub fn desktop_toolbar<A: Clone + 'static>(
+    style: ControlStyle,
+    contacts: bool,
+    actions: [A; 3],
+    send: impl Fn(A) + Copy + 'static,
+) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .gap(px(3. * style.scale.icon / 16.))
+        .children(
+            [
+                ("通讯录", GROUP),
+                ("刷新", icons::REFRESH),
+                ("消息设置", icons::SETTINGS),
+            ]
+            .into_iter()
+            .zip(actions)
+            .map(|((label, glyph), action)| {
+                header_button(
+                    style,
+                    label.into(),
+                    glyph,
+                    glyph == GROUP && contacts,
+                    move || send(action.clone()),
+                )
+            }),
+        )
+}
+
+fn header_button(
+    style: ControlStyle,
+    label: String,
+    glyph: &'static str,
+    selected: bool,
+    press: impl Fn() + 'static,
+) -> View {
+    let scale = style.scale.icon / 16.;
+    view()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(6. * scale))
+        .h(px(style.scale.tab_height))
+        .px(px(9. * scale))
+        .rounded(px(style.radii.small))
+        .role(AccessibilityRole::Button)
+        .label(label.clone())
+        .accessibility_state(move || crate::controls::selection(selected))
+        .on_press(press)
+        .when(selected, |v| v.bg(PRESSED))
+        .hover(|s| s.bg(HOVER))
+        .focus(|s| s.bg(SELECTION))
+        .child(icons::icon(glyph, 14. * scale, || INK.rgba()))
+        .child(
+            text(label)
+                .number_of_lines(1)
+                .text_size(px(style.typography.meta))
+                .text_color(INK),
+        )
+}
+
 pub fn rows(count: impl Fn() -> usize + 'static, row: impl Fn(Position) -> View + 'static) -> List {
     list(count, row)
         .flex_1()
@@ -119,26 +231,50 @@ impl Conversation {
                     .gap(px(3.))
                     .child(meta(self.timestamp.clone()))
                     .child(
-                        view()
-                            .flex_row()
-                            .gap(px(3.))
-                            .items_center()
-                            .child(self.pinned.then(|| meta("置顶".into())))
-                            .child(self.muted.then(|| meta("免打扰".into())))
-                            .child((self.unread > 0 && !self.selected).then(|| {
+                        (self.pinned || self.muted || (self.unread > 0 && !self.selected)).then(
+                            || {
                                 view()
-                                    .rounded_full()
-                                    .px(px(5.))
-                                    .py(px(1.))
-                                    .bg(if self.muted { MUTED } else { ACCENT })
-                                    .child(
-                                        text(badge(self.unread))
-                                            .text_size(px(11. * scale))
-                                            .text_color(ON_ACCENT),
-                                    )
-                            })),
+                                    .flex_row()
+                                    .gap(px(3.))
+                                    .items_center()
+                                    .child(self.pinned.then(|| meta("置顶".into())))
+                                    .child(self.muted.then(|| {
+                                        view().label("免打扰").child(icons::icon(
+                                            icons::MUTE,
+                                            12. * scale,
+                                            || MUTED.rgba(),
+                                        ))
+                                    }))
+                                    .child((self.unread > 0 && !self.selected).then(|| {
+                                        view()
+                                            .rounded_full()
+                                            .px(px(5.))
+                                            .py(px(1.))
+                                            .bg(if self.muted { MUTED } else { ACCENT })
+                                            .child(
+                                                text(badge(self.unread))
+                                                    .text_size(px(11. * scale))
+                                                    .text_color(ON_ACCENT),
+                                            )
+                                    }))
+                            },
+                        ),
                     ),
             )
+    }
+
+    pub fn desktop_row<A: Clone + 'static>(
+        &self,
+        scale: f32,
+        target: Option<A>,
+        menu: &[Tool<A>],
+        send: impl Fn(A) + Copy + 'static,
+    ) -> View {
+        let row = self.render(scale).when_some(target, |v, action| {
+            v.role(AccessibilityRole::Button)
+                .on_press(move || send(action.clone()))
+        });
+        crate::dynamics::row_menu(row, menu, scale, send)
     }
 }
 #[derive(Clone, Default, PartialEq)]
@@ -324,7 +460,12 @@ impl<A: Clone + 'static> Notice<A> {
             }))
     }
 }
-pub fn chat_composer(editor: impl IntoElement, actions: impl IntoElement, stacked: bool) -> View {
+pub fn chat_composer(
+    editor: impl IntoElement,
+    actions: impl IntoElement,
+    frame: Option<(f32, f32)>,
+) -> View {
+    let stacked = frame.is_some();
     view()
         .w_full()
         .gap(px(8.))
@@ -333,6 +474,14 @@ pub fn chat_composer(editor: impl IntoElement, actions: impl IntoElement, stacke
             view()
                 .min_w_0()
                 .when(!stacked, |v| v.flex_1())
+                .when_some(frame, |v, (scale, alpha)| {
+                    v.test_id("message-editor-frame")
+                        .w_full()
+                        .rounded(px(7. * scale))
+                        .bg(move || HOVER.rgba().opacity(0.32 * alpha))
+                        .border_1()
+                        .border_color(BORDER)
+                })
                 .child(editor),
         )
         .child(actions)
@@ -385,6 +534,6 @@ pub fn composer(
                     .text_size(px(14.))
                     .text_color(move || if ready() { ON_ACCENT } else { MUTED }.rgba()),
             ),
-        false,
+        None,
     )
 }

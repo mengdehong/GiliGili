@@ -128,6 +128,7 @@ pub struct ComposerView {
     submit: Option<Task<()>>,
     message: Option<String>,
     scroll: ScrollHandle,
+    editor_width: gpui::Pixels,
     palette: Palette,
     chrome: ResolveComposerChrome,
 }
@@ -224,6 +225,7 @@ impl ComposerView {
             submit: None,
             message: None,
             scroll: ScrollHandle::new(),
+            editor_width: px(698.),
             palette: Palette::LIGHT,
             chrome,
         }
@@ -384,7 +386,8 @@ impl ComposerView {
         }
         options.push(Tool::new("取消", Command::Cancel));
         let options = options.into_iter().map(|t| t.enabled(ready)).collect();
-        let mut surface = self.editor_surface("dynamic-composer", Controls::Composer([0.; 3]));
+        let width = (self.editor_width - px(16.)).max(px(1.));
+        let mut surface = self.editor_surface("dynamic-composer", Controls::Composer(width, [0.; 3]));
         surface.slots = vec![
             self.canvas().into_any_element(),
             self.attachments(cx).into_any_element(),
@@ -703,7 +706,27 @@ impl ComposerView {
                 }))
             })
             .child(self.identity(avatar))
-            .child(self.composer(cx))
+            .child({
+                let owner = cx.weak_entity();
+                let previous = self.editor_width;
+                div()
+                    .w_full()
+                    .on_children_prepainted(move |bounds, window, cx| {
+                        let Some(width) = bounds.first().map(|b| b.size.width) else {
+                            return;
+                        };
+                        if width > px(0.) && width != previous {
+                            let owner = owner.clone();
+                            window.defer(cx, move |_, cx| {
+                                let _ = owner.update(cx, |view, cx| {
+                                    view.editor_width = width;
+                                    cx.notify();
+                                });
+                            });
+                        }
+                    })
+                    .child(self.composer(cx))
+            })
             .when_some(self.message.as_ref(), |card, message| {
                 card.child(
                     div()
@@ -862,7 +885,7 @@ enum Command {
 #[derive(PartialEq)]
 enum Controls {
     Identity(String, Option<String>, String, Vec<Tool<Command>>),
-    Composer([f32; 3]),
+    Composer(gpui::Pixels, [f32; 3]),
     Publish(Vec<Tool<Command>>, Tool<Command>),
     Emotes(Vec<(String, String)>, bool),
 }
@@ -877,10 +900,9 @@ impl PartialEq for Editor {
 }
 impl Widget for Editor {
     fn measure_slots(&mut self, items: &mut [gpui::AnyElement], window: &mut Window, cx: &mut App) {
-        if let Controls::Composer(sizes) = &mut self.controls {
-            let width = (window.viewport_size().width - px(64.)).clamp(px(140.), px(698.));
+        if let Controls::Composer(width, sizes) = &mut self.controls {
             let available =
-                gpui::size(gpui::AvailableSpace::Definite(width), gpui::AvailableSpace::MaxContent);
+                gpui::size(gpui::AvailableSpace::Definite(*width), gpui::AvailableSpace::MaxContent);
             for (i, (height, item)) in sizes.iter_mut().zip(items).enumerate() {
                 *height = window
                     .with_element_namespace(("desktop-slot", i), |w| {
@@ -916,8 +938,10 @@ impl Widget for Editor {
                     None::<View>,
                 ))
                 .child(feed::tools(tools, send)),
-            Controls::Publish(options, publish) => feed::publish_bar(options, publish.clone(), send),
-            Controls::Composer(heights) => {
+            Controls::Publish(options, publish) => {
+                feed::publish_bar(crate::interactive::control_style(), options, publish.clone(), send)
+            }
+            Controls::Composer(_, heights) => {
                 let native =
                     |index: usize| nsh_host::slot(index).w_full().h(px(heights[index])).flex_none();
                 feed::composer_layout(native(0), native(1), native(2)).p(px(8.))
@@ -971,7 +995,7 @@ pub(crate) mod tests {
                     Tool::new("发布", Command::Publish),
                 ),
             ));
-            let mut composer = panel("composer", Controls::Composer([0.; 3]));
+            let mut composer = panel("composer", Controls::Composer(px(324.), [0.; 3]));
             composer.slots = vec![
                 div().h(px(48.)).into_any_element(),
                 div().h(px(32.)).into_any_element(),

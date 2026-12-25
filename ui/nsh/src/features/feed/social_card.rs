@@ -153,6 +153,7 @@ fn model(post: &PostPreview) -> d::Card<Action> {
     });
     let mut card = d::Card {
         byline,
+        topic: None,
         author,
         title: String::new(),
         runs: vec![],

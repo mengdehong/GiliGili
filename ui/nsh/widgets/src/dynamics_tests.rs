@@ -354,3 +354,323 @@ fn menu_and_notification_commands_keep_their_targets() -> Result<(), String> {
     }
     Ok(())
 }
+
+fn bounds(batch: &MountBatch, name: &str) -> Result<Bounds<Points>, String> {
+    let target = node(batch, name).ok_or(name)?;
+    batch
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Frame { id, frame } if *id == target => Some(*frame),
+            _ => None,
+        })
+        .ok_or_else(|| format!("missing frame for {name}"))
+}
+
+#[component]
+fn DesktopFeed() -> impl IntoElement {
+    let last = signal("");
+    let send = move |action| last.set(action);
+    let card = |count| d::Card {
+        runs: vec![Run::Plain("正文".into())],
+        pictures: (0..count)
+            .map(|i| d::Photo {
+                url: format!("https://example.org/{i}.jpg"),
+                size: Some((1600, 900)),
+                action: if i == 0 { "first" } else { "next" },
+            })
+            .collect(),
+        open: Some("open"),
+        ..Default::default()
+    };
+    let layout = d::Layout {
+        mode: d::Mode::Grid,
+        width: 584.,
+        horizontal: true,
+        selectable: true,
+        ..Default::default()
+    };
+    let mut post = card(1);
+    post.actions = d::reactions(
+        d::Tool::new("3,233", "like"),
+        true,
+        d::Tool::new("7", "forward"),
+        d::Tool::new("544", "comments"),
+        false,
+    )
+    .into();
+    post.topic = Some(("晒晒我的游戏皮肤".into(), "topic"));
+    post.menu = vec![d::Tool::new("复制动态链接", "copy")];
+    let quote = d::Card {
+        original: Some(Box::new(card(2))),
+        ..Default::default()
+    };
+    view()
+        .w_full()
+        .child(text(move || last.get()))
+        .child(post.render("feed", layout, send))
+        .child(card(2).render("pair", layout, send))
+        .child(quote.render("quote", layout, send))
+        .child(card(3).render(
+            "space",
+            d::Layout {
+                mode: d::Mode::Feed,
+                ..layout
+            },
+            send,
+        ))
+        .child(m::chat_composer(view().h(px(44.)), view(), Some((1., 1.))))
+}
+
+fn feed() -> Result<(Core<ApproxTextEngine>, MountBatch), String> {
+    let mut core = Core::new(
+        ApproxTextEngine,
+        Size {
+            width: px(584.),
+            height: px(2200.),
+        },
+    );
+    core.mount_root(&Root::of::<DesktopFeed>());
+    let batch = core.commit().ok_or("feed")?;
+    Ok((core, batch))
+}
+
+#[test]
+fn desktop_photo_geometry_and_gallery_targets() -> Result<(), String> {
+    let (mut core, batch) = feed()?;
+    let single = bounds(&batch, "social-picture-feed-0")?.size;
+    assert!(
+        single.height.0 > 140. && (single.width.0 / single.height.0 - 16. / 9.).abs() < 0.02,
+        "{single:?}"
+    );
+    for (name, size) in [
+        ("pair-1", 126.),
+        ("quote-original-0", 96.),
+        ("space-2", 176.),
+    ] {
+        let cell = bounds(&batch, &format!("social-picture-{name}"))?.size;
+        assert!(
+            (cell.height.0 - size).abs() < 2. && (cell.width.0 - cell.height.0).abs() <= 1.,
+            "{name} {cell:?}"
+        );
+    }
+    assert!(shows(&batch, "+1"));
+    assert!(shows(&batch, "# 晒晒我的游戏皮肤"));
+    assert!(has_icon(&batch, "原动态", crate::icons::CHEVRON_RIGHT));
+    assert!(batch.items.iter().any(|item| matches!(item, MountItem::Image {source: Some(source), ..} if &*source.uri == "https://example.org/1.jpg")));
+    assert!(node(&batch, "social-picture-quote-original-1").is_none());
+    for (id, result) in [
+        ("social-picture-pair-1", "next"),
+        ("social-picture-quote-original-0", "first"),
+        ("原动态", "open"),
+        ("话题 晒晒我的游戏皮肤", "topic"),
+    ] {
+        core.component_event(
+            node(&batch, id).ok_or(id)?,
+            EventKind::Press,
+            &EventPayload::None,
+        );
+        assert!(shows(&core.commit().ok_or(id)?, result));
+    }
+    Ok(())
+}
+
+fn has_icon(batch: &MountBatch, name: &str, svg: &str) -> bool {
+    let Some(button) = node(batch, name) else {
+        return false;
+    };
+    batch.items.iter().any(|item| {
+        let MountItem::Insert { parent, child, .. } = item else { return false; };
+        *parent == button && batch.items.iter().any(|icon| matches!(icon,
+            MountItem::Image { id, source: Some(source), .. }
+                if id == child && source.data.as_ref().is_some_and(|data| data.bytes() == svg.as_bytes())))
+    })
+}
+
+#[test]
+fn desktop_actions_keep_counts_and_targets_in_order() -> Result<(), String> {
+    let (mut core, batch) = feed()?;
+    let mut x = -1.;
+    for (id, glyph, result) in [
+        ("点赞 3,233", crate::icons::THUMB, "like"),
+        ("转发 7", d::REPOST, "forward"),
+        ("评论 544", d::COMMENT, "comments"),
+        ("详情", crate::icons::CHEVRON_RIGHT, "open"),
+    ] {
+        assert!(has_icon(&batch, id, glyph), "{id}");
+        let frame = bounds(&batch, id)?;
+        assert!(frame.origin.x.0 > x, "{id} {frame:?}");
+        x = frame.origin.x.0;
+        core.component_event(
+            node(&batch, id).ok_or(id)?,
+            EventKind::Press,
+            &EventPayload::None,
+        );
+        assert!(shows(&core.commit().ok_or(id)?, result));
+    }
+    assert!(x > 490.);
+    let liked = node(&batch, "点赞 3,233").ok_or("like")?;
+    assert!(batch.items.iter().any(|item| matches!(item,MountItem::ViewStyle{id, style} if *id == liked && style.background_color.0 != 0)));
+    Ok(())
+}
+
+#[test]
+fn desktop_chat_editor_has_a_filled_rounded_border() -> Result<(), String> {
+    let (_, batch) = feed()?;
+    let frame = node(&batch, "message-editor-frame").ok_or("composer frame")?;
+    assert!(batch.items.iter().any(|i| matches!(i,MountItem::ViewStyle{id,style} if *id == frame
+        && style.border_radius.0 >= 7. && style.borders.widths.top == px(1.) && style.background_color.0 != 0)));
+    Ok(())
+}
+
+#[component]
+fn MessageTabs() -> impl IntoElement {
+    let result = signal(String::new());
+    let style = computed(|| {
+        let mut style = crate::tokens::ControlStyle::default();
+        style.scale.tab_height = 28.;
+        style.scale.icon = 16.;
+        style
+    });
+    view()
+        .w_full()
+        .child(m::desktop_tabs(
+            style.get_untracked(),
+            Some(0),
+            [0; 5],
+            move |index| result.set(format!("tab {index}")),
+        ))
+        .child(m::desktop_toolbar(
+            style.get_untracked(),
+            false,
+            ["contacts", "refresh", "settings"],
+            move |action| result.set(action.to_owned()),
+        ))
+        .child(text(move || result.get()))
+}
+
+#[test]
+fn desktop_message_tabs_align_icons_and_labels_on_one_row() -> Result<(), String> {
+    let mut core = Core::new(
+        ApproxTextEngine,
+        Size {
+            width: px(800.),
+            height: px(100.),
+        },
+    );
+    core.mount_root(&Root::of::<MessageTabs>());
+    let batch = core.commit().ok_or("mount")?;
+    for (label, icon) in [
+        ("私信", m::PRIVATE),
+        ("回复我的", crate::icons::CHAT),
+        ("@ 我的", m::MENTION),
+        ("收到的赞", m::HEART),
+        ("系统通知", crate::icons::BELL),
+        ("通讯录", m::GROUP),
+        ("刷新", crate::icons::REFRESH),
+        ("消息设置", crate::icons::SETTINGS),
+    ] {
+        assert!(has_icon(&batch, label, icon), "{label}");
+    }
+    let mut x = -1.;
+    for (i, id) in [
+        "notifications-inbox",
+        "notifications-tab-0",
+        "notifications-tab-1",
+        "notifications-tab-2",
+        "notifications-tab-3",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let frame = bounds(&batch, id)?;
+        assert_eq!(frame.origin.y, px(0.));
+        assert_eq!(frame.size.height, px(28.));
+        assert!(frame.origin.x.0 > x);
+        if i == 0 {
+            assert_eq!(frame.origin.x, px(0.));
+        }
+        x = frame.origin.x.0;
+        core.component_event(
+            node(&batch, id).ok_or(id)?,
+            EventKind::Press,
+            &EventPayload::None,
+        );
+        assert!(shows(&core.commit().ok_or(id)?, &format!("tab {i}")));
+    }
+    Ok(())
+}
+
+#[component]
+fn Sessions() -> impl IntoElement {
+    let row = m::Conversation {
+        name: "小林".into(),
+        timestamp: "14:13".into(),
+        ..Default::default()
+    };
+    view()
+        .w_full()
+        .child(row.desktop_row(1., Some("open"), &[d::Tool::new("置顶", "pin")], |_| {}))
+        .child(
+            m::Conversation { muted: true, ..row }
+                .render(1.)
+                .test_id("next-row"),
+        )
+}
+
+#[test]
+fn session_menu_is_quiet_and_dismisses_without_reflow() -> Result<(), String> {
+    let mut core = Core::new(
+        ApproxTextEngine,
+        Size {
+            width: px(320.),
+            height: px(560.),
+        },
+    );
+    core.mount_root(&Root::of::<Sessions>());
+    let batch = core.commit().ok_or("mount")?;
+    let trigger = node(&batch, "更多").ok_or("more")?;
+    let next = node(&batch, "next-row").ok_or("second")?;
+    assert!(!shows(&batch, "免打扰"));
+    assert!(has_icon(&batch, "免打扰", crate::icons::MUTE));
+    assert!(batch.items.iter().any(
+        |i| matches!(i, MountItem::ViewStyle{id,style} if *id == trigger && style.opacity == 0.)
+    ));
+    core.component_event(
+        node(&batch, "conversation-menu-row").ok_or("session")?,
+        EventKind::MouseEnter,
+        &EventPayload::None,
+    );
+    let hover = core.commit().ok_or("hover")?;
+    assert!(hover.items.iter().any(
+        |i| matches!(i,MountItem::ViewStyle{id,style} if *id == trigger && style.opacity == 1.)
+    ));
+    for dismiss in [EventKind::Cancel, EventKind::PressOutside] {
+        core.component_event(trigger, EventKind::Press, &EventPayload::None);
+        let opened = core.commit().ok_or("open")?;
+        assert!(
+            !opened
+                .items
+                .iter()
+                .any(|i| matches!(i,MountItem::Frame{id,..} if *id == next))
+        );
+        let overlay = opened
+            .items
+            .iter()
+            .find_map(|i| match i {
+                MountItem::ViewProps { id, props } if props.overlay_anchor.is_some() => Some(*id),
+                _ => None,
+            })
+            .ok_or("overlay")?;
+        let item = node(&opened, "置顶").ok_or("pin")?;
+        core.component_event(overlay, dismiss, &EventPayload::None);
+        let closed = core.commit().ok_or("close")?;
+        assert!(
+            closed
+                .items
+                .iter()
+                .any(|i| matches!(i,MountItem::Delete{id} if *id == item))
+        );
+    }
+    Ok(())
+}
