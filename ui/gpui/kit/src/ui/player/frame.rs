@@ -1,7 +1,8 @@
 use std::{
     cell::{Cell, RefCell},
     fs,
-    path::PathBuf,
+    io::{self, Write},
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -15,9 +16,16 @@ use gpui_kit::{
 use media_core::playback::{DisplayTiming, PictureFit, StartupStage, StartupTrace, VideoCommand};
 use media_output::{BgraImage, Command, Frame, OutputGate, Player, SharedFrame};
 use smallvec::smallvec;
-use ui_core::playback::FrameOutput;
+use ui_core::{
+    export::{
+        ScreenshotContext, ScreenshotFormat, ScreenshotPrefs, render_screenshot_stem,
+        unique_path_candidate,
+    },
+    playback::FrameOutput,
+};
 
 use super::statistics::{PaintRate, ViewRates};
+use crate::ui::export;
 
 #[derive(Clone)]
 pub struct RenderedFrame {
@@ -452,29 +460,123 @@ pub fn render_frame(
     )
 }
 
-pub fn save_png(
-    frame: RenderedFrame,
-    player: Option<&dyn Player>,
-    executor: &BackgroundExecutor,
-) -> Task<Result<PathBuf, String>> {
-    let image = frame.capture(player);
-    executor.spawn(async move { write_png(image.await?) })
+#[derive(Clone, Debug, Default)]
+pub struct ScreenshotCapture {
+    pub title: Option<String>,
+    pub id: Option<String>,
+    pub position: Option<Duration>,
+    pub live: bool,
 }
 
-fn write_png(image: BgraImage) -> Result<PathBuf, String> {
-    let directory = dirs::picture_dir()
-        .or_else(|| dirs::home_dir().map(|home| home.join("Pictures")))
-        .ok_or("找不到图片目录。")?
-        .join("GiliGili");
-    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-    let path = directory.join(format!("截图-{}.png", chrono::Local::now().format("%Y%m%d-%H%M%S-%9f")));
+impl ScreenshotCapture {
+    fn as_context(&self) -> ScreenshotContext<'_> {
+        ScreenshotContext {
+            title: self.title.as_deref(),
+            id: self.id.as_deref(),
+            position: self.position,
+            live: self.live,
+        }
+    }
+}
+
+pub fn save_screenshot(
+    frame: RenderedFrame,
+    player: Option<&dyn Player>,
+    mut prefs: ScreenshotPrefs,
+    capture: ScreenshotCapture,
+    executor: &BackgroundExecutor,
+) -> Task<Result<PathBuf, String>> {
+    prefs.normalize();
+    let image = frame.capture(player);
+    let now = chrono::Local::now().naive_local();
+    executor.spawn(async move { write_screenshot(image.await?, &prefs, &capture, now) })
+}
+
+fn write_screenshot(
+    image: BgraImage,
+    prefs: &ScreenshotPrefs,
+    capture: &ScreenshotCapture,
+    now: chrono::NaiveDateTime,
+) -> Result<PathBuf, String> {
+    let directory = export::screenshot_directory(prefs.directory.as_deref())?;
+    write_screenshot_in(&directory, image, prefs, capture, now)
+}
+
+fn write_screenshot_in(
+    directory: &Path,
+    image: BgraImage,
+    prefs: &ScreenshotPrefs,
+    capture: &ScreenshotCapture,
+    now: chrono::NaiveDateTime,
+) -> Result<PathBuf, String> {
+    if directory.exists() && !directory.is_dir() {
+        return Err("截图保存路径不是文件夹。".into());
+    }
+    fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    let stem = render_screenshot_stem(prefs.effective_template(), &capture.as_context(), now);
+    let extension = prefs.format.extension();
     let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
-    image
-        .into_rgba()
-        .write_to(file.as_file_mut(), image::ImageFormat::Png)
-        .map_err(|error| error.to_string())?;
-    file.persist_noclobber(&path).map_err(|error| error.to_string())?;
-    Ok(path)
+    encode_screenshot(image.into_rgba(), prefs.format, prefs.quality, file.as_file_mut())?;
+    for index in 0..1000_u32 {
+        let path = unique_path_candidate(directory, &stem, extension, index);
+        match file.persist_noclobber(&path) {
+            Ok(_) => return Ok(path),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                file = error.file;
+            }
+            Err(error) => return Err(error.error.to_string()),
+        }
+    }
+    Err("无法生成不重复的截图文件名。".into())
+}
+
+fn encode_screenshot(
+    rgba: image::RgbaImage,
+    format: ScreenshotFormat,
+    quality: u8,
+    writer: &mut fs::File,
+) -> Result<(), String> {
+    match format {
+        ScreenshotFormat::Png => rgba
+            .write_to(writer, image::ImageFormat::Png)
+            .map_err(|error| error.to_string()),
+        ScreenshotFormat::Jpeg => {
+            let rgb = image::DynamicImage::ImageRgba8(rgba).into_rgb8();
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(writer, quality);
+            encoder
+                .encode_image(&rgb)
+                .map_err(|error| error.to_string())
+        }
+        ScreenshotFormat::Webp => encode_webp(&rgba, quality, writer),
+    }
+}
+
+fn encode_webp(rgba: &image::RgbaImage, quality: u8, writer: &mut fs::File) -> Result<(), String> {
+    use libwebp_sys::{WebPEncodeRGBA, WebPFree};
+    let width = i32::try_from(rgba.width()).map_err(|_| "截图尺寸超出 WebP 编码范围。")?;
+    let height = i32::try_from(rgba.height()).map_err(|_| "截图尺寸超出 WebP 编码范围。")?;
+    let stride = width.checked_mul(4).ok_or("截图尺寸超出 WebP 编码范围。")?;
+    let mut output: *mut u8 = std::ptr::null_mut();
+    let size = unsafe {
+        WebPEncodeRGBA(
+            rgba.as_raw().as_ptr(),
+            width,
+            height,
+            stride,
+            f32::from(quality),
+            &mut output,
+        )
+    };
+    if size == 0 || output.is_null() {
+        return Err("WebP 编码失败。".into());
+    }
+    let write_result = unsafe {
+        let bytes = std::slice::from_raw_parts(output, size);
+        let result = writer.write_all(bytes).map_err(|error| error.to_string());
+        WebPFree(output.cast());
+        result
+    };
+    write_result
 }
 
 #[cfg(test)]
