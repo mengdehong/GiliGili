@@ -251,7 +251,8 @@ impl<T> crate::gallery::GridItem<T> {
     ) -> Stateful<Div> {
         #[cfg(feature = "nsh")]
         if let Some(tile) = self.grid_card(_cx) {
-            let (title, subtitle) = Self::rail_labels(tile, palette);
+            let (title, subtitle) =
+                crate::ui::nsh::rail_labels(tile, palette, crate::ui::caption(palette));
             return media_frame(id, cover, width)
                 .gap(crate::ui::rem(tile.title_gap))
                 .child(title.truncate())
@@ -271,7 +272,8 @@ impl<T> crate::gallery::GridItem<T> {
         let column = div().flex_1().min_w_0().flex().flex_col();
         #[cfg(feature = "nsh")]
         if let Some(tile) = self.grid_card(_cx) {
-            let (title, subtitle) = Self::rail_labels(tile, palette);
+            let (title, subtitle) =
+                crate::ui::nsh::rail_labels(tile, palette, crate::ui::caption(palette));
             return column
                 .gap(crate::ui::rem(tile.title_gap))
                 .child(title.line_clamp(tile.title.max_lines))
@@ -287,25 +289,6 @@ impl<T> crate::gallery::GridItem<T> {
                     .child(title.to_owned()),
             )
             .child(crate::ui::caption(palette).text_xs().truncate().child(subtitle))
-    }
-
-    #[cfg(feature = "nsh")]
-    fn rail_labels(tile: &crate::ui::nsh::GridCard, palette: super::Palette) -> (Div, Div) {
-        use crate::ui::rem;
-        let weight = if palette.has_wallpaper() {
-            palette.title_weight()
-        } else {
-            FontWeight(f32::from(tile.title.weight))
-        };
-        (
-            div()
-                .text_size(rem(tile.title.size))
-                .font_weight(weight)
-                .child(tile.title.text.clone()),
-            crate::ui::caption(palette)
-                .text_size(rem(tile.owner.size))
-                .child(tile.owner.text.clone()),
-        )
     }
 }
 

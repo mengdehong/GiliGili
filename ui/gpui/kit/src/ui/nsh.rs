@@ -1,9 +1,12 @@
 use std::{cell::RefCell, sync::Arc};
 
+use gpui_kit::{Div, FontWeight, Window, div, prelude::*};
 use ui_core::design;
 use ui_nsh_widgets::{GridStyle, RailStyle};
 pub use ui_nsh_widgets::inline::GridCard;
 use ui_nsh_widgets::inline::{grid_cards, rail_cards};
+
+use super::{Palette, rem};
 
 pub(crate) fn video_grid<'a>(labels: impl Iterator<Item = (&'a str, &'a str)>) -> Option<Vec<GridCard>> {
     let style = GridStyle {
@@ -21,19 +24,20 @@ pub(crate) fn video_grid<'a>(labels: impl Iterator<Item = (&'a str, &'a str)>) -
 }
 
 pub(crate) fn media_rail(labels: impl Iterator<Item = (String, String)>) -> Option<Vec<GridCard>> {
-    mount_rail(labels, 1)
+    mount_rail(labels, 1, 3.5)
 }
 
 fn mount_rail(
     labels: impl Iterator<Item = (String, String)>,
     title_lines: u32,
+    gap: f32,
 ) -> Option<Vec<GridCard>> {
     let style = RailStyle {
         title_size: 12.25,
         title_lines,
         title_weight: Some(design::TITLE_WEIGHT),
         subtitle_size: 10.5,
-        gap: 3.5,
+        gap,
     };
     let rail = rail_cards(style, labels);
     if rail.is_none() {
@@ -59,18 +63,63 @@ impl RailCache {
         let mut slots = self.slots.borrow_mut();
         let position = index % slots.len();
         let slot = &mut slots[position];
-        if let Some(tile) = slot
-            && tile.title.text == title
-            && tile.owner.text == subtitle
-            && tile.title.max_lines == lines as usize
-        {
-            return Some(tile.clone());
-        }
-        *slot = mount_rail(std::iter::once((title.to_owned(), subtitle.to_owned())), lines)
-            .and_then(|mut cards| cards.pop())
-            .map(Arc::new);
+        *slot = caption_card(slot.take(), title, subtitle, lines, 3.5);
         slot.clone()
     }
+}
+
+fn caption_card(
+    previous: Option<Arc<GridCard>>,
+    title: &str,
+    subtitle: &str,
+    lines: u32,
+    gap: f32,
+) -> Option<Arc<GridCard>> {
+    if previous.as_ref().is_some_and(|tile| {
+        tile.title.text == title
+            && tile.owner.text == subtitle
+            && tile.title.max_lines == lines as usize
+            && tile.title_gap == gap
+    }) {
+        return previous;
+    }
+    let labels = std::iter::once((title.to_owned(), subtitle.to_owned()));
+    mount_rail(labels, lines, gap)?.pop().map(Arc::new)
+}
+
+pub(super) fn rail_labels(tile: &GridCard, palette: Palette, subtitle: Div) -> (Div, Div) {
+    let weight = if palette.has_wallpaper() {
+        palette.title_weight()
+    } else {
+        FontWeight(f32::from(tile.title.weight))
+    };
+    (
+        div()
+            .text_size(rem(tile.title.size))
+            .font_weight(weight)
+            .child(tile.title.text.clone()),
+        subtitle.text_size(rem(tile.owner.size)).child(tile.owner.text.clone()),
+    )
+}
+
+pub(super) fn row_caption(
+    title: &str,
+    subtitle: &str,
+    natural: bool,
+    window: &mut Window,
+    _cx: &gpui_kit::App,
+) -> Option<Arc<GridCard>> {
+    #[cfg(feature = "playback-test")]
+    if crate::gallery::probe::reference(_cx) {
+        return None;
+    }
+    window.with_global_id("nsh-row-caption".into(), |id, window| {
+        window.with_element_state(id, |state: Option<Option<Arc<GridCard>>>, _| {
+            let gap = if natural { 5. } else { 3.5 };
+            let tile = caption_card(state.flatten(), title, subtitle, 2, gap);
+            (tile.clone(), tile)
+        })
+    })
 }
 
 #[cfg(test)]

@@ -51,13 +51,13 @@ struct VideoCaption {
     id: ElementId,
     #[cfg(feature = "playback-test")]
     selected: bool,
-    #[cfg(feature = "playback-test")]
+    #[cfg(any(feature = "nsh", feature = "playback-test"))]
     region: bool,
     layout: MediaLayout,
     palette: Palette,
-    #[cfg(feature = "playback-test")]
+    #[cfg(any(feature = "nsh", feature = "playback-test"))]
     title: String,
-    #[cfg(feature = "playback-test")]
+    #[cfg(any(feature = "nsh", feature = "playback-test"))]
     subtitle: String,
     title_label: AnyElement,
     subtitle_label: Option<AnyElement>,
@@ -69,6 +69,16 @@ impl gpui_kit::RenderOnce for VideoCaption {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let menu = self.more.is_some();
         let empty = self.subtitle_label.is_none();
+        #[cfg(feature = "nsh")]
+        let tile = if self.region {
+            None
+        } else {
+            crate::ui::nsh::row_caption(&self.title, &self.subtitle, self.natural_title, _window, _cx)
+        };
+        #[cfg(all(feature = "playback-test", feature = "nsh"))]
+        let mounted = tile.is_some();
+        #[cfg(all(feature = "playback-test", not(feature = "nsh")))]
+        let mounted = false;
         #[cfg(feature = "playback-test")]
         let target = crate::gallery::probe::RowTarget {
             id: self.id,
@@ -81,20 +91,36 @@ impl gpui_kit::RenderOnce for VideoCaption {
             MediaLayout::Grid => self.palette.panel_accent(),
             MediaLayout::List => self.palette.accent,
         });
-        let title = div()
-            .text_sm()
-            .font_weight(self.palette.title_weight())
-            .child(self.title_label);
-        let subtitle = VideoRow::caption(self.palette, self.layout)
-            .text_xs()
-            .children(self.subtitle_label);
-        let text = div()
-            .min_w_0()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .when(self.natural_title, |text| text.gap(crate::ui::rem(5.)))
+        let column = || div().min_w_0().flex_1().flex().flex_col();
+        let status = || VideoRow::caption(self.palette, self.layout);
+        let native = || {
+            (
+                column()
+                    .gap_1()
+                    .when(self.natural_title, |text| text.gap(crate::ui::rem(5.))),
+                div()
+                    .text_sm()
+                    .font_weight(self.palette.title_weight())
+                    .child(self.title_label),
+                status().text_xs().children(self.subtitle_label),
+                2,
+            )
+        };
+        #[cfg(not(feature = "nsh"))]
+        let (text, title, subtitle, lines) = native();
+        #[cfg(feature = "nsh")]
+        let (text, title, subtitle, lines) = if let Some(tile) = tile {
+            let (title, subtitle) = crate::ui::nsh::rail_labels(&tile, self.palette, status());
+            (
+                column().gap(crate::ui::rem(tile.title_gap)),
+                title,
+                subtitle,
+                tile.title.max_lines,
+            )
+        } else {
+            native()
+        };
+        let text = text
             .child(
                 title
                     .when(self.layout == MediaLayout::Grid && self.palette.has_wallpaper(), |title| {
@@ -107,7 +133,7 @@ impl gpui_kit::RenderOnce for VideoCaption {
                                 title.h(crate::ui::rem(2. * super::GRID_TITLE_LINE))
                             })
                     })
-                    .line_clamp(2)
+                    .line_clamp(lines)
                     .group_hover(ROW, move |title| title.text_color(accent)),
             )
             .when_some(self.more, |text, menu| {
@@ -122,23 +148,33 @@ impl gpui_kit::RenderOnce for VideoCaption {
                 )
             });
         #[cfg(feature = "playback-test")]
-        if self.region {
-            return crate::gallery::probe::Grid::track_region(
+        let text = if self.region {
+            crate::gallery::probe::Grid::track_region(
                 text,
                 &target,
                 None,
                 self.palette.has_wallpaper(),
                 self.selected,
                 _cx,
-            );
-        }
+            )
+        } else {
+            crate::gallery::probe::Grid::track(
+                text,
+                &target,
+                None,
+                self.palette.has_wallpaper(),
+                false,
+                mounted,
+                _cx,
+            )
+        };
         text
     }
 }
 
 pub struct VideoRow {
     id: ElementId,
-    #[cfg(feature = "playback-test")]
+    #[cfg(any(feature = "nsh", feature = "playback-test"))]
     region: bool,
     layout: MediaLayout,
     metrics: MediaRow,
@@ -160,7 +196,7 @@ impl VideoRow {
     ) -> Self {
         Self {
             id: id.into(),
-            #[cfg(feature = "playback-test")]
+            #[cfg(any(feature = "nsh", feature = "playback-test"))]
             region: false,
             layout,
             metrics,
@@ -214,13 +250,13 @@ impl VideoRow {
                 id: self.id.clone(),
                 #[cfg(feature = "playback-test")]
                 selected: self.selection.as_ref().is_some_and(|selection| selection.checked),
-                #[cfg(feature = "playback-test")]
+                #[cfg(any(feature = "nsh", feature = "playback-test"))]
                 region: self.region,
                 layout: self.layout,
                 palette: self.palette,
-                #[cfg(feature = "playback-test")]
+                #[cfg(any(feature = "nsh", feature = "playback-test"))]
                 title: title.to_owned(),
-                #[cfg(feature = "playback-test")]
+                #[cfg(any(feature = "nsh", feature = "playback-test"))]
                 subtitle: subtitle.to_owned(),
                 title_label,
                 subtitle_label: (!subtitle.is_empty()).then_some(subtitle_label),
@@ -231,7 +267,7 @@ impl VideoRow {
 
     pub fn region(self) -> Self {
         Self {
-            #[cfg(feature = "playback-test")]
+            #[cfg(any(feature = "nsh", feature = "playback-test"))]
             region: true,
             ..self
         }
