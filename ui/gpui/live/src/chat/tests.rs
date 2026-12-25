@@ -259,3 +259,45 @@ fn narrow_and_docked_chat_keep_the_same_composer() {
         });
     }
 }
+
+#[test]
+fn chat_toolbar_click_keeps_playback_shortcuts() {
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    let (live, cx) = live_window(&mut app);
+    cx.simulate_resize(gpui_kit::size(px(1200.), px(700.)));
+    cx.run_until_parked();
+    let clear = cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let mut clear = None;
+        window.focus(&live.read(cx).host.chat_app().unwrap().focus_handle(cx), cx);
+        live.read(cx)
+            .host
+            .chat_app()
+            .unwrap()
+            .read(cx)
+            .visit_element_bounds(|id, bounds| {
+                if id == "live-chat-clear" {
+                    clear = Some(bounds.center());
+                }
+            });
+        clear.unwrap()
+    });
+    cx.simulate_click(clear, Default::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(!ui_kit::ui::player::input::editing_input(window));
+        assert!(!live.read(cx).chat_composer_focused(window, cx));
+        assert!(live.read(cx).shortcut_region(window, cx));
+        for key in [
+            Shortcut::Fullscreen,
+            Shortcut::Theater,
+            Shortcut::Mute,
+            Shortcut::Danmaku,
+        ] {
+            assert!(live.read(cx).shortcut_available(key, window, cx));
+        }
+        assert!(ui_kit::ui::player::input::control_shortcuts_allowed(&window.context_stack()));
+        assert!(window.dispatch_keystroke(gpui_kit::Keystroke::parse("t").unwrap(), cx));
+        assert!(live.read(cx).is_theater(window));
+    });
+}

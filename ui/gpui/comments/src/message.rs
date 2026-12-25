@@ -20,14 +20,20 @@ use gpui_kit::{div, prelude::*};
 pub(super) fn activate(
     action: &InlineAction,
     seek: Option<&SeekTimestamp>,
+    target: Option<&gpui_kit::FocusHandle>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    match action {
-        InlineAction::Open(url) => window.dispatch_action(Box::new(OpenContentLink(url.clone())), cx),
-        InlineAction::Mention(uid) => {
-            window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(*uid))), cx)
+    let mut dispatch = |action: Box<dyn gpui_kit::Action>| {
+        if let Some(target) = target.cloned() {
+            window.defer(cx, move |window, cx| target.dispatch_action(action.as_ref(), window, cx));
+        } else {
+            window.dispatch_action(action, cx);
         }
+    };
+    match action {
+        InlineAction::Open(url) => dispatch(Box::new(OpenContentLink(url.clone()))),
+        InlineAction::Mention(uid) => dispatch(Box::new(OpenSpace(SpaceLink::home(*uid)))),
         InlineAction::Seek(seconds) => {
             if let Some(seek) = seek {
                 seek(*seconds, window, cx);
@@ -155,7 +161,7 @@ impl Message {
             "comment-message",
             palette,
             self,
-            |message, send| {
+            |message, send, _| {
                 use nsh_core::prelude::*;
                 view().w_full().child(rich_text::paragraph(
                     message.runs.clone(),
@@ -166,7 +172,7 @@ impl Message {
                     },
                 ))
             },
-            |action, window, cx| activate(&action, None, window, cx),
+            |action, target, window, cx| activate(&action, None, Some(target), window, cx),
         )
     }
 }
@@ -257,6 +263,7 @@ mod tests {
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         app.update(gpui_kit::init);
         crate::editor::test_field(&mut app);
+        crate::surface::comment_updates_keep_app_view_and_dispatch_current_state(&mut app);
         external_link_icon_and_wrapped_url_open_the_full_address(&mut app);
         repeated_mentions_open_the_same_space_without_linking_extra_at_signs(&mut app);
         word_and_trailing_icon_open_the_same_search_without_capturing_following_text(&mut app);

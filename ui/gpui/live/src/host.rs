@@ -21,7 +21,7 @@ use ui_nsh_widgets::{
     live::{self, Action},
     tokens::ControlStyle,
 };
-use super::{LiveView, Panel, rooms::Following};
+use super::{LiveView, rooms::Following};
 
 type Sender = async_channel::Sender<Action>;
 type Style = ns::Memo<ControlStyle>;
@@ -179,6 +179,12 @@ impl Host {
 }
 
 impl LiveView {
+    pub(super) fn input_active(app: &Entity<AppView>, window: &mut Window, cx: &mut App) -> bool {
+        use gpui_kit::EntityInputHandler;
+        app.focus_handle(cx).is_focused(window)
+            && app.update(cx, |field, cx| field.selected_text_range(false, window, cx).is_some())
+    }
+
     pub(super) fn anchor_name(&self) -> Option<&str> {
         self.anchor
             .as_ref()?
@@ -250,7 +256,6 @@ impl LiveView {
             expanded: self.details_open,
             like: Some(self.like_label()),
             share: true,
-            playback: !self.audio_only && self.active().is_some(),
             ..Default::default()
         };
         Mount::show(
@@ -271,10 +276,12 @@ impl LiveView {
     pub(super) fn related_view(
         &mut self,
         width: f32,
+        strip_height: Option<f32>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<AppView>> {
-        let model = self.related_model(width)?;
+        let mut model = self.related_model(width)?;
+        model.available_height = strip_height.map(|h| h.floor() as u32);
         Some(Mount::show(
             &mut self.host.related,
             model,
@@ -317,7 +324,7 @@ impl LiveView {
                         });
                     }
                 });
-                live::composer(style, computed(move || m.get()), draft, send)
+                live::composer(style, computed(move || m.get()), draft, true, send)
             },
         )
     }
@@ -338,7 +345,7 @@ impl LiveView {
                     shield.set(String::new())
                 }
             });
-            view().size_full().child(live::chat_panel(
+            view().size_full().focusable(true).child(live::chat_panel(
                 style,
                 computed(move || m.get()),
                 draft,
@@ -385,9 +392,7 @@ impl LiveView {
             Action::CopyText => copy(format!("{}\n{}", self.title(), self.url()), window, cx),
             Action::Browser => cx.open_url(&self.url()),
             Action::Details => self.details_open = !self.details_open,
-            Action::Quality => self.open_control_panel(Panel::Stream, window, cx),
-            Action::Line => self.open_control_panel(Panel::Lines, window, cx),
-            Action::Fullscreen => self.toggle_fullscreen(window, cx),
+            Action::InputFocusChanged => {}
             Action::Refresh => {
                 window.focus(&self.focus, cx);
                 self.load(window, cx);
@@ -455,8 +460,13 @@ impl ui::nsh_host::Widget for Overlay {
         use ns::Styled;
         match self {
             Self::Status(s) => {
-                live::playback_status(ns::computed(ControlStyle::default), s.clone(), false, |_| {})
-                    .h(ns::px(110.))
+                let scale = ui::nsh_host::desktop_scale();
+                let style = ns::computed(move || {
+                    ui::nsh_host::control_style_from_desktop(&Palette::DARK, scale)
+                });
+                live::playback_status(style, s.clone(), false, |_| {})
+                    .flex_none()
+                    .min_h(ns::px(110. * scale))
             }
             Self::Highlight(item, scale) => live::super_chat_card(item, *scale),
         }

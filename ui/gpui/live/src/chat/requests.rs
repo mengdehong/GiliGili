@@ -28,7 +28,6 @@ impl LiveView {
         if open {
             self.load_pane(pane, window, cx);
         }
-        self.chat.session.notice = false;
         cx.notify();
     }
 

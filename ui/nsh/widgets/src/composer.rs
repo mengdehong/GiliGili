@@ -94,6 +94,7 @@ pub struct Composer {
     pub tools: Signal<Tools>,
     pub font: f32,
     pub desktop: bool,
+    pub style: Option<Memo<ControlStyle>>,
     placeholder: Reactive<String>,
 }
 
@@ -107,6 +108,7 @@ impl Composer {
             multiline: true,
             font: 14.,
             desktop: false,
+            style: None,
             tools: signal(Tools::default()),
         }
     }
@@ -135,6 +137,8 @@ impl Composer {
                     .with(|s| can_send(s, !t.images.is_empty(), busy() || t.hold))
             })
         };
+        let font = move || self.style.map_or(self.font, |s| s.get().typography.body);
+        let scale = move || if self.desktop { font() / 14. } else { 1. };
         let field = input()
             .element_ref(&draft.input)
             .test_id(if self.reply {
@@ -144,11 +148,11 @@ impl Composer {
             })
             .w_full()
             .multiline(self.multiline)
-            .min_h(px(38.))
-            .max_h(px(120.))
-            .py(px(8.))
-            .px(px(11.))
-            .rounded(px(7.))
+            .min_h(move || px(if self.desktop { 36. * scale() } else { 38. }))
+            .max_h(move || px(120. * scale()))
+            .py(move || px(if self.desktop { 6. * scale() } else { 8. }))
+            .px(move || px(11. * scale()))
+            .rounded(move || px(if self.desktop { 4. * scale() } else { 7. }))
             .border(move || px(1. / pixel_ratio().max(1.)))
             .border_color(move || {
                 if draft.focused.get() {
@@ -157,9 +161,9 @@ impl Composer {
                     hairline_strong()
                 }
             })
-            .bg(CHROME)
+            .bg(if self.desktop { SURFACE } else { CHROME })
             .text_color(INK)
-            .text_size(px(self.font))
+            .text_size(move || px(font()))
             .max_length(LIMIT as u32)
             .placeholder(move || self.placeholder.get())
             .placeholder_color(Hsla::from(MUTED.rgba()))

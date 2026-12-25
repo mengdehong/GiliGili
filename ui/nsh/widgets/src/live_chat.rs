@@ -49,7 +49,8 @@ pub fn message(row: &Message, font: f32) -> View {
         .child(
             text(row.author.clone())
                 .number_of_lines(1)
-                .text_size(px(font * 0.92))
+                .text_size(px(font * 0.9))
+                .line_height(px(font * 16. / 13.))
                 .font_weight(TITLE_WEIGHT)
                 .text_color(ACCENT),
         )
@@ -57,9 +58,12 @@ pub fn message(row: &Message, font: f32) -> View {
     view()
         .min_w_0()
         .flex_1()
-        .gap(px(2.))
         .child((!row.author.is_empty() || !row.badges.is_empty()).then_some(head))
-        .child(rich_text::paragraph(row.parts.clone(), font, false, |_| {}).test_id("live-message"))
+        .child(
+            rich_text::paragraph(row.parts.clone(), font, false, |_| {})
+                .line_height(px(font * 18. / 13.))
+                .test_id("live-message"),
+        )
 }
 
 pub type Rows = Vec<Arc<Message>>;
@@ -104,16 +108,17 @@ impl Tail {
     }
 }
 
-fn feed(style: Style, rows: Memo<Rows>, actions: bool, send: impl Dispatch) -> View {
-    let tail = signal(Tail::default());
+fn feed(
+    style: Style,
+    rows: Memo<Rows>,
+    actions: bool,
+    tail: Signal<Tail>,
+    send: impl Dispatch,
+) -> View {
     let visible = computed(move || tail.with(|t| t.0.clone().unwrap_or_else(|| rows.get())));
     let scroll = element_ref();
     effect(move || {
-        if rows.with(Vec::is_empty) {
-            if tail.with(Tail::paused) {
-                tail.update(Tail::latest)
-            }
-        } else if !tail.with(Tail::paused) {
+        if !rows.with(Vec::is_empty) && !tail.with(Tail::paused) {
             scroll.scroll_to_end(false);
         }
     });
@@ -128,31 +133,29 @@ fn feed(style: Style, rows: Memo<Rows>, actions: bool, send: impl Dispatch) -> V
                 let row = current.get()?;
                 let key = row.key;
                 let open = move || send(Action::Select(key));
-                let body = message(&row, style.get().typography.body);
+                let body = message(
+                    &row,
+                    if actions {
+                        style.get().typography.label
+                    } else {
+                        style.get().typography.body
+                    },
+                );
                 Some(line().items_start().child(body).when(actions, |v| {
                     v.hover(|v| v.bg(HOVER))
                         .on_long_press(open)
                         .on_context_menu(move |_: &ContextMenuEvent| open())
-                        .child(controls::sized_icon_button(
-                            style,
-                            icons::MORE_HORIZ,
-                            "弹幕操作",
-                            16.,
-                            || false,
-                            || false,
-                            open,
-                        ))
                 }))
             })
         },
     )
     .test_id("live-feed")
-    .initial_scroll_index(rows.with_untracked(Vec::len).saturating_sub(1))
+    .alignment(nsh_core::ListAlignment::Bottom)
     .flex_1()
     .element_ref(&scroll)
     .estimated_item_size(px(42.))
     .content_padding(px(10.))
-    .row_gap(px(6.))
+    .row_gap(px(if actions { 4. } else { 6. }))
     .on_scroll(move |e: &ScrollEvent| {
         let remaining = e.content_size.height.0 - e.size.height.0 - e.offset.y.0;
         if tail.with_untracked(Tail::paused) != (remaining > 2.) {
@@ -407,6 +410,7 @@ pub fn composer(
     style: Style,
     model: Memo<Composer>,
     draft: Draft,
+    desktop: bool,
     send: impl Fn(Action) + Copy + 'static,
 ) -> View {
     let toolbar = model.with_untracked(|m| m.toolbar);
@@ -425,6 +429,8 @@ pub fn composer(
     };
     let trigger = element_ref();
     let width = signal(300.);
+    let framed = desktop && !toolbar;
+    let scale = move || style.get().typography.body / 14.;
     let field = input()
         .test_id(if toolbar {
             "live-player-chat-input"
@@ -434,16 +440,25 @@ pub fn composer(
         .element_ref(&draft.input)
         .flex_1()
         .min_w_0()
-        .h(px(if toolbar { 26. } else { 36. }))
-        .px(px(9.))
-        .rounded(px(6.))
-        .bg(INPUT)
+        .h(move || {
+            px(if framed {
+                22. * scale()
+            } else if toolbar {
+                26.
+            } else {
+                36.
+            })
+        })
+        .px(px(if framed { 6. } else { 9. }))
+        .rounded(px(if framed { 3. } else { 6. }))
+        .when(!framed, |v| v.bg(INPUT))
         .text_color(INK)
-        .text_size(px(14.))
+        .text_size(move || px(if framed { 13. * scale() } else { 14. }))
         .placeholder_color(Hsla::from(MUTED.rgba()))
         .placeholder(move || {
             model.with(|m| match &m.gate {
                 Gate::Unavailable(reason) => reason.clone(),
+                _ if framed => "输入直播弹幕…".into(),
                 _ => m
                     .shortcut
                     .as_ref()
@@ -459,9 +474,16 @@ pub fn composer(
             draft.focused.set(true);
             if toolbar {
                 send(Action::FocusPlayerInput)
+            } else if desktop {
+                send(Action::InputFocusChanged)
             }
         })
-        .on_blur(move || draft.focused.set(false))
+        .on_blur(move || {
+            draft.focused.set(false);
+            if desktop {
+                send(Action::InputFocusChanged)
+            }
+        })
         .on_composition_change(move |e: &Composition| composing.set(e.composing))
         .on_selection_change(move |s: &nsh_core::element::Selection| {
             selection.replace(Some((s.start, s.end)));
@@ -493,10 +515,24 @@ pub fn composer(
             .child(field)
             .child(submit_button.px(px(5.)));
     }
+    let emotes = if desktop {
+        controls::sized_icon_button(
+            style,
+            include_str!("../../../../assets/icons/iconoir/emoji-satisfied.svg"),
+            "表情",
+            24. * scale(),
+            || false,
+            || false,
+            move || send(Action::Toggle(Tool::Emotes)),
+        )
+    } else {
+        button(style, "表情", Action::Toggle(Tool::Emotes), send)
+    };
     view()
         .flex_none()
-        .p(px(8.))
-        .gap(px(4.))
+        .p(move || px(if desktop { 7. * scale() } else { 8. }))
+        .gap(px(if desktop { 3. } else { 4. }))
+        .when(desktop, |v| v.bg(CHROME))
         .border_t_1()
         .border_color(BORDER)
         .on_layout(move |b: &Bounds<Points>| width.set(b.size.width.0))
@@ -508,25 +544,61 @@ pub fn composer(
             })
         }))
         .child(
-            line().child(field).child(
-                button(style, "表情", Action::Toggle(Tool::Emotes), send)
-                    .element_ref(&trigger)
-                    .test_id("live-emotes")
-                    .disabled(move || !available()),
-            ),
+            line()
+                .when(desktop, |v| {
+                    v.bg(hairline)
+                        .border_1()
+                        .rounded(px(4.))
+                        .border_color(move || {
+                            if draft.focused.get() {
+                                ACCENT.rgba()
+                            } else {
+                                hairline_strong()
+                            }
+                        })
+                })
+                .child(field)
+                .child(
+                    emotes
+                        .element_ref(&trigger)
+                        .test_id("live-emotes")
+                        .disabled(move || !available()),
+                ),
         )
         .child(
             line()
                 .child(dynamic(move || {
                     model.get().medal.map(|s| {
-                        button(style, s, Action::Toggle(Tool::Medals), send).max_w(px(100.))
+                        if desktop {
+                            controls::button(
+                                style,
+                                Some(icons::TROPHY),
+                                s,
+                                ButtonVariant::Ghost,
+                                || false,
+                                || false,
+                                || true,
+                                move || send(Action::Toggle(Tool::Medals)),
+                            )
+                            .px(px(6.))
+                            .gap(px(3.))
+                            .h(px(26. * scale()))
+                            .max_w(px(110. * scale()))
+                        } else {
+                            button(style, s, Action::Toggle(Tool::Medals), send).max_w(px(100.))
+                        }
                     })
                 }))
                 .child(caption(move || model.get().feedback.unwrap_or_default()).flex_1())
-                .child(caption(move || {
-                    draft.text.with(|s| format!("{} 字", s.chars().count()))
+                .child((!desktop).then(|| {
+                    caption(move || draft.text.with(|s| format!("{} 字", s.chars().count())))
                 }))
-                .child(submit_button),
+                .child(submit_button.when(desktop, |v| {
+                    v.min_w(move || px(60. * scale()))
+                        .h(move || px(26. * scale()))
+                        .rounded(px(6.))
+                        .opacity(move || if available() { 1. } else { 0.45_f32 })
+                })),
         )
         .child(dynamic(move || {
             let options = model.get();
@@ -678,6 +750,8 @@ fn auxiliary(style: Style, model: Auxiliary, shield: Signal<String>, send: impl 
                 .child(
                     input()
                         .placeholder("关键词或用户 UID")
+                        .on_focus(move || send(Action::InputFocusChanged))
+                        .on_blur(move || send(Action::InputFocusChanged))
                         .value(move || shield.get())
                         .text_color(INK)
                         .bg(INPUT)
@@ -866,44 +940,87 @@ pub fn chat_panel(
     let scale = computed(move || model.with(|m| if m.scale > 0. { m.scale } else { 1. }));
     let ranking = computed(move || model.with(|m| m.ranking.clone()));
     let details = computed(move || model.with(|m| (m.info.clone(), m.related.clone())));
-    let tabs = ScrollableTabs::new().view(
-        style,
-        || {
-            ["聊天", "在线", "贡献榜", "公告"]
-                .map(TabItem::new)
-                .to_vec()
-        },
-        move || tab.get() as usize,
-        || None,
-        move |i| {
-            if let Some(t) = [Tab::Chat, Tab::Online, Tab::Rank, Tab::Notice].get(i) {
-                send(Action::Tab(*t))
-            }
-        },
-    );
-    let top = line().flex_none().child(tabs.flex_1()).when(desktop, |v| {
-        v.child(controls::sized_icon_button(
-            style,
-            icons::SHIELD,
-            "屏蔽",
-            16.,
-            || false,
-            || false,
-            move || send(Action::Toggle(Tool::Shields)),
-        ))
-        .child(
-            controls::sized_icon_button(
-                style,
-                icons::ERASE,
-                "清屏",
-                16.,
-                || false,
-                || false,
-                move || send(Action::Clear),
-            )
-            .test_id("live-chat-clear"),
-        )
+    let tail = signal(Tail::default());
+    effect(move || {
+        if (tab.get() != Tab::Chat || rows.with(Vec::is_empty)) && tail.with(Tail::paused) {
+            tail.update(Tail::latest);
+        }
     });
+    let top = if desktop {
+        let chat = move || tab.get() == Tab::Chat;
+        let size = style.get().typography.body * 1.8;
+        line()
+            .flex_none()
+            .gap(px(0.))
+            .px(px(6.))
+            .bg(CHROME)
+            .border_b_1()
+            .border_color(BORDER)
+            .child(tab_button(style, "聊天".into(), chat, move || {
+                send(Action::Tab(Tab::Chat))
+            }))
+            .child(tab_button(
+                style,
+                "贡献榜".into(),
+                move || !chat(),
+                move || send(Action::Tab(Tab::Rank)),
+            ))
+            .child(view().flex_1())
+            .child(when(chat, move || {
+                line()
+                    .gap(px(0.))
+                    .child(controls::sized_icon_button(
+                        style,
+                        icons::SHIELD,
+                        "屏蔽",
+                        size,
+                        || false,
+                        || false,
+                        move || send(Action::Toggle(Tool::Shields)),
+                    ))
+                    .child(
+                        controls::sized_icon_button(
+                            style,
+                            icons::ERASE,
+                            "清屏",
+                            size,
+                            || false,
+                            || false,
+                            move || send(Action::Clear),
+                        )
+                        .test_id("live-chat-clear"),
+                    )
+                    .child(
+                        controls::sized_icon_button(
+                            style,
+                            icons::MOVE_DOWN,
+                            "回到底部",
+                            size,
+                            || false,
+                            || false,
+                            move || tail.update(Tail::latest),
+                        )
+                        .test_id("live-chat-bottom"),
+                    )
+            }))
+    } else {
+        let tabs = ScrollableTabs::new().view(
+            style,
+            || {
+                ["聊天", "在线", "贡献榜", "公告"]
+                    .map(TabItem::new)
+                    .to_vec()
+            },
+            move || tab.get() as usize,
+            || None,
+            move |i| {
+                if let Some(t) = [Tab::Chat, Tab::Online, Tab::Rank, Tab::Notice].get(i) {
+                    send(Action::Tab(*t))
+                }
+            },
+        );
+        line().flex_none().child(tabs.flex_1())
+    };
     view()
         .flex_1()
         .min_h_0()
@@ -936,29 +1053,33 @@ pub fn chat_panel(
                             )
                         },
                     )
-                    .otherwise(move || feed(style, rows, desktop, send)),
+                    .otherwise(move || feed(style, rows, desktop, tail, send)),
                 )
                 .child(dynamic(move || {
                     tools.get().map(|m| auxiliary(style, m, shield, send))
                 }))
-                .child(composer(style, compose, draft, send)),
+                .child(composer(style, compose, draft, desktop, send)),
             Tab::Online | Tab::Rank => view().flex_1().min_h_0().child(dynamic(move || {
                 let rank = ranking.get();
                 let mut body = view().flex_1().min_h_0();
-                if tab.get() == Tab::Rank {
+                if desktop || tab.get() == Tab::Rank {
                     body = body.child(
-                        line().children(["日榜", "周榜", "月榜"].into_iter().enumerate().map(
-                            |(i, s)| {
-                                controls::check_button(
-                                    style,
-                                    s,
-                                    || false,
-                                    move || rank.period == i + 1,
-                                    || true,
-                                    move || send(Action::Rank(i + 1)),
-                                )
-                            },
-                        )),
+                        line().flex_wrap().children(
+                            ["在线榜", "日榜", "周榜", "月榜"]
+                                .into_iter()
+                                .enumerate()
+                                .skip(usize::from(!desktop))
+                                .map(|(i, s)| {
+                                    controls::check_button(
+                                        style,
+                                        s,
+                                        || false,
+                                        move || rank.period == i,
+                                        || true,
+                                        move || send(Action::Rank(i)),
+                                    )
+                                }),
+                        ),
                     );
                 }
                 let content = match rank.entries {

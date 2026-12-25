@@ -520,19 +520,19 @@ impl SegmentFields {
                 .flex_row()
                 .items_center()
                 .gap(px(7. * scale))
-                .h(px(32. * scale))
+                .min_h(px(32. * scale))
         };
         let body = view().w_full().gap(px(7. * scale)).child(
             row()
                 .child(label(format!("片段 {}", index + 1)))
-                .child(view().flex_1().h_full().child(actions)),
+                .child(view().flex_1().min_w_0().child(actions)),
         );
         match self {
             Self::Full(time) => body.child(label(time.clone())),
             _ => body.children(self.boundaries().iter().enumerate().map(|(i, key)| {
                 row()
                     .child(label((*key).into()))
-                    .child(view().flex_1().h_full().child(boundary(i)))
+                    .child(view().flex_1().min_w_0().child(boundary(i)))
             })),
         }
     }
@@ -599,7 +599,7 @@ impl CastPicker {
                 .flex_row()
                 .items_center()
                 .gap(px(7. * scale))
-                .h(px(32. * scale))
+                .min_h(px(32. * scale))
         };
         let message = |s: &String| {
             text(s.clone())

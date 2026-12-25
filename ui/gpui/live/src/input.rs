@@ -124,12 +124,10 @@ impl LiveView {
         false
     }
 
-    pub(super) fn shortcut_region(&self, shortcut: Shortcut, window: &Window, cx: &App) -> bool {
+    pub(super) fn shortcut_region(&self, window: &Window, cx: &App) -> bool {
         self.focus.is_focused(window)
             || self.controls_focus.contains_focused(window, cx)
-            || matches!(shortcut, Shortcut::Theater | Shortcut::PlayerSidebar)
-                && self.expanded(window)
-                && self.chat_region().contains_focused(window, cx)
+            || self.chat_region().contains_focused(window, cx) && !self.chat_composer_focused(window, cx)
     }
 
     pub fn handle_playback_key(
@@ -252,7 +250,7 @@ impl LiveView {
 
     pub fn shortcut_available(&self, shortcut: Shortcut, window: &Window, cx: &gpui_kit::App) -> bool {
         if ui_kit::ui::player::input::editing_input(window)
-            || (shortcut != Shortcut::PlayPause && !self.shortcut_region(shortcut, window, cx))
+            || (shortcut != Shortcut::PlayPause && !self.shortcut_region(window, cx))
             || self.player_window.in_pip()
         {
             return false;

@@ -208,14 +208,10 @@ impl LiveView {
             .collect::<Vec<_>>();
         highlights.sort_by_key(|h| h.seconds == 0);
         let gate = self.composer_gate();
-        let tab = if state.notice {
-            live::Tab::Notice
-        } else if state.pane != Some(Pane::Rank) {
-            live::Tab::Chat
-        } else if state.period == RankPeriod::Online {
-            live::Tab::Online
-        } else {
+        let tab = if state.pane == Some(Pane::Rank) {
             live::Tab::Rank
+        } else {
+            live::Tab::Chat
         };
         let status =
             self.message_error()
@@ -282,8 +278,7 @@ impl LiveView {
             composer,
             tools: self.auxiliary(),
             ranking,
-            info: self.room_info(),
-            related: None,
+            ..Default::default()
         }
     }
 
@@ -299,19 +294,8 @@ impl LiveView {
             Action::CancelReply if state.send.is_none() => state.reply = None,
             Action::Feedback(s) => state.feedback = Some(s),
             Action::Tab(tab) if state.report.is_none() => {
-                state.selected = None;
-                state.notice = tab == live::Tab::Notice;
-                state.pane = None;
-                if matches!(tab, live::Tab::Rank | live::Tab::Online) {
-                    state.pane = Some(Pane::Rank);
-                    let period = if tab == live::Tab::Online {
-                        RankPeriod::Online
-                    } else if state.period == RankPeriod::Online {
-                        RankPeriod::Day
-                    } else {
-                        state.period
-                    };
-                    self.load_rank(period, window, cx);
+                if (tab == live::Tab::Rank) != (state.pane == Some(Pane::Rank)) {
+                    self.toggle_chat_pane(Pane::Rank, window, cx);
                 }
             }
             Action::Rank(i) => {

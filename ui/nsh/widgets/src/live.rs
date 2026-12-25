@@ -44,7 +44,6 @@ pub struct Header {
     pub show_title: bool,
     pub expanded: bool,
     pub like: Option<String>,
-    pub playback: bool,
     pub share: bool,
 }
 
@@ -68,15 +67,13 @@ pub enum Action {
     Browser,
     Like,
     Details,
-    Quality,
-    Line,
-    Fullscreen,
     Refresh,
     Dismiss,
     Related(bool),
     Open(NonZeroU64),
     OpenWindow(NonZeroU64, bool),
     CopyRelated(NonZeroU64, bool),
+    InputFocusChanged,
     FocusPlayerInput,
     PlayerSubmitted,
     Tab(Tab),
@@ -146,27 +143,38 @@ pub fn anchor_bar(style: Style, h: Header, send: impl Fn(Action) + Copy + 'stati
     .flatten()
     .collect::<Vec<_>>()
     .join(" · ");
-    let byline = UserCard::new(34., 14., 12.)
-        .identity(
-            UserCard::avatar(h.avatar, 34.),
-            h.name,
-            Some(caption(meta)),
-            None,
-            Some(UserCard::badge(h.status, ACCENT, 1., 1.)),
-        )
-        .flex_1()
-        .when_some(h.space, |v, id| v.on_press(move || send(Action::Space(id))));
+    let s = style.get().typography.body / 14.;
     let follow = match h.follow {
         Follow::Hidden => None,
         Follow::Retry => Some(button(style, "重试关注状态", Action::Follow, send)),
         Follow::Available { following, busy } => Some(
-            UserCard::follow_button(
-                style,
-                move || following,
-                move || busy,
-                || true,
-                move || send(Action::Follow),
-            )
+            if h.compact {
+                UserCard::follow_button(
+                    style,
+                    move || following,
+                    move || busy,
+                    || true,
+                    move || send(Action::Follow),
+                )
+            } else {
+                controls::button(
+                    style,
+                    None,
+                    if following { "已关注" } else { "＋ 关注" },
+                    if following {
+                        ButtonVariant::Ghost
+                    } else {
+                        ButtonVariant::Primary
+                    },
+                    || false,
+                    move || following,
+                    move || !busy,
+                    move || send(Action::Follow),
+                )
+                .rounded(move || px(16. * s))
+                .px(move || px(7. * s))
+                .h(move || px(32. * s))
+            }
             .test_id("live-follow"),
         ),
     };
@@ -177,79 +185,196 @@ pub fn anchor_bar(style: Style, h: Header, send: impl Fn(Action) + Copy + 'stati
             .text_color(INK)
             .number_of_lines(if h.compact { 1 } else { 2 })
     });
-    let mut bar = view()
-        .w_full()
-        .flex_none()
-        .gap(px(5.))
-        .p(px(8.))
-        .child(title);
-    let mut identity = line().child(byline).child(follow);
     if h.compact {
+        let byline = UserCard::new(34., 14., 12.)
+            .identity(
+                UserCard::avatar(h.avatar, 34.),
+                h.name,
+                Some(caption(meta)),
+                None,
+                Some(UserCard::badge(h.status, ACCENT, 1., 1.)),
+            )
+            .flex_1()
+            .when_some(h.space, |v, id| v.on_press(move || send(Action::Space(id))));
+        let mut identity = line().child(byline).child(follow);
         if h.share {
             identity = identity.child(button(style, "分享", Action::CopyLink, send));
         }
-        return bar.child(identity);
+        return view()
+            .w_full()
+            .flex_none()
+            .gap(px(5.))
+            .p(px(8.))
+            .child(title)
+            .child(identity);
     }
-    let mut actions = line().flex_wrap();
+    let byline = line()
+        .role(AccessibilityRole::Button)
+        .label(h.name.clone())
+        .when_some(h.space, |v, id| v.on_press(move || send(Action::Space(id))))
+        .child(UserCard::avatar(h.avatar, 28. * s))
+        .child(
+            text(h.name)
+                .text_color(INK)
+                .text_size(px(13. * s))
+                .number_of_lines(1)
+                .min_w_0(),
+        )
+        .child(UserCard::badge("主播", MUTED, s, 1.));
+    let mut actions = line().flex_none();
     if let Some(label) = h.like {
-        actions = actions.child(button(style, label, Action::Like, send));
-    }
-    if h.playback {
-        actions = actions
-            .child(button(style, "画质", Action::Quality, send))
-            .child(button(style, "线路", Action::Line, send))
-            .child(button(style, "全屏", Action::Fullscreen, send));
+        actions = actions.child(
+            controls::button(
+                style,
+                Some(include_str!("../../../../assets/icons/iconoir/heart.svg")),
+                label,
+                ButtonVariant::Ghost,
+                || false,
+                || false,
+                || true,
+                move || send(Action::Like),
+            )
+            .gap(px(3. * s))
+            .px(move || px(6. * s))
+            .h(move || px(32. * s)),
+        );
     }
     if h.share {
-        let open = signal(false);
-        let anchor = element_ref();
-        let choose = move |action| {
-            open.set(false);
-            send(action)
-        };
-        actions = actions
-            .child(
-                controls::pill_button(
-                    style,
-                    Some(icons::SHARE),
-                    "分享",
-                    || false,
-                    move || open.get(),
-                    move || open.update(|v| *v = !*v),
-                )
-                .element_ref(&anchor),
-            )
-            .child(when(open, move || {
-                sheet::anchored_popover(
-                    anchor,
-                    view()
-                        .p(px(5.))
-                        .child(button(style, "复制直播间链接", Action::CopyLink, choose))
-                        .child(button(style, "复制分享文案", Action::CopyText, choose))
-                        .child(button(style, "分享至站内私信", Action::Share, choose)),
-                    || px(6.),
-                    signal(None),
-                    |_| {},
-                    move || open.set(false),
-                )
-            }));
+        actions = actions.child(room_menu(
+            style,
+            include_str!("../../../../assets/icons/iconoir/share-ios.svg"),
+            "分享",
+            [
+                ("复制直播间链接", Action::CopyLink),
+                ("复制分享文案", Action::CopyText),
+                ("分享至站内私信", Action::Share),
+            ],
+            send,
+        ));
     }
-    actions = actions.child(button(
-        style,
-        if h.expanded { "收起" } else { "详情" },
-        Action::Details,
-        send,
-    ));
-    bar = bar.child(
-        line()
-            .flex_wrap()
-            .child(identity.min_w(px(215.)).flex_1())
-            .child(actions),
-    );
+    actions = actions
+        .child(room_menu(
+            style,
+            icons::MORE_HORIZ,
+            "更多操作",
+            [
+                ("重新连接", Action::Refresh),
+                ("在浏览器中打开", Action::Browser),
+            ],
+            send,
+        ))
+        .child(
+            button(style, "详情", Action::Details, send)
+                .gap(px(3. * s))
+                .child(icons::icon(
+                    if h.expanded {
+                        icons::CHEVRON_UP
+                    } else {
+                        icons::CHEVRON_DOWN
+                    },
+                    13. * s,
+                    || INK.rgba(),
+                )),
+        );
+    let mut bar = view()
+        .w_full()
+        .flex_none()
+        .gap(px(4. * s))
+        .child(title.map(|title| {
+            line()
+                .child(UserCard::badge(h.status, ACCENT, s, 1.))
+                .child(title)
+        }))
+        .child(
+            line()
+                .flex_wrap()
+                .child(
+                    line()
+                        .min_w(px(185. * s))
+                        .flex_1()
+                        .child(byline)
+                        .child(follow),
+                )
+                .child(actions),
+        )
+        .child(
+            line()
+                .min_h(px(22. * s))
+                .flex_wrap()
+                .child(
+                    (!meta.is_empty()).then(|| caption(format!("{meta} ·")).text_size(px(13. * s))),
+                )
+                .child(h.info.room.map(|id| {
+                    view()
+                        .role(AccessibilityRole::Button)
+                        .label("复制房间号")
+                        .on_press(move || send(Action::CopyRoom))
+                        .child(caption(format!("房间 {id}")).text_size(px(13. * s)))
+                })),
+        );
     if h.expanded {
         bar = bar.child(room_info(style, h.info, send, true));
     }
     bar
+}
+
+fn room_menu<const N: usize>(
+    style: Style,
+    glyph: &'static str,
+    label: &'static str,
+    items: [(&'static str, Action); N],
+    send: impl Dispatch,
+) -> View {
+    let open = signal(false);
+    let anchor = element_ref();
+    let choose = move |action| {
+        open.set(false);
+        send(action)
+    };
+    view()
+        .child(
+            controls::sized_icon_button(
+                style,
+                glyph,
+                label,
+                28. * style.get().typography.body / 14.,
+                || false,
+                move || open.get(),
+                move || open.update(|v| *v = !*v),
+            )
+            .element_ref(&anchor),
+        )
+        .child(when(open, move || {
+            sheet::anchored_popover(
+                anchor,
+                view().p(px(5.)).children(
+                    items
+                        .iter()
+                        .map(|(name, action)| button(style, *name, action.clone(), choose)),
+                ),
+                || px(6.),
+                signal(None),
+                |_| {},
+                move || open.set(false),
+            )
+        }))
+}
+
+fn tab_button(
+    style: Style,
+    name: String,
+    selected: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
+    let s = style.get().typography.body / 14.;
+    crate::detail::sidebar_tab(name.clone(), selected, 13. * s)
+        .h(px(27. * s))
+        .px(px(7. * s))
+        .role(AccessibilityRole::Button)
+        .label(name)
+        .accessibility_state(move || controls::selection(selected()))
+        .hover(|v| v.bg(HOVER))
+        .on_press(press)
 }
 
 pub fn room_info(
@@ -311,6 +436,7 @@ pub struct RoomCard {
 }
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct Related {
+    pub available_height: Option<u32>,
     pub window_actions: bool,
     pub nearby: String,
     pub following: bool,
@@ -320,16 +446,44 @@ pub struct Related {
 }
 
 pub fn related_strip(style: Style, model: Related, send: impl Fn(Action) + Copy + 'static) -> View {
+    let scale = if model.window_actions {
+        style.get().typography.body / 14.
+    } else {
+        1.
+    };
     let following = model.following;
     let nearby = stored(model.nearby);
-    let tabs = ScrollableTabs::new().view(
-        style,
-        move || vec![TabItem::new(nearby.get()), TabItem::new("关注在播")],
-        move || usize::from(following),
-        || None,
-        move |i| send(Action::Related(i == 1)),
-    );
-    let mut body = view().w_full().gap(px(6.)).child(line().child(tabs));
+    let tabs = if model.window_actions {
+        line()
+            .child(tab_button(
+                style,
+                nearby.get(),
+                move || !following,
+                move || send(Action::Related(false)),
+            ))
+            .child(tab_button(
+                style,
+                "关注在播".into(),
+                move || following,
+                move || send(Action::Related(true)),
+            ))
+    } else {
+        ScrollableTabs::new().view(
+            style,
+            move || vec![TabItem::new(nearby.get()), TabItem::new("关注在播")],
+            move || usize::from(following),
+            || None,
+            move |i| send(Action::Related(i == 1)),
+        )
+    };
+    let mut body = view()
+        .w_full()
+        .flex_none()
+        .gap(px(6.))
+        .when(model.window_actions, |v| {
+            v.border_t_1().border_color(BORDER)
+        })
+        .child(line().child(tabs));
     if let Some(status) = model.status {
         body = body.child(
             line().child(Notice::Empty.inline(style, status)).child(
@@ -340,95 +494,123 @@ pub fn related_strip(style: Style, model: Related, send: impl Fn(Action) + Copy 
         );
     }
     if !model.cards.is_empty() {
-        body = body.child(line().children(model.cards.into_iter().map(|card| {
-            let cover = stored(card.cover);
-            let id = card.id;
-            let art = VideoCard::cover(
-                view()
-                    .size_full()
-                    .child(VideoCard::image(
-                        move || cover.get(),
-                        || view().size_full().bg(CHROME),
-                    ))
-                    .child(card.online.map(|s| {
-                        VideoCard::duration(s, || 1., rgb(0).opacity(0.64), rgb(0xffffff))
-                    })),
-                6.,
-            );
-            let tile = VideoCard::content(
-                card.title.clone(),
-                art,
-                view()
-                    .gap(px(3.))
-                    .child(
-                        text(card.title)
-                            .number_of_lines(2)
-                            .text_size(px(13.))
-                            .text_color(INK),
-                    )
-                    .child(caption(card.streamer)),
-            );
-            let options = signal(false);
-            let anchor = element_ref();
-            let choose = move |action| {
-                options.set(false);
-                send(action)
-            };
-            let menu = when(options, move || {
-                let mut body = view().p(px(5.)).gap(px(3.)).child(button(
-                    style,
-                    "进入直播间",
-                    Action::Open(id),
-                    choose,
-                ));
-                if model.window_actions {
-                    body = body
-                        .child(button(
-                            style,
-                            "在新窗口打开",
-                            Action::OpenWindow(id, false),
-                            choose,
+        body = body.child(
+            line()
+                .items_start()
+                .flex_none()
+                .children(model.cards.into_iter().map(|card| {
+                    let cover = stored(card.cover);
+                    let id = card.id;
+                    let art = view()
+                        .w_full()
+                        .overflow_hidden()
+                        .rounded(px(6.))
+                        .when_some(model.available_height, |v, height| {
+                            let tabs = 28. * scale + 6.;
+                            let caption = (18. + 16.) * scale + 7.;
+                            let limit =
+                                (height as f32 * scale - tabs - caption - 2.).max(78. * scale);
+                            v.max_h(px(limit))
+                        })
+                        .child(view().w_full().aspect_ratio(16. / 9.))
+                        .child(VideoCard::image(
+                            move || cover.get(),
+                            || view().size_full().bg(CHROME),
                         ))
-                        .child(button(
+                        .child(card.online.map(|s| {
+                            VideoCard::duration(
+                                if model.window_actions {
+                                    format!("{s} 人气")
+                                } else {
+                                    s
+                                },
+                                move || scale,
+                                rgb(0).opacity(0.64),
+                                rgb(0xffffff),
+                            )
+                        }));
+                    let tile = VideoCard::content(
+                        card.title.clone(),
+                        art.flex_none(),
+                        view()
+                            .flex_none()
+                            .pt(px(4.))
+                            .gap(px(3.))
+                            .child(
+                                text(card.title)
+                                    .number_of_lines(if model.window_actions { 1 } else { 2 })
+                                    .text_size(px(13. * scale))
+                                    .line_height(px(18. * scale))
+                                    .text_color(INK),
+                            )
+                            .child(
+                                caption(card.streamer)
+                                    .text_size(px(12. * scale))
+                                    .line_height(px(16. * scale)),
+                            ),
+                    );
+                    let options = signal(false);
+                    let anchor = element_ref();
+                    let choose = move |action| {
+                        options.set(false);
+                        send(action)
+                    };
+                    let menu = when(options, move || {
+                        let mut body = view().p(px(5.)).gap(px(3.)).child(button(
                             style,
-                            "在独立窗口播放",
-                            Action::OpenWindow(id, true),
+                            "进入直播间",
+                            Action::Open(id),
                             choose,
                         ));
-                }
-                body = body
-                    .child(button(
-                        style,
-                        "复制直播间链接",
-                        Action::CopyRelated(id, false),
-                        choose,
-                    ))
-                    .child(button(
-                        style,
-                        "复制房间号",
-                        Action::CopyRelated(id, true),
-                        choose,
-                    ));
-                sheet::anchored_popover(
-                    anchor,
-                    body,
-                    || px(6.),
-                    signal(None),
-                    |_| {},
-                    move || options.set(false),
-                )
-            });
-            VideoCard::interactive(
-                tile,
-                || false,
-                transparent,
-                move || send(Action::Open(id)),
-                move || options.set(true),
-            )
-            .element_ref(&anchor)
-            .child(menu)
-            .flex_1()
-        })));
+                        if model.window_actions {
+                            body = body
+                                .child(button(
+                                    style,
+                                    "在新窗口打开",
+                                    Action::OpenWindow(id, false),
+                                    choose,
+                                ))
+                                .child(button(
+                                    style,
+                                    "在独立窗口播放",
+                                    Action::OpenWindow(id, true),
+                                    choose,
+                                ));
+                        }
+                        body = body
+                            .child(button(
+                                style,
+                                "复制直播间链接",
+                                Action::CopyRelated(id, false),
+                                choose,
+                            ))
+                            .child(button(
+                                style,
+                                "复制房间号",
+                                Action::CopyRelated(id, true),
+                                choose,
+                            ));
+                        sheet::anchored_popover(
+                            anchor,
+                            body,
+                            || px(6.),
+                            signal(None),
+                            |_| {},
+                            move || options.set(false),
+                        )
+                    });
+                    VideoCard::interactive(
+                        tile,
+                        || false,
+                        transparent,
+                        move || send(Action::Open(id)),
+                        move || options.set(true),
+                    )
+                    .element_ref(&anchor)
+                    .child(menu)
+                    .flex_1()
+                })),
+        );
     }
     body
 }
