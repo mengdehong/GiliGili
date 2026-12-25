@@ -453,6 +453,9 @@ pub(super) fn page(
     close: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     let editor = editor(shell, Some(browser));
+    if shell.policy_untracked().is_tablet() && shell.secure_storage {
+        editor.select(Category::Accounts);
+    }
     editor.observe_accounts();
     on_host_event("giligili.key", move |event| {
         if lifecycle() != Lifecycle::Background
@@ -612,6 +615,13 @@ pub(super) fn page(
 impl Editor {
     fn visible(self, setting: Setting) -> bool {
         match setting {
+            Setting::MineStart | Setting::DynamicsStart => {
+                self.shell.policy_untracked().is_tablet() && self.shell.secure_storage
+            }
+            Setting::SearchStart
+            | Setting::LiveStart
+            | Setting::AnimeStart
+            | Setting::FilmStart => self.shell.policy_untracked().is_tablet(),
             Setting::Export | Setting::Import => !self.shell.tv,
             Setting::QuickFavorite
             | Setting::FavoriteFolder

@@ -37,6 +37,7 @@ pub(super) const GROUPS: &[Group] = {
             "画面与字幕",
             &[
                 Binding(Fullscreen, "settings-key-fullscreen"),
+                Binding(Theater, "settings-key-theater"),
                 Binding(Pip, "settings-key-pip"),
                 Binding(Quality, "settings-key-quality"),
                 Binding(Rotate, "settings-key-rotate"),
@@ -49,6 +50,12 @@ pub(super) const GROUPS: &[Group] = {
             "详情与分享",
             &[
                 Binding(VideoDetails, "settings-key-details"),
+                Binding(ComposeDanmaku, "settings-key-compose"),
+                Binding(Like, "settings-key-like"),
+                Binding(Coin, "settings-key-coin"),
+                Binding(Favorite, "settings-key-favorite"),
+                Binding(ToggleOwnerFollow, "settings-key-follow"),
+                Binding(WatchLater, "settings-key-watch-later"),
                 Binding(OwnerProfile, "settings-key-profile"),
                 Binding(CopyTimeLink, "settings-key-copy"),
                 Binding(Stats, "settings-key-stats"),
@@ -58,17 +65,11 @@ pub(super) const GROUPS: &[Group] = {
 };
 
 pub(super) fn title(action: Shortcut) -> &'static str {
-    match keyboard::spec(action) {
-        Some(spec) => label(spec),
-        None => "快捷键",
-    }
+    keyboard::spec(action).map_or("快捷键", label)
 }
 
 pub(super) fn value(p: &Preferences, action: Shortcut) -> String {
-    match keyboard::spec(action) {
-        Some(spec) => summary(&p.shortcuts, spec),
-        None => "不可用".into(),
-    }
+    keyboard::spec(action).map_or_else(|| "不可用".into(), |spec| summary(&p.shortcuts, spec))
 }
 
 #[derive(Clone, Copy)]

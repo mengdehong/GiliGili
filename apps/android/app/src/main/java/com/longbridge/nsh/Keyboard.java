@@ -47,6 +47,7 @@ final class Keyboard {
             return Integer.toString(code - KeyEvent.KEYCODE_NUMPAD_0);
         }
         return switch (code) {
+            case KeyEvent.KEYCODE_SLASH -> "/";
             case KeyEvent.KEYCODE_COMMA -> ",";
             case KeyEvent.KEYCODE_PERIOD -> ".";
             case KeyEvent.KEYCODE_LEFT_BRACKET -> "[";

@@ -6,7 +6,9 @@ use mobile_client::preferences::appearance::{
     AccentChoice, AppearanceMode, DarkTheme, FONT_SCALES, LightTheme,
 };
 use mobile_client::preferences::feed::TextField;
+use mobile_client::preferences::navigation::MineStart;
 use mobile_client::preferences::subtitles::CaptionStyle;
+use ui_model::navigation::{FeedTab, FilmTab, LiveTab, PgcMode, with_last_tab};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Setting {
@@ -86,6 +88,12 @@ pub(super) enum Setting {
     Rules,
     Feed,
     Navigation,
+    SearchStart,
+    DynamicsStart,
+    LiveStart,
+    AnimeStart,
+    FilmStart,
+    MineStart,
     Density,
     CardWidth(CardList),
     ThemeMode,
@@ -177,6 +185,12 @@ impl Setting {
                 AttachmentKind::Common => ("settings-post-common", "其他通用卡片"),
             },
             Self::More(detail) => detail.info(),
+            Self::SearchStart => ("settings-search-start", "搜索默认分类"),
+            Self::DynamicsStart => ("settings-dynamics-start", "动态默认子页"),
+            Self::LiveStart => ("settings-live-start", "直播默认子页"),
+            Self::AnimeStart => ("settings-anime-start", "番剧默认子页"),
+            Self::FilmStart => ("settings-film-start", "影视默认子页"),
+            Self::MineStart => ("settings-mine-start", "“我的”默认子页"),
             Self::Order(group) => (group.id(), group.title()),
             Self::Width(side) => (
                 match side {
@@ -474,6 +488,40 @@ impl Setting {
                 })
             }
             Self::More(detail) => Link(detail.summary(p)),
+            Self::SearchStart => choices(
+                p.navigation.search_start,
+                app_core::search::Category::ALL.map(|tab| (tab, tab.label())),
+                |p, tab| p.navigation.search_start = tab,
+            ),
+            Self::DynamicsStart => choices(
+                p.navigation.dynamics_start,
+                with_last_tab(FeedTab::TABS),
+                |p, tab| p.navigation.dynamics_start = tab,
+            ),
+            Self::LiveStart => choices(
+                p.navigation.live_start,
+                with_last_tab(LiveTab::TABS),
+                |p, tab| p.navigation.live_start = tab,
+            ),
+            Self::AnimeStart => choices(
+                p.navigation.anime_start,
+                with_last_tab(PgcMode::ANIME_TABS),
+                |p, tab| p.navigation.anime_start = tab,
+            ),
+            Self::FilmStart => choices(
+                p.navigation.film_start,
+                with_last_tab(FilmTab::tabs(FilmTab::DEFAULT_CATEGORY)),
+                |p, tab| p.navigation.film_start = tab,
+            ),
+            Self::MineStart => choices(
+                p.navigation.mine_start,
+                [
+                    (MineStart::Media, "媒体库"),
+                    (MineStart::Favorites, "收藏"),
+                    (MineStart::Profile, "空间"),
+                ],
+                |p, tab| p.navigation.mine_start = tab,
+            ),
             Self::Order(_) => Link(String::new()),
             Self::Width(side) => Link(navigation::width_label(side, side.value(p.sidebars))),
             Self::Filter(field) => Link(feed::detail(field, &p.feed)),

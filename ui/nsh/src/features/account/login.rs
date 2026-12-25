@@ -274,7 +274,8 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                 }
                 Ok(Step::SignedIn(session)) => {
                     f.secret.set(String::new());
-                    self.save(move |app| account::save_login(app, LoginRequest::Add, session));
+                    let request = self.login_request();
+                    self.save(move |app| account::save_login(app, request, session));
                 }
                 Err(error) => self.message.set(message(&error)),
             }

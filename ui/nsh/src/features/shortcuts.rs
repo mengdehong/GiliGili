@@ -46,6 +46,13 @@ pub(super) fn summary(keys: &Bindings, (action, _, defaults): ShortcutSpec) -> S
 
 pub(super) fn available(shell: Shell, action: Shortcut) -> bool {
     match action {
+        Shortcut::Theater
+        | Shortcut::ComposeDanmaku
+        | Shortcut::Like
+        | Shortcut::Coin
+        | Shortcut::Favorite
+        | Shortcut::ToggleOwnerFollow
+        | Shortcut::WatchLater => shell.policy_untracked().is_tablet(),
         Shortcut::Pip => shell.pip,
         Shortcut::AudioOnly => shell.online_audio,
         Shortcut::CopyTimeLink => shell.clipboard,
@@ -81,7 +88,7 @@ pub(super) fn help(shell: Shell, close: impl Fn() + Copy + 'static) -> View {
                     Shortcut::PlayPause | Shortcut::SeekBackward | Shortcut::SeekForward
                 ) || available(shell, action)
             })
-            .map(item),
+            .map(|spec| item(keyboard::spec(spec.0).unwrap_or(spec))),
     );
     let picker = Picker::for_shell(shell);
     picker.set("键盘快捷键", rows, Some(0));

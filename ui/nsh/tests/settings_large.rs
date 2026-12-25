@@ -13,6 +13,12 @@ fn split_tablet_keeps_categories_viewing_tabs_and_bounded_choice_panel() -> Resu
             .accessibility_state("id:rail-settings")?
             .selected
     );
+    assert!(
+        ui.screen()
+            .accessibility_state("id:settings-account")?
+            .selected
+    );
+    ui.press("id:settings-viewing")?;
     for title in [
         "账号", "外观", "观看", "内容", "系统", "播放", "弹幕", "字幕",
     ] {

@@ -9,32 +9,50 @@ pub struct Bindings(BTreeMap<Shortcut, Option<String>>);
 const APP: [ShortcutSpec; 5] = [app::FIND, app::OPEN, app::REFRESH, app::SETTINGS, app::HELP];
 
 pub fn specs() -> impl Iterator<Item = ShortcutSpec> {
-    APP.into_iter()
-        .chain(shortcuts::player_shortcuts().filter(|&(key, _, _)| {
-            matches!(
-                key,
-                Shortcut::Mute
-                    | Shortcut::RateDown
-                    | Shortcut::RateUp
-                    | Shortcut::RateNormal
-                    | Shortcut::SkipSegment
-                    | Shortcut::Fullscreen
-                    | Shortcut::Lock
-                    | Shortcut::Rotate
-                    | Shortcut::Stats
-                    | Shortcut::Repeat
-                    | Shortcut::Quality
-                    | Shortcut::Danmaku
-                    | Shortcut::Captions
-                    | Shortcut::VideoDetails
-                    | Shortcut::OwnerProfile
-                    | Shortcut::PreviousEpisode
-                    | Shortcut::NextEpisode
-                    | Shortcut::Pip
-                    | Shortcut::AudioOnly
-                    | Shortcut::CopyTimeLink
-            )
-        }))
+    APP.into_iter().chain(
+        shortcuts::player_shortcuts()
+            .filter(|&(key, _, _)| {
+                matches!(
+                    key,
+                    Shortcut::Mute
+                        | Shortcut::RateDown
+                        | Shortcut::RateUp
+                        | Shortcut::RateNormal
+                        | Shortcut::SkipSegment
+                        | Shortcut::Fullscreen
+                        | Shortcut::Theater
+                        | Shortcut::Like
+                        | Shortcut::Coin
+                        | Shortcut::Favorite
+                        | Shortcut::ToggleOwnerFollow
+                        | Shortcut::WatchLater
+                        | Shortcut::ComposeDanmaku
+                        | Shortcut::Lock
+                        | Shortcut::Rotate
+                        | Shortcut::Stats
+                        | Shortcut::Repeat
+                        | Shortcut::Quality
+                        | Shortcut::Danmaku
+                        | Shortcut::Captions
+                        | Shortcut::VideoDetails
+                        | Shortcut::OwnerProfile
+                        | Shortcut::PreviousEpisode
+                        | Shortcut::NextEpisode
+                        | Shortcut::Pip
+                        | Shortcut::AudioOnly
+                        | Shortcut::CopyTimeLink
+                )
+            })
+            .map(|(action, label, keys)| {
+                if action == Shortcut::ComposeDanmaku {
+                    (action, label, &["/"][..])
+                } else if action == Shortcut::Like {
+                    (action, "点赞", keys)
+                } else {
+                    (action, label, keys)
+                }
+            }),
+    )
 }
 
 pub fn spec(action: Shortcut) -> Option<ShortcutSpec> {
@@ -49,6 +67,7 @@ const EXTRA: &[&str] = &[
     shortcuts::PREVIOUS_EPISODE,
     shortcuts::NEXT_EPISODE,
     "shift-right",
+    "/",
     "shift-/",
     "secondary-f",
     "secondary-o",
@@ -141,7 +160,8 @@ impl Bindings {
         }
         let default = shortcuts::default_app(key).or_else(|| shortcuts::default_player(key))?;
         (!self.0.contains_key(&default)
-            && (default.primary_index().is_some() || spec(default).is_some()))
+            && (default.primary_index().is_some()
+                || spec(default).is_some_and(|s| s.2.contains(&key))))
         .then_some(default)
     }
 
@@ -169,6 +189,9 @@ mod tests {
         assert_eq!(keys.resolve("m"), None);
         assert_eq!(keys.resolve("shift-x"), Some(Shortcut::Mute));
         assert_eq!(keys.resolve_app("shift-x"), None);
+        assert_eq!(keys.resolve("q"), Some(Shortcut::Like));
+        assert!(keys.edit(Shortcut::Search, Edit::Bind("q")).is_err());
+        keys.edit(Shortcut::Like, Edit::Clear).unwrap();
         keys.edit(Shortcut::Search, Edit::Bind("q")).unwrap();
         assert_eq!(keys.resolve_app("q"), Some(Shortcut::Search));
         assert_eq!(keys.resolve_app("secondary-f"), None);

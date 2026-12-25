@@ -175,6 +175,17 @@ impl Detail {
                     ],
                 ),
                 (
+                    "默认子页",
+                    &[
+                        SearchStart,
+                        DynamicsStart,
+                        LiveStart,
+                        AnimeStart,
+                        FilmStart,
+                        MineStart,
+                    ],
+                ),
+                (
                     "侧栏宽度",
                     &[
                         Width(Sidebar::Navigation),

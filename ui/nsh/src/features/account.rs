@@ -68,6 +68,7 @@ struct AccountPage<C: Fn() + Copy + 'static> {
     snapshot: Stored<Option<AccountSnapshot>>,
     rows: Signal<Vec<Row>>,
     scope: Signal<Option<Purpose>>,
+    initial_scope: Option<Purpose>,
     remove: Signal<Option<NonZeroU64>>,
     focus: Signal<usize>,
     message: Signal<String>,
@@ -90,6 +91,16 @@ pub(super) fn page(
     login: bool,
     close: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
+    scoped_page(shell, browser, login, None, close)
+}
+
+pub(super) fn scoped_page(
+    shell: Shell,
+    browser: Option<Browser>,
+    login: bool,
+    purpose: Option<Purpose>,
+    close: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
     let phase = signal(Phase::Idle);
     let form = Form::new();
     let page = AccountPage {
@@ -101,7 +112,8 @@ pub(super) fn page(
         owner: Owner::current(),
         snapshot: stored(None),
         rows: signal_with(Vec::new(), SignalEquals::Never),
-        scope: signal(None),
+        scope: signal(purpose),
+        initial_scope: purpose,
         remove: signal(None),
         focus: signal(2),
         message: signal(String::new()),
@@ -407,6 +419,26 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         (self.close)();
     }
 
+    fn login_request(self) -> LoginRequest {
+        let Some(purpose) = self
+            .initial_scope
+            .filter(|p| self.scope.get_untracked() == Some(*p))
+        else {
+            return LoginRequest::Add;
+        };
+        if self.snapshot.with(|s| {
+            s.as_ref()
+                .is_some_and(|s| s.selected[purpose.index()].1 == Identity::Guest)
+        }) {
+            LoginRequest::ForPurpose(app_core::accounts::LoginTarget {
+                purpose,
+                identity: Identity::Guest,
+            })
+        } else {
+            LoginRequest::Add
+        }
+    }
+
     fn rebuild(self) {
         let scope = self.scope.get_untracked();
         let desktop = self.shell.family == UiFamily::LargeScreen;
@@ -424,7 +456,12 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                 detail: match (desktop, empty) {
                     (true, true) => "添加账号后可分场景指定账号，首次登录用于所有用途".into(),
                     (false, true) => "首次登录用于所有用途".into(),
-                    _ => String::new(),
+                    _ => match self.login_request() {
+                        LoginRequest::ForPurpose(target) => {
+                            format!("登录后用于「{}」", target.purpose.label())
+                        }
+                        _ => String::new(),
+                    },
                 },
                 command: Command::Login,
                 selected: false,
@@ -637,10 +674,11 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         self.flow.replace(Some(flow.clone()));
         self.phase.set(Phase::Preparing);
         self.message.set("正在生成登录二维码…".into());
+        let request = self.login_request();
         self.shell.load(
             self.polling,
             Priority::Interactive,
-            move |app| flow.begin(app, LoginRequest::Add).map_err(account_error),
+            move |app| flow.begin(app, request).map_err(account_error),
             move |result| match result {
                 Ok(qr) => {
                     if lifecycle() != Lifecycle::Active {
