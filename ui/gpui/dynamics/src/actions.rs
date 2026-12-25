@@ -21,7 +21,7 @@ use ui_kit::ui::{
     export::{ExportRow, save_png},
 };
 
-use super::{Body, DiscussionTab, DynamicsEvent, DynamicsView, InlineComments, PostSnapshot, Writer};
+use super::{Body, DiscussionTab, DynamicsEvent, DynamicsView, InlineComments, PostSnapshot, Screen, Writer};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReactionKind {
@@ -144,9 +144,12 @@ impl DynamicsView {
             episodes: Vec::new(),
             emotes: Default::default(),
         };
-        let detail_owner = matches!(self.body, Body::Post(..)).then(|| cx.entity().downgrade());
+        let detail_owner = (self.panel.is_none() && matches!(self.body, Body::Post(..)))
+            .then(|| cx.entity().downgrade());
         let view = cx.new(|cx| {
-            let mut comments = if let Some(listing) = self.body.listing() {
+            let mut comments = if self.panel.is_some() {
+                CommentsView::inline(content, id.url(), None, self.panel_scroll.clone(), window, cx)
+            } else if let Some(listing) = self.body.listing() {
                 CommentsView::inline_in_list(
                     content,
                     id.url(),
@@ -175,7 +178,7 @@ impl DynamicsView {
         });
         let count = cx.subscribe(&view, move |owner, _, event: &CommentCountChanged, cx| {
             if event.subject == subject {
-                owner.body.update_post(id, |post| {
+                owner.update_post(id, |post| {
                     let stats = post.stats_mut();
                     stats.comments = event.change.apply(stats.comments);
                 });
@@ -266,6 +269,10 @@ impl DynamicsView {
     }
 
     pub(super) fn open_folded(&mut self, ids: Vec<DynamicId>, cx: &mut Context<Self>) {
+        if let [id] = ids.as_slice() {
+            cx.emit(DynamicsEvent::Open(Screen::Post(DetailTarget::Dynamic(*id))));
+            return;
+        }
         self.show_panel(Panel::Folded(Load::Loading), cx);
         let api = self.api.clone();
         let cookie = self.cookie();
@@ -404,7 +411,7 @@ impl DynamicsView {
         }
         self.mark_changed(cx);
         if let PostUpdate::Delete = update {
-            self.body.retain_posts(|post| post.id != id);
+            self.retain_posts(|post| post.id != id);
             if let Body::Post(target, post, discussion) = &mut self.body
                 && (*target == DetailTarget::Dynamic(id)
                     || matches!(post, Load::Ready(post) if post.id == id))
@@ -415,7 +422,7 @@ impl DynamicsView {
             }
             return;
         }
-        self.body.update_post(id, |post| match update {
+        self.update_post(id, |post| match update {
             PostUpdate::Like(liked) if post.stats.liked != liked => {
                 let stats = post.stats_mut();
                 stats.liked = liked;
@@ -475,7 +482,7 @@ impl DynamicsView {
                         api.feed_actions().block_creator(&writer.cookie, writer.csrf()?, author)
                     },
                     move |view, (), window, cx| {
-                        view.body.retain_posts(|post| {
+                        view.retain_posts(|post| {
                             post.author.as_ref().is_none_or(|person| person.id != author)
                         });
                         view.mark_changed(cx);

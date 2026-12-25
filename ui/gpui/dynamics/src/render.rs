@@ -317,7 +317,9 @@ impl DynamicsView {
         } else if let Some(grid) = self.feed_grid() {
             grid.width - card_inset
         } else {
-            let inset = if matches!(self.body, Body::Feed(_)) {
+            let inset = if self.panel.is_some() {
+                0.
+            } else if matches!(self.body, Body::Feed(_)) {
                 2. * ReadingPage::FEED_PADDING * self.scale
             } else if self.space.is_some() {
                 card_inset

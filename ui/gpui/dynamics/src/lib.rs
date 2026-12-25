@@ -1477,8 +1477,30 @@ impl DynamicsView {
         cx.notify();
     }
 
+    fn update_post(&mut self, id: DynamicId, mut update: impl FnMut(&mut PostSnapshot)) {
+        self.body.update_post(id, &mut update);
+        if let Some(Panel::Folded(Load::Ready(posts))) = &mut self.panel {
+            for post in posts {
+                if post.id == id {
+                    update(post);
+                }
+            }
+        }
+    }
+
+    fn retain_posts(&mut self, mut keep: impl FnMut(&Post) -> bool) {
+        self.body.retain_posts(&mut keep);
+        if let Some(Panel::Folded(Load::Ready(posts))) = &mut self.panel {
+            posts.retain(|post| keep(post));
+        }
+    }
+
     fn close_panel(&mut self) {
         self.panel_request.take();
-        self.panel.take();
+        if matches!(self.panel.take(), Some(Panel::Folded(_)))
+            && !matches!(self.body, Body::Post(..))
+        {
+            self.comments = None;
+        }
     }
 }

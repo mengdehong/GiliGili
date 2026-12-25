@@ -92,30 +92,22 @@ impl DynamicsView {
                     ui::notice(self.palette, "无法加载折叠动态", Some(&error.to_string()))
                 }
                 Load::Ready(items) => {
-                    let mut visible = items.iter().filter(|post| self.allows_post(post)).peekable();
-                    if visible.peek().is_none() {
+                    let visible: Vec<_> = items
+                        .iter()
+                        .filter(|post| self.allows_post(post))
+                        .collect();
+                    if visible.is_empty() {
                         return ui::notice(self.palette, "暂无动态", None);
                     }
-                    div().flex().flex_col().gap_3().children(visible.map(|post| {
-                        let id = post.id;
-                        self.section()
-                            .child(heading(
-                                post.author
-                                    .as_ref()
-                                    .map_or_else(|| "动态".into(), |author| author.name.clone()),
-                            ))
-                            .child(self.post_content(post.content(), false, self.reading_width(), cx))
-                            .child(
-                                Button::new(format!("dynamic-folded-detail-{}", id.0))
-                                    .ghost()
-                                    .label("详情")
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(DynamicsEvent::Open(Screen::Post(
-                                            DetailTarget::Dynamic(id),
-                                        )))
-                                    })),
-                            )
-                    }))
+                    let last = visible.len() - 1;
+                    div()
+                        .flex()
+                        .flex_col()
+                        .children(visible.into_iter().enumerate().map(|(index, post)| {
+                            self.post_card(post, false, cx).when(index < last, |card| {
+                                card.border_b_1().border_color(self.palette.panel_border())
+                            })
+                        }))
                 }
             },
             Panel::Report { reason, details, .. } => self
