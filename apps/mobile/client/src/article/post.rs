@@ -206,7 +206,17 @@ pub(super) fn document(
         .map(|subject| Topic::main(subject, identity));
     let published = (!post.published.is_empty()).then(|| std::mem::take(&mut post.published));
     let comments = Some(post.stats.comments);
-    let likes = Some(post.stats.likes);
+    let interactions = Interactions {
+        identity,
+        dynamic: Some(post.id),
+        source: None,
+        likes: Some(app_core::article::Toggle {
+            active: post.stats.liked,
+            count: Some(post.stats.likes),
+        }),
+        favorites: None,
+    }
+    .into();
     let mut parts = Parts::default();
     parts.append(post, 0)?;
     let body = parts.finish()?;
@@ -216,7 +226,7 @@ pub(super) fn document(
         author,
         published,
         comments,
-        likes,
+        interactions,
         topic,
         body,
     })
@@ -506,7 +516,7 @@ mod tests {
             author: None,
             published: None,
             topic: None,
-            likes: None,
+            interactions: Default::default(),
             comments: None,
             body: Body::default(),
         })

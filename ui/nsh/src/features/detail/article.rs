@@ -2,6 +2,7 @@
 //! screens, discussion and the document have independent scroll positions.
 use app_core::article::TextKind;
 use mobile_client::article::{self as service, Block, Document, Run};
+use mobile_client::catalog::engagement;
 use nsh_core::ResizeMode;
 
 use super::*;
@@ -33,14 +34,20 @@ enum Focus {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Menu {
+    Unfollow,
     Scale,
     Contents,
 }
 
 #[derive(Clone, Copy)]
 enum Entry {
+    Cancel,
+    Unfollow,
     Scale(usize),
     Author,
+    Copy,
+    Web,
+    Post,
     Section(usize),
     Link(usize),
     Pictures,
@@ -73,6 +80,15 @@ fn visible_media(blocks: &[Block], first: usize, last: usize) -> Option<Inline> 
 
 const ZOOM: [f32; 5] = [0.88, 1., 1.13, 1.28, 1.5];
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Relation {
+    Hidden,
+    Guest,
+    Loading,
+    Failed,
+    Ready(engagement::Follow),
+}
+
 #[derive(Clone, Copy)]
 struct Reader {
     shell: Shell,
@@ -89,6 +105,10 @@ struct Reader {
     picker: Picker,
     menu: Signal<Option<Menu>>,
     entries: Stored<Vec<Entry>>,
+    working: Signal<bool>,
+    following: Signal<Relation>,
+    follow_read: Task,
+    feedback: Signal<String>,
     links: rich::Links,
     comments: Signal<bool>,
     discussion: Discussion,
@@ -198,11 +218,24 @@ impl Reader {
             picker: Picker::for_shell(shell),
             menu: signal(None),
             entries: stored(vec![]),
+            working: signal(false),
+            following: signal(Relation::Hidden),
+            follow_read: Task::new(),
+            feedback: signal(String::new()),
             links,
             comments: signal(false),
             discussion: Discussion::new(shell, document.get().topic, links),
             panel: element_ref(),
         };
+        if shell.policy_untracked().is_tablet()
+            && shell.secure_storage
+            && document.get().author.is_some()
+        {
+            effect(move || {
+                shell.identity_epoch.get();
+                untracked(move || this.load_follow());
+            });
+        }
         if shell.incoming {
             nav.article_departure(move || this.location());
         }
@@ -266,6 +299,11 @@ impl Reader {
             entries.push(entry);
         };
         let title = match menu {
+            Menu::Unfollow => {
+                add(Entry::Cancel, "取消".into(), "", false);
+                add(Entry::Unfollow, "取消关注".into(), "", false);
+                "取消关注这位 UP 主？"
+            }
             Menu::Scale => {
                 for (i, scale) in ZOOM.iter().enumerate() {
                     add(
@@ -281,6 +319,15 @@ impl Reader {
                 add(Entry::Section(0), "回到开头".into(), "", false);
                 if let Some(author) = &doc.author {
                     add(Entry::Author, author.name.clone(), "作者主页", false);
+                }
+                if self.shell.policy_untracked().is_tablet() {
+                    if self.shell.clipboard {
+                        add(Entry::Copy, "复制链接".into(), "", false);
+                    }
+                    add(Entry::Web, "网页打开".into(), "", false);
+                    if doc.source.as_post() != doc.source {
+                        add(Entry::Post, "查看动态".into(), "", false);
+                    }
                 }
                 if !doc.body.images.is_empty() {
                     add(
@@ -315,7 +362,35 @@ impl Reader {
             return;
         };
         match entry {
+            Entry::Cancel => {}
+            Entry::Unfollow => {
+                if let Relation::Ready(status) = self.following.get_untracked()
+                    && status.following
+                {
+                    self.change_follow(status)
+                }
+            }
             Entry::Section(row) => self.go_to(row),
+            Entry::Post => self.follow(Target::Reading(self.document.get().source.as_post())),
+            Entry::Copy => {
+                let copy = set_clipboard_text(self.document.get().source.url().to_string());
+                spawn(async move {
+                    let message = match copy.await {
+                        ClipboardWrite::Written => "已复制链接",
+                        ClipboardWrite::Requested => "已请求复制链接",
+                        ClipboardWrite::Failed => "无法复制链接",
+                    };
+                    self.feedback.set(message.into());
+                });
+            }
+            Entry::Web => {
+                let url = self.document.get().source.url();
+                spawn(async move {
+                    if !open_url(url.to_string()).await {
+                        self.feedback.set("无法打开链接".into());
+                    }
+                });
+            }
             Entry::Author => {
                 if let Some(author) = &self.document.get().author {
                     self.follow(Target::Creator(author.id.into()));
@@ -515,7 +590,21 @@ impl Reader {
                         || false,
                         move || self.nav.pop(),
                     ))
-                    .child(label(doc.source.label(), font, MUTED).flex_1())
+                    .child(
+                        label(
+                            move || {
+                                let feedback = self.feedback.get();
+                                if feedback.is_empty() {
+                                    self.document.get().source.label().to_owned()
+                                } else {
+                                    feedback
+                                }
+                            },
+                            font,
+                            MUTED,
+                        )
+                        .flex_1(),
+                    )
                     .child(tool(1, "字号", "article-scale"))
                     .child(tool(2, "目录", "article-contents"))
                     .child(doc.topic.is_some().then(|| {
@@ -608,7 +697,7 @@ impl Reader {
             .child(
                 view()
                     .flex_1()
-                    .accessibility_elements_hidden(move || self.discussion.in_replies())
+                    .accessibility_elements_hidden(move || self.discussion.reading())
                     .child(
                         view()
                             .flex_row()
@@ -648,6 +737,7 @@ impl Reader {
                             )),
                     )
                     .child(self.discussion.view(
+                        self.panel,
                         |list| list.element_ref(&self.panel),
                         move |i| self.focus.get() == Focus::Discussion(i),
                         move |i| {
@@ -656,7 +746,7 @@ impl Reader {
                         },
                     )),
             )
-            .child(self.discussion.replies())
+            .child(self.discussion.replies(self.panel))
     }
 
     fn body(self) -> impl IntoElement {
@@ -699,6 +789,156 @@ impl Reader {
         })
     }
 
+    fn load_follow(self) {
+        let Some(uid) = self.document.get().author.as_ref().map(|a| a.id) else {
+            return;
+        };
+        self.following.set(Relation::Loading);
+        self.shell.load(
+            self.follow_read,
+            Priority::Interactive,
+            move |app| engagement::follow_status(app, uid),
+            move |result| {
+                self.following.set(match result {
+                    Ok(status) if status.actor == uid || status.blocked => Relation::Hidden,
+                    Ok(status) => Relation::Ready(status),
+                    Err(error) if error.needs_sign_in() => Relation::Guest,
+                    Err(_) => Relation::Failed,
+                });
+            },
+        );
+    }
+
+    fn change_follow(self, status: engagement::Follow) {
+        let client = self.shell.client.get();
+        let epoch = self.shell.identity_epoch.get_untracked();
+        self.following.set(Relation::Loading);
+        self.feedback.set(String::new());
+        Owner::detached().run(|| {
+            spawn(async move {
+                let result = client
+                    .write(move |app| {
+                        engagement::set_follow(app, status.actor, status.owner, !status.following)
+                    })
+                    .await;
+                if self.following.try_get().is_none()
+                    || self.shell.identity_epoch.try_get() != Some(epoch)
+                {
+                    return;
+                }
+                match result {
+                    Ok(updated) => self.following.set(Relation::Ready(updated)),
+                    Err(e) => {
+                        self.following.set(Relation::Failed);
+                        self.feedback.set(describe(&e));
+                    }
+                }
+            })
+        });
+    }
+
+    fn author_button(self) -> impl IntoElement {
+        use crate::kit::controls::{ButtonVariant, button};
+        when(
+            move || self.following.get() != Relation::Hidden,
+            move || {
+                button(
+                    self.shell.ui_ctx,
+                    None,
+                    move || match self.following.get() {
+                        Relation::Failed => "重查关注状态",
+                        Relation::Loading => "处理中…",
+                        Relation::Ready(s) if s.following => "已关注",
+                        _ => "＋ 关注",
+                    },
+                    ButtonVariant::Ghost,
+                    || false,
+                    move || !matches!(self.following.get(),Relation::Ready(s) if s.following),
+                    move || self.following.get() != Relation::Loading,
+                    move || {
+                        self.shell.note_touch_input();
+                        match self.following.get_untracked() {
+                            Relation::Ready(s) if s.following => self.open_menu(Menu::Unfollow),
+                            Relation::Ready(s) => self.change_follow(s),
+                            Relation::Guest => self.feedback.set("登录主账号后可关注".into()),
+                            Relation::Failed => self.load_follow(),
+                            _ => {}
+                        }
+                    },
+                )
+                .test_id("article-follow")
+            },
+        )
+    }
+
+    fn update(self, action: app_core::article::ArticleUpdate) {
+        if self.working.get_untracked() {
+            return;
+        }
+        self.feedback.set(String::new());
+        self.working.set(true);
+        let doc = self.document.get();
+        let client = self.shell.client.get();
+        let epoch = self.shell.identity_epoch.get_untracked();
+        Owner::detached().run(|| {
+            spawn(async move {
+                let result = client.write(move |app| doc.update(app, action)).await;
+                if self.working.try_get().is_some()
+                    && self.shell.identity_epoch.try_get() == Some(epoch)
+                {
+                    self.working.set(false);
+                    if let Err(error) = result {
+                        self.feedback.set(describe(&error));
+                    }
+                }
+            })
+        });
+    }
+
+    fn interactions(self) -> View {
+        let ctx = self.shell.ui_ctx;
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .child(dynamic(move || {
+                self.working.get();
+                self.document
+                    .get()
+                    .interaction_state()
+                    .actions()
+                    .map(|(action, stat)| {
+                        let (id, glyph, title) = match action {
+                            app_core::article::ArticleUpdate::Like(..) => (
+                                "article-like",
+                                THUMB,
+                                if stat.active { "已点赞" } else { "点赞" },
+                            ),
+                            app_core::article::ArticleUpdate::Favorite(..) => (
+                                "article-favorite",
+                                STAR,
+                                if stat.active { "已收藏" } else { "收藏" },
+                            ),
+                        };
+                        let title = stat
+                            .count
+                            .map_or_else(|| title.to_owned(), |n| format!("{title} {}", number(n)));
+                        crate::kit::controls::button(
+                            ctx,
+                            Some(glyph),
+                            title,
+                            crate::kit::controls::ButtonVariant::Ghost,
+                            || false,
+                            move || stat.active,
+                            move || !self.working.get(),
+                            move || self.update(action),
+                        )
+                        .test_id(id)
+                    })
+                    .collect::<Vec<_>>()
+            }))
+    }
+
     fn title(self) -> View {
         let doc = self.document.get();
         let tv = self.shell.tv;
@@ -706,7 +946,14 @@ impl Reader {
         if let Some(date) = &doc.published {
             info.push(date.to_owned());
         }
-        if let Some(likes) = doc.likes {
+        let tablet = self.shell.policy_untracked().is_tablet();
+        let interactions = doc.interaction_state();
+        if (!tablet
+            || !interactions
+                .actions()
+                .any(|(a, _)| matches!(a, app_core::article::ArticleUpdate::Like(..))))
+            && let Some(likes) = interactions.like_count()
+        {
             info.push(format!("{} 赞", number(likes)));
         }
         if let Some(comments) = doc.comments {
@@ -726,15 +973,27 @@ impl Reader {
             .child(doc.author.as_ref().map(|person| {
                 let uid = person.id;
                 view()
-                    .test_id("article-author")
                     .flex_row()
                     .items_center()
                     .h(px(if tv { 52. } else { 44. }))
-                    .role(AccessibilityRole::Button)
-                    .label(format!("作者  {}", person.name))
-                    .on_press(move || self.follow(Target::Creator(uid.into())))
-                    .child(label(person.name.clone(), if tv { 20. } else { 16. }, ACCENT).flex_1())
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .justify_center()
+                            .test_id("article-author")
+                            .role(AccessibilityRole::Button)
+                            .label(format!("作者  {}", person.name))
+                            .on_press(move || self.follow(Target::Creator(uid.into())))
+                            .child(
+                                label(person.name.clone(), if tv { 20. } else { 16. }, ACCENT)
+                                    .number_of_lines(1),
+                            ),
+                    )
+                    .child(tablet.then(|| self.author_button()))
             }))
+            .child(tablet.then(|| self.interactions()))
             .child((!info.is_empty()).then(|| {
                 text(info.join("  ·  "))
                     .text_color(MUTED)

@@ -91,6 +91,14 @@ impl Source {
         }
     }
 
+    pub fn url(self) -> Url {
+        match self.kind {
+            Kind::Article(source) => source.url(),
+            Kind::Post(DetailTarget::Dynamic(id)) => id.url(),
+            Kind::Post(DetailTarget::Album(id)) => id.url(),
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self.kind {
             Kind::Article(ArticleSource::Read(_)) => "专栏",
@@ -110,12 +118,42 @@ impl Source {
     }
 }
 
+#[derive(Default, Clone, Copy)]
+pub struct Interactions {
+    identity: Identity,
+    dynamic: Option<DynamicId>,
+    source: Option<ArticleSource>,
+    likes: Option<app_core::article::Toggle>,
+    favorites: Option<app_core::article::Toggle>,
+}
+
+impl Interactions {
+    pub fn like_count(self) -> Option<u64> {
+        self.likes.and_then(|t| t.count)
+    }
+
+    pub fn actions(
+        self,
+    ) -> impl Iterator<Item = (app_core::article::ArticleUpdate, app_core::article::Toggle)> {
+        use app_core::article::ArticleUpdate;
+        self.dynamic
+            .zip(self.likes)
+            .map(|(id, t)| (ArticleUpdate::Like(!t.active, id), t))
+            .into_iter()
+            .chain(
+                self.source
+                    .zip(self.favorites)
+                    .map(|(id, t)| (ArticleUpdate::Favorite(!t.active, id), t)),
+            )
+    }
+}
+
 pub struct Document {
     pub source: Source,
     pub title: String,
     pub author: Option<Person>,
     pub published: Option<String>,
-    pub likes: Option<u64>,
+    pub interactions: std::sync::Mutex<Interactions>,
     pub comments: Option<u64>,
     pub topic: Option<Topic>,
     pub body: Body,
@@ -149,6 +187,39 @@ pub use crate::rich::Picture as Image;
 pub struct Reference {
     pub label: String,
     pub target: Target,
+}
+
+impl Document {
+    pub fn interaction_state(&self) -> Interactions {
+        *self.interactions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn update(
+        &self,
+        app: &Application,
+        action: app_core::article::ArticleUpdate,
+    ) -> Result<(), RequestError> {
+        let current = self.interaction_state();
+        let (session, buvid) = app.selected_session(Purpose::Main)?;
+        let session = session.ok_or_else(|| RequestError::SignIn("登录主账号后可互动".into()))?;
+        if current.identity != Identity::Saved(session.account().mid)
+            || !current.actions().any(|(update, _)| update == action)
+        {
+            return Err(RequestError::Unavailable(
+                "账号或互动状态已变化，请重新打开内容".into(),
+            ));
+        }
+        action.submit(app, &session, &session.cookie_header(buvid.as_ref()))?;
+        let mut state = self.interactions.lock().unwrap_or_else(|e| e.into_inner());
+        let stat = match action {
+            app_core::article::ArticleUpdate::Like(..) => &mut state.likes,
+            app_core::article::ArticleUpdate::Favorite(..) => &mut state.favorites,
+        };
+        if let Some(toggle) = stat {
+            toggle.toggle();
+        }
+        Ok(())
+    }
 }
 
 pub fn read(app: &Application, source: Source) -> Result<Arc<Document>, RequestError> {
@@ -185,7 +256,14 @@ pub fn read_filtered(
         author: article.author,
         published: article.published,
         comments: article.comments,
-        likes: article.likes.and_then(|t| t.count),
+        interactions: Interactions {
+            identity,
+            dynamic: article.dynamic,
+            source: Some(article.source),
+            likes: article.likes,
+            favorites: article.favorites,
+        }
+        .into(),
         topic,
         body,
     }))

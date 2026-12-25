@@ -71,7 +71,7 @@ fn Fixture() -> impl IntoElement {
                 avatar: None,
             }),
             published: None,
-            likes: None,
+            interactions: Default::default(),
             comments: None,
             topic: None,
             body,
