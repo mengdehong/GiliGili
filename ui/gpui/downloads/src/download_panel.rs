@@ -588,6 +588,7 @@ impl NativeComponent for Search {
 }
 
 struct Host {
+    transport: Arc<dyn nsh_core::image::loader::Transport>,
     app: Entity<AppView>,
     scene: Scene,
 }
@@ -600,44 +601,25 @@ struct Scene {
     scale: f32,
 }
 
-pub(crate) mod content {
+mod content {
     use nsh_core::prelude::*;
-    use ui_nsh_widgets::{
-        downloads,
-        library_list::desktop_style,
-        tokens::{UiPalette, provide_palette},
-    };
+    use ui_nsh_widgets::downloads;
     use super::Scene;
-
-    pub(crate) fn theme(p: super::Palette) {
-        provide_palette(computed(move || UiPalette {
-            surface: rgb(p.surface),
-            popover: rgb(p.popover),
-            ink: rgb(p.ink),
-            muted: rgb(p.muted),
-            border: rgb(p.border),
-            hover: rgb(p.hover),
-            selection: rgb(p.selection),
-            accent: rgb(p.accent),
-            ..Default::default()
-        }));
-    }
 
     #[component]
     pub(super) fn Panel() -> impl IntoElement {
         let Some(scene) = engine_context::<Scene>() else {
             return view();
         };
-        let p = scene.palette;
         let scale = scene.scale;
-        theme(p);
+        let style = ui_kit::ui::nsh_host::provide_desktop_theme();
         let source = scene.model.clone();
         let read = move || source.lock().unwrap_or_else(|err| err.into_inner()).clone();
         let state = signal(read());
         on_host_event("picker", move |_| state.set(read()));
         let events = stored(scene.events.clone());
         downloads::picker(
-            computed(move || desktop_style(scale)),
+            style,
             state,
             move || {
                 view()
@@ -656,8 +638,10 @@ impl Render for DownloadPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::current(window, cx);
         let scale = cx.global::<ui_core::services::CurrentSettings>().0.scale();
+        let transport = ui::nsh_host::desktop_image_transport(cx);
         let model = self.model();
         if let Some(host) = &self.host
+            && Arc::ptr_eq(&host.transport, &transport)
             && host.scene.palette == palette
             && host.scene.scale == scale
         {
@@ -690,14 +674,15 @@ impl Render for DownloadPanel {
                 context: nsh_core::element::EngineContext::default().with(scene.clone()),
                 ..Default::default()
             };
-            let app = AppView::new(options, window, cx)
+            let app = ui::nsh_host::DesktopTheme::new(palette, scale)
+                .view(options, window, cx)
                 .fit_content_height(window)
                 .overflow_visible();
             app.register_component("episode-search", Rc::new(move |_| Box::new(Search(query.clone()))));
             app.load(nsh_platform_gpui::App::Rust(Root::of::<content::Panel>()));
             app
         });
-        self.host = Some(Host { app: app.clone(), scene });
+        self.host = Some(Host { app: app.clone(), scene, transport });
         app
     }
 }

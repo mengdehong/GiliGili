@@ -140,6 +140,7 @@ impl FavoritesView {
             back,
             switch.is_some(),
             search,
+            !selecting,
             panel.is_some(),
             self.work.is_none(),
         );
@@ -152,8 +153,11 @@ impl FavoritesView {
                     div().into_any_element()
                 },
                 self.resource_order(cx).into_any_element(),
-                self.playback_control(resources.filter(|_| !selecting), cx)
-                    .into_any_element(),
+                if selecting {
+                    div().into_any_element()
+                } else {
+                    self.playback_control(resources, cx).into_any_element()
+                },
                 self.folder_menu(resources, cx).into_any_element(),
             ]);
         }
@@ -163,7 +167,7 @@ impl FavoritesView {
             data,
             &self.events,
             slots,
-            |(label, count, back, switch, search, panel, enabled), ctx, s, tx| {
+            |(label, count, back, switch, search, playback, panel, enabled), ctx, s, tx| {
                 use nsh_core::prelude::*;
                 use ui::nsh_host::slot;
                 let enabled = *enabled;
@@ -194,9 +198,9 @@ impl FavoritesView {
                 let native = |i, w: f32| slot(i).w(px(w * s)).h(px(34. * s));
                 widgets::toolbar(
                     title,
-                    view().child(search.then(|| native(1, 195.))),
+                    search.then(|| native(1, 195.)),
                     native(2, 122.),
-                    native(3, 120.),
+                    playback.then(|| native(3, 110.)),
                     native(4, 34.),
                 )
             },
@@ -381,7 +385,7 @@ impl FavoritesView {
             slots,
             |&(selection, owned, folder), ctx, s, tx| {
                 use nsh_core::prelude::*;
-                let actions = view().flex_row().children(
+                let actions = view().flex_row().gap(px(5. * s)).children(
                     (0..if owned { 2 } else { 1 })
                         .map(|i| ui::nsh_host::slot(i).w(px(104. * s)).h(px(32. * s))),
                 );

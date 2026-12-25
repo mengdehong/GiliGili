@@ -13,7 +13,7 @@ use gpui_kit::{
     px,
 };
 use std::{
-    sync::Arc,
+    sync::{Arc, Mutex},
     cell::RefCell,
     rc::Rc,
     time::{Duration, Instant},
@@ -36,7 +36,8 @@ pub fn style() -> ns::Memo<ControlStyle> {
 type Handler<E> = Box<dyn Fn(E, &mut Window, &mut App)>;
 
 struct Listener<M, E> {
-    model: Arc<M>,
+    model: Arc<Mutex<Arc<M>>>,
+    font: gpui_kit::gpui::Font,
     app: gpui_kit::Entity<AppView>,
     theme: nsh_host::DesktopTheme,
     density: f32,
@@ -46,6 +47,7 @@ struct Listener<M, E> {
     _task: Task<()>,
 }
 
+type Build<M, E> = Box<dyn Fn(ns::Signal<Arc<M>>, Sender<E>) -> ns::View + Send + Sync>;
 struct Controls(Box<dyn Fn() -> ns::View + Send + Sync>);
 
 #[ns::component]
@@ -60,7 +62,7 @@ struct Actions<M: PartialEq + Send + Sync + 'static, E: Send + 'static> {
     id: ElementId,
     palette: Palette,
     state: M,
-    build: fn(&M, Sender<E>) -> ns::View,
+    build: Build<M, E>,
     handle: Handler<E>,
 }
 impl<M: PartialEq + Send + Sync + 'static, E: Send + 'static> RenderOnce for Actions<M, E> {
@@ -68,23 +70,44 @@ impl<M: PartialEq + Send + Sync + 'static, E: Send + 'static> RenderOnce for Act
         let scale = ui_kit::ui::scale(window);
         let density = window.scale_factor();
         let transport = nsh_host::desktop_image_transport(cx);
+        let font = window.text_style().font();
+        let next = Arc::new(self.state);
         window.with_global_id(self.id, |id, window| {
             window.with_element_state(id, |last: Option<Listener<M, E>>, window| {
-                let listener = if let Some(last) = last.filter(|m| {
-                    *m.model == self.state
-                        && m.scale == scale
-                        && m.density == density
-                        && Arc::ptr_eq(&m.transport, &transport)
-                        && m.theme.sync(&m.app, self.palette, scale, cx).is_ok()
-                }) {
+                let listener = if let Some(last) = last
+                    .filter(|m| {
+                        m.font == font
+                            && m.scale == scale
+                            && m.density == density
+                            && Arc::ptr_eq(&m.transport, &transport)
+                            && m.theme.sync(&m.app, self.palette, scale, cx).is_ok()
+                    })
+                    .filter(|m| {
+                        let mut model = m.model.lock().unwrap_or_else(|e| e.into_inner());
+                        if *model == next {
+                            return true;
+                        }
+                        *model = next.clone();
+                        drop(model);
+                        m.app
+                            .read(cx)
+                            .send_host_event_now("actions", nsh_core::JsonValue::Null)
+                            .is_ok()
+                    }) {
                     *last.handler.borrow_mut() = self.handle;
                     last
                 } else {
                     let (send, recv) = async_channel::bounded(32);
                     let theme = nsh_host::DesktopTheme::new(self.palette, scale);
-                    let model = Arc::new(self.state);
+                    let model = Arc::new(Mutex::new(next));
                     let data = model.clone();
-                    let controls = Controls(Box::new(move || (self.build)(&data, send.clone())));
+                    let controls = Controls(Box::new(move || {
+                        let data = data.clone();
+                        let read = move || data.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        let state = ns::signal(read());
+                        ns::on_host_event("actions", move |_| state.set(read()));
+                        (self.build)(state, send.clone())
+                    }));
                     let app = cx.new(|cx| {
                         let options = AppOptions {
                             context: nsh_core::element::EngineContext::default().with(controls),
@@ -108,6 +131,7 @@ impl<M: PartialEq + Send + Sync + 'static, E: Send + 'static> RenderOnce for Act
                     });
                     Listener {
                         model,
+                        font,
                         app,
                         theme,
                         scale,
@@ -134,7 +158,12 @@ pub fn actions<M: PartialEq + Send + Sync + 'static, E: Send + 'static>(
         id: id.into(),
         palette,
         state,
-        build,
+        build: Box::new(move |state, send| {
+            use nsh_core::prelude::*;
+            view()
+                .w_full()
+                .child(dynamic(move || build(&state.get(), send.clone())))
+        }),
         handle: Box::new(handle),
     }
     .into_any_element()
@@ -154,46 +183,74 @@ pub fn tabs(
     selected: Option<usize>,
     select: impl Fn(usize, bool, &mut Window, &mut App) + 'static,
 ) -> gpui_kit::Div {
+    tab_strip(id, palette, labels, selected, false, select)
+}
+
+pub fn underlined_tabs(
+    id: &'static str,
+    palette: Palette,
+    labels: impl IntoIterator<Item = impl Into<String>>,
+    selected: Option<usize>,
+    select: impl Fn(usize, bool, &mut Window, &mut App) + 'static,
+) -> gpui_kit::Div {
+    tab_strip(id, palette, labels, selected, true, select)
+}
+
+fn tab_strip(
+    id: &'static str,
+    palette: Palette,
+    labels: impl IntoIterator<Item = impl Into<String>>,
+    selected: Option<usize>,
+    underline: bool,
+    select: impl Fn(usize, bool, &mut Window, &mut App) + 'static,
+) -> gpui_kit::Div {
     let state = Tabs {
         id,
         labels: labels.into_iter().map(Into::into).collect(),
         selected,
     };
-    div().w_full().min_w_0().h(ui::browse::CONTROL_HEIGHT).child(actions(
-        id,
+    div().w_full().min_w_0().h(ui::browse::CONTROL_HEIGHT).child(Actions {
+        id: id.into(),
         palette,
         state,
-        |tabs, send| {
+        build: Box::new(move |state: ns::Signal<Arc<Tabs>>, send: Sender<(usize, bool)>| {
             use nsh_core::prelude::*;
             let ctx = style();
             let previous = stored(None::<(usize, Instant)>);
-            let row = view().flex_row().gap(px(2.)).items_center().children(
-                tabs.labels.iter().enumerate().map(|(index, label)| {
-                    let send = send.clone();
-                    browse::tab(
-                        ctx,
-                        &format!("{}-{index}", tabs.id),
-                        label.clone(),
-                        Some(index) == tabs.selected,
-                        || false,
-                        move || {
-                            let now = Instant::now();
-                            let twice = previous.get().is_some_and(|(i, t)| {
-                                i == index && now.duration_since(t) < Duration::from_millis(450)
-                            });
-                            previous.replace((!twice).then_some((index, now)));
-                            let _ = send.try_send((index, twice));
-                        },
-                    )
-                }),
-            );
-            view()
-                .w_full()
-                .h(move || px(ctx.get().scale.tab_height))
-                .child(scroll().horizontal().scrollbar(false).w_full().child(row))
-        },
-        move |(index, twice), window, cx| select(index, twice, window, cx),
-    ))
+            let row = dynamic(move || {
+                let tabs = state.get();
+                view().flex_row().gap(px(2.)).items_center().children(
+                    tabs.labels.iter().enumerate().map(|(index, label)| {
+                        let send = send.clone();
+                        browse::tab_with_indicator(
+                            ctx,
+                            &format!("{}-{index}", tabs.id),
+                            label.clone(),
+                            Some(index) == tabs.selected,
+                            underline,
+                            || false,
+                            move || {
+                                let now = Instant::now();
+                                let twice = previous.get().is_some_and(|(i, t)| {
+                                    i == index && now.duration_since(t) < Duration::from_millis(450)
+                                });
+                                previous.replace((!twice).then_some((index, now)));
+                                let _ = send.try_send((index, twice));
+                            },
+                        )
+                    }),
+                )
+            });
+            view().w_full().h(move || px(ctx.get().scale.tab_height)).child(
+                scroll()
+                    .horizontal()
+                    .scrollbar(false)
+                    .w_full()
+                    .child(view().flex_row().child(row)),
+            )
+        }),
+        handle: Box::new(move |(index, twice), window, cx| select(index, twice, window, cx)),
+    })
 }
 
 #[derive(PartialEq)]
@@ -248,6 +305,7 @@ pub fn filter(
         .p_0()
         .h(ui_kit::ui::browse::CONTROL_HEIGHT)
         .accessibility_label(label)
+        .when(model.sort, |button| button.icon(IconName::ArrowUpDown))
         .child(div().w(ui_kit::ui::rem(width)).child(Surface {
             id: "trigger".into(),
             palette,
@@ -460,7 +518,7 @@ impl SearchView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{Render, TestAppContext, TestDispatcher, point};
+    use gpui_kit::{Render, TestAppContext, TestDispatcher};
     struct Page(Option<usize>);
     impl Render for Page {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -483,13 +541,43 @@ mod tests {
     fn desktop_tabs_route_clicks_after_rerender() {
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         app.update(gpui_kit::init);
+        let mounts = Rc::new(RefCell::new(Vec::new()));
+        let seen = mounts.clone();
+        let _observe = app.update(|cx| {
+            cx.observe_new::<AppView>(move |_, _, cx| seen.borrow_mut().push(cx.weak_entity()))
+        });
         let (entity, cx) = app.add_window_view(|_, _| Page(None));
-        for (x, index) in [(12., 0), (54., 1)] {
-            cx.run_until_parked();
+        for index in 0..2 {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let center = loop {
+                cx.run_until_parked();
+                let center = cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    let mut center = None;
+                    if let Some(app) = mounts.borrow().last().and_then(|app| app.upgrade()) {
+                        app.read(cx).visit_element_bounds(|id, bounds| {
+                            if id == format!("categories-{index}") && !bounds.is_empty() {
+                                center = Some(bounds.center());
+                            }
+                        });
+                    }
+                    center
+                });
+                if let Some(center) = center {
+                    break center;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            };
+            cx.simulate_click(center, Default::default());
+            while entity.update(cx, |page, _| page.0) != Some(index) {
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                assert!(Instant::now() < deadline, "tab {index} at {center:?}");
+                std::thread::yield_now();
+            }
             cx.update(|window, cx| window.draw(cx).clear(cx));
-            cx.simulate_click(point(px(x), px(12.)), Default::default());
-            cx.run_until_parked();
-            entity.update(cx, |page, _| assert_eq!(page.0, Some(index)));
+            assert_eq!(mounts.borrow().len(), 1);
         }
     }
 }

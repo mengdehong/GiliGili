@@ -216,3 +216,41 @@ fn profile_distinguishes_missing_counts_from_zero() {
         "0 粉丝   ·   15 获赞   ·   签名"
     );
 }
+
+#[test]
+fn live_metadata_separates_only_present_fields() -> Result<(), &'static str> {
+    #[component]
+    fn Rooms() -> impl IntoElement {
+        view()
+            .size_full()
+            .children([Some("燕云十六声"), None].map(|area| {
+                browse::LiveCard {
+                    title: "直播间".into(),
+                    streamer: Some("哦呼w".into()),
+                    area: area.map(str::to_owned),
+                    status: Some(true),
+                    audience: None,
+                    scale: 1.,
+                    height: 100.,
+                    title_size: 14.,
+                    title_line: 20.,
+                    artwork_opacity: 1.,
+                    text_opacity: 1.,
+                }
+                .view(view())
+            }))
+    }
+    let mut core = Core::new(
+        ApproxTextEngine,
+        Size {
+            width: px(360.),
+            height: px(480.),
+        },
+    );
+    core.mount_root(&Root::of::<Rooms>());
+    let batch = core.commit().ok_or("no frame")?;
+    assert!(contains(&batch, "哦呼w · 燕云十六声"));
+    assert!(contains(&batch, "哦呼w"));
+    assert!(contains(&batch, "直播中"));
+    Ok(())
+}

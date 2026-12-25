@@ -232,24 +232,6 @@ impl SearchFilters {
         Self::TAB_WIDTH + rems(controls + reset) + date
     }
 
-    fn video_order() -> Option<usize> {
-        FILTERS
-            .iter()
-            .position(|(group, control, _)| *group == Category::All && matches!(control, Control::Sort))
-    }
-
-    pub(super) fn video_sorted(&self) -> bool {
-        Self::video_order().is_some_and(|index| self.selected[index] != Default)
-    }
-
-    pub(super) fn videos(&mut self) {
-        if let Some(index) = Self::video_order()
-            && self.selected[index] == Default
-        {
-            self.selected[index] = Sort(ContentSort::Views);
-        }
-    }
-
     pub(super) fn reset(&mut self, category: Category, window: &mut Window, cx: &mut App) {
         for ((group, _, choices), choice) in FILTERS.iter().zip(&mut self.selected) {
             if *group == category {
@@ -400,15 +382,18 @@ impl SearchView {
         let tabs = super::host::tabs(
             "search-category-tabs",
             self.palette,
-            super::RESULT_TABS.map(|tab| tab.label(Category::label)),
-            super::RESULT_TABS.iter().position(|tab| *tab == self.result_tab()),
-            move |index, twice, window, cx| {
-                if let Some(&tab) = super::RESULT_TABS.get(index) {
+            Category::ALL.map(|category| match category {
+                Category::Live => "直播间",
+                _ => category.label(),
+            }),
+            Category::ALL.iter().position(|tab| *tab == self.category),
+            move |index, twice, _, cx| {
+                if let Some(&tab) = Category::ALL.get(index) {
                     let _ = owner.update(cx, |view, cx| {
-                        if twice && view.result_tab() == tab {
+                        if twice && view.category == tab {
                             view.scroll_to_top(cx)
                         } else {
-                            view.select_result_tab(tab, window, cx)
+                            view.select_category(tab, cx)
                         }
                     });
                 }

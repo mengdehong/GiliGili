@@ -9,7 +9,7 @@ use ui_core::{
     accounts::{AccountChanges, VideoIdentity},
     network::{ReadExecutor, Priority},
 };
-use ui_nsh_widgets::mine::{self as widgets, Entry, Preview, Shortcut};
+use ui_nsh_widgets::mine::{self as widgets, Entry, Preview};
 use ui_library::{
     relations_view::{host, OwnRelationsTab},
     favorites_view::{Location, DetailOrigin},
@@ -45,7 +45,6 @@ struct Shelves {
     reads: Vec<Task<()>>,
 }
 enum Action {
-    Shortcut(Shortcut),
     Entry(u64, Entry),
     Login,
 }
@@ -207,13 +206,10 @@ impl MainView {
         match event {
             Action::Entry(revision, _) if AccountChanges::revision(cx, Purpose::Main) != revision => (),
             Action::Login => crate::account_view::open_guest_login(Purpose::Main, window, cx),
-            Action::Shortcut(Shortcut::Blacklist) => {
-                self.open_page(Page::Mine(MineTab::Blacklist), window, cx)
-            }
-            Action::Shortcut(Shortcut::Favorites) | Action::Entry(_, Entry::AllFolders) => {
+            Action::Entry(_, Entry::AllFolders) => {
                 self.open_page(Page::Mine(MineTab::Library(Library::Favorites)), window, cx)
             }
-            Action::Shortcut(Shortcut::Following) | Action::Entry(_, Entry::AllFollowing) => {
+            Action::Entry(_, Entry::AllFollowing) => {
                 self.open_mine_connections(OwnRelationsTab::Following, window, cx)
             }
             Action::Entry(_, Entry::Folder(id)) => {
@@ -341,17 +337,6 @@ impl MainView {
             (ui::notice(palette, "正在读取主账号…", None), None)
         };
         body = body.child(header);
-        if !guest {
-            body = body.child(host::panel(
-                "mine-shortcuts",
-                palette,
-                (),
-                &media.actions,
-                vec![],
-                |_, ctx, _, tx| widgets::shortcuts(ctx, move |a| tx.send(Action::Shortcut(a))),
-            ));
-        }
-
         for list in [Some(&media.history), (!guest).then_some(&media.later)]
             .into_iter()
             .flatten()

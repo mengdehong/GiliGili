@@ -124,16 +124,18 @@ impl RelationsView {
             Read::Ready(status) if !status.relationship.blocked() => Some(status.relationship.follows()),
             _ => None,
         };
-        Some(div().w(ui::rem(190.)).child(host::panel(
+        let width = if follow.is_some() { 172. } else { 72. };
+        Some(div().w(ui::rem(width)).child(host::panel(
             "profile-controls",
             self.palette,
             (self.uid, follow, self.editing),
             &self.events,
             vec![],
-            |&(uid, follow, busy), ctx, _, tx| {
+            |&(uid, follow, busy), ctx, scale, tx| {
                 use nsh_core::prelude::*;
                 view()
                     .flex_row()
+                    .gap(px(4. * scale))
                     .child(follow.map(|follow| {
                         widgets::follow_button(
                             ctx,

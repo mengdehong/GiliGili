@@ -137,7 +137,8 @@ impl MainView {
                     .map(|i| weekly.issues[i].number);
                     let owner = cx.weak_entity();
                     let visit = Rc::downgrade(page);
-                    div().w(px(30.)).flex_none().child(ui_search::host::actions(
+                    let width = px(30. * self.settings.scale());
+                    div().w(width).flex_none().child(ui_search::host::actions(
                         id,
                         palette,
                         (newer, number),

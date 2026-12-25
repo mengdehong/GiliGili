@@ -15,6 +15,18 @@ pub fn tab(
     focused: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> View {
+    tab_with_indicator(ctx, id, label, active, false, focused, press)
+}
+
+pub fn tab_with_indicator(
+    ctx: Memo<impl ControlContext>,
+    id: &str,
+    label: impl Into<SharedString>,
+    active: bool,
+    underline: bool,
+    focused: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
     let label = label.into();
     let target = element_ref();
     let reveal = move || {
@@ -43,7 +55,9 @@ pub fn tab(
         .label(label.clone())
         .accessibility_state(move || controls::selection(active))
         .px(move || {
-            px(if ctx.get().controls().layout == ControlLayout::Tv {
+            px(if underline {
+                10.
+            } else if ctx.get().controls().layout == ControlLayout::Tv {
                 9.
             } else {
                 6.
@@ -71,7 +85,23 @@ pub fn tab(
                     FontWeight::NORMAL
                 }),
         );
-    focus_chrome(base, ctx, focused, move || active, tokens::radius::SM)
+    focus_chrome(
+        base,
+        ctx,
+        focused,
+        move || active && !underline,
+        tokens::radius::SM,
+    )
+    .child((underline && active).then(|| {
+        view()
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .h(px(2.))
+            .bg(tokens::ACCENT)
+            .pointer_events(PointerEvents::None)
+    }))
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -142,13 +172,11 @@ pub fn week_step(
             icons::BACK
         },
         if newer { "下一期" } else { "上一期" },
-        Some(
-            if ctx.get_untracked().controls().layout == ControlLayout::Tv {
-                40.
-            } else {
-                30.
-            },
-        ),
+        Some(match ctx.get_untracked().controls() {
+            style if style.layout == ControlLayout::Tv => 40.,
+            style if style.layout == ControlLayout::Desktop => 30. * style.typography.body / 14.,
+            _ => 30.,
+        }),
         focused,
         || false,
         move || enabled,
@@ -175,12 +203,14 @@ pub fn heading(
             ctx,
             None,
             action,
-            ButtonVariant::Ghost,
+            ButtonVariant::Subtle,
             focused,
             || false,
             || true,
             press,
         )
+        .gap(px(3.))
+        .child(icon(icons::CHEVRON_RIGHT, 12., || tokens::MUTED.rgba()))
         .test_id(id),
         4.,
     )
@@ -234,17 +264,26 @@ impl LiveCard {
                 .px(px(5. * scale))
                 .py(px(2. * scale))
                 .rounded(px(4. * scale))
-                .bg(if live {
-                    tokens::status::DANGER.rgba()
-                } else {
-                    rgb(0x151719).opacity(0.82)
-                })
+                .flex_row()
+                .items_center()
+                .gap(px(4. * scale))
+                .bg(rgb(0x151719).opacity(0.82))
+                .child(live.then(|| {
+                    view()
+                        .size(px(6. * scale))
+                        .rounded(px(3. * scale))
+                        .bg(tokens::status::DANGER)
+                }))
                 .opacity(self.artwork_opacity)
                 .pointer_events(PointerEvents::None)
                 .child(
                     text(s)
                         .number_of_lines(1)
-                        .text_color(rgb(0xffffff))
+                        .text_color(if live {
+                            tokens::status::DANGER.rgba()
+                        } else {
+                            rgb(0xffffff)
+                        })
                         .text_size(px(11. * scale)),
                 )
         };
@@ -268,19 +307,22 @@ impl LiveCard {
             .gap(px(5. * scale))
             .h(px(28. * scale))
             .pr(px(24. * scale))
-            .children(self.streamer.clone().map(|s| {
-                text(s)
-                    .min_w_0()
-                    .flex_shrink(1.)
-                    .number_of_lines(1)
-                    .text_color(tokens::MUTED)
-                    .text_size(px(12. * scale))
-            }))
-            .children(self.area.clone().map(|s| {
-                crate::UserCard::badge(s, tokens::MUTED, scale, 1.)
-                    .max_w(relative(0.6))
-                    .overflow_hidden()
-            }));
+            .child(
+                text(
+                    self.streamer
+                        .iter()
+                        .chain(self.area.iter())
+                        .map(String::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                )
+                .min_w_0()
+                .flex_shrink(1.)
+                .number_of_lines(1)
+                .text_color(tokens::MUTED)
+                .text_size(px(12. * scale)),
+            );
         VideoCard::content(
             self.title.clone(),
             cover,
