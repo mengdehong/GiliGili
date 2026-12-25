@@ -1384,7 +1384,7 @@ impl Browser {
         } else {
             match route {
                 Browse::Search(q) => {
-                    if let Some(index) = swipe.index(&filters::CATEGORIES, q.category) {
+                    if let Some(index) = swipe.index(&filters::CATEGORIES, filters::tab(&q)) {
                         filters::select(self, q, index);
                     }
                 }
@@ -1857,10 +1857,9 @@ impl Browser {
         let is_search_results =
             self.shell.family == UiFamily::Phone && matches!(route, Browse::Search(_));
         let filter = match &route {
-            Browse::Search(query) => Some((
-                filters::index(query.category),
-                filters::last(ctx, query.category),
-            )),
+            Browse::Search(query) => {
+                Some((filters::index(query), filters::last(ctx, query.category)))
+            }
             Browse::Creator(q) if q.mine => Some(self.space.controls(self, q)),
             Browse::Creator(q) => Some(self.creator.controls(self, q.at.shelf)),
             Browse::Social(_)
@@ -2514,8 +2513,24 @@ impl Browser {
         let ctx = self.shell.ui_ctx;
         let focused = move || self.focused(Focus::Card(0));
         let geo = self.geometry;
-        let items = list(
+        let items = ui_nsh_widgets::browse::grid(
+            self.list,
+            move || {
+                let g = geo.get();
+                ui_nsh_widgets::browse::Grid {
+                    columns: g.columns as u32,
+                    estimated_height: g.estimated,
+                    margin: g.margin,
+                    gap: g.spacing,
+                    row_gap: if self.shell.family == UiFamily::LargeScreen && !posts {
+                        g.metrics.row_gap()
+                    } else {
+                        g.spacing
+                    },
+                }
+            },
             move || self.count.get(),
+            move |i| self.rows.with(|r| r.items.get(i).map(|c| c.target.key())),
             move |at| {
                 if posts {
                     self.social_card(at)
@@ -2524,12 +2539,7 @@ impl Browser {
                 }
             },
         )
-        .element_ref(&self.list)
         .test_id("videos")
-        .flex_1()
-        .columns(move || geo.get().columns as u32)
-        .estimated_item_size(move || px(geo.get().estimated))
-        .content_padding_x(move || px(geo.get().margin))
         .content_padding_y(move || {
             px(if posts {
                 0.
@@ -2548,15 +2558,6 @@ impl Browser {
                 18.
             })
         })
-        .column_gap(move || px(geo.get().spacing))
-        .row_gap(move || {
-            px(if self.shell.family == UiFamily::LargeScreen && !posts {
-                geo.get().metrics.row_gap()
-            } else {
-                geo.get().spacing
-            })
-        })
-        .key_at(move |i| self.rows.with(|r| r.items.get(i).map(|c| c.target.key())))
         .on_viewable_items_change(move |v: &ViewableItems| {
             // List visibility follows layout. A successful response by
             // itself does not mean the first card can be selected yet.

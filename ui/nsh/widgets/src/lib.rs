@@ -1,6 +1,9 @@
 pub mod account;
 #[cfg(test)]
 mod account_tests;
+pub mod browse;
+#[cfg(test)]
+mod browse_tests;
 pub mod comments;
 #[cfg(test)]
 mod comments_tests;
@@ -14,8 +17,10 @@ pub mod library_list;
 pub mod login;
 mod palette;
 pub mod rich_text;
+pub mod search;
 pub mod sheet;
 pub mod shortcuts;
+pub mod space;
 pub mod status;
 pub mod tabs;
 pub mod tokens;

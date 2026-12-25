@@ -54,20 +54,7 @@ pub(crate) fn search_input(
     placeholder: &'static str,
     limit: u32,
 ) -> nsh_core::element::Input {
-    nsh_core::element::input()
-        .min_w_0()
-        .flex_1()
-        .h(move || px(ControlScale::for_distance(ctx.get().distance).button))
-        .px(px(tokens::space::MD))
-        .rounded(px(tokens::radius::MD))
-        .bg(tokens::CHROME)
-        .select_text_on_focus(true)
-        .max_length(limit)
-        .text_color(tokens::INK)
-        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
-        .placeholder(placeholder)
-        .placeholder_color(Hsla::from(tokens::MUTED.rgba()))
-        .return_key_type(ReturnKeyType::Search)
+    ui_nsh_widgets::search::input(ctx, placeholder, limit)
 }
 
 pub fn search_surface(
@@ -77,77 +64,24 @@ pub fn search_surface(
     dismiss: impl Fn() + 'static,
     content: View,
 ) -> View {
-    let large = ctx.get_untracked().family() == UiFamily::LargeScreen;
-    let gap = move || {
-        if large && keyboard_height().0 == 0. && ctx.get().content_height() > 360. {
-            ctx.get().top_bar_height() + 4.
-        } else {
-            10.
-        }
-    };
-    let modal_height = move || {
-        let p = ctx.get();
-        let size = ControlScale::for_distance(p.distance).button;
-        let available = p.content_height() - keyboard_height().0 - gap() - 10.;
-        let wanted = match rows() {
-            None => size * 2. + 84.,
-            Some(count) if !tabs => size + 34. + p.sheet_row_height() * count.clamp(1, 7) as f32,
-            Some(count) => {
-                let chrome = size * 2. + 48.;
-                if count == 0 {
-                    chrome + 96.
-                } else {
-                    let visible = (((available - chrome - 12.) / size).floor() as usize)
-                        .clamp(1, 7)
-                        .min(count);
-                    chrome + size * visible as f32 + 12.
-                }
+    ui_nsh_widgets::search::picker(
+        ctx,
+        move || {
+            let p = ctx.get();
+            let insets = p.overscan_padding();
+            ui_nsh_widgets::search::PickerLayout {
+                height: p.content_height(),
+                bar: p.top_bar_height(),
+                top: insets.top,
+                left: insets.left,
+                right: insets.right,
             }
-        };
-        px(wanted.min(available.max(size * 2. + 32.)))
-    };
-    let panel = ui_nsh_widgets::sheet::modal_backdrop(
-        rgb(tokens::player::SCRIM).opacity(if large { 0.22 } else { 0.66 }),
+        },
+        rows,
+        tabs,
         dismiss,
-    );
-    let panel = if large {
-        panel.items_end()
-    } else {
-        panel.items_center()
-    };
-    panel
-        .pt(move || px(ctx.get().overscan_padding().top + gap()))
-        .pl(move || px(ctx.get().overscan_padding().left + tokens::space::MD))
-        .pr(move || px(ctx.get().overscan_padding().right + tokens::space::MD))
-        .child(
-            content
-                .w_full()
-                .max_w(move || {
-                    px(if !large {
-                        760.
-                    } else if ctx.get().is_tv() {
-                        560.
-                    } else {
-                        448.
-                    })
-                })
-                .h(modal_height)
-                .rounded(px(if large {
-                    tokens::radius::SM
-                } else {
-                    tokens::radius::LG
-                }))
-                .bg(move || {
-                    tokens::POPOVER
-                        .rgba()
-                        .opacity(tokens::player::SHEET_OPAQUE_ALPHA)
-                })
-                .border_1()
-                .border_color(tokens::hairline)
-                .p(px(tokens::space::MD))
-                .gap(px(tokens::space::SM))
-                .overflow_hidden(),
-        )
+        content,
+    )
 }
 
 pub fn query_button(

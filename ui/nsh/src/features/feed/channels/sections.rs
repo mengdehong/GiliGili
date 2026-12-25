@@ -1,12 +1,13 @@
 use super::*;
 use crate::kit::{
-    controls::{ButtonVariant, button, pill_button},
+    controls::pill_button,
     navigation::SectionBar,
     sheet::{Popover, option_row, sheet_key},
 };
 use app_core::{feed::WeeklyIssue, pgc_browse::IndexField};
 use mobile_client::live::{self, LiveArea};
 use ui_model::navigation::AreaSelection;
+use ui_nsh_widgets::browse;
 
 #[derive(Clone, Copy)]
 pub(in crate::features::feed) struct Sections {
@@ -391,11 +392,9 @@ impl Sections {
             }
             Entry::Step(newer) => {
                 let current = self.week(b);
-                if let Some(next) = if newer {
-                    current.checked_sub(1)
-                } else {
-                    current.checked_add(1)
-                } {
+                if let Some(next) =
+                    browse::adjacent_week(current, self.issues.with(|v| v.len()), newer)
+                {
                     self.switch_week(b, next);
                 }
             }
@@ -429,7 +428,9 @@ impl Sections {
                     b.shell.note_touch_input();
                     self.activate(b, i);
                 };
-                let tab = |label: String, id: String| bar.tab(&id, label, active, focused, press);
+                let tab = |label: String, id: String| {
+                    browse::tab(ctx, &id, label, active, focused, press)
+                };
                 let control = match entry {
                     Entry::Area(index) => tab(
                         self.areas.with(|areas| areas[index].name.clone()),
@@ -441,19 +442,12 @@ impl Sections {
                         };
                         row = row.child(view().flex_1()).child(bar.divider());
                         let chosen = child.is_some();
-                        pill_button(
-                            ctx,
-                            None,
-                            if chosen {
-                                name.clone()
-                            } else {
-                                "子分区".into()
-                            },
-                            focused,
-                            move || chosen,
-                            press,
+                        browse::Filter::new(
+                            if chosen { name.as_str() } else { "子分区" },
+                            chosen,
+                            false,
                         )
-                        .child(icon(CHEVRON_DOWN, 13., || tokens::MUTED.rgba()))
+                        .view(ctx, focused, press)
                         .test_id("live-subarea")
                     }
                     Entry::Rank(rank) => tab(rank.label().into(), format!("rank-{i}")),
@@ -471,28 +465,13 @@ impl Sections {
                         pill_button(ctx, Some(PLAY), "播放全部", focused, || true, press)
                             .test_id("play-list")
                     }
-                    Entry::Step(newer) => {
-                        let enabled = if newer { week > 0 } else { week + 1 < count };
-                        crate::kit::controls::render_icon_button(
-                            ctx,
-                            if newer { CHEVRON_RIGHT } else { BACK },
-                            if newer { "下一期" } else { "上一期" },
-                            Some(if ctx.get_untracked().is_tv() {
-                                40.
-                            } else {
-                                30.
-                            }),
-                            focused,
-                            || false,
-                            move || enabled,
-                            press,
-                        )
-                        .test_id(if newer {
-                            "week-next"
-                        } else {
-                            "week-prev"
-                        })
-                    }
+                    Entry::Step(newer) => browse::week_step(
+                        ctx,
+                        newer,
+                        browse::adjacent_week(week, count, newer).is_some(),
+                        focused,
+                        press,
+                    ),
                     Entry::Week => {
                         let issue = match &route {
                             Browse::Channel(Channel::Weekly(issue)) => Some(issue.clone()),
@@ -550,24 +529,9 @@ impl Sections {
                         } else {
                             group.name()
                         };
-                        button(
-                            ctx,
-                            None,
-                            name.to_string(),
-                            if order {
-                                ButtonVariant::Ghost
-                            } else {
-                                ButtonVariant::Subtle
-                            },
-                            focused,
-                            move || selected,
-                            || true,
-                            press,
-                        )
-                        .px(px(6.))
-                        .gap(px(4.))
-                        .child(icon(CHEVRON_DOWN, 13., || tokens::MUTED.rgba()))
-                        .test_id(&id)
+                        browse::Filter::new(name, selected, order)
+                            .view(ctx, focused, press)
+                            .test_id(&id)
                     }
                     Entry::Reset => pill_button(ctx, None, "重置", focused, || false, press)
                         .test_id("pgc-reset"),
@@ -610,14 +574,17 @@ impl Sections {
                 };
                 self.areas.with(|areas| {
                     let area = &areas[i];
-                    let selected = area
-                        .children
-                        .iter()
-                        .position(|item| Some(item.id) == child)
-                        .map_or(0, |i| i + 1);
-                    let choices = std::iter::once("全部".into())
-                        .chain(area.children.iter().map(|item| item.name.clone()))
-                        .collect();
+                    let mut selected = 0;
+                    let choices =
+                        browse::subareas(area.children.iter().map(|c| (c.id, c.name.as_str())))
+                            .enumerate()
+                            .map(|(i, (id, label))| {
+                                if id == child {
+                                    selected = i;
+                                }
+                                label.to_owned()
+                            })
+                            .collect();
                     (area.name.clone(), selected, choices)
                 })
             }

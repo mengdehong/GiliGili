@@ -10,12 +10,17 @@ use app_core::search::{
 };
 use mobile_client::search::Query;
 
-pub(super) const CATEGORIES: [Category; 6] = Category::ALL;
+type ResultTab = ui_nsh_widgets::search::ResultTab<Category>;
+pub(super) const CATEGORIES: [ResultTab; 7] = ResultTab::items(Category::ALL);
 
-pub(super) fn index(category: Category) -> usize {
+pub(super) fn tab(q: &Query) -> ResultTab {
+    ResultTab::selected(q.category, Category::All, q.filters.order.is_some())
+}
+
+pub(super) fn index(query: &Query) -> usize {
     CATEGORIES
         .iter()
-        .position(|item| *item == category)
+        .position(|item| *item == tab(query))
         .unwrap_or_default()
 }
 
@@ -36,11 +41,11 @@ pub(super) fn last(ctx: UiContext, category: Category) -> usize {
 }
 
 pub(super) fn select(b: Browser, query: Query, index: usize) {
-    if let Some(category) = CATEGORIES.get(index) {
+    if let Some(&target) = CATEGORIES.get(index) {
+        if target == tab(&query) {
+            return;
+        }
         if b.shell.family == UiFamily::LargeScreen {
-            if *category == query.category {
-                return;
-            }
             if let Some(route) = b.previous.with(|pages| {
                 pages
                     .iter()
@@ -48,14 +53,27 @@ pub(super) fn select(b: Browser, query: Query, index: usize) {
                         Browse::Search(q) if q.term == query.term => Some(q),
                         _ => None,
                     })
-                    .find(|q| q.category == *category)
+                    .find(|q| tab(q) == target)
                     .cloned()
                     .map(Browse::Search)
             }) {
                 return b.go(route);
             }
         }
-        b.go(Browse::Search(query.category(*category)));
+        let category = match target {
+            ResultTab::Video => {
+                let mut videos = query.category(Category::All);
+                videos.filters.order = Some(ContentSort::Views);
+                return b.go(Browse::Search(videos));
+            }
+            ResultTab::Category(Category::All) if query.category == Category::All => {
+                let mut all = query;
+                all.reset_filters();
+                return b.go(Browse::Search(all));
+            }
+            ResultTab::Category(category) => category,
+        };
+        b.go(Browse::Search(query.category(category)));
     } else if configurable(query.category) {
         let direct = quick(b.shell.policy_untracked()).then(|| index - CATEGORIES.len());
         b.sheet.set(Some(Sheet::Filters(direct)));
@@ -101,10 +119,15 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
         CATEGORIES
             .into_iter()
             .enumerate()
-            .map(|(i, tab)| TabItem::new(tab.label()).with_test_id(format!("category-{i}")))
+            .map(|(i, tab)| TabItem::new(tab.label(Category::label)).with_test_id(ResultTab::id(i)))
             .collect()
     };
-    let selected_tab = move || index(category());
+    let selected_tab = move || {
+        b.route.with(|r| match r {
+            Browse::Search(q) => index(q),
+            _ => 0,
+        })
+    };
     let focused_tab = move || match b.focus.get() {
         Focus::Filter(i) if b.shell.keys.get() && i < CATEGORIES.len() => Some(i),
         _ => None,
@@ -159,12 +182,12 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
                         CATEGORIES.into_iter().enumerate().map(move |(i, tab)| {
                             crate::kit::tabs::fixed_tab(
                                 b.shell,
-                                tab.label(),
+                                tab.label(Category::label),
                                 move || selected_tab() == i,
                                 move || focused_tab() == Some(i),
                                 move || press_filter(i),
                             )
-                            .test_id(&format!("category-{i}"))
+                            .test_id(&ResultTab::id(i))
                         }),
                     )
                 }),
@@ -173,16 +196,13 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
 }
 
 fn large_toolbar(b: Browser) -> View {
-    use crate::kit::{
-        controls::{ButtonVariant, button},
-        navigation::SectionBar,
-    };
+    use crate::kit::navigation::SectionBar;
     let ctx = b.shell.ui_ctx;
     let bar = SectionBar::new(b.shell);
     let press_tab = b.grid_tab_press(
         move || {
             b.route.with_untracked(|r| match r {
-                Browse::Search(q) => index(q.category),
+                Browse::Search(q) => index(q),
                 _ => usize::MAX,
             })
         },
@@ -206,10 +226,11 @@ fn large_toolbar(b: Browser) -> View {
             };
             let mut line = bar.line();
             for (i, category) in CATEGORIES.iter().copied().enumerate() {
-                line = line.child(bar.tab(
-                    &format!("category-{i}"),
-                    category.label(),
-                    query.category == category,
+                line = line.child(ui_nsh_widgets::browse::tab(
+                    ctx,
+                    &ResultTab::id(i),
+                    category.label(Category::label),
+                    tab(&query) == category,
                     move || b.focused(Focus::Filter(i)),
                     move || press_tab(i),
                 ));
@@ -254,25 +275,11 @@ fn large_toolbar(b: Browser) -> View {
                     line = line.child(view().flex_1());
                 }
                 let chosen = group.selected(&query) != group.values()[0].1;
-                let control = button(
-                    ctx,
-                    None,
-                    label,
-                    if sort {
-                        ButtonVariant::Ghost
-                    } else {
-                        ButtonVariant::Subtle
-                    },
-                    focused,
-                    move || chosen,
-                    || true,
-                    move || press(idx),
-                )
-                .element_ref(&anchor)
-                .test_id(&format!("search-filter-{i}"))
-                .px(px(if compact { 3. } else { 6. }))
-                .gap(px(4.))
-                .child(icon(CHEVRON_DOWN, 13., || tokens::MUTED.rgba()));
+                let control = ui_nsh_widgets::browse::Filter::new(label, chosen, sort)
+                    .view(ctx, focused, move || press(idx))
+                    .element_ref(&anchor)
+                    .test_id(&format!("search-filter-{i}"))
+                    .px(px(if compact { 3. } else { 6. }));
                 line = line.child(control);
             }
             line
@@ -661,32 +668,21 @@ pub(super) fn user_card(
     let bio = user
         .owner_id
         .and_then(|uid| b.rows.with(|r| r.bios.get(&uid).cloned()));
-    let row = view()
-        .flex_row()
-        .flex_1()
-        .min_w_0()
-        .gap(px(10.))
-        .items_center()
-        .role(AccessibilityRole::Button)
-        .label(user.title.clone())
-        .accessibility_state(move || selection(focused()))
-        .on_press(move || {
-            b.shell.note_touch_input();
-            open()
-        })
-        .child(rich::avatar(user.cover.as_deref(), 46.))
-        .child(
-            view()
-                .flex_1()
-                .min_w_0()
-                .gap(px(3.))
-                .child(
-                    label(user.title.clone(), scale.body, tokens::ACCENT)
-                        .font_weight(FontWeight::MEDIUM),
-                )
-                .child(label(user.owner.clone(), scale.meta, tokens::MUTED))
-                .child(bio.map(|s| label(s, scale.meta, tokens::INK).number_of_lines(2))),
-        );
+    let row = ui_nsh_widgets::search::user(
+        46.,
+        scale.body,
+        scale.meta,
+        rich::avatar(user.cover.as_deref(), 46.),
+        user.title.clone(),
+        user.owner.clone(),
+        bio,
+    )
+    .flex_1()
+    .accessibility_state(move || selection(focused()))
+    .on_press(move || {
+        b.shell.note_touch_input();
+        open()
+    });
     let card = view()
         .flex_row()
         .w_full()

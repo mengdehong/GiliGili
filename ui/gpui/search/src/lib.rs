@@ -4,7 +4,7 @@ mod cards;
 mod filters;
 mod follow;
 mod hints;
-mod render;
+pub mod host;
 
 use std::{
     cell::{Cell, RefCell},
@@ -48,6 +48,8 @@ use ui_kit::ui::{
     grid::{CardGrid, GridSelection, adjacent_category},
 };
 use filters::{FilterVisit, SearchFilters};
+type ResultTab = ui_nsh_widgets::search::ResultTab<Category>;
+const RESULT_TABS: [ResultTab; 7] = ResultTab::items(Category::ALL);
 use ui_core::card_follow::CardFollows;
 use hints::BrowseHints;
 
@@ -810,11 +812,11 @@ impl SearchView {
             }
             GridCommand::PreviousCategory | GridCommand::NextCategory => {
                 if let Some(category) = adjacent_category(
-                    &Category::ALL,
-                    self.category,
+                    &RESULT_TABS,
+                    self.result_tab(),
                     command == GridCommand::NextCategory,
                 ) {
-                    self.select_category(category, cx);
+                    self.select_result_tab(category, window, cx);
                 }
             }
             _ => {
@@ -870,6 +872,28 @@ impl SearchView {
             self.category = category;
             self.reload_results(cx);
             cx.notify();
+        }
+    }
+
+    fn result_tab(&self) -> ResultTab {
+        ResultTab::selected(self.category, Category::All, self.filters.video_sorted())
+    }
+
+    fn select_result_tab(&mut self, tab: ResultTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.result_tab() == tab {
+            return;
+        }
+        match tab {
+            ResultTab::Video => self.filters.videos(),
+            ResultTab::Category(Category::All) if self.filters.video_sorted() => {
+                self.filters.reset(Category::All, window, cx);
+            }
+            ResultTab::Category(category) => return self.select_category(category, cx),
+        }
+        if self.category == Category::All {
+            self.reload_results(cx);
+        } else {
+            self.select_category(Category::All, cx);
         }
     }
 

@@ -4,6 +4,7 @@ use crate::kit::{
     focus::{focus_chrome, reveal_focused},
     navigation as chrome,
 };
+use ui_nsh_widgets::search::{self, Group};
 
 impl Search {
     pub(super) fn is_large(self) -> bool {
@@ -446,95 +447,32 @@ impl Search {
                         ),
                     );
                 }
-                if tab == Tab::Hot && self.two_columns() {
-                    let half = words.len().div_ceil(2);
-                    return Some(view().flex_row().gap(px(10.)).children(
-                        words.chunks(half).enumerate().map(|(column, chunk)| {
-                            view().flex_1().min_w_0().children(
-                                chunk.iter().enumerate().map(|(i, s)| {
-                                    self.term_button(tab, column * half + i, s.clone())
-                                }),
-                            )
-                        }),
-                    ));
-                }
-                Some(
-                    view()
-                        .when(matches!(tab, Tab::History | Tab::Discovery), |v| {
-                            v.flex_row().flex_wrap().gap(px(5.))
-                        })
-                        .children(
-                            words
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, s)| self.term_button(tab, i, s)),
-                        ),
-                )
+                let group = tab.group();
+                Some(search::words(group, &words, self.two_columns(), |i, s| {
+                    self.term_button(tab, group, i, s)
+                }))
             }))
     }
 
-    fn term_button(self, tab: Tab, i: usize, term: String) -> View {
+    fn term_button(self, tab: Tab, group: Group, i: usize, term: String) -> View {
         let ctx = self.shell.ui_ctx;
         let active = move || self.words.tab.get() == tab;
         let focused = move || active() && self.active(Item::Row(i));
-        let chip = matches!(tab, Tab::Discovery | Tab::History);
-        let body = view()
-            .min_w_0()
-            .flex_row()
-            .items_center()
-            .when(!chip, |v| v.flex_1())
-            .element_ref(&reveal_focused(ctx, focused))
-            .role(AccessibilityRole::Button)
-            .label(term.clone())
-            .accessibility_state(move || selection(focused()))
-            .on_press(move || {
-                self.shell.note_touch_input();
-                self.submit(&term)
-            })
-            .child((tab == Tab::Hot).then(|| {
-                text((i + 1).to_string())
-                    .w(px(30.))
-                    .text_size(px(13.))
-                    .text_color(if i < 3 { tokens::ACCENT } else { tokens::MUTED })
-            }))
-            .child(
-                text(move || {
-                    self.rows(tab)
-                        .with(|r| r.get(i).cloned().unwrap_or_default())
-                })
-                .flex_shrink(1.)
-                .min_w_0()
-                .number_of_lines(1)
-                .text_color(if chip { tokens::MUTED } else { tokens::INK })
-                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label)),
-            );
-        let button = focus_chrome(body, ctx, focused, || false, if chip { 99. } else { 4. })
-            .bind_test_id(move || {
-                if active() {
-                    format!("search-word-{i}")
-                } else {
-                    format!("{}-word-{i}", tab.id())
-                }
-            });
-        view()
-            .flex_row()
-            .min_w_0()
-            .items_center()
-            .h(move || px(if ctx.get().is_tv() { 38. } else { 32. }))
-            .when(chip, |v| {
-                v.bg(tokens::HOVER).rounded(px(99.)).max_w(move || {
-                    px(
-                        (ctx.get().content_width() - ctx.get().rail_width() - 64.)
-                            .clamp(102., 290.),
-                    )
-                })
-            })
-            .child(if chip {
-                button.h_full().px(px(8.)).flex_shrink(1.)
+        let mut word = search::word(ctx, group, i, term.clone(), focused, move || {
+            self.shell.note_touch_input();
+            self.submit(&term);
+        });
+        word.button = word.button.bind_test_id(move || {
+            if active() {
+                format!("search-word-{i}")
             } else {
-                button.h_full()
-            })
-            .child((tab == Tab::History).then(|| {
+                format!("{}-word-{i}", tab.id())
+            }
+        });
+        word.into_view(
+            ctx,
+            move || (ctx.get().content_width() - ctx.get().rail_width() - 64.).clamp(102., 290.),
+            (tab == Tab::History).then(|| {
                 crate::kit::controls::sized_icon_button(
                     ctx,
                     CLOSE,
@@ -551,6 +489,7 @@ impl Search {
                         self.remove(Some(i))
                     },
                 )
-            }))
+            }),
+        )
     }
 }
