@@ -130,7 +130,7 @@ class GiliGiliEmulator(unittest.TestCase):
         result = subprocess.run(args, capture_output=True, text=True, check=True, env=env)
         lines = result.stdout.splitlines()
         self.assertEqual(Path(lines[0]), mobile / "build/nsh-desktop-test/library/x11")
-        self.assertEqual(lines[lines.index("--features") + 1], "playback-test,nsh")
+        self.assertEqual(lines[lines.index("--features") + 1], "playback-test")
         self.assertEqual(lines[-1], "--library")
         self.assertNotEqual(subprocess.run([*args, "extra"], capture_output=True, env=env).returncode, 0)
         args = [self.script, "nsh-cached", "x11"]
@@ -139,3 +139,10 @@ class GiliGiliEmulator(unittest.TestCase):
             [*args, "BV1et411b73Z"], capture_output=True, text=True, check=True, env=env
         )
         self.assertEqual(result.stdout.splitlines()[-2:], ["--cached", "BV1et411b73Z"])
+        for mode in ("home", "search", "space", "mine", "cached", "finished"):
+            args = [self.script, f"nsh-{mode}", "x11"]
+            if mode in ("space", "cached", "finished"):
+                args.append("BV1et411b73Z")
+            lines = subprocess.check_output(args, env=env, text=True).splitlines()
+            expected = "playback-test,nsh" if mode == "finished" else "playback-test"
+            self.assertEqual(lines[lines.index("--features") + 1], expected)

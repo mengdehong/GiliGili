@@ -104,7 +104,7 @@ fn main() -> Result<()> {
                 );
             }
         };
-        if !matches!(mode, CardTest::Related) && !cfg!(feature = "nsh") {
+        if matches!(mode, CardTest::Finished) && !cfg!(feature = "nsh") {
             return Err("卡片对比需要 --features playback-test,nsh".into());
         }
         return run(input, Mode::Cards(mode));
