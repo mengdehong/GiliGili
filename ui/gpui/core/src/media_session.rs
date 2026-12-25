@@ -50,6 +50,7 @@ pub struct MenuControls {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct VideoMenuControls {
     pub screenshot: bool,
+    pub rotate: bool,
     pub stats: bool,
 }
 
@@ -86,7 +87,7 @@ impl MenuControls {
             #[cfg(target_os = "macos")]
             MenuAction::Screenshot => command(self.video.is_some_and(|video| video.screenshot)),
             #[cfg(target_os = "macos")]
-            MenuAction::Rotate => command(self.video.is_some()),
+            MenuAction::Rotate => command(self.video.is_some_and(|video| video.rotate)),
             #[cfg(target_os = "macos")]
             MenuAction::CopyTimeLink => command(self.copy_time_link),
             #[cfg(target_os = "macos")]
