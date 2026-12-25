@@ -536,3 +536,57 @@ fn hosted_grid_updates_titles_and_visible_rows_in_the_same_view_before_paint() {
         });
     }
 }
+
+#[test]
+fn centered_rail_preserves_the_menu_icon_on_an_odd_device_pixel() {
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(gpui_kit::init);
+    let cx = app.add_empty_window();
+    for height in [440., 440.5, 441., 442.5] {
+        let mut expected = None;
+        for reference in [true, false] {
+            cx.update(|_, cx| Grid::<usize>::begin_regions(reference, cx));
+            cx.draw(point(px(0.), px(0.)), size(px(560.), px(height)), |_, cx| {
+                let menu = Grid::track_region(div(), &0usize, None, false, false, cx)
+                    .absolute()
+                    .right_0()
+                    .bottom_0()
+                    .size(px(40.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().size(px(15.5)));
+                let card = div()
+                    .relative()
+                    .w(px(412.))
+                    .flex_none()
+                    .child(div().h(px(346.5)))
+                    .child(menu)
+                    .into_any_element();
+                let row = div().w(px(412.)).flex_none();
+                let row = if reference {
+                    row.flex().child(card)
+                } else {
+                    row.child(Region::new("centered", cx).rail(px(0.), 412., None, 0., vec![card]))
+                };
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .child(row)
+            });
+            let bounds = cx.update(|_, cx| {
+                let (items, wrong) = Grid::<usize>::take(cx).unwrap();
+                assert!(!wrong);
+                items[0].bounds[0]
+            });
+            if reference {
+                expected = Some(bounds);
+            } else {
+                assert_eq!(expected, Some(bounds), "stage height {height}");
+            }
+        }
+    }
+}

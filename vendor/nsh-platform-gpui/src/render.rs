@@ -840,13 +840,16 @@ impl Element for SurfaceElement {
         style.size.width = gpui::relative(1.0).into();
         if self.surface.host_font.borrow().is_some() {
             let surface = self.surface.clone();
+            style.flex_shrink = 0.;
             if let Some(width) = surface.measure_width.get() {
                 surface.measure(width, window.scale_factor());
-                window.with_text_style(surface.host_style.borrow().clone(), |window| {
-                    crate::native::measure_components(&surface, window, cx);
-                });
+                let (height, children) = window
+                    .with_text_style(surface.host_style.borrow().clone(), |window| {
+                        crate::native::measure_components(&surface, width, window, cx)
+                    });
+                style.size.height = px(height).into();
+                return (window.request_layout(style, children, cx), ());
             }
-            style.flex_shrink = 0.;
             let id = window.request_measured_layout(style, move |known, space, window, _| {
                 let width = known.width.unwrap_or_else(|| match space.width {
                     gpui::AvailableSpace::Definite(width) => width,

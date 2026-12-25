@@ -55,7 +55,7 @@ use std::{
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, AvailableSpace, Bounds, ContentMask, FocusHandle,
-    HitboxBehavior, IntoElement, ParentElement, Pixels, Styled, Window, px,
+    HitboxBehavior, IntoElement, LayoutId, ParentElement, Pixels, Styled, Window, px,
 };
 use nsh_core::{
     Command, EventKind, EventPayload, NativeProps, NodeId, PayloadValue, Points, ROOT_ID, Size,
@@ -780,7 +780,12 @@ fn queue_animated(
     pending.push(Pending::Animated(name, value));
 }
 
-pub(crate) fn measure_components(surface: &Rc<Surface>, window: &mut Window, cx: &mut App) {
+pub(crate) fn measure_components(
+    surface: &Rc<Surface>,
+    width: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> (f32, Vec<LayoutId>) {
     let items: Vec<_> = surface
         .native
         .hosts
@@ -791,10 +796,35 @@ pub(crate) fn measure_components(surface: &Rc<Surface>, window: &mut Window, cx:
             _ => None,
         })
         .collect();
+    let mut layouts = Vec::with_capacity(items.len());
     for item in items {
         item.deliver(window, cx);
-        item.measure(surface, window, cx);
+        if let Some(layout) = item.measure(surface, window, cx) {
+            layouts.push((item, layout));
+        }
     }
+    let height = surface.measure(width, window.scale_factor());
+    let (x, y) = surface.origin.get();
+    let mut children = Vec::with_capacity(layouts.len());
+    for (item, id) in layouts {
+        let Some(frame) = surface
+            .view(item.id)
+            .and_then(|view| geometry(surface, &view))
+        else {
+            item.measured.take();
+            continue;
+        };
+        let rect = frame.document;
+        let mut style = gpui::Style {
+            position: gpui::Position::Absolute,
+            ..Default::default()
+        };
+        style.inset.left = (rect.origin.x - px(x)).into();
+        style.inset.top = (rect.origin.y - px(y)).into();
+        style.size = rect.size.map(Into::into);
+        children.push(window.request_layout(style, [id], cx));
+    }
+    (height, children)
 }
 
 pub(crate) fn component_layout(surface: &Surface, id: NodeId, layout: nsh_core::Bounds<Points>) {
@@ -970,36 +1000,32 @@ impl ComponentItem {
         .into_any_element()
     }
 
-    fn measure(&self, surface: &Surface, window: &mut Window, cx: &mut App) {
+    fn measure(&self, surface: &Surface, window: &mut Window, cx: &mut App) -> Option<LayoutId> {
         self.measured.take();
-        let Some(layout) = self
+        let layout = self
             .unsnapped
             .get()
-            .filter(|b| b.size.width.0 > 0. && b.size.height.0 > 0.)
-        else {
-            return;
-        };
-        let Some(mut component) = self.component.take() else {
-            return;
-        };
+            .filter(|b| b.size.width.0 > 0. && b.size.height.0 > 0.)?;
+        let mut component = self.component.take()?;
         let element = component.render(window, cx);
         let takes_pointer = component.takes_pointer();
         self.put(component);
-        let Some(element) = element else {
-            return;
-        };
         let size = gpui::size(px(layout.size.width.0), px(layout.size.height.0));
-        let mut root = Self::root(element, Some(layout), size);
-        let measured = window.with_element_namespace(("nsh-native", self.id as usize), |window| {
-            root.layout_as_root(
-                gpui::size(
-                    AvailableSpace::Definite(size.width),
-                    AvailableSpace::MaxContent,
-                ),
-                window,
-                cx,
-            )
-        });
+        let mut root = Self::root(element?, Some(layout), size);
+        let (id, measured) =
+            window.with_element_namespace(("nsh-native", self.id as usize), |window| {
+                let id = root.request_layout(window, cx);
+                let probe = window.request_layout(gpui::Style::default(), [id], cx);
+                window.compute_layout(
+                    probe,
+                    gpui::size(
+                        AvailableSpace::Definite(size.width),
+                        AvailableSpace::MaxContent,
+                    ),
+                    cx,
+                );
+                (id, window.layout_bounds(probe).size)
+            });
         if self.intrinsic.replace(Some(measured)) != Some(measured) {
             surface.control(|control| {
                 control.set_component_size(
@@ -1012,6 +1038,7 @@ impl ComponentItem {
             });
         }
         self.measured.replace(Some((root, takes_pointer)));
+        Some(id)
     }
 
     /// Asks the component for its element and prepaints it at `geometry`
@@ -1061,6 +1088,9 @@ impl ComponentItem {
             };
             let id = ("nsh-native", self.id as usize);
             let focus = window.with_element_namespace(id, |window| {
+                if prepared {
+                    return root.prepaint(window, cx);
+                }
                 root.prepaint_as_root(
                     geometry.document.origin,
                     gpui::size(
