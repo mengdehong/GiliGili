@@ -1,15 +1,29 @@
 use app_core::space::account::{PrivacyKey, PrivacySetting};
-use gpui_kit::{
-    Context, Div, Window,
-    component::{
-        Disableable, Sizable,
-        button::{Button, ButtonVariants},
-    },
-    prelude::*,
-};
-use ui_kit::ui::settings::{SettingRow, action_flow, hint, row_inset, section, settings_switch};
+use gpui_kit::{Context, Div, Window, div, prelude::*};
+use ui_nsh_widgets::account;
+use super::{Scene, Memo, ControlStyle, View, surface};
+pub const TITLE: &str = account::PRIVACY;
 
-pub const TITLE: &str = "个人空间隐私";
+#[derive(PartialEq)]
+struct Draft {
+    items: Vec<PrivacySetting>,
+    changed: bool,
+    saving: bool,
+}
+impl Scene for Draft {
+    type Event = Option<PrivacySetting>;
+    fn body(&self, ctx: Memo<ControlStyle>, send: impl Fn(Self::Event) + Copy + 'static) -> View {
+        let items = self.items.iter().map(|s| (s.key, s.key.label(), s.enabled)).collect();
+        account::privacy(
+            ctx,
+            items,
+            self.changed,
+            self.saving,
+            move |key, enabled| send(Some(PrivacySetting { key, enabled })),
+            move || send(None),
+        )
+    }
+}
 
 pub struct PrivacyForm {
     saved: Vec<PrivacySetting>,
@@ -54,40 +68,23 @@ impl PrivacyForm {
         save: fn(&mut V, &Window, &mut Context<V>),
         cx: &Context<V>,
     ) -> Div {
-        if self.draft.is_empty() {
-            return section(
-                TITLE,
-                None,
-                [row_inset().child(hint("当前账号没有可编辑的空间隐私设置", cx))],
-                cx,
-            );
-        }
-        let rows = self.draft.iter().map(|setting| {
-            let key = setting.key;
-            let label = key.label();
-            let control = settings_switch(label, label, setting.enabled, cx)
-                .disabled(saving)
-                .on_change(cx.listener(move |view, &value, _, cx| {
-                    change(view, key, value);
-                    cx.notify();
-                }));
-            SettingRow::new(label, control).render(cx)
-        });
-        let changed = self.saved != self.draft;
-        let button = Button::new("space-save-privacy")
-            .primary()
-            .small()
-            .label(if saving {
-                "保存中…"
-            } else {
-                "保存空间隐私"
-            })
-            .disabled(saving || !changed)
-            .on_click(cx.listener(move |view, _, window, cx| save(view, window, cx)));
-        let actions = action_flow()
-            .child(hint("保存后同步至 B 站个人空间", cx))
-            .when(changed || saving, |row| row.child(button));
-        section(TITLE, Some(actions.into_any_element()), rows, cx)
+        let owner = cx.weak_entity();
+        let draft = Draft {
+            items: self.draft.clone(),
+            changed: self.draft != self.saved,
+            saving,
+        };
+        div()
+            .w_full()
+            .child(surface(("privacy", cx.entity_id()), draft, move |event, window, cx| {
+                let _ = owner.update(cx, |view, cx| match event {
+                    Some(setting) => {
+                        change(view, setting.key, setting.enabled);
+                        cx.notify();
+                    }
+                    None => save(view, window, cx),
+                });
+            }))
     }
 }
 

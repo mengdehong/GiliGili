@@ -1,8 +1,13 @@
+pub mod account;
+#[cfg(test)]
+mod account_tests;
 pub mod controls;
 pub mod focus;
 pub mod icons;
+pub mod login;
 mod palette;
 pub mod sheet;
+pub mod shortcuts;
 pub mod status;
 pub mod tabs;
 pub mod tokens;

@@ -14,6 +14,9 @@ memory-soak = ["ui-detail/memory-soak", "ui-dynamics/memory-soak", "ui-kit/memor
 playback-test = ["dep:image", "dep:raw-window-handle", "dep:x11rb", "gpui_platform_macos/test-support", "ui-detail/playback-test", "ui-library/playback-test", "ui-search/playback-test"]
 
 [dependencies]
+nsh-core.workspace = true
+nsh-platform-gpui.workspace = true
+ui-nsh-widgets.workspace = true
 app-core.workspace = true
 serde.workspace = true
 async-channel.workspace = true

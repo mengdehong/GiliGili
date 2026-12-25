@@ -1,8 +1,4 @@
 use super::*;
-use crate::kit::{
-    controls::{ButtonVariant, button},
-    focus::{focus_border_width, focus_chrome, shows_focus},
-};
 use account::LoginAction;
 use app_core::accounts::auth::{
     AuthError,
@@ -11,30 +7,8 @@ use app_core::accounts::auth::{
         Ticket,
     },
 };
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Method {
-    Sms,
-    Password,
-    Qr,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Item {
-    Sms,
-    Password,
-    Qr,
-    Country,
-    Account,
-    Secret,
-    Send,
-    Reveal,
-    Agree,
-    Submit,
-    Terms,
-    Privacy,
-    Refresh,
-}
+use ui_nsh_widgets::login::{self, FieldEvent, Fields, Item, Manual, Method, Qr};
+use ui_nsh_widgets::tokens::ControlContext;
 
 struct Challenge {
     attempt: Attempt,
@@ -43,54 +17,34 @@ struct Challenge {
 
 #[derive(Clone, Copy)]
 pub(super) struct Form {
+    fields: Fields,
     pub(super) open: Signal<bool>,
-    method: Signal<Method>,
-    item: Signal<Item>,
-    editing: Signal<Option<Item>>,
-    country: Signal<String>,
-    account: Signal<String>,
-    secret: Signal<String>,
-    reveal: Signal<bool>,
-    agreed: Signal<bool>,
-    masked: Signal<String>,
     phone: Stored<Option<PhoneChallenge>>,
     ticket: Stored<Option<Ticket>>,
     challenge: Stored<Option<Challenge>>,
     captcha: Signal<bool>,
-    busy: Signal<bool>,
-    cooldown: Signal<u64>,
     work: Task,
     timer: Task,
-    country_input: ElementRef,
-    account_input: ElementRef,
-    secret_input: ElementRef,
     scroll: ElementRef,
 }
 
+impl std::ops::Deref for Form {
+    type Target = Fields;
+    fn deref(&self) -> &Fields {
+        &self.fields
+    }
+}
 impl Form {
     pub(super) fn new() -> Self {
         Self {
+            fields: Fields::new(Method::Sms),
             open: signal(false),
-            method: signal(Method::Sms),
-            item: signal(Item::Sms),
-            editing: signal(None),
-            country: signal("86".into()),
-            account: signal(String::new()),
-            secret: signal(String::new()),
-            reveal: signal(false),
-            agreed: signal(false),
-            masked: signal(String::new()),
             phone: stored(None),
             ticket: stored(None),
             challenge: stored(None),
             captcha: signal(false),
-            busy: signal(false),
-            cooldown: signal(0),
             work: Task::new(),
             timer: Task::new(),
-            country_input: element_ref(),
-            account_input: element_ref(),
-            secret_input: element_ref(),
             scroll: element_ref(),
         }
     }
@@ -139,10 +93,6 @@ impl Form {
         true
     }
 
-    fn password(self) -> bool {
-        self.method.get() == Method::Password && self.masked.get().is_empty()
-    }
-
     fn countdown(self) {
         let end = Instant::now() + Duration::from_secs(60);
         self.timer.start(async move {
@@ -170,11 +120,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         self.stop_qr();
         f.reset();
         f.method.set(method);
-        f.item.set(match method {
-            Method::Qr => Item::Qr,
-            Method::Sms => Item::Sms,
-            Method::Password => Item::Password,
-        });
+        f.item.set(method.item());
         self.message.set(String::new());
         if method == Method::Qr {
             self.begin_qr();
@@ -298,7 +244,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             Item::Qr | Item::Refresh => self.select_method(Method::Qr),
             Item::Sms if f.method.get_untracked() != Method::Sms => self.select_method(Method::Sms),
             Item::Password if !f.password() => self.select_method(Method::Password),
-            Item::Sms | Item::Password => {}
+            Item::Sms | Item::Password | Item::Cookie => {}
             Item::Country => f.country_input.focus(),
             Item::Account => f.account_input.focus(),
             Item::Secret => f.secret_input.focus(),
@@ -351,7 +297,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         if f.captcha.get_untracked() || f.busy.get_untracked() {
             return;
         }
-        let mut items = self.methods().map(|(item, _, _)| item).to_vec();
+        let mut items = self.methods().map(Method::item).to_vec();
         if f.method.get_untracked() == Method::Qr {
             items.push(Item::Refresh);
         }
@@ -385,12 +331,9 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                 _ if !f.masked.get_untracked().is_empty() => Item::Secret,
                 _ => Item::Account,
             },
-            ("up", Item::Refresh | Item::Country | Item::Account) => match f.method.get_untracked()
-            {
-                Method::Qr => Item::Qr,
-                Method::Sms => Item::Sms,
-                Method::Password => Item::Password,
-            },
+            ("up", Item::Refresh | Item::Country | Item::Account) => {
+                f.method.get_untracked().item()
+            }
             ("down", Item::Country | Item::Account) => Item::Secret,
             ("up", Item::Secret | Item::Send | Item::Reveal)
                 if !f.masked.get_untracked().is_empty() =>
@@ -416,488 +359,47 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         }
     }
 
-    fn methods(self) -> [(Item, &'static str, Method); 3] {
-        let sms = (Item::Sms, "短信登录", Method::Sms);
-        let password = (Item::Password, "密码登录", Method::Password);
-        let qr = (Item::Qr, "扫码登录", Method::Qr);
+    fn methods(self) -> [Method; 3] {
         if self.shell.ui_ctx.get_untracked().is_phone() {
-            [sms, password, qr]
+            [Method::Sms, Method::Password, Method::Qr]
         } else {
-            [qr, sms, password]
+            [Method::Qr, Method::Sms, Method::Password]
         }
     }
 
-    fn enabled(self, item: Item) -> bool {
-        !self.form.busy.get()
-            && self.phase.get() != Phase::Saving
-            && (item != Item::Send || self.form.cooldown.get() == 0)
-    }
-
-    fn focused(self, item: Item) -> bool {
-        self.shell.keys.get() && self.form.item.get() == item
-    }
-
-    fn control(
-        self,
-        item: Item,
-        name: &'static str,
-        selected: impl Fn() -> bool + Copy + 'static,
-    ) -> View {
-        let ctx = self.shell.ui_ctx;
-        let focused = move || self.focused(item);
-        let target = view()
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .role(AccessibilityRole::Button)
-            .label(name)
-            .disabled(move || !self.enabled(item))
-            .accessibility_state(move || AccessibilityState {
-                selected: selected() || shows_focus(ctx.get(), focused()),
-                disabled: !self.enabled(item),
-                ..Default::default()
-            })
-            .on_press(move || {
-                self.shell.note_touch_input();
-                self.activate_login(item);
-            });
-        focus_chrome(target, ctx, focused, || false, tokens::radius::SM)
-    }
-
     fn tabs(self) -> View {
-        let ctx = self.shell.ui_ctx;
-        view()
-            .w_full()
-            .max_w(px(420.))
-            .flex_row()
-            .border_b_1()
-            .border_color(tokens::hairline)
-            .children(self.methods().map(move |(item, name, method)| {
-                let active = move || self.form.method.get() == method;
-                self.control(item, name, active)
-                    .flex_1()
-                    .min_w_0()
-                    .h(move || px(if ctx.get().is_tv() { 54. } else { 48. }))
-                    .test_id(match method {
-                        Method::Sms => "login-sms",
-                        Method::Qr => "login-qr",
-                        Method::Password => "login-password",
-                    })
-                    .child(
-                        text(name)
-                            .text_size(move || {
-                                px(TypeScale::for_distance(ctx.get().distance).body + 1.)
-                            })
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(move || {
-                                (if active() {
-                                    tokens::ACCENT
-                                } else {
-                                    tokens::MUTED
-                                })
-                                .rgba()
-                            }),
-                    )
-                    .child(when(active, || {
-                        view()
-                            .absolute()
-                            .bottom(px(-2.))
-                            .w(px(32.))
-                            .h(px(3.))
-                            .rounded(px(2.))
-                            .bg(tokens::ACCENT)
-                    }))
-            }))
-    }
-
-    fn field_row(self, leading: Item, trailing: Item) -> View {
         let f = self.form;
-        let ctx = self.shell.ui_ctx;
-        let focused = move || self.focused(trailing);
-        view()
-            .flex_row()
-            .items_center()
-            .w_full()
-            .gap(px(10.))
-            .px(px(12.))
-            .h(move || px(if ctx.get().is_tv() { 60. } else { 54. }))
-            .bg(tokens::CHROME)
-            .rounded(px(tokens::radius::LG))
-            .border(move || {
-                px(if shows_focus(ctx.get(), focused()) {
-                    focus_border_width(ctx.get())
-                } else {
-                    1.
-                })
-            })
-            .border_color(move || {
-                if shows_focus(ctx.get(), focused()) {
-                    tokens::FOCUS_RING.rgba()
-                } else if f
-                    .editing
-                    .get()
-                    .is_some_and(|it| it == leading || it == trailing)
-                {
-                    tokens::ACCENT.rgba().opacity(0.85)
-                } else {
-                    tokens::hairline_strong()
-                }
-            })
+        let modes = self.methods();
+        login::tabs(
+            self.shell.ui_ctx,
+            &modes,
+            f.method,
+            move || !f.busy.get() && self.phase.get() != Phase::Saving,
+            move |m| self.shell.keys.get() && f.item.get() == m.item(),
+            move |m| {
+                self.shell.note_touch_input();
+                self.activate_login(m.item())
+            },
+        )
     }
-
-    fn field(
-        self,
-        item: Item,
-        placeholder: &'static str,
-        value: Signal<String>,
-        limit: u32,
-        keyboard: KeyboardType,
-    ) -> impl IntoElement {
-        let f = self.form;
-        let input = match item {
-            Item::Country => f.country_input,
-            Item::Account => f.account_input,
-            _ => f.secret_input,
-        };
-        nsh_core::element::input()
-            .flex_1()
-            .min_w_0()
-            .h(move || {
-                px(if self.shell.ui_ctx.get().is_tv() {
-                    50.
-                } else {
-                    46.
-                })
-            })
-            .text_color(tokens::INK)
-            .selection_color(Hsla::from(tokens::ACCENT.rgba()))
-            .caret_color(Hsla::from(tokens::ACCENT.rgba()))
-            .text_size(move || {
-                px(TypeScale::for_distance(self.shell.ui_ctx.get().distance).body + 2.)
-            })
-            .max_length(limit)
-            .placeholder(placeholder)
-            .placeholder_color(Hsla::from(tokens::META.rgba()))
-            .element_ref(&input)
-            .test_id(match item {
-                Item::Country => "login-country",
-                Item::Account => "login-account",
-                _ => "login-secret",
-            })
-            .auto_capitalize(AutoCapitalize::None)
-            .auto_correct(false)
-            .select_text_on_focus(false)
-            .keyboard_type(keyboard)
-            .return_key_type(if item == Item::Secret {
-                ReturnKeyType::Done
-            } else {
-                ReturnKeyType::Next
-            })
-            .masked(move || item == Item::Secret && f.password() && !f.reveal.get())
-            .disabled(move || f.busy.get() || self.phase.get() == Phase::Saving)
-            .value(move || value.get())
-            .on_focus(move || {
-                self.manual();
-                f.item.set(item);
-                f.editing.set(Some(item));
-            })
-            .on_blur(move || {
-                if f.editing.get_untracked() == Some(item) {
-                    f.editing.set(None);
-                }
-            })
-            .on_change(move |s: &str| {
-                if item != Item::Secret && value.get_untracked() != s {
-                    f.ticket.replace(None);
-                    if !f.password() {
-                        f.secret.set(String::new());
-                    }
-                }
-                value.set(s.to_owned());
-            })
-            .on_submit(move |s: &str| {
-                value.set(s.to_owned());
-                self.activate_login(match item {
-                    Item::Country => Item::Account,
-                    Item::Account => Item::Secret,
-                    _ => Item::Submit,
-                });
-            })
-    }
-
-    fn agreement(self) -> View {
-        let f = self.form;
-        let ctx = self.shell.ui_ctx;
-        let size = move || px(TypeScale::for_distance(ctx.get().distance).meta + 1.);
-        let link = move |item, name| {
-            self.control(item, name, || false)
-                .h(px(42.))
-                .px(px(1.))
-                .child(text(name).text_size(size).text_color(tokens::ACCENT))
-        };
-        view()
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .child(
-                self.control(
-                    Item::Agree,
-                    "同意用户协议和隐私政策",
-                    move || f.agreed.get(),
-                )
-                .test_id("login-agree")
-                .h(px(42.))
-                .gap(px(7.))
-                .child(
-                    view()
-                        .size(move || px(if ctx.get().is_tv() { 22. } else { 17. }))
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(tokens::radius::XS))
-                        .border_1()
-                        .border_color(move || {
-                            (if f.agreed.get() {
-                                tokens::ACCENT
-                            } else {
-                                tokens::INPUT
-                            })
-                            .rgba()
-                        })
-                        .bg(move || {
-                            if f.agreed.get() {
-                                tokens::active_fill_rgba()
-                            } else {
-                                tokens::transparent()
-                            }
-                        })
-                        .child(when(f.agreed, || icon(DONE, 15., || tokens::ACCENT.rgba()))),
-                )
-                .child(
-                    text("我已阅读并同意")
-                        .text_size(size)
-                        .text_color(tokens::MUTED),
-                ),
-            )
-            .child(link(Item::Terms, "用户协议"))
-            .child(text("和").text_color(tokens::MUTED).text_size(size))
-            .child(link(Item::Privacy, "隐私政策"))
-    }
-
     fn fields(self) -> View {
-        let f = self.form;
-        let ctx = self.shell.ui_ctx;
-        let password = computed(move || f.password());
-        let divider = || view().w(px(1.)).h(px(21.)).bg(tokens::hairline_strong);
-        let message = move || {
-            if f.method.get() == Method::Qr {
-                String::new()
-            } else {
-                self.message.get()
-            }
-        };
-        view()
-            .flex_1()
-            .min_w_0()
-            .max_w(px(420.))
-            .gap(px(12.))
-            .child(when(
-                move || !f.masked.get().is_empty(),
-                move || {
-                    text(move || format!("绑定手机  {}", f.masked.get())).text_color(tokens::INK)
-                },
-            ))
-            .child(when(
-                move || f.masked.get().is_empty(),
-                move || {
-                    self.field_row(Item::Country, Item::Account)
-                        .child(when(
-                            move || !password.get(),
-                            move || {
-                                view()
-                                    .w(px(62.))
-                                    .rounded(px(tokens::radius::SM))
-                                    .bg(move || {
-                                        if self.focused(Item::Country) {
-                                            tokens::active_fill_rgba()
-                                        } else {
-                                            tokens::transparent()
-                                        }
-                                    })
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(3.))
-                                    .child(text("+").text_size(px(16.)).text_color(tokens::INK))
-                                    .child(self.field(
-                                        Item::Country,
-                                        "区号",
-                                        f.country,
-                                        3,
-                                        KeyboardType::Number,
-                                    ))
-                                    .child(divider())
-                            },
-                        ))
-                        .child(when(password, || {
-                            icon(PROFILE, 21., || tokens::MUTED.rgba())
-                        }))
-                        .child(dynamic(move || {
-                            if password.get() {
-                                self.field(
-                                    Item::Account,
-                                    "手机号或邮箱",
-                                    f.account,
-                                    254,
-                                    KeyboardType::Email,
-                                )
-                            } else {
-                                self.field(
-                                    Item::Account,
-                                    "请输入手机号",
-                                    f.account,
-                                    15,
-                                    KeyboardType::Number,
-                                )
-                            }
-                        }))
-                },
-            ))
-            .child(
-                self.field_row(Item::Secret, Item::Secret)
-                    .child(dynamic(move || {
-                        icon(
-                            if password.get() {
-                                tokens::icons::LOCK
-                            } else {
-                                SHIELD
-                            },
-                            21.,
-                            || tokens::MUTED.rgba(),
-                        )
-                    }))
-                    .child(dynamic(move || {
-                        if password.get() {
-                            self.field(
-                                Item::Secret,
-                                "请输入密码",
-                                f.secret,
-                                256,
-                                KeyboardType::Default,
-                            )
-                        } else {
-                            self.field(
-                                Item::Secret,
-                                "短信验证码",
-                                f.secret,
-                                6,
-                                KeyboardType::Number,
-                            )
-                        }
-                    }))
-                    .child(when(password, move || {
-                        self.control(Item::Reveal, "显示或隐藏密码", move || {
-                            f.reveal.get()
-                        })
-                        .size(px(40.))
-                        .test_id("login-reveal")
-                        .child(dynamic(move || {
-                            icon(if f.reveal.get() { EYE } else { HIDDEN }, 21., move || {
-                                (if f.reveal.get() {
-                                    tokens::ACCENT
-                                } else {
-                                    tokens::MUTED
-                                })
-                                .rgba()
-                            })
-                        }))
-                    }))
-                    .child(when(
-                        move || !password.get(),
-                        move || {
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.))
-                                .child(divider())
-                                .child(
-                                    self.control(Item::Send, "获取验证码", || false)
-                                        .test_id("login-send")
-                                        .h(px(42.))
-                                        .px(px(2.))
-                                        .child(
-                                            text(move || match f.cooldown.get() {
-                                                0 => "获取验证码".to_owned(),
-                                                left => format!("{left}s 重发"),
-                                            })
-                                            .text_size(move || {
-                                                px(TypeScale::for_distance(ctx.get().distance).body)
-                                            })
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(move || {
-                                                (if self.enabled(Item::Send) {
-                                                    tokens::ACCENT
-                                                } else {
-                                                    tokens::META
-                                                })
-                                                .rgba()
-                                            }),
-                                        ),
-                                )
-                        },
-                    )),
-            )
-            .child(
-                view().w_full().min_h(px(24.)).child(
-                    text(move || {
-                        let note = message();
-                        if !note.is_empty() {
-                            note
-                        } else if !password.get() && f.masked.get().is_empty() {
-                            "未注册号码验证后自动注册".into()
-                        } else {
-                            String::new()
-                        }
-                    })
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                    .text_color(move || {
-                        (if message().is_empty() {
-                            tokens::META
-                        } else {
-                            tokens::INK
-                        })
-                        .rgba()
-                    }),
-                ),
-            )
-            .child(self.agreement())
-            .child(
-                button(
-                    ctx,
-                    None,
-                    move || {
-                        if f.busy.get() {
-                            "验证中…"
-                        } else {
-                            "登录"
-                        }
-                    },
-                    ButtonVariant::Primary,
-                    move || self.focused(Item::Submit),
-                    || false,
-                    move || self.enabled(Item::Submit),
-                    move || {
-                        self.shell.note_touch_input();
-                        self.activate_login(Item::Submit);
-                    },
-                )
-                .test_id("login-submit")
-                .self_center()
-                .w_full()
-                .max_w(move || px(if ctx.get().is_tv() { 240. } else { 200. }))
-                .h(move || px(if ctx.get().is_tv() { 58. } else { 50. }))
-                .rounded(px(tokens::radius::MD)),
-            )
+        Manual {
+            ctx: computed(move || self.shell.ui_ctx.get().controls()),
+            form: self.form.fields,
+            message: self.message,
+            keys: self.shell.keys,
+            saving: computed(move || self.phase.get() == Phase::Saving),
+            event: move |event| match event {
+                FieldEvent::Activate(item) => self.activate_login(item),
+                FieldEvent::Manual => self.manual(),
+                FieldEvent::Touch => self.shell.note_touch_input(),
+                FieldEvent::InvalidateTicket => {
+                    self.form.ticket.replace(None);
+                }
+            },
+        }
+        .fields()
     }
-
     fn login_header(self) -> View {
         let ctx = self.shell.ui_ctx;
         view().items_center().child(dynamic(move || {
@@ -913,67 +415,31 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
 
     fn login_qr(self) -> View {
         let ctx = self.shell.ui_ctx;
-        let size = move || {
-            let ctx = ctx.get();
-            let target = if ctx.is_tv() { 300. } else { 216. };
-            (ctx.content_height() - 282.).clamp(154., target)
-        };
-        view()
-            .items_center()
-            .gap(px(8.))
-            .max_w(px(320.))
-            .child(
-                view()
-                    .size(move || px(size() + 8.))
-                    .rounded(px(tokens::radius::LG))
-                    .bg(move || {
-                        if self.image.get().is_some() {
-                            rgb(0xffffff)
-                        } else {
-                            tokens::CHROME.rgba()
-                        }
-                    })
-                    .items_center()
-                    .justify_center()
-                    .child(dynamic(move || {
-                        self.image
-                            .get()
-                            .map(|source| image(source).size(px(size())))
-                    }))
-                    .child(when(
-                        move || self.image.get().is_none(),
-                        move || {
-                            icon(
-                                if self.phase.get_untracked() == Phase::Preparing {
-                                    CLOCK
-                                } else {
-                                    REFRESH
-                                },
-                                32.,
-                                || tokens::MUTED.rgba(),
-                            )
-                        },
-                    )),
-            )
-            .child(
-                text(move || self.message.get())
-                    .text_center()
-                    .text_color(tokens::MUTED)
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body)),
-            )
-            .child(button(
-                ctx,
-                Some(REFRESH),
-                "刷新二维码",
-                ButtonVariant::Ghost,
-                move || self.focused(Item::Refresh),
-                || false,
-                move || self.enabled(Item::Refresh),
-                move || {
-                    self.shell.note_touch_input();
-                    self.activate_login(Item::Refresh);
-                },
-            ))
+        login::qr_panel(
+            ctx,
+            move || match self.phase.get() {
+                Phase::Waiting => self
+                    .image
+                    .get()
+                    .map(Qr::Ready)
+                    .unwrap_or_else(|| Qr::Error("无法绘制登录二维码".into())),
+                Phase::Preparing => Qr::Loading,
+                Phase::Scanned => Qr::Scanned,
+                Phase::Expired => Qr::Expired,
+                Phase::Saving => Qr::Saving,
+                Phase::Idle => Qr::Error(self.message.get()),
+            },
+            move || {
+                let ctx = ctx.get();
+                (ctx.content_height() - 282.).clamp(154., if ctx.is_tv() { 300. } else { 216. })
+            },
+            move || self.shell.keys.get() && self.form.item.get() == Item::Refresh,
+            move || {
+                self.shell.note_touch_input();
+                self.activate_login(Item::Refresh);
+            },
+            None::<fn()>,
+        )
     }
 
     pub(super) fn login_view(self) -> impl IntoElement {

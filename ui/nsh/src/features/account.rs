@@ -8,37 +8,17 @@ use std::{
 
 use app_core::accounts::{Identity, LoginRequest, Purpose};
 use mobile_client::account::{self, AccountSnapshot, QrForeground, QrLogin, QrStatus};
-use nsh_core::element::ImageSrc;
+use ui_nsh_widgets::login::{Matrix, Method};
 
 use super::feed::{Browser, PageRail};
 use super::*;
 use crate::{
-    kit::{
-        controls::grouped_row,
-        navigation::{toolbar, toolbar_button},
-        sheet::option_row,
-    },
+    kit::navigation::{toolbar, toolbar_button},
     policy::{UiFamily, WindowClass},
     tokens::{self, TypeScale},
 };
 
-#[derive(Clone)]
-enum Command {
-    Login,
-    Scope(Option<Purpose>),
-    Select(Identity),
-    Remove(NonZeroU64),
-    ConfirmRemove(NonZeroU64),
-}
-
-#[derive(Clone)]
-struct Row {
-    label: String,
-    detail: String,
-    command: Command,
-    selected: bool,
-}
-
+use ui_nsh_widgets::account::{Command, Manager, Profile, Role, Row};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Idle,
@@ -66,7 +46,7 @@ struct AccountPage<C: Fn() + Copy + 'static> {
     from_prompt: Stored<bool>,
     owner: Owner,
     snapshot: Stored<Option<AccountSnapshot>>,
-    rows: Signal<Vec<Row>>,
+    rows: Signal<Vec<Row<Purpose>>>,
     scope: Signal<Option<Purpose>>,
     initial_scope: Option<Purpose>,
     remove: Signal<Option<NonZeroU64>>,
@@ -75,7 +55,7 @@ struct AccountPage<C: Fn() + Copy + 'static> {
     reading: Signal<bool>,
     form: Form,
     phase: Signal<Phase>,
-    image: Signal<Option<ImageSrc>>,
+    image: Signal<Option<Matrix>>,
     flow: Stored<Option<QrLogin>>,
     foreground: Stored<Option<QrForeground>>,
     display: Signal<LoginDisplay>,
@@ -441,111 +421,46 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
 
     fn rebuild(self) {
         let scope = self.scope.get_untracked();
-        let desktop = self.shell.family == UiFamily::LargeScreen;
-        let empty = self
-            .snapshot
-            .with(|s| s.as_ref().is_some_and(|s| s.accounts.is_empty()));
-        let mut rows = vec![
-            Row {
-                label: if empty {
-                    "登录哔哩哔哩"
-                } else {
-                    "添加账号"
-                }
-                .into(),
-                detail: match (desktop, empty) {
-                    (true, true) => "添加账号后可分场景指定账号，首次登录用于所有用途".into(),
-                    (false, true) => "首次登录用于所有用途".into(),
-                    _ => match self.login_request() {
-                        LoginRequest::ForPurpose(target) => {
-                            format!("登录后用于「{}」", target.purpose.label())
-                        }
-                        _ => String::new(),
-                    },
-                },
-                command: Command::Login,
-                selected: false,
-            },
-            Row {
-                label: "所有用途".into(),
-                detail: String::new(),
-                command: Command::Scope(None),
-                selected: scope.is_none(),
-            },
-        ];
-        if desktop && empty {
-            rows.truncate(1);
-            self.focus.set(self.focus.get_untracked().min(2));
-            self.rows.set(rows);
-            return;
-        }
-        for purpose in Purpose::ALL {
-            let selected = self
-                .snapshot
-                .with(|snapshot| {
-                    snapshot.as_ref().map(|snapshot| {
-                        let identity = snapshot.selected[purpose.index()].1;
-                        match identity {
-                            Identity::Guest => "游客".to_owned(),
-                            Identity::Saved(mid) => snapshot
-                                .accounts
-                                .iter()
-                                .find(|account| account.mid == mid)
-                                .map_or_else(
-                                    || "账号已移除".into(),
-                                    |account| account.name.clone(),
-                                ),
-                        }
-                    })
+        let target = match self.login_request() {
+            LoginRequest::ForPurpose(target) => Some(target.purpose.label()),
+            _ => None,
+        };
+        let rows = self.snapshot.with(|saved| {
+            let profiles = saved
+                .as_ref()
+                .map(|s| {
+                    s.accounts
+                        .iter()
+                        .map(|p| Profile::new(p.mid, p.name.clone()))
+                        .collect()
                 })
-                .unwrap_or_else(|| "正在读取".into());
-            rows.push(Row {
-                label: purpose.label().into(),
-                detail: selected,
-                command: Command::Scope(Some(purpose)),
-                selected: scope == Some(purpose),
-            });
-        }
-        rows.push(Row {
-            label: "游客模式".into(),
-            detail: "仅切换所选用途，保留已登录账号".into(),
-            command: Command::Select(Identity::Guest),
-            selected: false,
-        });
-        self.snapshot.with(|snapshot| {
-            if let Some(snapshot) = snapshot {
-                for account in &snapshot.accounts {
-                    rows.push(Row {
-                        label: format!("使用 {}", account.name),
-                        detail: format!("UID {}", account.mid),
-                        command: Command::Select(Identity::Saved(account.mid)),
-                        selected: false,
-                    });
-                    let confirm = self.remove.get_untracked() == Some(account.mid);
-                    rows.push(Row {
-                        label: format!(
-                            "{} {}",
-                            if confirm {
-                                "确认从本机移除"
-                            } else {
-                                "从本机移除"
-                            },
-                            account.name
-                        ),
-                        detail: if confirm {
-                            "删除本机凭据，相关用途切换到游客模式。".into()
-                        } else {
-                            String::new()
-                        },
-                        command: if confirm {
-                            Command::ConfirmRemove(account.mid)
-                        } else {
-                            Command::Remove(account.mid)
-                        },
-                        selected: confirm,
-                    });
-                }
+                .unwrap_or_default();
+            let roles = Purpose::ALL
+                .map(|key| Role {
+                    key,
+                    primary: key == Purpose::Main,
+                    label: key.label(),
+                    description: key.description(),
+                    selected: saved
+                        .as_ref()
+                        .and_then(|s| match s.selected[key.index()].1 {
+                            Identity::Guest => None,
+                            Identity::Saved(uid) => Some(uid),
+                        }),
+                })
+                .to_vec();
+            Manager {
+                profiles,
+                roles,
+                ..Default::default()
             }
+            .rows(
+                scope,
+                self.remove.get_untracked(),
+                self.shell.family == UiFamily::LargeScreen,
+                saved.is_some(),
+                target,
+            )
         });
         self.focus
             .set(self.focus.get_untracked().min(rows.len() + 1));
@@ -586,7 +501,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         }
         let Some(command) = self
             .rows
-            .with(|rows| rows.get(at - 2).map(|row| row.command.clone()))
+            .with(|rows| rows.get(at - 2).map(|row| row.command))
         else {
             return;
         };
@@ -602,7 +517,8 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                 self.remove.set(None);
                 self.rebuild();
             }
-            Command::Select(identity) => {
+            Command::Select(uid) => {
+                let identity = uid.map_or(Identity::Guest, Identity::Saved);
                 let scope = self.scope.get_untracked();
                 self.write(move |app| {
                     account::select(app, scope, identity)
@@ -661,9 +577,9 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         self.form.open.set(true);
         self.remove.set(None);
         self.select_method(if self.shell.ui_ctx.get_untracked().is_phone() {
-            login::Method::Sms
+            Method::Sms
         } else {
-            login::Method::Qr
+            Method::Qr
         });
     }
 
@@ -673,27 +589,28 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         self.foreground.replace(Some(flow.foreground()));
         self.flow.replace(Some(flow.clone()));
         self.phase.set(Phase::Preparing);
-        self.message.set("正在生成登录二维码…".into());
         let request = self.login_request();
         self.shell.load(
             self.polling,
             Priority::Interactive,
-            move |app| flow.begin(app, request).map_err(account_error),
+            move |app| {
+                let qr = flow.begin(app, request).map_err(account_error)?;
+                let image = Matrix::from_rgba(qr.width, qr.height, &qr.rgba)
+                    .ok_or_else(|| account_error(account::AccountError::Image))?;
+                Ok((image, qr.expires_at))
+            },
             move |result| match result {
-                Ok(qr) => {
+                Ok((matrix, deadline)) => {
                     if lifecycle() != Lifecycle::Active {
                         self.stop_qr();
                         return;
                     }
-                    self.image
-                        .set(Some(ImageSrc::rgba(qr.width, qr.height, qr.rgba)));
+                    self.image.set(Some(matrix));
                     self.phase.set(Phase::Waiting);
-                    self.message.set("请用哔哩哔哩 App 扫码".into());
                     self.expiry.start(async move {
-                        timer(qr.expires_at.saturating_duration_since(Instant::now())).await;
+                        timer(deadline.saturating_duration_since(Instant::now())).await;
                         self.stop_qr();
                         self.phase.set(Phase::Expired);
-                        self.message.set("二维码已过期，请重新生成。".into());
                     });
                     self.poll_later();
                 }
@@ -725,14 +642,12 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                 Ok(QrStatus::WaitingForScan) => self.poll_later(),
                 Ok(QrStatus::WaitingForConfirmation) => {
                     self.phase.set(Phase::Scanned);
-                    self.message.set("已扫码，请在手机确认登录。".into());
                     self.poll_later();
                 }
                 Ok(QrStatus::Confirmed) => self.finish(),
                 Ok(QrStatus::Expired) => {
                     self.stop_qr();
                     self.phase.set(Phase::Expired);
-                    self.message.set("二维码已过期，请重新生成。".into());
                 }
                 Err(error) => {
                     self.stop_qr();
@@ -807,39 +722,13 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         };
         view().child(dynamic(move || {
             let row = list_item(self.rows, at)?;
-            let side = matches!(
-                row.command,
-                Command::Scope(_) | Command::Select(Identity::Saved(_))
+            let item = row.view(
+                ctx,
+                self.shell.family == UiFamily::LargeScreen,
+                focused,
+                enabled,
+                press,
             );
-            let item = if side {
-                option_row(
-                    ctx,
-                    None,
-                    row.label,
-                    row.detail,
-                    focused,
-                    move || row.selected,
-                    false,
-                    enabled,
-                    press,
-                )
-            } else {
-                let add = self.shell.family == UiFamily::LargeScreen && at.index() == 0;
-                let title = row.label;
-                let subtitle = (!row.detail.is_empty()).then(|| SharedString::from(row.detail));
-                grouped_row(
-                    ctx,
-                    add.then_some(PLUS),
-                    title,
-                    subtitle,
-                    view(),
-                    false,
-                    0.,
-                    focused,
-                    press,
-                )
-                .disabled(move || !enabled())
-            };
             Some(item.bind_test_id(move || format!("account-row-{}", at.index())))
         }))
     }

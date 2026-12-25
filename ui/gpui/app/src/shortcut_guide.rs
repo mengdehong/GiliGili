@@ -1,3 +1,4 @@
+use gpui::AppContext;
 use std::{collections::BTreeMap, time::Duration};
 
 use gpui_kit::{Context, KeyUpEvent, Modifiers, SharedString, Subscription, Task, Window};
@@ -188,4 +189,62 @@ fn guide_allowed(window: &Window) -> bool {
             .iter()
             .any(|name| context.contains(name))
         })
+}
+
+use nsh_core::{element::EngineContext, prelude::*};
+use nsh_platform_gpui::{AppOptions, AppView, CacheOptions, Root};
+use ui_nsh_widgets::{
+    shortcuts::{Group, guide},
+    tokens::{self, ControlStyle, UiPalette},
+};
+
+struct Help {
+    groups: Vec<Group>,
+    tip: String,
+    colors: UiPalette,
+}
+
+#[component]
+fn KeyboardHelp() -> impl IntoElement {
+    let Some(help) = engine_context::<Help>() else {
+        return view();
+    };
+    let colors = help.colors;
+    tokens::provide_palette(computed(move || colors));
+    view()
+        .w_full()
+        .gap(px(16.))
+        .child(text(help.tip.clone()).text_size(px(13.)).text_color(tokens::MUTED))
+        .child(guide(
+            computed(ControlStyle::default),
+            help.groups.clone(),
+            |_| false,
+            None::<fn()>,
+        ))
+}
+
+pub(super) fn mount(
+    groups: Vec<Group>,
+    tip: String,
+    p: ui_kit::ui::Palette,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> gpui::Entity<AppView> {
+    let colors = UiPalette {
+        ink: rgb(p.ink),
+        muted: rgb(p.muted),
+        divider: rgb(p.ink),
+        ..Default::default()
+    };
+    cx.new(|cx| {
+        let options = AppOptions {
+            context: EngineContext::default().with(Help { groups, tip, colors }),
+            cache: CacheOptions::off(),
+            transparent: true,
+            ..Default::default()
+        };
+        let host = AppView::new(options, window, cx).fit_content_height(window);
+        host.load(nsh_platform_gpui::App::Rust(Root::of::<KeyboardHelp>()));
+        host
+    })
 }

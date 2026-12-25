@@ -1,4 +1,5 @@
-use ui_kit::ui::keycaps::{render_caps, shortcut_keycaps};
+use ui_kit::ui::keycaps::shortcut_keycaps;
+use ui_nsh_widgets::shortcuts::Group;
 use app_core::links::LinkTarget;
 use gpui_kit::{
     App, Context, Entity, FocusHandle, ScrollHandle, SharedString, WeakEntity, Window,
@@ -10,7 +11,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rgb,
+    px,
 };
 
 use crate::{
@@ -289,20 +290,9 @@ impl MainView {
         };
         let mut groups = Vec::new();
         let mut add_group = |heading: &'static str, rows: Vec<(&'static str, Vec<&str>)>| {
-            let mut merged: Vec<(&str, Vec<&str>)> = Vec::new();
-            for (label, keys) in rows.into_iter().filter(|(_, keys)| !keys.is_empty()) {
-                if let Some((_, row)) = merged.iter_mut().find(|(name, _)| *name == label) {
-                    row.extend(keys);
-                } else {
-                    merged.push((label, keys));
-                }
-            }
-            if !merged.is_empty() {
-                let rows = merged
-                    .into_iter()
-                    .map(|(label, keys)| (label, shortcut_keycaps(&keys, os)))
-                    .collect::<Vec<_>>();
-                groups.push((heading, rows));
+            let group = Group::bindings(heading, rows, |keys| shortcut_keycaps(keys, os));
+            if !group.rows.is_empty() {
+                groups.push(group);
             }
         };
         for &(heading, specs) in PLAYER_GROUPS {
@@ -346,51 +336,18 @@ impl MainView {
             .map(|key| format!("按住修饰键查看对应组合键，长按 {key} 查看按钮快捷键。"))
             .unwrap_or_else(|| "按住修饰键查看对应组合键。".to_owned());
         let palette = self.palette(window);
+        let guide = crate::shortcut_guide::mount(groups, guide_tip, palette, window, cx);
         let scroll = ScrollHandle::new();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        window.open_dialog(cx, move |dialog, window, _| {
             let viewport = window.viewport_size();
             let width = (viewport.width - px(32.)).clamp(px(1.), px(736.));
-            let columns = if width >= px(680.) { 2 } else { 1 };
             let list = div()
                 .id("shortcut-help-list")
-                .flex()
-                .flex_col()
-                .gap_4()
                 .pr_3()
                 .max_h((viewport.height - px(156.)).clamp(px(108.), px(570.)))
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
-                .child(div().text_sm().text_color(rgb(palette.muted)).child(guide_tip.clone()))
-                .children(groups.iter().map(|(heading, rows)| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_none()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .text_color(rgb(palette.muted))
-                                .pb_1()
-                                .border_b_1()
-                                .border_color(rgb(palette.border))
-                                .child(*heading),
-                        )
-                        .child(div().grid().grid_cols(columns).gap_x_6().gap_y_1().children(
-                            rows.iter().map(|(label, keys)| {
-                                div()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .min_h(px(26.))
-                                    .child(div().min_w_0().text_sm().child(*label))
-                                    .child(render_caps(keys, cx))
-                            }),
-                        ))
-                }));
+                .child(guide.clone());
             dialog
                 .entrance(DialogEntrance::Fade)
                 .title("快捷键速查")

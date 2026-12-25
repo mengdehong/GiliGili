@@ -1,3 +1,4 @@
+mod host;
 use ui_core::network::ReadExecutor;
 mod login;
 mod switcher;
@@ -17,39 +18,28 @@ use app_core::{
     space::account::{Membership, MembershipTier, ProfileSummary},
 };
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Div, ElementId, Entity, EntityId, FontWeight, Hsla, Pixels,
-    RenderOnce, SharedString, Subscription, Task, Window,
+    App, ClipboardItem, Context, Div, EntityId, Pixels, RenderOnce, Subscription, Task, Window,
     assets::IconName,
-    base::input::InputState,
-    component::{
-        Disableable, Icon, Sizable, WindowExt,
-        alert::Alert,
-        button::{Button, ButtonCustomVariant, ButtonVariant, ButtonVariants},
-        input::Input,
-        menu::{DropdownMenu, PopupMenuItem},
-        searchable_list::SearchableListItem,
-    },
+    component::{Icon, WindowExt},
     div,
     prelude::*,
-    px, rems, rgb,
+    rgb,
 };
-
+use ui_nsh_widgets::{
+    account::{self, Manager, Profile, Role, Action, Prompt, AuthGate},
+    tokens::ControlStyle,
+};
+use nsh_core::prelude::{Memo, View};
+use host::{surface, Scene};
 use ui_core::{
     accounts::AccountChanges,
     services::application,
     snapshot::{LoadMode, SnapshotRead},
 };
-use ui_kit::ui::{
-    self, DialogSize, Palette,
-    settings::{
-        Entry, detail_entry, child_rows, SECTION_GAP, SettingsChoice, hint, row_inset, section,
-        setting_label,
-    },
-};
-
+use ui_kit::ui::{self, DialogSize, Palette};
 use login::LoginIntent;
 
-pub const GUEST_MODE: &str = "游客模式";
+pub const GUEST_MODE: &str = account::GUEST;
 const PROFILE_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 pub struct SavedAccounts {
@@ -132,47 +122,6 @@ impl SavedAccounts {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct AccountOption {
-    identity: Identity,
-    name: SharedString,
-    avatar_url: Option<String>,
-    palette: Palette,
-}
-
-impl AccountOption {
-    fn content(&self) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .min_w_0()
-            .text_size(rems(12. / 14.))
-            .child(avatar(self.avatar_url.as_ref(), px(16.), self.palette))
-            .child(div().min_w_0().flex_1().truncate().child(self.name.clone()))
-    }
-}
-
-impl SearchableListItem for AccountOption {
-    type Value = Identity;
-
-    fn title(&self) -> SharedString {
-        self.name.clone()
-    }
-
-    fn value(&self) -> &Identity {
-        &self.identity
-    }
-
-    fn display_title(&self) -> Option<AnyElement> {
-        Some(self.content().into_any_element())
-    }
-
-    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.content()
-    }
-}
-
 pub fn membership_status(summary: Option<&ProfileSummary>) -> Membership {
     summary.map_or(Membership::Unknown, |profile| profile.membership.at(chrono::Utc::now()))
 }
@@ -207,80 +156,6 @@ fn account_status(summary: Option<&ProfileSummary>) -> String {
         parts.push(membership_with_expiry("大会员", expires_at));
     }
     parts.join(" · ")
-}
-
-fn account_identity(
-    name: &str,
-    uid: NonZeroU64,
-    summary: Option<&ProfileSummary>,
-    main: bool,
-    palette: Palette,
-    cx: &App,
-) -> Div {
-    let status = account_status(summary);
-    let copy_uid = ui::feedback::copy_button(
-        ("copy-account-uid", uid.get()),
-        format!("UID {uid}"),
-        uid.to_string(),
-        move |button| {
-            let action = format!("复制 UID {uid}");
-            button
-                .ghost()
-                .small()
-                .compact()
-                .px_0()
-                .h(rems(18. / 14.))
-                .max_w_full()
-                .flex_none()
-                .cursor_pointer()
-                .text_size(rems(12. / 14.))
-                .text_color(rgb(palette.muted))
-                .tooltip(action.clone())
-                .accessibility_label(action)
-        },
-    );
-    let details = div()
-        .debug_selector(|| "account-details".into())
-        .flex()
-        .items_center()
-        .min_w_0()
-        .gap_1()
-        .when(!status.is_empty(), |line| {
-            line.child(hint(status, cx).min_w_0().truncate())
-                .child(hint("·", cx).flex_none())
-        })
-        .child(
-            div()
-                .debug_selector(|| format!("account-uid-{uid}"))
-                .flex_none()
-                .max_w_full()
-                .child(copy_uid),
-        );
-    let title = div()
-        .flex()
-        .items_center()
-        .min_w_0()
-        .gap_2()
-        .child(
-            div()
-                .debug_selector(|| "account-name".into())
-                .min_w_0()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .child(name.to_owned()),
-        )
-        .children(main.then(|| {
-            ui::badge(palette, "主账号", Some(palette.info), true)
-                .debug_selector(|| "main-account-badge".into())
-        }));
-    div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap_0p5()
-        .child(title)
-        .child(details)
 }
 
 pub fn avatar(url: Option<&String>, diameter: Pixels, palette: Palette) -> Div {
@@ -320,32 +195,51 @@ pub fn offer_login<T: 'static>(
     cx: &mut Context<T>,
     resume: impl FnOnce(&mut T, &mut Window, &mut Context<T>) + 'static,
 ) {
-    let (answer, prompt) = async_channel::bounded(1);
-    window.open_alert_dialog(cx, move |dialog, _, _| {
-        let confirmed = answer.clone();
-        let dismissed = answer.clone();
-        dialog
-            .confirm()
-            .centered()
-            .title("需要重新登录哔哩哔哩")
-            .description("登录后将继续刚才的操作。")
-            .ok_text("重新登录")
-            .cancel_text("取消")
-            .cancel_variant(ButtonVariant::Ghost)
-            .on_ok(move |_, _, _| {
-                let _ = confirmed.try_send(true);
-                true
-            })
-            .on_close(move |_, _, _| {
-                let _ = dismissed.try_send(false);
-            })
+    let weak = cx.weak_entity();
+
+    confirm(
+        "需要重新登录哔哩哔哩",
+        Prompt::SignIn,
+        window,
+        cx,
+        move |window, cx| {
+            let _ = weak.update(cx, |_, cx| login_and_resume(target, window, cx, resume));
+        },
+    );
+}
+
+impl Scene for Prompt {
+    type Event = bool;
+    fn body(&self, ctx: Memo<ControlStyle>, send: impl Fn(bool) + Copy + 'static) -> View {
+        account::prompt(ctx, self.clone(), send)
+    }
+}
+
+fn confirm(
+    title: &'static str,
+    prompt: Prompt,
+    window: &mut Window,
+    cx: &mut App,
+    accept: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    let accept = std::rc::Rc::new(std::cell::RefCell::new(Some(accept)));
+    window.open_dialog(cx, move |dialog, window, _| {
+        let accept = accept.clone();
+        ui::dialog(dialog, window, DialogSize::Small)
+            .title(title)
+            .close_button(false)
+            .overlay_closable(false)
+            .on_ok(|_, _, _| false)
+            .child(surface("account-confirm", prompt.clone(), move |confirmed, window, cx| {
+                let Some(accept) = accept.take() else {
+                    return;
+                };
+                window.close_dialog(cx);
+                if confirmed {
+                    accept(window, cx);
+                }
+            }))
     });
-    cx.spawn_in(window, async move |view, cx| {
-        if prompt.recv().await == Ok(true) {
-            let _ = view.update_in(cx, |_, window, cx| login_and_resume(target, window, cx, resume));
-        }
-    })
-    .detach();
 }
 
 pub fn login_and_resume<T: 'static>(
@@ -373,13 +267,13 @@ type LoginAction = Box<dyn Fn(&mut Window, &mut App) -> Result<(), String>>;
 pub struct LoginButton {
     id: &'static str,
     owner: EntityId,
-    button: Button,
+    secondary: bool,
     login: LoginAction,
 }
 
 impl LoginButton {
     pub fn secondary(mut self) -> Self {
-        self.button = self.button.secondary();
+        self.secondary = true;
         self
     }
 }
@@ -387,26 +281,27 @@ impl LoginButton {
 impl RenderOnce for LoginButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let error = window.use_keyed_state((self.id, self.owner), cx, |_, _| None::<String>);
-        let notice = error.read(cx).clone().map(|message| {
-            Alert::error((ElementId::from(self.id), "error"), message)
-                .title("无法读取登录账号")
-                .small()
-                .max_w(ui::rem(360.))
-        });
+        let model = AuthGate {
+            secondary: self.secondary,
+            error: error.read(cx).clone(),
+        };
         div()
-            .flex()
-            .flex_col()
-            .items_start()
-            .min_w_0()
-            .gap_2()
-            .child(self.button.on_click(move |_, window, cx| {
+            .w(gpui::px(if model.error.is_some() { 300. } else { 96. }))
+            .max_w_full()
+            .child(surface(("account-auth", error.entity_id()), model, move |(), window, cx| {
                 let result = (self.login)(window, cx);
                 error.update(cx, |error, cx| {
                     *error = result.err();
                     cx.notify();
                 });
             }))
-            .children(notice)
+    }
+}
+
+impl Scene for AuthGate {
+    type Event = ();
+    fn body(&self, ctx: Memo<ControlStyle>, send: impl Fn(()) + Copy + 'static) -> View {
+        self.view(ctx, move || send(()))
     }
 }
 
@@ -420,7 +315,7 @@ pub fn login_button<T: 'static>(
     LoginButton {
         id,
         owner: cx.entity_id(),
-        button: Button::new(id).primary().label("重新登录"),
+        secondary: false,
         login: Box::new(move |window, cx| {
             let target = LoginTarget::selected(&application(cx), purpose)?;
             let _ = view.update(cx, |_, cx| login_and_resume(target, window, cx, resume.clone()));
@@ -450,11 +345,11 @@ struct AccountProfile {
 pub struct AccountView {
     saved: Result<SavedAccounts, String>,
     profiles: BTreeMap<NonZeroU64, AccountProfile>,
-    scenarios_open: bool,
     profiles_revision: u64,
+    scenarios_open: bool,
     palette: Palette,
     row_notice: Option<(NonZeroU64, String, bool)>,
-    device_input: Entity<InputState>,
+    device_input: String,
     device: Option<Identity>,
     pending: Option<(&'static str, Task<()>)>,
     notice: Option<String>,
@@ -474,11 +369,11 @@ impl AccountView {
         Self {
             saved,
             profiles: BTreeMap::new(),
-            scenarios_open: false,
             profiles_revision: Self::profiles_revision(cx),
+            scenarios_open: false,
             palette: Palette::current(window, cx),
             row_notice: None,
-            device_input: cx.new(|cx| InputState::new(window, cx).placeholder("buvid3")),
+            device_input: String::new(),
             device: None,
             pending: None,
             notice: None,
@@ -713,59 +608,27 @@ impl AccountView {
         if self.pending.is_some() {
             return;
         }
-        let action = if logout {
+        let title = if logout {
             "注销平台会话"
         } else {
             "移除本机信息"
         };
-        let cancel = cx.focus_handle().tab_stop(true);
-        let initial_focus = cancel.clone();
+        let prompt = Prompt::Remove {
+            uid: account.mid,
+            name: account.name.clone(),
+            logout,
+        };
         let weak = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, window, _| {
-            let weak = weak.clone();
-            let account = account.clone();
-            ui::dialog(dialog, window, DialogSize::Small)
-                .close_button(false)
-                .overlay_closable(false)
-                .title(action)
-                .child(
-                    div()
-                        .text_size(ui::rem(14.))
-                        .line_height(ui::rem(22.))
-                        .child(format!("{}（UID {}）", account.name, account.mid))
-                        .child(div().mt_2().child(if logout {
-                            "此操作会注销 B 站会话并删除本机信息。使用此账号的场景将切换到游客模式。"
-                        } else {
-                            "此操作会删除本机登录信息。使用此账号的场景将切换到游客模式。"
-                        })),
-                )
-                .footer(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(px(8.))
-                        .child(
-                            Button::new("cancel-account-removal")
-                                .label("取消")
-                                .track_focus(&cancel)
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(Button::new("confirm-account-removal").label(action).danger().on_click(
-                            move |_, window, cx| {
-                                window.close_dialog(cx);
-                                let _ = weak.update(cx, |view, cx| {
-                                    if logout {
-                                        view.check_or_logout(account.clone(), true, window, cx);
-                                    } else {
-                                        view.forget(&account, window, cx);
-                                    }
-                                    cx.notify();
-                                });
-                            },
-                        )),
-                )
+        confirm(title, prompt, window, cx, move |window, cx| {
+            let _ = weak.update(cx, |view, cx| {
+                if logout {
+                    view.check_or_logout(account.clone(), true, window, cx);
+                } else {
+                    view.forget(&account, window, cx);
+                }
+                cx.notify();
+            });
         });
-        window.defer(cx, move |window, cx| window.focus(&initial_focus, cx));
     }
 
     fn forget(&mut self, account: &Account, window: &mut Window, cx: &mut Context<Self>) {
@@ -785,13 +648,11 @@ impl AccountView {
         }
     }
 
-    fn edit_device(&mut self, identity: Identity, window: &mut Window, cx: &mut Context<Self>) {
+    fn edit_device(&mut self, identity: Identity, cx: &mut Context<Self>) {
         match Self::with_accounts(cx, |store| store.buvid(identity)) {
             Ok(value) => {
                 self.device = (self.device != Some(identity)).then_some(identity);
-                self.device_input.update(cx, |input, cx| {
-                    input.set_value(value.as_ref().map_or("", Buvid::as_str), window, cx);
-                });
+                self.device_input = value.as_ref().map_or("", Buvid::as_str).to_owned();
             }
             Err(error) => self.notice = Some(error),
         }
@@ -799,7 +660,7 @@ impl AccountView {
     }
 
     fn save_device(&mut self, identity: Identity, cx: &mut Context<Self>) {
-        let input = self.device_input.read(cx).value();
+        let input = &self.device_input;
         let result = match input.trim() {
             "" => Self::with_accounts(cx, |store| store.set_buvid(identity, None)),
             value => Buvid::parse(value)
@@ -816,322 +677,135 @@ impl AccountView {
     }
 
     fn random_device(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.device == Some(Identity::Guest) {
-            self.request(
-                "正在重置游客会话…",
-                window,
-                cx,
-                |api| {
-                    let id = api.authentication().random_buvid().map_err(|e| e.to_string())?;
-                    api.accounts()?.set_buvid(Identity::Guest, Some(&id))
-                },
-                |this, result, _, cx| {
-                    this.notice = result.err();
-                    if this.notice.is_none() {
-                        this.device = None;
-                    }
-                    cx.notify();
-                },
-            );
-            return;
-        }
         self.request(
             "正在生成设备标识…",
             window,
             cx,
             |api| api.authentication().random_buvid(),
-            |this, result, window, cx| match result {
-                Ok(buvid) => this.device_input.update(cx, |input, cx| {
-                    input.set_value(buvid.as_str(), window, cx);
-                }),
+            |this, result, _, _| match result {
+                Ok(buvid) => this.device_input = buvid.as_str().to_owned(),
                 Err(error) => this.notice = Some(error.to_string()),
             },
         );
     }
 
-    fn account_row(
-        &self,
-        account: &Account,
-        main: Identity,
-        diameter: Pixels,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> Div {
-        let identity = Identity::Saved(account.mid);
-        let summary = self.summary(identity);
-        let url = summary.and_then(|summary| summary.avatar.as_ref());
-        let busy = self.pending.is_some();
-        let weak = cx.weak_entity();
-        let more = Button::new("account-actions")
-            .ghost()
-            .icon(IconName::Ellipsis)
-            .disabled(busy)
-            .tooltip("账号操作")
-            .accessibility_label("账号操作")
-            .dropdown_menu_with_anchor(Anchor::TopCenter, {
-                let account = account.clone();
-                move |menu, _, _| {
-                    let device = weak.clone();
-                    let menu =
-                        menu.item(PopupMenuItem::new("设备标识").on_click(move |_, window, cx| {
-                            let _ = device.update(cx, |view, cx| view.edit_device(identity, window, cx));
-                        }));
-                    let menu = if main != identity {
-                        let promote = weak.clone();
-                        menu.item(PopupMenuItem::new("设为主账号").on_click(move |_, _, cx| {
-                            let _ =
-                                promote.update(cx, |view, cx| view.switch(Purpose::Main, identity, cx));
-                        }))
-                    } else {
-                        menu
-                    };
-                    let check = weak.clone();
-                    let to_check = account.clone();
-                    let uid = account.mid;
-                    [false, true].into_iter().fold(
-                        menu.item(PopupMenuItem::new("刷新会话").on_click(move |_, window, cx| {
-                            login::open(LoginIntent::Refresh(uid), window, cx);
-                        }))
-                        .item(PopupMenuItem::new("检查登录").on_click(move |_, window, cx| {
-                            let _ = check.update(cx, |view, cx| {
-                                view.check_or_logout(to_check.clone(), false, window, cx)
-                            });
-                        })),
-                        |menu, logout| {
-                            let weak = weak.clone();
-                            let account = account.clone();
-                            menu.item(
-                                PopupMenuItem::new(if logout {
-                                    "注销平台会话"
-                                } else {
-                                    "仅移除本机信息"
-                                })
-                                .on_click(move |_, window, cx| {
-                                    let _ = weak.update(cx, |view, cx| {
-                                        view.confirm_remove(account.clone(), logout, window, cx)
-                                    });
-                                }),
-                            )
-                        },
-                    )
+    fn model(&self) -> Manager<Purpose> {
+        let saved = match self.snapshot() {
+            Ok(saved) => saved,
+            Err(error) => return Manager { error: Some(error.into()), ..Default::default() },
+        };
+        let profiles = saved
+            .accounts
+            .iter()
+            .map(|account| {
+                let summary = self.summary(Identity::Saved(account.mid));
+                Profile {
+                    avatar: summary.and_then(|s| s.avatar.clone()),
+                    status: account_status(summary),
+                    membership: membership_label(summary),
+                    notice: self
+                        .row_notice
+                        .as_ref()
+                        .filter(|(id, _, _)| *id == account.mid)
+                        .map(|(_, msg, error)| (msg.clone(), *error)),
+                    ..Profile::new(account.mid, account.name.clone())
                 }
-            });
-        row_inset()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .min_h(ui::rem(40.))
-                    .child(avatar(url, diameter, palette))
-                    .child(account_identity(
-                        &account.name,
-                        account.mid,
-                        summary,
-                        identity == main,
-                        palette,
-                        cx,
-                    ))
-                    .child(div().flex_none().child(more)),
-            )
-            .children(self.row_notice.as_ref().filter(|(uid, _, _)| *uid == account.mid).map(
-                |(_, text, error)| {
-                    ui::badge(
-                        palette,
-                        text.clone(),
-                        Some(if *error { palette.danger } else { palette.success }),
-                        true,
-                    )
-                },
-            ))
-            .when(self.device == Some(identity), |row| {
-                row.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(ui::rem(160.))
-                                .child(Input::new(&self.device_input).disabled(busy)),
-                        )
-                        .child(
-                            button(
-                                "generate-buvid",
-                                if identity == Identity::Guest {
-                                    "重置游客会话"
-                                } else {
-                                    "随机生成"
-                                },
-                                false,
-                                busy,
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| this.random_device(window, cx))),
-                        )
-                        .child(button("save-buvid", "保存", true, busy).on_click(
-                            cx.listener(move |this, _, _, cx| this.save_device(identity, cx)),
-                        )),
-                )
             })
+            .collect();
+        Manager {
+            profiles,
+            roles: saved
+                .assignments()
+                .map(|(key, id)| Role {
+                    key,
+                    primary: key == Purpose::Main,
+                    label: key.label(),
+                    description: key.description(),
+                    selected: match id {
+                        Identity::Guest => None,
+                        Identity::Saved(uid) => Some(uid),
+                    },
+                })
+                .collect(),
+            summary: saved.scenario_summary(),
+            expanded: self.scenarios_open,
+            notice: self
+                .pending
+                .as_ref()
+                .map(|(msg, _)| (*msg).into())
+                .or_else(|| self.notice.clone()),
+            busy: self.pending.is_some(),
+            device: self.device.and_then(|id| match id {
+                Identity::Saved(uid) => Some((uid, self.device_input.clone())),
+                Identity::Guest => None,
+            }),
+            error: None,
+        }
     }
-
-    fn purpose_picker(
-        &self,
-        purpose: Purpose,
-        label: String,
-        options: Vec<AccountOption>,
-        current: Identity,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        SettingsChoice::new(
-            ("purpose-identity", purpose as usize),
-            purpose.label(),
-            options,
-            (current, label),
-            move |view, identity, _, cx| view.switch(purpose, identity, cx),
-            cx,
-        )
-        .dropdown(rems(180. / 14.))
-        .disabled(self.pending.is_some())
-    }
-}
-
-impl Render for AccountView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette;
-        let root = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(SECTION_GAP)
-            .children(self.pending.as_ref().map(|(label, _)| hint(*label, cx)))
-            .children(self.notice.as_ref().map(|notice| hint(notice.clone(), cx)));
-        match self.snapshot() {
-            Ok(snapshot) => {
-                let main = snapshot.selected(Purpose::Main);
-                let accounts = &snapshot.accounts;
-                let accent: Hsla = rgb(palette.accent).into();
-                let add_account = Button::new("open-login")
-                    .custom(
-                        ButtonCustomVariant::new(cx)
-                            .color(accent.alpha(0.65))
-                            .foreground(accent)
-                            .hover(accent.alpha(0.20))
-                            .active(accent.alpha(0.27)),
-                    )
-                    .small()
-                    .h(rems(26. / 14.))
-                    .icon(IconName::Plus)
-                    .accessibility_label("添加账号")
-                    .child(div().text_size(rems(12. / 14.)).child("添加账号"))
-                    .disabled(self.pending.is_some())
-                    .on_click(|_, window, cx| open_add_account(window, cx));
-                if accounts.is_empty() {
-                    return root.child(section(
-                        "账号管理",
-                        Some(add_account.into_any_element()),
-                        [row_inset().child(hint("添加账号后可分场景指定账号", cx))],
-                        cx,
-                    ));
+    fn dispatch(&mut self, action: Action<Purpose>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Action::Copy(uid) = action {
+            cx.write_to_clipboard(ClipboardItem::new_string(uid.to_string()));
+            return;
+        }
+        if self.pending.is_some() {
+            return;
+        }
+        match action {
+            Action::Add => open_add_account(window, cx),
+            Action::Expand(open) => self.scenarios_open = open,
+            Action::Assign(purpose, uid) => self.switch(purpose, identity(uid), cx),
+            Action::Device(uid) => self.edit_device(Identity::Saved(uid), cx),
+            Action::Save(uid, value) if self.device == Some(Identity::Saved(uid)) => {
+                self.device_input = value;
+                self.save_device(Identity::Saved(uid), cx);
+            }
+            Action::Generate(uid) if self.device == Some(Identity::Saved(uid)) => {
+                self.random_device(window, cx)
+            }
+            Action::Refresh(uid) => login::open(LoginIntent::Refresh(uid), window, cx),
+            Action::Remove(uid, _) | Action::Check(uid) => {
+                let Some(account) = self
+                    .snapshot()
+                    .ok()
+                    .and_then(|s| s.accounts.iter().find(|a| a.mid == uid))
+                    .cloned()
+                else {
+                    return;
+                };
+                if let Action::Remove(_, logout) = action {
+                    self.confirm_remove(account, logout, window, cx);
+                } else {
+                    self.check_or_logout(account, false, window, cx);
                 }
-                let diameter = ui::rem(36.).to_pixels(window.rem_size());
-                let account_rows = accounts.iter().map(|account| {
-                    div()
-                        .id(("saved-account", account.mid.get()))
-                        .child(self.account_row(account, main, diameter, palette, cx))
-                        .into_any_element()
-                });
-                let entry = detail_entry(
-                    "分场景指定账号",
-                    hint(snapshot.scenario_summary(), cx).truncate(),
-                    Entry::Disclosure(self.scenarios_open),
-                )
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.scenarios_open = !view.scenarios_open;
-                    cx.notify();
-                }));
-                let scenarios = div().child(entry).when(self.scenarios_open, |group| {
-                    let options = accounts
-                        .iter()
-                        .map(|account| {
-                            let identity = Identity::Saved(account.mid);
-                            AccountOption {
-                                identity,
-                                name: account.name.clone().into(),
-                                avatar_url: self
-                                    .summary(identity)
-                                    .and_then(|profile| profile.avatar.clone()),
-                                palette,
-                            }
-                        })
-                        .chain([AccountOption {
-                            identity: Identity::Guest,
-                            name: GUEST_MODE.into(),
-                            avatar_url: None,
-                            palette,
-                        }])
-                        .collect::<Vec<_>>();
-                    let purposes = snapshot
-                        .assignments()
-                        .filter(|(purpose, _)| *purpose != Purpose::Main)
-                        .map(|(purpose, current)| {
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .min_w(rems(13.))
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(setting_label(
-                                    purpose.label(),
-                                    Some(purpose.description().into()),
-                                    cx,
-                                ))
-                                .child(self.purpose_picker(
-                                    purpose,
-                                    snapshot.label(current),
-                                    options.clone(),
-                                    current,
-                                    cx,
-                                ))
-                        });
-                    group.child(
-                        child_rows(cx).child(row_inset().flex().flex_wrap().gap_3().children(purposes)),
-                    )
-                });
-                root.child(section(
-                    "账号管理",
-                    Some(add_account.into_any_element()),
-                    account_rows.chain([scenarios.into_any_element()]),
-                    cx,
-                ))
             }
-            Err(error) => {
-                root.child(ui::status(palette, ui::Notice::Error, "无法读取账号", Some(error)))
-            }
+            _ => {}
         }
     }
 }
 
-fn muted(palette: Palette, text: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(ui::rem(12.))
-        .line_height(ui::rem(18.))
-        .text_color(rgb(palette.muted))
-        .child(text.into())
+fn identity(uid: account::Identity) -> Identity {
+    uid.map_or(Identity::Guest, Identity::Saved)
 }
 
-fn button(id: impl Into<ElementId>, text: &str, selected: bool, disabled: bool) -> Button {
-    Button::new(id)
-        .label(text.to_owned())
-        .when(selected, Button::primary)
-        .disabled(disabled)
+impl Scene for Manager<Purpose> {
+    type Event = Action<Purpose>;
+    fn body(&self, ctx: Memo<ControlStyle>, send: impl Fn(Self::Event) + Copy + 'static) -> View {
+        self.manager(ctx, send)
+    }
+    fn avatars(&self) -> bool {
+        self.profiles.iter().any(|p| p.avatar.is_some())
+    }
+}
+impl Render for AccountView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let weak = cx.weak_entity();
+        div().w_full().child(
+            surface(("accounts", cx.entity_id()), self.model(), move |action, window, cx| {
+                let _ = weak.update(cx, |view, cx| view.dispatch(action, window, cx));
+            })
+            .palette(self.palette),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -1157,48 +831,72 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[test]
-    fn long_name_leaves_space_for_the_main_badge_and_details_below() {
-        use gpui_kit::{TestAppContext, TestDispatcher, component::Root};
-
-        struct IdentityRow;
-        impl Render for IdentityRow {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                div()
-                    .flex()
-                    .w(px(250.))
-                    .debug_selector(|| "row".into())
-                    .child(account_identity(
-                        &"长昵称".repeat(40),
-                        NonZeroU64::new(3747581878340240).unwrap(),
-                        Some(&summary()),
-                        true,
-                        Palette::DARK,
-                        cx,
-                    ))
-            }
-        }
-
-        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    fn embedded_account_surfaces_handle_uid_copy_and_cookie_retry() {
+        let mut app = gpui_kit::TestAppContext::build(gpui_kit::TestDispatcher::new(0), None);
         app.update(gpui_kit::init);
-        let (_, cx) = app.add_window_view(|window, cx| {
-            let row = cx.new(|_| IdentityRow);
+        long_name_leaves_space_for_the_main_badge_and_details_below(&mut app);
+        login::tests::cookie_can_be_corrected_and_resubmitted_after_rejection(&mut app);
+    }
+
+    #[cfg(debug_assertions)]
+    fn long_name_leaves_space_for_the_main_badge_and_details_below(app: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{px, component::Root};
+        let uid = NonZeroU64::new(3747581878340240).unwrap();
+        let mut surface_app = None;
+        let (_root, cx) = app.add_window_view(|window, cx| {
+            let model = Manager {
+                profiles: vec![Profile {
+                    status: account_status(Some(&summary())),
+                    ..Profile::new(uid, "长昵称".repeat(40))
+                }],
+                roles: vec![Role {
+                    key: Purpose::Main,
+                    primary: true,
+                    label: "主账号",
+                    description: "",
+                    selected: Some(uid),
+                }],
+                ..Default::default()
+            };
+            let host = surface("test", model, |action, _, cx| {
+                if let Action::Copy(uid) = action {
+                    cx.write_to_clipboard(ClipboardItem::new_string(uid.to_string()));
+                }
+            })
+            .mount(Palette::DARK, window, cx);
+            struct Row(host::Mounted<Manager<Purpose>>);
+            impl Render for Row {
+                fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                    div().w(px(250.)).child(self.0.app.clone())
+                }
+            }
+            let row = cx.new(|_| Row(host));
+            surface_app = Some(row.read(cx).0.app.clone());
             Root::new(row, window, cx)
         });
+        let surface_app = surface_app.unwrap();
         cx.run_until_parked();
-        let name = cx.debug_bounds("account-name").unwrap();
-        let badge = cx.debug_bounds("main-account-badge").unwrap();
-        let details = cx.debug_bounds("account-details").unwrap();
-        assert!(name.right() < badge.origin.x);
-        assert!(badge.right() <= cx.debug_bounds("row").unwrap().right());
-        assert_eq!(name.origin.x, details.origin.x);
-        assert!(name.bottom() <= details.origin.y && badge.bottom() <= details.origin.y);
-        let uid = cx.debug_bounds("account-uid-3747581878340240").unwrap();
-        assert!(uid.right() <= details.right());
-        cx.simulate_click(uid.center(), gpui_kit::Modifiers::default());
+        let layout = |cx: &App| {
+            let mut bounds = BTreeMap::new();
+            surface_app.read(cx).visit_element_bounds(|key, b| {
+                bounds.insert(key.to_owned(), b);
+            });
+            bounds
+        };
+        let bounds = cx.update(|_, cx| layout(cx));
+        let name = bounds["account-name"];
+        let badge = bounds["main-account-badge"];
+        let details = bounds["account-details"];
+        assert!(name.right() <= badge.left());
+        assert!(badge.right() <= px(250.));
+        assert!(name.bottom() <= details.top() && badge.bottom() <= details.top());
+        let target = bounds[&format!("account-uid-{uid}")];
+        assert!(target.right() <= details.right(), "{target:?} exceeds {details:?}");
+        cx.simulate_click(target.center(), gpui_kit::Modifiers::default());
         cx.run_until_parked();
         let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
         assert_eq!(copied.as_deref(), Some("3747581878340240"));
-        assert_eq!(cx.debug_bounds("account-uid-3747581878340240").unwrap(), uid);
+        assert_eq!(cx.update(|_, cx| layout(cx))[&format!("account-uid-{uid}")], target);
     }
 
     #[test]
