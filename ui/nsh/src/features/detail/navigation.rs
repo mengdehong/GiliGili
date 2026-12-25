@@ -93,7 +93,7 @@ impl Navigation {
             self.path.with(|path| path.push(previous));
         }
         if self.playlist.transfer.replace(None).is_some_and(|t| t.full) {
-            host_post("lab.fullscreen", Value::Bool(false));
+            host_post("giligili.fullscreen", Value::Bool(false));
         }
         self.playlist.queue.replace(None);
         self.restoring.replace(None);
@@ -204,7 +204,7 @@ impl Navigation {
 
     pub fn pop(self) {
         if self.playlist.transfer.replace(None).is_some_and(|t| t.full) {
-            host_post("lab.fullscreen", Value::Bool(false));
+            host_post("giligili.fullscreen", Value::Bool(false));
         }
         let mut resume = self.path.with(|history| {
             let item = history.parents.pop_back();

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-SPEC = importlib.util.spec_from_file_location("lab_bench", Path(__file__).resolve().parents[1] / "bench.py")
+SPEC = importlib.util.spec_from_file_location("mobile_bench", Path(__file__).resolve().parents[1] / "bench.py")
 bench = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = bench
 SPEC.loader.exec_module(bench)
@@ -89,6 +89,25 @@ Flags,IntendedVsync,Vsync,FrameDeadline,FrameCompleted,
         self.assertEqual(bench.Frames().consume(text, 60)["missed_deadline_frames"], 1)
         self.assertEqual(bench.Frames().consume(text, 120)["new_frames"], 1)
 
+    def test_segment_deadlines_and_refresh_exclude_transitions_and_unknowns(self):
+        def sample(hz, changed=False):
+            text = "Flags,IntendedVsync,FrameCompleted\n0,100000000,112000000\n"
+            return {"time_s": 1, "state": {"app": "foreground", "screen": "on", "phase": "ready",
+                                           "playing": True, "released": False},
+                    "process_generation": 1, "state_changed": changed, "refresh": {"hz": hz},
+                    "cpu": {"source": "proc", "single_core_percent": 10},
+                    "memory": {"pss_kib": 100, "rss_kib": 200}, "collection": {"wall_ms": 20},
+                    "ui": bench.Frames().consume(text, hz)}
+
+        rows = [sample(144, changed=True), sample(60), sample(None), sample(120)]
+        segment, = bench.summarize(rows, [])["segments"]
+        self.assertEqual(segment["ui_deadline_classified_frames"], 2)
+        self.assertEqual(segment["ui_missed_deadline_frames"], 1)
+        self.assertEqual(segment["refresh_hz_range"], [60, 120])
+        unknown, = bench.summarize([sample(None)], [])["segments"]
+        self.assertIsNone(unknown["ui_missed_deadline_frames"])
+        self.assertIsNone(unknown["refresh_hz_range"])
+
     def test_hwui_bins_use_process_deltas_and_never_treat_overflow_as_a_duration(self):
         def info(since, short, long):
             bins = [f"{i}ms={short if i == 2 else 0}" for i in range(1, 26)]
@@ -127,7 +146,7 @@ Flags,IntendedVsync,Vsync,FrameDeadline,FrameCompleted,
         self.assertAlmostEqual(bench.parse_refresh("16666666\n0 0 0")["hz"], 60, places=4)
         self.assertEqual(bench.parse_refresh("0", "renderFrameRate 120.0")['hz'], 120)
         self.assertIsNone(bench.parse_refresh("permission denied")["hz"])
-        own = "mResumedActivity: ActivityRecord{abc u0 io.github.giligili.lab/com.longbridge.nsh.LabActivity}"
+        own = "mResumedActivity: ActivityRecord{abc u0 io.github.giligili/com.longbridge.nsh.MainActivity}"
         self.assertEqual(bench.parse_state("mWakefulness=Awake", own, True), {"screen": "on", "app": "foreground"})
         self.assertEqual(bench.parse_state("Display Power: state=OFF", "mResumedActivity: private.app/Home", True), {"screen": "off", "app": "background"})
         self.assertEqual(bench.parse_state("", "", False)["app"], "absent")
@@ -146,6 +165,16 @@ Flags,IntendedVsync,Vsync,FrameDeadline,FrameCompleted,
         event = bench.parse_log_line(release)[1]
         self.assertIsNone(event["first_frame_ms"])
         self.assertEqual(event["counter_scope"], "source_cumulative")
+
+    def test_native_release_does_not_invent_surface_counters(self):
+        prefix = "1790000001.0 1 2 I GiliGiliMedia: release "
+        suffix = " droppedFrames=2 firstFrameMs=120 retries=0 videoDecoder=mediacodec audioDecoder=aac"
+        native = bench.parse_log_line(prefix + "mpv" + suffix)[1]
+        self.assertEqual((native["engine"], native["first_frame_ms"], native["dropped_frames"]), ("mpv", 120, 2))
+        self.assertIsNone(native["rendered_frames"])
+        self.assertIsNone(native["audio_buffers"])
+        fallback = bench.parse_log_line(prefix + "exo renderedFrames=100 audioBuffers=30" + suffix)[1]
+        self.assertEqual((fallback["engine"], fallback["rendered_frames"], fallback["audio_buffers"]), ("exo", 100, 30))
 
     def test_log_cursor_does_not_double_count_same_timestamp(self):
         first = "1790000000.125 1 2 I nsh: ui_nsh::features::player::session: media id=123 ready playing=true position=900 duration=123456 dropped=2 released=false"
@@ -235,7 +264,7 @@ class Protection(unittest.TestCase):
                     fields = ["S"] + ["0"] * 23
                     fields[19] = "200" if self.started and self.changed else "100"
                     return "777 (private) " + " ".join(fields)
-                return "mResumedActivity: io.github.giligili.lab/Activity"
+                return "mResumedActivity: io.github.giligili/Activity"
 
             def start(self, recreate=False):
                 self.started, self.recreated = True, recreate
@@ -244,7 +273,8 @@ class Protection(unittest.TestCase):
         for changed in (False, True):
             device, rows = FakeDevice(changed), []
             args = bench.parse_args(["startup", "--ace3", "--kind", "warm", "--runs", "1", "--settle", "0"])
-            bench.startup(device, args, rows)
+            with patch.object(bench.time, "monotonic", side_effect=[1.0, 1.125]):
+                bench.startup(device, args, rows)
             self.assertTrue(device.recreated)
             self.assertEqual(rows[0]["same_process"], not changed)
             self.assertEqual(rows[0]["valid_for_requested_kind"], not changed)
@@ -252,7 +282,7 @@ class Protection(unittest.TestCase):
             self.assertEqual(rows[0]["activity_transition"], "activity_created")
             self.assertNotIn("777", json.dumps(rows))
 
-    def device(self, *, serial="emulator-5588", ace3=False, avd="LabTablet", model="PJE110", state="device"):
+    def device(self, *, serial="emulator-5588", ace3=False, avd="GiliGiliTablet", model="PJE110", state="device"):
         calls = []
         def runner(command):
             calls.append(command)
@@ -265,8 +295,8 @@ class Protection(unittest.TestCase):
             return "Status: ok\nLaunchState: WARM\nTotalTime: 100\n", "ok"
         return bench.Device(None if ace3 else serial, ace3, 5097, runner), calls
 
-    def test_only_lab_avds_can_reach_mutation(self):
-        for avd in ["PersonalPhone", "LabTablet-extra", "LabTV\nsecret"]:
+    def test_only_giligili_avds_can_reach_mutation(self):
+        for avd in ["PersonalPhone", "GiliGiliTablet-extra", "GiliGiliTV\nsecret"]:
             device, calls = self.device(avd=avd)
             with self.assertRaises(bench.BenchError):
                 device.start()
@@ -290,7 +320,7 @@ class Protection(unittest.TestCase):
 
     def test_changed_device_is_rejected_and_no_settings_or_navigation_commands_exist(self):
         device, calls = self.device()
-        device.label = "LabTV"
+        device.label = "GiliGiliTV"
         with self.assertRaises(bench.BenchError):
             device.stop()
         self.assertFalse(any("am" in command for command in calls))
@@ -322,7 +352,7 @@ class Protection(unittest.TestCase):
         report = {"id": "20261219T010203Z-abcdef12", "samples": []}
         with tempfile.TemporaryDirectory() as temporary, patch.object(bench, "ROOT", Path(temporary)):
             bench.private_report(report)
-            output = Path(temporary) / ".lab/tmp/measurements" / report["id"] / "report.json"
+            output = Path(temporary) / ".mobile/tmp/measurements" / report["id"] / "report.json"
             self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o600)
             self.assertEqual(stat.S_IMODE(output.parent.stat().st_mode), 0o700)
             self.assertEqual(json.loads(output.read_text()), report)
@@ -330,20 +360,20 @@ class Protection(unittest.TestCase):
                 bench.private_report({"id": "../../escape"})
         with tempfile.TemporaryDirectory() as temporary, patch.object(bench, "ROOT", Path(temporary)):
             root = Path(temporary)
-            (root / ".lab/tmp").mkdir(parents=True)
+            (root / ".mobile/tmp").mkdir(parents=True)
             (root / "outside").mkdir()
-            (root / ".lab/tmp/measurements").symlink_to(root / "outside", target_is_directory=True)
+            (root / ".mobile/tmp/measurements").symlink_to(root / "outside", target_is_directory=True)
             with self.assertRaises(bench.BenchError):
                 bench.private_report(report)
 
     def test_emulator_environment_and_measurement_parent(self):
         env = bench.command_environment(["adb", "-P", "5097", "-s", "emulator-5584"])
-        self.assertEqual(Path(env["HOME"]), bench.ROOT / ".lab/runtime/home")
-        self.assertEqual(Path(env["ANDROID_USER_HOME"]), bench.ROOT / ".lab/runtime/android")
+        self.assertEqual(Path(env["HOME"]), bench.ROOT / ".mobile/runtime/home")
+        self.assertEqual(Path(env["ANDROID_USER_HOME"]), bench.ROOT / ".mobile/runtime/android")
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            (root / ".lab").mkdir()
-            (root / ".lab/tmp").symlink_to(root, target_is_directory=True)
+            (root / ".mobile").mkdir()
+            (root / ".mobile/tmp").symlink_to(root, target_is_directory=True)
             with self.assertRaises(bench.BenchError):
                 bench.measurement_root(root)
 

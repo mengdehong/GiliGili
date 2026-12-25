@@ -84,17 +84,17 @@ fn manual_then_skip_once_allows_user_replay() -> Result<(), &'static str> {
     ] {
         status(&mut ui, new, 2640000, extra)?;
     }
-    ui.send_host_event("lab.pipMode", json!(true))
+    ui.send_host_event("giligili.pipMode", json!(true))
         .map_err(|_| "pip")?;
     status(&mut ui, new, 2640000, json!({}))?;
-    ui.send_host_event("lab.pipMode", json!(false))
+    ui.send_host_event("giligili.pipMode", json!(false))
         .map_err(|_| "pip return")?;
     assert!(seeks(&ui).is_empty());
     status(&mut ui, new, 2640001, json!({}))?;
     assert_eq!(seeks(&ui), vec![2878000]);
     status(&mut ui, new, 2640002, json!({}))?;
     status(&mut ui, new, 2878000, json!({}))?;
-    ui.send_host_event("lab.shortcut", json!("9"))
+    ui.send_host_event("giligili.shortcut", json!("9"))
         .map_err(|_| "keyboard")?;
     status(&mut ui, new, 2644200, json!({}))?;
     status(&mut ui, new, 2644300, json!({"externalSeekRevision":1}))?;

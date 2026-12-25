@@ -144,7 +144,7 @@ pub(super) fn page(b: Browser, anchor: Option<usize>) -> View {
         close();
         true
     });
-    on_host_event("lab.key", move |e| {
+    on_host_event("giligili.key", move |e| {
         let Some(key) = e.as_str() else { return };
         if error.get_untracked().is_some() || busy.get_untracked() {
             if matches!(key, "back" | "left" | "ok") {

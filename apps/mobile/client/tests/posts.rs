@@ -42,7 +42,7 @@ fn guest_post_and_embedded_targets() -> Result<(), &'static str> {
             continue;
         };
         assert!(matches!(source.kind, Kind::Post(_)));
-        let document = if std::env::var_os("LAB_DIRECT_POST").is_some() {
+        let document = if std::env::var_os("GILIGILI_DIRECT_POST").is_some() {
             public(article::read(&app, source))?
         } else {
             row.document.clone().ok_or("no reader body in timeline")?

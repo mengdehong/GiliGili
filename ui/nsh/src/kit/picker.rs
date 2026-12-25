@@ -539,7 +539,7 @@ mod tests {
                 picker.set("更换顺序", rows, None);
             }
         };
-        on_host_event("lab.key", move |v| {
+        on_host_event("giligili.key", move |v| {
             picker.key(v.as_str().unwrap(), back, choose)
         });
         catch_error(
@@ -550,7 +550,7 @@ mod tests {
 
     #[test]
     fn replaces_options_while_scrolled_and_restores_the_chosen_row() -> Result<(), String> {
-        let root = windowed_root::<Directory>().capabilities_json(r#"{"host":["lab.key"]}"#);
+        let root = windowed_root::<Directory>().capabilities_json(r#"{"host":["giligili.key"]}"#);
         let mut config = EngineConfig::new(root);
         config.environment.os = Os::Android;
         config.viewport = Size {
@@ -561,20 +561,20 @@ mod tests {
         ui.first_render()?;
         assert!(ui.shows("排序 0"));
         for key in ["ok", "back", "ok", "pageDown", "pageDown"] {
-            ui.send_host_event("lab.key", json!(key))?;
+            ui.send_host_event("giligili.key", json!(key))?;
         }
         ui.set_viewport(Size {
             width: px(380.),
             height: px(672.),
         })?;
         ui.wait_for("text:候选 10")?;
-        ui.send_host_event("lab.key", json!("ok"))?;
+        ui.send_host_event("giligili.key", json!("ok"))?;
         assert!(ui.shows("排序 10"));
         assert!(!ui.shows("候选 10"));
-        ui.send_host_event("lab.key", json!("ok"))?;
+        ui.send_host_event("giligili.key", json!("ok"))?;
         ui.wait_for("text:候选 10")?;
-        ui.send_host_event("lab.key", json!("up"))?;
-        ui.send_host_event("lab.key", json!("ok"))?;
+        ui.send_host_event("giligili.key", json!("up"))?;
+        ui.send_host_event("giligili.key", json!("ok"))?;
         assert!(ui.shows("排序 9"));
         Ok(())
     }

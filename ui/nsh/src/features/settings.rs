@@ -601,7 +601,7 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
         row_offsets: stored(Vec::new()),
         save: Task::new(),
     };
-    on_host_event("lab.key", move |event| {
+    on_host_event("giligili.key", move |event| {
         if lifecycle() != Lifecycle::Background
             && let Some(key) = event.as_str()
         {

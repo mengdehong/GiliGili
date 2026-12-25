@@ -1,9 +1,9 @@
 import Foundation
 @preconcurrency import Network
 
-enum LabMediaFailure: Error { case invalid, network, format, limit }
+enum GiliGiliMediaFailure: Error { case invalid, network, format, limit }
 
-struct LabVideoSource: Equatable, Sendable {
+struct GiliGiliVideoSource: Equatable, Sendable {
     let id: Int64
     let video: [URL]
     let audio: [URL]
@@ -21,30 +21,30 @@ struct LabVideoSource: Equatable, Sendable {
 
     init(_ value: Any) throws {
         guard let map = value as? [String: Any], let id = Self.number(map["id"]), id >= 0, id.rounded() == id,
-              id < Double(Int64.max / 2) else { throw LabMediaFailure.invalid }
+              id < Double(Int64.max / 2) else { throw GiliGiliMediaFailure.invalid }
         self.id = Int64(id)
         func urls(_ value: Any?) throws -> [URL] {
             guard let value, !(value is NSNull) else { return [] }
-            guard let strings = value as? [String], strings.count <= 4 else { throw LabMediaFailure.invalid }
+            guard let strings = value as? [String], strings.count <= 4 else { throw GiliGiliMediaFailure.invalid }
             var result: [URL] = []
             for string in strings {
                 guard string.utf8.count <= 16384, !Self.control(string), let url = URL(string: string),
-                      url.scheme?.lowercased() == "https", url.host != nil, url.user == nil, url.password == nil else { throw LabMediaFailure.invalid }
+                      url.scheme?.lowercased() == "https", url.host != nil, url.user == nil, url.password == nil else { throw GiliGiliMediaFailure.invalid }
                 if !result.contains(url) { result.append(url) }
             }
             return result
         }
         video = try urls(map["video"])
         audio = try urls(map["audio"])
-        guard !video.isEmpty, (map["segments"] as? [Any] ?? []).isEmpty else { throw LabMediaFailure.invalid }
+        guard !video.isEmpty, (map["segments"] as? [Any] ?? []).isEmpty else { throw GiliGiliMediaFailure.invalid }
         referer = map["referer"] as? String ?? ""
-        userAgent = map["userAgent"] as? String ?? "GiliGiliNSHLab"
+        userAgent = map["userAgent"] as? String ?? "GiliGili"
         guard referer.utf8.count <= 4096, userAgent.utf8.count <= 512,
-              !Self.control(referer), !Self.control(userAgent) else { throw LabMediaFailure.invalid }
+              !Self.control(referer), !Self.control(userAgent) else { throw GiliGiliMediaFailure.invalid }
         let start = Self.number(map["positionMs"]) ?? 0
         let end = Self.number(map["limitMs"]) ?? 0
         guard start >= 0, end >= 0, start < Double(Int64.max / 2), end < Double(Int64.max / 2),
-              start.rounded() == start, end.rounded() == end else { throw LabMediaFailure.invalid }
+              start.rounded() == start, end.rounded() == end else { throw GiliGiliMediaFailure.invalid }
         position = Int64(start)
         limit = Int64(end)
         expectedDuration = max(0, (Self.number(map["expectedMs"]) ?? 0) / 1000)
@@ -52,13 +52,13 @@ struct LabVideoSource: Equatable, Sendable {
         playing = map["playing"] as? Bool ?? true
         muted = map["muted"] as? Bool ?? false
         let rate = Self.number(map["speed"]) ?? 1
-        guard (0.25...4).contains(rate) else { throw LabMediaFailure.invalid }
+        guard (0.25...4).contains(rate) else { throw GiliGiliMediaFailure.invalid }
         speed = Float(rate)
         let mime = (map["videoMimeType"] as? String ?? map["mimeType"] as? String ?? "").lowercased()
         hls = mime.contains("mpegurl") || video[0].pathExtension.lowercased() == "m3u8"
         live = map["live"] as? Bool ?? false
-        guard !hls || audio.isEmpty else { throw LabMediaFailure.format }
-        guard !live || (hls && limit == 0 && position == 0 && rate == 1) else { throw LabMediaFailure.format }
+        guard !hls || audio.isEmpty else { throw GiliGiliMediaFailure.format }
+        guard !live || (hls && limit == 0 && position == 0 && rate == 1) else { throw GiliGiliMediaFailure.format }
     }
 
     func sameMedia(_ other: Self) -> Bool {
@@ -110,7 +110,7 @@ struct MediaOrigin: Hashable {
     }
 }
 
-final class LabMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class GiliGiliMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private struct Resource {
         let url: URL
         let manifest: Bool
@@ -138,8 +138,8 @@ final class LabMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
         var remaining: Int64?
         init(_ connection: NWConnection?) { self.connection = connection }
     }
-    private let source: LabVideoSource
-    private let work = DispatchQueue(label: "lab.media.relay")
+    private let source: GiliGiliVideoSource
+    private let work = DispatchQueue(label: "giligili.media.relay")
     private let capability = UUID().uuidString
     private var listener: NWListener?
     private var session: URLSession?
@@ -148,7 +148,7 @@ final class LabMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
     private var resources: [String: Resource] = [:]
     private var documents: [String:Data] = [:]
     private lazy var window = PlaylistWindow(capability: capability)
-    #if LAB_TESTS
+    #if GILIGILI_TESTS
     private var observedPlaylist = false
     #endif
     private var peers: [ObjectIdentifier: Peer] = [:]
@@ -156,7 +156,7 @@ final class LabMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
     private var stopped = false
     private let origins: Set<MediaOrigin>
 
-    init(source: LabVideoSource) {
+    init(source: GiliGiliVideoSource) {
         self.source = source
         origins = Set((source.video + source.audio).compactMap(MediaOrigin.init))
         super.init()
@@ -178,7 +178,7 @@ final class LabMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
     func start() async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
             self.work.async {
-                guard !self.stopped else { continuation.resume(throwing: LabMediaFailure.network); return }
+                guard !self.stopped else { continuation.resume(throwing: GiliGiliMediaFailure.network); return }
                 self.ready = continuation
                 do {
                     let configuration = URLSessionConfiguration.ephemeral
@@ -228,13 +228,13 @@ final class LabMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
     /// its partner needs a different CDN. The relay's serial queue owns both
     /// the in-memory playlists and all URLSession callbacks.
     func indexedVOD(base: URL, candidate: Int) async throws -> (URL, Int, Double) {
-        guard source.indexable else { throw LabMediaFailure.format }
+        guard source.indexable else { throw GiliGiliMediaFailure.format }
         async let picture = index(source.video, track: "video", first: candidate / source.audio.count)
         async let sound = index(source.audio, track: "audio", first: candidate % source.audio.count)
         let (v,a) = try await (picture,sound)
         try Task.checkCancellation()
         let vod = try IndexedVideo(video:v.0,videoIndex:v.1,audio:a.0,audioIndex:a.1)
-        guard source.acceptsDuration(vod.duration) else { throw LabMediaFailure.format }
+        guard source.acceptsDuration(vod.duration) else { throw GiliGiliMediaFailure.format }
         let path = "\(capability)/vod/"
         let selected = v.1 * source.audio.count + a.1
         return try await withCheckedThrowingContinuation { continuation in
@@ -260,7 +260,7 @@ final class LabMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
                         peer.track = track
                         peer.range = "bytes=0-\(IndexedTrack.probeSize-1)"
                         guard var request = self.upstream(peer,url:urls[i]) else {
-                            continuation.resume(throwing: LabMediaFailure.invalid); return
+                            continuation.resume(throwing: GiliGiliMediaFailure.invalid); return
                         }
                         request.timeoutInterval = 3
                         peer.inspection = continuation
@@ -270,19 +270,19 @@ final class LabMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
                         task.resume()
                     }
                 }
-                #if LAB_TESTS
-                fputs("[lab] index track=\(track) candidate=\(i) segments=\(index.fragments.count) duration=\(Int(index.seconds*1000)) init=\(index.initialization.count)\n",stderr)
+                #if GILIGILI_TESTS
+                fputs("[giligili] index track=\(track) candidate=\(i) segments=\(index.fragments.count) duration=\(Int(index.seconds*1000)) init=\(index.initialization.count)\n",stderr)
                 #endif
                 return (index,i)
-            } catch LabMediaFailure.network { continue }
+            } catch GiliGiliMediaFailure.network { continue }
         }
-        throw LabMediaFailure.network
+        throw GiliGiliMediaFailure.network
     }
 
     private func stopOnQueue() {
         guard !stopped else { return }
         stopped = true
-        ready?.resume(throwing: LabMediaFailure.network)
+        ready?.resume(throwing: GiliGiliMediaFailure.network)
         ready = nil
         listener?.cancel()
         listener = nil
@@ -403,9 +403,9 @@ final class LabMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        #if LAB_TESTS
+        #if GILIGILI_TESTS
         if let url = request.url, let peer = tasks[task.taskIdentifier], task.taskIdentifier <= 12 {
-            fputs("[lab] redirect track=\(peer.track) allowed=\(allowed(url, redirect: true))\n", stderr)
+            fputs("[giligili] redirect track=\(peer.track) allowed=\(allowed(url, redirect: true))\n", stderr)
         }
         #endif
         guard let peer = tasks[task.taskIdentifier], peer.redirects < 5, let url = request.url,
@@ -416,9 +416,9 @@ final class LabMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        #if LAB_TESTS
+        #if GILIGILI_TESTS
         if let peer = tasks[dataTask.taskIdentifier], dataTask.taskIdentifier <= 12 {
-            fputs("[lab] upstream track=\(peer.track) code=\((response as? HTTPURLResponse)?.statusCode ?? 0) range=\(peer.range != nil)\n", stderr)
+            fputs("[giligili] upstream track=\(peer.track) code=\((response as? HTTPURLResponse)?.statusCode ?? 0) range=\(peer.range != nil)\n", stderr)
         }
         #endif
         guard let peer = tasks[dataTask.taskIdentifier], !peer.closed,
@@ -434,7 +434,7 @@ final class LabMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
             guard source.hls else { reject(peer, 502); completionHandler(.cancel); return }
             peer.manifest = true
         }
-        guard !LabVideoSource.control(contentType) else { reject(peer, 502); completionHandler(.cancel); return }
+        guard !GiliGiliVideoSource.control(contentType) else { reject(peer, 502); completionHandler(.cancel); return }
         if peer.inspection != nil && peer.manifest {
             close(peer); completionHandler(.cancel); return
         }
@@ -450,7 +450,7 @@ final class LabMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
         if peer.manifest || peer.inspection != nil { completionHandler(.allow); return }
         var header = "HTTP/1.1 \(response.statusCode) OK\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: \(contentType)\r\n"
         for key in ["Content-Length", "Content-Range", "Accept-Ranges"] {
-            if let value = response.value(forHTTPHeaderField: key), !LabVideoSource.control(value) { header += "\(key): \(value)\r\n" }
+            if let value = response.value(forHTTPHeaderField: key), !GiliGiliVideoSource.control(value) { header += "\(key): \(value)\r\n" }
         }
         enqueue(peer, data: Data((header + "\r\n").utf8))
         completionHandler(.allow)
@@ -481,8 +481,8 @@ final class LabMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let peer = tasks[task.taskIdentifier], !peer.closed else { return }
         if let error {
-            #if LAB_TESTS
-            fputs("[lab] upstream track=\(peer.track) network=\((error as NSError).code)\n", stderr)
+            #if GILIGILI_TESTS
+            fputs("[giligili] upstream track=\(peer.track) network=\((error as NSError).code)\n", stderr)
             #endif
             close(peer)
             return
@@ -492,7 +492,7 @@ final class LabMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
             peer.inspection = nil
             defer { close(peer) }
             guard let length = peer.remoteLength, peer.manifestData.count == min(Int64(IndexedTrack.probeSize),length) else {
-                done.resume(throwing:LabMediaFailure.network)
+                done.resume(throwing:GiliGiliMediaFailure.network)
                 return
             }
             done.resume(with:Result { try IndexedTrack(prefix:peer.manifestData,length:length) })
@@ -505,8 +505,8 @@ final class LabMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
                 enqueue(peer, data: Data(header.utf8))
                 if peer.method != "HEAD" { enqueue(peer, data: body) }
             } catch {
-                #if LAB_TESTS
-                fputs("[lab] playlist invalid limit=\((error as? LabMediaFailure) == .limit)\n", stderr)
+                #if GILIGILI_TESTS
+                fputs("[giligili] playlist invalid limit=\((error as? GiliGiliMediaFailure) == .limit)\n", stderr)
                 #endif
                 reject(peer, 502)
                 return
@@ -517,12 +517,12 @@ final class LabMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
     }
 
     private func playlist(_ peer: Peer) throws -> Data {
-        guard let original = peer.responseURL, let base else { throw LabMediaFailure.format }
-        #if LAB_TESTS
+        guard let original = peer.responseURL, let base else { throw GiliGiliMediaFailure.format }
+        #if GILIGILI_TESTS
         if !observedPlaylist {
             observedPlaylist = true
             let tags = String(data: peer.manifestData, encoding: .utf8) ?? ""
-            fputs("[lab] playlist hls=\(tags.hasPrefix("#EXTM3U")) map=\(tags.contains("#EXT-X-MAP:")) partial=\(tags.contains("#EXT-X-PART:")) ts=\(tags.contains(".ts")) fmp4=\(tags.contains(".m4s"))\n", stderr)
+            fputs("[giligili] playlist hls=\(tags.hasPrefix("#EXTM3U")) map=\(tags.contains("#EXT-X-MAP:")) partial=\(tags.contains("#EXT-X-PART:")) ts=\(tags.contains(".ts")) fmp4=\(tags.contains(".m4s"))\n", stderr)
         }
         #endif
         return try window.rewrite(peer.manifestData, original: original, base: base, origins: origins)
@@ -559,8 +559,8 @@ final class LabMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
         guard !peer.closed else { return }
         if peer.inspection != nil { close(peer); return }
         if let task = peer.task { tasks.removeValue(forKey: task.taskIdentifier); task.cancel(); peer.task = nil }
-        #if LAB_TESTS
-        fputs("[lab] relay track=\(peer.track) rejected=\(code)\n", stderr)
+        #if GILIGILI_TESTS
+        fputs("[giligili] relay track=\(peer.track) rejected=\(code)\n", stderr)
         #endif
         peer.complete = true
         peer.queue.removeAll()
@@ -571,7 +571,7 @@ final class LabMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
     private func close(_ peer: Peer) {
         guard !peer.closed else { return }
         peer.closed = true
-        peer.inspection?.resume(throwing: stopped ? CancellationError() : LabMediaFailure.network)
+        peer.inspection?.resume(throwing: stopped ? CancellationError() : GiliGiliMediaFailure.network)
         peer.inspection = nil
         if let task = peer.task { tasks.removeValue(forKey: task.taskIdentifier); task.cancel() }
         peer.task = nil
@@ -586,7 +586,7 @@ final class LabMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
 
 enum MediaTrack: String { case video, audio }
 
-extension LabVideoSource {
+extension GiliGiliVideoSource {
     /// Preserve the other track when we know which metadata request failed.
     /// If the composition failed, prefer a different origin for both tracks.
     func alternative(to current: Int, failed: MediaTrack?, excluding attempted: Set<Int>) -> Int? {

@@ -289,7 +289,7 @@ pub(super) fn page(b: Browser, directory: Directory) -> View {
         back();
         true
     });
-    on_host_event("lab.key", move |event| {
+    on_host_event("giligili.key", move |event| {
         if let Some(key) = event.as_str() {
             if p.ready.get_untracked() {
                 p.picker.key(key, back, choose);

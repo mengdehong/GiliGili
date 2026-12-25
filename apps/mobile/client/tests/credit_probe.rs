@@ -11,7 +11,7 @@ use mobile_client::{
 #[ignore = "public guest series metadata"]
 fn official_boundaries() -> Result<(), &'static str> {
     let (_temp, app) = guest()?;
-    let links = if let Ok(key) = std::env::var("LAB_PROBE_EPISODE") {
+    let links = if let Ok(key) = std::env::var("GILIGILI_PROBE_EPISODE") {
         vec![series::direct(&key).ok_or("expected ep or ss followed by digits")?]
     } else {
         let page = public(catalog::browse(&app, &Browse::Home(Home::Anime), None))?.page;

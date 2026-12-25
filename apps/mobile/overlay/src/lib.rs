@@ -63,7 +63,7 @@ fn motion(elapsed_ms: f64, position_ms: i64, rate: f32, active: bool, state: &mu
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_giligili_lab_VideoOverlay_nextMotion(
+pub extern "system" fn Java_io_github_giligili_VideoOverlay_nextMotion(
     env: jni::JNIEnv<'_>,
     _: jni::objects::JClass<'_>,
     elapsed_ms: f64,
@@ -141,7 +141,7 @@ pub fn plan(values: &mut [f64]) -> bool {
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_giligili_lab_VideoOverlay_layoutBatch(
+pub extern "system" fn Java_io_github_giligili_VideoOverlay_layoutBatch(
     env: jni::JNIEnv<'_>,
     _: jni::objects::JClass<'_>,
     data: jni::objects::JDoubleArray<'_>,
@@ -164,7 +164,7 @@ pub extern "system" fn Java_io_github_giligili_lab_VideoOverlay_layoutBatch(
 /// doubles, aligned and valid until this synchronous function returns.
 #[cfg(target_os = "tvos")]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lab_plan_comments(values: *mut f64, count: usize) -> i32 {
+pub unsafe extern "C" fn giligili_plan_comments(values: *mut f64, count: usize) -> i32 {
     if !valid_size(count) || values.is_null() || !values.is_aligned() {
         return 0;
     }

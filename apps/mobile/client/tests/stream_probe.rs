@@ -6,9 +6,9 @@ use common::{guest, public};
 use mobile_client::{catalog, playback::Playback};
 
 #[test]
-#[ignore = "guest metadata for a public BV id supplied in LAB_PROBE_VIDEO"]
+#[ignore = "guest metadata for a public BV id supplied in GILIGILI_PROBE_VIDEO"]
 fn stream_shape() -> Result<(), &'static str> {
-    let id = std::env::var("LAB_PROBE_VIDEO").map_err(|_| "set LAB_PROBE_VIDEO")?;
+    let id = std::env::var("GILIGILI_PROBE_VIDEO").map_err(|_| "set GILIGILI_PROBE_VIDEO")?;
     app_core::links::Bvid::parse(&id).ok_or("public BV id")?;
     let (_private, app) = guest()?;
     let link = catalog::direct(&id).ok_or("link")?;

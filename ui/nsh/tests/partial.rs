@@ -33,7 +33,7 @@ fn a_short_source_keeps_completion_and_resume_out_of_history() -> Result<(), &'s
         .as_u64()
         .ok_or("missing expected duration")?;
     assert!(end > 0 && end < 900000);
-    ui.send_host_event("lab.shortcut", json!("shift-l"))
+    ui.send_host_event("giligili.shortcut", json!("shift-l"))
         .map_err(|_| "repeat")?;
     expect(&mut ui, "text:当前片段播完即停")?;
     ui.clear_commands();

@@ -1,0 +1,361 @@
+package com.longbridge.nsh;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.content.MutableContextWrapper;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.os.Bundle;
+import android.util.Log;
+import android.view.KeyEvent;
+import android.view.WindowInsets;
+import android.view.WindowManager;
+import android.view.WindowInsetsController;
+import android.widget.EditText;
+import io.github.giligili.VideoSurface;
+import io.github.giligili.VideoCodecs;
+import io.github.giligili.ListeningService;
+import io.github.giligili.WindowRotation;
+import io.github.giligili.CredentialStore;
+import io.github.giligili.PlayerPictureInPicture;
+import java.util.HashMap;
+import java.util.Map;
+
+public final class MainActivity extends Activity {
+    private static native void prepareStorage(String files, String cache);
+    private NshView app;
+    private boolean fullscreen;
+    private WindowRotation rotation;
+    private Boolean canRotate;
+    private boolean rightDown;
+    private int confirmDown = KeyEvent.KEYCODE_UNKNOWN;
+    private int secureGeneration;
+    private PlayerPictureInPicture pip;
+    private HomeLaunch launchTiming;
+    private boolean retainedView;
+    private boolean envPulled;
+
+    @Override protected void onCreate(Bundle state) {
+        String action = getIntent().getAction();
+        if (state == null && (action == null || Intent.ACTION_MAIN.equals(action))) {
+            launchTiming = new HomeLaunch();
+        }
+        super.onCreate(state);
+        VideoSurface.install(getApplication());
+        pip = new PlayerPictureInPicture(this, mode -> { if (app != null) app.send("giligili.pipMode", mode); });
+        DevActivity.edgeToEdge(this);
+        DevActivity.systemBars(this, true);
+        rotation = new WindowRotation(this, state);
+        Object retained = getLastNonConfigurationInstance();
+        if (retained instanceof NshView view) {
+            app = view;
+            retainedView = true;
+            if (state != null && state.getBoolean("secure")) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            }
+            connect(false);
+            app.enterActivity(this);
+            fullscreen = state != null && state.getBoolean("fullscreen");
+            setFullscreen(fullscreen);
+            updateRotation();
+            return;
+        }
+        // A cold restart has no retained player, even with saved window state.
+        rotation.release();
+        app = new NshView(new MutableContextWrapper(this));
+        app.useStandaloneLimits();
+        app.setCacheOptions(NshCacheOptions.builder().imagesMaxMegabytes(96).build());
+        app.registerComponent(VideoSurface.NAME, VideoSurface::new);
+        connect(true);
+        setContentView(app);
+        // The engine fixes the local media roots before mounting the Rust UI.
+        prepareStorage(getFilesDir().getAbsolutePath(), getCacheDir().getAbsolutePath());
+        if (state == null) receive(getIntent());
+        app.runRustApp("nsh");
+        if (launchTiming != null) launchTiming.started();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        receive(intent);
+    }
+
+    // Only the text itself enters NSH. No streams, document grants, app
+    // commands or callback Intents are read or executed. Keep the launching
+    // Intent out of Activity state after it has been consumed.
+    private void receive(Intent intent) {
+        if (app == null || intent == null) return;
+        String action = intent.getAction();
+        if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_VIEW.equals(action)) return;
+        setIntent(new Intent(Intent.ACTION_MAIN));
+        if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
+        try {
+            if (Intent.ACTION_SEND.equals(action) && "text/plain".equals(intent.getType())) {
+                CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+                if (text != null && text.length() > 0 && text.length() <= 4096) {
+                    app.openText(text.toString(), "");
+                }
+            } else if (Intent.ACTION_VIEW.equals(action) && "https".equals(intent.getScheme())) {
+                String address = intent.getDataString();
+                if (address != null && address.length() <= 4096) app.openUrl(address);
+            }
+        } catch (RuntimeException ignored) {
+            // A malformed parcel is untrusted. Never log its contents.
+        }
+    }
+
+    private Map<String, Object> environmentPayload() {
+        Map<String, Object> launch = new HashMap<>();
+        launch.put("report_home", launchTiming != null);
+        launch.put("secure_storage", CredentialStore.initialize());
+        launch.put("offline", true);
+        launch.put("online_audio", true);
+        launch.put("background_audio", ListeningService.supported(this));
+        launch.put("incoming", true);
+        launch.put("clipboard", true);
+        launch.put("flv", true);
+        launch.put("pip", pip.supported());
+        canRotate = rotation.available();
+        launch.put("can_rotate", canRotate);
+        launch.put("files", getFilesDir().getAbsolutePath());
+        launch.put("cache", getCacheDir().getAbsolutePath());
+        Configuration config = getResources().getConfiguration();
+        int mode = config.uiMode & Configuration.UI_MODE_TYPE_MASK;
+        boolean tv = mode == Configuration.UI_MODE_TYPE_TELEVISION
+                || getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK);
+        launch.put("tv", tv);
+        launch.put("device_kind", tv ? "android_tv" : "handheld");
+        if (config.smallestScreenWidthDp > 0) {
+            launch.put("smallest_width_dp", config.smallestScreenWidthDp);
+        }
+        return launch;
+    }
+
+    private void connect(boolean starting) {
+        if (starting) {
+            // NshView queues events until the app starts. A retained engine
+            // keeps its launch configuration and receives rotation updates.
+            app.send("giligili.environment", environmentPayload());
+        }
+        // Always serve pull requests even when reattaching a retained NshView so
+        // bootstrap cannot stall if the initial push arrived across a wake/config change.
+        app.handle("giligili.getEnvironment", (ignored, reply) -> {
+            envPulled = true;
+            reply.resolve(environmentPayload());
+        });
+        app.handle("giligili.homeVisible", (value, reply) -> {
+            if (launchTiming != null && app != null) launchTiming.visible(this, app, value);
+        });
+        app.handle("giligili.codecs", (ignored, reply) -> {
+            Thread t = new Thread(() -> reply.resolve(VideoCodecs.discover()), "giligili-codecs");
+            t.start();
+        });
+        app.handle("giligili.secure", (value, reply) -> {
+            boolean secure = Boolean.TRUE.equals(value);
+            int flag = WindowManager.LayoutParams.FLAG_SECURE;
+            int generation = ++secureGeneration;
+            if (secure) {
+                getWindow().addFlags(flag);
+                pip.secureActivated();
+                reply.resolve((getWindow().getAttributes().flags & flag) != 0);
+            } else {
+                // Give the rendered account page time to leave the surface.
+                android.view.View decor = getWindow().getDecorView();
+                decor.postOnAnimation(() -> decor.postOnAnimation(() -> {
+                    if (generation == secureGeneration && !isDestroyed()) getWindow().clearFlags(flag);
+                }));
+                reply.resolve(true);
+            }
+        });
+        app.handle("giligili.fullscreen", (value, reply) -> setFullscreen(Boolean.TRUE.equals(value)));
+        app.handle("giligili.rotate", (value, reply) -> {
+            String mode = Boolean.TRUE.equals(value) ? "toggle" : value instanceof String s ? s : null;
+            reply.resolve(fullscreen && mode != null && rotation.request(mode));
+        });
+        app.handle("giligili.pip", (value, reply) -> reply.resolve(Boolean.TRUE.equals(value) && pip.request()));
+        app.handle("giligili.finish", (ignored, reply) -> finish());
+    }
+
+    private void nudgeLaunchFrame(String reason, boolean alwaysNudge) {
+        if (app == null) return;
+        boolean launchPending = launchTiming != null && launchTiming.pending();
+        if (alwaysNudge || retainedView || launchPending) {
+            app.requestLayout();
+            app.invalidate();
+        }
+        if (launchPending) {
+            Log.i("GiliGiliLaunch", "nudge reason=" + reason
+                    + " attached=" + app.isAttachedToWindow()
+                    + " windowFocus=" + hasWindowFocus()
+                    + " retained=" + retainedView
+                    + " envPulled=" + envPulled
+                    + " homeRequested=" + launchTiming.requested());
+        }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (pip != null) pip.onResumed();
+        nudgeLaunchFrame("resume", true);
+    }
+
+    private void updateRotation() {
+        if (app == null || rotation == null) return;
+        boolean allowed = rotation.available();
+        if (!allowed) rotation.release();
+        if (canRotate == null || canRotate != allowed) {
+            canRotate = allowed;
+            app.send("giligili.canRotate", allowed);
+        }
+    }
+
+    private void setFullscreen(boolean active) {
+        fullscreen = active;
+        if (!active) rotation.release();
+        WindowInsetsController bars = getWindow().getInsetsController();
+        if (bars == null) return;
+        bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        if (active) bars.hide(WindowInsets.Type.systemBars());
+        else bars.show(WindowInsets.Type.systemBars());
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) {
+            nudgeLaunchFrame("focus", false);
+        } else if (app != null) {
+            rightDown = false;
+            confirmDown = KeyEvent.KEYCODE_UNKNOWN;
+            app.send("giligili.keyUp", "cancel");
+        }
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        if (confirmDown != KeyEvent.KEYCODE_UNKNOWN && e.getKeyCode() == confirmDown
+                && e.getAction() == KeyEvent.ACTION_UP) {
+            confirmDown = KeyEvent.KEYCODE_UNKNOWN;
+            if (app != null) app.send("giligili.keyUp", e.isCanceled() ? "cancel" : "ok");
+            return true;
+        }
+        if (rightDown && e.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT && e.getAction() == KeyEvent.ACTION_UP) {
+            rightDown = false;
+            if (app != null) app.send("giligili.keyUp", e.isCanceled() ? "cancel" : "right");
+            return true;
+        }
+        if (isInPictureInPictureMode()) return super.dispatchKeyEvent(e);
+        if (app == null) return super.dispatchKeyEvent(e);
+        boolean editing = getCurrentFocus() instanceof EditText;
+        if (!editing) {
+            String chord = Keyboard.chord(e);
+            if (chord != null) {
+                if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
+                    if ("alt-left".equals(chord)) app.send("giligili.key", "back");
+                    else app.send("giligili.shortcut", chord);
+                }
+                return true;
+            }
+        }
+        boolean tab = e.getKeyCode() == KeyEvent.KEYCODE_TAB;
+        if (!e.hasNoModifiers() && !(tab && e.hasModifiers(KeyEvent.META_SHIFT_ON))) {
+            return super.dispatchKeyEvent(e);
+        }
+        // Keep the caret and the IME in charge of editing. Navigation events
+        // that reach the Activity after the IME can leave a single-line field.
+        if (editing && !tab
+                && e.getKeyCode() != KeyEvent.KEYCODE_DPAD_DOWN
+                && e.getKeyCode() != KeyEvent.KEYCODE_ESCAPE) return super.dispatchKeyEvent(e);
+        String key = switch (e.getKeyCode()) {
+            case KeyEvent.KEYCODE_TAB -> e.isShiftPressed() ? "shiftTab" : "tab";
+            case KeyEvent.KEYCODE_DPAD_UP -> "up";
+            case KeyEvent.KEYCODE_DPAD_DOWN -> "down";
+            case KeyEvent.KEYCODE_DPAD_LEFT -> "left";
+            case KeyEvent.KEYCODE_DPAD_RIGHT -> "right";
+            case KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+                 KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_BUTTON_A -> "ok";
+            case KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "toggle";
+            case KeyEvent.KEYCODE_MEDIA_PLAY -> "play";
+            case KeyEvent.KEYCODE_MEDIA_PAUSE -> "pause";
+            case KeyEvent.KEYCODE_MEDIA_REWIND -> "rewind";
+            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> "forward";
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS -> "previous";
+            case KeyEvent.KEYCODE_MEDIA_NEXT -> "next";
+            case KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_CHANNEL_UP -> "pageUp";
+            case KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> "pageDown";
+            case KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BUTTON_B -> "back";
+            case KeyEvent.KEYCODE_SEARCH -> "search";
+            case KeyEvent.KEYCODE_MENU -> "menu";
+            default -> null;
+        };
+        if (key == null) return super.dispatchKeyEvent(e);
+        if (e.getAction() == KeyEvent.ACTION_DOWN
+                && (e.getRepeatCount() == 0 || switch (key) {
+                    case "up", "down", "left", "right", "rewind", "forward" -> true;
+                    default -> false;
+                })) {
+            if ("ok".equals(key)) confirmDown = e.getKeyCode();
+            if ("right".equals(key)) {
+                if (e.getRepeatCount() != 0 && !rightDown) return true;
+                rightDown = true;
+            }
+            app.send("giligili.key", key);
+        }
+        return true;
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        rotation.save(state);
+        state.putBoolean("fullscreen", fullscreen);
+        state.putBoolean("secure", (getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0);
+        super.onSaveInstanceState(state);
+    }
+
+    @Override public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        DevActivity.systemBars(this, true);
+        if (fullscreen) setFullscreen(true);
+        updateRotation();
+    }
+
+    @Override @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (isInPictureInPictureMode()) { finish(); return; }
+        if (app == null || !app.handleBack()) super.onBackPressed();
+    }
+
+    @Override public Object onRetainNonConfigurationInstance() {
+        return app != null && app.canMove() ? app : null;
+    }
+
+    @Override protected void onDestroy() {
+        if (pip != null) pip.dispose();
+        if (app != null) {
+            if (isChangingConfigurations() && app.canMove()) {
+                app.leaveActivity();
+            } else {
+                app.destroy();
+            }
+            app = null;
+        }
+        super.onDestroy();
+    }
+
+    @Override public void onMultiWindowModeChanged(boolean mode, Configuration configuration) {
+        super.onMultiWindowModeChanged(mode, configuration);
+        updateRotation();
+    }
+
+    @Override public void onPictureInPictureModeChanged(boolean mode, Configuration configuration) {
+        super.onPictureInPictureModeChanged(mode, configuration);
+        if (pip != null) pip.changed(mode);
+        updateRotation();
+    }
+
+    @Override public boolean onPictureInPictureRequested() { return true; }
+
+    @Override protected void onStop() {
+        if (launchTiming != null) launchTiming.stop();
+        launchTiming = null;
+        if (pip != null) pip.stopped();
+        super.onStop();
+    }
+}

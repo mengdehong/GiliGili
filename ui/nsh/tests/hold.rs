@@ -22,13 +22,13 @@ fn inputs(ui: &Headless) -> Vec<(&str, f64)> {
 }
 
 fn down(ui: &mut Headless) -> Result<(), &'static str> {
-    ui.send_host_event("lab.key", json!("right"))
+    ui.send_host_event("giligili.key", json!("right"))
         .map_err(|_| "down")
 }
 
 fn release(ui: &mut Headless, cancelled: bool) -> Result<(), &'static str> {
     ui.send_host_event(
-        "lab.keyUp",
+        "giligili.keyUp",
         json!(if cancelled { "cancel" } else { "right" }),
     )
     .map_err(|_| "release")
@@ -78,7 +78,7 @@ fn right_tap_hold_repeat_cancel_and_touch() -> Result<(), &'static str> {
     assert!(ui.screen().id("id:player-hold").is_err());
     ui.clear_commands();
     down(&mut ui)?;
-    ui.send_host_event("lab.shortcut", json!("l"))
+    ui.send_host_event("giligili.shortcut", json!("l"))
         .map_err(|_| "lock")?;
     expect(&mut ui, "id:locked-stage")?;
     release(&mut ui, false)?;
@@ -86,7 +86,7 @@ fn right_tap_hold_repeat_cancel_and_touch() -> Result<(), &'static str> {
         key(&mut ui, step)?;
     }
     for chord in ["9", "m", "shift-q", "z", "shift-l", "secondary-f"] {
-        ui.send_host_event("lab.shortcut", json!(chord))
+        ui.send_host_event("giligili.shortcut", json!(chord))
             .map_err(|_| "locked chord")?;
     }
     assert!(!ui.screen().commands().iter().any(|(_, cmd)| matches!(cmd,

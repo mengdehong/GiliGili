@@ -2,23 +2,62 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/nsh-mobile]
     paths-ignore: &docs
       - '*.md'
       - 'docs/**'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore: *docs
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Checks to run
+        type: choice
+        options: [all, mobile, desktop]
+        default: all
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ inputs.scope || 'auto' }}
   cancel-in-progress: true
 
 jobs:
+  scope:
+    if: >-
+      github.event.action != 'synchronize' || !github.event.pull_request.draft ||
+      github.head_ref != 'feat/nsh-mobile' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    outputs:
+      desktop: ${{ steps.select.outputs.desktop }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: github.event_name == 'push' && github.ref_name == 'feat/nsh-mobile'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: select
+        env:
+          SCOPE: ${{ inputs.scope }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          desktop=true
+          if [[ "$SCOPE" == mobile ]]; then
+            desktop=false
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" == feat/nsh-mobile ]] &&
+               git diff --quiet "$BEFORE" "$GITHUB_SHA" -- . \
+                 ':(exclude)apps/android' ':(exclude)apps/mobile' ':(exclude)apps/tvos' \
+                 ':(exclude)ui/nsh' \
+                 ':(exclude)scripts/mobile' ':(exclude)patches/nsh' ':(exclude)assets/brand/mobile'; then
+            desktop=false
+          fi
+          echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
+
   check:
+    needs: scope
+    if: &desktop needs.scope.outputs.desktop == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -57,22 +96,37 @@ jobs:
         run: cargo clippy --profile ci --locked --workspace --all-targets -- -D warnings
 
   mobile:
+    needs: scope
+    if: &mobile inputs.scope != 'desktop'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       CARGO_BUILD_JOBS: '4'
       CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_STRIP: symbols
     steps:
       - *checkout
       - *linux-deps
 
       - name: Prepare mobile Rust toolchain and NSH
-        run: scripts/mobile/lab host-setup
+        run: scripts/mobile/dev host-setup
 
       - name: Check mobile formatting, tests and Clippy
-        run: scripts/mobile/lab host-test
+        run: scripts/mobile/dev host-test
+
+  apple-media:
+    needs: scope
+    if: *mobile
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - name: Test tvOS media handling
+        run: scripts/mobile/tvos media-test
 
   libmpv:
+    needs: scope
+    if: *desktop
     uses: ./.github/workflows/linux-libmpv.yml
     with:
       runner: ubuntu-24.04
@@ -124,6 +178,8 @@ jobs:
           retention-days: 7
 
   windows-arm64:
+    needs: scope
+    if: *desktop
     runs-on: windows-11-arm
     timeout-minutes: 60
     steps:
@@ -138,13 +194,12 @@ jobs:
         run: cargo build --profile ci --locked -p giligili -p xtask
 
   macos-arm64:
-    runs-on: macos-15
+    needs: scope
+    if: *desktop
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - *checkout
-      - name: Test tvOS media handling
-        run: scripts/mobile/tvos media-test
-
       - *install-rust
       - *cache-rust
 
@@ -155,7 +210,7 @@ jobs:
 
       - uses: ./.github/actions/build-libmpv
         env:
-          BUILD_SYSTEM: macos-15
+          BUILD_SYSTEM: macos-26
           RUST_TARGET: aarch64-apple-darwin
 
       - name: Build desktop client and playback tests

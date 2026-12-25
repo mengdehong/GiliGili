@@ -23,7 +23,7 @@ impl Confirm {
     }
 
     pub(super) fn listen(self, b: Browser) {
-        on_host_event("lab.keyUp", move |e| match e.as_str() {
+        on_host_event("giligili.keyUp", move |e| match e.as_str() {
             Some("ok") => {
                 if let Some(index) = self.take_current(b) {
                     b.show(index);

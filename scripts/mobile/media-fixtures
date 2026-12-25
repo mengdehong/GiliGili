@@ -1,7 +1,39 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-out="$root/.lab/build/fixtures/media"
+
+generate_video() {
+    local size=$1 duration=$2
+    shift 2
+    ffmpeg -hide_banner -loglevel error -nostdin -y \
+        -f lavfi -i "testsrc2=size=$size:rate=30" -t "$duration" -an \
+        -c:v libx264 -preset veryfast "$@" -pix_fmt yuv420p -g 30 -bf 0 \
+        -movflags +faststart "$out/video.mp4"
+}
+
+if [[ $# == 1 && $1 == --playback ]]; then
+    out="$root/.mobile/build/playback"
+    mkdir -p "$out"
+    generate_video 1920x1080 20 -crf 23 -threads 2
+    python3 - > "$out/timeline.json" <<'PY'
+import json
+
+lines = ["中文弹幕：沿着时钟匀速移动", "合成画面与固定时间轴", "字幕区域保持清楚可读", "相同输入进行离线对照"]
+colors = [0xffffff, 0xffe082, 0x90caf9, 0xa5d6a7]
+comments = [{"timeMs": 500 + i * 333, "text": lines[i % len(lines)], "mode": "scroll",
+             "color": colors[i % len(colors)]} for i in range(58)]
+subtitles = [{"startMs": i * 4000, "endMs": (i + 1) * 4000,
+              "text": "固定合成字幕：同画面、同输入、同速率\n本装置不读取网络或用户数据"} for i in range(5)]
+print(json.dumps({"id": 1, "danmaku": comments, "subtitles": subtitles}, ensure_ascii=False))
+PY
+    printf 'Generated playback video and timeline in %s\n' "$out"
+    exit 0
+elif (( $# )); then
+    printf 'Usage: %s [--playback]\n' "$0" >&2
+    exit 2
+fi
+
+out="$root/.mobile/build/fixtures/media"
 mkdir -p "$out"
 for part in 1 2; do
     duration=4
@@ -15,10 +47,7 @@ for part in 1 2; do
         -pix_fmt yuv420p -g 30 -bf 0 -c:a aac -ar 48000 -ac 2 \
         -movflags +faststart "$out/segment$part.mp4"
 done
-ffmpeg -hide_banner -loglevel error -nostdin -y \
-    -f lavfi -i 'testsrc2=size=640x360:rate=30' -t 10 -an \
-    -c:v libx264 -preset veryfast -pix_fmt yuv420p -g 30 -bf 0 \
-    -movflags +faststart "$out/video.mp4"
+generate_video 640x360 10
 ffmpeg -hide_banner -loglevel error -nostdin -y \
     -f lavfi -i 'sine=frequency=660:sample_rate=48000' -t 10 -vn \
     -c:a aac -ar 48000 -ac 2 -movflags +faststart "$out/audio.m4a"

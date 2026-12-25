@@ -91,7 +91,7 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
     page.reload();
     spawn(async move {
         let secured = matches!(
-            host_call("lab.secure", Value::Bool(true)).await,
+            host_call("giligili.secure", Value::Bool(true)).await,
             Ok(Value::Bool(true))
         );
         page.secured.set(secured);
@@ -113,9 +113,9 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
         }
     });
     cleanup(move || {
-        host_post("lab.secure", Value::Bool(false));
+        host_post("giligili.secure", Value::Bool(false));
     });
-    on_host_event("lab.key", move |event| {
+    on_host_event("giligili.key", move |event| {
         let Some(key) = event.as_str() else {
             return;
         };

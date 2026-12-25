@@ -108,9 +108,9 @@ fn Fixture() -> impl IntoElement {
 fn focus_outline_font_gallery_and_pop() -> Result<(), String> {
     let private = tempfile::tempdir().map_err(|_| "temporary storage")?;
     let root = windowed_root::<Fixture>()
-        .app_id("io.github.giligili.lab.fixture")
+        .app_id("io.github.giligili.fixture")
         .capabilities_json(
-            r#"{"host":["lab.environment","lab.getEnvironment","lab.key","lab.codecs","lab.fullscreen"]}"#,
+            r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.codecs","giligili.fullscreen"]}"#,
         );
     let mut cfg = EngineConfig::new(root);
     cfg.environment.os = Os::Android;
@@ -122,18 +122,19 @@ fn focus_outline_font_gallery_and_pop() -> Result<(), String> {
     cfg.support_dir = Some(dir.join("runtime"));
     cfg.data_dir = Some(dir.join("state"));
     let start = json!({"tv":true,"secure_storage":false,"files":dir.join("files"),"cache":dir.join("cache")});
-    cfg.host.send("lab.environment", start)?;
+    cfg.host.send("giligili.environment", start)?;
     // A retained surface may hear more than one host attach. Only the
     // first launch should configure the private roots.
-    cfg.host.send("lab.environment", json!(null))?;
-    cfg.host
-        .handle("lab.codecs", move |call| call.resolve(json!(["video/avc"])));
+    cfg.host.send("giligili.environment", json!(null))?;
+    cfg.host.handle("giligili.codecs", move |call| {
+        call.resolve(json!(["video/avc"]))
+    });
     let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
     ui.first_render()?;
     ui.wait_for("id:article-body")?;
     let keys = |ui: &mut Headless, steps: &str| -> Result<(), String> {
         for word in steps.split_ascii_whitespace() {
-            ui.send_host_event("lab.key", json!(word))?;
+            ui.send_host_event("giligili.key", json!(word))?;
         }
         Ok(())
     };

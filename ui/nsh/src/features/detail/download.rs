@@ -132,7 +132,7 @@ pub(super) fn page(detail: Details) -> View {
         panel.back();
         true
     });
-    on_host_event("lab.key", move |event| {
+    on_host_event("giligili.key", move |event| {
         if let Some(key) = event.as_str() {
             panel.key(key);
         }

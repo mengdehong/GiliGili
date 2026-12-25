@@ -8,10 +8,10 @@ use nsh_testing::{Headless, windowed_root};
 use serde_json::{Value, json};
 
 pub fn key(ui: &mut Headless, key: &'static str) -> Result<(), &'static str> {
-    ui.send_host_event("lab.key", json!(key))
+    ui.send_host_event("giligili.key", json!(key))
         .map_err(|_| "key rejected")?;
     if matches!(key, "right" | "ok") {
-        ui.send_host_event("lab.keyUp", json!(key))
+        ui.send_host_event("giligili.keyUp", json!(key))
             .map_err(|_| "key up rejected")?;
     }
     Ok(())
@@ -84,9 +84,9 @@ pub fn guest_platform(
     let private = tempfile::tempdir().map_err(|_| "temporary root")?;
     let dir = private.path();
     let root = windowed_root::<ui_nsh::App>()
-        .app_id("io.github.giligili.lab.test")
+        .app_id("io.github.giligili.test")
         .links(ui_nsh::incoming_links())
-        .capabilities_json(r#"{"clipboard":true,"host":["lab.environment","lab.getEnvironment","lab.key","lab.keyUp","lab.shortcut","lab.codecs","lab.fullscreen","lab.rotate","lab.canRotate","lab.finish","lab.canBack","lab.pip","lab.pipMode"],"network":{"hosts":["hdslb.com","*.hdslb.com"]}}"#);
+        .capabilities_json(r#"{"clipboard":true,"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.keyUp","giligili.shortcut","giligili.codecs","giligili.fullscreen","giligili.rotate","giligili.canRotate","giligili.finish","giligili.canBack","giligili.pip","giligili.pipMode"],"network":{"hosts":["hdslb.com","*.hdslb.com"]}}"#);
     let mut cfg = EngineConfig::new(root);
     cfg.environment.os = Os::Android;
     cfg.viewport = Size {
@@ -98,15 +98,15 @@ pub fn guest_platform(
     let launch = json!({"tv":tv, "can_rotate":false, "online_audio":true, "background_audio":!tv, "pip":pip, "secure_storage":false, "system_menu":true, "offline":offline, "incoming":true,"clipboard":true,
         "files":dir.join("files"),"cache":dir.join("cache")});
     cfg.host
-        .send("lab.environment", launch)
+        .send("giligili.environment", launch)
         .map_err(|_| "launch environment")?;
     cfg.host
-        .handle("lab.codecs", |call| call.resolve(json!(["video/avc"])));
-    for name in ["lab.canBack", "lab.fullscreen", "lab.finish"] {
+        .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
+    for name in ["giligili.canBack", "giligili.fullscreen", "giligili.finish"] {
         cfg.host.handle(name, |call| call.resolve(Value::Null));
     }
     cfg.host
-        .handle("lab.rotate", |call| call.resolve(json!(false)));
+        .handle("giligili.rotate", |call| call.resolve(json!(false)));
     let mut ui = Headless::start(cfg).map_err(|_| "headless start")?;
     ui.first_render().map_err(|_| "initial render")?;
     Ok((private, ui))

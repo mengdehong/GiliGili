@@ -51,9 +51,9 @@ fn choose_backtrack_and_ignore_late_end_events() -> Result<(), &'static str> {
     assert!(ui.screen().id("id:download-open").is_err());
     status(&mut ui, root, 30000, false)?;
     assert!(ui.screen().id("id:story-panel").is_err());
-    ui.send_host_event("lab.shortcut", json!("f"))
+    ui.send_host_event("giligili.shortcut", json!("f"))
         .map_err(|_| "full")?;
-    ui.send_host_event("lab.shortcut", json!("l"))
+    ui.send_host_event("giligili.shortcut", json!("l"))
         .map_err(|_| "lock")?;
     expect(&mut ui, "id:locked-stage")?;
     status(&mut ui, root, 30000, true)?;
@@ -92,7 +92,7 @@ fn choose_backtrack_and_ignore_late_end_events() -> Result<(), &'static str> {
     let child = wait_media(&mut ui, root)?;
     assert_eq!(source(&ui)?, (0, true, 0));
     assert!(ui.screen().id("id:locked-stage").is_err());
-    ui.send_host_event("lab.shortcut", json!("f"))
+    ui.send_host_event("giligili.shortcut", json!("f"))
         .map_err(|_| "return to details")?;
     status(&mut ui, root, 30000, true)?;
     assert!(ui.screen().id("id:story-panel").is_err());

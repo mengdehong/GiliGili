@@ -114,7 +114,7 @@ pub(super) fn page(
             manager.cancel_update();
         }
     });
-    on_host_event("lab.key", move |event| {
+    on_host_event("giligili.key", move |event| {
         if manager.active.get_untracked()
             && !covered()
             && let Some(key) = event.as_str()

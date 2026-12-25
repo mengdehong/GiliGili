@@ -60,12 +60,12 @@ fn alarm_cancellation_pip_and_wait_for_end_before_queue_handoff() -> Result<(), 
     menu(&mut ui)?;
     custom(&mut ui, "0:00:01")?;
     ui.clear_commands();
-    ui.send_host_event("lab.pipMode", json!(true))
+    ui.send_host_event("giligili.pipMode", json!(true))
         .map_err(|_| "pip")?;
     ui.wait(Duration::from_millis(1250))
         .map_err(|_| "pip wait")?;
     assert_eq!(pauses(&ui), 1);
-    ui.send_host_event("lab.pipMode", json!(false))
+    ui.send_host_event("giligili.pipMode", json!(false))
         .map_err(|_| "leave pip")?;
     status(&mut ui, id, "ready")?;
     menu(&mut ui)?;

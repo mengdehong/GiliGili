@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Private, allowlisted Android measurements for GiliGili NSH Lab."""
+"""Private, allowlisted Android measurements for GiliGili."""
 import argparse
 import csv
 import datetime as dt
@@ -19,10 +19,10 @@ import sys
 import time
 import uuid
 
-PACKAGE = "io.github.giligili.lab"
-ACTIVITY = PACKAGE + "/com.longbridge.nsh.LabActivity"
+PACKAGE = "io.github.giligili"
+ACTIVITY = PACKAGE + "/com.longbridge.nsh.MainActivity"
 ROOT = Path(__file__).resolve().parents[2]
-AVDS = {"LabTablet", "LabPhone", "LabTV"}
+AVDS = {"GiliGiliTablet", "GiliGiliPhone", "GiliGiliTV"}
 MAX_OUTPUT = 4 * 1024 * 1024
 
 
@@ -324,10 +324,23 @@ def parse_log_line(line):
             return None
         message = message[prefix.end():]
     if tag == "GiliGiliMedia":
-        release = re.fullmatch(r"release renderedFrames=(\d+) droppedFrames=(\d+) audioBuffers=(\d+) firstFrameMs=(-?\d+) retries=(\d+) videoDecoder=[A-Za-z0-9_.-]* audioDecoder=[A-Za-z0-9_.-]*", message)
+        release = re.fullmatch(
+            r"release (?:mpv droppedFrames=(?P<mpv_drops>\d+)"
+            r"|exo renderedFrames=(?P<exo_frames>\d+) audioBuffers=(?P<exo_audio>\d+) droppedFrames=(?P<exo_drops>\d+)"
+            r"|renderedFrames=(?P<frames>\d+) droppedFrames=(?P<drops>\d+) audioBuffers=(?P<audio>\d+))"
+            r" firstFrameMs=(?P<first>-?\d+) retries=(?P<retries>\d+) videoDecoder=[A-Za-z0-9_.-]* audioDecoder=[A-Za-z0-9_.-]*",
+            message,
+        )
         if release:
-            keys = ("rendered_frames", "dropped_frames", "audio_buffers", "first_frame_ms", "retries")
-            values = dict(zip(keys, map(int, release.groups())))
+            engine = "mpv" if release["mpv_drops"] else "exo"
+            values = {
+                "engine": engine,
+                "first_frame_ms": int(release["first"]),
+                "retries": int(release["retries"]),
+                "dropped_frames": int(release["mpv_drops"] or release["exo_drops"] or release["drops"]),
+                "rendered_frames": None if engine == "mpv" else int(release["exo_frames"] or release["frames"]),
+                "audio_buffers": None if engine == "mpv" else int(release["exo_audio"] or release["audio"]),
+            }
             if values["first_frame_ms"] < 0:
                 values["first_frame_ms"] = None
             return float(timestamp), {"kind": "release", "counter_scope": "source_cumulative", **values}
@@ -410,8 +423,8 @@ def command_environment(command):
     env = dict(os.environ)
     env.pop("ADB_SERVER_SOCKET", None)
     if len(command) >= 5 and Path(command[0]).name == "adb" and command[3] == "-s" and command[4].startswith("emulator-"):
-        env["HOME"] = str(ROOT / ".lab/runtime/home")
-        env["ANDROID_USER_HOME"] = str(ROOT / ".lab/runtime/android")
+        env["HOME"] = str(ROOT / ".mobile/runtime/home")
+        env["ANDROID_USER_HOME"] = str(ROOT / ".mobile/runtime/android")
     return env
 
 
@@ -454,11 +467,13 @@ class Device:
     def __init__(self, serial=None, ace3=False, port=None, runner=capture):
         if ace3 == bool(serial) or (serial and not re.fullmatch(r"emulator-[0-9]+", serial)):
             raise BenchError("invalid_target")
-        binary = ROOT / ".lab/toolchains/sdk/platform-tools/adb"
-        adb = str(binary) if binary.is_file() else shutil.which("adb")
-        if not adb:
-            raise BenchError("adb_unavailable")
-        port = port if port is not None else int(os.environ.get("LAB_ADB_PORT", "5037" if ace3 else "5097"))
+        adb = "adb"
+        if runner is capture:
+            binary = ROOT / ".mobile/toolchains/sdk/platform-tools/adb"
+            adb = str(binary) if binary.is_file() else shutil.which("adb")
+            if not adb:
+                raise BenchError("adb_unavailable")
+        port = port if port is not None else int(os.environ.get("GILIGILI_ADB_PORT", "5037" if ace3 else "5097"))
         if not 1 <= port <= 65535:
             raise BenchError("invalid_adb_port")
         self.prefix = [adb, "-P", str(port)] + (["-d"] if ace3 else ["-s", serial])
@@ -635,7 +650,7 @@ def startup(device, args, rows):
         if args.kind == "cold":
             device.stop()
             if device.pid() is not None:
-                raise BenchError("force_stop_did_not_stop_lab")
+                raise BenchError("force_stop_did_not_stop_app")
         before_pid = device.pid()
         before_proc = parse_proc(device.run("shell", "cat", f"/proc/{before_pid}/stat")) if before_pid else None
         prior_state = parse_state(device.run("shell", "dumpsys", "power"),
@@ -687,20 +702,25 @@ def summarize(samples, starts):
     segments = []
     for group in groups:
         rows = group["samples"]
-        cpu_rows = [row for row in rows if not row.get("state_changed")]
-        sources = sorted({row["cpu"]["source"] for row in cpu_rows})
+        stable = [row for row in rows if not row.get("state_changed")]
+        sources = sorted({row["cpu"]["source"] for row in stable})
+        rates = [hz for row in stable if (hz := row.get("refresh", {}).get("hz")) is not None]
+        deadlines = [row["ui"] for row in stable if row["ui"].get("deadline_classified_frames")]
         observed = [row["ui"]["new_frames"] for row in rows if row["ui"]["new_frames"] is not None]
         segments.append({"app": group["key"][0], "screen": group["key"][1], "phase": group["key"][2], "playing": group["key"][3],
                          "released": group["key"][4], "process_generation": group["key"][5],
                          "start_s": group["start_s"], "end_s": group["end_s"], "sample_count": len(rows),
-                         "cpu_single_core_percent": {source: distribution([row["cpu"]["single_core_percent"] for row in cpu_rows if row["cpu"]["source"] == source]) for source in sources},
-                         "cpu_intervals_excluded_at_transition": len(rows) - len(cpu_rows),
+                         "cpu_single_core_percent": {source: distribution([row["cpu"]["single_core_percent"] for row in stable if row["cpu"]["source"] == source]) for source in sources},
+                         "cpu_intervals_excluded_at_transition": len(rows) - len(stable),
                          "pss_kib": distribution([row["memory"]["pss_kib"] for row in rows]),
                          "rss_kib": distribution([row["memory"]["rss_kib"] for row in rows]),
                          "hwui_gpu": gpu_summary(rows),
                          "hwui_gpu_bytes": distribution([row["ui"].get("hwui", {}).get("gpu_bytes") for row in rows]),
                          "attached_views": distribution([row["ui"].get("hwui", {}).get("attached_views") for row in rows]),
                          "collection_ms": distribution([row["collection"]["wall_ms"] for row in rows]),
+                         "refresh_hz_range": [min(rates), max(rates)] if rates else None,
+                         "ui_deadline_classified_frames": sum(ui["deadline_classified_frames"] for ui in deadlines),
+                         "ui_missed_deadline_frames": sum(ui["missed_deadline_frames"] for ui in deadlines) if deadlines else None,
                          "ui_frames_observed": sum(observed) if observed else None})
     valid = [row for row in starts if row["valid_for_requested_kind"]]
     pages = [row["home"] for row in valid if row.get("home")]
@@ -714,8 +734,8 @@ def summarize(samples, starts):
 
 
 def measurement_root(root):
-    base = root / ".lab" / "tmp" / "measurements"
-    if any(path.is_symlink() for path in (root / ".lab", base.parent, base)):
+    base = root / ".mobile" / "tmp" / "measurements"
+    if any(path.is_symlink() for path in (root / ".mobile", base.parent, base)):
         raise BenchError("unsafe_output_directory")
     base.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(base, 0o700)
@@ -766,7 +786,7 @@ def parse_args(argv=None):
     parser = Parser(description=__doc__)
     parser.add_argument("mode", choices=["startup", "sample", "monitor"])
     target = parser.add_mutually_exclusive_group(required=True)
-    target.add_argument("--serial", metavar="LAB_EMULATOR")
+    target.add_argument("--serial", metavar="GILIGILI_EMULATOR")
     target.add_argument("--ace3", action="store_true")
     parser.add_argument("--adb-port", type=int)
     parser.add_argument("--kind", choices=["cold", "warm"], default="cold")

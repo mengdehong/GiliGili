@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-SPEC = importlib.util.spec_from_file_location("lab_trace", Path(__file__).resolve().parents[1] / "trace.py")
+SPEC = importlib.util.spec_from_file_location("mobile_trace", Path(__file__).resolve().parents[1] / "trace.py")
 trace = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = trace
 SPEC.loader.exec_module(trace)
@@ -22,7 +22,7 @@ class SqlBehavior(unittest.TestCase):
         CREATE TABLE trace_bounds(start_ts INTEGER, end_ts INTEGER);
         INSERT INTO trace_bounds VALUES(1000000000,1100000000);
         CREATE TABLE process(upid INTEGER,pid INTEGER,name TEXT);
-        INSERT INTO process VALUES(1,100,'io.github.giligili.lab'),(2,200,'/system/bin/surfaceflinger'),(3,300,'private.other');
+        INSERT INTO process VALUES(1,100,'io.github.giligili'),(2,200,'/system/bin/surfaceflinger'),(3,300,'private.other');
         CREATE TABLE thread(utid INTEGER,tid INTEGER,upid INTEGER,name TEXT);
         INSERT INTO thread VALUES(10,100,1,'private-main-name'),(11,101,1,'RenderThread'),(12,102,1,'nsh-images-0'),(13,103,1,'private-worker'),(30,300,3,'RenderThread');
         CREATE TABLE sched(ts INTEGER,dur INTEGER,utid INTEGER);
@@ -32,8 +32,8 @@ class SqlBehavior(unittest.TestCase):
         CREATE TABLE stats(name TEXT,severity TEXT,value INTEGER);
         INSERT INTO stats VALUES('test_loss','data_loss',3),('test_error','error',2),('test_info','info',999);
         """)
-        layer = "TX - io.github.giligili.lab/com.longbridge.nsh.LabActivity#private"
-        video = "SurfaceView[io.github.giligili.lab/com.longbridge.nsh.LabActivity](BLAST)#private"
+        layer = "TX - io.github.giligili/com.longbridge.nsh.MainActivity#private"
+        video = "SurfaceView[io.github.giligili/com.longbridge.nsh.MainActivity](BLAST)#private"
         rows = [(1,11,21,layer,1000000000,15000000,1,'None','On-time Present'),
                 (1,12,22,layer,1020000000,25000000,0,'App Deadline Missed','Late Present'),
                 (1,13,23,video,1050000000,10000000,1,'None','On-time Present'),
@@ -68,7 +68,7 @@ class SqlBehavior(unittest.TestCase):
         self.assertNotIn('io.github',json.dumps(rows))
         self.assertEqual(len(rows),2)
 
-    def test_cpu_clips_window_and_only_attributes_experiment_threads(self):
+    def test_cpu_clips_window_and_only_attributes_app_threads(self):
         rows = {row['class']:row for row in self.result('cpu')}
         self.assertEqual(rows['main']['cpu_ms'],10)
         self.assertEqual(rows['render_thread']['cpu_ms'],5)
@@ -117,7 +117,7 @@ class Protection(unittest.TestCase):
                 self.assertLessEqual(raw.stat().st_size,limit)
 
     def test_installed_native_processor_accepts_empty_trace_and_actual_sql(self):
-        tool=trace.ROOT/'.lab/toolchains/tools/trace_processor_shell'
+        tool=trace.ROOT/'.mobile/toolchains/tools/trace_processor_shell'
         if not tool.is_file(): self.skipTest('local native processor not installed')
         try:
             tool=trace.native_tool(tool)
@@ -145,7 +145,7 @@ class Protection(unittest.TestCase):
                         self.raw,self.trace_bytes=raw,0
                         self.calls,self.command_seconds,self.failures=0,0,{}
                         instances.append(self)
-                    def verify(self): return 'LabTablet'
+                    def verify(self): return 'GiliGiliTablet'
                     def run(self,*args): return '36'
                     def capture_trace(self,duration):
                         self.trace_bytes=2
@@ -157,7 +157,7 @@ class Protection(unittest.TestCase):
                     result=trace.main(args)
                 self.assertEqual(result,130 if interrupted else 0)
                 self.assertEqual(instances[0].raw.exists(),keep)
-                saved=json.loads(next((root/'.lab/tmp/measurements').glob('*/trace-summary.json')).read_text())
+                saved=json.loads(next((root/'.mobile/tmp/measurements').glob('*/trace-summary.json')).read_text())
                 self.assertEqual(saved['raw_retained'],keep)
                 self.assertNotIn(str(root),json.dumps(saved))
 
@@ -200,7 +200,7 @@ class Protection(unittest.TestCase):
     def test_allowed_avd_uses_only_shell_v2_binary_transport(self):
         def runner(command):
             if command[-1:] == ['get-state']: return 'device\n','ok'
-            if command[-3:] == ['emu','avd','name']: return 'LabTV\nOK\n','ok'
+            if command[-3:] == ['emu','avd','name']: return 'GiliGiliTV\nOK\n','ok'
             return '123\n','ok'
         device=trace.Device('emulator-5586',5097,Path('/private/raw'),runner)
         with patch.object(trace,'stream_capture',return_value=2) as stream:
@@ -228,7 +228,7 @@ class Protection(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary, patch.object(trace,'ROOT',Path(temporary)):
             root=Path(temporary)
             (root/'outside').mkdir()
-            (root/'.lab').symlink_to(root/'outside',target_is_directory=True)
+            (root/'.mobile').symlink_to(root/'outside',target_is_directory=True)
             with self.assertRaises(trace.bench.BenchError): trace.allocate()
 
 

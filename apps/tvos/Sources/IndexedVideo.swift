@@ -21,7 +21,7 @@ struct IndexedTrack: Sendable {
 
     init(prefix: Data, length: Int64) throws {
         guard (1...Self.probeSize).contains(prefix.count), length >= prefix.count,
-              length <= 1 << 40 else { throw LabMediaFailure.limit }
+              length <= 1 << 40 else { throw GiliGiliMediaFailure.limit }
         var bytes = BoxReader(data: prefix)
         var movieEnd: Int?
         var indexEnd: Int?
@@ -31,38 +31,38 @@ struct IndexedTrack: Sendable {
             let size = try bytes.integer(4)
             let name = try bytes.integer(4)
             let extent = size == 1 ? try bytes.integer(8) : size
-            guard extent >= bytes.offset - start, extent <= prefix.count - start else { throw LabMediaFailure.format }
+            guard extent >= bytes.offset - start, extent <= prefix.count - start else { throw GiliGiliMediaFailure.format }
             let end = start + Int(extent)
             switch name {
             case 0x66747970: // ftyp
-                guard !fileType, start == 0 else { throw LabMediaFailure.format }
+                guard !fileType, start == 0 else { throw GiliGiliMediaFailure.format }
                 fileType = true
             case 0x6d6f6f76: // moov
-                guard fileType, movieEnd == nil else { throw LabMediaFailure.format }
+                guard fileType, movieEnd == nil else { throw GiliGiliMediaFailure.format }
                 movieEnd = end
             case 0x73696478: // sidx
                 indexEnd = end
             case 0x66726565, 0x736b6970: break // free, skip
-            default: throw LabMediaFailure.format
+            default: throw GiliGiliMediaFailure.format
             }
             if indexEnd != nil { break }
             bytes.offset = end
         }
-        guard let movieEnd, let indexEnd, movieEnd < indexEnd else { throw LabMediaFailure.format }
+        guard let movieEnd, let indexEnd, movieEnd < indexEnd else { throw GiliGiliMediaFailure.format }
         let version = try bytes.integer(1)
-        guard version == 0 || version == 1 else { throw LabMediaFailure.format }
+        guard version == 0 || version == 1 else { throw GiliGiliMediaFailure.format }
         _ = try bytes.integer(3) // flags
         _ = try bytes.integer(4) // reference ID
         let scale = try bytes.integer(4)
-        guard scale > 0 else { throw LabMediaFailure.format }
+        guard scale > 0 else { throw GiliGiliMediaFailure.format }
         let timeWidth = version == 0 ? 4 : 8
         let presentation = try bytes.integer(timeWidth)
         let firstOffset = try bytes.integer(timeWidth)
-        guard firstOffset <= length - Int64(indexEnd) else { throw LabMediaFailure.format }
+        guard firstOffset <= length - Int64(indexEnd) else { throw GiliGiliMediaFailure.format }
         _ = try bytes.integer(2)
         let count = try bytes.integer(2)
         guard (1...4096).contains(count), bytes.offset + Int(count) * 12 == indexEnd else {
-            throw LabMediaFailure.limit
+            throw GiliGiliMediaFailure.limit
         }
         var entries: [Fragment] = []
         entries.reserveCapacity(Int(count))
@@ -78,7 +78,7 @@ struct IndexedTrack: Sendable {
             // A high reference_type bit designates another index. Following
             // nested tables and unbounded remote offsets isn't supported.
             guard size >= 8, size <= 64 * 1024 * 1024, size <= length - cursor,
-                  ticks > 0, ticks <= 60 * scale else { throw LabMediaFailure.format }
+                  ticks > 0, ticks <= 60 * scale else { throw GiliGiliMediaFailure.format }
             entries.append(Fragment(offset: cursor, length: size, ticks: ticks))
             total += ticks
             longest = max(longest, ticks)
@@ -86,7 +86,7 @@ struct IndexedTrack: Sendable {
             bitrate = max(bitrate, Double(size * 8) * Double(scale) / Double(ticks))
         }
         let duration = Double(total) / Double(scale)
-        guard duration >= 0.05, duration <= 48 * 3600, bitrate <= 2_000_000_000 else { throw LabMediaFailure.limit }
+        guard duration >= 0.05, duration <= 48 * 3600, bitrate <= 2_000_000_000 else { throw GiliGiliMediaFailure.limit }
         initialization = Data(prefix.prefix(movieEnd))
         fragments = entries
         seconds = duration
@@ -99,8 +99,8 @@ struct IndexedTrack: Sendable {
 
     func playlist(name: String, media: String, target: Int) throws -> Data {
         guard name == "video" || name == "audio", (1...60).contains(target), media.utf8.count <= 80,
-              !LabVideoSource.control(media), !media.contains(":"), !media.contains("?") else {
-            throw LabMediaFailure.invalid
+              !GiliGiliVideoSource.control(media), !media.contains(":"), !media.contains("?") else {
+            throw GiliGiliMediaFailure.invalid
         }
         var body = """
         #EXTM3U
@@ -113,13 +113,13 @@ struct IndexedTrack: Sendable {
         """
         for entry in fragments {
             let duration = (entry.ticks * 1_000_000 + timescale / 2) / timescale
-            guard duration > 0 else { throw LabMediaFailure.format }
+            guard duration > 0 else { throw GiliGiliMediaFailure.format }
             let fraction = String(1_000_000 + duration % 1_000_000).dropFirst()
             body += "#EXTINF:\(duration / 1_000_000).\(fraction),\n"
             body += "#EXT-X-BYTERANGE:\(entry.length)@\(entry.offset)\n\(media)\n"
         }
         body += "#EXT-X-ENDLIST\n"
-        guard body.utf8.count <= 512 * 1024 else { throw LabMediaFailure.limit }
+        guard body.utf8.count <= 512 * 1024 else { throw GiliGiliMediaFailure.limit }
         return Data(body.utf8)
     }
 }
@@ -132,7 +132,7 @@ struct IndexedVideo: Sendable {
         let audioStart = Double(audio.first) / Double(audio.timescale)
         let startDifference = abs(videoStart - audioStart)
         guard (0..<4).contains(videoIndex), (0..<4).contains(audioIndex), startDifference < 0.5,
-              abs(video.seconds - audio.seconds) < 0.5 else { throw LabMediaFailure.format }
+              abs(video.seconds - audio.seconds) < 0.5 else { throw GiliGiliMediaFailure.format }
         let target = max(video.target, audio.target)
         duration = min(video.seconds,audio.seconds)
         let master = """
@@ -157,13 +157,13 @@ private struct BoxReader {
     let data: Data
     var offset = 0
     mutating func integer(_ width: Int) throws -> Int64 {
-        guard width > 0, width <= 8, offset <= data.count - width else { throw LabMediaFailure.format }
+        guard width > 0, width <= 8, offset <= data.count - width else { throw GiliGiliMediaFailure.format }
         var n: UInt64 = 0
         for _ in 0..<width {
             n = (n << 8) | UInt64(data[data.startIndex + offset])
             offset += 1
         }
-        guard n <= UInt64(Int64.max) else { throw LabMediaFailure.format }
+        guard n <= UInt64(Int64.max) else { throw GiliGiliMediaFailure.format }
         return Int64(n)
     }
 }

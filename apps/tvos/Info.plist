@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>CFBundleIdentifier</key><string>io.github.giligili.lab.tv</string>
+    <key>CFBundleIdentifier</key><string>io.github.giligili.tv</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleExecutable</key><string>GiliGiliLab</string>
-    <key>CFBundleName</key><string>GiliGiliLab</string>
-    <key>CFBundleDisplayName</key><string>GiliGili Lab</string>
+    <key>CFBundleExecutable</key><string>GiliGili</string>
+    <key>CFBundleName</key><string>GiliGili</string>
+    <key>CFBundleDisplayName</key><string>GiliGili</string>
     <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
     <key>CFBundleShortVersionString</key><string>0.2.0</string>
     <key>CFBundleVersion</key><string>2</string>

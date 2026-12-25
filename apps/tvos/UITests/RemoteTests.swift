@@ -7,7 +7,7 @@ final class RemoteTests: XCTestCase {
 
     @MainActor
     func testRemoteGridAndSidebarFocus() {
-        let app = launchLab()
+        let app = launchApp()
         defer { app.terminate() }
 
         press(.right, in: app)
@@ -26,7 +26,7 @@ final class RemoteTests: XCTestCase {
 
     @MainActor
     func testSettingsNavigationAndMenuRestoresSidebarFocus() {
-        let app = launchLab()
+        let app = launchApp()
         defer { app.terminate() }
         openSettings(in: app)
 
@@ -45,7 +45,7 @@ final class RemoteTests: XCTestCase {
 
     @MainActor
     func testSettingsPickerMenuClosesOneLayerAtATime() {
-        let app = launchLab()
+        let app = launchApp()
         defer { app.terminate() }
         openSettings(in: app)
 
@@ -67,7 +67,7 @@ final class RemoteTests: XCTestCase {
 
     @MainActor
     func testMovingHomeTabsKeepsRemoteFocusAndRestoresTheOrder() {
-        let app = launchLab()
+        let app = launchApp()
         defer { app.terminate() }
         openSettings(in: app)
         for _ in 0..<5 { press(.down, in: app) }
@@ -95,7 +95,7 @@ final class RemoteTests: XCTestCase {
 
     @MainActor
     func testHistoryMenuRestoresHome() {
-        let app = launchLab()
+        let app = launchApp()
         defer { app.terminate() }
 
         press(.left, in: app)
@@ -113,7 +113,7 @@ final class RemoteTests: XCTestCase {
 
     @MainActor
     func testHeldSelectOpensActionsWithoutStartingPlayback() {
-        let app = launchLab()
+        let app = launchApp()
         defer { app.terminate() }
 
         XCUIRemote.shared.press(.select, forDuration: 0.85)
@@ -126,7 +126,7 @@ final class RemoteTests: XCTestCase {
 
     @MainActor
     func testDetailFullscreenAndMenuRestoresOriginalCard() {
-        let app = launchLab()
+        let app = launchApp()
         defer { app.terminate() }
 
         press(.select, in: app)
@@ -145,10 +145,10 @@ final class RemoteTests: XCTestCase {
     }
 
     @MainActor
-    private func launchLab() -> XCUIApplication {
-        let app = XCUIApplication(bundleIdentifier: "io.github.giligili.lab.tv")
+    private func launchApp() -> XCUIApplication {
+        let app = XCUIApplication(bundleIdentifier: "io.github.giligili.tv")
         app.launch()
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15), "Lab did not enter the foreground")
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15), "GiliGili did not enter the foreground")
         expectSelected("video-card-0", in: app, timeout: 45)
         return app
     }
@@ -174,7 +174,7 @@ final class RemoteTests: XCTestCase {
 
     @MainActor
     private func press(_ button: XCUIRemote.Button, in app: XCUIApplication) {
-        XCTAssertTrue(app.state == .runningForeground, "Lab left the foreground before a remote press")
+        XCTAssertTrue(app.state == .runningForeground, "GiliGili left the foreground before a remote press")
         XCUIRemote.shared.press(button)
     }
 

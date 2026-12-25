@@ -136,7 +136,7 @@ impl<'a> GitHub<'a> {
         command
     }
 
-    fn latest_run(&self, commit: &str) -> Result<Run> {
+    fn latest_desktop_build(&self, commit: &str) -> Result<(Run, Vec<Artifact>)> {
         ensure!(valid_commit(commit), "Expected a Git commit SHA.");
         let mut command = self.api(&format!("actions/workflows/{WORKFLOW}/runs"));
         command.args([
@@ -154,12 +154,19 @@ impl<'a> GitHub<'a> {
             "per_page=100",
         ]);
         let pages: Vec<RunsPage> = json(command, "listing release build runs")?;
-        pages
+        let mut runs: Vec<_> = pages
             .into_iter()
             .flat_map(|page| page.workflow_runs)
             .filter(|run| run.head_sha == commit && run.matches(self.repository, self.branch))
-            .max_by_key(|run| run.id)
-            .with_context(|| format!("No successful manual build for {commit} on {}.", self.branch))
+            .collect();
+        runs.sort_unstable_by_key(|run| std::cmp::Reverse(run.id));
+        for run in runs {
+            let artifacts = self.artifacts(&run)?;
+            if has_desktop_installers(&artifacts) {
+                return Ok((run, artifacts));
+            }
+        }
+        bail!("No successful full desktop build for {commit} on {}.", self.branch)
     }
 
     fn run(&self, id: NonZeroU64) -> Result<Run> {
@@ -223,6 +230,19 @@ fn json<T: DeserializeOwned>(command: Command, operation: &str) -> Result<T> {
         .with_context(|| format!("Invalid GitHub response when {operation}."))
 }
 
+fn has_desktop_installers(artifacts: &[Artifact]) -> bool {
+    [
+        "giligili-linux-x64.AppImage",
+        "giligili-linux-arm64.AppImage",
+        "giligili-macos-x64.dmg",
+        "giligili-macos-arm64.dmg",
+        "giligili-windows-x64.exe",
+        "giligili-windows-arm64.exe",
+    ]
+    .iter()
+    .all(|name| artifacts.iter().any(|artifact| artifact.name == *name))
+}
+
 fn artifact_directory(name: &str) -> Option<&'static str> {
     if !name
         .bytes()
@@ -255,9 +275,8 @@ pub fn stage(repository: &str, branch: &str, commit: &str, destination: &Path) -
     ensure!(destination.file_name().is_some(), "Expected a staging destination directory.");
     check_destination(destination)?;
     let github = GitHub::new(repository, branch)?;
-    let run = github.latest_run(commit)?;
+    let (run, artifacts) = github.latest_desktop_build(commit)?;
     eprintln!("Using build run {}, attempt {}, for {commit}.", run.id, run.run_attempt);
-    let artifacts = github.artifacts(&run)?;
     let parent = destination
         .parent()
         .filter(|path| !path.as_os_str().is_empty())

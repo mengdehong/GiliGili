@@ -227,7 +227,7 @@ pub(super) fn page(
         }
     });
     spawn(async move {
-        host_post("lab.fullscreen", Value::Bool(true));
+        host_post("giligili.fullscreen", Value::Bool(true));
         r.load(saved.autoplay);
     });
     // Register departure cleanup unconditionally (fixes non-incoming / tvOS leak).
@@ -236,7 +236,7 @@ pub(super) fn page(
         r.back();
         true
     });
-    on_host_event("lab.shortcut", move |event| {
+    on_host_event("giligili.shortcut", move |event| {
         use ui_model::shortcuts::{self, Shortcut};
         if shell.in_pip.get_untracked()
             || r.sleep_menu.active()
@@ -268,7 +268,7 @@ pub(super) fn page(
             _ => {}
         }
     });
-    on_host_event("lab.key", move |event| {
+    on_host_event("giligili.key", move |event| {
         if let Some(key) = event.as_str() {
             r.key(step_key(
                 key,
@@ -963,7 +963,7 @@ impl Room {
         self.menu.set(false);
         self.video.command("stop", Value::Null);
         self.source.set(Value::Null);
-        host_post("lab.fullscreen", Value::Bool(false));
+        host_post("giligili.fullscreen", Value::Bool(false));
     }
 
     fn activate(self, tool: Tool) {
@@ -1252,7 +1252,7 @@ impl Room {
             .bg(rgb(tokens::player::CANVAS))
             .test_id("live-room")
             .child(
-                native("lab.video")
+                native("giligili.video")
                     .test_id("live-player")
                     .prop("volume", move || json!(self.levels.volume.get().fraction()))
                     .element_ref(&self.video)

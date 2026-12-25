@@ -201,7 +201,7 @@ enum Layer: String, CaseIterable { case foreground = "Foreground", plate = "Plat
 func render(_ art: Artwork, width: Int, height: Int, layer: Layer?, output: URL) throws {
     let space = CGColorSpace(name: CGColorSpace.sRGB)!
     guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-        bytesPerRow: width * 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+        bytesPerRow: width * 4, space: space, bitmapInfo: (width == height ? CGImageAlphaInfo.noneSkipLast : .premultipliedLast).rawValue) else {
         throw BrandError("cannot allocate brand bitmap")
     }
     context.clear(CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
@@ -213,7 +213,7 @@ func render(_ art: Artwork, width: Int, height: Int, layer: Layer?, output: URL)
         context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: CGFloat(width), y: 0), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
     }
     if layer != .background {
-        let ratio: CGFloat = layer == nil ? art.bannerIconHeight / art.bannerHeight : 0.94
+        let ratio: CGFloat = layer == nil && width != height ? art.bannerIconHeight / art.bannerHeight : 0.94
         let side = CGFloat(height) * ratio
         context.translateBy(x: (CGFloat(width) - side) / 2, y: (CGFloat(height) - side) / 2)
         context.scaleBy(x: side / art.viewport.width, y: side / art.viewport.height)
@@ -237,6 +237,13 @@ func generate(_ args: [String]) throws {
         art.bannerHeight > 0 && art.bannerIconHeight > 0, "brand source is incomplete")
     let info: [String: Any] = ["author": args[3], "version": 1]
     try writeJSON(["info": info], root)
+    if args[4] == "ios" {
+        let icon = root.appendingPathComponent("AppIcon.appiconset")
+        let images = [["idiom": "universal", "platform": "ios", "size": "1024x1024", "filename": "icon.png"]]
+        try writeJSON(["info": info, "images": images], icon)
+        try render(art, width: 1024, height: 1024, layer: nil, output: icon.appendingPathComponent("icon.png"))
+        return
+    }
     let brand = root.appendingPathComponent("App Icon & Top Shelf Image.brandassets")
     var assets: [[String: Any]] = []
     for (name, width, height, scales) in [("App Icon - Small", 400, 240, [1, 2]), ("App Icon - Large", 1280, 768, [1])] {
@@ -276,7 +283,7 @@ func merge(_ args: [String]) throws {
     }
     var original = try plist(args[0])
     let generated = try plist(args[1])
-    try require(generated["CFBundleIcons"] != nil, "actool did not emit tvOS app icon metadata")
+    try require(generated["CFBundleIcons"] != nil, "actool did not emit app icon metadata")
     func combine(_ old: [String: Any], _ new: [String: Any]) -> [String: Any] {
         old.merging(new) { first, second in
             if let a = first as? [String: Any], let b = second as? [String: Any] { return combine(a, b) }
@@ -290,9 +297,9 @@ func merge(_ args: [String]) throws {
 
 do {
     let args = Array(CommandLine.arguments.dropFirst())
-    if args.first == "generate" && args.count == 5 { try generate(Array(args.dropFirst())) }
+    if args.first == "generate" && args.count == 6 { try generate(Array(args.dropFirst())) }
     else if args.first == "merge" && args.count == 4 { try merge(Array(args.dropFirst())) }
-    else { throw BrandError("expected generate <catalog> <icon.xml> <banner.xml> <bundle-id> or merge <original> <partial> <output>") }
+    else { throw BrandError("expected generate <catalog> <icon.xml> <banner.xml> <bundle-id> <platform> or merge <original> <partial> <output>") }
 } catch {
     FileHandle.standardError.write(Data("brand generation failed: \(error)\n".utf8))
     exit(1)
