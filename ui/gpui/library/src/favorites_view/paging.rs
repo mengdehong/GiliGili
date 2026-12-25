@@ -5,6 +5,7 @@ use app_core::favorites::FavoriteEntry;
 pub(super) enum Append {
     Ready(NonZeroU64),
     Loading {
+        page: NonZeroU64,
         _task: Task<()>,
     },
     Failed {
@@ -31,6 +32,7 @@ pub(super) struct Resources {
     pub(super) items: Vec<FavoriteResource>,
     pub(super) positions: HashMap<ResourceId, usize>,
     pub(super) next: Append,
+    overlap_until: Option<NonZeroU64>,
 }
 
 impl Resources {
@@ -45,6 +47,69 @@ impl Resources {
             }
             self.items.push(item);
         }
+    }
+
+    fn rebuild_positions(&mut self) {
+        self.positions.clear();
+        for (index, item) in self.items.iter().enumerate() {
+            if let Some(id) = item.id {
+                self.positions.insert(id, index);
+            }
+        }
+    }
+
+    pub(super) fn remove(
+        &mut self,
+        ids: &[ResourceId],
+        reverse: bool,
+    ) -> Vec<(usize, FavoriteResource)> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let targets: std::collections::HashSet<ResourceId> = ids.iter().copied().collect();
+        let mut removed = Vec::new();
+        let mut kept = Vec::with_capacity(self.items.len());
+        for (index, item) in self.items.drain(..).enumerate() {
+            if item.id.is_some_and(|id| targets.contains(&id)) {
+                removed.push((index, item));
+            } else {
+                kept.push(item);
+            }
+        }
+        self.items = kept;
+        if removed.is_empty() {
+            return removed;
+        }
+        self.rebuild_positions();
+        if !reverse {
+            let compensated = NonZeroU64::new((self.items.len() as u64) / PAGE_SIZE + 1)
+                .unwrap_or(NonZeroU64::MIN);
+            let rewind = match self.next {
+                Append::Ready(page) | Append::Failed { page, .. } if compensated < page => {
+                    Some((page, compensated))
+                }
+                Append::Loading { page, .. } => Some((page, compensated.min(page))),
+                _ => None,
+            };
+            if let Some((previous, target)) = rewind {
+                self.overlap_until =
+                    Some(self.overlap_until.map_or(previous, |existing| existing.max(previous)));
+                self.next = Append::Ready(target);
+            }
+        }
+        removed
+    }
+
+    pub(super) fn restore(&mut self, index: usize, item: FavoriteResource) -> bool {
+        if let Some(id) = item.id
+            && self.positions.contains_key(&id)
+        {
+            return false;
+        }
+        let at = index.min(self.items.len());
+        self.items.insert(at, item);
+        self.rebuild_positions();
+        true
     }
 }
 
@@ -94,7 +159,19 @@ impl Page {
                 let before = resources.items.len();
                 let filtered = batch.items.is_empty();
                 resources.extend(batch.items);
-                resources.next = if !filtered && before == resources.items.len() {
+                let overlapping = match (&batch.next, resources.overlap_until) {
+                    (Append::Ready(after), Some(until)) if *after <= until => {
+                        if *after == until {
+                            resources.overlap_until = None;
+                        }
+                        true
+                    }
+                    _ => {
+                        resources.overlap_until = None;
+                        false
+                    }
+                };
+                resources.next = if !filtered && !overlapping && before == resources.items.len() {
                     Append::Finished
                 } else {
                     batch.next
@@ -295,7 +372,7 @@ impl FavoritesView {
                 }
             });
         });
-        data.set_next(Append::Loading { _task: task });
+        data.set_next(Append::Loading { page: number, _task: task });
         cx.notify();
     }
 }
@@ -426,5 +503,141 @@ mod tests {
         assert_eq!(data.items.len(), 38);
         assert_eq!(data.positions[&ResourceId::video(NonZeroU64::new(20).unwrap())], 19);
         assert_eq!(data.items[20].id.unwrap().id.get(), 21);
+    }
+
+    fn server_page(items: &[u64], number: u64) -> FavoritePage {
+        let start = ((number - 1) * PAGE_SIZE) as usize;
+        let end = (start + PAGE_SIZE as usize).min(items.len());
+        let slice = if start < items.len() { &items[start..end] } else { &[] };
+        FavoritePage {
+            complete: false,
+            total: Some(items.len() as u64),
+            info: None,
+            has_more: end < items.len(),
+            items: slice
+                .iter()
+                .map(|&id| FavoriteResource {
+                    id: Some(ResourceId::video(NonZeroU64::new(id).unwrap())),
+                    title: format!("Rust {id}"),
+                    owner_id: None,
+                    subtitle: String::new(),
+                    cover: None,
+                    target: None,
+                    duration: None,
+                    added_at: None,
+                    views: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn in_place_removal_rewinds_forward_pagination_and_keeps_boundary_items() {
+        let source = Source::Favorites(
+            FavoriteScope::Folder(NonZeroU64::MIN),
+            String::new(),
+            FavoriteOrder::Added,
+        );
+        let mut server: Vec<u64> = (1..=45).collect();
+        let fetch = |server: &[u64], number: Option<NonZeroU64>| {
+            Page::Resources(
+                source
+                    .resource_batch(number, false, |pn| Ok(server_page(server, pn)))
+                    .unwrap()
+                    .0,
+            )
+        };
+        let mut page = fetch(&server, None);
+        let Append::Ready(next) = *page.next() else { panic!() };
+        assert_eq!(next.get(), 2);
+        page.extend(fetch(&server, Some(next)));
+        assert!(matches!(page.next(), Append::Ready(n) if n.get() == 3));
+
+        let removed_ids = [15, 22, 39].map(|id| ResourceId::video(NonZeroU64::new(id).unwrap()));
+        server.retain(|id| ![15, 22, 39].contains(id));
+        let Page::Resources(resources) = &mut page else { panic!() };
+        let removed = resources.remove(&removed_ids, false);
+        assert_eq!(removed.len(), 3);
+        assert_eq!(resources.items.len(), 37);
+        assert!(matches!(resources.next, Append::Ready(n) if n.get() == 2));
+        assert_eq!(
+            resources.positions[&ResourceId::video(NonZeroU64::new(40).unwrap())],
+            36
+        );
+
+        while let Append::Ready(number) = *page.next() {
+            page.extend(fetch(&server, Some(number)));
+        }
+        assert!(matches!(page.next(), Append::Finished));
+        let Page::Resources(data) = page else { panic!() };
+        let ids: Vec<u64> = data
+            .items
+            .iter()
+            .map(|item| item.id.unwrap().id.get())
+            .collect();
+        assert_eq!(ids, server);
+    }
+
+    #[test]
+    fn in_place_removal_then_restore_advances_past_overlapping_page() {
+        let source = Source::Favorites(
+            FavoriteScope::Folder(NonZeroU64::MIN),
+            String::new(),
+            FavoriteOrder::Added,
+        );
+        let server: Vec<u64> = (1..=25).collect();
+        let fetch = |number: Option<NonZeroU64>| {
+            Page::Resources(
+                source
+                    .resource_batch(number, false, |pn| Ok(server_page(&server, pn)))
+                    .unwrap()
+                    .0,
+            )
+        };
+        let mut page = fetch(None);
+        let id = ResourceId::video(NonZeroU64::new(5).unwrap());
+        let Page::Resources(resources) = &mut page else { panic!() };
+        let removed = resources.remove(&[id], false);
+        assert_eq!(removed.len(), 1);
+        assert!(matches!(resources.next, Append::Ready(n) if n.get() == 1));
+        let (index, item) = removed.into_iter().next().unwrap();
+        assert!(resources.restore(index, item));
+        assert_eq!(resources.items.len(), 20);
+        assert_eq!(resources.positions[&id], 4);
+
+        let Append::Ready(first_retry) = *page.next() else { panic!() };
+        assert_eq!(first_retry.get(), 1);
+        page.extend(fetch(Some(first_retry)));
+        let Append::Ready(second) = *page.next() else { panic!() };
+        assert_eq!(second.get(), 2);
+        page.extend(fetch(Some(second)));
+        assert!(matches!(page.next(), Append::Finished));
+        let Page::Resources(data) = page else { panic!() };
+        assert_eq!(data.items.len(), 25);
+    }
+
+    #[test]
+    fn in_place_removal_in_reverse_order_keeps_next_page_and_positions() {
+        let source = Source::Favorites(
+            FavoriteScope::Folder(NonZeroU64::MIN),
+            String::new(),
+            FavoriteOrder::Added,
+        );
+        let server: Vec<u64> = (1..=45).collect();
+        let mut page = Page::Resources(
+            source
+                .resource_batch(None, true, |pn| Ok(server_page(&server, pn)))
+                .unwrap()
+                .0,
+        );
+        let Page::Resources(resources) = &mut page else { panic!() };
+        assert!(matches!(resources.next, Append::Ready(n) if n.get() == 2));
+        let removed = resources.remove(&[ResourceId::video(NonZeroU64::new(43).unwrap())], true);
+        assert_eq!(removed.len(), 1);
+        assert!(matches!(resources.next, Append::Ready(n) if n.get() == 2));
+        assert_eq!(
+            resources.positions[&ResourceId::video(NonZeroU64::new(41).unwrap())],
+            3
+        );
     }
 }

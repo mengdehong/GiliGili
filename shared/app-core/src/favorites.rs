@@ -336,7 +336,7 @@ pub enum NoteKind {
     Published,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FavoriteEntryTarget {
     Pgc { season: NonZeroU64, status: FollowStatus },
     Article(NonZeroU64),

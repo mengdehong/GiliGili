@@ -430,18 +430,7 @@ impl FavoritesView {
                             },
                         );
                     }
-                    _ => view.confirm_removal(
-                        window,
-                        cx,
-                        "取消收藏这项内容？",
-                        None,
-                        label,
-                        move |view, window, cx| {
-                            view.change(window, cx, "已取消收藏".into(), move |api, account| {
-                                api.favorite_categories().remove_favorite_entry(account, action)
-                            });
-                        },
-                    ),
+                    _ => view.confirm_entry_removal(action, label, window, cx),
                 }),
             )
         });

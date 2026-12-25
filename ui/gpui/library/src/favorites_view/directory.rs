@@ -51,6 +51,12 @@ pub(super) struct Directory {
     pub(super) next: AppendPage,
 }
 
+impl Directory {
+    pub(super) fn invalidate_recent(&mut self, folders: &[NonZeroU64]) {
+        self.recent.retain(|page| !folders.contains(&page.id));
+    }
+}
+
 impl FavoritesView {
     pub(super) fn reset_location(&mut self, location: Location, tab: FavoritesTab) {
         self.search_delay = None;

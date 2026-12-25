@@ -528,11 +528,16 @@ impl FavoritesView {
     fn resource_removal(&self, item: &FavoriteResource, cx: &Context<Self>) -> Option<CardRemoval> {
         let folder = self.owned_folder()?.id;
         let id = item.id?;
+        let valid = item.target.is_some();
         Some(CardRemoval::new(
             "移出收藏夹",
-            self.busy(),
+            self.busy() || self.is_resource_pending(folder, id),
             cx.listener(move |view, _, window, cx| {
-                view.confirm_resource_removal(folder, vec![id], window, cx);
+                if valid {
+                    view.remove_single_resource(folder, id, window, cx);
+                } else {
+                    view.confirm_invalid_resource_removal(folder, id, window, cx);
+                }
             }),
         ))
     }
