@@ -41,7 +41,9 @@ use ui_core::{
 };
 use ui_account::login_and_resume;
 use ui_comments::CommentsView;
-use ui_core::preferences::{BrowseWidth, CommentPrefs, DynamicsPrefs, FeedWidth, InteractionPrefs, Settings};
+use ui_core::preferences::{
+    BrowseWidth, CommentPrefs, DynamicsGrid, DynamicsPrefs, FeedWidth, InteractionPrefs, Settings,
+};
 use ui_kit::ui::{Palette, grid::CardGrid};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,26 +53,18 @@ pub enum ReadingPage {
 }
 
 impl ReadingPage {
-    const FEED_PADDING: f32 = 17.;
-    const GAP: f32 = 16.;
+    const FEED_PADDING: f32 = DynamicsGrid::PADDING;
 
     pub fn default_width(self, viewport: f32, scale: f32) -> f32 {
         match self {
-            Self::DynamicsFeed if viewport >= 1280. * scale => {
-                let card = (viewport * 0.28).clamp(644. * scale, 940. * scale);
-                2. * card + (2. * Self::FEED_PADDING + Self::GAP) * scale
-            }
-            Self::DynamicsFeed => 644. * scale,
+            Self::DynamicsFeed => DynamicsGrid::default_width(viewport, scale),
             Self::DynamicDetail => 720. * scale,
         }
     }
 
     pub fn grid(viewport: f32, width: f32, scale: f32) -> CardGrid {
-        let inner = (width - 2. * Self::FEED_PADDING * scale).max(1.);
-        let gap = Self::GAP * scale;
-        let minimum = (viewport * 0.22).clamp(552. * scale, 720. * scale);
-        let columns = ((inner + gap) / (minimum + gap)).floor() as u16;
-        CardGrid::fit(inner, gap, columns)
+        let grid = DynamicsGrid::fit(viewport, width, scale);
+        CardGrid::fit(grid.inner, grid.gap, grid.columns)
     }
 
     pub fn preference(self, settings: &Settings) -> Option<BrowseWidth> {

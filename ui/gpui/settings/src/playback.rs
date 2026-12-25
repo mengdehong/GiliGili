@@ -12,7 +12,7 @@ use gpui_kit::{
     prelude::*,
     rems,
 };
-use media_core::playback::{DEFAULT_RATES, HoldRate, PlayerOptions, ProgressStyle};
+use media_core::playback::{DEFAULT_RATES, HoldRate, PlayerOptions};
 
 use ui_core::playlist::END_BEHAVIORS;
 
@@ -485,11 +485,7 @@ impl SettingsView {
                 "",
                 segmented(
                     "player-progress-style",
-                    [
-                        (ProgressStyle::Standard, "标准"),
-                        (ProgressStyle::Thin, "细线"),
-                        (ProgressStyle::Hidden, "隐藏"),
-                    ],
+                    ui_core::playlist::PROGRESS_STYLES,
                     options.progress_style,
                     |view, style, _, cx| {
                         view.edit_player_options(cx, |o| o.progress_style = style);
@@ -740,7 +736,7 @@ mod interaction_tests {
     }
 
     #[test]
-    fn mini_player_triggers_are_independent_and_media_children_collapse() {
+    fn mini_player_triggers_are_independent_and_media_children_collapse() -> Result<(), &'static str> {
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         app.update(gpui_kit::init);
         let controls = app.update(|cx| cx.new(|_| Controls::default()));
@@ -754,14 +750,14 @@ mod interaction_tests {
             (HOME_MINI, (home, !scroll)),
             (SCROLL_MINI, (home, scroll)),
         ] {
-            let point = cx.debug_bounds(title).unwrap().center();
+            let point = cx.debug_bounds(title).ok_or(title)?.center();
             cx.simulate_click(point, Modifiers::default());
             cx.run_until_parked();
             assert_eq!(cx.read(|cx| state(controls.read(cx))), expected);
         }
-        let parent = cx.debug_bounds("父项").unwrap();
+        let parent = cx.debug_bounds("父项").ok_or("父项")?;
         for title in ["封面", "媒体键"] {
-            assert!(cx.debug_bounds(title).unwrap().origin.x > parent.origin.x);
+            assert!(cx.debug_bounds(title).ok_or(title)?.origin.x > parent.origin.x);
         }
         controls.update(cx, |view, cx| {
             view.0.system_media.enabled = false;
@@ -771,5 +767,6 @@ mod interaction_tests {
         assert!(cx.debug_bounds("父项").is_some());
         assert!(cx.debug_bounds("封面").is_none());
         assert!(cx.debug_bounds("媒体键").is_none());
+        Ok(())
     }
 }

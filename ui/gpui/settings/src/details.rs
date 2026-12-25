@@ -390,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn privacy_list_scrolls_without_moving_the_breadcrumb() {
+    fn privacy_list_scrolls_without_moving_the_breadcrumb() -> Result<(), &'static str> {
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         app.update(|cx| {
             gpui_kit::init(cx);
@@ -399,11 +399,11 @@ mod tests {
         let page = app.update(|cx| cx.new(|_| PrivacyPage(ScrollHandle::new())));
         let (_, cx) = app.add_window_view(|window, cx| Root::new(page.clone(), window, cx));
         cx.run_until_parked();
-        let back = cx.debug_bounds("breadcrumb-category").unwrap();
-        let group = cx.debug_bounds("breadcrumb-group").unwrap();
-        let title = cx.debug_bounds("breadcrumb-title").unwrap();
+        let back = cx.debug_bounds("breadcrumb-category").ok_or("breadcrumb-category")?;
+        let group = cx.debug_bounds("breadcrumb-group").ok_or("breadcrumb-group")?;
+        let title = cx.debug_bounds("breadcrumb-title").ok_or("breadcrumb-title")?;
         assert!(back.right() < group.left() && group.right() < title.left());
-        let viewport = cx.debug_bounds("viewport").unwrap();
+        let viewport = cx.debug_bounds("viewport").ok_or("viewport")?;
         cx.update(|_, cx| {
             page.update(cx, |view, cx| {
                 view.0.scroll_to_bottom();
@@ -411,9 +411,12 @@ mod tests {
             })
         });
         cx.run_until_parked();
-        let last = cx.debug_bounds(PrivacyKey::LessonVideo.label()).unwrap();
-        assert_eq!(cx.debug_bounds("breadcrumb-category").unwrap(), back);
+        let last = cx
+            .debug_bounds(PrivacyKey::LessonVideo.label())
+            .ok_or("missing control")?;
+        assert_eq!(cx.debug_bounds("breadcrumb-category").ok_or("breadcrumb-category")?, back);
         assert!(last.origin.y > back.bottom() && last.bottom() <= viewport.bottom());
         cx.update(|_, cx| assert!(page.read(cx).0.offset().y < px(0.)));
+        Ok(())
     }
 }

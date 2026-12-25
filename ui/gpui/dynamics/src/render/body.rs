@@ -265,7 +265,7 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[test]
-    fn expand_action_tracks_the_available_height_and_remains_clickable() {
+    fn expand_action_tracks_the_available_height_and_remains_clickable() -> Result<(), &'static str> {
         use gpui_kit::{TestAppContext, TestDispatcher, px};
         struct Panel {
             height: f32,
@@ -320,9 +320,10 @@ mod tests {
                 assert!(bounds.bottom() <= px(height));
             }
         }
-        let button = cx.debug_bounds("more").unwrap();
+        let button = cx.debug_bounds("more").ok_or("more")?;
         cx.simulate_click(button.center(), Default::default());
         assert!(cx.update(|_, cx| panel.read(cx).opened));
+        Ok(())
     }
 
     #[test]
@@ -339,7 +340,8 @@ mod tests {
     }
 
     #[test]
-    fn inline_emojis_keep_utf8_action_ranges_and_fallback_styles() {
+    fn inline_emojis_keep_utf8_action_ranges_and_fallback_styles()
+    -> Result<(), Box<dyn std::error::Error>> {
         let plan = BodyPlan::new(
             &[
                 Segment::Text("前言".into()),
@@ -354,7 +356,7 @@ mod tests {
                 Segment::Lottery { label: "抽奖".into(), url: None },
                 Segment::Link {
                     label: "链接".into(),
-                    url: Url::parse("https://example.net/").unwrap(),
+                    url: Url::parse("https://example.net/")?,
                 },
             ],
             None,
@@ -388,5 +390,6 @@ mod tests {
         assert_eq!(fallback.text.as_ref(), "前言[就绪]#活动#[稍后]🎁 抽奖链接");
         assert!(fallback.images.is_empty());
         assert_eq!(shown(&fallback.text, fallback.ranges), ["[就绪]", "#活动#", "[稍后]", "链接"]);
+        Ok(())
     }
 }

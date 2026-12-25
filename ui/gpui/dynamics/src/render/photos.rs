@@ -232,106 +232,122 @@ mod tests {
     }
 
     #[test]
-    fn portrait_text_and_preview_share_a_wide_card_only() {
+    fn portrait_text_and_preview_share_a_wide_card_only() -> Result<(), &'static str> {
         let photos = [photo(100, 1200)];
         for (width, text, beside) in [(560., true, true), (360., true, false), (560., false, false)] {
-            let grid = Photos::layout(&photos, Layout::Grid, text, width, 1., 1.).unwrap();
+            let grid = Photos::layout(&photos, Layout::Grid, text, width, 1., 1.)
+                .ok_or("missing photo layout")?;
             assert_eq!(grid.beside, beside);
             assert!(grid.tall && grid.crop && grid.height <= 260.);
         }
-        let portrait = Photos::layout(&[photo(800, 1200)], Layout::Grid, true, 580., 1., 1.).unwrap();
+        let portrait = Photos::layout(&[photo(800, 1200)], Layout::Grid, true, 580., 1., 1.)
+            .ok_or("missing photo layout")?;
         assert!(portrait.beside && !portrait.tall && !portrait.crop);
         assert!((portrait.width / portrait.height - 2. / 3.).abs() < 0.001);
-        let feed = Photos::layout(&photos, Layout::Feed, true, 560., 1., 1.).unwrap();
+        let feed =
+            Photos::layout(&photos, Layout::Feed, true, 560., 1., 1.).ok_or("missing photo layout")?;
         assert!(!feed.beside && feed.tall && feed.width > 240.);
-        let detail = Photos::layout(&photos, Layout::Detail, true, 560., 1., 1.).unwrap();
+        let detail =
+            Photos::layout(&photos, Layout::Detail, true, 560., 1., 1.).ok_or("missing photo layout")?;
         assert!(!detail.beside && !detail.crop);
+        Ok(())
     }
 
     #[test]
-    fn album_preview_bounds_height_and_keeps_the_original_gallery() {
+    fn album_preview_bounds_height_and_keeps_the_original_gallery() -> Result<(), &'static str> {
         for count in [2, 3, 4, 6, 9, 18] {
             let album = vec![photo(1200, 800); count];
-            let preview = Photos::layout(&album, Layout::Grid, true, 630., 1., 1.).unwrap();
+            let preview = Photos::layout(&album, Layout::Grid, true, 630., 1., 1.)
+                .ok_or("missing photo layout")?;
             assert!(preview.beside);
             let rows = preview.visible.div_ceil(preview.columns) as f32;
             assert!(rows * preview.height + (rows - 1.) * preview.gap <= 225.);
-            let quote = Photos::layout(&album, Layout::Quote, true, 580., 1., 1.).unwrap();
+            let quote = Photos::layout(&album, Layout::Quote, true, 580., 1., 1.)
+                .ok_or("missing photo layout")?;
             assert!(quote.beside && quote.height <= 100.);
             assert_eq!(quote.visible, 1);
-            let full = Photos::layout(&album, Layout::Feed, true, 630., 1., 1.).unwrap();
+            let full = Photos::layout(&album, Layout::Feed, true, 630., 1., 1.)
+                .ok_or("missing photo layout")?;
             assert_eq!(full.visible, count);
         }
+        Ok(())
     }
 
     #[test]
-    fn detail_uses_the_dragged_width_for_poster_and_text() {
+    fn detail_uses_the_dragged_width_for_poster_and_text() -> Result<(), &'static str> {
         let poster = [photo(400, 1000)];
-        let narrow = Photos::layout(&poster, Layout::Detail, true, 620., 1., 1.).unwrap();
-        let wide = Photos::layout(&poster, Layout::Detail, true, 1260., 1., 1.25).unwrap();
+        let narrow =
+            Photos::layout(&poster, Layout::Detail, true, 620., 1., 1.).ok_or("missing photo layout")?;
+        let wide = Photos::layout(&poster, Layout::Detail, true, 1260., 1., 1.25)
+            .ok_or("missing photo layout")?;
         assert!(!narrow.beside && !wide.beside);
         assert!(wide.width > narrow.width * 1.5 && wide.height < 600.);
         assert!(!wide.crop && wide.text_width(1260., 1.) == 1260.);
-        let landscape =
-            Photos::layout(&[photo(1920, 1080)], Layout::Detail, true, 1200., 1., 1.25).unwrap();
+        let landscape = Photos::layout(&[photo(1920, 1080)], Layout::Detail, true, 1200., 1., 1.25)
+            .ok_or("missing photo layout")?;
         assert_eq!(landscape.width, 1200.);
         assert!(!landscape.crop);
+        Ok(())
     }
 
     #[test]
-    fn single_column_albums_fill_the_body_and_keep_partial_rows_aligned() {
+    fn single_column_albums_fill_the_body_and_keep_partial_rows_aligned() -> Result<(), &'static str> {
         for count in [2, 4, 7, 9, 12] {
             let album = vec![photo(800, 1200); count];
-            let layout = Photos::layout(&album, Layout::Feed, true, 978., 0.9, 1.125).unwrap();
+            let layout = Photos::layout(&album, Layout::Feed, true, 978., 0.9, 1.125)
+                .ok_or("missing photo layout")?;
             let columns = if matches!(count, 2 | 4) { 2. } else { 3. };
             assert_eq!(layout.visible, count);
             assert!(!layout.beside);
             assert!((columns * layout.height + (columns - 1.) * layout.gap - 978.).abs() < 0.01);
         }
+        Ok(())
     }
 
     #[test]
-    fn landscape_preserves_aspect_without_dominating_the_row() {
+    fn landscape_preserves_aspect_without_dominating_the_row() -> Result<(), &'static str> {
         let photos = [photo(1600, 900)];
-        let grid = Photos::layout(&photos, Layout::Grid, true, 880., 1., 1.).unwrap();
+        let grid =
+            Photos::layout(&photos, Layout::Grid, true, 880., 1., 1.).ok_or("missing photo layout")?;
         assert!(grid.beside && !grid.crop && grid.height <= 190.);
         assert!(grid.text_width(880., 1.) > 440.);
-        let narrow = Photos::layout(&photos, Layout::Grid, true, 320., 1., 1.).unwrap();
+        let narrow =
+            Photos::layout(&photos, Layout::Grid, true, 320., 1., 1.).ok_or("missing photo layout")?;
         assert!(!narrow.beside && !narrow.crop && narrow.width <= 320.);
         assert!((grid.width / grid.height - 16. / 9.).abs() < 0.001);
+        Ok(())
     }
 
     #[test]
-    fn large_album_actions_follow_the_picture_across_viewport_edges() {
+    fn large_album_actions_follow_the_picture_across_viewport_edges() -> Result<(), &'static str> {
         use gpui_kit::{Context, TestAppContext, TestDispatcher, Window, point};
         struct View {
             album: Arc<[Picture]>,
+            layout: Photos,
             offset: f32,
             opens: usize,
         }
         impl Render for View {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                let layout = Photos::layout(&self.album, Layout::Feed, true, 296., 1., 1.).unwrap();
                 div().size(px(96.)).overflow_hidden().child(
                     div()
                         .id("photo")
                         .absolute()
                         .top(px(self.offset))
                         .size(px(96.))
-                        .children(layout.actions(self.album.clone(), 12, Palette::LIGHT))
+                        .children(self.layout.actions(self.album.clone(), 12, Palette::LIGHT))
                         .on_click(cx.listener(|view, _, _, _| view.opens += 1)),
                 )
             }
         }
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         app.update(gpui_kit::init);
+        let album: Arc<[Picture]> = vec![photo(800, 600); 18].into();
+        let layout =
+            Photos::layout(&album, Layout::Feed, true, 296., 1., 1.).ok_or("missing album layout")?;
         let (view, cx) = app.add_window_view(|window, _| {
             window.set_rem_size(ui::BASE_REM_SIZE);
-            View {
-                album: vec![photo(800, 600); 18].into(),
-                offset: 100.,
-                opens: 0,
-            }
+            View { album, layout, offset: 100., opens: 0 }
         });
         cx.run_until_parked();
         for offset in [8., -100., 8.] {
@@ -356,5 +372,6 @@ mod tests {
         }
         cx.simulate_click(point(px(45.), px(64.)), Default::default());
         view.update(cx, |view, _| assert_eq!(view.opens, 1));
+        Ok(())
     }
 }

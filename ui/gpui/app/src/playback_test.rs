@@ -96,6 +96,7 @@ pub fn run(
         cx.spawn_in(window, async move |main, cx| {
             if let Err(error) = measure(main, input, cx, report).await {
                 eprintln!("播放测试中止，{error:#}");
+                gpui::AsyncApp::update(cx, gpui::App::shutdown);
                 std::process::exit(1);
             }
             let _ = cx.update(|_, cx| cx.quit());
@@ -368,6 +369,16 @@ async fn wait_for_audio(
     }
 }
 
+fn audio_point(window: &gpui::Window, from_right: f32) -> gpui::Point<gpui::Pixels> {
+    let size = window.viewport_size();
+    let frame = gpui_kit::component::window_paddings(window);
+    let scale = crate::ui::scale(window);
+    gpui::point(
+        size.width - frame.right - gpui::px(from_right * scale),
+        size.height - frame.bottom - gpui::px(crate::background_playback::AUDIO_HEIGHT * scale / 2.),
+    )
+}
+
 async fn check_volume(
     main: &WeakEntity<MainView>,
     detail: &Detail,
@@ -378,13 +389,7 @@ async fn check_volume(
 
     let audio = main.read_with(cx, |main, cx| main.background_audio(cx).is_some())?;
     let trigger = if audio {
-        cx.update(|window, _| {
-            let size = window.viewport_size();
-            point(
-                size.width - px(122.),
-                size.height - px(crate::background_playback::AUDIO_HEIGHT / 2.),
-            )
-        })?
+        cx.update(|window, _| audio_point(window, 122.))?
     } else {
         let rail = detail.update_in(cx, |view, window, cx| view.sample_controls(window, cx).timeline)?;
         point(rail.right() - px(132.), rail.center().y + px(24.))
@@ -495,13 +500,7 @@ async fn check_audio_shortcuts(
     let origin = detail
         .read_with(cx, |view, _| view.sample_status().map(|s| s.position))?
         .ok_or_else(|| io::Error::other("未获得听视频进度"))?;
-    let position = cx.update(|window, _| {
-        let size = window.viewport_size();
-        point(
-            size.width - px(7.),
-            size.height - px(crate::background_playback::AUDIO_HEIGHT / 2.),
-        )
-    })?;
+    let position = cx.update(|window, _| audio_point(window, 7.))?;
     click(position, cx)?;
     draw_frame(cx).await?;
     if !main.update_in(cx, |main, window, cx| main.audio_focus.contains_focused(window, cx))? {
@@ -587,9 +586,12 @@ async fn check_audio_shortcuts(
     draw_frame(cx).await?;
     let rail = cx.update(|window, _| {
         let size = window.viewport_size();
+        let frame = gpui_kit::component::window_paddings(window);
         point(
-            size.width * 0.55,
-            size.height - px(crate::background_playback::AUDIO_HEIGHT - 7.),
+            frame.left + (size.width - frame.left - frame.right) * 0.55,
+            size.height
+                - frame.bottom
+                - px(crate::background_playback::AUDIO_HEIGHT * crate::ui::scale(window) - 7.),
         )
     })?;
     cx.update(|window, cx| {

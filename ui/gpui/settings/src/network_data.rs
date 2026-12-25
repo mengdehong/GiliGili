@@ -382,7 +382,7 @@ mod interaction_tests {
     }
 
     #[test]
-    fn clicking_a_summary_opens_its_own_settings_page() {
+    fn clicking_a_summary_opens_its_own_settings_page() -> Result<(), &'static str> {
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         app.update(gpui_kit::init);
         let selected = Rc::new(Cell::new(None));
@@ -402,12 +402,13 @@ mod interaction_tests {
             let Item::Detail(page) = item else { continue };
             let mut point = cx
                 .debug_bounds(SettingsDetail::NetworkData(page).entry_title())
-                .unwrap()
+                .ok_or("missing settings entry")?
                 .center();
             point.x = px(430.);
             cx.simulate_click(point, Modifiers::default());
             cx.run_until_parked();
             assert_eq!(selected.take(), Some(page));
         }
+        Ok(())
     }
 }

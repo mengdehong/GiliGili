@@ -1,19 +1,10 @@
-use std::{
-    cell::Cell,
-    hash::{BuildHasher, RandomState},
-};
+use std::cell::Cell;
 
 use gpui_kit::{
     App, Axis, Background, linear_color_stop, linear_gradient, FontWeight, Rgba, Window,
     component::ThemeMode, rgb,
 };
-use material_colors::{
-    color::Rgb,
-    dislike::is_disliked,
-    hct::Hct,
-    scheme::Scheme,
-    theme::{Schemes, ThemeBuilder},
-};
+use material_colors::scheme::Scheme;
 use ui_core::{
     preferences::{
         DarkTheme, LightTheme, ThemeColors, ThemePreset, ThemeSettings, WallpaperAdjustments,
@@ -22,30 +13,9 @@ use ui_core::{
 };
 
 use super::player;
-
-const fn shade(color: u32, toward: u32, percent: u32) -> u32 {
-    const fn channel(color: u32, toward: u32, shift: u32, percent: u32) -> u32 {
-        let a = (color >> shift) & 0xff;
-        let b = (toward >> shift) & 0xff;
-        ((a * (100 - percent) + b * percent + 50) / 100) << shift
-    }
-    channel(color, toward, 16, percent)
-        | channel(color, toward, 8, percent)
-        | channel(color, toward, 0, percent)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct StatusColor {
-    pub ink: u32,
-    pub tint: u32,
-    pub on_fill: u32,
-}
-
-impl StatusColor {
-    const fn new(ink: u32, tint: u32, on_fill: u32) -> Self {
-        Self { ink, tint, on_fill }
-    }
-}
+use ui_core::design;
+use ui_core::design::theme::{Accent, Base, StatusColors, shade};
+pub use ui_core::design::theme::StatusColor;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct WallpaperPanel {
@@ -96,215 +66,22 @@ pub struct Palette {
     pub(super) primary_active: u32,
 }
 
-struct Base {
-    background: u32,
-    chrome: u32,
-    surface: u32,
-    popover: u32,
-    ink: u32,
-    muted: u32,
-    meta: u32,
-    input: u32,
-    scrollbar_hover: u32,
-    border: u32,
-    hover: u32,
-    pressed: u32,
-}
-
-impl Base {
-    const GLACIER: Self = Self {
-        background: 0xf4f9fd,
-        chrome: 0xe6f1fa,
-        surface: 0xfafcff,
-        popover: 0xffffff,
-        ink: 0x192e40,
-        muted: 0x486176,
-        meta: 0x546b80,
-        input: 0x76899a,
-        scrollbar_hover: 0x486176,
-        border: shade(0xf4f9fd, 0, 9),
-        hover: 0xe0ebf4,
-        pressed: 0xd4e2ef,
-    };
-    const WHITE: Self = Self {
-        background: 0xffffff,
-        chrome: 0xf4f4f5,
-        surface: 0xf8f8f9,
-        popover: 0xffffff,
-        ink: 0x242426,
-        muted: 0x5c5c60,
-        meta: 0x68686c,
-        input: 0x86868b,
-        scrollbar_hover: 0x5c5c60,
-        border: shade(0xffffff, 0, 9),
-        hover: 0xededee,
-        pressed: 0xe3e3e5,
-    };
-    const WARM: Self = Self {
-        background: 0xfaf9f6,
-        chrome: 0xefeeea,
-        surface: 0xfaf9f6,
-        popover: 0xffffff,
-        ink: 0x24292d,
-        muted: 0x585f65,
-        meta: 0x626c75,
-        input: 0x888880,
-        scrollbar_hover: 0x585f65,
-        border: shade(0xfaf9f6, 0, 9),
-        hover: 0xe8e7e1,
-        pressed: 0xdfded7,
-    };
-    const MINT: Self = Self {
-        background: 0xf7faf9,
-        chrome: 0xeaf2ef,
-        surface: 0xfbfcfc,
-        popover: 0xffffff,
-        ink: 0x20312e,
-        muted: 0x50635f,
-        meta: 0x5b6c69,
-        input: 0x7a8a86,
-        scrollbar_hover: 0x50635f,
-        border: shade(0xf7faf9, 0, 9),
-        hover: 0xe3ede9,
-        pressed: 0xd8e5e0,
-    };
-    const DARK: Self = Self {
-        background: 0x202429,
-        chrome: 0x191d21,
-        popover: 0x292e34,
-        surface: 0x22272c,
-        input: 0x727b85,
-        ink: 0xeceff1,
-        muted: 0x9ca3af,
-        meta: 0x8b949f,
-        border: 0x343a42,
-        hover: 0x2c3239,
-        pressed: 0x383f47,
-        scrollbar_hover: 0xaab3bd,
-    };
-    const BLACK: Self = Self {
-        background: 0x000000,
-        chrome: 0x000000,
-        popover: 0x151719,
-        surface: 0x0d0f11,
-        hover: 0x1b1e22,
-        pressed: 0x282d33,
-        ..Self::DARK
-    };
-    const PINE: Self = Self {
-        background: 0x1e2625,
-        chrome: 0x171e1d,
-        popover: 0x293331,
-        surface: 0x222c2a,
-        input: 0x707f7c,
-        ink: 0xecf2f0,
-        muted: 0xa0afab,
-        meta: 0x909f9b,
-        border: 0x34403e,
-        hover: 0x2c3735,
-        pressed: 0x374341,
-        scrollbar_hover: 0xacbbb7,
-    };
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Accent {
-    Blue,
-    Jade,
-    Custom(u32),
-}
-
-struct AccentColors {
-    fill: u32,
-    hover: u32,
-    active: u32,
-    selection: u32,
-}
-
-impl Accent {
-    const fn colors(self, mode: ThemeMode) -> AccentColors {
-        match (self, mode) {
-            (Self::Custom(fill), _) => AccentColors {
-                fill,
-                hover: shade(fill, 0xffffff, 10),
-                active: shade(fill, 0, 10),
-                selection: shade(Base::DARK.background, fill, 15),
-            },
-            (Self::Blue, ThemeMode::Light) => AccentColors {
-                fill: 0x165d95,
-                hover: 0x226da5,
-                active: 0x124f80,
-                selection: 0xdeeefc,
-            },
-            (Self::Blue, ThemeMode::Dark) => AccentColors {
-                fill: 0x5ab8ff,
-                hover: 0x6cc4ff,
-                active: 0x489bd9,
-                selection: 0x243b4d,
-            },
-            (Self::Jade, ThemeMode::Light) => AccentColors {
-                fill: 0x11695c,
-                hover: 0x19796a,
-                active: 0x0c594e,
-                selection: 0xd9efe9,
-            },
-            (Self::Jade, ThemeMode::Dark) => AccentColors {
-                fill: 0x75cebb,
-                hover: 0x8bd9c8,
-                active: 0x61b5a4,
-                selection: 0x263f39,
-            },
-        }
-    }
-}
-
-struct StatusColors {
-    danger: StatusColor,
-    warning: StatusColor,
-    success: StatusColor,
-    info: StatusColor,
-}
-
-impl StatusColors {
-    const LIGHT: Self = Self {
-        danger: StatusColor::new(0x973740, 0xf5e6e5, 0xfff8f7),
-        warning: StatusColor::new(0x7c5117, 0xf5eddc, 0xfffaf1),
-        success: StatusColor::new(0x2d634a, 0xe7efe8, 0xf7fbf7),
-        info: StatusColor::new(0x2a5e83, 0xe6eff5, 0xf7fbff),
-    };
-    const DARK: Self = Self {
-        danger: StatusColor::new(0xf39c9d, 0x3b282d, 0x291316),
-        warning: StatusColor::new(0xe9bd73, 0x392f21, 0x2b2012),
-        success: StatusColor::new(0x90c5a1, 0x26382f, 0x12261a),
-        info: StatusColor::new(0x96bede, 0x253644, 0x142331),
-    };
-}
-
 impl Palette {
     pub const LIGHT: Self = Self::for_light(LightTheme::DEFAULT);
     pub const DARK: Self = Self::for_dark(DarkTheme::DEFAULT);
 
     pub const fn for_light(theme: LightTheme) -> Self {
-        let (base, accent) = match theme {
-            LightTheme::Glacier | LightTheme::Generated => (Base::GLACIER, Accent::Blue),
-            LightTheme::White => (Base::WHITE, Accent::Blue),
-            LightTheme::Warm => (Base::WARM, Accent::Blue),
-            LightTheme::Mint => (Base::MINT, Accent::Jade),
-        };
+        let (base, accent) = theme.palette();
         Self::new(ThemeMode::Light, base, accent)
     }
 
     pub const fn for_dark(theme: DarkTheme) -> Self {
-        let (base, accent) = match theme {
-            DarkTheme::Default | DarkTheme::Generated => (Base::DARK, Accent::Blue),
-            DarkTheme::Black => (Base::BLACK, Accent::Blue),
-            DarkTheme::Pine => (Base::PINE, Accent::Jade),
-        };
+        let (base, accent) = theme.palette();
         Self::new(ThemeMode::Dark, base, accent)
     }
 
     const fn new(mode: ThemeMode, base: Base, family: Accent) -> Self {
-        let accent = family.colors(mode);
+        let accent = family.colors(matches!(mode, ThemeMode::Dark));
         let status = match mode {
             ThemeMode::Light => StatusColors::LIGHT,
             ThemeMode::Dark => StatusColors::DARK,
@@ -338,18 +115,7 @@ impl Palette {
     }
 
     pub fn random_seed(previous: u32) -> [u8; 3] {
-        let hue = Hct::new(Rgb::from_u32(previous)).get_hue();
-        let offset = 60 + RandomState::new().hash_one(previous) % 241;
-        let mut color = Hct::from((hue + offset as f64) % 360., 54., 55.);
-        if is_disliked(&color) {
-            color.set_tone(72.);
-        }
-        let rgb = Rgb::from(color);
-        [rgb.red, rgb.green, rgb.blue]
-    }
-
-    pub(in crate::ui) fn schemes(seed: Rgb) -> Schemes {
-        ThemeBuilder::with_source(seed).build().schemes
+        design::theme::generated::random_seed(previous)
     }
 
     pub fn generated([r, g, b]: [u8; 3], mode: ThemeMode) -> Self {
@@ -358,7 +124,7 @@ impl Palette {
         }
         let seed = [r, g, b];
         let (_, light, dark) = PAIR.get().filter(|(key, ..)| *key == seed).unwrap_or_else(|| {
-            let schemes = Self::schemes(Rgb::new(r, g, b));
+            let schemes = design::theme::generated::schemes(seed);
             let make = |base: Self, scheme: &Scheme| {
                 let palette = base.with_scheme(scheme);
                 palette.customized(ThemeColors {
@@ -377,22 +143,19 @@ impl Palette {
     }
 
     fn with_scheme(mut self, scheme: &Scheme) -> Self {
-        self.background = scheme.surface.as_u32();
-        self.chrome = scheme.surface_container.as_u32();
-        self.surface = scheme.surface_container_low.as_u32();
-        self.popover = if self.is_dark() {
-            scheme.surface_container_high.as_u32()
-        } else {
-            scheme.surface_container_lowest.as_u32()
-        };
-        self.ink = scheme.on_surface.as_u32();
-        self.muted = scheme.on_surface_variant.as_u32();
-        self.meta = shade(self.muted, self.background, 15);
-        self.border = scheme.outline_variant.as_u32();
-        self.input = scheme.outline.as_u32();
-        self.scrollbar_hover = self.muted;
-        self.hover = shade(self.background, self.ink, 8);
-        self.pressed = shade(self.background, self.ink, 13);
+        let base = Base::from_scheme(scheme, self.is_dark());
+        self.background = base.background;
+        self.chrome = base.chrome;
+        self.surface = base.surface;
+        self.popover = base.popover;
+        self.ink = base.ink;
+        self.muted = base.muted;
+        self.meta = base.meta;
+        self.border = base.border;
+        self.input = base.input;
+        self.scrollbar_hover = base.scrollbar_hover;
+        self.hover = base.hover;
+        self.pressed = base.pressed;
         self.accent = scheme.primary.as_u32();
         self
     }
@@ -496,7 +259,7 @@ impl Palette {
         if self.has_wallpaper() {
             FontWeight::SEMIBOLD
         } else {
-            FontWeight::MEDIUM
+            FontWeight(design::TITLE_WEIGHT as f32)
         }
     }
 
@@ -639,15 +402,10 @@ impl Palette {
     }
 
     fn mica_colors(self, fill: Rgba) -> [Rgba; 3] {
-        let strength = 1. / fill.a.sqrt().max(0.5);
-        let (light, shade) = if self.is_dark() {
-            (0.085, 0.09)
-        } else {
-            (0.38, 0.045)
-        };
-        let highlight = fill.blend(rgb(0xffffff).opacity(light * strength));
-        let shade = rgb(0).opacity(shade * strength);
-        let shadow = fill.blend(rgb(self.accent).opacity(0.035 * strength)).blend(shade);
+        let [light, tint, shade] = design::mica_opacities(self.is_dark(), fill.a);
+        let highlight = fill.blend(rgb(0xffffff).opacity(light));
+        let shade = rgb(0).opacity(shade);
+        let shadow = fill.blend(rgb(self.accent).opacity(tint)).blend(shade);
         [highlight, shadow, shade]
     }
 

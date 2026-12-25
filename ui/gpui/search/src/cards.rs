@@ -79,14 +79,13 @@ impl SearchView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let combined = results.key.category == Category::All;
+        let combined =
+            results.key.category == Category::All && results.key.filters == Ok(Default::default());
         let scale = ui::scale(window);
         let width = f32::from(self.layout.width);
         let columns = |minimum: f32, maximum: u16| {
             let gap = self.layout.grid.gap;
-            let columns = ((width + gap) / (minimum * scale + gap))
-                .floor()
-                .clamp(1., f32::from(maximum)) as u16;
+            let columns = ui_core::design::grid_columns(width, minimum * scale, gap).min(maximum);
             CardGrid::fit(width, gap, columns)
         };
         let mut by_kind = BTreeMap::new();
@@ -101,7 +100,9 @@ impl SearchView {
             .map(|(kind, mut items)| {
                 let grid = match (kind, combined) {
                     (CardKind::User, true) => columns(width / scale, 1),
-                    (CardKind::User, false) => columns(273., 3),
+                    (CardKind::User, false) => {
+                        columns(ui_core::design::SEARCH_USER_MIN, ui_core::design::SEARCH_USER_COLUMNS)
+                    }
                     (CardKind::Season, true) => columns(266., 2),
                     (CardKind::Season, false) => self.layout.posters,
                     _ => self.layout.grid,
@@ -372,7 +373,15 @@ impl SearchView {
             .when(item.video().is_none(), |card| {
                 let hover = colors
                     .map_or(palette.hover_fill().into(), |(_, hover)| palette.card_material(hover));
-                card.hover(move |card| card.bg(hover))
+                let article = matches!(item.kind, SearchKind::Article { .. });
+                card.hover(move |card| {
+                    let card = card.bg(hover);
+                    if article {
+                        card.border_color(rgb(palette.accent))
+                    } else {
+                        card
+                    }
+                })
             })
             .focus_visible(move |card| card.bg(palette.selection_fill()))
             .on_click(cx.listener(move |view, event, _, cx| {

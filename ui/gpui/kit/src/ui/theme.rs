@@ -21,20 +21,7 @@ use super::motion;
 pub const SCROLLBAR_TRACK_WIDTH: f32 = 12.;
 
 pub fn segment_color(category: Category) -> Rgba {
-    rgb(match category {
-        Category::Sponsor => 0x26956c,
-        Category::Selfpromo => 0xc86298,
-        Category::ExclusiveAccess => 0xaa6949,
-        Category::Interaction => 0x976ed1,
-        Category::PoiHighlight => 0x3b89cc,
-        Category::Intro => 0xba8133,
-        Category::Outro => 0xc76b57,
-        Category::Preview => 0x647fc8,
-        Category::Padding => 0x858b95,
-        Category::Filler => 0x8b902e,
-        Category::MusicOfftopic => 0x319191,
-        Category::Jumpscare => 0xd25669,
-    })
+    rgb(ui_core::design::theme::segment_color(category))
 }
 
 pub fn apply(theme: &ThemeSettings, window: &Window, family: &str, cx: &mut App) {
@@ -340,18 +327,7 @@ fn apply_colors(theme: &mut Theme, palette: Palette) {
     colors.button_info_active = colors.info;
 }
 
-pub mod player {
-    pub const CANVAS: u32 = 0x0d0f11;
-    pub const STRIP: u32 = 0x14171b;
-    pub const OVERLAY: u32 = 0x14171bdb;
-    pub const INK: u32 = 0xf7f7f8;
-    pub const TRACK: u32 = 0x484f59;
-    pub const HOVER: u32 = 0x424852;
-    pub const PRESSED: u32 = 0x515963;
-    pub const BORDER: u32 = 0x363d44;
-}
-
-pub const COVER_TIME: u32 = 0x111315d9;
+pub use ui_core::design::{COVER_TIME, player};
 
 #[cfg(test)]
 mod tests {

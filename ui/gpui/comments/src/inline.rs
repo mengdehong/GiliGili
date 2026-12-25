@@ -280,16 +280,17 @@ mod tests {
     }
 
     #[test]
-    fn external_link_icon_and_wrapped_url_open_the_full_address() {
+    fn external_link_icon_and_wrapped_url_open_the_full_address()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         app.update(gpui_kit::init);
         let text = "https://game.bilibili.com/bdon/xmascamp1209/?source=comment#details";
-        let url = Url::parse(text).unwrap();
+        let url = Url::parse(text)?;
         let view = app
             .update(|cx| cx.new(|_| TestComment { text, width: Some(px(170.)), ..Default::default() }));
         let (_, cx) = app.add_window_view(|window, cx| Root::new(view.clone(), window, cx));
         cx.run_until_parked();
-        let bounds = cx.debug_bounds("message").unwrap();
+        let bounds = cx.debug_bounds("message").ok_or("message")?;
         let rem_size = cx.update(|window, _| window.rem_size());
         let icon = (WEB_ICON_SIZE + PADDING * 2.).to_pixels(rem_size);
         let line = LINE_HEIGHT.to_pixels(rem_size).round();
@@ -303,10 +304,11 @@ mod tests {
             cx.run_until_parked();
             cx.update(|_, cx| assert_eq!(view.read(cx).opened, vec![url.clone(); count]));
         }
+        Ok(())
     }
 
     #[test]
-    fn wrapped_web_link_shows_a_hoverable_preview_without_opening() {
+    fn wrapped_web_link_shows_a_hoverable_preview_without_opening() -> Result<(), &'static str> {
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         app.update(gpui_kit::init);
         let executor = app.executor();
@@ -319,14 +321,14 @@ mod tests {
         });
         let (_, cx) = app.add_window_view(|window, cx| Root::new(view.clone(), window, cx));
         cx.run_until_parked();
-        let bounds = cx.debug_bounds("message").unwrap();
+        let bounds = cx.debug_bounds("message").ok_or("message")?;
         let line = LINE_HEIGHT.to_pixels(cx.update(|window, _| window.rem_size())).round();
         cx.simulate_mouse_move(bounds.origin + point(px(5.), line * 1.5), None, Modifiers::default());
         cx.run_until_parked();
         assert!(cx.debug_bounds("web-preview").is_none());
         executor.advance_clock(std::time::Duration::from_millis(550));
         cx.run_until_parked();
-        let card = cx.debug_bounds("web-preview").unwrap();
+        let card = cx.debug_bounds("web-preview").ok_or("web-preview")?;
         assert!(card.size.width < rem(300.).to_pixels(cx.update(|window, _| window.rem_size())));
         assert!(card.top() >= bounds.top() + line * 2.);
         cx.simulate_mouse_move(card.center(), None, Modifiers::default());
@@ -342,13 +344,15 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("web-preview").is_none());
         cx.update(|_, cx| assert!(view.read(cx).opened.is_empty()));
+        Ok(())
     }
 
     #[test]
-    fn repeated_mentions_open_the_same_space_without_linking_extra_at_signs() {
+    fn repeated_mentions_open_the_same_space_without_linking_extra_at_signs() -> Result<(), &'static str>
+    {
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         app.update(gpui_kit::init);
-        let uid = std::num::NonZeroU64::new(570041658).unwrap();
+        let uid = std::num::NonZeroU64::new(570041658).ok_or("invalid user ID")?;
         let view = app.update(|cx| {
             cx.new(|_| TestComment {
                 text: "@sl星宫六喰 @sl星宫六喰 @@@@@@@@sl星宫六喰",
@@ -359,8 +363,8 @@ mod tests {
         });
         let (_, cx) = app.add_window_view(|window, cx| Root::new(view.clone(), window, cx));
         cx.run_until_parked();
-        let word = cx.debug_bounds("word").unwrap();
-        let bounds = cx.debug_bounds("message").unwrap();
+        let word = cx.debug_bounds("word").ok_or("word")?;
+        let bounds = cx.debug_bounds("message").ok_or("message")?;
         let width = word.size.width;
         let right = bounds.right();
         for (x, count) in [
@@ -373,13 +377,15 @@ mod tests {
             cx.run_until_parked();
             cx.update(|_, cx| assert_eq!(view.read(cx).spaces, vec![SpaceLink::home(uid); count]));
         }
+        Ok(())
     }
 
     #[test]
-    fn word_and_trailing_icon_open_the_same_search_without_capturing_following_text() {
+    fn word_and_trailing_icon_open_the_same_search_without_capturing_following_text()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         app.update(gpui_kit::init);
-        let url = Url::parse("https://search.bilibili.com/all?keyword=Rust+GPUI").unwrap();
+        let url = Url::parse("https://search.bilibili.com/all?keyword=Rust+GPUI")?;
         assert_eq!(PageLink::from_url(&url), Some(PageLink::Search("Rust GPUI".into())));
         let link = CommentLink {
             url: url.clone(),
@@ -397,8 +403,8 @@ mod tests {
         });
         let (_, cx) = app.add_window_view(|window, cx| Root::new(view.clone(), window, cx));
         cx.run_until_parked();
-        let word = cx.debug_bounds("word").unwrap();
-        let y = cx.debug_bounds("message").unwrap().center().y;
+        let word = cx.debug_bounds("word").ok_or("word")?;
+        let y = cx.debug_bounds("message").ok_or("message")?.center().y;
         let rem_size = cx.update(|window, _| window.rem_size());
         let icon = (SEARCH_ICON_SIZE + PADDING * 2.).to_pixels(rem_size);
         let icon_y = y - SEARCH_ICON_RISE.to_pixels(rem_size);
@@ -411,5 +417,6 @@ mod tests {
             cx.run_until_parked();
             cx.update(|_, cx| assert_eq!(view.read(cx).opened, vec![url.clone(); count]));
         }
+        Ok(())
     }
 }

@@ -75,7 +75,6 @@ pub(super) fn pin_button(
             IconName::Pin,
             if pinned { "取消置顶" } else { "置顶窗口" },
             hint,
-            cx,
         )
         .custom(ui::browse::ghost_colors(
             if pinned { palette.accent } else { palette.muted },
@@ -117,7 +116,6 @@ pub(super) fn live_chat_button(
             IconName::MessagesSquare,
             label,
             hint.filter(|_| state.is_some()),
-            cx,
         )
         .custom(ui::browse::ghost_colors(
             if open { palette.accent } else { palette.muted },

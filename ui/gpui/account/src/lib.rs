@@ -1157,10 +1157,10 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[test]
-    fn long_name_leaves_space_for_the_main_badge_and_details_below() {
+    fn long_name_leaves_space_for_the_main_badge_and_details_below() -> Result<(), &'static str> {
         use gpui_kit::{TestAppContext, TestDispatcher, component::Root};
 
-        struct IdentityRow;
+        struct IdentityRow(NonZeroU64);
         impl Render for IdentityRow {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 div()
@@ -1169,7 +1169,7 @@ mod tests {
                     .debug_selector(|| "row".into())
                     .child(account_identity(
                         &"长昵称".repeat(40),
-                        NonZeroU64::new(3747581878340240).unwrap(),
+                        self.0,
                         Some(&summary()),
                         true,
                         Palette::DARK,
@@ -1180,25 +1180,33 @@ mod tests {
 
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         app.update(gpui_kit::init);
+        let id = NonZeroU64::new(3747581878340240).ok_or("invalid account ID")?;
         let (_, cx) = app.add_window_view(|window, cx| {
-            let row = cx.new(|_| IdentityRow);
+            let row = cx.new(|_| IdentityRow(id));
             Root::new(row, window, cx)
         });
         cx.run_until_parked();
-        let name = cx.debug_bounds("account-name").unwrap();
-        let badge = cx.debug_bounds("main-account-badge").unwrap();
-        let details = cx.debug_bounds("account-details").unwrap();
+        let name = cx.debug_bounds("account-name").ok_or("account-name")?;
+        let badge = cx.debug_bounds("main-account-badge").ok_or("main-account-badge")?;
+        let details = cx.debug_bounds("account-details").ok_or("account-details")?;
         assert!(name.right() < badge.origin.x);
-        assert!(badge.right() <= cx.debug_bounds("row").unwrap().right());
+        assert!(badge.right() <= cx.debug_bounds("row").ok_or("row")?.right());
         assert_eq!(name.origin.x, details.origin.x);
         assert!(name.bottom() <= details.origin.y && badge.bottom() <= details.origin.y);
-        let uid = cx.debug_bounds("account-uid-3747581878340240").unwrap();
+        let uid = cx
+            .debug_bounds("account-uid-3747581878340240")
+            .ok_or("account-uid-3747581878340240")?;
         assert!(uid.right() <= details.right());
         cx.simulate_click(uid.center(), gpui_kit::Modifiers::default());
         cx.run_until_parked();
         let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
         assert_eq!(copied.as_deref(), Some("3747581878340240"));
-        assert_eq!(cx.debug_bounds("account-uid-3747581878340240").unwrap(), uid);
+        assert_eq!(
+            cx.debug_bounds("account-uid-3747581878340240")
+                .ok_or("account-uid-3747581878340240")?,
+            uid
+        );
+        Ok(())
     }
 
     #[test]

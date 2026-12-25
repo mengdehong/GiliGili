@@ -16,43 +16,10 @@ use super::{DetailView, OpenRelated};
 use crate::{RelatedAction, overlay::PlayerLayout};
 use ui_kit::ui::{self, Palette};
 
-pub(super) const MAX_FINISHED_RECOMMENDATIONS: usize = 3;
-const CARD_GAP: f32 = 12.;
-const HEADER_HEIGHT: f32 = 32.;
-const TITLE_LINE_HEIGHT: f32 = 17.;
-const META_LINE_HEIGHT: f32 = 16.;
-
-struct RecommendationRow {
-    count: usize,
-    card_width: f32,
-}
-
-impl RecommendationRow {
-    fn fit([width, height]: [f32; 2], fullscreen: bool, available: usize) -> Option<Self> {
-        const MIN_CARD_WIDTH: f32 = 128.;
-        const WINDOWED_MAX_CARD_WIDTH: f32 = 206.;
-        const FULLSCREEN_MAX_CARD_WIDTH: f32 = 240.;
-        const VIEWPORT_INSETS: f32 = 40.;
-        const VERTICAL_INSETS: f32 =
-            HEADER_HEIGHT + CARD_GAP + 2. * TITLE_LINE_HEIGHT + META_LINE_HEIGHT + VIEWPORT_INSETS;
-
-        let row_width = (width - VIEWPORT_INSETS).max(0.);
-        let count = (((row_width + CARD_GAP) / (MIN_CARD_WIDTH + CARD_GAP)) as usize)
-            .min(MAX_FINISHED_RECOMMENDATIONS)
-            .min(available);
-        let width_limit = if fullscreen {
-            FULLSCREEN_MAX_CARD_WIDTH
-        } else {
-            WINDOWED_MAX_CARD_WIDTH
-        };
-        let max_width = ((height - VERTICAL_INSETS) * ui::player::ASPECT_RATIO).min(width_limit);
-        if count == 0 || max_width < MIN_CARD_WIDTH {
-            return None;
-        }
-        let card_width = ((row_width - (count - 1) as f32 * CARD_GAP) / count as f32).min(max_width);
-        Some(Self { count, card_width })
-    }
-}
+pub(super) use ui_core::design::finished::MAX_FINISHED_RECOMMENDATIONS;
+use ui_core::design::finished::{
+    CARD_GAP, HEADER_HEIGHT, META_LINE_HEIGHT, TITLE_LINE_HEIGHT, RecommendationRow,
+};
 
 impl DetailView {
     pub(crate) fn playback_finished(&self, layout: PlayerLayout, cx: &Context<Self>) -> Div {

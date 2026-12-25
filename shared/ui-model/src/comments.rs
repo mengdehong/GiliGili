@@ -1,3 +1,6 @@
+mod thread;
+pub use thread::{ReplyRow, ThreadMode, reply_rows};
+
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashSet},
@@ -14,6 +17,8 @@ use chrono::{DateTime, Datelike, Local, NaiveDateTime};
 use url::Url;
 
 use crate::content_links;
+
+pub const DEFAULT_FOLD_DEPTH: u16 = 3;
 
 #[derive(Default)]
 pub struct CommentBody<'a> {

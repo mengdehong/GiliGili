@@ -58,11 +58,7 @@ enum Scope {
     Area(AreaSelection),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct AreaSelection {
-    parent: NonZeroU32,
-    child: Option<NonZeroU32>,
-}
+use ui_core::navigation::AreaSelection;
 
 impl Scope {
     fn load(
@@ -191,18 +187,7 @@ impl LiveBrowse {
         let Some(areas) = self.areas.ready() else {
             return;
         };
-        let selection = self
-            .area
-            .and_then(|selection| {
-                let parent = areas.iter().find(|area| area.id == selection.parent)?;
-                Some(AreaSelection {
-                    parent: parent.id,
-                    child: selection
-                        .child
-                        .filter(|id| parent.children.iter().any(|area| area.id == *id)),
-                })
-            })
-            .or_else(|| areas.first().map(|area| AreaSelection { parent: area.id, child: None }));
+        let selection = AreaSelection::resolve(areas, self.area);
         if self.area != selection {
             self.area = selection;
             if self.tab == LiveTab::Area {

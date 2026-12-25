@@ -565,6 +565,51 @@ impl MainView {
                     })
                     .into_any_element(),
             );
+        } else {
+            let view = cx.weak_entity();
+            toolbar.more = Some(
+                page::more_button("queue-more")
+                    .h(ui::browse::CONTROL_HEIGHT)
+                    .dropdown_menu_with_anchor(Anchor::TopCenter, move |mut menu, _, cx| {
+                        let queue = downloads::global(cx).read(cx);
+                        let entries = queue.entries().unwrap_or_default();
+                        let pending = entries
+                            .iter()
+                            .any(|e| matches!(e.state, State::Queued | State::Downloading));
+                        let paused = entries.iter().any(|e| e.state == State::Paused);
+                        for (label, pause, enabled) in
+                            [("全部暂停", true, pending), ("全部继续", false, paused)]
+                        {
+                            menu = menu.item(PopupMenuItem::new(label).disabled(!enabled).on_click(
+                                move |_, _, cx| {
+                                    downloads::global(cx)
+                                        .update(cx, |queue, cx| queue.set_paused(pause, cx));
+                                },
+                            ));
+                        }
+                        let view = view.clone();
+                        menu.item(
+                            PopupMenuItem::new("清除已完成")
+                                .disabled(cached == 0 || queue.refreshing())
+                                .on_click(move |_, window, cx| {
+                                    let keys: Vec<_> = downloads::global(cx)
+                                        .read(cx)
+                                        .entries()
+                                        .unwrap_or_default()
+                                        .iter()
+                                        .filter(|e| e.state == State::Complete)
+                                        .map(Entry::key)
+                                        .collect();
+                                    if !keys.is_empty() {
+                                        let _ = view.update(cx, |view, cx| {
+                                            view.confirm_cache_removal(keys, window, cx)
+                                        });
+                                    }
+                                }),
+                        )
+                    })
+                    .into_any_element(),
+            );
         }
         let batch = cache.selection.as_ref().map(|selection| {
             Self::cache_batch_actions(&index.visible, selection, tab, queue.refreshing(), palette, cx)

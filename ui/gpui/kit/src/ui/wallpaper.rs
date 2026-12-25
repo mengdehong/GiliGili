@@ -12,15 +12,12 @@ use gpui_kit::{
     rgb, size,
 };
 use image::{RgbaImage, imageops::fast_blur};
-use material_colors::{
-    color::Rgb,
-    dislike::is_disliked,
-    hct::Hct,
-    quantize::{Quantizer, QuantizerCelebi},
-    score::Score,
-    theme::Schemes,
+use material_colors::theme::Schemes;
+use ui_core::design::theme::generated;
+use ui_core::{
+    design::{GRAIN_EDGE, GRAIN_OPACITY, grain_pixels},
+    preferences::WallpaperAdjustments,
 };
-use ui_core::preferences::WallpaperAdjustments;
 
 use super::{ImageCache, Palette, cover_size, raster};
 
@@ -217,23 +214,13 @@ impl Tones {
 }
 
 fn wallpaper_schemes(thumbnail: &RenderImage) -> Option<Schemes> {
-    let pixels: Vec<_> = thumbnail
+    let samples = thumbnail
         .as_bytes(0)?
         .as_chunks::<4>()
         .0
         .iter()
-        .filter_map(|&[b, g, r, a]| (a == 255).then_some(Rgb::new(r, g, b)))
-        .collect();
-    if pixels.is_empty() {
-        return None;
-    }
-    let quantized = QuantizerCelebi::quantize(&pixels, 128);
-    let ranked = Score::score(&quantized.color_to_count, None, Some(Rgb::default()), None);
-    let seed = ranked.into_iter().find(|color| {
-        let hct: Hct = (*color).into();
-        hct.get_chroma() >= 12. && !is_disliked(&hct)
-    })?;
-    Some(Palette::schemes(seed))
+        .filter_map(|&[b, g, r, a]| (a == 255).then_some([r, g, b]));
+    generated::wallpaper_seed(samples).map(generated::schemes)
 }
 
 struct WallpaperFile {
@@ -408,17 +395,12 @@ fn reduced_copy(
     )
 }
 
-const GRAIN_EDGE: u32 = 128;
-
 pub fn navigation_texture() -> &'static Arc<RenderImage> {
     static GRAIN: OnceLock<Arc<RenderImage>> = OnceLock::new();
     GRAIN.get_or_init(|| {
-        let mut state = 0x9e3779b9u32;
+        let mut next = grain_pixels();
         raster::render_bgra(RgbaImage::from_fn(GRAIN_EDGE, GRAIN_EDGE, |_, _| {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            let gray = (state >> 24) as u8;
+            let gray = next();
             image::Rgba([gray, gray, gray, 255])
         }))
     })
@@ -431,7 +413,7 @@ pub fn navigation_grain(palette: Palette) -> Option<Div> {
     }
     let grain = navigation_texture();
     Some(
-        div().absolute().inset_0().opacity(0.024 * alpha.sqrt()).child(
+        div().absolute().inset_0().opacity(GRAIN_OPACITY * alpha.sqrt()).child(
             gpui_kit::canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
