@@ -2,6 +2,8 @@ use std::{io, path::PathBuf};
 
 #[cfg(target_os = "macos")]
 pub(super) const CORE_VIDEO: &std::ffi::CStr = c"mpv_giligili_render_corevideo_v3";
+#[cfg(target_os = "linux")]
+pub(super) const VULKAN_ABI: &std::ffi::CStr = c"mpv_giligili_vulkan_abi_v1";
 
 pub(super) fn load_library() -> io::Result<()> {
     if libmpv2_sys::library().is_some() {
@@ -9,9 +11,22 @@ pub(super) fn load_library() -> io::Result<()> {
     }
     #[cfg(target_os = "macos")]
     let result = load_macos_library();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    let result = load_linux_library();
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let result = load(library_path()?);
     result
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn vulkan_abi_version() -> Option<u32> {
+    let library = libmpv2_sys::library()?;
+    let symbol = unsafe {
+        *library
+            .get::<unsafe extern "C" fn() -> u32>(VULKAN_ABI.to_bytes_with_nul())
+            .ok()?
+    };
+    Some(unsafe { symbol() })
 }
 
 fn load(path: PathBuf) -> io::Result<()> {
@@ -32,14 +47,64 @@ fn library_path() -> io::Result<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn library_path() -> io::Result<PathBuf> {
+fn load_linux_library() -> io::Result<()> {
+    const LIBRARY: &str = "libmpv.so.2";
+    let exe = std::env::current_exe()?;
+    let directory = exe.parent().ok_or_else(|| io::Error::other("无法定位应用目录"))?;
     if let Some(app) = std::env::var_os("APPDIR").map(PathBuf::from)
         && app.is_absolute()
-        && std::env::current_exe()?.parent() == Some(app.join("usr/bin").as_path())
+        && directory == app.join("usr/bin")
     {
-        return Ok(app.join("usr/lib/libmpv.so.2"));
+        return load(app.join("usr/lib").join(LIBRARY));
     }
-    Ok(PathBuf::from("libmpv.so.2"))
+    if directory == std::path::Path::new("/app/bin") {
+        return load(PathBuf::from("/app/lib").join(LIBRARY));
+    }
+    if directory == std::path::Path::new("/usr/bin") {
+        let bundled = PathBuf::from("/usr/lib/giligili").join(LIBRARY);
+        if bundled.is_file() {
+            return load(bundled);
+        }
+    }
+
+    if std::env::var_os("GILIGILI_TEST_STOCK_LIBMPV").is_none() {
+        let configured = std::env::var_os("GILIGILI_PATCHED_LIBMPV")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+        let mpv_dir = std::env::var_os("MPV_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(|dir| PathBuf::from(dir).join(LIBRARY));
+        let built = option_env!("GILIGILI_BUILT_LIBMPV").map(PathBuf::from);
+        let local = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .map(|root| root.join("target"))
+            .filter(|target| directory.starts_with(target))
+            .map(|target| target.join("mpv/build").join(LIBRARY))
+            .filter(|path| path.is_file());
+        let mut candidates = Vec::new();
+        for path in configured.into_iter().chain(mpv_dir).chain(built).chain(local) {
+            if !candidates.contains(&path) {
+                candidates.push(path);
+            }
+        }
+        for path in &candidates {
+            let result = unsafe {
+                libmpv2_sys::load_checked(path, |library| {
+                    library
+                        .get::<unsafe extern "C" fn() -> u32>(VULKAN_ABI.to_bytes_with_nul())
+                        .map(drop)
+                        .map_err(|_| io::Error::other("缺少 Vulkan 输出扩展"))
+                })
+            };
+            match result {
+                Ok(()) => return Ok(()),
+                Err(error) => eprintln!("Vulkan 版 libmpv 加载失败（{}：{error}），尝试备用库", path.display()),
+            }
+        }
+    }
+
+    load(PathBuf::from(LIBRARY))
 }
 
 #[cfg(target_os = "macos")]

@@ -1,5 +1,7 @@
 #[cfg(target_os = "linux")]
-mod gpu;
+mod color;
+#[cfg(target_os = "linux")]
+mod vulkan;
 #[cfg(target_os = "macos")]
 mod macos;
 mod super_resolution;
@@ -23,7 +25,7 @@ use super::software::SoftwareRenderer;
 use super::wake::Wake;
 use super_resolution::SuperResolutionState;
 #[cfg(target_os = "linux")]
-use gpu::GpuRenderer as NativeRenderer;
+use vulkan::NativeRenderer;
 #[cfg(target_os = "macos")]
 use macos::NativeRenderer;
 #[cfg(target_os = "windows")]
@@ -111,6 +113,12 @@ impl<'mpv> Renderer<'mpv> {
     }
 
     pub fn set_hardware_decode(&mut self, mode: HardwareDecode) -> Result<(), String> {
+        #[cfg(all(feature = "playback-test", target_os = "linux"))]
+        let mode = if std::env::var_os("GILIGILI_TEST_SOFTWARE").is_some() {
+            HardwareDecode::Off
+        } else {
+            mode
+        };
         let value = match mode {
             HardwareDecode::Off => "no",
             HardwareDecode::Auto if self.has_gpu_output() => {
@@ -119,7 +127,14 @@ impl<'mpv> Renderer<'mpv> {
                 } else if cfg!(windows) {
                     "d3d11va,auto"
                 } else {
-                    "vaapi,auto"
+                    #[cfg(target_os = "linux")]
+                    if matches!(&self.output, Output::Gpu(renderer) if renderer.is_nvidia()) {
+                        "nvdec,vulkan,nvdec-copy,auto"
+                    } else {
+                        "vaapi,auto"
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    "auto"
                 }
             }
             HardwareDecode::Auto | HardwareDecode::AutoCopy => "auto-copy",
@@ -227,7 +242,18 @@ impl<'mpv> Renderer<'mpv> {
                         }
                         Ok(frame)
                     }
-                    #[cfg(not(target_os = "macos"))]
+                    #[cfg(target_os = "linux")]
+                    {
+                        renderer.frame(
+                            size,
+                            rotation,
+                            mirrored,
+                            sr.presentation,
+                            sr.status.pipeline.is_none() && !rotated && !sr.presentation.sharpen,
+                            sr.pq && backend == FrameBackend::DmaBuf,
+                        )
+                    }
+                    #[cfg(target_os = "windows")]
                     renderer.frame(size, rotation, mirrored, sr.presentation)
                 };
                 let result = render(sr, changed);
@@ -246,7 +272,7 @@ impl<'mpv> Renderer<'mpv> {
             return Ok(frame);
         }
         #[cfg(target_os = "linux")]
-        if matches!(&frame, Some(Frame::Shared(SharedFrame::DmaBuf(_)))) {
+        if matches!(&frame, Some(Frame::Shared(_))) {
             return Ok(frame);
         }
         #[cfg(target_os = "macos")]
@@ -378,7 +404,20 @@ impl<'mpv> Renderer<'mpv> {
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             Output::Gpu(renderer) => {
                 #[cfg(target_os = "linux")]
-                let SharedFrame::DmaBuf(frame) = _frame;
+                let frame = match _frame {
+                    SharedFrame::DmaBuf(frame) => frame,
+                    SharedFrame::Decoded(frame) => {
+                        let image = frame
+                            .source
+                            .capture(frame.yuv, frame.visible_rect, frame.output_size)?;
+                        if !frame.mirrored {
+                            return Ok(image);
+                        }
+                        let mut data = image.into_bgra();
+                        image::imageops::flip_horizontal_in_place(&mut data);
+                        return Ok(BgraImage::from_bgra(data));
+                    }
+                };
                 #[cfg(target_os = "windows")]
                 let SharedFrame::D3d11(frame) = _frame;
                 renderer.capture(frame)

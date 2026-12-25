@@ -992,9 +992,19 @@ fn paused_mirror_stays_shared_and_import_failure_recovers_without_playing() {
     }
     let backend = MpvBackend::default();
     let mut options = video_options(true);
+    let render_node = std::env::var_os("GILIGILI_TEST_RENDER_NODE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "/dev/dri/renderD128".into());
     options.target = Some(Target::DmaBuf(video_frame::linux::Target {
-        render_node: "/dev/dri/renderD128".into(),
+        render_node,
+        device_uuid: [0; 16],
+        vendor_id: 0,
         hdr: false,
+        direct_yuv: true,
+        ten_bit_yuv: true,
+        opaque_fd: true,
+        rgba16f: true,
+        export_sync_fd: true,
     }));
     let (player, mut updates) = backend
         .start(Source::File(video.path().into()), String::new(), options, "GiliGili test")
@@ -1017,9 +1027,22 @@ fn paused_mirror_stays_shared_and_import_failure_recovers_without_playing() {
     let normal = capture(first);
     assert!(normal.get_pixel(8, 8)[0] < normal.get_pixel(56, 8)[0]);
     player.send(Command::Video(VideoCommand::SetMirror(true)));
+    let mirrored = next_matching(&mut updates, |update| {
+        let Some(Frame::Shared(frame)) = &update.frame else {
+            return false;
+        };
+        let image = capture(frame.clone());
+        image.get_pixel(8, 8)[0] > image.get_pixel(56, 8)[0]
+    });
+    let Some(Frame::Shared(mirrored)) = mirrored.frame else {
+        unreachable!()
+    };
+    assert!(matches!(mirrored, video_frame::SharedFrame::Decoded(_)));
+    mirrored.reject_import(|| "test modifier mismatch".into());
     let mirrored = shared(&mut updates);
-    let image = capture(mirrored.clone());
-    assert!(image.get_pixel(8, 8)[0] > image.get_pixel(56, 8)[0]);
+    assert!(matches!(mirrored, video_frame::SharedFrame::DmaBuf(_)));
+    let processed = capture(mirrored.clone());
+    assert!(processed.get_pixel(8, 8)[0] > processed.get_pixel(56, 8)[0]);
     mirrored.reject_import(|| "test import failure".into());
     let fallback = next_matching(&mut updates, |u| matches!(u.frame, Some(Frame::Pixels(_))));
     let Some(Frame::Pixels(image)) = fallback.frame else {
@@ -1027,6 +1050,40 @@ fn paused_mirror_stays_shared_and_import_failure_recovers_without_playing() {
     };
     let image = image.into_bgra();
     assert!(image.get_pixel(8, 8)[0] > image.get_pixel(image.width() - 8, 8)[0]);
+    drop(player);
+    backend.wait_for_stopped_players();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unavailable_render_node_keeps_software_decoded_video_visible() {
+    use media_output::{Frame, Target};
+
+    let backend = MpvBackend::default();
+    let video = solid_video(224);
+    let mut options = video_options(true);
+    options.output.hardware = HardwareDecode::Auto;
+    options.target = Some(Target::DmaBuf(video_frame::linux::Target {
+        render_node: video.path().with_extension("missing"),
+        device_uuid: [0; 16],
+        vendor_id: 0,
+        hdr: true,
+        direct_yuv: true,
+        ten_bit_yuv: true,
+        opaque_fd: true,
+        rgba16f: true,
+        export_sync_fd: true,
+    }));
+    let (player, mut updates) = backend
+        .start(Source::File(video.path().into()), String::new(), options, "GiliGili test")
+        .unwrap();
+    let update = next_matching(&mut updates, |update| update.frame.is_some());
+    let Some(Frame::Pixels(pixels)) = update.frame else {
+        panic!("expected pixel fallback")
+    };
+    let image = pixels.into_bgra();
+    assert_eq!(image.dimensions(), (16, 16));
+    assert!(image.get_pixel(8, 8)[0] > 200);
     drop(player);
     backend.wait_for_stopped_players();
 }
