@@ -641,6 +641,13 @@ pub mod giligili {
 }
 
 #[expect(missing_docs)]
+pub mod media_rail {
+    include!(concat!(env!("ROOT"), "/ui/nsh/widgets/src/media_rail.rs"));
+}
+
+pub use media_rail::MediaRail;
+
+#[expect(missing_docs)]
 pub mod tile {
     include!(concat!(env!("ROOT"), "/ui/nsh/widgets/src/tile.rs"));
 }
@@ -686,21 +693,30 @@ fn EmbeddedTheme() -> impl nsh_core::element::IntoElement {
             ))
             .child(style.row_with_details(cover(), "没有副标题", None::<String>, None::<View>))
     } else if sample.0 == "home" {
-        let card = tile::GridStyle {
-            title_size: 15.,
-            title_line: 22.,
-            title_weight: 600,
-            title_gap: 6.,
-            metadata_height: 28.,
+        let metrics = || tile::TitleMetrics {
+            size: 15.,
+            line_height: 22.,
+            single_line: false,
         };
-        view().size_full().bg(rgb(0xf8fafc)).child(
-            card.tile(
-                view().w_full().h(px(96.)).bg(rgb(0x335577)),
-                "首页推荐视频与足够长的标题，换行并验证省略号。".repeat(2),
-                "首页作者",
-                view().w(px(12.)).h(px(12.)).bg(rgb(0x33aaff)),
+        let meta = tile::tile_metadata(px(6.), px(28.), px(0.))
+            .child(
+                tile::tile_owner("首页作者", || 1., false, rgb(0x1f2937))
+                    .flex_1()
+                    .min_w_0(),
             )
-            .w(px(200.)),
+            .child(view().w(px(12.)).h(px(12.)).bg(rgb(0x33aaff)));
+        view().size_full().bg(rgb(0xf8fafc)).child(
+            tile::video_tile()
+                .gap(px(6.))
+                .child(view().w_full().h(px(96.)).bg(rgb(0x335577)))
+                .child(tile::tile_caption(
+                    "首页推荐视频与足够长的标题，换行并验证省略号。".repeat(2),
+                    metrics,
+                    FontWeight(600),
+                    rgb(0x0f172a),
+                    meta,
+                ))
+                .w(px(200.)),
         )
     } else if matches!(sample.0, "rail" | "rail-compact") {
         let card = tile::RailStyle {
