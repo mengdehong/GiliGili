@@ -1278,6 +1278,11 @@ pub enum MountItem {
         /// The name it was registered by (`com.example.map`).
         name: Arc<str>,
     },
+    #[expect(missing_docs)]
+    ComponentLayout {
+        id: NodeId,
+        unsnapped: Bounds<Points>,
+    },
     /// The names of a registered native component's animated prop slots:
     /// `names[n]` is [`AnimationProp::ComponentSlot`]`(n)`. Sent before the
     /// [`MountItem::AnimationBindings`] that use new slots; slots keep their
@@ -1329,6 +1334,7 @@ impl MountItem {
             | M::InputValue { id, .. }
             | M::NativeProps { id, .. }
             | M::Component { id, .. }
+            | M::ComponentLayout { id, .. }
             | M::ComponentProps { id, .. } => Some(*id),
             M::Insert { parent, .. } => Some(*parent),
             _ => None,

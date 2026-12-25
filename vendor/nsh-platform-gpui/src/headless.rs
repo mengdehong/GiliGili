@@ -50,7 +50,7 @@ mod hide {
     };
 
     /// The class of the windows GPUI draws.
-    const GPUI_WINDOW: &str = "GpuiFast::Window";
+    const GPUI_WINDOW: &str = "Zed::Window";
 
     /// A window that never shows, the owner of the app's windows. Null: the
     /// app does not run headless.

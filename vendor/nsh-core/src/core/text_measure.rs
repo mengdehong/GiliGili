@@ -66,6 +66,9 @@ pub(super) fn round(value: f32, ratio: f32) -> f32 {
 /// 2.625 is 73.5 pixels) always rounds the same way, wherever a scroll put
 /// it, instead of taking one pixel or the next by that hair.
 pub(super) fn pixel(value: f32, ratio: f32) -> f64 {
+    if crate::element::EngineContext::pixel_grid().is_some() {
+        return f64::from(crate::element::EngineContext::pixel(value, ratio));
+    }
     (snapped(value, ratio) + 0.5).floor()
 }
 
@@ -1540,6 +1543,9 @@ pub(super) fn measure_text<M: TextEngine>(
             // laid out narrower than it measured (and wraps).
             let ratio = cache.pixel_ratio();
             let on_pixels = |size: Size<Points>| {
+                if crate::element::EngineContext::pixel_grid().is_some() {
+                    return size.map(|value| Points((value.0.max(0.) * ratio).ceil() / ratio));
+                }
                 cache.on_cells(size).unwrap_or_else(|| {
                     // Only the width: a wider text box keeps the last
                     // glyph on its line. The height stays exact, so a

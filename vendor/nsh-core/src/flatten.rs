@@ -561,6 +561,7 @@ fn subject(item: &MountItem) -> Option<NodeId> {
         | M::NativeProps { id, .. }
         | M::ModalConfig { id, .. }
         | M::Component { id, .. }
+        | M::ComponentLayout { id, .. }
         | M::ComponentPropSlots { id, .. }
         | M::ComponentProps { id, .. }
         | M::Command { id, .. } => *id,

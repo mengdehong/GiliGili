@@ -130,6 +130,16 @@ pub trait NativeComponent {
         None
     }
 
+    #[expect(missing_docs)]
+    fn render_in(
+        &mut self,
+        _bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        self.render(window, cx)
+    }
+
     /// Where the last frame drew the container, in window coordinates, or
     /// `None` when it was not drawn: for components that move a native
     /// surface of their own with it.
@@ -194,6 +204,7 @@ pub trait NativeComponent {
 pub struct ComponentContext {
     id: NodeId,
     control: EngineControl,
+    embedded: Option<u64>,
     /// The surface's key, to draw again from any thread.
     surface: u64,
 }
@@ -217,6 +228,9 @@ impl ComponentContext {
                 data,
             },
         );
+        if let Some(generation) = self.embedded {
+            Surface::wake(self.surface, generation);
+        }
     }
 
     /// The component's own size (points): used where its style leaves a
@@ -224,6 +238,9 @@ impl ComponentContext {
     pub fn set_size(&self, width: f32, height: f32) {
         self.control
             .set_component_size(self.id, Size::new(Points(width), Points(height)));
+        if let Some(generation) = self.embedded {
+            Surface::wake(self.surface, generation);
+        }
     }
 
     /// What the component shows changed: the surface draws again, asking
@@ -397,6 +414,7 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
             surface: Rc::downgrade(surface),
             id,
             component: RefCell::new(None),
+            unsnapped: Default::default(),
             element: RefCell::new(None),
             pending: RefCell::default(),
             scheduled: std::cell::Cell::new(false),
@@ -454,6 +472,11 @@ pub(crate) fn component(surface: &Rc<Surface>, view: &NshView, name: &Arc<str>) 
     let made = factory(ComponentContext {
         id: view.id(),
         control,
+        embedded: surface
+            .host_font
+            .borrow()
+            .is_some()
+            .then(|| surface.generation()),
         surface: surface.key(),
     });
     *item.component.borrow_mut() = Some(made);
@@ -658,7 +681,7 @@ impl Geometry {
 
 /// Where `view` is in the window, `None` when it is not attached or it or
 /// an ancestor is hidden or transparent.
-fn geometry(surface: &Surface, view: &NshView) -> Option<Geometry> {
+pub(crate) fn geometry(surface: &Surface, view: &NshView) -> Option<Geometry> {
     let (w, h) = {
         let s = view.try_state()?;
         (s.frame.size.width.0, s.frame.size.height.0)
@@ -748,6 +771,12 @@ fn queue_animated(
     pending.push(Pending::Animated(name, value));
 }
 
+pub(crate) fn component_layout(surface: &Surface, id: NodeId, layout: nsh_core::Bounds<Points>) {
+    if let Some(item) = component_item(surface, id) {
+        item.unsnapped.set(Some(layout));
+    }
+}
+
 fn component_item(surface: &Surface, id: NodeId) -> Option<Rc<ComponentItem>> {
     match surface.native.hosts.borrow().get(&id) {
         Some(Host::Component(item)) => Some(item.clone()),
@@ -778,6 +807,7 @@ fn bounds(width: f32, height: f32) -> nsh_core::Bounds<Points> {
 struct ComponentItem {
     surface: Weak<Surface>,
     id: NodeId,
+    unsnapped: std::cell::Cell<Option<nsh_core::Bounds<Points>>>,
     /// `None` until named (or when no factory has the name), and while the
     /// app's code runs.
     component: RefCell<Option<Box<dyn NativeComponent>>>,
@@ -904,10 +934,16 @@ impl ComponentItem {
         let geometry = geometry.filter(|g| g.shows() || empty(&g.document))?;
         // Taken out while the app's code runs, so it may reach the surface.
         let mut component = self.component.borrow_mut().take()?;
-        let element = component.render(window, cx);
+        let element = component.render_in(geometry.document, window, cx);
         let takes_pointer = component.takes_pointer();
         self.put(component);
-        let size = geometry.document.size;
+        let layout = self
+            .unsnapped
+            .get()
+            .filter(|layout| layout.size.width.0 > 0. && layout.size.height.0 > 0.);
+        let size = layout.map_or(geometry.document.size, |layout| {
+            gpui::size(px(layout.size.width.0), px(layout.size.height.0))
+        });
         let mask = ContentMask {
             bounds: geometry.visible,
         };
@@ -918,11 +954,22 @@ impl ComponentItem {
                 window.insert_hitbox(geometry.visible, HitboxBehavior::BlockMouse);
             }
             // Given exactly the container's size.
-            let mut root = gpui::div()
-                .w(size.width)
-                .h(size.height)
-                .child(element?)
-                .into_any_element();
+            let element = element?;
+            let mut root = match layout {
+                Some(layout) => {
+                    let mut root = gpui::div().size_full().child(element);
+                    if layout.origin.x.0 != 0. || layout.origin.y.0 != 0. {
+                        root = gpui::div().size_full().child(
+                            root.relative()
+                                .left(gpui::relative(layout.origin.x.0 / layout.size.width.0))
+                                .top(gpui::relative(layout.origin.y.0 / layout.size.height.0)),
+                        );
+                    }
+                    root
+                }
+                None => gpui::div().w(size.width).h(size.height).child(element),
+            }
+            .into_any_element();
             let id = ("nsh-native", self.id as usize);
             let focus = window.with_element_namespace(id, |window| {
                 root.prepaint_as_root(

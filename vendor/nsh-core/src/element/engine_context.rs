@@ -28,9 +28,30 @@ type Values = FxHashMap<TypeId, Arc<dyn Any + Send + Sync>>;
 #[non_exhaustive]
 pub struct EngineContext {
     values: Arc<Values>,
+    pixel_grid: Option<f32>,
 }
 
 impl EngineContext {
+    #[expect(missing_docs)]
+    pub fn with_pixel_grid(mut self, scale: f32) -> Self {
+        self.pixel_grid = (scale.is_finite() && scale > 0.).then_some(scale);
+        self
+    }
+
+    pub(crate) fn pixel_grid() -> Option<f32> {
+        CURRENT.with(|current| current.borrow().as_ref()?.pixel_grid)
+    }
+
+    #[expect(missing_docs)]
+    pub fn snap_length(value: f32) -> f32 {
+        Self::pixel_grid().map_or(value, |scale| Self::pixel(value, scale) / scale)
+    }
+
+    pub(crate) fn pixel(value: f32, scale: f32) -> f32 {
+        let scaled = value * scale;
+        (scaled.abs() - 0.5).ceil().copysign(scaled)
+    }
+
     /// This context with `value` as its `T`, replacing one it had.
     pub fn with<T: Send + Sync + 'static>(mut self, value: T) -> Self {
         Arc::make_mut(&mut self.values).insert(TypeId::of::<T>(), Arc::new(value));

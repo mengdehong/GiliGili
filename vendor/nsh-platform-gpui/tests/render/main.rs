@@ -635,6 +635,18 @@ fn render_options() -> AppOptions {
     }
 }
 
+#[expect(missing_docs)]
+pub mod giligili {
+    include!(concat!(env!("ROOT"), "/ui/nsh/widgets/src/related.rs"));
+}
+
+#[expect(missing_docs)]
+pub mod tile {
+    include!(concat!(env!("ROOT"), "/ui/nsh/widgets/src/tile.rs"));
+}
+
+struct Sample(&'static str);
+
 struct LaidOut(Mutex<Option<futures_channel::oneshot::Sender<()>>>);
 
 /// Ordinary NSH text inherits the host's foreground; the last line opts out.
@@ -643,29 +655,111 @@ fn EmbeddedTheme() -> impl nsh_core::element::IntoElement {
     use nsh_core::prelude::*;
 
     let ready = nsh_core::element::engine_context::<LaidOut>().unwrap();
-    view()
-        .size_full()
-        .p(Points(20.0))
-        .gap(Points(12.0))
-        .child(
-            text("Embedded section")
-                .text_size(Points(20.0))
-                .font_weight(FontWeight::SEMIBOLD),
+    let sample = engine_context::<Sample>().unwrap();
+    let style = giligili::RelatedStyle::desktop(0xedf2f7, 0x99aabb);
+    let content = if sample.0 == "related" {
+        let cover = || view().w(px(96.)).h(px(54.)).flex_none().bg(rgb(0x335577));
+        view()
+            .size_full()
+            .gap(px(7.))
+            .child(style.row(cover(), "短标题", "作者"))
+            .child(style.row(
+                cover(),
+                "混排 GPUI 123 与足够长的标题，换行并验证省略号。".repeat(3),
+                "作者",
+            ))
+    } else if sample.0 == "season" {
+        let cover = || view().w(px(48.)).h(px(64.)).flex_none().bg(rgb(0x335577));
+        view()
+            .size_full()
+            .gap(px(7.))
+            .child(style.row_with_details(
+                cover(),
+                "竖版封面与评分",
+                Some("全 12 集"),
+                Some(text("9.2 分 · 8.8 万追看").text_size(px(12.)).text_color(rgb(0xffcc33))),
+            ))
+            .child(style.row_with_details(cover(), "没有副标题", None::<String>, None::<View>))
+    } else if sample.0 == "home" {
+        let card = tile::GridStyle {
+            title_size: 15.,
+            title_line: 22.,
+            title_weight: 600,
+            title_gap: 6.,
+            metadata_height: 28.,
+        };
+        view().size_full().bg(rgb(0xf8fafc)).child(
+            card.tile(
+                view().w_full().h(px(96.)).bg(rgb(0x335577)),
+                "首页推荐视频与足够长的标题，换行并验证省略号。".repeat(2),
+                "首页作者",
+                view().w(px(12.)).h(px(12.)).bg(rgb(0x33aaff)),
+            )
+            .w(px(200.)),
         )
-        .child(text("Text follows the host theme."))
-        .child(
-            text("An explicit muted color stays muted.")
-                .text_sm()
-                .text_color(rgb(0x778899)),
+    } else if matches!(sample.0, "rail" | "rail-compact") {
+        let card = tile::RailStyle {
+            title_size: 12.25,
+            title_lines: if sample.0 == "rail-compact" { 2 } else { 1 },
+            title_weight: Some(500),
+            subtitle_size: 10.5,
+            gap: 3.5,
+        };
+        let cover = || view().w_full().h(px(90.)).bg(rgb(0x335577));
+        let colors = [rgb(0x14233a), rgb(0x008351)];
+        view()
+            .size_full()
+            .flex_row()
+            .gap(px(12.))
+            .child(
+                card.tile(
+                    cover(),
+                    "横向卡片只显示一行标题，后续内容需要省略".repeat(3),
+                    "作者和进度".repeat(6),
+                    colors,
+                    Some(view().w(px(12.)).h(px(12.)).bg(rgb(0xee9900))),
+                )
+                .w(px(168.)),
+            )
+            .child(card.tile(cover(), "短标题", "", colors, None::<View>).w(px(168.)))
+    } else if sample.0 == "finished" {
+        let card = tile::FinishedStyle {
+            max_width: 206.,
+            title_line: 17.,
+            metadata_line: 16.,
+        };
+        view().size_full().child(
+            card.tile(
+                view().w_full().h(px(110.)).bg(rgb(0x335577)),
+                "播放结束，片尾推荐与两行标题的换行测试",
+                "作者 · 5.6万",
+            )
+            .w(px(card.max_width)),
         )
-        .on_layout(move |_: &Bounds<Points>| {
-            if let Some(ready) = ready.0.lock().unwrap().take() {
-                // This acknowledgement follows the commit on GPUI's own queue.
-                drop(nsh_core::element::run_on_main_thread(move || {
-                    let _ = ready.send(());
-                }));
-            }
-        })
+    } else {
+        view()
+            .size_full()
+            .p(Points(20.0))
+            .gap(Points(12.0))
+            .child(
+                text("Embedded section")
+                    .text_size(Points(20.0))
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(text("Text follows the host theme."))
+            .child(
+                text("An explicit muted color stays muted.")
+                    .text_sm()
+                    .text_color(rgb(0x778899)),
+            )
+    };
+    content.on_layout(move |_: &Bounds<Points>| {
+        if let Some(ready) = ready.0.lock().unwrap().take() {
+            drop(nsh_core::element::run_on_main_thread(move || {
+                let _ = ready.send(());
+            }));
+        }
+    })
 }
 
 /// Save actual NSH embeddings in both host appearances.
@@ -676,12 +770,21 @@ fn embedding_screenshots(cx: &mut HeadlessAppContext, output: &Path) {
         "light": { "background": "#f8fafc", "foreground": "#172033" },
         "dark": { "background": "#141821", "foreground": "#edf2f7" }
     } }"##;
-    for (name, appearance) in [("light", Appearance::Light), ("dark", Appearance::Dark)] {
+    for (name, appearance) in [
+        ("light", Appearance::Light),
+        ("dark", Appearance::Dark),
+        ("related", Appearance::Dark),
+        ("season", Appearance::Dark),
+        ("finished", Appearance::Dark),
+        ("home", Appearance::Light),
+        ("rail", Appearance::Light),
+        ("rail-compact", Appearance::Light),
+    ] {
         let (tx, rx) = futures_channel::oneshot::channel();
-        let options = AppOptions {
-            context: nsh_engine::EngineContext::default().with(LaidOut(Mutex::new(Some(tx)))),
-            ..render_options()
-        };
+        let context = nsh_engine::EngineContext::default()
+            .with(LaidOut(Mutex::new(Some(tx))))
+            .with(Sample(name));
+        let options = AppOptions { context, ..render_options() };
         let window = cx
             .open_window(size(px(360.0), px(180.0)), |window, cx| {
                 cx.new(|cx| AppView::new(options, window, cx))
@@ -708,10 +811,73 @@ fn embedding_screenshots(cx: &mut HeadlessAppContext, output: &Path) {
         });
         draw(cx, window);
         let path = output.join(format!("embedding-{name}.png"));
-        cx.capture_screenshot(window.into())
-            .unwrap()
-            .save(&path)
-            .unwrap();
+        let shot = cx.capture_screenshot(window.into()).unwrap();
+        let scale = shot.width() as f32 / 360.;
+        if name == "season" {
+            for y in [32., 120.] {
+                assert!(near(pixel(&shot, scale, (25., y)), [0x33, 0x55, 0x77]));
+            }
+            assert!(
+                shot.enumerate_pixels().any(|(x, _, p)| {
+                    x as f32 > 60. * scale && p[0] > 190 && p[1] > 130 && p[2] < 100
+                })
+            );
+        } else if name == "home" {
+            assert!(near(pixel(&shot, scale, (100., 55.)), [0x33, 0x55, 0x77]));
+            assert!(near(pixel(&shot, scale, (194., 160.)), [0x33, 0xaa, 0xff]));
+            for (top, bottom) in [(102., 124.), (124., 146.), (146., 174.)] {
+                assert!(shot.enumerate_pixels().any(|(x, y, p)| {
+                    (x as f32) < 180. * scale
+                        && (top * scale..bottom * scale).contains(&(y as f32))
+                        && p[0] < 100
+                }));
+            }
+        } else if matches!(name, "rail" | "rail-compact") {
+            let compact = name == "rail-compact";
+            for x in [80., 260.] {
+                assert!(near(pixel(&shot, scale, (x, 45.)), [0x33, 0x55, 0x77]));
+            }
+            let mut titles = [false; 2];
+            let mut second_line = false;
+            let mut subtitle = false;
+            let mut trailing = false;
+            for (x, y, p) in shot.enumerate_pixels() {
+                let x = x as f32 / scale;
+                let y = y as f32 / scale;
+                if y < 90. { continue; }
+                if p[0] < 80 && p[1] < 85 && p[2] < 100 {
+                    assert!(y >= 92. && y < if compact && x < 168. { 130. } else { 112. });
+                    second_line |= y >= 112.;
+                    assert!(x < 168. || (180.0..348.0).contains(&x));
+                    titles[usize::from(x >= 180.)] = true;
+                }
+                if p[0] < 80 && p[1] > 100 && p[1] > p[2] {
+                    assert!(x < 154. && y > if compact { 124. } else { 108. });
+                    subtitle = true;
+                }
+                if near([p[0], p[1], p[2]], [0xee, 0x99, 0]) {
+                    assert!((155.0..169.0).contains(&x) && y > if compact { 124. } else { 108. });
+                    trailing = true;
+                }
+            }
+            assert!(titles == [true; 2] && second_line == compact && subtitle && trailing);
+        } else if name == "finished" {
+            assert!(near(pixel(&shot, scale, (100., 55.)), [0x33, 0x55, 0x77]));
+            for (top, bottom) in [(114., 130.), (131., 147.), (148., 164.)] {
+                assert!(shot.enumerate_pixels().any(|(_, y, p)| {
+                    (top * scale..bottom * scale).contains(&(y as f32)) && p[0] > 125
+                }));
+            }
+        } else if name == "related" {
+            for y in [30., 99.] {
+                assert!(near(pixel(&shot, scale, (52., y)), [0x33, 0x55, 0x77]));
+            }
+            assert!(
+                shot.enumerate_pixels()
+                    .any(|(x, _, p)| x as f32 > 112. * scale && p[0] > 180)
+            );
+        }
+        shot.save(&path).unwrap();
         println!("render: embedding screenshot: {}", path.display());
         cx.update(|cx| window.update(cx, |view, _, _| view.stop()).unwrap());
     }

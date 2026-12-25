@@ -23,6 +23,15 @@ use crate::{surface::Surface, view::NshView};
 pub(crate) struct Views(RefCell<FxHashMap<NodeId, NshView>>);
 
 impl Views {
+    pub(crate) fn named(&self) -> Vec<NshView> {
+        self.0
+            .borrow()
+            .values()
+            .filter(|view| view.state().props.test_id.is_some())
+            .cloned()
+            .collect()
+    }
+
     /// The view of node `id`.
     pub(crate) fn get(&self, id: NodeId) -> Option<NshView> {
         self.0.borrow().get(&id).cloned()
@@ -459,6 +468,9 @@ impl Mounter {
                 if let Some(view) = &self.get(*id) {
                     crate::native::component(surface, view, name);
                 }
+            }
+            MountItem::ComponentLayout { id, unsnapped } => {
+                crate::native::component_layout(surface, *id, *unsnapped);
             }
             MountItem::ComponentProps { id, props } => {
                 if let Some(view) = &self.get(*id) {

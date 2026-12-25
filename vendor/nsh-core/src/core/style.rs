@@ -2,6 +2,54 @@
 
 use super::*;
 
+fn snap_dimensions(layout: &mut taffy::Style, scale: f32) {
+    let snap = |length: f32| crate::element::EngineContext::pixel(length, scale) / scale;
+    for edge in [&mut layout.padding, &mut layout.border] {
+        for value in [
+            &mut edge.left,
+            &mut edge.right,
+            &mut edge.top,
+            &mut edge.bottom,
+        ] {
+            if let taffy::style::ExpandedLengthPercentage::Length(n) = value.expand() {
+                *value = taffy::LengthPercentage::length(snap(n));
+            }
+        }
+    }
+    for value in [&mut layout.gap.width, &mut layout.gap.height] {
+        if let taffy::style::ExpandedLengthPercentage::Length(n) = value.expand() {
+            *value = taffy::LengthPercentage::length(snap(n));
+        }
+    }
+    let auto = |value: &mut taffy::LengthPercentageAuto| {
+        if let taffy::style::ExpandedLengthPercentageAuto::Length(n) = value.expand() {
+            *value = taffy::LengthPercentageAuto::length(snap(n));
+        }
+    };
+    for edge in [&mut layout.margin, &mut layout.inset] {
+        for value in [
+            &mut edge.left,
+            &mut edge.right,
+            &mut edge.top,
+            &mut edge.bottom,
+        ] {
+            auto(value);
+        }
+    }
+    for size in [&mut layout.min_size, &mut layout.max_size] {
+        auto(&mut size.width);
+        auto(&mut size.height);
+    }
+    let dimension = |value: &mut taffy::Dimension| {
+        if let Some(n) = value.into_option() {
+            *value = taffy::Dimension::length(snap(n));
+        }
+    };
+    dimension(&mut layout.size.width);
+    dimension(&mut layout.size.height);
+    dimension(&mut layout.flex_basis);
+}
+
 impl<M: TextEngine> Core<M> {
     /// Pushes the effective taffy style of `key`: the JS style, adjusted
     /// for scroll containers and list cells.
@@ -223,6 +271,9 @@ impl<M: TextEngine> Core<M> {
             has_logical,
             rtl,
         } = record;
+        if let Some(scale) = crate::element::EngineContext::pixel_grid() {
+            snap_dimensions(layout.to_mut(), scale);
+        }
         let hid_before = self.nodes[key as usize]
             .layout
             .is_some_and(|l| self.layout.displays_none(l));

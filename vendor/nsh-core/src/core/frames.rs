@@ -207,6 +207,21 @@ impl<M: TextEngine> Core<M> {
         self.sync_cell_style(key, layout, &unrounded);
         self.sync_focus_ring(key);
         let kind = self.nodes[key as usize].kind;
+        if kind == Kind::Native
+            && self.nodes[key as usize].created
+            && crate::element::EngineContext::pixel_grid().is_some()
+        {
+            let lead = inner.lead(ratio);
+            self.mount.push(MountItem::ComponentLayout {
+                id: self.nodes[key as usize].id,
+                unsnapped: rect(
+                    inner.at.x - lead.x as f32 / ratio.width,
+                    inner.at.y - lead.y as f32 / ratio.height,
+                    unrounded.size.width,
+                    unrounded.size.height,
+                ),
+            });
+        }
         if kind == Kind::Input {
             let content = content_box(&l);
             let node = &mut self.nodes[key as usize];

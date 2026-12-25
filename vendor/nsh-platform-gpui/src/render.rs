@@ -835,6 +835,23 @@ impl Element for SurfaceElement {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = gpui::Style::default();
         style.size.width = gpui::relative(1.0).into();
+        if self.surface.host_font.borrow().is_some() {
+            let surface = self.surface.clone();
+            style.flex_shrink = 0.;
+            let id = window.request_measured_layout(style, move |known, space, window, _| {
+                let width = known.width.unwrap_or_else(|| match space.width {
+                    gpui::AvailableSpace::Definite(width) => width,
+                    _ => px(surface.size().0),
+                });
+                let height = if width > px(0.) {
+                    surface.measure(width.into(), window.scale_factor())
+                } else {
+                    0.
+                };
+                gpui::size(width, px(height))
+            });
+            return (id, ());
+        }
         style.size.height = gpui::relative(1.0).into();
         style.flex_grow = 1.0;
         (window.request_layout(style, [], cx), ())
@@ -877,7 +894,9 @@ impl Element for SurfaceElement {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll);
         // Native components and web views take the input over their boxes.
         surface.main_window.set(Some(window.window_handle()));
-        crate::native::prepaint(surface, window, cx);
+        window.with_text_style(surface.host_style.borrow().clone(), |window| {
+            crate::native::prepaint(surface, window, cx);
+        });
         // Anchored overlays past the surface's edges, in the window.
         crate::beyond::prepaint(surface, bounds, &hitbox, window, cx);
         hitbox
@@ -922,7 +941,8 @@ impl Element for SurfaceElement {
         );
         let drawn = {
             crate::canvas::begin_pass(surface.key());
-            let mut dcx = DrawCx::new(window, cx, bounds, dark);
+            let clip = bounds.intersect(&window.content_mask().bounds);
+            let mut dcx = DrawCx::new(window, cx, clip, dark);
             dcx.skip_beyond = surface.beyond.deferred.get();
             if surface.stats.borrow().is_some() {
                 dcx.measured = Some((0, 0.0));

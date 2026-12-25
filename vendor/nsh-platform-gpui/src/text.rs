@@ -44,8 +44,8 @@ use std::{
 };
 
 use gpui::{
-    Font, FontFeatureTag, FontFeatures, FontId, FontStyle, FontWeight, GlyphId, LineLayout,
-    SharedString, TextRun, TextSystem, WindowTextSystem, px,
+    Font, FontFeatures, FontId, FontStyle, FontWeight, GlyphId, LineLayout, SharedString, TextRun,
+    TextSystem, WindowTextSystem, px,
 };
 use nsh_core::{
     ATTACHMENT_CHAR, Affinity, AttributedText, Bounds, Color, DecorationStyle, EllipsizeMode,
@@ -411,10 +411,91 @@ struct Fonts {
 
 // --- The engine ---------------------------------------------------------------------------
 
+#[derive(Clone, Debug)]
+struct HostLabel {
+    text: SharedString,
+    font: Font,
+    size: gpui::Pixels,
+    height: gpui::Pixels,
+    width: Option<gpui::Pixels>,
+    clamp: Option<usize>,
+}
+
+impl HostLabel {
+    fn run(&self, color: gpui::Hsla) -> TextRun {
+        TextRun {
+            len: self.text.len(),
+            font: self.font.clone(),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }
+    }
+
+    fn lines(
+        &self,
+        system: &WindowTextSystem,
+        color: gpui::Hsla,
+    ) -> Option<impl IntoIterator<Item = gpui::WrappedLine> + use<>> {
+        system
+            .shape_text(
+                self.text.clone(),
+                self.size,
+                &[self.run(color)],
+                self.width,
+                self.clamp,
+            )
+            .ok()
+    }
+
+    fn measure(&self, system: &WindowTextSystem) -> Option<Size<Points>> {
+        let mut measured = gpui::size(px(0.), px(0.));
+        for line in self.lines(system, gpui::black())? {
+            let size = line.size(self.height);
+            measured.width = measured.width.max(size.width).ceil();
+            measured.height += size.height;
+        }
+        Some(Size::new(
+            Points(measured.width.into()),
+            Points(measured.height.into()),
+        ))
+    }
+
+    fn draw(
+        &self,
+        cx: &mut DrawCx<'_>,
+        origin: gpui::Point<gpui::Pixels>,
+        color: gpui::Hsla,
+    ) -> bool {
+        cx.paint(|window, app| {
+            let Some(lines) = self.lines(window.text_system(), color) else {
+                return false;
+            };
+            let mut origin = origin;
+            for line in lines {
+                if let Err(error) = line.paint(
+                    origin,
+                    self.height,
+                    gpui::TextAlign::Left,
+                    None,
+                    window,
+                    app,
+                ) {
+                    log::debug!("text: cannot paint label: {error}");
+                }
+                origin.y += line.size(self.height).height;
+            }
+            true
+        })
+    }
+}
+
 /// The text engine of one surface (engine thread).
 pub(crate) struct GpuiTextEngine {
     system: Arc<TextSystem>,
     shaper: RefCell<WindowTextSystem>,
+    host: Option<(Font, f32)>,
     /// Lines shaped since the shaper was made.
     shaped: Cell<u32>,
     /// The family `fontFamily` unset stands for, as given.
@@ -429,6 +510,7 @@ impl GpuiTextEngine {
         init_thread();
         GpuiTextEngine {
             shaper: RefCell::new(WindowTextSystem::new(system.clone())),
+            host: None,
             system,
             shaped: Cell::new(0),
             ui: family,
@@ -442,6 +524,87 @@ impl GpuiTextEngine {
                 faces: FxHashMap::default(),
             }),
         }
+    }
+
+    pub(crate) fn with_host(mut self, host: Option<(Font, f32)>) -> Self {
+        self.host = host;
+        self
+    }
+
+    fn host_label(&self, p: &Prepared, width: Option<Points>) -> Option<HostLabel> {
+        let (host, _) = self.host.as_ref()?;
+        let t = &p.text;
+        let [span] = t.spans.as_slice() else {
+            return None;
+        };
+        let style = &span.style;
+        if t.max_lines == 0
+            || t.ellipsize != EllipsizeMode::Tail
+            || t.is_selectable()
+            || !t.links.is_empty()
+            || !t.attachments.is_empty()
+            || t.shadow.is_some()
+            || !matches!(t.align, TextAlign::Left | TextAlign::Auto)
+            || t.rtl
+            || p.indent != 0.
+            || style.letter_spacing.0 != 0.
+            || style.hidden
+            || style.baseline_shift.0 != 0.
+            || !style.decoration.is_none()
+            || style.background.is_some()
+            || (t.no_wrap && t.max_lines != 1)
+        {
+            return None;
+        }
+        let (font, size) = p.fonts.first()?;
+        let mut font = font.clone();
+        if style.font_family.is_none() {
+            font.family = host.family.clone();
+            font.fallbacks = host.fallbacks.clone();
+        }
+        let limit = t.max_lines as usize;
+        let width = width.map(|width| px(width.0.max(0.)));
+        let mut label = HostLabel {
+            text: SharedString::from(t.text.clone()),
+            font,
+            size: px(*size),
+            height: px(p.spans.first()?.line_height),
+            width: width.filter(|_| limit > 1),
+            clamp: (limit > 1).then_some(limit),
+        };
+        if let Some(width) = width {
+            let run = label.run(gpui::black());
+            if limit == 1
+                && self
+                    .shaper
+                    .borrow()
+                    .shape_text(
+                        label.text.clone(),
+                        label.size,
+                        std::slice::from_ref(&run),
+                        None,
+                        None,
+                    )
+                    .ok()?
+                    .iter()
+                    .all(|line| line.size(label.height).width <= width)
+            {
+                return Some(label);
+            }
+            label.text = self
+                .system
+                .line_wrapper(label.font.clone(), label.size)
+                .truncate_wrapped_line(
+                    label.text,
+                    width,
+                    limit,
+                    "…",
+                    &[run],
+                    gpui::TruncateFrom::End,
+                )
+                .0;
+        }
+        Some(label)
     }
 
     /// The fonts, current.
@@ -559,14 +722,15 @@ impl GpuiTextEngine {
         let mut features = style
             .font_feature_settings
             .effective(style.font_variant)
-            .filter_map(|(tag, value)| Some((FontFeatureTag::new(tag)?, value)))
+            .filter(|(tag, _)| tag.iter().all(u8::is_ascii_alphanumeric))
+            .map(|(tag, value)| (String::from_iter(tag.map(char::from)), value))
             .peekable();
         let font = Font {
             family,
             features: if features.peek().is_none() {
                 FontFeatures::default()
             } else {
-                FontFeatures::new(features)
+                FontFeatures(Arc::new(features.collect()))
             },
             fallbacks,
             weight: FontWeight(f32::from(style.font_weight)),
@@ -1374,7 +1538,13 @@ impl TextEngine for GpuiTextEngine {
                 end,
                 ascent: m.ascent * size,
                 descent: m.descent * size,
-                line_height: style.line_height.0,
+                line_height: if let Some((_, height)) = &self.host
+                    && style.line_height.0 == 0.
+                {
+                    *height
+                } else {
+                    nsh_core::element::EngineContext::snap_length(style.line_height.0)
+                },
                 size,
                 cap: m.cap * size,
                 x: m.x * size,
@@ -1387,8 +1557,13 @@ impl TextEngine for GpuiTextEngine {
             let size = root_style.font_size.0;
             let m = face.metrics;
             let (ascent, descent) = (m.ascent * size, m.descent * size);
-            if root_style.line_height.0 > 0.0 {
-                let half = (root_style.line_height.0 - ascent - descent) / 2.0;
+            let line_height = if root_style.line_height.0 > 0.0 {
+                nsh_core::element::EngineContext::snap_length(root_style.line_height.0)
+            } else {
+                self.host.as_ref().map_or(0., |(_, height)| *height)
+            };
+            if line_height > 0.0 {
+                let half = (line_height - ascent - descent) / 2.0;
                 let strut = (ascent + half, descent + half);
                 (strut, Some(strut))
             } else {
@@ -1494,6 +1669,11 @@ impl TextEngine for GpuiTextEngine {
     }
 
     fn measure(&self, p: &Prepared, max_width: Option<Points>) -> Size<Points> {
+        if let Some(label) = self.host_label(p, max_width)
+            && let Some(size) = label.measure(&self.shaper.borrow())
+        {
+            return size;
+        }
         let max = match max_width.map(|m| m.0) {
             Some(m) if !p.text.no_wrap => m.max(0.0),
             _ => f32::INFINITY,
@@ -1536,7 +1716,11 @@ impl TextEngine for GpuiTextEngine {
         if max.is_finite() {
             width = width.min(max);
         }
-        Size::new(Points(width.ceil()), Points(height.ceil()))
+        if self.host.is_some() {
+            Size::new(Points(width.ceil()), Points(height))
+        } else {
+            Size::new(Points(width.ceil()), Points(height.ceil()))
+        }
     }
 
     fn first_baseline(&self, p: &Prepared, width: Points) -> Option<Points> {
@@ -1633,6 +1817,7 @@ impl TextEngine for GpuiTextEngine {
             }
         }
         let mut out = GpuiLayout {
+            host: self.host_label(p, Some(size.width)),
             attachments: vec![None; t.attachments.len()],
             ..GpuiLayout::default()
         };
@@ -2190,6 +2375,7 @@ struct Line {
 /// The final layout of a text (plain data, sent to the main thread).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct GpuiLayout {
+    host: Option<HostLabel>,
     lines: Vec<Line>,
     boxes: Vec<CBox>,
     glyphs: Vec<Glyph>,
@@ -2717,6 +2903,20 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
             .color
             .or_else(|| state.live.as_ref()?.text_color())
     });
+    if let Some(host) = &layout.host
+        && cx.unflipped()
+        && !cx.has_clip_polygon()
+        && cx.transform_scale() == 1.
+        && drawn.selection.is_none()
+        && drawn.area_range.is_none()
+        && host.draw(
+            cx,
+            cx.map(ox, oy),
+            cx.color(animated.unwrap_or(style(0).color)),
+        )
+    {
+        return;
+    }
     let mut glyphs = Vec::with_capacity(layout.glyphs.len());
     for g in layout.shown_glyphs(text) {
         let color = if g.emoji {
@@ -4587,7 +4787,10 @@ pub(crate) mod tests {
         if !lists_fonts() {
             return;
         }
-        let data = include_bytes!("../../../../examples/gallery/fonts/Pacifico-Regular.ttf");
+        let data = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../examples/gallery/fonts/Pacifico-Regular.ttf"
+        ));
         let style = ResolvedTextStyle {
             font_family: Some(nsh_core::FontFamily::new("Pacifico")),
             font_size: Points(20.0),
@@ -4621,10 +4824,7 @@ pub(crate) mod tests {
         };
         assert_eq!(
             engine.font(&featured).features.tag_value_list(),
-            &[
-                (FontFeatureTag::expect_valid(*b"ss01"), 3),
-                (FontFeatureTag::expect_valid(*b"tnum"), 0)
-            ]
+            &[("ss01".to_owned(), 3), ("tnum".to_owned(), 0)]
         );
         assert!(engine.font(&style).features.tag_value_list().is_empty());
         // Pacifico is tall: its lines are more than 1.5 ems.

@@ -28,7 +28,8 @@ use std::{
 use crossbeam_channel::{Receiver, Sender};
 use nsh_core::{EventKind, EventPayload, MountBatch, MountItem, NodeId, Points, ROOT_ID, Size};
 use nsh_engine::{
-    AppError, Engine, EngineConfig, EngineControl, Environment, MainThreadTask, MountSink,
+    AppError, Engine, EngineConfig, EngineControl, Environment, LocalEngine, MainThreadTask,
+    MountSink,
 };
 use rustc_hash::FxHashMap;
 
@@ -189,6 +190,10 @@ pub(crate) struct Surface {
     /// The destination of a file dragged in from another application.
     pub(crate) file_drop: crate::file_drop::State,
     engine: RefCell<Option<Engine>>,
+    embedded: RefCell<Option<LocalEngine<GpuiTextEngine>>>,
+    launch: RefCell<Option<EngineConfig>>,
+    scheduled: Cell<bool>,
+    deadline: Cell<Option<std::time::Instant>>,
     control: RefCell<Option<EngineControl>>,
     rx: RefCell<Option<Receiver<Message>>>,
     pending: RefCell<Arc<AtomicBool>>,
@@ -204,6 +209,8 @@ pub(crate) struct Surface {
     /// The GPUI text system (fonts the engine thread shapes with, and the
     /// main thread draws with).
     pub(crate) text_system: RefCell<Option<Arc<gpui::TextSystem>>>,
+    pub(crate) host_font: RefCell<Option<(gpui::Font, f32)>>,
+    pub(crate) host_style: RefCell<Option<gpui::TextStyleRefinement>>,
     /// Where the surface was drawn last, in window coordinates (points):
     /// input arrives in window coordinates.
     pub(crate) origin: Cell<(f32, f32)>,
@@ -338,6 +345,10 @@ impl Surface {
             input: Default::default(),
             file_drop: Default::default(),
             engine: RefCell::new(None),
+            embedded: RefCell::new(None),
+            launch: RefCell::new(None),
+            scheduled: Cell::new(false),
+            deadline: Cell::new(None),
             control: RefCell::new(None),
             rx: RefCell::new(None),
             pending: RefCell::new(Arc::new(AtomicBool::new(false))),
@@ -345,6 +356,8 @@ impl Surface {
             entity: Cell::new(None),
             main_window: Cell::new(None),
             text_system: RefCell::new(None),
+            host_font: RefCell::new(None),
+            host_style: RefCell::new(None),
             origin: Cell::new((0.0, 0.0)),
             invalid: Cell::new(false),
             input_pressed: Cell::new(0),
@@ -454,8 +467,16 @@ impl Surface {
     }
 
     /// Starts `config`'s app, replacing what ran.
-    pub(crate) fn start(self: &Rc<Self>, mut config: EngineConfig) {
+    pub(crate) fn start(self: &Rc<Self>, config: EngineConfig) {
         self.stop();
+        if self.host_font.borrow().is_some() && matches!(config.app, nsh_engine::App::Rust(_)) {
+            self.launch.replace(Some(config));
+            return;
+        }
+        self.start_engine(config);
+    }
+
+    fn start_engine(self: &Rc<Self>, mut config: EngineConfig) {
         *self.access.borrow_mut() = Arc::new(match &config.app {
             nsh_engine::App::Js(bundle) => bundle.policy.access(),
             nsh_engine::App::Rust(_) => nsh_engine::Policy::default().access(),
@@ -481,11 +502,30 @@ impl Surface {
             log::error!("cannot start the engine: the surface is not in a GPUI app yet");
             return;
         };
-        let family: Arc<str> = Arc::from(&*crate::text::ui_family_for(&text_system));
+        let host = self.host_font.borrow().clone();
+        let family: Arc<str> = match &host {
+            Some((font, _)) => Arc::from(font.family.as_ref()),
+            None => Arc::from(&*crate::text::ui_family_for(&text_system)),
+        };
         let tokens = self.host_tokens();
+        if host.is_some() && matches!(config.app, nsh_engine::App::Rust(_)) {
+            let text = GpuiTextEngine::new(text_system, family).with_host(host);
+            if let Some(mut engine) = LocalEngine::start_with(config, text, sink, |control| {
+                if tokens.is_some() {
+                    control.set_tokens(tokens);
+                }
+            }) {
+                let key = self.key;
+                let generation = self.generation();
+                engine.set_wake(Arc::new(move || Self::wake(key, generation)));
+                self.control.replace(Some(engine.control()));
+                self.embedded.replace(Some(engine));
+            }
+            return;
+        }
         match Engine::start_with(
             config,
-            move || GpuiTextEngine::new(text_system, family),
+            move || GpuiTextEngine::new(text_system, family).with_host(host),
             sink,
             |control| {
                 if tokens.is_some() {
@@ -515,6 +555,10 @@ impl Surface {
     /// Stops the app and removes its views.
     pub(crate) fn stop(&self) {
         self.generation.set(self.generation.get() + 1);
+        self.scheduled.set(false);
+        self.deadline.set(None);
+        self.launch.take();
+        self.embedded.take();
         // Dropping the engine joins its thread.
         self.control.borrow_mut().take();
         self.engine.borrow_mut().take();
@@ -581,7 +625,59 @@ impl Surface {
     pub(crate) fn control(&self, f: impl FnOnce(&EngineControl)) {
         if let Some(control) = &*self.control.borrow() {
             f(control);
+            if self.embedded.borrow().is_some() && !self.scheduled.replace(true) {
+                Self::wake(self.key, self.generation());
+            }
         }
+    }
+
+    pub(crate) fn wake(key: u64, generation: u64) {
+        crate::rt::invoke(move || {
+            if let Some(surface) = Self::by_key(key)
+                && surface.generation() == generation
+            {
+                surface.pump();
+            }
+        });
+    }
+
+    fn pump(self: &Rc<Self>) {
+        self.scheduled.set(false);
+        let due = self
+            .embedded
+            .borrow_mut()
+            .as_mut()
+            .and_then(LocalEngine::pump);
+        if self.deadline.replace(due) != due
+            && let Some(due) = due
+        {
+            let target = Rc::downgrade(self);
+            let delay = due.saturating_duration_since(std::time::Instant::now());
+            crate::rt::after_ms(delay.as_millis() as u64 + 1, move || {
+                if let Some(surface) = target.upgrade()
+                    && surface.deadline.get() == Some(due)
+                {
+                    surface.deadline.set(None);
+                    surface.pump();
+                }
+            });
+        }
+        self.drain();
+    }
+
+    pub(crate) fn measure(self: &Rc<Self>, width: f32, scale: f32) -> f32 {
+        let height = self
+            .content_height
+            .get()
+            .map_or(1., |height| height.0.max(1.));
+        self.resized(width, height, scale);
+        if let Some(config) = self.launch.take() {
+            self.start_engine(config);
+            self.pump();
+        } else if self.scheduled.get() {
+            self.pump();
+        }
+        self.content_height.get().map_or(height, |value| value.0)
     }
 
     /// Sends an event to JS.

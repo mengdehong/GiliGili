@@ -1355,6 +1355,9 @@ mod press_point {
                     .h(px(40.0))
                     // Leaves the field reporting focused.
                     .focusable(false)
+                    .on_wheel(move |e: &WheelEvent| {
+                        report.set(format!("wheel {} {}", e.delta.xy().1, e.delta.precise()));
+                    })
                     .on(EventKind::Press, move |p: &EventPayload| {
                         let EventPayload::Press(e) = p else {
                             report.set("no position".into());
@@ -1632,6 +1635,53 @@ fn presses_carry_where_the_pointer_was(cx: &mut TestAppContext) {
         gpui::Modifiers::default(),
     );
     wait_for(&view, cx, "at 10 12 in 18 20");
+    use gpui::{InputEvent, ScrollDelta, ScrollSource, TouchPhase, point, px};
+    let position = point(px(28.), px(24.));
+    for phase in [TouchPhase::Started, TouchPhase::Ended] {
+        cx.update(|window, cx| {
+            let touch = gpui::TouchEvent {
+                id: gpui::TouchId(1),
+                phase,
+                position,
+                ..Default::default()
+            };
+            window.dispatch_event(touch.to_platform_input(), cx);
+        });
+    }
+    wait_for(&view, cx, "at 20 16 in 28 24");
+    for (source, delta, expected) in [
+        (
+            ScrollSource::Wheel,
+            ScrollDelta::Lines(point(0., -3.)),
+            "wheel 3 false",
+        ),
+        (
+            ScrollSource::Trackpad,
+            ScrollDelta::Pixels(point(px(0.), px(-9.))),
+            "wheel 9 true",
+        ),
+        (
+            ScrollSource::TrackpadMomentum,
+            ScrollDelta::Pixels(point(px(0.), px(-4.))),
+            "wheel 4 true",
+        ),
+        (
+            ScrollSource::Touch,
+            ScrollDelta::Pixels(point(px(0.), px(-5.))),
+            "wheel 5 true",
+        ),
+    ] {
+        cx.update(|window, cx| {
+            let scroll = gpui::ScrollEvent {
+                position,
+                delta,
+                source,
+                ..Default::default()
+            };
+            window.dispatch_event(scroll.to_platform_input(), cx);
+        });
+        wait_for(&view, cx, expected);
+    }
 }
 
 /// Runs the window until the engine has run everything sent to it so far

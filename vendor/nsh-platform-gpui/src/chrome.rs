@@ -1727,6 +1727,7 @@ fn native_items(
                 name: label.clone().into(),
                 items: native_items(surface, items, entries, bindings, cx),
                 disabled: !enabled,
+                window_menu: false,
             }),
         })
         .collect()
@@ -1789,6 +1790,7 @@ fn set_native_menus(surface: &Surface, cx: &mut App) {
                 name: label.clone().into(),
                 items: native_items(surface.key(), items, &mut entries, &mut bindings, cx),
                 disabled: !enabled,
+                window_menu: false,
             }),
             _ => None,
         })

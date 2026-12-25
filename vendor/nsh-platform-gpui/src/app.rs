@@ -368,6 +368,7 @@ pub enum CloseRequest {
 /// ```
 pub struct AppView {
     surface: Rc<Surface>,
+    fit_height: bool,
     focus: FocusHandle,
     options: RefCell<AppOptions>,
     /// Tab into the view from the host's widgets ([`AppView::tab_entered`]).
@@ -432,6 +433,7 @@ impl AppView {
         .detach();
         AppView {
             surface,
+            fit_height: false,
             focus: cx.focus_handle().tab_stop(true),
             options: RefCell::new(options),
             tabbed: std::cell::Cell::new(false),
@@ -440,6 +442,40 @@ impl AppView {
             #[cfg(feature = "dev")]
             dev: RefCell::new(None),
         }
+    }
+
+    #[expect(missing_docs)]
+    pub fn fit_content_height(mut self, window: &Window) -> Self {
+        self.fit_height = true;
+        self.focus = self.focus.clone().tab_stop(false);
+        let options = self.options.get_mut();
+        options.context = options
+            .context
+            .clone()
+            .with_pixel_grid(window.scale_factor());
+        let text = window.text_style();
+        let font = text.font();
+        let height = window.pixel_snap(
+            text.line_height
+                .to_pixels(text.font_size, window.rem_size()),
+        );
+        self.surface
+            .host_style
+            .replace(Some(gpui::TextStyleRefinement {
+                font_family: Some(text.font_family),
+                font_weight: Some(text.font_weight),
+                font_features: Some(text.font_features),
+                font_fallbacks: text.font_fallbacks,
+                font_style: Some(text.font_style),
+                font_size: Some(text.font_size),
+                line_height: Some(text.line_height),
+                color: Some(text.color),
+                ..Default::default()
+            }));
+        self.surface
+            .host_font
+            .replace(Some((font, f32::from(height))));
+        self
     }
 
     /// Runs `app`, replacing what ran.
@@ -725,6 +761,18 @@ impl AppView {
         self.surface.content_height.get()
     }
 
+    #[expect(missing_docs)]
+    pub fn visit_element_bounds(&self, mut visit: impl FnMut(&str, gpui::Bounds<gpui::Pixels>)) {
+        let named = self.surface.mounter.borrow().views.named();
+        for view in named {
+            if let Some(bounds) = crate::native::geometry(&self.surface, &view)
+                && let Some(name) = view.state().props.test_id.as_deref()
+            {
+                visit(name, bounds.document);
+            }
+        }
+    }
+
     pub(crate) fn surface(&self) -> &Rc<Surface> {
         &self.surface
     }
@@ -795,6 +843,19 @@ impl AppView {
     }
 
     fn tab(&self, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabbed.set(true);
+        if self.fit_height
+            && !self.focus.is_focused(window)
+            && crate::native::focused_component(&self.surface)
+                .is_some_and(|id| !crate::native::focusable(&self.surface, id))
+        {
+            if shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            return;
+        }
         let event = crate::input::KeyEvent {
             vk: crate::keys::VK_TAB,
             down: true,
@@ -804,7 +865,6 @@ impl AppView {
                 ..Default::default()
             },
         };
-        self.tabbed.set(true);
         if !crate::input::key(&self.surface, event) {
             // Past the last stop (the first with Shift): on to the window's
             // next tab stop outside the view, or around again when there is
@@ -1011,7 +1071,9 @@ impl Render for AppView {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_prev))
-            .size_full()
+            .w_full()
+            .when(!self.fit_height, |frame| frame.h_full())
+            .when(self.fit_height, |frame| frame.flex_none())
             .child(content)
             // While something is dragged, a layer over the surface follows
             // and takes files from other applications: the surface's hitbox
