@@ -25,7 +25,7 @@ pub(in crate::features::feed) fn active(ctx: UiContext, route: &Browse) -> bool 
 
 pub(in crate::features::feed) fn width(ctx: UiContext) -> f32 {
     let available = ctx.content_width() - ctx.rail_width();
-    ui_nsh_widgets::favorites::sidebar_width(available, 1.)
+    ui_nsh_widgets::favorites::sidebar_width(available)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -711,7 +711,6 @@ impl Directory {
                                 ui_nsh_widgets::favorites::heading(
                                     title.clone(),
                                     count.filter(|_| available >= 640.),
-                                    1.,
                                 )
                                 .max_w(px(((available - 530.) * 0.7).clamp(104., 300.))),
                             )

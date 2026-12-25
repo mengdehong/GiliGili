@@ -1,27 +1,19 @@
-use super::{favorites::*, library_list::Batch, mine::*, relations::*, tokens::ControlStyle};
+use super::{favorites::*, mine::*, tokens::ControlStyle};
 use nsh_core::{
     ApproxTextEngine, Core, EventKind, EventPayload, MountItem, element::Root, prelude::*,
 };
 
 #[test]
 fn directory_preserves_room_for_detail_and_batch_respects_ownership() {
-    assert_eq!(sidebar_width(639., 1.), 0.);
-    assert_eq!(sidebar_width(1280., 2.), 336.);
-    assert_eq!(sidebar_width(1500., 1.), 228.);
+    assert_eq!(sidebar_width(639.), 0.);
+    assert_eq!(sidebar_width(640.), 168.);
+    assert_eq!(sidebar_width(1500.), 228.);
     assert_eq!(batch_actions(false, true), [BatchAction::Copy]);
     assert_eq!(batch_actions(true, false), [BatchAction::Remove]);
     assert_eq!(
         batch_actions(true, true),
         [BatchAction::Copy, BatchAction::Move, BatchAction::Remove]
     );
-}
-
-#[test]
-fn relation_filters_and_account_actions_match_visible_scope() {
-    assert_eq!(Filter::Fans(false).labels(), ["全部", "互相关注"]);
-    assert_eq!(Filter::Following(true).labels(), ["最近关注", "最常访问"]);
-    assert_eq!(ConnectionAction::Group.label(), "设置分组");
-    assert_eq!(ConnectionAction::Unblock.label(), "解除拉黑");
 }
 
 #[test]
@@ -63,50 +55,10 @@ fn Panels() -> impl IntoElement {
                 FolderAction::Save => result.set("saved".into()),
             },
         ))
-        .child(batch_bar(
-            ctx,
-            Batch {
-                loaded: 3,
-                selected: 1,
-                busy: false,
-            },
-            true,
-            view(),
-            move |action| {
-                if action == crate::favorites::Selection::Remove {
-                    result.set("remove".into())
-                }
-            },
-        ))
-        .child(connection_tabs(
-            ctx,
-            false,
-            [None, None],
-            false,
-            move |fans| {
-                if fans {
-                    result.set("fans".into())
-                }
-            },
-        ))
-        .child(blacklist_tabs(ctx, BlacklistTab::Local, move |tab| {
-            if tab == BlacklistTab::Search {
-                result.set("search".into())
-            }
-        }))
-        .child(
-            ReviewRow {
-                author: "影评人".into(),
-                stars: Some(4),
-                content: "推荐".into(),
-                ..Default::default()
-            }
-            .render(1.),
-        )
         .child(text(move || result.get()))
 }
 #[test]
-fn folder_selection_privacy_batch_tabs_and_reviews() -> Result<(), &'static str> {
+fn folder_selection_and_privacy() -> Result<(), &'static str> {
     let mut core = Core::new(
         ApproxTextEngine,
         Size {
@@ -130,12 +82,6 @@ fn folder_selection_privacy_batch_tabs_and_reviews() -> Result<(), &'static str>
             })
             .ok_or("missing control")
     };
-    assert!(
-        frame
-            .items
-            .iter()
-            .any(|item| matches!(item,MountItem::Text{text,..} if text.text=="★★★★☆"))
-    );
     let mut press = |label: &str| -> Result<_, &'static str> {
         core.component_event(find(label)?, EventKind::Press, &EventPayload::None);
         core.commit().ok_or("missing action")
@@ -144,20 +90,12 @@ fn folder_selection_privacy_batch_tabs_and_reviews() -> Result<(), &'static str>
         |item| matches!(item,MountItem::ViewProps{props,..} if props.accessibility.state.selected)
     ));
     press("公开收藏夹")?;
-    for (label, expected) in [
-        ("保存", "saved"),
-        ("移除", "remove"),
-        ("粉丝", "fans"),
-        ("仅搜索", "search"),
-    ] {
-        assert!(
-            press(label)?
-                .items
-                .iter()
-                .any(|item| matches!(item,MountItem::Text{text,..} if text.text==expected)),
-            "{label}"
-        );
-    }
+    assert!(
+        press("保存")?
+            .items
+            .iter()
+            .any(|item| matches!(item,MountItem::Text{text,..} if text.text=="saved"))
+    );
     Ok(())
 }
 
@@ -176,66 +114,4 @@ fn preview_focus_tracks_folder_and_creator_identity() {
         ]
     );
     assert_ne!(Entry::Folder(id).id(), Entry::Creator(id).id());
-}
-
-#[component]
-fn TaskFixture() -> impl IntoElement {
-    let mut item = TaskItem::default();
-    item.row.title = "第一集".into();
-    let rows = signal(vec![(73, item)]);
-    let answer = signal(String::new());
-    view()
-        .size_full()
-        .child(text(move || answer.get()))
-        .child(download_tasks(
-            computed(ControlStyle::default),
-            rows,
-            signal(0),
-            |n| n.to_string(),
-            move |id, event| {
-                if event == TaskAction::Activate {
-                    answer.set(format!("继续 {id}"));
-                    rows.update(|items| items[0].1.selected = Some(false));
-                } else if event == TaskAction::Toggle {
-                    answer.set(format!("选中 {id}"));
-                }
-            },
-        ))
-}
-
-#[test]
-fn queue_row_dispatches_the_same_key_in_batch_mode() -> Result<(), &'static str> {
-    let mut core = Core::new(
-        ApproxTextEngine,
-        Size {
-            width: px(760.),
-            height: px(520.),
-        },
-    );
-    core.mount_root(&Root::of::<TaskFixture>());
-    let mut frame = core.commit().ok_or("initial")?;
-    for (name, expected) in [("download-0", "继续 73"), ("☐ 第一集", "选中 73")] {
-        let id = frame
-            .items
-            .iter()
-            .find_map(|item| match item {
-                MountItem::ViewProps { id, props }
-                    if props.test_id.as_deref() == Some(name)
-                        || props.accessibility.label.as_deref() == Some(name) =>
-                {
-                    Some(*id)
-                }
-                _ => None,
-            })
-            .ok_or("queue button")?;
-        core.component_event(id, EventKind::Press, &EventPayload::None);
-        frame = core.commit().ok_or("activate")?;
-        assert!(
-            frame
-                .items
-                .iter()
-                .any(|item| matches!(item,MountItem::Text{text,..} if text.text==expected))
-        );
-    }
-    Ok(())
 }

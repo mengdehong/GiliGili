@@ -12,8 +12,5 @@ expect_used = "deny"
 panic = "deny"
 unwrap_used = "deny"
 
-[features]
-inline = []
-
 [dependencies]
 nsh-core = "=0.11.0"

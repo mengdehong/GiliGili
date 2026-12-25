@@ -1,14 +1,11 @@
 use crate::{
     controls::{self, ButtonVariant, button},
+    sheet,
     tabs::{ScrollableTabs, TabItem},
     tokens::{self, ControlContext, ControlLayout},
 };
 use nsh_core::prelude::*;
 
-mod editor;
-pub use editor::*;
-mod panel;
-pub use panel::*;
 mod form;
 pub use form::*;
 mod preview;
@@ -41,74 +38,6 @@ pub fn neighbor<T: Copy + Eq>(items: &[T], current: T, key: &str) -> Option<T> {
 pub struct Tab {
     pub id: &'static str,
     pub label: &'static str,
-}
-
-pub fn navigation(
-    items: Vec<Tab>,
-    selected: impl Fn() -> usize + Copy + 'static,
-    choose: impl Fn(usize) + Copy + 'static,
-) -> View {
-    let count = items.len();
-    let cursor = stored(selected());
-    effect(move || {
-        cursor.replace(selected());
-    });
-    let activate = move |i| {
-        cursor.replace(i);
-        choose(i);
-    };
-    view()
-        .w_full()
-        .flex_row()
-        .gap(px(18.))
-        .border_b_1()
-        .border_color(tokens::BORDER)
-        .focusable(true)
-        .on_key_down(move |event: &KeyEvent| {
-            let next = match event.key.as_str() {
-                "ArrowRight" => destination(cursor.get(), 1, count),
-                "ArrowLeft" => destination(cursor.get(), -1, count),
-                "Home" if count > 0 => Some(0),
-                "End" => count.checked_sub(1),
-                _ => None,
-            };
-            if let Some(next) = next {
-                activate(next);
-            }
-        })
-        .children(items.into_iter().enumerate().map(move |(i, tab)| {
-            let active = move || selected() == i;
-            view()
-                .h(px(31.))
-                .justify_center()
-                .role(AccessibilityRole::Tab)
-                .test_id(tab.id)
-                .label(tab.label)
-                .accessibility_state(move || controls::selection(active()))
-                .on_press(move || activate(i))
-                .hover(|s| s.bg(tokens::HOVER))
-                .focus_visible(|s| s.bg(tokens::SELECTION))
-                .child(
-                    text(tab.label)
-                        .font_weight(FontWeight::BOLD)
-                        .text_size(px(16.))
-                        .text_color(move || {
-                            if active() {
-                                tokens::ACCENT
-                            } else {
-                                tokens::MUTED
-                            }
-                            .rgba()
-                        }),
-                )
-                .child(view().absolute().bottom_0().w_full().h(px(2.)).bg(move || {
-                    if active() {
-                        tokens::ACCENT.rgba()
-                    } else {
-                        tokens::transparent()
-                    }
-                }))
-        }))
 }
 
 pub fn categories(
@@ -369,4 +298,39 @@ pub fn diagnostics(
                     ),
             )
         }))
+}
+
+pub fn choice_list(
+    ctx: Memo<impl ControlContext>,
+    labels: Stored<Vec<String>>,
+    selected: usize,
+    cursor: Signal<usize>,
+    enabled: impl Fn() -> bool + Copy + 'static,
+    choose: impl Fn(usize) + Copy + 'static,
+    decorate: impl Fn(Position, View) -> View + 'static,
+) -> List {
+    let count = labels.with(|labels| labels.len());
+    let height = move || px(ctx.get().controls().sheet_row_height);
+    list(count, move |pos| {
+        let row = sheet::option_row(
+            ctx,
+            None,
+            move || labels.with(|l| l.get(pos.index()).cloned().unwrap_or_default()),
+            "",
+            move || cursor.get() == pos.index(),
+            move || selected == pos.index(),
+            false,
+            enabled,
+            move || {
+                if enabled() && pos.index() < count {
+                    choose(pos.index());
+                }
+            },
+        )
+        .h(height);
+        decorate(pos, row)
+    })
+    .flex_1()
+    .initial_scroll_index(cursor.get_untracked())
+    .estimated_item_size(height)
 }

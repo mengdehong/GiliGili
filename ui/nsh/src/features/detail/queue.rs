@@ -168,7 +168,7 @@ impl Details {
                                 duration: v.duration().map(|t| clock(t.as_secs())),
                                 ..Default::default()
                             }
-                            .render(1.),
+                            .render(),
                         )
                     }))
                 })

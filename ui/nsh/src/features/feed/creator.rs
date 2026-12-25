@@ -331,13 +331,8 @@ impl Header {
                             name,
                             avatar: profile.avatar,
                             level: profile.level,
-                            ..Default::default()
                         }
-                        .view(
-                            1.,
-                            label(format!("UID {uid}"), 12., white),
-                            None::<View>,
-                        );
+                        .view(label(format!("UID {uid}"), 12., white));
                         let metrics = view()
                             .flex_row()
                             .items_center()
@@ -350,9 +345,8 @@ impl Header {
                                     && browser.main_uid() != Some(uid)
                                     && ctx.get().content_width() - ctx.get().rail_width() >= 650.)
                                     .then(|| {
-                                        ui_nsh_widgets::space::Action::Whisper.view(
+                                        ui_nsh_widgets::space::whisper_button(
                                             ctx,
-                                            false,
                                             || false,
                                             move || {
                                                 browser.shell.note_touch_input();

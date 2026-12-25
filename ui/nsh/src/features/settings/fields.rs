@@ -1105,7 +1105,6 @@ impl Editor {
             move || self.shell.preferences.with(|p| setting.field(p).selected()),
             move || self.shell.preferences.with(|p| setting.value(p)),
             move || !self.busy.get(),
-            |_| {},
             move |i| {
                 self.focus_item(setting);
                 if self

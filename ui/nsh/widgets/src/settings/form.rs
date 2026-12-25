@@ -214,7 +214,6 @@ pub(super) fn slider_index(fraction: f32, count: usize) -> usize {
     (fraction.clamp(0., 1.) * count.saturating_sub(1) as f32).round() as usize
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn slider(
     title: &'static str,
     labels: Vec<String>,
@@ -222,7 +221,6 @@ pub fn slider(
     selected: impl Fn() -> usize + Copy + 'static,
     saved: impl Fn() -> String + Copy + 'static,
     enabled: impl Fn() -> bool + Copy + 'static,
-    preview: impl Fn(Option<usize>) + Copy + 'static,
     commit: impl Fn(usize) + Copy + 'static,
 ) -> View {
     let count = labels.len();
@@ -237,7 +235,6 @@ pub fn slider(
             let index = slider_index(event.location.x.0 / width.get(), count);
             if draft.get_untracked() != Some(index) {
                 draft.set(Some(index));
-                preview(Some(index));
             }
         }
     };
@@ -254,7 +251,6 @@ pub fn slider(
             if save && enabled() {
                 commit(index);
             }
-            preview(None);
         }
     };
     view()
@@ -340,69 +336,4 @@ pub fn slider(
             .text_size(px(13.))
             .text_color(tokens::INK),
         )
-}
-
-#[derive(Clone, PartialEq)]
-pub struct Range {
-    pub title: &'static str,
-    pub values: Vec<String>,
-    pub selected: usize,
-    pub reset: Option<usize>,
-    pub stacked: bool,
-}
-
-impl Range {
-    pub fn view(
-        self,
-        ctx: Memo<impl ControlContext>,
-        selected: impl Fn() -> usize + Copy + 'static,
-        preview: impl Fn(Option<usize>) + Copy + 'static,
-        commit: impl Fn(usize) + Copy + 'static,
-    ) -> View {
-        let Self {
-            title,
-            values,
-            reset,
-            stacked,
-            ..
-        } = self;
-        let saved = stored(values.clone());
-        let range = slider(
-            title,
-            values,
-            stacked,
-            selected,
-            move || saved.with(|labels| labels.get(selected()).cloned().unwrap_or_default()),
-            || true,
-            preview,
-            commit,
-        );
-        let controls = view()
-            .flex_row()
-            .items_center()
-            .gap(px(6.))
-            .when(stacked, |v| v.flex_1())
-            .child(
-                view()
-                    .when(stacked, |v| v.flex_1())
-                    .child(range.when(!stacked && reset.is_some(), |v| v.w(px(266.)))),
-            )
-            .children(reset.map(|reset| {
-                controls::render_icon_button(
-                    ctx,
-                    crate::icons::REFRESH,
-                    "恢复默认",
-                    Some(24.),
-                    || false,
-                    || false,
-                    move || selected() != reset,
-                    move || commit(reset),
-                )
-                .label(format!("恢复默认{title}"))
-                .focusable(true)
-            }));
-        controls::control_row(ctx, None, title, None, controls, || false, stacked)
-            .px(px(14.))
-            .py(px(3.))
-    }
 }

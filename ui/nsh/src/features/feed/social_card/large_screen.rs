@@ -13,11 +13,8 @@ pub(super) fn post(
         id,
         d::Layout {
             width,
-            mode: d::Mode::Standard,
             horizontal: true,
             font: scale.body,
-            detail: false,
-            selectable: false,
         },
         activate,
     )

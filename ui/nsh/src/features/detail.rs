@@ -2555,7 +2555,7 @@ impl Details {
                         },
                         ..Default::default()
                     }
-                    .render(1.),
+                    .render(),
                 )
             }))
         })
@@ -2636,7 +2636,7 @@ impl Details {
                 dynamic(move || {
                     let tags = panel.tags.get();
                     (!tags.is_empty()).then(|| {
-                        widgets::tags(tags, Vec::new(), font / 14., move |index| {
+                        widgets::tags(tags, font / 14., move |index| {
                             if let Some(term) =
                                 panel.tags.with_untracked(|tags| tags.get(index).cloned())
                             {

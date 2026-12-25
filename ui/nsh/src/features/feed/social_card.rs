@@ -153,17 +153,14 @@ fn model(post: &PostPreview) -> d::Card<Action> {
     });
     let mut card = d::Card {
         byline,
-        topic: None,
         author,
         title: String::new(),
         runs: vec![],
         media: vec![],
         pictures: vec![],
-        expand: None,
         open: None,
         original: None,
         actions: vec![],
-        menu: vec![],
     };
     if let Some(reason) = &post.folded {
         card.runs.push(Run::Plain(reason.clone()));

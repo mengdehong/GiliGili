@@ -29,7 +29,6 @@ fn DetailFixture() -> impl IntoElement {
             ],
             vec![],
             false,
-            1.,
         ))
         .children(
             ["分 P", "合集", "分集"]
@@ -45,37 +44,21 @@ fn DetailFixture() -> impl IntoElement {
                     .child(
                         Episode {
                             title: title.into(),
-                            badge: (index == 2).then(|| "VIP".into()),
+                            duration: (index == 2).then(|| "01:30".into()),
                             ..Default::default()
                         }
-                        .render(1.),
+                        .render(),
                     )
                 }),
-        )
-        .child(
-            ChoicePanel {
-                title: "走哪边？".into(),
-                retry: Some(7),
-                error: Some("请求失败".into()),
-                choices: vec![(7, "左".into()), (12, "右".into())],
-            }
-            .controls(
-                computed(crate::tokens::ControlStyle::default),
-                signal(Some(3)),
-                move |i| result.set(i.to_string()),
-            ),
         )
         .child(staff_strip(
             [("制作人".into(), true), ("无主页".into(), false)],
             1.,
             move |i| result.set(format!("staff-{i}")),
         ))
-        .child(tags(
-            vec!["音乐".into(), "演出".into()],
-            Vec::new(),
-            1.,
-            move |i| result.set(format!("tag-{i}")),
-        ))
+        .child(tags(vec!["音乐".into(), "演出".into()], 1., move |i| {
+            result.set(format!("tag-{i}"))
+        }))
         .child(text(move || result.get()))
         .child(text(move || format!("episode-{}", selected.get())))
 }
@@ -158,40 +141,17 @@ fn reactions_distinguish_click_hold_and_coin_quota() -> Result<(), &'static str>
 }
 
 #[test]
-fn episode_sources_and_sparse_choice_indices_keep_identity() -> Result<(), &'static str> {
+fn episode_sources_keep_identity() -> Result<(), &'static str> {
     let (mut core, batch) = mount()?;
-    assert!(shows(&batch, "VIP") && shows(&batch, "剩余 3 秒"));
+    assert!(shows(&batch, "01:30"));
     for (label, out) in [
         ("合集", "episode-1"),
         ("分集", "episode-2"),
         ("分 P", "episode-0"),
-        ("重试", "7"),
-        ("右", "12"),
-        ("左", "7"),
     ] {
         assert!(shows(&press(&mut core, &batch, label)?, out));
     }
     Ok(())
-}
-
-#[test]
-fn sidebar_only_collapses_on_reselect_when_allowed() {
-    assert_eq!(select_tab(Some(2), 2, true), None);
-    assert_eq!(select_tab(Some(2), 1, true), Some(1));
-    assert_eq!(select_tab(Some(2), 2, false), Some(2));
-}
-
-#[test]
-fn holds_leave_a_cancel_interval_before_triple() {
-    use std::time::Duration;
-    for (millis, action) in [
-        (299, Release::Like),
-        (300, Release::Cancel),
-        (1099, Release::Cancel),
-        (1100, Release::Triple),
-    ] {
-        assert_eq!(release_for(Duration::from_millis(millis)), action);
-    }
 }
 
 #[test]

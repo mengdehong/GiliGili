@@ -1,6 +1,6 @@
 use crate::{
     comments::*,
-    composer, emote_picker,
+    composer,
     rich_text::{self, Run},
     tokens::ControlStyle,
 };
@@ -31,10 +31,10 @@ fn attachments_fit_without_dividing_by_zero() {
 
 #[test]
 fn composer_rejects_stale_or_empty_submissions() {
-    assert!(!composer::can_send(" ", false, false));
-    assert!(composer::can_send("", true, false));
-    assert!(!composer::can_send("hello", false, true));
-    assert!(!composer::can_send(&"字".repeat(1001), false, false));
+    assert!(!composer::can_send(" ", false));
+    assert!(composer::can_send("hello", false));
+    assert!(!composer::can_send("hello", true));
+    assert!(!composer::can_send(&"字".repeat(1001), false));
     assert_eq!(composer::reply_address(Some((7, 9)), Some(7)), Some((7, 9)));
     assert_eq!(composer::reply_address(None, Some(7)), Some((7, 7)));
     assert_eq!(composer::reply_address(None, None::<u32>), None);
@@ -77,24 +77,8 @@ fn Fixture() -> impl IntoElement {
             move |e| match e {
                 composer::Event::CancelReply => target.set(None),
                 composer::Event::Submit(value) => event.set(value),
-                _ => {}
+                composer::Event::Change => {}
             },
-        ))
-        .child(emote_picker::picker(
-            &[
-                emote_picker::Pack {
-                    name: "默认".into(),
-                    cover: None,
-                },
-                emote_picker::Pack {
-                    name: "其他".into(),
-                    cover: None,
-                },
-            ],
-            0,
-            vec![emote_picker::Choice::Text("^_^".into())],
-            false,
-            move |selection| event.set(format!("{selection:?}")),
         ))
 }
 
@@ -115,7 +99,7 @@ fn control(batch: &MountBatch, name: &str) -> Result<u32, String> {
 }
 
 #[test]
-fn rich_body_actions_previews_draft_and_picker_are_interactive() -> Result<(), String> {
+fn rich_body_actions_previews_and_draft_are_interactive() -> Result<(), String> {
     let mut core = Core::new(
         ApproxTextEngine,
         Size {
@@ -180,12 +164,7 @@ fn rich_body_actions_previews_draft_and_picker_are_interactive() -> Result<(), S
             .ok_or("frame")
     };
     assert!(frame(like)?.size.height.0 > 0. && frame(replies)?.size.width.0 < 320.);
-    for (name, result) in [
-        ("comment-like-7", "Like"),
-        ("comment-thread-7", "Thread"),
-        ("其他", "Pack(1)"),
-        ("^_^", "Item(0)"),
-    ] {
+    for (name, result) in [("comment-like-7", "Like"), ("comment-thread-7", "Thread")] {
         core.component_event(
             control(&batch, name)?,
             EventKind::Press,

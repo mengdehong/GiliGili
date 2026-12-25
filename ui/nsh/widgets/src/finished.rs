@@ -56,17 +56,6 @@ impl FinishedPanel {
         ..rgb(0xffffff)
     };
 
-    pub fn desktop_colors() -> [Rgba; 6] {
-        [
-            Self::OVERLAY,
-            Self::FILL,
-            Self::HOVER,
-            Self::BORDER,
-            Self::HOVER_BORDER,
-            Self::FOCUS_BORDER,
-        ]
-    }
-
     pub fn desktop(metrics: FinishedMetrics) -> Self {
         Self::Desktop(metrics)
     }

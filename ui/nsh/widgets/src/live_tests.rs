@@ -63,13 +63,12 @@ fn feed_preserves_badges_and_emotes_while_paused() {
     let row = Message {
         key: 1,
         author: "小明".into(),
-        badges: vec![Badge::Medal("星 3".into(), true), Badge::Admin],
+        medal: Some("星 3".into()),
         parts: vec![Run::Emote {
             label: "[花]".into(),
             source: "flower".into(),
             large: false,
         }],
-        ..Default::default()
     };
     let mut tail = Tail::default();
     let old = vec![std::sync::Arc::new(row)];
@@ -79,11 +78,11 @@ fn feed_preserves_badges_and_emotes_while_paused() {
     })];
     tail.scroll(&old, 80.);
     tail.scroll(&new, 60.);
-    let rows = tail.visible(&new);
-    assert_eq!(rows[0].badges[0].label(), "星 3");
+    let rows = tail.visible(|| new.clone());
+    assert_eq!(rows[0].medal.as_deref(), Some("星 3"));
     assert_eq!(rows[0].parts[0].label(), "[花]");
     tail.latest();
-    assert_eq!(tail.visible(&new)[0].key, 2);
+    assert_eq!(tail.visible(|| new.clone())[0].key, 2);
     tail.scroll(&new, 20.);
     tail.scroll(&new, 1.);
     assert!(!tail.paused());
@@ -140,7 +139,7 @@ fn ChatFixture() -> impl IntoElement {
         rows: vec![std::sync::Arc::new(Message {
             key: 7,
             author: "阿七".into(),
-            badges: vec![Badge::Medal("星 7".into(), true)],
+            medal: Some("星 7".into()),
             parts: vec![
                 Run::Plain("早上好".into()),
                 Run::Emote {
@@ -149,7 +148,6 @@ fn ChatFixture() -> impl IntoElement {
                     large: false,
                 },
             ],
-            ..Default::default()
         })],
         highlights: vec![Highlight {
             key: 42,
@@ -178,10 +176,8 @@ fn ChatFixture() -> impl IntoElement {
             computed(ControlStyle::default),
             computed(move || state.get()),
             draft,
-            signal(String::new()),
-            true,
             move |event| match event {
-                Action::Toggle(Tool::Emotes) => state.update(|s| {
+                Action::ToggleEmotes => state.update(|s| {
                     s.composer.emotes = Some(Data::Ready(vec![Emote {
                         label: "[花]".into(),
                         image: None,
@@ -308,62 +304,6 @@ fn scroll_away_freezes_rows_until_latest_is_pressed() -> Result<(), &'static str
     Ok(())
 }
 
-#[component]
-fn RoomHeader() -> impl IntoElement {
-    anchor_bar(
-        computed(ControlStyle::default),
-        Header {
-            name: "哦呼w".into(),
-            area: Some("燕云十六声".into()),
-            popularity: Some("334.8万".into()),
-            follow: Follow::Available {
-                following: true,
-                busy: false,
-            },
-            info: RoomInfo {
-                room: std::num::NonZeroU64::new(2443291),
-                ..Default::default()
-            },
-            like: Some("点赞".into()),
-            share: true,
-            ..Default::default()
-        },
-        |_| {},
-    )
-}
-
-#[test]
-fn desktop_anchor_groups_identity_and_room_metadata() -> Result<(), &'static str> {
-    let mut core = Core::new(
-        ApproxTextEngine,
-        Size {
-            width: px(990.),
-            height: px(140.),
-        },
-    );
-    core.mount_root(&Root::of::<RoomHeader>());
-    let batch = core.commit().ok_or("header")?;
-    let locate = |name: &'static str| {
-        batch
-            .items
-            .iter()
-            .find_map(|i| match i {
-                MountItem::Text { id, text, .. } if text.text.contains(name) => core.measure(*id),
-                _ => None,
-            })
-            .ok_or(name)
-    };
-    let anchor = locate("主播")?;
-    let follow = locate("已关注")?;
-    assert!(anchor.page.x < follow.page.x && follow.page.x < px(250.));
-    assert!(locate("房间 2443291")?.page.y > follow.page.y);
-    assert!(locate("334.8万 人气")?.page.y > follow.page.y);
-    assert!(locate("点赞")?.page.x > px(700.));
-    control(&batch, "分享")?;
-    control(&batch, "更多操作")?;
-    Ok(())
-}
-
 #[test]
 fn short_chat_rests_above_the_composer() -> Result<(), &'static str> {
     let mut core = Core::new(
@@ -383,65 +323,7 @@ fn short_chat_rests_above_the_composer() -> Result<(), &'static str> {
         .ok_or("composer")?;
     let gap = (input.page.y - message.page.y - message.frame.size.height).0;
     assert!((0.0..40.).contains(&gap), "gap {gap}");
-    control(&batch, "回到底部")?;
-    assert!(control(&batch, "在线").is_err() && control(&batch, "公告").is_err());
-    Ok(())
-}
-
-#[component]
-fn RelatedFixture() -> impl IntoElement {
-    let mut style = ControlStyle::default();
-    style.typography.body = 14.;
-    let cards = (1..=4)
-        .filter_map(std::num::NonZeroU64::new)
-        .map(|id| RoomCard {
-            id,
-            title: format!("直播 {id}"),
-            streamer: format!("主播 {id}"),
-            online: Some("5.8万".into()),
-            cover: None,
-        })
-        .collect();
-    view().w_full().child(related_strip(
-        computed(move || style),
-        Related {
-            available_height: Some(176),
-            window_actions: true,
-            nearby: "同分区热门".into(),
-            cards,
-            ..Default::default()
-        },
-        |_| {},
-    ))
-}
-
-#[test]
-fn related_strip_keeps_badges_and_captions_in_view() -> Result<(), &'static str> {
-    let mut core = Core::new(
-        ApproxTextEngine,
-        Size {
-            width: px(992.),
-            height: px(176.),
-        },
-    );
-    core.mount_root(&Root::of::<RelatedFixture>());
-    let batch = core.commit().ok_or("strip")?;
-    let mut badges = 0;
-    let mut captions = 0;
-    for item in &batch.items {
-        if let MountItem::Text { id, text, .. } = item {
-            let frame = core.measure(*id).ok_or("label")?;
-            if text.text == "5.8万 人气" {
-                badges += 1;
-                assert!(frame.page.x + frame.frame.size.width > px(248. * badges as f32 - 18.));
-            } else if text.text.starts_with("主播 ") {
-                captions += 1;
-                assert!(frame.page.y + frame.frame.size.height <= px(176.));
-            } else if text.text == "同分区热门" {
-                assert!(frame.page.x < px(12.));
-            }
-        }
-    }
-    assert_eq!((badges, captions), (4, 4));
+    control(&batch, "在线")?;
+    control(&batch, "公告")?;
     Ok(())
 }

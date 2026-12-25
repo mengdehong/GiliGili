@@ -166,7 +166,7 @@ fn tabs_keep_badges_separate_and_move_selection_on_press() -> Result {
 }
 
 #[test]
-fn sign_in_notice_invokes_host_action() -> Result {
+fn sign_in_notice_invokes_action() -> Result {
     let (mut core, batch) = mount()?;
     assert!(contains(&batch, "Private"));
     core.component_event(
@@ -182,7 +182,7 @@ fn sign_in_notice_invokes_host_action() -> Result {
 }
 
 #[test]
-fn surface_follows_wallpaper_alpha_and_host_palette_changes() -> Result {
+fn surface_follows_palette_color_and_opacity_changes() -> Result {
     let (mut core, batch) = mount()?;
     let id = batch
         .items
@@ -255,7 +255,7 @@ fn focus_ring_replaces_selection_tint_only_for_keyboard_focus() -> Result {
 }
 
 #[component]
-fn DesktopControls() -> impl IntoElement {
+fn TabletControls() -> impl IntoElement {
     let checked = signal(false);
     let style = computed(ControlStyle::default);
     view()
@@ -278,7 +278,7 @@ fn DesktopControls() -> impl IntoElement {
 }
 
 #[test]
-fn desktop_controls_show_check_and_accent_underline_with_quiet_switch_thumb() -> Result {
+fn tablet_controls_show_check_and_accent_underline_with_quiet_switch_thumb() -> Result {
     let mut core = Core::new(
         ApproxTextEngine,
         Size {
@@ -286,7 +286,7 @@ fn desktop_controls_show_check_and_accent_underline_with_quiet_switch_thumb() ->
             height: px(200.),
         },
     );
-    core.mount_root(&Root::of::<DesktopControls>());
+    core.mount_root(&Root::of::<TabletControls>());
     let batch = core.commit().ok_or("missing controls")?;
     let track = batch
         .items
@@ -339,82 +339,5 @@ fn desktop_controls_show_check_and_accent_underline_with_quiet_switch_thumb() ->
             ..
         }
     )));
-    Ok(())
-}
-
-#[component]
-fn ScaledGuide() -> impl IntoElement {
-    let style = computed(move || {
-        let mut style = ControlStyle::default();
-        style.typography.badge = 16.5;
-        style.typography.label = 19.5;
-        style.typography.meta = 18.;
-        style
-    });
-    tokens::provide_palette(computed(|| UiPalette {
-        ink: rgb(0x171819),
-        muted: rgb(0x505152),
-        ..UiPalette::default()
-    }));
-    let mut group = crate::shortcuts::Group::new("Section");
-    group.add("Jump", vec![vec!["J".into()]]);
-    view()
-        .w_full()
-        .child(crate::shortcuts::desktop_guide(style, vec![group], 1.5))
-        .child(crate::nav_shell::scaled_download_badge(4, 1.5))
-}
-
-#[test]
-fn scaled_shortcuts_and_download_badge_use_desktop_metrics_and_ink() -> Result {
-    let mut core = Core::new(
-        ApproxTextEngine,
-        Size {
-            width: px(480.),
-            height: px(480.),
-        },
-    );
-    core.mount_root(&Root::of::<ScaledGuide>());
-    let batch = core.commit().ok_or("missing desktop guide")?;
-    let parent = |id| {
-        batch
-            .items
-            .iter()
-            .find_map(|item| match item {
-                MountItem::Insert { parent, child, .. } if *child == id => Some(*parent),
-                _ => None,
-            })
-            .ok_or("missing parent")
-    };
-    let height = |id| {
-        batch
-            .items
-            .iter()
-            .find_map(|item| match item {
-                MountItem::Frame { id: node, frame } if *node == id => Some(frame.size.height.0),
-                _ => None,
-            })
-            .ok_or("missing frame")
-    };
-    let label = |name: &str, color, size| {
-        batch
-            .items
-            .iter()
-            .find_map(|item| match item {
-                MountItem::Text { id, text, .. } if text.text == name => {
-                    let span = text.spans.first()?;
-                    assert_eq!(span.style.color, color);
-                    assert_eq!(span.style.font_size.0, size);
-                    Some(*id)
-                }
-                _ => None,
-            })
-            .ok_or("missing label")
-    };
-    let ink = rgb(0x171819).to_packed();
-    label("Section", rgb(0x505152).to_packed(), 18.)?;
-    assert_eq!(height(parent(parent(label("Jump", ink, 19.5)?)?)?)?, 39.);
-    assert_eq!(height(parent(label("J", ink, 16.5)?)?)?, 33.);
-    let count = label("4", UiPalette::default().on_accent.to_packed(), 13.5)?;
-    assert_eq!(height(parent(count)?)?, 18.);
     Ok(())
 }

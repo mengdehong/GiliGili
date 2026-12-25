@@ -1,18 +1,10 @@
-use crate::{icons::icon, tokens::*};
+use crate::tokens::*;
 use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Marker {
-    Before(&'static str),
-    After(&'static str),
-    Image(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Run<A> {
     Plain(String),
-    Highlight(String),
     Emote {
         source: String,
         label: String,
@@ -21,8 +13,6 @@ pub enum Run<A> {
     Link {
         label: String,
         action: A,
-        marker: Option<Marker>,
-        preview: Option<String>,
     },
 }
 
@@ -31,17 +21,12 @@ impl<A> Run<A> {
         Self::Link {
             label: label.into(),
             action,
-            marker: None,
-            preview: None,
         }
     }
 
     pub fn label(&self) -> &str {
         match self {
-            Self::Plain(s)
-            | Self::Highlight(s)
-            | Self::Emote { label: s, .. }
-            | Self::Link { label: s, .. } => s,
+            Self::Plain(s) | Self::Emote { label: s, .. } | Self::Link { label: s, .. } => s,
         }
     }
 
@@ -134,71 +119,26 @@ pub fn paragraph<A: Clone + 'static>(
         .text_size(px(font))
         .line_height(px(font * 1.56))
         .selectable(selectable)
-        .children(runs.into_iter().map(move |run| {
-            match run {
-                Run::Plain(s) => text(s).into_element(),
-                Run::Highlight(s) => text(s)
+        .children(runs.into_iter().map(move |run| match run {
+            Run::Plain(s) => text(s).into_element(),
+            Run::Emote {
+                source,
+                label,
+                large,
+            } => {
+                if source.is_empty() {
+                    text(label).into_element()
+                } else {
+                    emote(source, label, font * if large { 1.65 } else { 1.2 }).into_element()
+                }
+            }
+            Run::Link { label, action } => {
+                let activate = activate.clone();
+                text(label)
                     .text_color(ACCENT)
-                    .font_weight(FontWeight::MEDIUM)
-                    .into_element(),
-                Run::Emote {
-                    source,
-                    label,
-                    large,
-                } => {
-                    if source.is_empty() {
-                        text(label).into_element()
-                    } else {
-                        emote(source, label, font * if large { 1.65 } else { 1.2 }).into_element()
-                    }
-                }
-                Run::Link {
-                    label,
-                    action,
-                    marker,
-                    preview,
-                } => {
-                    let activate = activate.clone();
-                    let press = activate.clone();
-                    let marker_action = action.clone();
-                    let marker_view = move |size: f32| {
-                        view()
-                            .size(px(size))
-                            .align_middle()
-                            .on_press(move || press(marker_action.clone()))
-                    };
-                    let open = activate.clone();
-                    let destination = action.clone();
-                    let mut link = text("")
-                        .text_color(ACCENT)
-                        .on_press(move || activate(action.clone()));
-                    if let Some(hint) = preview {
-                        link = link.child(self::preview(label.clone(), hint, move || {
-                            open(destination.clone())
-                        }));
-                    }
-                    match marker {
-                        Some(Marker::Image(url)) => link
-                            .child(marker_view(font).child(image(ImageSrc::from(url)).size_full()))
-                            .child(text(label)),
-                        Some(Marker::Before(glyph)) => link
-                            .child(
-                                marker_view(font * 0.9)
-                                    .child(icon(glyph, font * 0.9, || ACCENT.rgba())),
-                            )
-                            .child(text(label)),
-                        Some(Marker::After(glyph)) => {
-                            link.child(text(label))
-                                .child(marker_view(font * 0.72).child(icon(
-                                    glyph,
-                                    font * 0.72,
-                                    || ACCENT.rgba(),
-                                )))
-                        }
-                        None => link.child(text(label).underline()),
-                    }
+                    .underline()
+                    .on_press(move || activate(action.clone()))
                     .into_element()
-                }
             }
         }))
 }
@@ -244,154 +184,4 @@ pub fn expandable(
                 .text_color(ACCENT),
             )
     }))
-}
-
-#[derive(Clone, PartialEq)]
-pub struct Preview {
-    pub title: Option<String>,
-    pub summary: Option<String>,
-    pub image: Option<ImageSrc>,
-}
-
-type Loader = std::sync::Arc<dyn Fn(&str) -> Option<Preview> + Send + Sync>;
-
-pub fn provide_previews(load: impl Fn(&str) -> Option<Preview> + Send + Sync + 'static) {
-    provide_context::<Loader>(std::sync::Arc::new(load))
-}
-
-fn preview(label: String, url: String, open: impl Fn() + 'static) -> impl IntoElement {
-    use std::time::Duration;
-    let result = signal(None::<Preview>);
-    let loader = stored(use_context::<Loader>());
-    let copied = signal(false);
-    let shown = signal(false);
-    let inside = signal(false);
-    let requested = signal(false);
-    let address = url.clone();
-    let copy = url.clone();
-    overlay()
-        .hint(Duration::from_millis(500))
-        .hint_open(move || Some(shown.get()))
-        .offset(px(4.))
-        .margin(px(5.))
-        .on_hint_show(move |_: &HintReason| {
-            requested.set(true);
-            shown.set(true);
-            copied.set(false);
-            if let Some(load) = loader.get() {
-                loader.replace(None);
-                let address = address.clone();
-                spawn(async move {
-                    if let Ok(value) = blocking(move || load(&address)).await {
-                        result.set(value);
-                    }
-                });
-            }
-        })
-        .on_hint_hide(move |_: &HintReason| {
-            requested.set(false);
-            spawn(async move {
-                timer(Duration::from_millis(190)).await;
-                if !inside.get_untracked() && !requested.get_untracked() {
-                    shown.set(false);
-                }
-            });
-        })
-        .on_cancel(move || shown.set(false))
-        .child(
-            view()
-                .test_id("web-preview")
-                .w(px(274.))
-                .p(px(10.))
-                .bg(POPOVER)
-                .border_1()
-                .border_color(BORDER)
-                .rounded(px(7.))
-                .gap(px(5.))
-                .on_mouse_enter(move |_: &MouseEvent| inside.set(true))
-                .on_mouse_leave(move |_: &MouseEvent| {
-                    inside.set(false);
-                    if !requested.get_untracked() {
-                        shown.set(false);
-                    }
-                })
-                .child(dynamic(move || {
-                    let data = result.get();
-                    let title = data
-                        .as_ref()
-                        .and_then(|page| page.title.clone())
-                        .unwrap_or_else(|| label.clone());
-                    let summary = data.as_ref().and_then(|page| page.summary.clone());
-                    view()
-                        .gap(px(4.))
-                        .child(data.and_then(|page| page.image).map(|src| {
-                            image(src)
-                                .w_full()
-                                .h(px(122.))
-                                .object_fit(ResizeMode::Contain)
-                        }))
-                        .child(
-                            text(title.clone())
-                                .text_color(INK)
-                                .text_size(px(14.))
-                                .number_of_lines(2),
-                        )
-                        .child(summary.map(|s| {
-                            text(s)
-                                .text_color(MUTED)
-                                .text_size(px(12.))
-                                .number_of_lines(4)
-                        }))
-                        .child((title != url).then(|| {
-                            text(url.clone())
-                                .text_color(MUTED)
-                                .text_size(px(12.))
-                                .number_of_lines(2)
-                        }))
-                }))
-                .child(
-                    view()
-                        .flex_row()
-                        .justify_end()
-                        .gap(px(8.))
-                        .child(
-                            view()
-                                .role(AccessibilityRole::Button)
-                                .label("复制链接")
-                                .size(px(28.))
-                                .items_center()
-                                .justify_center()
-                                .on_press(move || {
-                                    let copy = copy.clone();
-                                    spawn(async move {
-                                        copied.set(!matches!(
-                                            set_clipboard_text(copy).await,
-                                            ClipboardWrite::Failed
-                                        ));
-                                    });
-                                })
-                                .child(dynamic(move || {
-                                    icon(
-                                        if copied.get() {
-                                            crate::icons::DONE
-                                        } else {
-                                            crate::icons::COPY
-                                        },
-                                        16.,
-                                        || INK.rgba(),
-                                    )
-                                })),
-                        )
-                        .child(
-                            view()
-                                .role(AccessibilityRole::Button)
-                                .label("打开链接")
-                                .size(px(28.))
-                                .items_center()
-                                .justify_center()
-                                .on_press(open)
-                                .child(icon(crate::icons::SHARE, 16., || INK.rgba())),
-                        ),
-                ),
-        )
 }

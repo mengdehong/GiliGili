@@ -51,41 +51,6 @@ impl Span {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum MarkKind {
-    Chapter,
-    Range,
-    Full,
-    Point,
-}
-#[derive(Clone, Copy, PartialEq)]
-pub struct Mark {
-    pub kind: MarkKind,
-    pub span: Span,
-    pub color: Rgba,
-}
-
-pub fn markers(height: f32, marks: impl IntoIterator<Item = Mark>) -> View {
-    view()
-        .w_full()
-        .h(px(height))
-        .overflow_hidden()
-        .pointer_events(PointerEvents::None)
-        .children(marks.into_iter().map(|mark| {
-            let (bottom, h) = match mark.kind {
-                MarkKind::Chapter => (0., 5.),
-                MarkKind::Range => (1., 2.),
-                MarkKind::Full => (height - 2., 2.),
-                MarkKind::Point => (0., 6.),
-            };
-            mark.span
-                .view(mark.color)
-                .min_w(px(2.))
-                .bottom(px(bottom))
-                .h(px(h))
-        }))
-}
-
 pub fn chapter_ticks(
     starts: impl IntoIterator<Item = f64>,
     total: f64,
@@ -166,16 +131,6 @@ impl Rail {
         }
     }
 
-    pub fn audio(expansion: f32) -> Self {
-        Self {
-            height: 2. + 2. * expansion.clamp(0., 1.),
-            track: tokens::INK.rgba().opacity(0.09),
-            buffer: tokens::INK.rgba().opacity(0.25),
-            accent: tokens::ACCENT.rgba(),
-            radius: 0.,
-        }
-    }
-
     pub fn view(
         self,
         played: impl Fn() -> f32 + 'static,
@@ -202,42 +157,6 @@ impl Rail {
                     .w(move || relative(fraction(played().into(), 1.))),
             )
     }
-
-    pub fn thumb(
-        self,
-        played: impl Fn() -> f32 + 'static,
-        diameter: f32,
-        outline: f32,
-        border: Rgba,
-        focus: bool,
-    ) -> View {
-        let radius = diameter / 2. + outline;
-        view()
-            .absolute()
-            .left(move || relative(fraction(played().into(), 1.)))
-            .ml(px(-radius))
-            .top(px(self.height / 2. - radius))
-            .size(px(2. * radius))
-            .rounded_full()
-            .bg(border)
-            .child(
-                view()
-                    .absolute()
-                    .inset(px(outline))
-                    .rounded_full()
-                    .bg(self.accent),
-            )
-            .when(focus, |v| {
-                v.child(
-                    view()
-                        .absolute()
-                        .inset(px(-3.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(rgb(INK)),
-                )
-            })
-    }
 }
 pub fn heat_graph(values: &[f32], step: f64, seconds: f64) -> Option<String> {
     if !seconds.is_finite() || !step.is_finite() || seconds <= 0. || values.len() < 2 || step <= 0.
@@ -263,151 +182,6 @@ pub fn heat_graph(values: &[f32], step: f64, seconds: f64) -> Option<String> {
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="30" viewBox="0 0 1000 30" preserveAspectRatio="none"><path d="{path}L1000 30Z" fill="#a4d9ff" fill-opacity="{alpha:.2}"/></svg>"##
     ))
 }
-#[derive(PartialEq, Clone, Copy)]
-pub enum Track {
-    Audio {
-        expansion: f32,
-    },
-    Pip {
-        expanded: bool,
-        accent: u32,
-    },
-    Scrub {
-        hovered: bool,
-        focused: bool,
-        enabled: bool,
-        accent: u32,
-    },
-}
-
-impl Track {
-    pub fn view(
-        self,
-        played: impl Fn() -> f32 + Copy + 'static,
-        buffered: impl Fn() -> f32 + 'static,
-    ) -> View {
-        let (rail, opacity, diameter, border, outline, focus) = match self {
-            Track::Audio { expansion } => (
-                Rail::audio(expansion),
-                expansion,
-                10.,
-                tokens::CHROME.rgba(),
-                1.,
-                false,
-            ),
-            Track::Pip { expanded, accent } => {
-                let height = if expanded { 4. } else { 2. };
-                (
-                    Rail {
-                        track: rgb(0x14171b).opacity(0.86),
-                        accent: rgb(accent),
-                        ..Rail::playback(height)
-                    },
-                    if expanded { 1. } else { 0. },
-                    10.,
-                    rgb(INK),
-                    0.,
-                    false,
-                )
-            }
-            Track::Scrub {
-                hovered,
-                focused,
-                enabled,
-                accent,
-            } => (
-                Rail {
-                    accent: rgb(accent),
-                    buffer: rgb(INK).opacity(0.25),
-                    ..Rail::playback(4.)
-                },
-                if enabled { 1. } else { 0. },
-                if hovered { 11. } else { 8. },
-                rgb(0x14171b),
-                1.5,
-                focused,
-            ),
-        };
-        let base = rail.view(played, buffered);
-        if opacity <= 0. {
-            return base;
-        }
-        let thumb = if matches!(self, Track::Pip { .. }) {
-            Rail {
-                accent: border,
-                ..rail
-            }
-        } else {
-            rail
-        };
-        base.child(
-            thumb
-                .thumb(played, diameter, outline, border, focus)
-                .opacity(opacity),
-        )
-    }
-}
-const SPREAD_SPEED: f32 = 1.5;
-
-pub const EDGE_SAMPLE: f32 = 79. / SPREAD_SPEED;
-pub const SAMPLES: usize = EDGE_SAMPLE as usize + 3;
-
-fn smoothstep(t: f32) -> f32 {
-    t * t * (3. - 2. * t)
-}
-
-pub fn wave_height(samples: &[f32; SAMPLES], distance: f32) -> f32 {
-    let distance = distance.clamp(0., 1.);
-    let index = distance * EDGE_SAMPLE;
-    let j = index.floor() as usize;
-    let t = index.fract();
-    let u = 1. - t;
-    let inner_weight = |x: f32| 4. - 6. * x * x + 3. * x.powi(3);
-    let height = (smoothstep(samples[j.abs_diff(1)]) * u.powi(3)
-        + smoothstep(samples[j]) * inner_weight(t)
-        + smoothstep(samples[j + 1]) * inner_weight(u)
-        + smoothstep(samples[j + 2]) * t.powi(3))
-        / 6.;
-    height * (1. - distance.powi(4))
-}
-
-pub fn heat_curve(start: [f32; 2], end: [f32; 2], fraction: f32) -> [[f32; 2]; 3] {
-    let [x, y] = start;
-    let [end_x, end_y] = end;
-    let dx = (end_x - x) / 3.;
-    let dy = end_y - y;
-    let f = fraction.clamp(0., 1.);
-    [
-        [end_x, y + dy * smoothstep(f)],
-        [x + dx, y],
-        [end_x - dx, y + dy * (f * f)],
-    ]
-}
-
-pub fn preview_position(width: f32, at: f32, bubble: f32) -> f32 {
-    if !width.is_finite() || !bubble.is_finite() {
-        return 0.;
-    }
-    let size = bubble.max(0.);
-    (width * fraction(at.into(), 1.) - size / 2.).clamp(0., (width - size).max(0.))
-}
-
-pub fn preview_caption(caption: impl IntoReactive<SharedString>, scale: f32, center: bool) -> View {
-    view()
-        .w_full()
-        .px(px(7. * scale))
-        .py(px(3.5 * scale))
-        .pointer_events(PointerEvents::None)
-        .when(center, |v| v.items_center())
-        .child(
-            text(caption)
-                .number_of_lines(1)
-                .text_color(tokens::INK)
-                .text_size(px(11. * scale))
-                .font_feature_settings("tnum"),
-        )
-}
-
 pub fn time_readout(
     elapsed: Memo<u64>,
     total: Memo<u64>,

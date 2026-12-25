@@ -1,7 +1,7 @@
 use crate::{
     UserCard,
     controls::{divider, selection},
-    dynamics::{COMMENT, REPOST},
+    dynamics::COMMENT,
     icons::*,
     rich_text::{self, Run},
     tokens::*,
@@ -11,7 +11,6 @@ use nsh_core::{element::ImageSrc, prelude::*};
 #[derive(Default, Clone, PartialEq)]
 pub struct Header {
     pub title: String,
-    pub cover: Option<String>,
     pub author: Option<(String, Option<String>)>,
     pub meta: String,
 }
@@ -19,11 +18,10 @@ impl Header {
     pub fn render(
         &self,
         tv: bool,
-        scale: f32,
         open: impl Fn() + 'static,
         follow: Option<impl IntoElement>,
     ) -> View {
-        let title = if tv { 31. } else { 22. } * scale;
+        let title = if tv { 31. } else { 22. };
         view()
             .w_full()
             .pt(px(10.))
@@ -31,14 +29,6 @@ impl Header {
             .pb(px(14.))
             .border_b_1()
             .border_color(BORDER)
-            .child(self.cover.clone().map(|url| {
-                image(ImageSrc::from(url))
-                    .w_full()
-                    .aspect_ratio(2.5)
-                    .max_h(px(270.))
-                    .rounded(px(8.))
-                    .object_fit(ResizeMode::Cover)
-            }))
             .child((!self.title.trim().is_empty()).then(|| {
                 text(self.title.clone())
                     .text_size(px(title))
@@ -47,14 +37,14 @@ impl Header {
                     .text_color(INK)
             }))
             .child(self.author.clone().map(|(name, avatar)| {
-                let size = if tv { 46. } else { 38. } * scale;
+                let size = if tv { 46. } else { 38. };
                 view()
                     .flex_row()
                     .items_center()
                     .gap(px(10.))
                     .min_h(px(size + 6.))
                     .child(
-                        UserCard::new(size, if tv { 20. } else { 14. } * scale, 12.)
+                        UserCard::new(size, if tv { 20. } else { 14. }, 12.)
                             .identity(
                                 UserCard::avatar(avatar, size),
                                 name.clone(),
@@ -72,7 +62,7 @@ impl Header {
             .child((!self.meta.is_empty()).then(|| {
                 text(self.meta.clone())
                     .text_color(MUTED)
-                    .text_size(px(if tv { 17. } else { 12. } * scale))
+                    .text_size(px(if tv { 17. } else { 12. }))
             }))
     }
 }
@@ -164,9 +154,7 @@ pub fn rule() -> View {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
     Like,
-    Coin,
     Favorite,
-    Repost,
     Share,
     Comments,
 }
@@ -179,9 +167,7 @@ impl Action {
     ) -> crate::dynamics::Tool<A> {
         let (glyph, name) = match self {
             Self::Like => (THUMB, if active { "已点赞" } else { "点赞" }),
-            Self::Coin => (COINS, "投币"),
             Self::Favorite => (STAR, if active { "已收藏" } else { "收藏" }),
-            Self::Repost => (REPOST, "转发"),
             Self::Share => (SHARE, "复制链接"),
             Self::Comments => (COMMENT, "评论"),
         };
@@ -197,8 +183,6 @@ pub fn actions<A: Clone + 'static>(
         Some(g) if g == THUMB => "article-like",
         Some(g) if g == STAR => "article-favorite",
         Some(g) if g == COMMENT => "article-comments",
-        Some(g) if g == COINS => "article-coin",
-        Some(g) if g == REPOST => "article-repost",
         Some(g) if g == SHARE => "article-share",
         _ => "",
     })

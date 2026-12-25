@@ -145,8 +145,6 @@ impl Manager {
                                 String::new()
                             },
                             cover: row.cover.as_ref().map(|c| c.uri().to_owned()),
-                            folder: false,
-                            prioritize: false,
                         }
                     })
                 });
@@ -166,7 +164,6 @@ impl Manager {
                             RowAction::Primary => self.primary(key),
                             RowAction::Delete => self.confirm(key),
                             RowAction::Menu => self.offer(Some(key)),
-                            RowAction::Folder => {}
                         }
                     },
                 )

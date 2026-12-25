@@ -1,7 +1,7 @@
 use crate::tokens::{self, MUTED};
 #[path = "gallery_controls.rs"]
 mod controls;
-pub use controls::*;
+use controls::*;
 use nsh_core::{ResizeMode, TouchEvent, TouchPhase, element::ImageSrc, prelude::*};
 
 #[path = "gallery_camera.rs"]
@@ -9,10 +9,7 @@ mod camera;
 #[rustfmt::skip]
 #[path = "../../../../shared/ui-model/src/gallery.rs"]
 mod geometry;
-pub use camera::Canvas;
 use camera::{Camera, decode_size};
-
-type Export = Stored<Box<dyn Fn(Action, usize)>>;
 
 #[derive(Clone)]
 pub struct Picture {
@@ -48,7 +45,6 @@ pub struct Lightbox {
     failed: Signal<bool>,
     ready: Signal<bool>,
     chrome: Signal<bool>,
-    export: Option<Export>,
     generation: Stored<u64>,
 }
 
@@ -65,14 +61,8 @@ impl Lightbox {
             failed: signal(false),
             ready: signal(false),
             chrome: signal(true),
-            export: None,
             generation: stored(0),
         }
-    }
-
-    pub fn with_export(mut self, callback: impl Fn(Action, usize) + 'static) -> Self {
-        self.export = Some(stored(Box::new(callback)));
-        self
     }
 
     pub fn show(self, pictures: Vec<Picture>, index: usize) {
@@ -107,7 +97,7 @@ impl Lightbox {
         self.pictures.replace(vec![]);
     }
 
-    pub fn dispatch(self, action: Action) {
+    fn dispatch(self, action: Action) {
         let Some(index) = self.index.get_untracked() else {
             return;
         };
@@ -130,11 +120,6 @@ impl Lightbox {
                         at.view.map(|v| v / 2.),
                     )
                 });
-            }
-            Action::Save | Action::Copy if self.ready.get_untracked() => {
-                if let Some(export) = self.export {
-                    export.with(|send| send(action, index));
-                }
             }
             _ => {}
         }
@@ -442,13 +427,7 @@ impl Lightbox {
                                     .px(px(8.))
                                     .child(control(Action::Close))
                                     .child(counter(index, count, if tv { 19. } else { 15. }))
-                                    .child(
-                                        view()
-                                            .flex_row()
-                                            .child(self.export.map(|_| control(Action::Copy)))
-                                            .child(self.export.map(|_| control(Action::Save)))
-                                            .child(control(Action::Rotate)),
-                                    ),
+                                    .child(control(Action::Rotate)),
                             )
                             .child(
                                 view()
@@ -521,9 +500,7 @@ mod tests {
     use nsh_core::{ApproxTextEngine, Core, element::Root};
     #[component]
     fn Viewer() -> impl IntoElement {
-        let sent = stored(Vec::new());
-        let viewer = Lightbox::new(false, signal(false), view)
-            .with_export(move |action, index| sent.with(|v| v.push((action, index))));
+        let viewer = Lightbox::new(false, signal(false), view);
         let photo = Picture {
             url: "https://example.org/post.png".into(),
             size: None,
@@ -535,12 +512,6 @@ mod tests {
         viewer.key("next");
         viewer.key("next");
         assert_eq!(viewer.index.get_untracked(), Some(1));
-        viewer.dispatch(Action::Save);
-        assert!(sent.get().is_empty());
-        viewer.ready.set(true);
-        viewer.dispatch(Action::Save);
-        viewer.dispatch(Action::Copy);
-        assert_eq!(sent.get(), vec![(Action::Save, 1), (Action::Copy, 1)]);
         assert!(viewer.key("escape"));
         assert!(!viewer.visible());
         assert!(!viewer.key("next"));
