@@ -1,7 +1,7 @@
 use std::fs;
 
 use media_output::Backend;
-use media_mpv::MpvBackend;
+use media_mpv_desktop::MpvBackend;
 
 #[test]
 fn prepared_subtitle_lives_until_the_last_playback_handle_is_dropped() {

@@ -12,7 +12,7 @@ use gpui_kit::{
     RenderImage, Size, Subscription, Task, Window, base::ElementExt, canvas, div, img, prelude::*, px,
     size,
 };
-use media_core::playback::{DisplayTiming, PictureFit, StartupStage, StartupTrace};
+use media_core::playback::{DisplayTiming, PictureFit, StartupStage, StartupTrace, VideoCommand};
 use media_output::{BgraImage, Command, Frame, OutputGate, Player, SharedFrame};
 use smallvec::smallvec;
 use ui_core::playback::FrameOutput;
@@ -236,9 +236,9 @@ impl VideoFrame {
             }),
             _observers: [observer, visibility],
         }));
-        player.send(Command::SetDisplay(
+        player.send(Command::Video(VideoCommand::SetDisplay(
             interval.map(|interval| DisplayTiming { interval, sample: window.frame_time() }),
-        ));
+        )));
     }
 
     pub fn visible(&self) -> bool {
@@ -525,7 +525,7 @@ mod tests {
         }
 
         fn send(&self, command: Command) {
-            if let Command::SetDisplay(timing) = command {
+            if let Command::Video(VideoCommand::SetDisplay(timing)) = command {
                 self.intervals.borrow_mut().push(timing.map(|t| t.interval));
             }
         }

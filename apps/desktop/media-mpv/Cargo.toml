@@ -1,5 +1,5 @@
 [package]
-name = "media-mpv"
+name = "media-mpv-desktop"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-playback-test = []
+playback-test = ["media-mpv/playback-test"]
 
 [dependencies]
 image.workspace = true
@@ -17,10 +17,10 @@ libmpv2.workspace = true
 libmpv2-sys.workspace = true
 media-core.workspace = true
 media-output.workspace = true
+media-mpv.workspace = true
 memory-allocator.workspace = true
 smallvec.workspace = true
 tempfile.workspace = true
-url.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 half = { version = "2.7", default-features = false }

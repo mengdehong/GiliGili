@@ -14,7 +14,7 @@ use media_core::{
     source::{AudioCandidates, Media, MediaCandidate, Source},
 };
 use media_output::{Backend, Options};
-use media_mpv::MpvBackend;
+use media_mpv_desktop::MpvBackend;
 
 #[test]
 fn recovers_external_audio_without_reloading_the_paused_video() -> io::Result<()> {

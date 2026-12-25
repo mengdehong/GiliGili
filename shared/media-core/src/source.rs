@@ -18,6 +18,25 @@ pub enum Source {
     File(PathBuf),
 }
 
+impl Source {
+    pub fn volume_gain(&self) -> f64 {
+        match self {
+            Self::Online(media) => media.volume.as_ref(),
+            Self::Local(media) => media.volume.as_ref(),
+            Self::File(_) => None,
+        }
+        .map_or(0., TrackVolume::gain)
+    }
+
+    pub fn can_switch_audio_only(&self) -> bool {
+        match self {
+            Self::File(_) => true,
+            Self::Local(local) => matches!(local.tracks, LocalTracks::Video { audio: None, .. }),
+            Self::Online(media) => media.candidates.iter().all(|c| c.audio.is_none()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AudioResourceKey {
     pub video: String,
