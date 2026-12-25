@@ -4,12 +4,14 @@ use std::{num::NonZeroU64, sync::Arc};
 use app_core::{
     Application, RequestError,
     accounts::Purpose,
-    article::{Article, ArticleBlock, ArticleImage, ArticleSource, ArticleSpan, TextKind},
+    article::{
+        ArticleUpdate as Update, Article, ArticleBlock, ArticleImage, ArticleSource, ArticleSpan,
+        TextKind,
+    },
     comments::Picture,
-    dynamics::{DynamicAction, DynamicId},
+    dynamics::DynamicId,
     links::{CommentAnchor, SpaceLink},
     space::relations::{RelationEdit, RelationshipChange},
-    video::VideoAccount,
 };
 use gpui_kit::{
     Anchor, AnyElement, AppContext, Context, Div, Entity, EventEmitter, FontWeight, ObjectFit,
@@ -48,12 +50,6 @@ pub(crate) enum ArticleEvent {
     Loaded,
     Dynamic(DynamicId),
     SignIn,
-}
-
-#[derive(Clone, Copy)]
-enum Update {
-    Like(bool, DynamicId),
-    Favorite(bool, ArticleSource),
 }
 
 struct Reading {
@@ -330,25 +326,7 @@ impl ArticleView {
         self.work = Some(cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    match update {
-                        Update::Like(active, id) => api.dynamic_write().dynamic_action(
-                            &writer.session,
-                            &writer.cookie,
-                            id,
-                            DynamicAction::Like(active),
-                        ),
-                        Update::Favorite(active, source) => {
-                            let account = VideoAccount {
-                                cookie: &writer.cookie,
-                                mid: writer.session.account().mid,
-                                csrf: writer.session.csrf(),
-                                access_key: None,
-                            };
-                            api.articles().set_article_favorite(source, active, &account)
-                        }
-                    }
-                })
+                .spawn(async move { update.submit(&api, &writer.session, &writer.cookie) })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.work.take();
