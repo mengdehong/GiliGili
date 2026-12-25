@@ -1,0 +1,18 @@
+[package]
+name = "media-mpv"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+playback-test = []
+
+[dependencies]
+libmpv2.workspace = true
+libmpv2-sys.workspace = true
+media-core = { workspace = true, features = ["session"] }
+url.workspace = true

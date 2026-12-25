@@ -19,7 +19,7 @@ use super::external_audio_selected;
 const STATS_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
-pub(super) struct Measurements {
+pub struct Measurements {
     online: bool,
     next_sample: Option<Instant>,
     stats: PlaybackStats,
@@ -48,13 +48,13 @@ impl Measurements {
         self.stats.clone()
     }
 
-    pub(super) fn render_call(&mut self, elapsed: Duration) {
+    pub fn render_call(&mut self, elapsed: Duration) {
         if self.render.window.is_some() {
             self.render.calls.push(elapsed);
         }
     }
 
-    pub(super) fn frame(&mut self) {
+    pub fn frame(&mut self) {
         self.delivered(Instant::now());
     }
 
@@ -71,11 +71,11 @@ impl Measurements {
         self.next_sample = None;
     }
 
-    pub(super) fn reset_render(&mut self) {
+    pub fn reset_render(&mut self) {
         self.render = RenderRate::default();
     }
 
-    pub(super) fn reset_timings(&mut self) {
+    pub fn reset_timings(&mut self) {
         if let Some(window) = &mut self.render.window {
             window.last_frame = None;
         }
@@ -171,7 +171,7 @@ pub(super) fn playback_info(mpv: &Mpv, source: Option<&MediaCandidate>) -> Playb
     PlaybackInfo { video, audio, video_cdn, audio_cdn }
 }
 
-pub(super) fn video_info(mpv: &Mpv) -> VideoStreamInfo {
+pub fn video_info(mpv: &Mpv) -> VideoStreamInfo {
     let primaries = named(mpv, "video-dec-params/primaries");
     let transfer = named(mpv, "video-dec-params/gamma").or_else(|| named(mpv, "video-params/gamma"));
     let matrix = named(mpv, "video-dec-params/colormatrix");

@@ -10,7 +10,7 @@ use std::{
 };
 
 use app_ui::soak::{self, Sample};
-use media_mpv::MpvBackend;
+use media_mpv_desktop::MpvBackend;
 use serde_json::{Value, json};
 use storage::{backup, cache::Cache, offline};
 

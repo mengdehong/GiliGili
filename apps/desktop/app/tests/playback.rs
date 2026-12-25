@@ -165,7 +165,7 @@ fn worker(input: Input) -> Result<()> {
     let offline_ui = matches!(input, Input::Journey(..) | Input::Controls(_));
     playback_test::run(
         backup::LocalFiles,
-        media_mpv::MpvBackend::default().with_relay(adapter::playback_relay),
+        media_mpv_desktop::MpvBackend::default().with_relay(adapter::playback_relay),
         move |prefs| {
             let mut prefs = prefs.clone();
             if offline_ui {

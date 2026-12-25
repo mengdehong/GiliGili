@@ -22,7 +22,7 @@ use gpui_kit::{
     App, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, Subscription, Task, Window,
     prelude::*,
 };
-use media_core::playback::{Phase, PictureFit, Status, VideoOptions};
+use media_core::playback::{Phase, PictureFit, Status, VideoCommand, VideoOptions};
 use media_output::{Command, Player, Update};
 use ui_core::{
     accounts::AccountChanges,
@@ -355,12 +355,14 @@ impl LiveView {
     pub fn sync_picture_preferences(&mut self, prefs: &MediaPrefs) {
         if let State::Active(active) = &self.state {
             if self.prefs.enhancement.general != prefs.enhancement.general {
-                active
-                    .player
-                    .send(Command::SetSuperResolution(prefs.enhancement.resolve(None, None)));
+                active.player.send(Command::Video(VideoCommand::SetSuperResolution(
+                    prefs.enhancement.resolve(None, None),
+                )));
             }
             if self.prefs.hdr != prefs.hdr {
-                active.player.send(Command::SetHdrOutput(prefs.hdr));
+                active
+                    .player
+                    .send(Command::Video(VideoCommand::SetHdrOutput(prefs.hdr)));
             }
         }
         self.prefs.enhancement = prefs.enhancement;

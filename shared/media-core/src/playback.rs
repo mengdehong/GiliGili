@@ -4,6 +4,8 @@ mod picture;
 mod presentation;
 mod startup;
 pub mod stream;
+#[cfg(feature = "session")]
+pub mod session;
 mod wheel;
 pub use wheel::{ScrollAction, VOLUME_STEP, VolumeSteps};
 
@@ -78,6 +80,43 @@ impl Mode {
     }
 }
 
+pub enum Command<C = std::convert::Infallible> {
+    SetAudioOnly(bool),
+    TogglePause,
+    SetPaused(bool),
+    Suspend,
+    Resume { paused: bool },
+    SetSpeed(f64),
+    SetVolume(u16),
+    SetSegmentMute(bool),
+    Video(VideoCommand),
+    CaptureFrame(C),
+    Rotate(u16),
+    SetSubtitle { file: Option<SubtitleFile>, revision: u64 },
+    SeekTo { position: f64, revision: u64 },
+    Replay { revision: u64 },
+}
+
+pub enum VideoCommand {
+    SetSuperResolution(SuperResolution),
+    SetHdrOutput(HdrOutput),
+    SetInterpolation(Interpolation),
+    Resize([u32; 2]),
+    SetDisplay(Option<DisplayTiming>),
+    SetMirror(bool),
+}
+
+pub struct Options<T = ()> {
+    pub window_id: u64,
+    pub start: Start,
+    pub mode: Mode,
+    pub video: VideoOptions,
+    pub output: OutputOptions,
+    pub target: Option<T>,
+    pub mode_switch: bool,
+    pub startup_trace: Option<StartupTrace>,
+}
+
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct Start {
     pub position: Option<Duration>,
@@ -93,6 +132,26 @@ pub enum Phase {
     Buffering,
     Ended,
     Failed(String),
+}
+
+#[derive(Default)]
+pub struct AutoFullscreen {
+    pending: bool,
+}
+
+impl AutoFullscreen {
+    pub fn new(enabled: bool) -> Self {
+        Self { pending: enabled }
+    }
+
+    pub fn cancel(&mut self) {
+        self.pending = false;
+    }
+
+    pub fn take_on_start(&mut self, phase: &Phase) -> bool {
+        matches!(phase, Phase::Playing | Phase::Paused | Phase::Buffering)
+            && std::mem::take(&mut self.pending)
+    }
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -389,13 +448,17 @@ impl Default for PlayerOptions {
     }
 }
 
+pub fn normalize_rates(rates: &mut Vec<u16>) {
+    rates.retain(|rate| (25..=400).contains(rate));
+    rates.push(NORMAL_RATE);
+    rates.sort_unstable();
+    rates.dedup();
+}
+
 impl PlayerOptions {
     pub fn normalize(&mut self) {
         self.subtitles.normalize();
-        self.rates.retain(|rate| (25..=400).contains(rate));
-        self.rates.push(NORMAL_RATE);
-        self.rates.sort_unstable();
-        self.rates.dedup();
+        normalize_rates(&mut self.rates);
         if !self.rates.contains(&self.video.rate) {
             self.video.rate = NORMAL_RATE;
         }
@@ -514,6 +577,30 @@ mod volume_tests {
         assert!(VolumeChange::between(1, 0).mute_changed);
         assert!(!VolumeChange::between(1, 3).mute_changed);
         assert_eq!(VolumeChange::between(50, 50).level, None);
+    }
+}
+
+#[cfg(test)]
+mod fullscreen_tests {
+    use super::{AutoFullscreen, Phase};
+
+    #[test]
+    fn fullscreen_waits_for_playback_and_never_reopens_on_the_next_status() {
+        for phase in [Phase::Playing, Phase::Paused, Phase::Buffering] {
+            let mut fullscreen = AutoFullscreen::new(true);
+            assert!(!fullscreen.take_on_start(&Phase::Loading));
+            assert!(fullscreen.take_on_start(&phase));
+            assert!(!fullscreen.take_on_start(&Phase::Playing));
+        }
+    }
+
+    #[test]
+    fn disabled_or_cancelled_fullscreen_leaves_the_page_layout_in_place() {
+        let mut fullscreen = AutoFullscreen::new(false);
+        assert!(!fullscreen.take_on_start(&Phase::Playing));
+        let mut fullscreen = AutoFullscreen::new(true);
+        fullscreen.cancel();
+        assert!(!fullscreen.take_on_start(&Phase::Playing));
     }
 }
 

@@ -1,7 +1,7 @@
 use std::{io, thread};
 
 use media_output::Backend;
-use media_mpv::MpvBackend;
+use media_mpv_desktop::MpvBackend;
 
 #[test]
 fn backend_defers_loading_and_concurrent_warmups_retry_after_failure() -> io::Result<()> {

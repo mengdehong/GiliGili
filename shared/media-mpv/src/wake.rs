@@ -12,16 +12,15 @@ use std::{
 
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
-use media_output::Command;
 
-pub(super) struct Wake {
+pub struct Wake {
     worker: Thread,
     events: AtomicBool,
     render: AtomicBool,
 }
 
 impl Wake {
-    pub(super) fn new() -> Arc<Self> {
+    pub fn new() -> Arc<Self> {
         Arc::new(Self {
             worker: thread::current(),
             events: AtomicBool::default(),
@@ -33,11 +32,11 @@ impl Wake {
         self.notify(&self.events);
     }
 
-    pub(super) fn take_events(&self) -> bool {
+    pub fn take_events(&self) -> bool {
         self.events.swap(false, Ordering::AcqRel)
     }
 
-    pub(super) fn request_render(&self) {
+    pub fn request_render(&self) {
         self.notify(&self.render);
     }
 
@@ -45,12 +44,12 @@ impl Wake {
         self.render.swap(false, Ordering::AcqRel)
     }
 
-    pub(super) fn wait(
+    pub fn wait<C>(
         &self,
-        commands: &mpsc::Receiver<Command>,
+        commands: &mpsc::Receiver<C>,
         deadline: Option<Instant>,
         needs_maintenance: impl Fn() -> bool,
-    ) -> Result<Option<Command>, mpsc::RecvError> {
+    ) -> Result<Option<C>, mpsc::RecvError> {
         loop {
             match commands.try_recv() {
                 Ok(command) => return Ok(Some(command)),
@@ -81,13 +80,8 @@ impl Wake {
         }
     }
 
-    pub(super) fn context(self: &Arc<Self>) -> *mut c_void {
+    pub fn context(self: &Arc<Self>) -> *mut c_void {
         Arc::as_ptr(self).cast_mut().cast()
-    }
-
-    pub(super) unsafe extern "C" fn on_render(context: *mut c_void) {
-        let wake = unsafe { &*context.cast::<Self>() };
-        wake.request_render();
     }
 
     pub(super) unsafe extern "C" fn on_events(context: *mut c_void) {

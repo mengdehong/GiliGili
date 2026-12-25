@@ -3,25 +3,27 @@ use std::{collections::BTreeSet, process::Command};
 use serde_json::Value;
 
 #[test]
-fn workspace_dependencies_respect_architecture_boundaries() {
+fn workspace_dependencies_respect_architecture_boundaries() -> Result<(), Box<dyn std::error::Error>> {
     let output = Command::new(env!("CARGO"))
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(["metadata", "--format-version", "1", "--no-deps", "--offline"])
-        .output()
-        .unwrap();
+        .output()?;
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let metadata: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let packages = metadata["packages"].as_array().unwrap();
-    let names: BTreeSet<_> = packages.iter().map(|p| p["name"].as_str().unwrap()).collect();
+    let metadata: Value = serde_json::from_slice(&output.stdout)?;
+    let packages = metadata["packages"].as_array().ok_or("missing packages")?;
+    fn name_of(package: &Value) -> Result<&str, &'static str> {
+        package["name"].as_str().ok_or("missing package name")
+    }
+    let names = packages.iter().map(name_of).collect::<Result<BTreeSet<_>, _>>()?;
 
     for package in packages {
-        let name = package["name"].as_str().unwrap();
+        let name = name_of(package)?;
         let allowed: &[&str] = match name {
             "giligili" => &[
                 "adapter",
                 "app-core",
                 "app-ui",
-                "media-mpv",
+                "media-mpv-desktop",
                 "memory-allocator",
                 "platform",
                 "storage",
@@ -101,22 +103,40 @@ fn workspace_dependencies_respect_architecture_boundaries() {
             "ui-model" => &["app-core", "media-core"],
             "danmaku-core" => &["app-core"],
             "app-core" => &["media-core"],
-            "media-mpv" => &["media-core", "media-output", "memory-allocator", "gpui_video_frame"],
+            "media-mpv" => &["media-core"],
+            "media-mpv-desktop" => &[
+                "media-core",
+                "media-mpv",
+                "media-output",
+                "memory-allocator",
+                "gpui_video_frame",
+            ],
             "media-core" => &[],
             "media-output" => &["media-core", "gpui_video_frame"],
             "bench" | "memory-allocator" | "xtask" => &[],
-            _ => panic!("Declare the workspace dependency boundary for {name}"),
+            _ => return Err(format!("Declare the workspace dependency boundary for {name}").into()),
         };
 
-        for dependency in package["dependencies"].as_array().unwrap() {
-            let dep = dependency["name"].as_str().unwrap();
+        let shared = matches!(name, "app-core" | "media-core" | "ui-model" | "danmaku-core");
+        for dependency in package["dependencies"].as_array().ok_or("missing dependencies")? {
+            let dep = name_of(dependency)?;
+            assert!(
+                !dep.starts_with("nsh-")
+                    && !matches!(dep, "ui-nsh-widgets" | "ui-nsh" | "mobile-client"),
+                "{name} must not depend on {dep}"
+            );
             if names.contains(dep) || dep == "gpui_video_frame" {
                 assert!(allowed.contains(&dep), "{name} must not depend on {dep}");
+            }
+            if shared || name == "media-mpv" {
+                assert!(
+                    !matches!(dep, "gpui" | "gpui-kit" | "wry" | "tao"),
+                    "{name} must not depend on {dep}"
+                );
             }
             if dependency["kind"] == "dev" {
                 continue;
             }
-            let shared = matches!(name, "app-core" | "media-core" | "ui-model" | "danmaku-core");
             if shared || name == "app-ui" || name.starts_with("ui-") {
                 assert!(
                     !matches!(
@@ -132,13 +152,7 @@ fn workspace_dependencies_respect_architecture_boundaries() {
                     "{name} must access {dep} through a port"
                 );
             }
-            assert!(!dep.starts_with("nsh-"), "{name} must not depend on {dep}");
-            if shared {
-                assert!(
-                    !matches!(dep, "gpui" | "gpui-kit" | "wry" | "tao"),
-                    "{name} must not depend on {dep}"
-                );
-            }
         }
     }
+    Ok(())
 }

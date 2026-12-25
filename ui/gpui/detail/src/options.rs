@@ -11,7 +11,7 @@ use gpui_kit::{
     rgb,
 };
 use media_core::{
-    playback::{PlayerOptions, VideoOptions},
+    playback::{PlayerOptions, VideoCommand, VideoOptions},
     playlist::EndBehavior,
 };
 use media_output::Command;
@@ -118,7 +118,7 @@ impl DetailView {
                 player.send(Command::Rotate(after.rotation));
             }
             if before.mirrored != after.mirrored {
-                player.send(Command::SetMirror(after.mirrored));
+                player.send(Command::Video(VideoCommand::SetMirror(after.mirrored)));
             }
         }
     }
