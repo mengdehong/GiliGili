@@ -1202,6 +1202,48 @@ mod tests {
     }
 
     #[test]
+    fn video_cards_keep_their_titles_and_authors_after_mixed_results_and_duplicates() {
+        let video = |id: u64, author: Option<&str>| SearchItem {
+            target: LinkTarget::parse(&format!("https://www.bilibili.com/video/av{id}")).unwrap(),
+            title: format!("Rust 混排标题 {id}"),
+            kind: SearchKind::Video(app_core::search::SearchVideo {
+                author: author.map(str::to_owned),
+                duration: None,
+                views: None,
+                published: None,
+            }),
+            cover: None,
+            uid: NonZeroU64::new(id),
+        };
+        let mut results = combined_results();
+        let first = NonZeroU32::MIN;
+        results.accept(
+            first,
+            Ok(SearchPage {
+                items: vec![room(10, Some(false)), video(1, Some("甲")), room(11, Some(true))],
+                has_next: true,
+            }),
+        );
+        let retained = results.ready.items.clone();
+        results.accept(
+            first.checked_add(1).unwrap(),
+            Ok(SearchPage {
+                items: vec![video(1, Some("重复")), video(2, None), video(3, Some("乙"))],
+                has_next: false,
+            }),
+        );
+        assert_eq!(retained.len(), 2);
+        let cards: &[SearchItem] = &results.ready.items;
+        assert_eq!(cards.len(), 4);
+        for (index, id, author) in [(0, 1, Some("甲")), (2, 2, None), (3, 3, Some("乙"))] {
+            assert_eq!(cards[index].title, format!("Rust 混排标题 {id}"));
+            assert_eq!(cards[index].video().unwrap().author.as_deref(), author);
+        }
+        assert!(cards[1].video().is_none());
+        assert_eq!(retained[0].video().unwrap().author.as_deref(), Some("甲"));
+    }
+
+    #[test]
     fn privacy_change_keeps_search_results_and_never_automatically_resends_a_private_query() {
         let mut results = combined_results();
         results.accept(

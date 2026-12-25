@@ -473,7 +473,7 @@ impl Asset for CoverImage {
     }
 }
 
-pub const COVER_RADIUS: Pixels = px(4.);
+pub const COVER_RADIUS: Pixels = px(ui_core::design::COVER_RADIUS);
 
 #[derive(IntoElement)]
 pub struct CoverOutline(pub Pixels);

@@ -25,7 +25,8 @@ use crate::{
 
 use super::{TheaterView, theater};
 use ui_kit::ui::toolbar::{
-    TOOLBAR_BUTTON, ToolbarButton, ToolbarTab, hinted_icon_button, icon_button, toolbar_tabs_menu,
+    TOOLBAR_BUTTON, ToolbarButton, ToolbarTab, hinted_icon_button, navigation_button as icon_button,
+    toolbar_tabs_menu,
 };
 
 const TOOLBAR_INSET: f32 = 8.;
@@ -373,6 +374,26 @@ impl MainView {
             spec.theater_actions(button(TitleBarAction::Incognito), live_chat, pin);
         } else {
             spec.page_actions(button);
+            let count = self.sidebar.downloads;
+            if count > 0 && !matches!(spec.center, TitleBarCenter::ComposerTitle(_)) {
+                let label = format!("下载管理 · {count} 项下载中或等待中");
+                let action = gpui_kit::component::button::Button::new("navigation-downloads")
+                    .ghost()
+                    .tooltip(label.clone())
+                    .accessibility_label(label)
+                    .child(
+                        div()
+                            .relative()
+                            .size(ui::rem(28.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Icon::new(IconName::Download).size(ui::rem(16.)))
+                            .child(Self::count_badge(count, true, self.settings.scale(), palette)),
+                    )
+                    .on_click(cx.listener(|view, _, window, cx| view.open_offline_queue(window, cx)));
+                spec.actions.push(ToolbarButton::icon(action));
+            }
         }
         spec
     }
@@ -398,7 +419,6 @@ impl MainView {
                     icon,
                     label,
                     self.guide.settings_search.clone().filter(|_| !expanded),
-                    cx,
                 )
                 .when_some(self.current_settings_visit(), |button, visit| {
                     button.track_focus(visit.search_trigger())
@@ -424,15 +444,11 @@ impl MainView {
                         view.open_settings(OpenSettings::Section(Section::Content), window, cx);
                     }))
             }
-            TitleBarAction::Search => hinted_icon_button(
-                id,
-                IconName::Search,
-                "搜索",
-                self.guide.hints.get(Shortcut::Search),
-                cx,
-            )
-            .tooltip_with_action("搜索", &Search, Some("Global"))
-            .on_click(cx.listener(|view, _, window, cx| view.open_search(window, cx))),
+            TitleBarAction::Search => {
+                hinted_icon_button(id, IconName::Search, "搜索", self.guide.hints.get(Shortcut::Search))
+                    .tooltip_with_action("搜索", &Search, Some("Global"))
+                    .on_click(cx.listener(|view, _, window, cx| view.open_search(window, cx)))
+            }
             TitleBarAction::Refresh => {
                 let label = if refresh.can_refresh {
                     "刷新当前页面"
@@ -451,7 +467,6 @@ impl MainView {
                         .hints
                         .get(Shortcut::RefreshPage)
                         .filter(|_| refresh.can_refresh && !refresh.refreshing),
-                    cx,
                 )
                 .when(refresh.can_refresh, |button| {
                     button.tooltip_with_action(label, &crate::RefreshPage, Some("Global"))
@@ -842,7 +857,6 @@ impl TitleBarSpec {
                     } else {
                         Shortcut::Forward
                     }),
-                    cx,
                 )
                 .tooltip_with_action(label, action, Some("Global"))
                 .disabled(if direction < 0 { !can_back } else { !can_forward })

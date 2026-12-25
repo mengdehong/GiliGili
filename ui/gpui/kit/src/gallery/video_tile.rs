@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike, Local, Utc};
+use chrono::{DateTime, Local, Utc};
 use gpui_kit::{
     AnyElement, Div, FontWeight, Pixels, SharedString, Stateful, TextOverflow, Window,
     assets::IconName,
@@ -17,16 +17,7 @@ use gpui_kit::{
 use super::CardMenu;
 use crate::ui::{self, Palette};
 
-fn published_label(date: DateTime<Local>, now: DateTime<Local>) -> String {
-    let age = now.signed_duration_since(date);
-    match age.num_seconds() {
-        0..60 => "刚刚".into(),
-        60..3600 => format!("{}分钟前", age.num_minutes()),
-        3600..86400 => format!("{}小时前", age.num_hours()),
-        _ if date.year() == now.year() => date.format("%m-%d").to_string(),
-        _ => date.format("%Y-%m-%d").to_string(),
-    }
-}
+use ui_core::{design, format::published_label};
 
 #[derive(Clone, Copy)]
 pub struct VideoTile {
@@ -43,7 +34,7 @@ pub struct VideoTile {
 }
 
 impl VideoTile {
-    pub const TITLE_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
+    pub const TITLE_WEIGHT: FontWeight = FontWeight(design::CARD_WEIGHT as f32);
 
     pub fn new(width: f32, scale: f32, window: &Window) -> Self {
         Self::measure(width, scale, scale, |value| window.pixel_snap(px(value)))
@@ -54,8 +45,7 @@ impl VideoTile {
     }
 
     pub(crate) fn feed_scales(width: f32, scale: f32) -> (f32, f32) {
-        let growth = (width / (280. * scale)).sqrt().clamp(1., 1.65) - 1.;
-        (scale * (1. + 0.75 * growth), scale * (1. + growth))
+        design::feed_scales(width, scale)
     }
 
     fn feed_metrics(width: f32, scale: f32, snap: impl Fn(f32) -> Pixels) -> Self {
@@ -69,7 +59,7 @@ impl VideoTile {
     }
 
     pub fn row_gap(self) -> f32 {
-        24. * self.scale
+        design::ROW_GAP * self.scale
     }
 
     fn measure(width: f32, scale: f32, title_scale: f32, snap: impl Fn(f32) -> Pixels) -> Self {
@@ -82,10 +72,10 @@ impl VideoTile {
             width,
             scale,
             cover_height: snap(width * 9. / 16.),
-            title_margin: snap(6. * scale),
-            title_size: px(15. * title_scale),
-            title_line: snap(22. * title_scale),
-            metadata_height: snap(28. * scale),
+            title_margin: snap(design::TITLE_GAP * scale),
+            title_size: px(design::CARD_TITLE * title_scale),
+            title_line: snap(design::TITLE_LINE * title_scale),
+            metadata_height: snap(design::METADATA_HEIGHT * scale),
             metric_size: px(metric_size * scale),
             metadata_gap: px(metadata_gap * scale),
             menu_size: snap(menu_size * scale),

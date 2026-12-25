@@ -1,12 +1,11 @@
-use app_core::{
-    messages::NoticeKind,
-    pgc_browse::{BrowseKind, FilmCategory},
-};
+use app_core::{messages::NoticeKind, pgc_browse::BrowseKind};
 use gpui_kit::{Window, WindowId, assets::IconName};
 use serde::{Deserialize, Serialize};
 
 use crate::preferences::{NavigationLayout, NavigationPrefs};
-pub use ui_model::navigation::HomeTab;
+pub use ui_model::navigation::{
+    with_last_tab, AreaSelection, FeedTab, HomeTab, LiveTab, PgcMode, PgcCardList, FilmTab,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -110,37 +109,6 @@ impl Destination {
 
     pub fn reorderable_in(self, layout: NavigationLayout) -> bool {
         self.editable_in(layout) && (layout == NavigationLayout::Bottom || self != Self::Messages)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum FeedTab {
-    #[default]
-    All,
-    Video,
-    TextAndImage,
-    Forward,
-    Pgc,
-}
-
-impl FeedTab {
-    pub const TABS: [(Self, &'static str); 5] = [
-        (Self::All, "全部"),
-        (Self::Video, "投稿"),
-        (Self::TextAndImage, "图文"),
-        (Self::Forward, "转发"),
-        (Self::Pgc, "番剧"),
-    ];
-
-    pub fn source(self) -> app_core::dynamics::Source {
-        use app_core::dynamics::Source;
-        match self {
-            Self::All => Source::All,
-            Self::Video => Source::Video,
-            Self::TextAndImage => Source::TextAndImage,
-            Self::Forward => Source::Forward,
-            Self::Pgc => Source::Pgc,
-        }
     }
 }
 
@@ -266,97 +234,7 @@ impl Page {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum SettingsSection {
-    Appearance,
-    Playback,
-    Danmaku,
-    Subtitles,
-    Content,
-    #[default]
-    Accounts,
-    General,
-    Shortcuts,
-    NetworkData,
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum SettingsCategory {
-    Appearance,
-    Viewing,
-    Content,
-    Accounts,
-    System,
-}
-
-impl SettingsCategory {
-    pub const ALL: [Self; 5] = [
-        Self::Accounts,
-        Self::Appearance,
-        Self::Viewing,
-        Self::Content,
-        Self::System,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Appearance => "外观",
-            Self::Viewing => "观看",
-            Self::Content => "内容",
-            Self::Accounts => "账号",
-            Self::System => "系统",
-        }
-    }
-
-    pub fn tabs(self) -> &'static [SettingsSection] {
-        use SettingsSection as Section;
-        match self {
-            Self::Appearance => &[],
-            Self::Viewing => &[Section::Playback, Section::Danmaku, Section::Subtitles],
-            Self::Content => &[],
-            Self::Accounts => &[],
-            Self::System => &[Section::General, Section::Shortcuts, Section::NetworkData],
-        }
-    }
-
-    pub fn target(self, active: SettingsSection) -> SettingsSection {
-        if active.category() == self {
-            active
-        } else if self == Self::Accounts {
-            SettingsSection::Accounts
-        } else if self == Self::Content {
-            SettingsSection::Content
-        } else {
-            self.tabs().first().copied().unwrap_or(SettingsSection::Appearance)
-        }
-    }
-}
-
-impl SettingsSection {
-    pub fn category(self) -> SettingsCategory {
-        match self {
-            Self::Appearance => SettingsCategory::Appearance,
-            Self::Playback | Self::Danmaku | Self::Subtitles => SettingsCategory::Viewing,
-            Self::Content => SettingsCategory::Content,
-            Self::Accounts => SettingsCategory::Accounts,
-            Self::General | Self::NetworkData | Self::Shortcuts => SettingsCategory::System,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Appearance => self.category().label(),
-            Self::Playback => "播放",
-            Self::Danmaku => "弹幕",
-            Self::Subtitles => "字幕",
-            Self::Content => self.category().label(),
-            Self::Accounts => self.category().label(),
-            Self::General => "通用",
-            Self::Shortcuts => "快捷键",
-            Self::NetworkData => "网络与数据",
-        }
-    }
-}
+pub use ui_model::settings::{SettingsCategory, SettingsSection};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct VisitKey {
@@ -385,81 +263,6 @@ impl BrowseSubpage {
             Self::Film(_) => Page::Section(Destination::Film),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum LiveTab {
-    #[default]
-    Area,
-    Hot,
-    Following,
-}
-
-impl LiveTab {
-    pub const TABS: [(Self, &'static str); 3] =
-        [(Self::Area, "全部分区"), (Self::Hot, "热门"), (Self::Following, "关注")];
-
-    pub fn empty_text(self) -> &'static str {
-        match self {
-            Self::Hot => "暂无热门直播",
-            Self::Following => "关注的主播暂未开播",
-            Self::Area => "当前分区暂无直播",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum PgcMode {
-    Cards(PgcCardList),
-    Schedule,
-}
-
-impl PgcMode {
-    pub const ANIME_TABS: [(Self, &'static str); 4] = [
-        (Self::Cards(PgcCardList::Recommendations), "精选"),
-        (Self::Cards(PgcCardList::Follows), "我的追番"),
-        (Self::Schedule, "时间表"),
-        (Self::Cards(PgcCardList::Index), "全部番剧"),
-    ];
-}
-
-impl Default for PgcMode {
-    fn default() -> Self {
-        Self::Cards(PgcCardList::Recommendations)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum PgcCardList {
-    Recommendations,
-    Follows,
-    Index,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum FilmTab {
-    Featured,
-    Following,
-    Category(FilmCategory),
-}
-
-impl FilmTab {
-    pub const DEFAULT_CATEGORY: FilmCategory = FilmCategory::Movie;
-
-    pub fn tabs(category: FilmCategory) -> [(Self, &'static str); 3] {
-        [
-            (Self::Featured, "精选"),
-            (Self::Following, "我的追剧"),
-            (Self::Category(category), "全部影视"),
-        ]
-    }
-
-    pub const CATEGORIES: [FilmCategory; 4] = [
-        FilmCategory::Movie,
-        FilmCategory::Series,
-        FilmCategory::Documentary,
-        FilmCategory::Variety,
-    ];
 }
 
 #[cfg(test)]

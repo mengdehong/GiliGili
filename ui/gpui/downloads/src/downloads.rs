@@ -237,6 +237,17 @@ impl Downloads {
         Ok(added)
     }
 
+    pub fn set_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
+        let Ok(queue) = self.queue.as_mut() else {
+            return;
+        };
+        if let Err(error) = self.scheduler.set_paused(queue, paused) {
+            self.notice = Some(error);
+        }
+        self.start_next(cx);
+        cx.notify();
+    }
+
     pub fn activate(&mut self, key: &Key, cx: &mut Context<Self>) {
         let Ok(queue) = self.queue.as_mut() else {
             return;

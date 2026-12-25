@@ -476,10 +476,11 @@ mod tests {
     }
 
     #[test]
-    fn reclaiming_previews_keeps_the_open_card_alive_but_forgets_the_cached_page() {
+    fn reclaiming_previews_keeps_the_open_card_alive_but_forgets_the_cached_page()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         app.update(gpui_kit::init);
-        let url = Url::parse("https://example.org/article").unwrap();
+        let url = Url::parse("https://example.org/article")?;
         let (_, cx) = app.add_window_view(|window, cx| {
             crate::ui::begin_image_cache_frame(window, 1, crate::ui::ImageClaimScope::Visit, cx);
             Link(url.clone())
@@ -499,15 +500,17 @@ mod tests {
             assert!(matches!(open.read(cx), State::Finished(..)));
             assert!(matches!(entry(&url, cx).read(cx), State::Idle));
         });
+        Ok(())
     }
 
     #[test]
-    fn cached_thumbnail_only_expands_on_click_and_can_collapse() {
+    fn cached_thumbnail_only_expands_on_click_and_can_collapse() -> Result<(), Box<dyn std::error::Error>>
+    {
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         app.update(gpui_kit::init);
         let executor = app.executor();
+        let url = Url::parse("https://example.org/article")?;
         let link = app.update(|cx| {
-            let url = Url::parse("https://example.org/article").unwrap();
             let preview = Preview {
                 destination: url.clone(),
                 title: Some("标题".into()),
@@ -523,16 +526,16 @@ mod tests {
         });
         let (_, cx) = app.add_window_view(|window, cx| Root::new(link, window, cx));
         cx.run_until_parked();
-        let trigger = cx.debug_bounds("link").unwrap();
+        let trigger = cx.debug_bounds("link").ok_or("link")?;
         cx.simulate_mouse_move(trigger.center(), None, Modifiers::default());
         cx.run_until_parked();
         executor.advance_clock(Duration::from_millis(550));
         cx.run_until_parked();
-        let small = cx.debug_bounds("web-preview").unwrap();
+        let small = cx.debug_bounds("web-preview").ok_or("web-preview")?;
         let scale = cx.update(|window, _| window.rem_size());
         assert!(small.size.height < rem(50.).to_pixels(scale));
         for expanded in [true, false] {
-            let bounds = cx.debug_bounds("web-preview").unwrap();
+            let bounds = cx.debug_bounds("web-preview").ok_or("web-preview")?;
             let eye = point(
                 bounds.right() - rem(72.).to_pixels(scale),
                 bounds.top() + rem(17.).to_pixels(scale),
@@ -540,9 +543,10 @@ mod tests {
             cx.simulate_mouse_move(eye, None, Modifiers::default());
             cx.simulate_click(eye, Modifiers::default());
             cx.run_until_parked();
-            let current = cx.debug_bounds("web-preview").unwrap();
+            let current = cx.debug_bounds("web-preview").ok_or("web-preview")?;
             assert_eq!(current.size.height > small.size.height, expanded);
             assert!(current.size.height <= rem(360.).to_pixels(scale));
         }
+        Ok(())
     }
 }

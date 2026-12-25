@@ -192,6 +192,23 @@ impl Shortcut {
     }
 }
 
+pub fn keys<'a>(
+    bindings: &'a std::collections::BTreeMap<Shortcut, Option<String>>,
+    action: Shortcut,
+    defaults: &'a [&str],
+    same: impl Fn(&str, &str) -> bool + 'a,
+) -> impl Iterator<Item = &'a str> {
+    let custom = bindings.get(&action);
+    let defaults = if custom.is_some() { &[] } else { defaults };
+    let custom = custom.and_then(|key| key.as_deref());
+    custom.into_iter().chain(
+        defaults
+            .iter()
+            .copied()
+            .filter(move |key| !bindings.values().flatten().any(|custom| same(custom, key))),
+    )
+}
+
 pub fn default_player(key: &str) -> Option<Shortcut> {
     player_shortcuts().find_map(|(action, _, keys)| keys.contains(&key).then_some(action))
 }

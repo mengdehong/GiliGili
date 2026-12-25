@@ -592,13 +592,7 @@ impl LibraryView {
         let grid = self.layout == MediaLayout::Grid;
         let history = group.is_some();
         let viewed = item.viewed_at.map(|date| {
-            let format = match (group, grid) {
-                (Some(0), true) => "今天 %H:%M",
-                (Some(1), true) => "昨天 %H:%M",
-                (Some(0 | 1), false) => "%H:%M",
-                _ => "%Y-%m-%d %H:%M",
-            };
-            date.with_timezone(&Local).format(format).to_string()
+            ui_core::format::history_viewed(date.with_timezone(&Local), Local::now().date_naive(), grid)
         });
         let image = ui::cover(item.cover.as_ref(), ObjectFit::Cover);
         let cover = if history && grid {
@@ -948,7 +942,7 @@ impl Render for LibraryView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{TimeZone, Utc};
+    use chrono::Utc;
 
     #[test]
     fn continue_watching_requires_a_target_and_unfinished_progress() {
@@ -979,8 +973,8 @@ mod tests {
     }
 
     #[test]
-    fn history_groups_append_once_and_update_at_midnight() {
-        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 13).unwrap();
+    fn history_groups_append_once_and_update_at_midnight() -> Result<(), &'static str> {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 13).ok_or("invalid date")?;
         let item = |day: Option<chrono::NaiveDate>| ListItem {
             title: String::new(),
             subtitle: String::new(),
@@ -990,12 +984,9 @@ mod tests {
             key: None,
             progress: None,
             duration: None,
-            viewed_at: day.map(|date| {
-                Local
-                    .from_local_datetime(&date.and_hms_opt(12, 0, 0).unwrap())
-                    .unwrap()
-                    .with_timezone(&Utc)
-            }),
+            viewed_at: day
+                .and_then(|date| date.and_hms_opt(12, 0, 0)?.and_local_timezone(Local).single())
+                .map(|date| date.with_timezone(&Utc)),
             queueable: false,
         };
         let items = [item(Some(today)), item(None), item(today.pred_opt()), item(Some(today))];
@@ -1004,7 +995,8 @@ mod tests {
         history.update(&items, today);
         history.update(&items, today);
         assert_eq!(history.groups, [vec![0, 3], vec![2], vec![], vec![1]]);
-        history.update(&items, today.succ_opt().unwrap());
+        history.update(&items, today.succ_opt().ok_or("missing next day")?);
         assert_eq!(history.groups, [vec![], vec![0, 3], vec![2], vec![1]]);
+        Ok(())
     }
 }

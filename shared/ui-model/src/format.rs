@@ -1,5 +1,82 @@
 //! Compact values on video cards and in library and player controls.
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
+use app_core::list::Progress;
+use app_core::pgc_browse::{BrowseKind, FollowedSeason};
+use chrono::{DateTime, Datelike, Local};
+
+pub fn episode_unit(kind: BrowseKind) -> &'static str {
+    match kind {
+        BrowseKind::Anime => "话",
+        BrowseKind::Film => "集",
+    }
+}
+
+pub fn compact_follow_details(item: &FollowedSeason, kind: BrowseKind) -> String {
+    let unit = episode_unit(kind);
+    if item.is_complete() {
+        return "已看完".into();
+    }
+    match (item.position(), item.total) {
+        (Some(position), Some(total)) => {
+            format!("第{}{unit} / 共{total}{unit}", position.episode)
+        }
+        (Some(position), None) => format!("第{}{unit}", position.episode),
+        (None, Some(total)) => format!("共{total}{unit}"),
+        (None, None) => String::new(),
+    }
+}
+
+pub fn compact_pgc_details(details: &[String], kind: BrowseKind) -> String {
+    if let [detail] = details
+        && !detail.contains(" · ")
+    {
+        return compact_pgc_detail(detail, kind).into_owned();
+    }
+    details
+        .iter()
+        .flat_map(|detail| detail.split(" · "))
+        .map(|detail| compact_pgc_detail(detail, kind))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn compact_pgc_detail(detail: &str, kind: BrowseKind) -> Cow<'_, str> {
+    if kind == BrowseKind::Film
+        && let Some((year, date)) = detail.strip_suffix("上映").and_then(|date| date.split_once('年'))
+        && year.len() == 4
+        && year.bytes().all(|digit| digit.is_ascii_digit())
+        && (date.is_empty()
+            || date
+                .strip_suffix('日')
+                .and_then(|date| date.split_once('月'))
+                .is_some_and(|(month, day)| {
+                    month.parse::<u8>().is_ok_and(|month| (1..=12).contains(&month))
+                        && day.parse::<u8>().is_ok_and(|day| (1..=31).contains(&day))
+                }))
+    {
+        return Cow::Borrowed(year);
+    }
+    if let Some(count) = detail.strip_suffix("次播放")
+        && count.chars().next().is_some_and(|first| first.is_ascii_digit())
+        && count
+            .chars()
+            .all(|digit| digit.is_ascii_digit() || matches!(digit, '.' | ',' | '万' | '亿'))
+    {
+        return Cow::Owned(format!("{count}播放"));
+    }
+    Cow::Borrowed(detail)
+}
+
+pub fn published_label(date: DateTime<Local>, now: DateTime<Local>) -> String {
+    let age = now.signed_duration_since(date);
+    match age.num_seconds() {
+        0..60 => "刚刚".into(),
+        60..3600 => format!("{}分钟前", age.num_minutes()),
+        3600..86400 => format!("{}小时前", age.num_hours()),
+        _ if date.year() == now.year() => date.format("%m-%d").to_string(),
+        _ => date.format("%Y-%m-%d").to_string(),
+    }
+}
 
 pub fn partial_source(available: Duration, total: Duration) -> String {
     let time = |d: Duration| clock(d.as_secs_f64().round() as u64);
@@ -15,6 +92,28 @@ pub fn clock(seconds: u64) -> String {
     } else {
         format!("{minutes:02}:{seconds:02}")
     }
+}
+
+pub fn history_viewed(at: DateTime<Local>, today: chrono::NaiveDate, grid: bool) -> String {
+    let date = at.date_naive();
+    let format = if date == today {
+        if grid { "今天 %H:%M" } else { "%H:%M" }
+    } else if Some(date) == today.pred_opt() {
+        if grid { "昨天 %H:%M" } else { "%H:%M" }
+    } else {
+        "%Y-%m-%d %H:%M"
+    };
+    at.format(format).to_string()
+}
+
+pub fn history_duration(duration: Option<Duration>, progress: Option<Progress>) -> Option<String> {
+    let total = duration.filter(|time| !time.is_zero())?;
+    let elapsed = match progress {
+        Some(Progress::Completed) => total,
+        Some(Progress::Elapsed(elapsed)) => elapsed.min(total),
+        None => return Some(clock(total.as_secs())),
+    };
+    Some(format!("{}/{}", clock(elapsed.as_secs()), clock(total.as_secs())))
 }
 
 pub fn format_time(position: f64) -> String {

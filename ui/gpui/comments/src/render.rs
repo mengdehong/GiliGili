@@ -2228,16 +2228,23 @@ mod tests {
     }
 
     #[test]
-    fn comment_expansion_uses_registered_directional_icons() {
+    fn comment_expansion_uses_registered_directional_icons() -> Result<(), &'static str> {
         use gpui_kit::AssetSource;
         use ui::icons::Icons;
 
         for (expanded, arrow) in [(false, IconName::ChevronDown), (true, IconName::ChevronUp)] {
             let (icon, _) = expansion_action(expanded);
             let path = format!("iconoir/{icon}.svg");
-            let expected = Icons.load(arrow.path().as_ref()).unwrap().unwrap();
-            assert!(Icons.load(&path).unwrap() == Some(expected), "{path}");
+            let expected = Icons
+                .load(arrow.path().as_ref())
+                .map_err(|_| "loading icon failed")?
+                .ok_or("missing icon")?;
+            assert!(
+                Icons.load(&path).map_err(|_| "loading icon failed")? == Some(expected),
+                "{path}"
+            );
         }
+        Ok(())
     }
 
     #[test]
@@ -2347,7 +2354,7 @@ mod tests {
     }
 
     #[test]
-    fn paste_action_routes_images_to_attachments_and_leaves_text_editable() {
+    fn paste_action_routes_images_to_attachments_and_leaves_text_editable() -> Result<(), &'static str> {
         struct EditorView {
             input: Entity<TextareaState>,
             images: Rc<Cell<usize>>,
@@ -2370,7 +2377,7 @@ mod tests {
             let editor = cx.new(|_| EditorView { input, images: images.clone() });
             Root::new(editor, window, cx)
         });
-        let input = state.unwrap();
+        let input = state.ok_or("missing editor input")?;
         cx.update(|window, cx| input.update(cx, |input, cx| input.focus(window, cx)));
         cx.run_until_parked();
         for item in [
@@ -2390,5 +2397,6 @@ mod tests {
         }
         assert_eq!(images.get(), 1);
         cx.update(|_, cx| assert_eq!(input.read(cx).content().text(), "保留文字"));
+        Ok(())
     }
 }

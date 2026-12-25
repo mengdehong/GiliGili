@@ -35,6 +35,7 @@ use gpui_kit::{
 };
 
 use super::{BrowseKind, CardList, FollowCardPresentation, PgcCardPreview, PgcCardStyle};
+pub(super) use ui_core::format::episode_unit;
 use ui_core::accounts::VideoIdentity;
 use ui_core::content_links::SeasonOpen;
 use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
@@ -1226,32 +1227,15 @@ impl MainView {
     }
 }
 
-pub(super) fn episode_unit(kind: BrowseKind) -> &'static str {
-    match kind {
-        BrowseKind::Anime => "话",
-        BrowseKind::Film => "集",
-    }
-}
-
 pub(super) fn follow_details(
     item: &FollowedSeason,
     kind: BrowseKind,
     presentation: FollowCardPresentation,
 ) -> String {
-    let unit = episode_unit(kind);
     if let FollowCardPresentation::Compact = presentation {
-        if item.is_complete() {
-            return "已看完".into();
-        }
-        return match (item.position(), item.total) {
-            (Some(position), Some(total)) => {
-                format!("第{}{unit} / 共{total}{unit}", position.episode)
-            }
-            (Some(position), None) => format!("第{}{unit}", position.episode),
-            (None, Some(total)) => format!("共{total}{unit}"),
-            (None, None) => String::new(),
-        };
+        return ui_core::format::compact_follow_details(item, kind);
     }
+    let unit = episode_unit(kind);
     let total = item.total.map(|total| format!("全{total}{unit}"));
     if item.is_complete() {
         return total.map_or_else(|| "已看完".into(), |total| format!("已看完 · {total}"));

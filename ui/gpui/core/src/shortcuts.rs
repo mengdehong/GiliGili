@@ -731,15 +731,7 @@ impl ShortcutBindings {
     }
 
     pub fn keys<'a>(&'a self, action: Shortcut, defaults: &'a [&str]) -> impl Iterator<Item = &'a str> {
-        let custom = self.0.get(&action);
-        let defaults = if custom.is_some() { &[] } else { defaults };
-        let custom = custom.and_then(|key| key.as_deref());
-        custom.into_iter().chain(
-            defaults
-                .iter()
-                .copied()
-                .filter(|key| !self.0.values().flatten().any(|custom| same_key(custom, key))),
-        )
+        ui_model::shortcuts::keys(&self.0, action, defaults, same_key)
     }
 
     pub fn fixed_keys(&self, fixed: &FixedShortcut) -> impl Iterator<Item = &'static str> + '_ {

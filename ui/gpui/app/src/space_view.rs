@@ -1,5 +1,6 @@
 mod render;
 
+use ui_core::space::has_uploads;
 use ui_core::network::{Priority, ReadExecutor};
 use ui_dynamics::{DynamicsView, DynamicsEvent, Screen, FeedTab, compose::ResolveComposerChrome};
 
@@ -65,12 +66,6 @@ pub enum SpaceSubpage {
     },
     Medals,
     Account(AccountSection),
-}
-
-fn has_uploads(sections: &[ContentKind]) -> bool {
-    sections
-        .iter()
-        .any(|kind| matches!(kind, ContentKind::Videos | ContentKind::Articles))
 }
 
 impl SpaceSubpage {
@@ -1354,6 +1349,26 @@ mod tests {
             })),
             video_metadata: None,
         }
+    }
+
+    #[test]
+    fn upload_grid_keeps_mixed_items_and_the_playlist_in_the_same_order() {
+        let mut video = reaction_item(2);
+        video.title = "[支持] 原始投稿标题".into();
+        video.video_metadata = Some(app_core::space::content::VideoMetadata {
+            creator: Some("作者".into()),
+            duration: Some(std::time::Duration::from_secs(61)),
+            views: None,
+            published_at: None,
+        });
+        let article = ContentItem { target: ItemTarget::None, ..reaction_item(1) };
+        let page = ContentPage::numbered(vec![article, video.clone(), reaction_item(3)], 1, true);
+        assert_eq!(page.next, Some(Cursor::next(1, None)));
+        let playlist: Vec<_> = video_entries(&page.items).collect();
+        assert_eq!(playlist.len(), 2);
+        assert_eq!(playlist[0].title, video.title);
+        assert_eq!(playlist[0].duration, Some(std::time::Duration::from_secs(61)));
+        assert_eq!(playlist[1].title, "3");
     }
 
     #[test]

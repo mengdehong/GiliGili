@@ -2,7 +2,7 @@ pub mod changes;
 pub use danmaku_core::preferences as danmaku;
 pub use app_core::feed::preferences::{self as feed, append_keywords, contains_keyword, parse_keywords};
 pub mod media;
-pub mod message_badge;
+pub use ui_model::messages::{badge as message_badge, badge::MessagePrefs};
 
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -18,7 +18,7 @@ use crate::{
     shortcuts::ShortcutBindings,
 };
 use platform::desktop::{SidebarPrefs, WindowPrefs};
-pub use ui_model::grid::CardDensity;
+pub use ui_model::grid::{CardDensity, DynamicsGrid, GridKind};
 pub use ui_model::navigation::{NavigationLayout, Placement};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -228,82 +228,7 @@ impl NavigationPrefs {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AppearanceMode {
-    System,
-    Light,
-    Dark,
-}
-
-impl AppearanceMode {
-    pub const ALL: [(Self, &'static str); 3] =
-        [(Self::System, "跟随系统"), (Self::Light, "浅色"), (Self::Dark, "深色")];
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LightTheme {
-    #[serde(rename = "cool")]
-    Glacier,
-    White,
-    #[serde(rename = "light")]
-    Warm,
-    Mint,
-    #[serde(rename = "generated_light")]
-    Generated,
-}
-
-impl Default for LightTheme {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-impl LightTheme {
-    pub const DEFAULT: Self = Self::Glacier;
-    pub const ALL: [Self; 4] = [Self::Glacier, Self::White, Self::Warm, Self::Mint];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Glacier => "冰川蓝",
-            Self::White => "纯白",
-            Self::Warm => "暖白",
-            Self::Mint => "薄荷",
-            Self::Generated => "生成主题",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DarkTheme {
-    #[serde(rename = "dark")]
-    Default,
-    Black,
-    Pine,
-    #[serde(rename = "generated_dark")]
-    Generated,
-}
-
-impl Default for DarkTheme {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-impl DarkTheme {
-    pub const DEFAULT: Self = Self::Default;
-    pub const ALL: [Self; 3] = [Self::Default, Self::Black, Self::Pine];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Default => "默认深色",
-            Self::Black => "纯黑（OLED）",
-            Self::Pine => "松林",
-            Self::Generated => "生成主题",
-        }
-    }
-}
+pub use ui_model::design::theme::{AppearanceMode, DarkTheme, LightTheme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(untagged)]
@@ -491,30 +416,6 @@ pub use app_core::comments::{InteractionPrefs, Preferences as CommentPrefs};
 
 pub use app_core::favorites::Preferences as VideoPrefs;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct MessagePrefs {
-    pub private: bool,
-    pub reply: bool,
-    pub mention: bool,
-    pub like: bool,
-    pub system: bool,
-    pub notification_preview: bool,
-}
-
-impl Default for MessagePrefs {
-    fn default() -> Self {
-        Self {
-            private: true,
-            reply: true,
-            mention: true,
-            like: true,
-            system: true,
-            notification_preview: false,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct DynamicsPrefs {
@@ -595,14 +496,6 @@ impl Default for FeedWidth {
     fn default() -> Self {
         Self::fixed(Self::DEFAULT_WIDTH)
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GridKind {
-    Home,
-    Live,
-    Posters,
-    Shared,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]

@@ -154,7 +154,7 @@ impl CommentsView {
         for comment in self.displayed_feed() {
             rows.push((
                 Row { id: comment.id, section: Section::Feed },
-                thread::Row { comment, depth: 0, branch: false },
+                thread::Row { comment, branch: false },
             ));
             if let Some(thread) = thread.filter(|thread| thread.root == comment.id)
                 && let Load::Ready(data) = &thread.data
@@ -164,7 +164,6 @@ impl CommentsView {
                         Row { id: row.id, section: Section::Replies(thread.root) },
                         thread::Row {
                             comment: &data.replies.items[row.index],
-                            depth: row.depth,
                             branch: row.branch,
                         },
                     )

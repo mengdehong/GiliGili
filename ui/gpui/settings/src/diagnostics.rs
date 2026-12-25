@@ -186,7 +186,7 @@ mod interaction_tests {
     }
 
     #[test]
-    fn diagnostics_open_general_subpages_and_copy_only_environment_fields() {
+    fn diagnostics_open_general_subpages_and_copy_only_environment_fields() -> Result<(), &'static str> {
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         app.update(gpui_kit::init);
         let selected = Rc::new(Cell::new(None));
@@ -204,24 +204,25 @@ mod interaction_tests {
         cx.run_until_parked();
         for detail in [SettingsDetail::ErrorLog, SettingsDetail::Cdn] {
             assert_eq!(detail.section(), crate::Section::General);
-            let mut point = cx.debug_bounds(detail.title()).unwrap().center();
+            let mut point = cx.debug_bounds(detail.title()).ok_or("missing control")?.center();
             point.x = px(430.);
             cx.simulate_click(point, Modifiers::default());
             cx.run_until_parked();
             assert!(selected.take() == Some(detail));
         }
-        let mut point = cx.debug_bounds(ENVIRONMENT).unwrap().center();
+        let mut point = cx.debug_bounds(ENVIRONMENT).ok_or("missing control")?.center();
         point.x = px(450.);
         cx.simulate_click(point, Modifiers::default());
         cx.run_until_parked();
         let text = cx
             .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
-            .unwrap();
+            .ok_or("missing clipboard text")?;
         let fields = text.lines().collect::<Vec<_>>();
         assert_eq!(fields.len(), 4);
         assert_eq!(fields[0], format!("GiliGili v{}", env!("CARGO_PKG_VERSION")));
         assert!(fields[1].starts_with("系统："));
         assert_eq!(fields[2], format!("应用架构：{}", std::env::consts::ARCH));
         assert!(fields[3].starts_with("界面渲染：GPUI / "));
+        Ok(())
     }
 }

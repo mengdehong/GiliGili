@@ -42,11 +42,10 @@ use crate::{
 pub(crate) use ui_kit::ui::page::PAGE_INSET as INSET;
 pub(crate) const BOTTOM_HEIGHT: f32 = 56.;
 const SIDEBAR_TRANSITION: Duration = Duration::from_millis(160);
-const RAIL: f32 = 56.;
-const RAIL_BUTTON_SIZE: f32 = 40.;
-const SIDEBAR_BUTTON_SIZE: f32 = 36.;
-const SIDEBAR_ICON: f32 = 20.;
-const SIDEBAR_BUTTON_INSET: f32 = 8.;
+const RAIL: f32 = ui_core::design::RAIL_WIDTH;
+const RAIL_BUTTON_SIZE: f32 = ui_core::design::RAIL_BUTTON;
+const SIDEBAR_ICON: f32 = ui_core::design::RAIL_ICON;
+const SIDEBAR_BUTTON_INSET: f32 = ui_core::design::SMALL_GAP;
 const SIDEBAR_DRAG_THRESHOLD: f64 = 2.;
 
 #[derive(Default)]
@@ -140,6 +139,8 @@ struct SidebarDrag {
 pub(crate) struct Sidebar {
     drag: Option<SidebarDrag>,
     hovered: Option<Destination>,
+    downloads: u64,
+    queue: Option<gpui_kit::Subscription>,
     motion: TransitionState<f32>,
     last_size: Option<(f32, f32)>,
 }
@@ -280,6 +281,26 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<SidebarLayout> {
+        if self.sidebar.queue.is_none() {
+            let queue = crate::downloads::global(cx);
+            let pending = |queue: &ui_downloads::Downloads| {
+                use app_core::offline::State;
+                queue
+                    .entries()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|entry| matches!(entry.state, State::Queued | State::Downloading))
+                    .count() as u64
+            };
+            self.sidebar.downloads = pending(queue.read(cx));
+            self.sidebar.queue = Some(cx.observe(&queue, move |view, queue, cx| {
+                let count = pending(queue.read(cx));
+                if view.sidebar.downloads != count {
+                    view.sidebar.downloads = count;
+                    cx.notify();
+                }
+            }));
+        }
         if !visible || self.settings.navigation.layout != NavigationLayout::Sidebar {
             self.sidebar.drag = None;
             self.sidebar.last_size = None;
@@ -725,7 +746,7 @@ impl MainView {
             }))
             .children((selected && bottom).then(|| bottom_marker(scale, palette)))
             .children((unread > 0).then(|| {
-                Self::message_badge(unread, compact_badge, if bottom { 1. } else { scale }, palette)
+                Self::count_badge(unread, compact_badge, if bottom { 1. } else { scale }, palette)
             }))
     }
 
@@ -740,7 +761,7 @@ impl MainView {
         }
     }
 
-    fn message_badge(count: u64, compact: bool, scale: f32, palette: Palette) -> Div {
+    fn count_badge(count: u64, compact: bool, scale: f32, palette: Palette) -> Div {
         let max_count = if compact { 9 } else { 99 };
         let height = if compact { 12. } else { 16. };
         div()
@@ -798,16 +819,12 @@ impl RenderOnce for TopIcon {
     }
 }
 
-fn sidebar_button_height(reveal: f32) -> f32 {
-    RAIL_BUTTON_SIZE + (SIDEBAR_BUTTON_SIZE - RAIL_BUTTON_SIZE) * reveal
-}
-
 fn sidebar_spacing(height: f32, scale: f32, reveal: f32, count: usize) -> [f32; 3] {
-    let gap = 12. - 4. * reveal;
-    let inset = 16. - 4. * reveal;
-    let separator = 10.;
+    let ui_core::design::SidebarMetrics { button, gap, inset } =
+        ui_core::design::sidebar_metrics(reveal);
+    let separator = ui_core::design::RAIL_SEPARATOR;
     let spacing = gap * count.saturating_sub(2) as f32 + 2. * (inset + separator);
-    let remaining = height - 1. - sidebar_button_height(reveal) * count as f32 * scale;
+    let remaining = height - 1. - button * count as f32 * scale;
     let factor = (remaining / spacing).clamp(0.25 * scale, scale);
     [gap * factor, inset * factor, separator * factor]
 }
@@ -815,6 +832,7 @@ fn sidebar_spacing(height: f32, scale: f32, reveal: f32, count: usize) -> [f32; 
 #[test]
 fn sidebar_spacing_contracts_before_scrolling() {
     assert_eq!(sidebar_spacing(760., 1., 0., 8), [12., 16., 10.]);
+    assert_eq!(sidebar_spacing(760., 1., 1., 8), [8., 12., 10.]);
     for scale in [1.5, 1.75, 2.] {
         let [gap, inset, separator] = sidebar_spacing(720., scale, 0., 8);
         let total = 8. * RAIL_BUTTON_SIZE * scale + 6. * gap + 2. * (inset + separator) + 1.;
@@ -835,7 +853,7 @@ fn nav_button(
     let bottom = sidebar_label_reveal.is_none();
     let (height, radius) = match sidebar_label_reveal {
         None => (BOTTOM_HEIGHT, 0.),
-        Some(reveal) => (sidebar_button_height(reveal), 6. - 2. * reveal),
+        Some(reveal) => (ui_core::design::sidebar_metrics(reveal).button, 6. - 2. * reveal),
     };
     let content = div()
         .flex()

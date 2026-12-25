@@ -233,7 +233,7 @@ impl FeedState {
         let mut seen = HashSet::new();
         page.cards.retain(|card| seen.insert(card.target.clone()));
         self.mixed_identity = false;
-        if self.cards == page.cards && self.next == page.next.map(Continuation::Cursor) {
+        if self.next == page.next.map(Continuation::Cursor) && self.cards == page.cards {
             return false;
         }
         let positions: HashMap<_, _> = self
@@ -1456,6 +1456,71 @@ mod tests {
 
     fn ready_feed() -> FeedState {
         FeedState::new(Instant::now())
+    }
+
+    #[test]
+    fn home_grid_restores_distinct_targets_with_matching_titles_and_saves_the_same_snapshot() {
+        let page = CardPage {
+            cards: vec![
+                Card {
+                    title: "同名".into(),
+                    owner: "甲".into(),
+                    ..card(1)
+                },
+                Card {
+                    title: "同名".into(),
+                    owner: "乙".into(),
+                    ..card(2)
+                },
+            ],
+            next: Some(91),
+        };
+        let tab = HomeTab::Recommend;
+        let source = Source::Web;
+        let home = HomeFeed::resume(tab, source, RankCategory::All, page.clone());
+        assert_eq!(home.lists[&Feed::Recommended(source)].cards, page.cards);
+        assert_eq!(home.save(tab), Some((source, RankCategory::All, page)));
+    }
+
+    #[test]
+    fn home_grid_keeps_card_data_in_order_through_refresh_append_and_revalidation() {
+        let page = |ids: &[usize], prefix: &str| CardPage {
+            cards: ids
+                .iter()
+                .map(|&id| Card {
+                    title: format!("{prefix} {}", id % 2),
+                    owner: format!("作者 {id}"),
+                    ..card(id)
+                })
+                .collect(),
+            next: Some(2),
+        };
+        let mut state = ready_feed();
+        state.accept(page(&[1, 2], "旧"), LoadKind::Initial, None, |_| true);
+        state.accept(page(&[3, 3, 4, 5], "新"), LoadKind::Refresh(1), Some(2), |_| true);
+        assert_eq!(state.retained, Some(2..4));
+        assert_eq!(state.refresh_buffer, page(&[5], "新").cards);
+        state.accept(
+            page(&[5, 6, 7], "追加"),
+            LoadKind::More(Continuation::Cursor(2)),
+            None,
+            |_| true,
+        );
+        let previous = [
+            page(&[3, 4], "新").cards,
+            page(&[1, 2], "旧").cards,
+            page(&[6, 7], "追加").cards,
+        ]
+        .concat();
+        assert_eq!(state.cards, previous);
+        state.accept(page(&[8], "刷新"), LoadKind::Refresh(2), Some(2), |_| true);
+        assert_eq!(
+            state.cards,
+            [page(&[5], "新").cards, page(&[8], "刷新").cards, previous].concat()
+        );
+        assert!(state.refresh_buffer.is_empty());
+        assert!(state.replace_snapshot(page(&[1, 2], "重新校验")));
+        assert_eq!(state.cards, page(&[1, 2], "重新校验").cards);
     }
 
     #[test]

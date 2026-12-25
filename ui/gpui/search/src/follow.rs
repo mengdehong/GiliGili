@@ -40,8 +40,9 @@ pub(super) struct UserFollowing {
 
 impl UserFollowing {
     fn pending(&self, items: &[SearchItem]) -> Vec<NonZeroU64> {
-        items[self.checked..]
+        items
             .iter()
+            .skip(self.checked)
             .filter(|item| matches!(item.kind, SearchKind::User(_)))
             .filter_map(|item| item.uid)
             .collect()
@@ -192,12 +193,13 @@ impl SearchView {
         label: &'static str,
         cx: &Context<Self>,
     ) -> Div {
+        let revision = AccountChanges::revision(cx, Purpose::Main);
         let target = FollowTarget::User(uid);
         let state = CardFollows::state(target, cx);
         let results = self.results.as_ref();
         let users = results
             .map(|r| &r.ready.users)
-            .filter(|users| users.revision == AccountChanges::revision(cx, Purpose::Main));
+            .filter(|users| users.revision == revision);
         let initial = if results.is_some_and(|r| r.key.account == SearchAccount::Incognito) {
             Some(false)
         } else {
@@ -246,7 +248,11 @@ impl SearchView {
                     .tooltip(format!("取消{label}"))
                     .accessibility_label(format!("已{label}，点击取消{label}"))
             })
-            .on_click(move |_, _, cx| CardFollows::toggle(target, None, followed, cx).detach());
+            .on_click(move |_, _, cx| {
+                if revision == AccountChanges::revision(cx, Purpose::Main) {
+                    CardFollows::toggle(target, None, followed, cx).detach();
+                }
+            });
         div()
             .min_w_0()
             .flex()

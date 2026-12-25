@@ -9110,6 +9110,7 @@ version = "0.1.24"
 dependencies = [
  "app-core",
  "chrono",
+ "material-colors",
  "media-core",
  "qrcode",
  "regex",

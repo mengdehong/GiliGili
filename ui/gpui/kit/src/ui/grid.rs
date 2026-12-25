@@ -19,9 +19,9 @@ use super::{
 use crate::gallery::VideoTile;
 use ui_core::preferences::{CardDensity, GridKind, Settings};
 
-const CARD_GAP: f32 = 16.;
+const CARD_GAP: f32 = ui_core::design::GUTTER;
 const POSTER_WIDTH: u16 = 170;
-const ROW_GAP: f32 = 24.;
+const ROW_GAP: f32 = ui_core::design::ROW_GAP;
 
 pub struct TitleLayout {
     style: TextStyle,
@@ -80,12 +80,7 @@ impl CardGrid {
     }
 
     pub fn minimum_width(kind: GridKind, settings: &Settings) -> f32 {
-        let base = f32::from(settings.home_card_width);
-        match kind {
-            GridKind::Posters => (base * 0.75).max(f32::from(POSTER_WIDTH)) * settings.scale(),
-            GridKind::Live => base * 1.2 * settings.scale(),
-            GridKind::Home | GridKind::Shared => base * settings.scale(),
-        }
+        kind.minimum_width(settings.home_card_width) * settings.scale()
     }
 
     pub fn search_posters(width: f32, settings: &Settings) -> Self {
@@ -274,8 +269,6 @@ struct GridFit {
     scale: f32,
 }
 
-const BROWSE_COLUMN_HYSTERESIS: f32 = 28.;
-
 impl GridFit {
     fn new(minimum: u16, settings: &Settings) -> Self {
         Self { minimum, scale: settings.scale() }
@@ -287,15 +280,7 @@ impl GridFit {
     }
 
     fn fit(self, width: f32, minimum: f32, gap: f32, previous: Option<u16>) -> CardGrid {
-        let stride = minimum + gap;
-        let columns = ((width + gap) / stride).floor().clamp(1., f32::from(u16::MAX)) as u16;
-        let columns = if previous.is_some_and(|count| count > columns)
-            && width > f32::from(columns + 1) * stride - gap - BROWSE_COLUMN_HYSTERESIS * self.scale
-        {
-            columns + 1
-        } else {
-            columns
-        };
+        let columns = ui_core::design::browse_columns(width, minimum, gap, previous, self.scale);
         CardGrid::fit(width, gap, columns)
     }
 }
@@ -321,39 +306,22 @@ impl BrowseColumns {
         let previous = self.0.filter(|(last, _)| *last == fit).map(|(_, columns)| columns);
         let minimum = CardGrid::minimum_width(kind, settings);
         let density = f32::from(CardDensity::Standard.widths().0) / f32::from(settings.home_card_width);
-        let (columns, rows, tolerance) = if posters { (7., 3.2, 0.92) } else { (4., 3.5, 0.88) };
-        let columns = (columns * density).round();
-        let stride = height / (rows * density.sqrt());
-        let mut low = minimum;
-        let mut high = (stride * 16. / 9.).max(low);
-        for _ in 0..12 {
-            let mid = (low + high) * 0.5;
-            let measured = if posters {
-                BrowseCardLayout::poster_stride(mid, fit.scale)
+        let tile = ui_core::design::browse_tile_width(height, minimum, density, posters, |width| {
+            if posters {
+                BrowseCardLayout::poster_stride(width, fit.scale)
             } else {
-                VideoTile::feed_stride(mid, fit.scale)
-            };
-            if measured < stride {
-                low = mid;
-            } else {
-                high = mid;
+                VideoTile::feed_stride(width, fit.scale)
             }
-        }
-        let tile = low.round().max(minimum);
+        });
         let gap = CARD_GAP
             * if posters {
                 BrowseCardLayout::poster_scale(tile, fit.scale)
             } else {
                 VideoTile::feed_scales(tile, fit.scale).0
             };
-        let stage = if adaptive {
-            width.min(columns * (tile + gap) - gap)
-        } else {
-            width
-        };
-        let available = ((stage + gap) / columns - gap).max(0.);
-        let preferred = (tile * available).sqrt().min(tile) * tolerance;
-        let grid = fit.fit(stage, preferred.max(minimum), gap, previous);
+        let (stage, preferred) =
+            ui_core::design::browse_grid_fit(width, tile, minimum, density, gap, posters, adaptive);
+        let grid = fit.fit(stage, preferred, gap, previous);
         self.0 = Some((fit, grid.columns));
         (stage, grid)
     }

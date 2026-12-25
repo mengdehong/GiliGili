@@ -1,7 +1,7 @@
 use ui_core::network::{Priority, ReadExecutor};
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     num::NonZeroU32,
     rc::Rc,
 };
@@ -14,6 +14,8 @@ use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Pixels, px};
 
 use super::{CommentsView, Id, Panel, ReturnToComments};
 use ui_core::snapshot::Load;
+pub(super) use ui_model::comments::ThreadMode;
+use ui_model::comments::{ReplyRow as DisplayRow, reply_rows};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Request {
@@ -30,25 +32,10 @@ impl Request {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct DisplayRow {
-    pub id: Id,
-    pub index: usize,
-    pub depth: usize,
-    pub branch: bool,
-}
-
 struct Layout {
     rows: Rc<[DisplayRow]>,
     selected: Option<Id>,
     dirty: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ThreadMode {
-    List,
-    Tree,
-    Context(Id),
 }
 
 pub(super) enum ThreadTarget {
@@ -82,7 +69,6 @@ pub(super) struct Thread {
 
 pub(super) struct Row<'a> {
     pub comment: &'a Comment,
-    pub depth: usize,
     pub branch: bool,
 }
 
@@ -198,32 +184,14 @@ impl Thread {
     pub fn display_rows(&self, view: &CommentsView) -> Rc<[DisplayRow]> {
         let mut layout = self.layout.borrow_mut();
         if layout.dirty || layout.selected != view.selected {
-            let Load::Ready(data) = &self.data else {
+            if !matches!(self.data, Load::Ready(_)) {
                 return Rc::default();
-            };
-            let items = &data.replies.items;
-            let rows: Rc<[DisplayRow]> = if self.time_list() {
-                items
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, row)| view.visible(row) || view.selected == Some(row.id))
-                    .map(|(index, row)| DisplayRow { id: row.id, index, depth: 0, branch: false })
-                    .collect()
-            } else {
-                let indices: HashMap<_, _> =
-                    items.iter().enumerate().map(|(i, row)| (row.id, i)).collect();
-                self.rows(usize::from(view.prefs.fold_depth), |row| {
+            }
+            let rows: Rc<[DisplayRow]> = self
+                .rows(usize::from(view.prefs.fold_depth), |row| {
                     view.visible(row) || view.selected == Some(row.id)
                 })
-                .into_iter()
-                .map(|row| DisplayRow {
-                    id: row.comment.id,
-                    index: indices[&row.comment.id],
-                    depth: row.depth,
-                    branch: row.branch,
-                })
-                .collect()
-            };
+                .into();
             self.replace_rows(&layout.rows, &rows);
             *layout = Layout { rows, dirty: false, selected: view.selected };
         }
@@ -295,75 +263,11 @@ impl Thread {
         }
     }
 
-    pub fn rows(&self, fold_depth: usize, visible: impl Fn(&Comment) -> bool) -> Vec<Row<'_>> {
-        let Load::Ready(replies) = &self.data else {
+    fn rows(&self, fold_depth: usize, visible: impl Fn(&Comment) -> bool) -> Vec<DisplayRow> {
+        let Load::Ready(data) = &self.data else {
             return Vec::new();
         };
-        let replies = &replies.replies;
-        let context = matches!(self.mode, ThreadMode::Context(_));
-        let mut items: Vec<_> = replies.items.iter().filter(|row| context || visible(row)).collect();
-        if self.sort == Sort::Hot {
-            items.sort_by_key(|item| self.sort.reply_order(item));
-        }
-        match self.mode {
-            ThreadMode::List => items
-                .into_iter()
-                .map(|comment| Row { comment, depth: 0, branch: false })
-                .collect(),
-            ThreadMode::Tree => self.tree_rows(items, fold_depth),
-            ThreadMode::Context(id) => {
-                let by_id: HashMap<_, _> = items.into_iter().map(|item| (item.id, item)).collect();
-                let mut rows = Vec::new();
-                let mut current = Some(id);
-                let mut seen = HashSet::new();
-                while let Some(id) = current.filter(|id| seen.insert(*id))
-                    && let Some(&comment) = by_id.get(&id)
-                {
-                    if visible(comment) {
-                        rows.push(Row { comment, depth: 1, branch: false });
-                    }
-                    current = comment.parent;
-                }
-                rows.reverse();
-                rows
-            }
-        }
-    }
-
-    fn tree_rows<'a>(&self, ordered: Vec<&'a Comment>, fold_depth: usize) -> Vec<Row<'a>> {
-        let ids: HashSet<_> = ordered.iter().map(|row| row.id).collect();
-        let mut children: HashMap<Id, Vec<&Comment>> = HashMap::new();
-        for &row in &ordered {
-            let parent = row
-                .parent
-                .filter(|parent| *parent != row.id && ids.contains(parent))
-                .unwrap_or(self.root);
-            children.entry(parent).or_default().push(row);
-        }
-
-        let mut rows = Vec::new();
-        let mut seen = HashSet::new();
-        let roots = children.get(&self.root).into_iter().flatten().copied();
-        for root in roots.chain(ordered.iter().copied()) {
-            let mut stack = vec![(root, 1, true)];
-            while let Some((comment, depth, visible)) = stack.pop() {
-                if !seen.insert(comment.id) {
-                    continue;
-                }
-                let kids = children
-                    .get(&comment.id)
-                    .filter(|items| items.iter().any(|child| !seen.contains(&child.id)));
-                let branch = kids.is_some() && fold_depth != 0 && depth == fold_depth;
-                if visible {
-                    rows.push(Row { comment, depth, branch });
-                }
-                if let Some(kids) = kids {
-                    let show_kids = visible && (!branch || self.open_branches.contains(&comment.id));
-                    stack.extend(kids.iter().rev().map(|&kid| (kid, depth + 1, show_kids)));
-                }
-            }
-        }
-        rows
+        reply_rows(&data.replies, self.sort, self.mode, fold_depth, &self.open_branches, visible)
     }
 }
 
@@ -526,6 +430,43 @@ mod tests {
     }
 
     #[test]
+    fn tree_folding_and_context_handle_hidden_ancestors_and_cycles() {
+        let root = row(Id::MIN, None);
+        let id = |n| Id::new(n).unwrap();
+        let items = [(2, 1), (3, 1), (4, 2), (5, 4), (6, 9), (7, 8), (8, 7)]
+            .map(|(n, parent)| {
+                let mut item = row(id(n), Some(root.id));
+                item.parent = Some(id(parent));
+                item
+            })
+            .to_vec();
+        let replies = Replies { root, items, next: None };
+        let layout = |mode, depth, open: HashSet<Id>, hidden| {
+            reply_rows(&replies, Sort::New, mode, depth, &open, |row| row.id.get() != hidden)
+                .into_iter()
+                .map(|row| (row.id.get(), row.depth, row.branch))
+                .collect::<Vec<_>>()
+        };
+        let folded = layout(ThreadMode::Tree, 2, HashSet::new(), 0);
+        assert_eq!(
+            folded,
+            [
+                (2, 1, false),
+                (4, 2, true),
+                (3, 1, false),
+                (6, 1, false),
+                (7, 1, false),
+                (8, 2, false)
+            ]
+        );
+        let open = layout(ThreadMode::Tree, 2, HashSet::from([id(4)]), 0);
+        assert_eq!(open[2], (5, 3, false));
+        let context = layout(ThreadMode::Context(id(5)), 0, HashSet::new(), 4);
+        assert_eq!(context, [(2, 1, false), (5, 1, false)]);
+        assert_eq!(layout(ThreadMode::Context(id(8)), 0, HashSet::new(), 0).len(), 2);
+    }
+
+    #[test]
     fn blocked_author_is_filtered_for_roots_and_replies() {
         let uid = Id::MIN;
         let prefs = Default::default();
@@ -608,7 +549,7 @@ mod tests {
         assert_eq!(thread.next_request(), None);
         thread.page_error = Some((seek, RequestError::Retryable("加载失败".into())));
         assert_eq!(thread.next_request(), Some(seek));
-        assert_eq!(thread.rows(0, |_| true)[0].comment.id, reply.id);
+        assert_eq!(thread.rows(0, |_| true)[0].id, reply.id);
         thread.page_error = None;
         let page = seek.page().unwrap();
         let target = row(Id::new(122).unwrap(), Some(root.id));
@@ -638,12 +579,7 @@ mod tests {
                 Replies { root: root.clone(), items: vec![item], next },
             );
             assert!(scan.is_none());
-            let new = thread
-                .rows(0, |_| true)
-                .into_iter()
-                .enumerate()
-                .map(|(index, r)| DisplayRow { id: r.comment.id, index, depth: 0, branch: false })
-                .collect::<Vec<_>>();
+            let new = thread.rows(0, |_| true);
             thread.replace_rows(&old, &new);
             let offset = ListOffset { item_ix: 0, offset_in_item: px(13.) };
             if n == 1 {
@@ -681,7 +617,10 @@ mod tests {
             },
         );
         assert!(matches!(selection, Selection::Found(id) if id == posted.id));
-        assert_eq!(thread.rows(0, |_| true)[0].comment, &posted);
+        let Load::Ready(data) = &thread.data else {
+            unreachable!()
+        };
+        assert_eq!(data.replies.items[thread.rows(0, |_| true)[0].index], posted);
 
         thread.receive_page(
             Request::Page(NonZeroU32::new(2).unwrap()),

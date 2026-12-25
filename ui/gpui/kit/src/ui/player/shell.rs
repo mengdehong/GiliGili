@@ -16,10 +16,10 @@ use crate::ui::{
     theme::player as color,
 };
 
-const SIDEBAR_MIN: f32 = 240.;
-const SIDEBAR_MAX: f32 = 480.;
-const SIDEBAR_DEFAULT_MAX: f32 = 320.;
-const SIDEBAR_DEFAULT_SHARE: f32 = 0.28;
+use ui_core::design::{
+    LIVE_STAGE_MIN, VIDEO_STAGE_MIN, PLAYER_SIDEBAR_MIN as SIDEBAR_MIN, player_sidebar_limit,
+    player_sidebar_width,
+};
 const THEATER_MIN_STAGE_WIDTH: f32 = 720.;
 
 #[derive(Clone, Copy)]
@@ -36,8 +36,8 @@ pub enum InlineSidebar {
 impl InlineSidebar {
     fn stage_minimum(self) -> f32 {
         match self {
-            Self::Video => 600.,
-            Self::Live => 440.,
+            Self::Video => VIDEO_STAGE_MIN,
+            Self::Live => LIVE_STAGE_MIN,
         }
     }
 }
@@ -67,22 +67,7 @@ impl PlaybackShell {
         sidebar: Option<InlineSidebar>,
         requested: Option<f32>,
     ) -> ColumnWidths {
-        let width = (available - 2. * self.inset()).max(1.);
-        let maximum = sidebar.map(|sidebar| self.sidebar_limit(available, sidebar));
-        if let Some(maximum) = maximum.filter(|&max| max >= SIDEBAR_MIN) {
-            let sidebar = requested
-                .unwrap_or_else(|| {
-                    (width / self.scale * SIDEBAR_DEFAULT_SHARE).clamp(SIDEBAR_MIN, SIDEBAR_DEFAULT_MAX)
-                })
-                .clamp(SIDEBAR_MIN, maximum)
-                * self.scale;
-            ColumnWidths {
-                main: width - self.inset() - sidebar,
-                sidebar: Some(sidebar),
-            }
-        } else {
-            ColumnWidths { main: width, sidebar: None }
-        }
+        self.fitted_column_widths(available, sidebar, requested, f32::INFINITY)
     }
 
     pub fn fitted_column_widths(
@@ -92,18 +77,20 @@ impl PlaybackShell {
         requested: Option<f32>,
         main_limit: f32,
     ) -> ColumnWidths {
-        let mut columns = self.column_widths(available, sidebar, requested);
-        if let Some((sidebar, width)) = sidebar.zip(columns.sidebar.as_mut()) {
-            if requested.is_none() && columns.main > main_limit {
-                let maximum = self.sidebar_limit(available, sidebar) * self.scale;
-                let growth = (columns.main - main_limit).min(maximum - *width);
-                *width += growth;
-                columns.main -= growth;
+        let width = (available - 2. * self.inset()).max(1.);
+        let maximum = sidebar.map(|sidebar| self.sidebar_limit(available, sidebar));
+        if let Some(maximum) = maximum.filter(|&max| max >= SIDEBAR_MIN) {
+            let sidebar = requested
+                .unwrap_or_else(|| player_sidebar_width(width / self.scale, main_limit / self.scale))
+                .clamp(SIDEBAR_MIN, maximum)
+                * self.scale;
+            ColumnWidths {
+                main: width - self.inset() - sidebar,
+                sidebar: Some(sidebar),
             }
         } else {
-            columns.main = columns.main.min(main_limit);
+            ColumnWidths { main: width.min(main_limit), sidebar: None }
         }
-        columns
     }
 
     pub fn resized_sidebar(
@@ -117,7 +104,11 @@ impl PlaybackShell {
     }
 
     fn sidebar_limit(self, available: f32, sidebar: InlineSidebar) -> f32 {
-        (available / self.scale - 3. * PAGE_INSET - sidebar.stage_minimum()).min(SIDEBAR_MAX)
+        player_sidebar_limit(
+            available / self.scale - 2. * PAGE_INSET,
+            PAGE_INSET,
+            sidebar.stage_minimum(),
+        )
     }
 }
 

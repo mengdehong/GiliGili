@@ -7,7 +7,7 @@ use gpui_kit::{
     prelude::*,
     px, rgb,
 };
-use ui_core::navigation::{Destination, FeedTab, FilmTab, HomeTab, LiveTab, MineTab, PgcMode};
+use ui_core::navigation::{with_last_tab, Destination, FeedTab, FilmTab, HomeTab, LiveTab, MineTab, PgcMode};
 
 use super::{
     Card, SettingsView,
@@ -142,14 +142,6 @@ impl<T: Copy + Eq + 'static> ChipGroup<T> {
 }
 
 const STARTUP: &str = "默认启动页";
-
-fn with_last_tab<T>(
-    tabs: impl IntoIterator<Item = (T, &'static str)>,
-) -> impl Iterator<Item = (Option<T>, &'static str)> {
-    tabs.into_iter()
-        .map(|(tab, label)| (Some(tab), label))
-        .chain([(None, "上次选择")])
-}
 
 fn start_row<T: Copy + Eq + 'static>(
     title: &'static str,

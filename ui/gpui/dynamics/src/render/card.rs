@@ -972,7 +972,7 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[test]
-    fn resizing_stretched_previews_uses_the_current_row_on_every_frame() {
+    fn resizing_stretched_previews_uses_the_current_row_on_every_frame() -> Result<(), &'static str> {
         use gpui_kit::{TestAppContext, TestDispatcher};
         struct Row {
             width: f32,
@@ -1030,15 +1030,16 @@ mod tests {
                 })
             });
             cx.run_until_parked();
-            let row = cx.debug_bounds("row").unwrap();
-            let attachment = cx.debug_bounds("attachment").unwrap();
+            let row = cx.debug_bounds("row").ok_or("row")?;
+            let attachment = cx.debug_bounds("attachment").ok_or("attachment")?;
             assert!(attachment.bottom() <= row.bottom() + px(1.));
-            let actual = cx.debug_bounds("cover").unwrap().size.width;
+            let actual = cx.debug_bounds("cover").ok_or("cover")?.size.width;
             let expected = px(fitted_cover_width(width * 0.38, height, width, 1.));
             assert!(
                 (actual - expected).abs() <= px(1.),
                 "{width} x {height}: {actual:?} vs {expected:?}"
             );
         }
+        Ok(())
     }
 }

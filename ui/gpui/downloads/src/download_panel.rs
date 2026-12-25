@@ -347,6 +347,12 @@ impl DownloadPanel {
                 .options(selection.video, selection.audio, self.play_info)
                 .is_some()
             && matches!(selection.streams, Read::Ready(_));
+        let estimate = match &selection.streams {
+            Read::Ready(available) if can_queue => {
+                estimate(selection, &available.streams, availability, self.kind)
+            }
+            _ => None,
+        };
         let show_episodes = catalog.parts.len() > 1 || !catalog.groups.is_empty();
         let accent: Hsla = rgb(palette.accent).into();
         div()
@@ -380,6 +386,14 @@ impl DownloadPanel {
                         flow()
                             .ml_auto()
                             .justify_end()
+                            .when_some(estimate, |row, bytes| {
+                                row.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(rgb(palette.muted))
+                                        .child(format!("预计 {}", ui::format_bytes(bytes))),
+                                )
+                            })
                             .when(show_episodes, |row| {
                                 row.child(
                                     div()
@@ -904,6 +918,51 @@ fn reveal_current(scroll: &UniformListScrollHandle, picker: &Picker) {
     scroll.scroll_to_item(position / EPISODE_COLUMNS, ScrollStrategy::Nearest);
 }
 
+fn stream_bytes(video: Option<&Quality>, audio: Option<&Quality>) -> Option<u64> {
+    if video.is_some_and(|q| q.tracks.is_empty()) || audio.is_some_and(|q| q.tracks.is_empty()) {
+        return None;
+    }
+    video
+        .into_iter()
+        .flat_map(|q| &q.tracks)
+        .chain(audio.and_then(|q| q.tracks.first()))
+        .try_fold(0u64, |n, track| n.checked_add(track.size.filter(|size| *size > 0)?))
+        .filter(|n| *n > 0)
+}
+
+fn estimate(
+    selection: &Selection,
+    streams: &Streams,
+    availability: &EpisodeAvailability,
+    kind: Kind,
+) -> Option<u64> {
+    let video = if kind == Kind::Video {
+        Some(streams.video.iter().find(|q| Some(q.id) == selection.video)?)
+    } else {
+        None
+    };
+    let audio = match selection.audio {
+        Some(id) => Some(streams.audio.iter().find(|q| q.id == id)?),
+        None => streams.audio.first(),
+    };
+    let bytes = stream_bytes(video, audio)?;
+    let picker = &selection.picker;
+    let mut selected = picker.selected().intersection(&availability.available);
+    if availability.count == 1
+        && picker.selected().contains(&selection.reference)
+        && availability.available.contains(&selection.reference)
+    {
+        return Some(bytes);
+    }
+    let duration = selected.try_fold(0u64, |acc, &id| {
+        let ms = picker.catalog().episode(id)?.duration_ms;
+        (ms > 0).then_some(())?;
+        acc.checked_add(ms)
+    })?;
+    let estimate = (bytes as u128 * duration as u128).checked_div(streams.duration_ms as u128)?;
+    u64::try_from(estimate).ok()
+}
+
 fn available(catalog: &Catalog, kind: Kind, cx: &App) -> Result<BTreeSet<EpisodeIndex>, String> {
     let entity = downloads::global(cx);
     let queue = entity.read(cx);
@@ -960,5 +1019,28 @@ mod tests {
         availability.update(&picker);
         assert!(availability.can_select_all);
         assert_eq!(availability.count, 2);
+    }
+
+    #[test]
+    fn storage_estimate_counts_all_video_segments_and_the_downloaded_audio_track() {
+        let quality = |sizes: &[Option<u64>]| Quality {
+            id: 1,
+            label: String::new(),
+            tracks: sizes
+                .iter()
+                .map(|size| app_core::download::Track {
+                    urls: vec![],
+                    size: *size,
+                    duration_ms: 0,
+                    identity: String::new(),
+                })
+                .collect(),
+        };
+        let video = quality(&[Some(12), Some(30)]);
+        let audio = quality(&[Some(5), Some(6)]);
+        assert_eq!(stream_bytes(Some(&video), Some(&audio)), Some(47));
+        assert_eq!(stream_bytes(None, Some(&audio)), Some(5));
+        assert_eq!(stream_bytes(Some(&quality(&[Some(12), None])), Some(&audio)), None);
+        assert_eq!(stream_bytes(Some(&quality(&[Some(u64::MAX)])), Some(&audio)), None);
     }
 }
