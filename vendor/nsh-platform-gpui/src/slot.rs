@@ -4,7 +4,10 @@ use std::{
     sync::Arc,
 };
 
-use gpui::{App, Bounds, Pixels, Window};
+use gpui::{
+    App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
+    Pixels, Style, StyledText, Window,
+};
 use nsh_core::NodeId;
 use rustc_hash::FxHashMap;
 
@@ -12,6 +15,7 @@ use crate::{
     geom::Mat4,
     render::{DrawCx, draw_children},
     surface::Surface,
+    text::projected_label,
     view::NshView,
 };
 
@@ -68,6 +72,30 @@ impl ContentSlot {
         self.surface.replace(Rc::downgrade(surface));
     }
 
+    fn view(&self) -> Option<(Rc<Surface>, NshView)> {
+        let surface = self.surface.borrow().upgrade()?;
+        let node = surface
+            .slots
+            .0
+            .borrow()
+            .get(&self.name)
+            .copied()
+            .flatten()?;
+        let view = surface.view(node)?;
+        Some((surface, view))
+    }
+
+    #[expect(missing_docs)]
+    pub fn label(
+        self,
+        painted: impl FnOnce(bool, &Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        Label {
+            slot: self,
+            painted: Some(painted),
+        }
+    }
+
     #[expect(missing_docs)]
     pub fn paint(
         &self,
@@ -76,11 +104,7 @@ impl ContentSlot {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        let Some(surface) = self.surface.borrow().upgrade() else {
-            return false;
-        };
-        let node = surface.slots.0.borrow().get(&self.name).copied().flatten();
-        let Some(view) = node.and_then(|id| surface.view(id)) else {
+        let Some((surface, view)) = self.view() else {
             return false;
         };
         let clip = bounds.intersect(&window.content_mask().bounds);
@@ -89,5 +113,74 @@ impl ContentSlot {
         dcx.host_ink = ink;
         draw_children(&mut dcx, &view, origin, |_| true);
         true
+    }
+}
+
+struct Label<F> {
+    slot: ContentSlot,
+    painted: Option<F>,
+}
+
+impl<F: FnOnce(bool, &Window, &mut App) + 'static> Element for Label<F> {
+    type RequestLayoutState = Option<StyledText>;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let Some((mut label, style)) = self
+            .slot
+            .view()
+            .and_then(|(_, view)| projected_label(&view, window.text_style().color))
+        else {
+            return (window.request_layout(Style::default(), [], cx), None);
+        };
+        let (id, ()) = window.with_text_style(Some(style), |window| {
+            label.request_layout(None, None, window, cx)
+        });
+        (id, Some(label))
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(label) = state {
+            label.prepaint(None, None, bounds, &mut (), window, cx);
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        state: &mut Self::RequestLayoutState,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let ok = state
+            .as_ref()
+            .is_some_and(|label| label.layout().paint_foreground(window, cx).is_ok());
+        if let Some(painted) = self.painted.take() {
+            painted(ok, window, cx);
+        }
     }
 }

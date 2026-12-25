@@ -422,7 +422,89 @@ struct HostLabel {
     clamp: Option<usize>,
 }
 
+pub(crate) fn projected_label(
+    view: &NshView,
+    ink: gpui::Hsla,
+) -> Option<(gpui::StyledText, gpui::TextStyleRefinement)> {
+    view.with_children(|children| {
+        let [node] = children else { return None };
+        let state = node.state();
+        let drawn = state.text.as_ref()?;
+        if drawn.text.text.is_empty() {
+            let line = drawn.text.paragraph_strut_or_first().line_height.0;
+            return Some((
+                gpui::StyledText::new(""),
+                gpui::TextStyleRefinement {
+                    line_height: (line > 0.).then(|| px(line).into()),
+                    ..Default::default()
+                },
+            ));
+        }
+        let label = drawn.layout.downcast::<GpuiLayout>()?.host.as_ref()?;
+        let font = &label.runs.first()?.font;
+        let style = gpui::TextStyleRefinement {
+            font_family: Some(font.family.clone()),
+            font_features: Some(font.features.clone()),
+            font_fallbacks: font.fallbacks.clone(),
+            font_weight: Some(font.weight),
+            font_style: Some(font.style),
+            font_size: Some(label.size.into()),
+            line_height: Some(label.height.into()),
+            line_clamp: label.clamp,
+            white_space: Some(if label.clamp.is_some() {
+                gpui::WhiteSpace::Normal
+            } else {
+                gpui::WhiteSpace::Nowrap
+            }),
+            ..Default::default()
+        };
+        let (source, runs) = if label.text.as_ref() == drawn.text.text {
+            (label.text.clone(), label.runs(ink).into_owned())
+        } else {
+            let mut runs = HostLabel::styled_runs(&drawn.text, font)?;
+            for run in &mut runs {
+                if run.color == label.ink {
+                    run.color = ink;
+                }
+            }
+            (SharedString::from(drawn.text.text.clone()), runs)
+        };
+        Some((gpui::StyledText::new(source).with_runs(runs), style))
+    })
+}
+
 impl HostLabel {
+    fn styled_runs(t: &AttributedText, font: &Font) -> Option<Vec<TextRun>> {
+        let mut end = 0;
+        let mut offset = 0;
+        let mut chars = t.text.chars();
+        let mut runs = Vec::with_capacity(t.spans.len());
+        for span in &t.spans {
+            let start = end;
+            if t.spans.len() == 1 {
+                end = t.text.len();
+            } else {
+                while offset < span.end {
+                    let ch = chars.next()?;
+                    end += ch.len_utf8();
+                    offset += ch.len_utf16() as u32;
+                }
+                if offset != span.end {
+                    return None;
+                }
+            }
+            runs.push(TextRun {
+                len: end - start,
+                font: font.clone(),
+                color: crate::render::hsla(span.style.color),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            });
+        }
+        Some(runs)
+    }
+
     fn runs(&self, color: gpui::Hsla) -> std::borrow::Cow<'_, [TextRun]> {
         let mut runs = std::borrow::Cow::Borrowed(self.runs.as_slice());
         if color != self.ink {
@@ -573,33 +655,7 @@ impl GpuiTextEngine {
         }
         let limit = t.max_lines as usize;
         let width = width.map(|width| px(width.0.max(0.)));
-        let mut end = 0;
-        let mut offset = 0;
-        let mut chars = t.text.chars();
-        let mut runs = Vec::with_capacity(t.spans.len());
-        for span in &t.spans {
-            let start = end;
-            if t.spans.len() == 1 {
-                end = t.text.len();
-            } else {
-                while offset < span.end {
-                    let ch = chars.next()?;
-                    end += ch.len_utf8();
-                    offset += ch.len_utf16() as u32;
-                }
-                if offset != span.end {
-                    return None;
-                }
-            }
-            runs.push(TextRun {
-                len: end - start,
-                font: font.clone(),
-                color: crate::render::hsla(span.style.color),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            });
-        }
+        let runs = HostLabel::styled_runs(t, &font)?;
         let mut label = HostLabel {
             text: SharedString::from(t.text.clone()),
             runs,
