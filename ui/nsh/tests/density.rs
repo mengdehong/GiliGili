@@ -60,7 +60,12 @@ fn selected_card_stays_in_view_when_columns_change() -> Result<(), &'static str>
         selected(s).is_some_and(|(item, width)| item == title && width > initial)
     })
     .map_err(|_| "spacious focus")?;
-    for (width, height, expected) in [(410., 800., 288.), (1280., 800., 288.), (960., 540., 288.)] {
+    let three_columns = (960. - 56. - 2. * 24. - 2. * 16.) / 3. + 10.;
+    for (width, height, expected) in [
+        (410., 800., 288.),
+        (1280., 800., 288.),
+        (960., 540., three_columns),
+    ] {
         ui.set_viewport(Size {
             width: px(width),
             height: px(height),

@@ -578,8 +578,7 @@ impl SearchView {
             .when(external, |row| row.child(self.note("↗")));
         let card = element
             .id(("search-result", index))
-            .when(!subtitle.is_empty(), |row| row.aria_description(subtitle.to_owned()))
-            .when(focus.is_some(), |row| row.hover(move |row| row.border_color(rgb(accent))));
+            .when(!subtitle.is_empty(), |row| row.aria_description(subtitle.to_owned()));
         let menu = focus
             .as_ref()
             .and_then(|_| CardMenu::managed(None, Some(&item.target), None));

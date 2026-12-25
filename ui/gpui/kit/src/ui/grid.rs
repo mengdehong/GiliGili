@@ -288,8 +288,6 @@ struct GridFit {
     scale: f32,
 }
 
-const BROWSE_COLUMN_HYSTERESIS: f32 = 28.;
-
 impl GridFit {
     fn new(minimum: u16, settings: &Settings) -> Self {
         Self { minimum, scale: settings.scale() }
@@ -301,15 +299,7 @@ impl GridFit {
     }
 
     fn fit(self, width: f32, minimum: f32, gap: f32, previous: Option<u16>) -> CardGrid {
-        let stride = minimum + gap;
-        let columns = ui_core::design::grid_columns(width, minimum, gap);
-        let columns = if previous.is_some_and(|count| count > columns)
-            && width > f32::from(columns + 1) * stride - gap - BROWSE_COLUMN_HYSTERESIS * self.scale
-        {
-            columns + 1
-        } else {
-            columns
-        };
+        let columns = ui_core::design::browse_columns(width, minimum, gap, previous, self.scale);
         CardGrid::fit(width, gap, columns)
     }
 }
@@ -335,8 +325,6 @@ impl BrowseColumns {
         let previous = self.0.filter(|(last, _)| *last == fit).map(|(_, columns)| columns);
         let minimum = CardGrid::minimum_width(kind, settings);
         let density = f32::from(CardDensity::Standard.widths().0) / f32::from(settings.home_card_width);
-        let (columns, tolerance) = if posters { (7., 0.92) } else { (4., 0.88) };
-        let columns = (columns * density).round();
         let tile = ui_core::design::browse_tile_width(height, minimum, density, posters, |width| {
             if posters {
                 BrowseCardLayout::poster_stride(width, fit.scale)
@@ -350,14 +338,9 @@ impl BrowseColumns {
             } else {
                 VideoTile::feed_scales(tile, fit.scale).0
             };
-        let stage = if adaptive {
-            width.min(columns * (tile + gap) - gap)
-        } else {
-            width
-        };
-        let available = ((stage + gap) / columns - gap).max(0.);
-        let preferred = (tile * available).sqrt().min(tile) * tolerance;
-        let grid = fit.fit(stage, preferred.max(minimum), gap, previous);
+        let (stage, preferred) =
+            ui_core::design::browse_grid_fit(width, tile, minimum, density, gap, posters, adaptive);
+        let grid = fit.fit(stage, preferred, gap, previous);
         self.0 = Some((fit, grid.columns));
         (stage, grid)
     }

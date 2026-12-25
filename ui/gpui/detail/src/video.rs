@@ -31,7 +31,11 @@ use gpui_kit::{
 };
 
 use ui_core::{
-    accounts::VideoIdentity, actions::OpenSpace, preferences::feed::Filters, snapshot::Load,
+    accounts::VideoIdentity,
+    actions::OpenSpace,
+    preferences::feed::Filters,
+    snapshot::Load,
+    design::{ActionLeading, VideoActionLayout},
     shortcuts::Shortcut,
 };
 use ui_kit::ui::{
@@ -60,47 +64,6 @@ pub(super) fn related_videos(
 }
 
 const ONLINE_VIEWERS_REFRESH: Duration = Duration::from_secs(30);
-
-#[derive(Debug, PartialEq, Eq)]
-struct VideoActionLayout {
-    inline: bool,
-    compact: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ActionLeading {
-    Owner,
-    Season,
-    Instructor,
-}
-
-impl VideoActionLayout {
-    const OWNER_INLINE_WIDTH: f32 = 680.;
-    const SEASON_INLINE_WIDTH: f32 = 520.;
-    const INSTRUCTOR_INLINE_WIDTH: f32 = 340.;
-    const INLINE_EXPANDED_WIDTH: f32 = 820.;
-    const STACKED_EXPANDED_WIDTH: f32 = 600.;
-
-    fn new(logical_width: f32, leading: Option<ActionLeading>) -> Self {
-        let inline = leading.is_some_and(|leading| {
-            logical_width
-                >= match leading {
-                    ActionLeading::Owner => Self::OWNER_INLINE_WIDTH,
-                    ActionLeading::Season => Self::SEASON_INLINE_WIDTH,
-                    ActionLeading::Instructor => Self::INSTRUCTOR_INLINE_WIDTH,
-                }
-        });
-        let expanded_width = if inline {
-            Self::INLINE_EXPANDED_WIDTH
-        } else {
-            Self::STACKED_EXPANDED_WIDTH
-        };
-        Self {
-            inline,
-            compact: leading == Some(ActionLeading::Season) || logical_width < expanded_width,
-        }
-    }
-}
 
 fn video_metadata_text(
     published: Option<String>,
@@ -1143,35 +1106,6 @@ mod tests {
                 .map(|card| &card.bvid)
                 .eq(cards.iter().map(|card| &card.bvid))
         );
-    }
-
-    #[test]
-    fn video_actions_share_the_byline_only_at_inline_width() {
-        for (width, byline, inline, compact) in [
-            (599.5, true, false, true),
-            (600., true, false, false),
-            (679.9, true, false, false),
-            (680., true, true, true),
-            (819.9, true, true, true),
-            (820., true, true, false),
-            (680., false, false, false),
-        ] {
-            assert_eq!(
-                VideoActionLayout::new(width, byline.then_some(ActionLeading::Owner)),
-                VideoActionLayout { inline, compact }
-            );
-        }
-    }
-
-    #[test]
-    fn season_actions_fit_inline_earlier_without_expanding_reactions() {
-        let season = Some(ActionLeading::Season);
-        assert!(!VideoActionLayout::new(519., season).inline);
-        assert!(VideoActionLayout::new(520., season).inline);
-        assert!(VideoActionLayout::new(900., season).compact);
-        let instructor = Some(ActionLeading::Instructor);
-        assert!(!VideoActionLayout::new(339., instructor).inline);
-        assert!(VideoActionLayout::new(340., instructor).inline);
     }
 
     #[test]

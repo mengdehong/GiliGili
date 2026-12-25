@@ -387,6 +387,20 @@ impl UiContext {
         }
     }
 
+    pub fn playback_hud_insets(&self) -> Inset {
+        if self.is_tv() {
+            return self.fullscreen_hud_insets();
+        }
+        let safe = self.safe_area;
+        let vertical = if self.is_tablet() { 16. } else { 10. };
+        Inset::new(
+            safe.top + vertical,
+            safe.right + 18.,
+            safe.bottom + vertical,
+            safe.left + 18.,
+        )
+    }
+
     pub fn content_width(&self) -> f32 {
         let pad = self.overscan_padding();
         (self.viewport.width.0 - pad.horizontal()).max(1.)
@@ -501,31 +515,84 @@ impl UiContext {
 
     /// Two-pane Detail layout requires [`WindowClass::Expanded`] (`width >= 840 && height >= 480`),
     /// preventing cramped two-pane layouts in portrait tablet split-screen (e.g. 800x600).
-    pub const fn detail_two_pane(&self) -> bool {
-        matches!(self.family(), UiFamily::LargeScreen)
-            && matches!(self.window, WindowClass::Expanded)
+    pub(crate) fn workspace_width(&self) -> f32 {
+        (self.content_width() - self.rail_width()).max(1.)
+    }
+
+    pub(crate) fn comment_width(&self) -> f32 {
+        ui_model::design::COMMENT_WIDTH * self.rail_scale()
+    }
+
+    pub fn detail_two_pane(&self) -> bool {
+        self.expanded()
+            && self.detail_content_width()
+                >= self.stage_minimum() + self.sidebar_minimum() + self.detail_gap()
+    }
+
+    pub(crate) fn expanded(&self) -> bool {
+        !self.is_phone() && self.window == WindowClass::Expanded
+    }
+
+    fn stage_minimum(&self) -> f32 {
+        if self.is_tv() {
+            400.
+        } else {
+            ui_model::design::VIDEO_STAGE_MIN
+        }
+    }
+
+    fn sidebar_minimum(&self) -> f32 {
+        if self.is_tv() {
+            312.
+        } else {
+            ui_model::design::PLAYER_SIDEBAR_MIN
+        }
+    }
+
+    pub(crate) fn detail_inset(&self) -> f32 {
+        use ui_model::design;
+        if self.is_tv() {
+            return 0.;
+        }
+        let room = self.workspace_width()
+            - self.stage_minimum()
+            - self.sidebar_minimum()
+            - self.detail_gap();
+        (room * 0.5).clamp(design::ITEM_GAP, design::PAGE_INSET)
     }
 
     pub(crate) fn detail_content_width(&self) -> f32 {
-        self.content_width()
-            - self.rail_width()
-            - if self.is_tv() {
-                0.
-            } else {
-                2. * ui_model::design::PAGE_INSET
-            }
+        self.content_width() - self.rail_width() - 2. * self.detail_inset()
+    }
+
+    pub(crate) fn detail_vertical_inset(&self) -> f32 {
+        self.detail_inset().min(ui_model::design::ITEM_GAP)
+    }
+
+    pub(crate) fn detail_content_height(&self) -> f32 {
+        self.content_height() - self.top_bar_height() - 1. - 2. * self.detail_vertical_inset()
     }
 
     pub(crate) fn detail_limits(&self, content: f32) -> (f32, f32) {
         use ui_model::design;
-        let min = if self.is_tv() {
-            312.
+        let min = self.sidebar_minimum();
+        let max = design::player_sidebar_limit(content, self.detail_gap(), self.stage_minimum());
+        let max = if self.is_tv() {
+            max.min(content * 0.48)
         } else {
-            design::PLAYER_SIDEBAR_MIN
+            max
         };
-        let stage = if self.is_tv() { 400. } else { 440. };
-        let max = (content - self.detail_gap() - stage).min(content * 0.48);
-        (min, max.clamp(min, design::PLAYER_SIDEBAR_MAX).floor())
+        (min, max.max(min).floor())
+    }
+
+    pub(crate) fn inline_stage_height_limit(&self) -> f32 {
+        let room = self.detail_content_height();
+        if self.is_tv() {
+            return (room - 138.).max(room * 0.45);
+        }
+        let height = room + 2. * self.detail_vertical_inset();
+        let toolbar_limit = (room - 160.).max(room * 0.45);
+        toolbar_limit.min(height * ui_model::design::INLINE_STAGE_HEIGHT_SHARE)
     }
 
     pub fn detail_right_pane_width(&self, content: f32) -> f32 {
@@ -534,7 +601,12 @@ impl UiContext {
             if self.is_tv() {
                 ((content + self.rail_width()) * 0.35).min(464.)
             } else {
-                ui_model::design::player_sidebar_width(content)
+                (content * 0.30)
+                    .clamp(300., 380.)
+                    .max(ui_model::design::player_sidebar_width(
+                        content,
+                        self.inline_stage_height_limit() * media_core::playback::ASPECT_RATIO,
+                    ))
             }
         });
         width.clamp(min, max)
@@ -570,7 +642,7 @@ impl UiContext {
         }
         let w = self.viewport.width.0;
         let h = self.viewport.height.0;
-        if self.is_tablet() && !self.detail_two_pane() {
+        if self.is_tablet() && !self.expanded() {
             let video = (w * 9. / 16.).clamp(h * (1. - self.sheet_max_height_ratio()), h * 0.52);
             Inset::new(0., 0., h - video, 0.)
         } else {
@@ -753,6 +825,7 @@ mod tests {
             Some(800.),
         );
         assert_eq!(c.experience, Experience::Tablet);
+        assert_eq!(c.playback_hud_insets(), Inset::new(40., 18., 40., 18.));
         assert_eq!(c.window, WindowClass::Expanded);
         assert_eq!(c.distance, ViewingDistance::ArmsLength);
         assert!(c.is_tablet());
@@ -763,7 +836,7 @@ mod tests {
         assert_eq!(c.rail_width(), 56.);
         assert!(!c.shows_rail_labels());
         assert!(c.detail_two_pane());
-        assert_eq!(c.detail_right_pane_width(1176.), 320.);
+        assert_eq!(c.detail_right_pane_width(1176.).round(), 353.);
         assert!(!c.prefers_bottom_sheet());
         assert_eq!(c.sheet_drawer_width(), 340.);
         assert!(c.card_shows_overflow_button());
@@ -923,6 +996,7 @@ mod tests {
             Some(412.),
         );
         assert_eq!(c.experience, Experience::Phone);
+        assert_eq!(c.playback_hud_insets(), Inset::new(10., 54., 26., 54.));
         assert_eq!(c.window, WindowClass::ShortWide);
         assert_eq!(c.distance, ViewingDistance::Handheld);
         assert!(c.is_phone());

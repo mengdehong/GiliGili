@@ -23,8 +23,6 @@ use super::{
     overlay::{ExpandedLayout, ExpandedPlayerMode, PlayerLayout},
 };
 
-const INLINE_STAGE_HEIGHT_SHARE: f32 = 0.75;
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum NarrowContentTab {
     #[default]
@@ -651,7 +649,7 @@ impl DetailView {
     }
 
     fn inline_stage_height_limit(&self) -> f32 {
-        self.content_height * INLINE_STAGE_HEIGHT_SHARE
+        self.content_height * ui_core::design::INLINE_STAGE_HEIGHT_SHARE
     }
 
     fn video_columns(&self, shell: PlaybackShell) -> ColumnWidths {

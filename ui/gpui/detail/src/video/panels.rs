@@ -121,7 +121,6 @@ impl ShareLink {
 const ACTION_POPOVER_GAP: Pixels = px(6.);
 const FOLDER_SEARCH_THRESHOLD: usize = 6;
 const FINISHED_RECOMMENDATIONS_WARMUP_SECONDS: f64 = 25.;
-const RELATED_GRID_MIN_WIDTH: f32 = 560.;
 
 #[derive(Clone, Copy)]
 enum RelatedCardSite {
@@ -147,7 +146,7 @@ impl RelatedCardSite {
 
     fn columns(self) -> usize {
         match self {
-            Self::PageContent(width) if width >= RELATED_GRID_MIN_WIDTH => 2,
+            Self::PageContent(width) if width >= ui_core::design::RELATED_GRID_MIN_WIDTH => 2,
             _ => 1,
         }
     }

@@ -21,6 +21,16 @@ fn tablet_resizes_about_center_and_keeps_the_preferred_width() -> Result<(), Str
         height: px(800.),
     };
     ui.set_viewport(size(1280.))?;
+    let check_alignment = |screen: &Screen| -> Result<(), String> {
+        let (left, right) = edges(screen)?;
+        let first = screen.layout("id:home-tab-0")?.ok_or("first tab")?.bounds;
+        let last = screen.layout("id:home-tab-4")?.ok_or("last tab")?.bounds;
+        assert!((first.origin.x.0 + last.origin.x.0 + last.size.width.0 - 1280.).abs() <= 4.);
+        let rail = screen.layout("id:side-rail")?.ok_or("rail")?.bounds;
+        assert!((left + right - 1280. - rail.size.width.0).abs() <= 2.);
+        Ok(())
+    };
+    check_alignment(ui.screen())?;
     let initial = edges(ui.screen())?;
     assert_eq!(ui.screen().count("id:resize-grip")?, 0);
     ui.drag_and_hold(
@@ -36,6 +46,7 @@ fn tablet_resizes_about_center_and_keeps_the_preferred_width() -> Result<(), Str
     assert!(ui.screen().id("id:grid-width-preview").is_ok());
     ui.drop_held()?;
     assert_eq!(ui.screen().count("id:resize-grip")?, 0);
+    check_alignment(ui.screen())?;
     let fixed = edges(ui.screen())?;
     ui.wait(Duration::from_millis(180))?;
     assert_eq!(edges(ui.screen())?, fixed);
