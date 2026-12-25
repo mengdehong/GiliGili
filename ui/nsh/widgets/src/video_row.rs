@@ -23,23 +23,17 @@ impl VideoRow {
         subtitle: Option<impl IntoElement>,
         details: Option<impl IntoElement>,
     ) -> View {
-        self.content(
-            Some(cover),
-            view()
-                .gap(px(self.label_gap))
-                .child(title)
-                .children(subtitle)
-                .children(details),
-        )
-    }
-
-    pub fn content(self, cover: Option<impl IntoElement>, labels: View) -> View {
+        let labels = view()
+            .gap(px(self.label_gap))
+            .child(title)
+            .children(subtitle)
+            .children(details);
         view()
             .w_full()
             .role(AccessibilityRole::Button)
             .when(!self.stacked, |row| row.flex_row().items_center())
             .gap(px(self.gap))
-            .children(cover)
+            .child(cover)
             .child(
                 labels
                     .min_w_0()

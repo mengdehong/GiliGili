@@ -31,7 +31,8 @@ fn Cards() -> impl IntoElement {
             .on_press(move || active.set(true)),
         )
         .child(
-            PosterCard::cover(part("poster").size_full(), 6.)
+            VideoCard::cover(part("poster").size_full(), 6.)
+                .aspect_ratio(0.75)
                 .w_full()
                 .child(PosterCard::badge(label, 1.))
                 .label(move || format!("Poster {}", label())),

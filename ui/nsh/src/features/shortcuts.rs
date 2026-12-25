@@ -131,7 +131,7 @@ pub(super) fn help(shell: Shell, close: impl Fn() + Copy + 'static) -> View {
                 ctx,
                 groups,
                 move |i| shell.keys.get() && focus.get() == i,
-                Some(dismiss),
+                dismiss,
             ))),
         dismiss,
     )

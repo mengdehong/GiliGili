@@ -103,22 +103,17 @@ impl UserCard {
             )
     }
 
-    pub fn badge(
-        label: impl IntoReactive<SharedString>,
-        color: tokens::Tone,
-        scale: f32,
-        alpha: f32,
-    ) -> View {
+    pub(crate) fn badge(label: impl IntoReactive<SharedString>, color: tokens::Tone) -> View {
         view()
             .flex_none()
-            .rounded(px(4. * scale))
-            .px(px(3.5 * scale))
-            .bg(move || color.rgba().opacity(0.10 * alpha))
+            .rounded(px(4.))
+            .px(px(3.5))
+            .bg(move || color.rgba().opacity(0.10))
             .child(
                 text(label)
                     .number_of_lines(1)
                     .text_color(color)
-                    .text_size(px(10.5 * scale)),
+                    .text_size(px(10.5)),
             )
     }
 

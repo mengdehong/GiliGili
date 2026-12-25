@@ -172,11 +172,6 @@ pub enum Action {
     Reply,
     More,
     Thread,
-    Copy,
-    Report,
-    Delete,
-    Branch,
-    Attachment(usize),
 }
 
 impl Action {
@@ -190,17 +185,9 @@ impl Action {
             Self::Dislike => ("dislike", DOWN, if selected { "取消点踩" } else { "点踩" }),
             Self::Reply => ("reply", CHAT, "回复"),
             Self::More => ("more", MORE_HORIZ, "更多操作"),
-            Self::Copy => ("copy", COPY, "复制"),
-            Self::Report => ("report", SHIELD, "举报"),
-            Self::Delete => ("delete", ERASE, "删除"),
-            Self::Branch => (
-                "branch",
-                if selected { CHEVRON_UP } else { CHEVRON_DOWN },
-                "子线程",
-            ),
             Self::Thread => ("thread", CHAT, "查看回复"),
             Self::Author => ("author", PROFILE, "作者主页"),
-            Self::Open | Self::Attachment(_) => ("open", CHEVRON_RIGHT, "打开"),
+            Self::Open => ("open", CHEVRON_RIGHT, "打开"),
         }
     }
 }
@@ -213,15 +200,8 @@ pub struct Card {
     pub meta: String,
     pub quote: Option<View>,
     pub media: Option<View>,
-    pub attachments: Vec<(String, String)>,
-    pub selected: bool,
     pub reply: bool,
-    pub interactive: bool,
-    pub disabled: bool,
-    pub votes_disabled: bool,
     pub accessible_label: Option<String>,
-    pub scale: f32,
-    pub menu_inset: f32,
     body: AnyElement,
     actions: Vec<(Action, String, bool)>,
     preview: Option<(String, Vec<Text>)>,
@@ -238,15 +218,8 @@ impl Card {
             meta: String::new(),
             quote: None,
             media: None,
-            attachments: vec![],
-            selected: false,
             reply: false,
-            interactive: true,
-            disabled: false,
-            votes_disabled: false,
             accessible_label: None,
-            scale: 1.,
-            menu_inset: 0.,
             actions: vec![],
             preview: None,
         }
@@ -270,7 +243,7 @@ impl Card {
         let phone = style.layout == ControlLayout::Phone;
         let tv = style.layout == ControlLayout::Tv;
         let scale = style.typography;
-        let size = if self.reply { 24. } else { 32. } * self.scale * if tv { 1.24 } else { 1. };
+        let size = if self.reply { 24. } else { 32. } * if tv { 1.24 } else { 1. };
         let act = Rc::new(activate);
         let on = {
             let act = act.clone();
@@ -298,7 +271,6 @@ impl Card {
                     .object_fit(ResizeMode::Cover)
             }));
         let author = view()
-            .pr(px(self.menu_inset))
             .flex_row()
             .flex_wrap()
             .items_center()
@@ -335,20 +307,6 @@ impl Card {
             .gap(px(4.))
             .child(head)
             .child(self.media);
-        for (i, (title, detail)) in self.attachments.into_iter().enumerate() {
-            content = content.child(
-                view()
-                    .p(px(8.))
-                    .rounded(px(6.))
-                    .bg(CHROME)
-                    .hover(|s| s.bg(HOVER))
-                    .role(AccessibilityRole::Button)
-                    .label(title.clone())
-                    .on_press(on(Action::Attachment(i)))
-                    .child(label(title, scale.label, ACCENT))
-                    .child(label(detail, scale.meta, MUTED).number_of_lines(2)),
-            );
-        }
         if !self.actions.is_empty() {
             content = content.child(
                 view()
@@ -359,21 +317,17 @@ impl Card {
                     .children(self.actions.into_iter().map(|(kind, caption, selected)| {
                         let (key, glyph, title) = kind.button(selected);
                         let tint = if selected { ACCENT } else { MUTED };
-                        let disabled = self.disabled
-                            || self.votes_disabled
-                                && matches!(kind, Action::Like | Action::Dislike);
                         let button = view()
                             .test_id(&format!("comment-{key}-{}", self.id))
                             .role(AccessibilityRole::Button)
                             .label(title)
-                            .disabled(disabled)
                             .accessibility_state(move || selection(selected))
                             .flex_row()
                             .items_center()
                             .justify_center()
                             .gap(px(4.))
                             .min_w(px(if phone || tv { 40. } else { 28. }))
-                            .h(px(if phone || tv { 40. } else { 22. * self.scale }))
+                            .h(px(if phone || tv { 40. } else { 22. }))
                             .px(px(3.))
                             .on_press(on(kind))
                             .child(icon(
@@ -422,19 +376,17 @@ impl Card {
             .px(px(if phone { 12. } else { 2. }))
             .py(px(if self.reply { 7. } else { 11. }))
             .flex_row()
-            .gap(px(10. * self.scale))
-            .when(self.interactive, |v| {
-                v.role(AccessibilityRole::Button)
-                    .label(self.accessible_label.unwrap_or(self.author))
-                    .on_press(on(Action::Open))
-                    .accessibility_state(move || selection(focused()))
-            })
+            .gap(px(10.))
+            .role(AccessibilityRole::Button)
+            .label(self.accessible_label.unwrap_or(self.author))
+            .on_press(on(Action::Open))
+            .accessibility_state(move || selection(focused()))
             .when(more, |v| {
                 v.on_context_menu(move |_: &ContextMenuEvent| act(Action::More))
             })
             .child(avatar)
             .child(content);
-        focus::focus_chrome(item, ctx, focused, move || self.selected, radius::SM)
+        focus::focus_chrome(item, ctx, focused, || false, radius::SM)
     }
 }
 
@@ -532,8 +484,6 @@ pub enum Status {
     Loading,
     Empty,
     Error(String),
-    Disabled(String),
-    SignIn,
 }
 
 pub fn status(
@@ -545,68 +495,6 @@ pub fn status(
     match state {
         Status::Loading => Notice::Loading.inline(ctx, "正在加载评论…"),
         Status::Empty => Notice::Empty.inline(ctx, "暂无评论"),
-        Status::Disabled(message) => Notice::Empty.inline(ctx, message),
-        Status::SignIn => Notice::SignIn.action(ctx, "登录后查看评论", "登录", focused, retry),
         Status::Error(message) => Notice::Error.action(ctx, message, "重试", focused, retry),
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ThreadAction {
-    Toggle,
-    Hot,
-    Time,
-}
-
-pub fn thread_header(
-    ctx: Memo<impl ControlContext>,
-    title: String,
-    expanded: bool,
-    latest: Option<bool>,
-    busy: bool,
-    act: impl Fn(ThreadAction) + Copy + 'static,
-) -> View {
-    let header = view()
-        .w_full()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(px(4.))
-        .child(
-            view()
-                .role(AccessibilityRole::Button)
-                .label(title.clone())
-                .accessibility_state(move || AccessibilityState {
-                    expanded: Some(expanded),
-                    ..Default::default()
-                })
-                .disabled(!expanded && busy)
-                .on_press(move || act(ThreadAction::Toggle))
-                .h(px(32.))
-                .flex_row()
-                .items_center()
-                .gap(px(4.))
-                .child(label(title, 13., ACCENT))
-                .child(icon(
-                    if expanded { CHEVRON_UP } else { CHEVRON_DOWN },
-                    14.,
-                    || ACCENT.rgba(),
-                )),
-        );
-    header.child(latest.map(|latest| {
-        view()
-            .flex_row()
-            .p(px(2.))
-            .rounded(px(7.))
-            .bg(hairline)
-            .children(
-                [(ThreadAction::Hot, "热度"), (ThreadAction::Time, "时间")].map(|(kind, name)| {
-                    let selected = latest == (kind == ThreadAction::Time);
-                    sort_button(ctx, name, || false, move || selected, move || act(kind))
-                        .disabled(busy)
-                        .accessibility_state(move || selection(selected))
-                }),
-            )
-    }))
 }

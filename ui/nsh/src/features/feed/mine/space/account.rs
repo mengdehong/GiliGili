@@ -166,7 +166,7 @@ impl Form {
             sex: sex.get(),
         };
         let original = stored(untracked(draft));
-        let row = |title| ui_nsh_widgets::relations::profile_field(title, 1.);
+        let row = ui_nsh_widgets::relations::profile_field;
         let field = |title: &'static str, placeholder: &'static str, value: Signal<String>| {
             row(title).child(
                 view()
@@ -357,7 +357,7 @@ impl Space {
                                     let (title, desc) =
                                         rows.with(|v| v.get(index).cloned().unwrap_or_default());
                                     view().w_full().items_center().child(
-                                        ui_nsh_widgets::relations::record(title, desc, None, 1.)
+                                        ui_nsh_widgets::relations::record(title, desc)
                                             .max_w(px(tokens::space::SETTINGS_MAX_WIDTH)),
                                     )
                                 },

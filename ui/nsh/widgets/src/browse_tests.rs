@@ -32,18 +32,6 @@ fn Browser() -> impl IntoElement {
                 .test_id("query")
                 .on_change(move |s: &str| result.set(s.to_owned())),
         )
-        .child(
-            search::Section {
-                group: search::Group::Suggestions,
-                terms: vec!["Rust".into()],
-                status: None,
-            }
-            .view(ctx, false, None, move |pick| {
-                if let search::Pick::Search(s) = pick {
-                    result.set(format!("open {s}"))
-                }
-            }),
-        )
         .child(search::words(
             search::Group::Hot,
             &["a".into(), "b".into(), "c".into()],
@@ -71,13 +59,15 @@ fn Browser() -> impl IntoElement {
                 name: "名字".into(),
                 avatar: None,
                 level: Some(5),
-                vip: true,
-                verified: Some("认证".into()),
             }
-            .view(1., view().child(text("UID 99")), None::<View>),
+            .view(view().child(text("UID 99"))),
         )
         .child(tab("投稿", false))
-        .child(space::Action::Follow.view(ctx, false, || false, move || emit("follow")))
+        .child(space::whisper_button(
+            ctx,
+            || false,
+            move || emit("whisper"),
+        ))
         .child(text(move || result.get()))
 }
 
@@ -149,15 +139,15 @@ fn search_words_keep_rank_in_the_second_column_and_filters_are_actionable()
 #[test]
 fn creator_identity_tabs_and_actions() -> Result<(), &'static str> {
     let (_, batch) = mount()?;
-    for label in ["名字", "LV5", "大会员", "认证", "UID 99"] {
+    for label in ["名字", "LV5", "UID 99"] {
         assert!(contains(&batch, label), "{label}");
     }
     activate("投稿", "投稿")?;
-    activate("关注", "follow")
+    activate("私信", "whisper")
 }
 
 #[test]
-fn search_input_and_suggestions_keep_the_exact_term() -> Result<(), &'static str> {
+fn search_input_keeps_the_exact_term() -> Result<(), &'static str> {
     let (mut core, batch) = mount()?;
     let id = batch
         .items
@@ -178,7 +168,7 @@ fn search_input_and_suggestions_keep_the_exact_term() -> Result<(), &'static str
         },
     );
     assert!(contains(&core.commit().ok_or("no query")?, "C++"));
-    activate("Rust", "open Rust")
+    Ok(())
 }
 
 #[test]
@@ -215,42 +205,4 @@ fn profile_distinguishes_missing_counts_from_zero() {
         stats.summary("签名", |n| n.to_string()),
         "0 粉丝   ·   15 获赞   ·   签名"
     );
-}
-
-#[test]
-fn live_metadata_separates_only_present_fields() -> Result<(), &'static str> {
-    #[component]
-    fn Rooms() -> impl IntoElement {
-        view()
-            .size_full()
-            .children([Some("燕云十六声"), None].map(|area| {
-                browse::LiveCard {
-                    title: "直播间".into(),
-                    streamer: Some("哦呼w".into()),
-                    area: area.map(str::to_owned),
-                    status: Some(true),
-                    audience: None,
-                    scale: 1.,
-                    height: 100.,
-                    title_size: 14.,
-                    title_line: 20.,
-                    artwork_opacity: 1.,
-                    text_opacity: 1.,
-                }
-                .view(view())
-            }))
-    }
-    let mut core = Core::new(
-        ApproxTextEngine,
-        Size {
-            width: px(360.),
-            height: px(480.),
-        },
-    );
-    core.mount_root(&Root::of::<Rooms>());
-    let batch = core.commit().ok_or("no frame")?;
-    assert!(contains(&batch, "哦呼w · 燕云十六声"));
-    assert!(contains(&batch, "哦呼w"));
-    assert!(contains(&batch, "直播中"));
-    Ok(())
 }

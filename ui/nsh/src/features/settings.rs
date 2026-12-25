@@ -1375,7 +1375,7 @@ impl Editor {
         let rows = settings::choice_list(
             ctx,
             labels,
-            Some(selected),
+            selected,
             self.choice,
             move || !self.busy.get(),
             move |index| {

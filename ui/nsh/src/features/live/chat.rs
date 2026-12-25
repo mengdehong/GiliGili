@@ -701,7 +701,7 @@ impl Chat {
             Action::Rank(i) => self.ranking(r, i),
             Action::Related(following) => self.related(r, following),
             Action::Open(room) => r.switch_room(room),
-            Action::Toggle(widgets::Tool::Emotes) => {
+            Action::ToggleEmotes => {
                 if !self.close_popup() {
                     self.picker(r)
                 }
@@ -745,7 +745,6 @@ impl Chat {
                     }
                 });
             }
-            _ => {}
         }
     }
 
@@ -782,12 +781,9 @@ impl Chat {
                 "连接失败"
             }
             .into(),
-            area: Some(r.info.get()),
+            area: r.info.get(),
             follow,
-            compact: true,
-            show_title: true,
             share: r.shell.clipboard,
-            ..Default::default()
         }
     }
 
@@ -854,9 +850,7 @@ impl Chat {
                 composer: widgets::Composer {
                     gate,
                     emotes: self.emotes.get(),
-                    ..Default::default()
                 },
-                ..Default::default()
             }
         });
         let side = move || drawer || r.split();
@@ -889,14 +883,7 @@ impl Chat {
             .child(dynamic(move || {
                 widgets::anchor_bar(style, self.header(r), send)
             }))
-            .child(widgets::chat_panel(
-                style,
-                model,
-                self.draft,
-                signal(String::new()),
-                false,
-                send,
-            ));
+            .child(widgets::chat_panel(style, model, self.draft, send));
         if drawer {
             view()
                 .absolute()
@@ -913,12 +900,7 @@ fn message(row: &Row) -> widgets::Message {
     widgets::Message {
         key: row.key,
         author: row.author.clone(),
-        reply: None,
-        badges: row
-            .medal
-            .iter()
-            .map(|m| widgets::Badge::Medal(m.clone(), true))
-            .collect(),
+        medal: row.medal.clone(),
         parts: row
             .parts
             .iter()

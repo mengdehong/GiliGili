@@ -171,7 +171,7 @@ impl Details {
                                             selected: active(),
                                             ..Default::default()
                                         }
-                                        .render(1.),
+                                        .render(),
                                     )
                                 }));
                         }

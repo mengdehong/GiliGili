@@ -348,9 +348,8 @@ impl Discussion {
                 move || busy.get(),
                 move |event| match event {
                     Event::CancelReply => draft.target.set(None),
-                    Event::Change(_) => self.phone.dismiss_feedback(),
+                    Event::Change => self.phone.dismiss_feedback(),
                     Event::Submit(text) => send(&text),
-                    _ => {}
                 },
             ))
     }

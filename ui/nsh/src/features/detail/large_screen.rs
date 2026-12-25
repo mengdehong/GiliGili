@@ -675,7 +675,6 @@ impl Details {
             tools[..reactions].iter().map(control),
             tools[reactions..].iter().map(control),
             layout.inline,
-            1.,
         )
     }
 
@@ -699,7 +698,6 @@ impl Details {
                 rich::avatar(video.owner_avatar.as_deref(), size_avatar),
                 size_avatar,
                 scale.label,
-                None,
             )
             .label(format!("打开 {name} 的空间"))
             .on_press(press)

@@ -1083,7 +1083,6 @@ impl Reader {
         let uid = doc.author.as_ref().map(|a| a.id);
         reader::Header {
             title: doc.title.clone(),
-            cover: None,
             author: doc
                 .author
                 .as_ref()
@@ -1092,7 +1091,6 @@ impl Reader {
         }
         .render(
             tv,
-            1.,
             move || {
                 if let Some(uid) = uid {
                     self.follow(Target::Creator(uid.into()));

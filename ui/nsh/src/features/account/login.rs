@@ -438,7 +438,6 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                 self.shell.note_touch_input();
                 self.activate_login(Item::Refresh);
             },
-            None::<fn()>,
         )
     }
 

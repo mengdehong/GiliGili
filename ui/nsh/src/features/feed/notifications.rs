@@ -1064,9 +1064,8 @@ impl Panel {
                     timestamp,
                     unread,
                     selected,
-                    ..Default::default()
                 }
-                .render(1.);
+                .render();
                 focus_card_chrome(card, ctx, focused, tokens::radius::SM)
             }
             Row::Item(item) => {
@@ -1106,10 +1105,6 @@ impl Panel {
                     } else {
                         String::new()
                     },
-                    heading: String::new(),
-                    details: vec![],
-                    actions: vec![],
-                    target: None,
                 }
                 .render(
                     move || {
@@ -1254,7 +1249,6 @@ fn notification_card(
             .map(prose)
             .unwrap_or_default(),
         cover: catalog::cover_url(n.cover.as_deref(), 160, false),
-        actions: vec![],
     }
     .render(
         if c.is_tv() {

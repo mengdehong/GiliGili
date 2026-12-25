@@ -1,5 +1,5 @@
 use crate::{
-    MediaRail, VideoCard,
+    MediaRail,
     controls::{self, ButtonVariant},
     focus::focus_chrome,
     icons::{self, icon},
@@ -12,18 +12,6 @@ pub fn tab(
     id: &str,
     label: impl Into<SharedString>,
     active: bool,
-    focused: impl Fn() -> bool + Copy + 'static,
-    press: impl Fn() + 'static,
-) -> View {
-    tab_with_indicator(ctx, id, label, active, false, focused, press)
-}
-
-pub fn tab_with_indicator(
-    ctx: Memo<impl ControlContext>,
-    id: &str,
-    label: impl Into<SharedString>,
-    active: bool,
-    underline: bool,
     focused: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> View {
@@ -55,9 +43,7 @@ pub fn tab_with_indicator(
         .label(label.clone())
         .accessibility_state(move || controls::selection(active))
         .px(move || {
-            px(if underline {
-                10.
-            } else if ctx.get().controls().layout == ControlLayout::Tv {
+            px(if ctx.get().controls().layout == ControlLayout::Tv {
                 9.
             } else {
                 6.
@@ -85,23 +71,7 @@ pub fn tab_with_indicator(
                     FontWeight::NORMAL
                 }),
         );
-    focus_chrome(
-        base,
-        ctx,
-        focused,
-        move || active && !underline,
-        tokens::radius::SM,
-    )
-    .child((underline && active).then(|| {
-        view()
-            .absolute()
-            .bottom_0()
-            .left_0()
-            .right_0()
-            .h(px(2.))
-            .bg(tokens::ACCENT)
-            .pointer_events(PointerEvents::None)
-    }))
+    focus_chrome(base, ctx, focused, move || active, tokens::radius::SM)
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -214,133 +184,6 @@ pub fn heading(
         .test_id(id),
         4.,
     )
-}
-
-pub fn skeleton(columns: usize, height: f32, gap: f32, row_gap: f32, scale: f32) -> View {
-    let bar = |width, height| {
-        view()
-            .w(relative(width))
-            .h(px(height))
-            .rounded(px(4.))
-            .bg(tokens::RAISED)
-    };
-    view().w_full().gap(px(row_gap)).children((0..2).map(|_| {
-        view()
-            .flex_row()
-            .gap(px(gap))
-            .children((0..columns).map(|_| {
-                view()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(7. * scale))
-                    .child(bar(1., height))
-                    .child(bar(0.9, 14. * scale))
-                    .child(bar(0.66, 14. * scale))
-                    .child(bar(0.42, 12. * scale))
-            }))
-    }))
-}
-
-#[derive(Clone, PartialEq)]
-pub struct LiveCard {
-    pub title: String,
-    pub streamer: Option<String>,
-    pub area: Option<String>,
-    pub status: Option<bool>,
-    pub audience: Option<String>,
-    pub scale: f32,
-    pub height: f32,
-    pub title_size: f32,
-    pub title_line: f32,
-    pub artwork_opacity: f32,
-    pub text_opacity: f32,
-}
-impl LiveCard {
-    pub fn view(&self, art: impl IntoElement) -> View {
-        let scale = self.scale;
-        let chip = |s: String, live: bool| {
-            view()
-                .absolute()
-                .px(px(5. * scale))
-                .py(px(2. * scale))
-                .rounded(px(4. * scale))
-                .flex_row()
-                .items_center()
-                .gap(px(4. * scale))
-                .bg(rgb(0x151719).opacity(0.82))
-                .child(live.then(|| {
-                    view()
-                        .size(px(6. * scale))
-                        .rounded(px(3. * scale))
-                        .bg(tokens::status::DANGER)
-                }))
-                .opacity(self.artwork_opacity)
-                .pointer_events(PointerEvents::None)
-                .child(
-                    text(s)
-                        .number_of_lines(1)
-                        .text_color(if live {
-                            tokens::status::DANGER.rgba()
-                        } else {
-                            rgb(0xffffff)
-                        })
-                        .text_size(px(11. * scale)),
-                )
-        };
-        let cover = VideoCard::cover(art, 6. * scale)
-            .w_full()
-            .flex_none()
-            .h(px(self.height))
-            .children(self.status.map(|live| {
-                chip(if live { "直播中" } else { "未开播" }.to_owned(), live)
-                    .top(px(7. * scale))
-                    .left(px(7. * scale))
-            }))
-            .children(
-                self.audience
-                    .clone()
-                    .map(|s| chip(s, false).bottom(px(7. * scale)).right(px(7. * scale))),
-            );
-        let meta = view()
-            .flex_row()
-            .items_center()
-            .gap(px(5. * scale))
-            .h(px(28. * scale))
-            .pr(px(24. * scale))
-            .child(
-                text(
-                    self.streamer
-                        .iter()
-                        .chain(self.area.iter())
-                        .map(String::as_str)
-                        .filter(|s| !s.trim().is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" · "),
-                )
-                .min_w_0()
-                .flex_shrink(1.)
-                .number_of_lines(1)
-                .text_color(tokens::MUTED)
-                .text_size(px(12. * scale)),
-            );
-        VideoCard::content(
-            self.title.clone(),
-            cover,
-            view()
-                .mt(px(6. * scale))
-                .opacity(self.text_opacity)
-                .child(
-                    text(self.title.clone())
-                        .number_of_lines(2)
-                        .text_size(px(self.title_size))
-                        .line_height(px(self.title_line))
-                        .h(px(2. * self.title_line))
-                        .text_color(tokens::INK)
-                        .font_weight(FontWeight::MEDIUM),
-                )
-                .child(meta),
-        )
-    }
 }
 
 #[derive(Clone, Copy, PartialEq)]

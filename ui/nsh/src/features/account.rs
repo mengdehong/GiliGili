@@ -438,9 +438,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             let roles = Purpose::ALL
                 .map(|key| Role {
                     key,
-                    primary: key == Purpose::Main,
                     label: key.label(),
-                    description: key.description(),
                     selected: saved
                         .as_ref()
                         .and_then(|s| match s.selected[key.index()].1 {
@@ -449,12 +447,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                         }),
                 })
                 .to_vec();
-            Manager {
-                profiles,
-                roles,
-                ..Default::default()
-            }
-            .rows(
+            Manager { profiles, roles }.rows(
                 scope,
                 self.remove.get_untracked(),
                 self.shell.family == UiFamily::LargeScreen,
