@@ -205,6 +205,7 @@ pub struct LibraryView {
     scroll: ScrollHandle,
     palette: Palette,
     width: f32,
+    content_width: Option<f32>,
 }
 
 impl EventEmitter<LibraryEvent> for LibraryView {}
@@ -274,6 +275,7 @@ impl LibraryView {
             scroll: ScrollHandle::new(),
             palette: Palette::LIGHT,
             width: 720.,
+            content_width: None,
         }
     }
 
@@ -324,12 +326,24 @@ impl LibraryView {
         }
     }
 
-    pub fn set_layout(&mut self, width: f32, palette: Palette, cx: &mut Context<Self>) {
-        if self.palette != palette || self.width != width {
+    pub fn set_layout(
+        &mut self,
+        width: f32,
+        content_width: Option<f32>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> ui_kit::ui::grid::CardGrid {
+        if self.palette != palette || self.width != width || self.content_width != content_width {
             self.palette = palette;
             self.width = width;
+            self.content_width = content_width;
             cx.notify();
         }
+        let settings = &cx.global::<ui_core::services::CurrentSettings>().0;
+        let later = matches!(self.list, LibraryList::WatchLater);
+        self.layout
+            .row_grid_with_metadata(content_width.unwrap_or(width), settings, later)
+            .0
     }
 
     pub fn refresh_account(&mut self, cx: &mut Context<Self>) {

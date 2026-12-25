@@ -139,6 +139,19 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        self.grid_surface_inset(pane, grid, 0., body, palette, window, cx)
+    }
+
+    pub(crate) fn grid_surface_inset(
+        &mut self,
+        pane: GridPane<'_>,
+        grid: CardGrid,
+        inset_left: f32,
+        body: impl IntoElement,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let mut surface = div()
             .relative()
             .flex()
@@ -148,7 +161,19 @@ impl MainView {
             .min_h_0()
             .child(body);
         if pane.interactive {
-            surface = surface.child(self.grid_resize_overlay(pane, grid, palette, window, cx));
+            let overlay = self.grid_resize_overlay(pane, grid, palette, window, cx);
+            let overlay = if inset_left > 0. {
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(inset_left))
+                    .right_0()
+                    .child(overlay)
+            } else {
+                overlay
+            };
+            surface = surface.child(overlay);
         }
         surface
     }

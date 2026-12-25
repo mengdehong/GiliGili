@@ -1,15 +1,19 @@
 use super::*;
 use crate::favorites_view::directory::Group;
-use gpui_kit::component::Icon;
+use gpui_kit::{App, component::Icon};
 use ui_core::snapshot::AppendPage;
 
 impl FavoritesView {
-    fn sidebar_width(&self, cx: &Context<Self>) -> f32 {
+    pub fn directory_width(&self, width: f32, cx: &App) -> f32 {
         let scale = cx.global::<CurrentSettings>().0.scale();
-        if self.directory.is_none() || self.width < 640. * scale {
+        if self.directory.is_none() || width < 640. * scale {
             return 0.;
         }
-        (self.width * 0.2).clamp(168. * scale, 228. * scale)
+        (width * 0.2).clamp(168. * scale, 228. * scale)
+    }
+
+    fn sidebar_width(&self, cx: &Context<Self>) -> f32 {
+        self.directory_width(self.width, cx)
     }
 
     pub(super) fn detail_width(&self, cx: &Context<Self>) -> f32 {

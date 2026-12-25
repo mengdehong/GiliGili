@@ -93,18 +93,13 @@ impl FavoritesView {
         if let Some(panel) = self.panel(cx) {
             return panel;
         }
-        let mut toolbar = LibraryToolbar {
-            filters: Some(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.tab.label())
-                    .into_any_element(),
-            ),
+        let filters = bar()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(self.tab.label()))
+            .children(self.category_controls(cx));
+        let toolbar = LibraryToolbar {
+            filters: Some(filters.into_any_element()),
             ..LibraryToolbar::default()
         };
-        toolbar
-            .primary
-            .extend(self.category_controls(cx).map(IntoElement::into_any_element));
         toolbar
             .without_title(self.palette, None)
             .when(!self.selected_notes.is_empty(), |header| {
@@ -383,7 +378,10 @@ impl FavoritesView {
 
     fn media_row(&self, cx: &Context<Self>) -> ui::MediaRow {
         let scale = cx.global::<ui_core::services::CurrentSettings>().0.scale();
-        ui::MediaRow::new(ui_kit::ui::page::content_width(self.detail_width(cx), scale), scale)
+        let width = self
+            .content_width
+            .map_or_else(|| ui_kit::ui::page::content_width(self.detail_width(cx), scale), |w| w / scale);
+        ui::MediaRow::new(width, scale)
     }
 
     fn item(&self, cx: &Context<Self>) -> Div {
@@ -546,7 +544,9 @@ impl FavoritesView {
             }
             Read::Ready(Page::Resources(resources)) => self.resource_rows(resources, window, cx),
             Read::Ready(Page::Entries { items, .. }) if !items.is_empty() => {
-                let width = library_body_width(self.detail_width(cx), window);
+                let width = self
+                    .content_width
+                    .unwrap_or_else(|| library_body_width(self.detail_width(cx), window));
                 let grid = CardGrid::fit(width, 8. * cx.global::<CurrentSettings>().0.scale(), 1);
                 div().child(grid.items(items.len(), self.media_row(cx).height, cx, |view, index, cx| {
                     let Read::Ready(Page::Entries { items, .. }) = &view.data else {
@@ -816,7 +816,9 @@ impl Render for FavoritesView {
             .flex_col()
             .gap_2()
             .child(header);
-        let detail = PageLayout::library(&self.scroll, header, list).render();
+        let detail = PageLayout::library(&self.scroll, header, list)
+            .content_width(self.content_width.map(px))
+            .render();
         self.with_directory(detail, cx)
     }
 }

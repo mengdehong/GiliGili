@@ -28,9 +28,9 @@ use ui_kit::{
         self,
         browse::CONTROL_HEIGHT,
         page::{
-            BatchBar, LibraryToolbar, PageHeader, RowActions, RowSelection, SelectionMark, VideoRow,
-            batch_action, batch_done, batch_remove, icon_button, library_body_width, more_button,
-            search_input, thumbnail,
+            BatchBar, LibraryToolbar, RowActions, RowSelection, SelectionMark, VideoRow,
+            batch_action, batch_button, batch_done, batch_remove, icon_button, library_body_width,
+            library_search, more_button, thumbnail,
         },
     },
 };
@@ -44,7 +44,7 @@ use crate::{
 impl FavoritesView {
     fn detail_heading(&self, title: &str, cx: &Context<Self>) -> Div {
         if self.searching_all() {
-            return bar().child("全部收藏");
+            return bar().child(div().font_weight(FontWeight::SEMIBOLD).child("全部收藏"));
         }
         let info = self.details.info.as_ref();
         let title = info.map_or(title, |info| &info.title);
@@ -58,7 +58,13 @@ impl FavoritesView {
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(FavoritesEvent::CloseFolder))),
                 )
             })
-            .child(div().min_w_0().line_clamp(2).child(title.to_owned()))
+            .child(
+                div()
+                    .min_w_0()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_clamp(1)
+                    .child(title.to_owned()),
+            )
             .when(self.directory.is_none(), |bar| bar.children(self.folder_switcher(cx)))
             .children(summary.map(|summary| self.caption(summary).font_weight(FontWeight::NORMAL)))
     }
@@ -97,7 +103,7 @@ impl FavoritesView {
     }
 
     fn resource_search(&self, cx: &Context<Self>) -> Input {
-        let input = search_input(&self.input, cx).disabled(self.work.is_some());
+        let input = library_search(&self.input, cx).disabled(self.work.is_some());
         if self.directory.is_none() || self.input.read(cx).value().trim().is_empty() {
             return input;
         }
@@ -140,33 +146,61 @@ impl FavoritesView {
         title: &str,
         resources: Option<&Resources>,
         cx: &Context<Self>,
-    ) -> PageHeader {
-        let header = PageHeader::new(self.detail_heading(title, cx), self.palette);
+    ) -> Div {
         if let Some(panel) = self.panel(cx) {
-            return header.filter(panel);
+            return div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(self.detail_heading(title, cx))
+                .child(panel);
         }
         let selecting = self.batch_selection.is_some();
+        let has_items = resources.is_some_and(|page| !page.positions.is_empty());
+        let left = self
+            .detail_heading(title, cx)
+            .child(self.resource_order(cx));
         let toolbar = LibraryToolbar {
+            filters: Some(left.into_any_element()),
             search: self.searchable().then(|| self.resource_search(cx)),
             primary: vec![
-                self.resource_order(cx).into_any_element(),
                 self.playback_control(resources.filter(|_| !selecting), cx)
                     .into_any_element(),
             ],
-            more: Some(self.folder_menu(resources, cx).into_any_element()),
-            ..LibraryToolbar::default()
+            view: Some(
+                self.layout
+                    .switch("favorite-view", self.palette, cx, |view, layout, cx| {
+                        if view.layout != layout {
+                            view.layout = layout;
+                            view.scroll.set_offset(Default::default());
+                            cx.notify();
+                        }
+                    })
+                    .into_any_element(),
+            ),
+            batch: self.can_select_resources().then(|| {
+                batch_button("favorite-selection-mode", selecting, self.palette, cx)
+                    .disabled(self.busy() || (!has_items && !selecting))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if view.batch_selection.is_some() {
+                            view.finish_batch(cx);
+                        } else if view.can_select_resources() && !view.busy() {
+                            view.batch_selection = Some(Default::default());
+                            cx.notify();
+                        }
+                    }))
+            }),
+            more: self.folder_menu(cx).map(IntoElement::into_any_element),
         };
-        let header = header.library_toolbar(toolbar);
-        if selecting && let Some(folder) = self.folder_id() {
-            return header.batch(self.batch_toolbar(folder, resources, cx));
-        }
-        header
+        let batch = selecting
+            .then(|| self.folder_id())
+            .flatten()
+            .map(|folder| self.batch_toolbar(folder, resources, cx));
+        toolbar.without_title(self.palette, batch)
     }
 
-    fn folder_menu(&self, resources: Option<&Resources>, cx: &Context<Self>) -> impl IntoElement {
-        let layout = self.layout;
-        let can_select = self.can_select_resources() && self.batch_selection.is_none();
-        let has_items = resources.is_some_and(|page| !page.positions.is_empty());
+    fn folder_menu(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let owned = self.owned_folder().is_some();
         let folder_info = self
             .folder_id()
@@ -182,137 +216,115 @@ impl FavoritesView {
             }
             _ => None,
         };
+        if subscription.is_none() && folder_info.is_none() {
+            return None;
+        }
         let view = cx.weak_entity();
-        more_button("favorite-folder-actions")
-            .h(CONTROL_HEIGHT)
-            .disabled(self.busy())
-            .dropdown_menu_with_anchor(Anchor::TopCenter, move |mut menu, _, _| {
-                for (choice, label) in [(MediaLayout::Grid, "网格视图"), (MediaLayout::List, "列表视图")]
-                {
-                    let owner = view.clone();
-                    menu = menu.item(PopupMenuItem::new(label).checked(layout == choice).on_click(
-                        move |_, _, cx| {
-                            let _ = owner.update(cx, |view, cx| {
-                                if view.layout != choice {
-                                    view.layout = choice;
-                                    view.scroll.set_offset(Default::default());
-                                    cx.notify();
-                                }
-                            });
-                        },
-                    ));
-                }
-                if can_select {
-                    let owner = view.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new("批量管理")
-                            .icon(IconName::SquareCheckBig)
-                            .disabled(!has_items)
-                            .on_click(move |_, _, cx| {
-                                let _ = owner.update(cx, |view, cx| {
-                                    if view.can_select_resources() && !view.busy() {
-                                        view.batch_selection = Some(Default::default());
-                                        cx.notify();
-                                    }
-                                });
-                            }),
-                    );
-                }
-                if let Some((id, subscribed)) = subscription {
-                    let label = match (id, subscribed) {
-                        (SubscriptionId::Folder(_), false) => "收藏此收藏夹",
-                        (SubscriptionId::Folder(_), true) => "取消收藏夹订阅",
-                        (SubscriptionId::Season(_), false) => "订阅合集",
-                        (SubscriptionId::Season(_), true) => "取消合集订阅",
-                    };
-                    let owner = view.clone();
-                    menu = menu.separator().item(
-                        PopupMenuItem::new(label).icon(IconName::Bookmark).on_click(
-                            move |_, window, cx| {
-                                let _ = owner.update(cx, |view, cx| {
-                                    view.set_subscription(id, !subscribed, window, cx)
-                                });
-                            },
-                        ),
-                    );
-                }
-                let Some((folder, info)) = &folder_info else {
-                    return menu;
-                };
-                let folder = *folder;
-                menu = menu.separator();
-                if owned {
-                    let edit_view = view.clone();
-                    let edit_info = info.clone();
-                    let sort_view = view.clone();
-                    let clean_view = view.clone();
-                    menu = menu
-                        .item(PopupMenuItem::new("编辑收藏夹").icon(IconName::Pencil).on_click(
-                            move |_, window, cx| {
-                                let _ = edit_view.update(cx, |view, cx| {
-                                    view.edit_folder(Some(edit_info.clone()), window, cx)
-                                });
-                            },
-                        ))
-                        .item(
-                            PopupMenuItem::new("手动排序")
-                                .icon(IconName::ArrowUpDown)
-                                .disabled(!(2..=MANUAL_SORT_LIMIT).contains(&info.media_count))
-                                .on_click(move |_, window, cx| {
-                                    let _ = sort_view.update(cx, |view, cx| {
-                                        view.start_resource_order(folder, window, cx)
+        Some(
+            more_button("favorite-folder-actions")
+                .h(CONTROL_HEIGHT)
+                .disabled(self.busy())
+                .dropdown_menu_with_anchor(Anchor::TopCenter, move |mut menu, _, _| {
+                    let mut has_previous = false;
+                    if let Some((id, subscribed)) = subscription {
+                        let label = match (id, subscribed) {
+                            (SubscriptionId::Folder(_), false) => "收藏此收藏夹",
+                            (SubscriptionId::Folder(_), true) => "取消收藏夹订阅",
+                            (SubscriptionId::Season(_), false) => "订阅合集",
+                            (SubscriptionId::Season(_), true) => "取消合集订阅",
+                        };
+                        let owner = view.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(label).icon(IconName::Bookmark).on_click(
+                                move |_, window, cx| {
+                                    let _ = owner.update(cx, |view, cx| {
+                                        view.set_subscription(id, !subscribed, window, cx)
                                     });
-                                }),
-                        )
-                        .item(PopupMenuItem::new("清除失效内容").icon(IconName::Delete).on_click(
-                            move |_, window, cx| {
-                                let _ = clean_view.update(cx, |view, cx| {
-                                    view.confirm_cleanup(folder, window, cx);
-                                });
-                            },
-                        ));
-                }
-                if info.is_public() {
-                    let share_view = view.clone();
-                    if owned {
+                                },
+                            ),
+                        );
+                        has_previous = true;
+                    }
+                    let Some((folder, info)) = &folder_info else {
+                        return menu;
+                    };
+                    let folder = *folder;
+                    if has_previous {
                         menu = menu.separator();
                     }
-                    menu = menu
-                        .item(
-                            ui::feedback::copy_text_item("复制收藏夹链接", info.link().to_string())
-                                .icon(IconName::Link2),
-                        )
-                        .item(PopupMenuItem::new("分享到动态").icon(IconName::Send).on_click(
-                            move |_, window, cx| {
-                                let _ = share_view.update(cx, |view, cx| {
-                                    if view.uid.is_none() {
-                                        cx.emit(FavoritesEvent::SignIn);
-                                        return;
-                                    }
-                                    let text = cx.new(|cx| {
-                                        InputState::new(window, cx).placeholder("分享留言（可选）")
+                    if owned {
+                        let edit_view = view.clone();
+                        let edit_info = info.clone();
+                        let sort_view = view.clone();
+                        let clean_view = view.clone();
+                        menu = menu
+                            .item(PopupMenuItem::new("编辑收藏夹").icon(IconName::Pencil).on_click(
+                                move |_, window, cx| {
+                                    let _ = edit_view.update(cx, |view, cx| {
+                                        view.edit_folder(Some(edit_info.clone()), window, cx)
                                     });
-                                    view.panel = Some(Panel::Share { folder, text });
-                                    cx.notify();
-                                });
-                            },
-                        ));
-                }
-                if owned && !info.is_default() {
-                    let delete_view = view.clone();
-                    menu = menu.separator().item(
-                        PopupMenuItem::new("删除收藏夹")
-                            .icon(IconName::Trash)
-                            .danger()
-                            .on_click(move |_, window, cx| {
-                                let _ = delete_view.update(cx, |view, cx| {
-                                    view.confirm_folder_deletion(folder, window, cx);
-                                });
-                            }),
-                    );
-                }
-                menu
-            })
+                                },
+                            ))
+                            .item(
+                                PopupMenuItem::new("手动排序")
+                                    .icon(IconName::ArrowUpDown)
+                                    .disabled(!(2..=MANUAL_SORT_LIMIT).contains(&info.media_count))
+                                    .on_click(move |_, window, cx| {
+                                        let _ = sort_view.update(cx, |view, cx| {
+                                            view.start_resource_order(folder, window, cx)
+                                        });
+                                    }),
+                            )
+                            .item(PopupMenuItem::new("清除失效内容").icon(IconName::Delete).on_click(
+                                move |_, window, cx| {
+                                    let _ = clean_view.update(cx, |view, cx| {
+                                        view.confirm_cleanup(folder, window, cx);
+                                    });
+                                },
+                            ));
+                    }
+                    if info.is_public() {
+                        let share_view = view.clone();
+                        if owned {
+                            menu = menu.separator();
+                        }
+                        menu = menu
+                            .item(
+                                ui::feedback::copy_text_item("复制收藏夹链接", info.link().to_string())
+                                    .icon(IconName::Link2),
+                            )
+                            .item(PopupMenuItem::new("分享到动态").icon(IconName::Send).on_click(
+                                move |_, window, cx| {
+                                    let _ = share_view.update(cx, |view, cx| {
+                                        if view.uid.is_none() {
+                                            cx.emit(FavoritesEvent::SignIn);
+                                            return;
+                                        }
+                                        let text = cx.new(|cx| {
+                                            InputState::new(window, cx).placeholder("分享留言（可选）")
+                                        });
+                                        view.panel = Some(Panel::Share { folder, text });
+                                        cx.notify();
+                                    });
+                                },
+                            ));
+                    }
+                    if owned && !info.is_default() {
+                        let delete_view = view.clone();
+                        menu = menu.separator().item(
+                            PopupMenuItem::new("删除收藏夹")
+                                .icon(IconName::Trash)
+                                .danger()
+                                .on_click(move |_, window, cx| {
+                                    let _ = delete_view.update(cx, |view, cx| {
+                                        view.confirm_folder_deletion(folder, window, cx);
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                }),
+        )
     }
 
     fn batch_toolbar(
@@ -412,7 +424,9 @@ impl FavoritesView {
             return self.empty();
         }
         let settings = &cx.global::<CurrentSettings>().0;
-        let width = library_body_width(self.detail_width(cx), window);
+        let width = self
+            .content_width
+            .unwrap_or_else(|| library_body_width(self.detail_width(cx), window));
         let (grid, height) = self.layout.row_grid_with_metadata(width, settings, false);
         let grid_mode = self.layout == MediaLayout::Grid;
         let row_gap = if grid_mode {

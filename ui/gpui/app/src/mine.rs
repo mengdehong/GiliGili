@@ -22,11 +22,12 @@ use crate::{
     library_view::LibraryList,
     navigation::{Library, MineTab, Page, Route, Subpage},
     offline_view::{CachePage, OfflineTab},
+    preferences::GridKind,
     relations_view::{OwnRelationsTab, RelationsEvent, RelationsView},
     space_view::SpaceView,
     ui::{
         self, AuthGateEmptyState, Palette,
-        page::{PageHeader, PageLayout, library_body_width},
+        page::{PageHeader, PageLayout},
     },
 };
 
@@ -346,14 +347,28 @@ impl MainView {
     ) -> AnyElement {
         match &page.content {
             PageContent::Library { view, .. } => {
-                view.update(cx, |list, cx| list.set_layout(width, palette, cx));
-                view.clone().into_any_element()
+                let scroll = view.read(cx).content_scroll().clone();
+                let pane = self.grid_pane(width, GridKind::Shared, &scroll, window, cx);
+                let grid = view.update(cx, |list, cx| {
+                    list.set_layout(width, Some(pane.width()), palette, cx)
+                });
+                self.grid_surface(pane, grid, view.clone(), palette, window, cx)
+                    .into_any_element()
             }
             PageContent::Favorites { view, .. } => {
-                self.favorites_surface(view.clone(), width, palette, cx)
+                self.favorites_surface(view.clone(), width, palette, window, cx)
             }
             PageContent::Offline(_) => {
-                self.offline_page(&page.scroll, library_body_width(width, window), palette, cx)
+                let pane = self.grid_pane(width, GridKind::Shared, &page.scroll, window, cx);
+                let (body, grid) = self.offline_page(
+                    &page.scroll,
+                    pane.width(),
+                    Some(gpui_kit::px(pane.width())),
+                    palette,
+                    cx,
+                );
+                self.grid_surface(pane, grid, body, palette, window, cx)
+                    .into_any_element()
             }
             _ => unreachable!(),
         }
@@ -373,11 +388,17 @@ impl MainView {
                 return self.media_page(media, page, width, palette, window, cx);
             }
             PageContent::Library { view, .. } => {
-                view.update(cx, |list, cx| list.set_layout(width, palette, cx));
-                return self.media_detail(tab.label(), view.clone(), palette, cx);
+                let scroll = view.read(cx).content_scroll().clone();
+                let pane = self.grid_pane(width, GridKind::Shared, &scroll, window, cx);
+                let content_width = pane.width();
+                let grid = view.update(cx, |list, cx| {
+                    list.set_layout(width, Some(content_width), palette, cx)
+                });
+                let surface = self.grid_surface(pane, grid, view.clone(), palette, window, cx);
+                return self.media_detail(tab.label(), Some(content_width), surface, palette, cx);
             }
             PageContent::Favorites { view, .. } => {
-                return self.favorites_surface(view.clone(), width, palette, cx);
+                return self.favorites_surface(view.clone(), width, palette, window, cx);
             }
             PageContent::MineAccount(account) => {
                 let account = account.borrow();
@@ -408,9 +429,23 @@ impl MainView {
                 .into_any_element()
             }
             PageContent::Offline(_) => {
-                let body =
-                    self.offline_page(&page.scroll, library_body_width(width, window), palette, cx);
-                return self.media_detail(Library::Offline.label(), body, palette, cx);
+                let pane = self.grid_pane(width, GridKind::Shared, &page.scroll, window, cx);
+                let content_width = pane.width();
+                let (body, grid) = self.offline_page(
+                    &page.scroll,
+                    content_width,
+                    Some(gpui_kit::px(content_width)),
+                    palette,
+                    cx,
+                );
+                let surface = self.grid_surface(pane, grid, body, palette, window, cx);
+                return self.media_detail(
+                    Library::Offline.label(),
+                    Some(content_width),
+                    surface,
+                    palette,
+                    cx,
+                );
             }
             PageContent::MineBlacklist => {
                 return self

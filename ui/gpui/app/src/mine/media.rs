@@ -89,42 +89,43 @@ impl MainView {
     pub(super) fn media_detail(
         &self,
         title: &'static str,
+        content_width: Option<f32>,
         body: impl IntoElement,
         palette: Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .pt_2()
+            .when_some(content_width, |bar, width| bar.w_full().max_w(px(width)).mx_auto())
+            .when(content_width.is_none(), |bar| bar.px_4())
+            .child(
+                Button::new("back-to-media")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ArrowLeft)
+                    .label("返回媒体库")
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        if view.history.route_at_offset(-1).and_then(|route| route.list_page())
+                            == Some(Page::Mine(MineTab::Media))
+                        {
+                            view.travel(-1, window, cx);
+                        } else {
+                            view.open_page(Page::Mine(MineTab::Media), window, cx);
+                        }
+                    })),
+            )
+            .child(div().w_px().h_4().bg(palette.panel_border()))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title));
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_4()
-                    .pt_2()
-                    .child(
-                        Button::new("back-to-media")
-                            .ghost()
-                            .small()
-                            .icon(IconName::ArrowLeft)
-                            .label("返回媒体库")
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                if view.history.route_at_offset(-1).and_then(|route| route.list_page())
-                                    == Some(Page::Mine(MineTab::Media))
-                                {
-                                    view.travel(-1, window, cx);
-                                } else {
-                                    view.open_page(Page::Mine(MineTab::Media), window, cx);
-                                }
-                            })),
-                    )
-                    .child(div().w_px().h_4().bg(palette.panel_border()))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title)),
-            )
+            .child(header)
             .child(body)
             .into_any_element()
     }
@@ -150,7 +151,7 @@ impl MainView {
         if let Some(profile) = &profile {
             profile.update(cx, |view, cx| view.set_layout(width, palette, &self.settings, cx));
             if let Some(Subpage::Space(SpaceSubpage::Content { kind, .. })) = self.history.subpage() {
-                return self.media_detail(kind.label(), profile.clone(), palette, cx);
+                return self.media_detail(kind.label(), None, profile.clone(), palette, cx);
             }
         }
         let saved = self.account_view.read(cx).snapshot();
@@ -177,7 +178,7 @@ impl MainView {
             .into_iter()
             .flatten()
         {
-            list.update(cx, |view, cx| view.set_layout(body_width, palette, cx));
+            list.update(cx, |view, cx| view.set_layout(body_width, None, palette, cx));
             body = body.child(list.clone());
         }
         ui::scroll_area(

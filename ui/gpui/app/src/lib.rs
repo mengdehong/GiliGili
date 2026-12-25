@@ -2396,7 +2396,7 @@ impl Render for MainView {
                 view.update(cx, |space, cx| space.set_layout(width, palette, &self.settings, cx));
                 view.into_any_element()
             }
-            Route::Favorites { view, .. } => self.favorites_surface(view, width, palette, cx),
+            Route::Favorites { view, .. } => self.favorites_surface(view, width, palette, window, cx),
             Route::Archived(_) => unreachable!(),
         };
         self.observe_page_refresh(cx);

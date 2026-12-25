@@ -313,6 +313,7 @@ pub struct FavoritesView {
     panel: Option<Panel>,
     palette: Palette,
     width: f32,
+    content_width: Option<f32>,
     scroll: ScrollHandle,
 }
 
@@ -464,6 +465,7 @@ impl FavoritesView {
             panel: None,
             palette: Palette::LIGHT,
             width: 720.,
+            content_width: None,
             scroll: ScrollHandle::new(),
         };
         if view.searchable() && view.input.read(cx).value().trim() != view.keyword {
@@ -493,12 +495,22 @@ impl FavoritesView {
         }
     }
 
-    pub fn set_layout(&mut self, width: f32, palette: Palette, cx: &mut Context<Self>) {
-        if (self.palette, self.width) != (palette, width) {
+    pub fn set_layout(
+        &mut self,
+        width: f32,
+        content_width: Option<f32>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> ui_kit::ui::grid::CardGrid {
+        if (self.palette, self.width, self.content_width) != (palette, width, content_width) {
             self.palette = palette;
             self.width = width;
+            self.content_width = content_width;
             cx.notify();
         }
+        let settings = &cx.global::<ui_core::services::CurrentSettings>().0;
+        let width = content_width.unwrap_or_else(|| (width - self.directory_width(width, cx)).max(1.));
+        self.layout.row_grid_with_metadata(width, settings, false).0
     }
 
     pub fn activate(&mut self, cx: &mut Context<Self>) {

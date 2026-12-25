@@ -203,8 +203,6 @@ pub struct PageLayout {
 }
 
 const PAGE_PADDING: Rems = rems(1.);
-const LIBRARY_PADDING: Rems = rems(PAGE_INSET / 14.);
-const LIBRARY_MAX_WIDTH: Rems = rems(1200. / 14.);
 const LIBRARY_SCROLL_GUTTER: Rems = rems(0.75);
 
 pub enum PaginationTrigger {
@@ -266,11 +264,8 @@ impl PaginationTrigger {
 }
 
 pub fn library_body_width(width: f32, window: &Window) -> f32 {
-    let rem = window.rem_size();
-    let inset = (LIBRARY_PADDING * 2.).to_pixels(rem);
-    let max = LIBRARY_MAX_WIDTH.to_pixels(rem);
-    let gutter = LIBRARY_SCROLL_GUTTER.to_pixels(rem);
-    ((width - f32::from(inset)).min(f32::from(max)) - f32::from(gutter)).max(1.)
+    let inset = (PAGE_PADDING * 2. + LIBRARY_SCROLL_GUTTER).to_pixels(window.rem_size());
+    (width - f32::from(inset)).max(1.)
 }
 
 impl PageLayout {
@@ -289,41 +284,43 @@ impl PageLayout {
         Self { library: true, ..Self::new(scroll, header, body) }
     }
 
-    pub fn library_list(header: impl IntoElement, list: Div) -> Div {
+    pub fn library_list(
+        header: impl IntoElement,
+        list: Div,
+        content_width: Option<Pixels>,
+    ) -> Div {
+        let header = match content_width {
+            Some(width) => div()
+                .flex_none()
+                .w_full()
+                .max_w(width)
+                .mx_auto()
+                .child(header)
+                .into_any_element(),
+            None => header.into_any_element(),
+        };
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .px(LIBRARY_PADDING)
+            .when(content_width.is_none(), |page| page.px(PAGE_PADDING))
             .pt_4()
             .gap_3()
-            .child(
-                div()
-                    .flex_none()
-                    .w_full()
-                    .max_w(LIBRARY_MAX_WIDTH)
-                    .mx_auto()
-                    .pr(LIBRARY_SCROLL_GUTTER)
-                    .child(header),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .w_full()
-                    .max_w(LIBRARY_MAX_WIDTH)
-                    .mx_auto()
-                    .child(list),
-            )
+            .child(header)
+            .child(list)
     }
 
     pub fn library_row() -> Div {
-        div().w_full().pr(LIBRARY_SCROLL_GUTTER)
+        Self::library_row_width(None)
+    }
+
+    pub fn library_row_width(content_width: Option<Pixels>) -> Div {
+        match content_width {
+            Some(width) => div().w_full().max_w(width).mx_auto(),
+            None => div().w_full().pr(LIBRARY_SCROLL_GUTTER),
+        }
     }
 
     pub fn footer(mut self, footer: Option<impl IntoElement>) -> Self {
@@ -337,31 +334,15 @@ impl PageLayout {
     }
 
     pub fn render(self) -> Div {
-        let padding = if self.library { LIBRARY_PADDING } else { PAGE_PADDING };
+        let gutter = self.library && self.content_width.is_none();
         let (header, body) = match self.content_width {
             Some(width) => {
                 let column = |content: AnyElement| div().w_full().max_w(width).mx_auto().child(content);
                 (
                     column(self.header).flex_none().into_any_element(),
-                    div().id("page-grid-scroll").child(column(self.body.into_any_element())),
+                    div().id("page-grid-scroll").w_full().child(column(self.body.into_any_element())),
                 )
             }
-            None if self.library => (
-                div()
-                    .flex_none()
-                    .w_full()
-                    .max_w(LIBRARY_MAX_WIDTH)
-                    .mx_auto()
-                    .pr(LIBRARY_SCROLL_GUTTER)
-                    .child(self.header)
-                    .into_any_element(),
-                div()
-                    .id("library-grid-scroll")
-                    .w_full()
-                    .max_w(LIBRARY_MAX_WIDTH)
-                    .mx_auto()
-                    .child(self.body),
-            ),
             None => (self.header, self.body),
         };
         div()
@@ -370,13 +351,13 @@ impl PageLayout {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .when(self.content_width.is_none(), |page| page.px(padding))
+            .when(self.content_width.is_none(), |page| page.px(PAGE_PADDING))
             .pt_4()
             .gap_3()
             .child(header)
             .child(scroll_area(
                 &self.scroll,
-                body.pb_4().when(self.library, |body| body.pr(LIBRARY_SCROLL_GUTTER)),
+                body.pb_4().when(gutter, |body| body.pr(LIBRARY_SCROLL_GUTTER)),
             ))
             .children(self.footer)
     }
@@ -1354,5 +1335,36 @@ mod tests {
             });
             assert_eq!(called.get(), expected, "last_height={last_height}");
         }
+    }
+
+    #[test]
+    fn centered_library_layout_keeps_scroll_area_full_width_and_aligns_header_with_body() {
+        struct Page {
+            scroll: ScrollHandle,
+        }
+
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let header = div().h(px(40.)).debug_selector(|| "header".into());
+                let body = div().id("body").h(px(200.)).debug_selector(|| "body".into());
+                div().w(px(1400.)).h(px(600.)).flex().flex_col().child(
+                    PageLayout::library(&self.scroll, header, body)
+                        .content_width(Some(px(1000.)))
+                        .render(),
+                )
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        let scroll = ScrollHandle::new();
+        let (_, cx) = app.add_window_view(|_, _| Page { scroll: scroll.clone() });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let header = cx.debug_bounds("header").unwrap();
+        let body = cx.debug_bounds("body").unwrap();
+        assert_eq!(header.size.width, px(1000.));
+        assert_eq!(body.size.width, px(1000.));
+        assert_eq!(header.origin.x, px(200.));
+        assert_eq!(body.origin.x, px(200.));
+        assert_eq!(scroll.bounds().size.width, px(1400.));
     }
 }

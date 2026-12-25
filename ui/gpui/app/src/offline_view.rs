@@ -442,11 +442,13 @@ impl MainView {
         &self,
         scroll: &ScrollHandle,
         width: f32,
+        content_width: Option<gpui_kit::Pixels>,
         palette: Palette,
         cx: &Context<Self>,
-    ) -> AnyElement {
+    ) -> (AnyElement, ui::grid::CardGrid) {
+        let fallback_grid = ui::grid::CardGrid::library(width, &self.settings);
         let Some(cache) = self.offline() else {
-            return div().into_any_element();
+            return (div().into_any_element(), fallback_grid);
         };
         let mut cache = cache.borrow_mut();
         let mut toolbar = page::LibraryToolbar {
@@ -459,21 +461,25 @@ impl MainView {
         let entries = match queue.entries() {
             Ok(entries) => entries,
             Err(message) if queue.opening() => {
-                return ui::notice(palette, message, None).into_any_element();
+                return (ui::notice(palette, message, None).into_any_element(), fallback_grid);
             }
             Err(error) => {
-                return page::PageLayout::library(
-                    scroll,
-                    toolbar.without_title(palette, None),
-                    content.child(page::empty_state(
-                        IconName::TriangleAlert,
-                        "无法打开离线缓存",
-                        Some(error),
-                        palette,
-                    )),
-                )
-                .render()
-                .into_any_element();
+                return (
+                    page::PageLayout::library(
+                        scroll,
+                        toolbar.without_title(palette, None),
+                        content.child(page::empty_state(
+                            IconName::TriangleAlert,
+                            "无法打开离线缓存",
+                            Some(error),
+                            palette,
+                        )),
+                    )
+                    .content_width(content_width)
+                    .render()
+                    .into_any_element(),
+                    fallback_grid,
+                );
             }
         };
         let tab = cache.tab;
@@ -489,25 +495,23 @@ impl MainView {
             cache.index = Some(index);
         }
         let Some(index) = &cache.index else {
-            return div().into_any_element();
+            return (div().into_any_element(), grid);
         };
         let cached = index.cached;
-        let tabs = [
-            ("cached-tab", OfflineTab::Cached, format!("已缓存 · {cached}")),
-            (
-                "downloading-tab",
-                OfflineTab::Queue,
-                format!("下载任务 · {}", entries.len() - cached),
-            ),
+        let tabs = [OfflineTab::Cached, OfflineTab::Queue];
+        let labels = [
+            format!("已缓存 · {cached}"),
+            format!("下载任务 · {}", entries.len() - cached),
         ];
         toolbar.filters = Some(
-            page::underline_tabs("offline-tabs")
-                .children(tabs.into_iter().map(|(id, target, label)| {
-                    page::underline_tab(id, label, tab == target, palette).on_click(cx.listener(
-                        move |view, _, window, cx| {
-                            view.open_subpage(Subpage::Mine(MineSubpage::Offline(target)), window, cx);
-                        },
-                    ))
+            page::segmented_filter("offline-tabs")
+                .h(ui::browse::CONTROL_HEIGHT)
+                .children(labels)
+                .selected_index(usize::from(tab == OfflineTab::Queue))
+                .on_click(cx.listener(move |view, &index: &usize, window, cx| {
+                    if let Some(&target) = tabs.get(index) {
+                        view.open_subpage(Subpage::Mine(MineSubpage::Offline(target)), window, cx);
+                    }
                 }))
                 .into_any_element(),
         );
@@ -629,13 +633,17 @@ impl MainView {
                 (true, OfflineTab::Cached) => (IconName::HardDrive, "暂无已缓存媒体"),
                 (true, OfflineTab::Queue) => (IconName::Download, "下载队列为空"),
             };
-            return page::PageLayout::library(
-                scroll,
-                header,
-                content.child(page::empty_state(icon, title, None, palette)),
-            )
-            .render()
-            .into_any_element();
+            return (
+                page::PageLayout::library(
+                    scroll,
+                    header,
+                    content.child(page::empty_state(icon, title, None, palette)),
+                )
+                .content_width(content_width)
+                .render()
+                .into_any_element(),
+                grid,
+            );
         }
         let scale = self.settings.scale();
         let metrics = ui::MediaRow::new(width / scale, scale);
@@ -644,7 +652,8 @@ impl MainView {
             let rows = &cache.index.as_ref()?.rows;
             let queue = downloads::global(cx).read(cx);
             let entries = queue.entries().ok()?;
-            let row = page::PageLayout::library_row().when(position + 1 == rows.len(), |row| row.pb_4());
+            let row = page::PageLayout::library_row_width(content_width)
+                .when(position + 1 == rows.len(), |row| row.pb_4());
             let heading = |title: String| div().font_weight(FontWeight::SEMIBOLD).child(title);
             let row = match rows.get(position)? {
                 CacheRow::Download(index) => row.child(view.download_row(
@@ -699,7 +708,10 @@ impl MainView {
             };
             Some(row.into_any_element())
         });
-        page::PageLayout::library_list(header, list).into_any_element()
+        (
+            page::PageLayout::library_list(header, list, content_width).into_any_element(),
+            grid,
+        )
     }
 
     fn cache_batch_actions(

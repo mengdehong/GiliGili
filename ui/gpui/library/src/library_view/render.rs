@@ -136,7 +136,8 @@ impl LibraryView {
             .iter()
             .position(|category| *category == self.history_category)
             .unwrap_or(0);
-        let available = self.width / cx.global::<CurrentSettings>().0.scale();
+        let available = self.content_width.unwrap_or(self.width)
+            / cx.global::<CurrentSettings>().0.scale();
         let filter_width: f32 = labels
             .iter()
             .map(|label| 24. + 14. * label.chars().count() as f32)
@@ -808,7 +809,10 @@ impl Render for LibraryView {
             entries.history.update(&entries.items, Local::now().date_naive());
         }
         let has_items = self.entries().is_some_and(|entries| !entries.items.is_empty());
-        let body = self.body(library_body_width(self.width, window), cx);
+        let body_width = self
+            .content_width
+            .unwrap_or_else(|| library_body_width(self.width, window));
+        let body = self.body(body_width, cx);
         let history = matches!(self.list, LibraryList::History);
         if !history && matches!(self.contents, Read::Ready(Contents::Guest)) {
             return body;
@@ -908,7 +912,6 @@ impl Render for LibraryView {
                     .into_any_element(),
             );
         } else if history {
-            toolbar.primary.extend(toolbar.view.take());
             toolbar.primary.push(self.watch_sync_control(cx).into_any_element());
         }
         let header = toolbar.without_title(self.palette, self.selection_bar(cx));
@@ -935,7 +938,9 @@ impl Render for LibraryView {
             .id("library-items")
             .child(body)
             .children(self.append_status(cx));
-        PageLayout::library(&self.scroll, header, list).render()
+        PageLayout::library(&self.scroll, header, list)
+            .content_width(self.content_width.map(px))
+            .render()
     }
 }
 
