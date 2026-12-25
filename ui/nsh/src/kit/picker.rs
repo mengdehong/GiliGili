@@ -14,6 +14,8 @@ use crate::{
 };
 use nsh_core::prelude::*;
 
+mod filter;
+
 #[derive(Clone)]
 pub(crate) struct Choice {
     pub label: String,
@@ -45,6 +47,7 @@ pub(crate) struct Picker {
     input: InputContext,
     title: Signal<String>,
     entries: Signal<Vec<Choice>>,
+    search: Option<Stored<filter::Filter>>,
     pub focus: Signal<usize>,
     list: ElementRef,
     reveal_task: Task,
@@ -56,6 +59,7 @@ impl Picker {
             input: input.into(),
             title: signal(String::new()),
             entries: signal_with(vec![], SignalEquals::Never),
+            search: None,
             focus: signal(0),
             list: element_ref(),
             reveal_task: Task::new(),
@@ -63,13 +67,21 @@ impl Picker {
     }
 
     pub fn set(self, title: impl Into<String>, entries: Vec<Choice>, initial: Option<usize>) {
+        if let Some(filter) = self.search {
+            filter.get().reset();
+        }
         let index = initial
             .or_else(|| entries.iter().position(|e| e.selected))
             .unwrap_or(0)
             .min(entries.len().saturating_sub(1));
+        let empty = entries.is_empty();
         self.title.set(title.into());
         self.entries.set(entries);
         self.focus.set(index);
+        if empty {
+            self.reveal_task.cancel();
+            return;
+        }
         // A touch can dispose the row that changed the choices. Schedule the
         // scroll in the picker scope, and skip superseded layout requests.
         self.reveal_task.start(async move {
@@ -90,8 +102,14 @@ impl Picker {
     pub fn key(self, key: &str, back: impl Fn(), choose: impl Fn(usize)) {
         self.input.keys.set(true);
         let current = self.focus.get_untracked();
-        let count = self.entries.with(|items| items.len());
-        sheet_key(key, self.focus, count, back, choose);
+        if let Some(filter) = self.filter()
+            && filter.handle(self, key)
+        {
+            return;
+        }
+        sheet_key(key, self.focus, self.count(), back, |slot| {
+            self.pick(slot, choose)
+        });
         if self.focus.get_untracked() != current {
             self.reveal();
         }
@@ -103,7 +121,7 @@ impl Picker {
         choose: impl Fn(usize) + Copy + 'static,
     ) -> View {
         let ctx = self.input.ui_ctx;
-        let count = move || self.entries.with(Vec::len);
+        let count = move || self.count();
 
         let header = choice_header(
             ctx,
@@ -113,13 +131,27 @@ impl Picker {
                 back();
             },
         );
+        let header = if self.search.is_some() {
+            view().child(header).child(dynamic(move || {
+                self.filter().map(|filter| filter.field(self))
+            }))
+        } else {
+            header
+        };
         let rows = list(count, move |at| {
-            let focused = move || self.focus.get() == at.index();
-            let row = move || list_item(self.entries, at);
+            let focused = move || {
+                self.focus.get() == at.index() && self.filter().is_none_or(|f| !f.editing.get())
+            };
+            let row = move || {
+                if self.search.is_none() {
+                    return list_item(self.entries, at);
+                }
+                self.choice(self.source(at.index())?)
+            };
             let selected = move || row().is_some_and(|item| item.selected);
             let press = move || {
                 self.input.note_touch();
-                choose(at.index());
+                self.pick(at.index(), choose);
             };
             let checked = move || row().and_then(|item| item.checked);
             when(
@@ -159,8 +191,12 @@ impl Picker {
         .estimated_item_size(move || px(ctx.get().sheet_row_height()))
         .on_scroll_drag_start(move |_: &Point<Points>| self.input.note_touch());
 
-        choice_panel(ctx, "choices", count, header, rows, move || {
+        let height = move || self.entries.with(Vec::len) + usize::from(self.filter().is_some());
+        choice_panel(ctx, "choices", height, header, rows, move || {
             self.input.note_touch();
+            if let Some(filter) = self.filter() {
+                filter.blur();
+            }
             back();
         })
     }

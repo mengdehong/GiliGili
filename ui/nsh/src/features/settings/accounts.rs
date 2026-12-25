@@ -18,7 +18,7 @@ impl Panel {
     pub(super) fn new(shell: Shell) -> Self {
         Self {
             open: signal(false),
-            picker: Picker::for_shell(shell),
+            picker: Picker::for_shell(shell).searchable("搜索收藏夹"),
             profile: signal_with(None, SignalEquals::Never),
             choices: signal_with(vec![], SignalEquals::Never),
             folders: Task::new(),
@@ -34,6 +34,13 @@ impl Panel {
                 _ => None,
             }
         })
+    }
+
+    fn close(self) {
+        self.folders.cancel();
+        self.loading.set(false);
+        self.open.set(false);
+        self.picker.set("", Vec::new(), None);
     }
 
     pub(super) fn name(self) -> String {
@@ -98,8 +105,7 @@ impl Editor {
             }
             self.accounts.profile.set(None);
             self.accounts.choices.set(vec![]);
-            self.accounts.folders.cancel();
-            self.accounts.open.set(false);
+            self.accounts.close();
             self.shell.load(
                 request,
                 Priority::Interactive,
@@ -168,8 +174,7 @@ impl Editor {
         if self.busy.get_untracked() {
             return;
         }
-        self.accounts.folders.cancel();
-        self.accounts.open.set(false);
+        self.accounts.close();
     }
 
     fn choose_folder(self, index: usize) {

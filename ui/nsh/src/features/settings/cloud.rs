@@ -28,7 +28,7 @@ impl Panel {
     pub(super) fn new(shell: Shell) -> Self {
         Self {
             open: signal(false),
-            picker: Picker::for_shell(shell),
+            picker: Picker::for_shell(shell).searchable("搜索规则内容或用户标识"),
             source: stored(None),
             actions: stored(Vec::new()),
             confirm: signal(None),
@@ -224,11 +224,14 @@ impl Editor {
             };
             let (title, value, destructive) =
                 panel.actions.with(|actions| match actions.get(index) {
-                    Some(Action::Change(RuleChange::Remove(_))) => (
-                        "删除这条云端规则？",
-                        "同一哔哩哔哩账号的其他设备也会失去这条规则。本机副本会保留。".to_owned(),
-                        true,
-                    ),
+                    Some(Action::Change(RuleChange::Remove(_))) => {
+                        let rule = panel.picker.choice(index).map(|row| row.label).unwrap_or_default();
+                        (
+                            "删除这条云端规则？",
+                            format!("同一哔哩哔哩账号的其他设备也会失去这条规则。本机副本会保留。\n{rule}"),
+                            true,
+                        )
+                    }
                     Some(Action::Change(
                         RuleChange::AddKeyword(text) | RuleChange::AddRegex(text),
                     )) => (
