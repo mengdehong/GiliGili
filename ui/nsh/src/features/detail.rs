@@ -1,3 +1,4 @@
+use ui_nsh_widgets::detail::{self as widgets, intro_preview};
 mod actions;
 mod article;
 mod collections;
@@ -2497,6 +2498,7 @@ impl Details {
                     let badge = episode
                         .badge
                         .clone()
+                        .or_else(|| episode.preview.as_ref().map(|_| "试看".into()))
                         .unwrap_or_else(|| format!("{}", at.index() + 1));
                     let title = series.section_name(at.index()).map_or_else(
                         || episode.title.clone(),
@@ -2521,66 +2523,41 @@ impl Details {
                     .get(at.index())
                     .is_some_and(|p| p.number == self.player.part.get()),
             };
-            self.row(at)
-                .role(AccessibilityRole::Button)
-                .accessibility_state(move || selection(playing()))
-                .label(move || part().map_or_else(String::new, |p| format!("{} {}", p.0, p.1)))
-                .flex_row()
-                .items_center()
-                .gap(move || px(if compact() { 10. } else { tokens::space::MD }))
-                .min_h(move || px(if compact() { PART_HEIGHT } else { 56. }))
-                .bg(move || {
-                    if shows_focus(ctx.get(), self.focus.get() == Focus::Row(at.index())) {
-                        tokens::FOCUS_FILL.rgba()
-                    } else if playing() {
-                        tokens::SELECTION.rgba()
-                    } else {
-                        transparent()
-                    }
-                })
-                .child(
-                    label(
-                        move || part().map_or_else(String::new, |p| p.0),
-                        15.,
-                        tokens::MUTED,
-                    )
-                    .text_color(move || {
-                        if playing() {
-                            tokens::ACCENT.rgba()
+            widgets::episode_button(
+                self.row(at),
+                move || part().map_or_else(String::new, |p| format!("{} {}", p.0, p.1)),
+                playing,
+            )
+            .min_h(move || px(if compact() { PART_HEIGHT } else { 56. }))
+            .justify_center()
+            .bg(move || {
+                if shows_focus(ctx.get(), self.focus.get() == Focus::Row(at.index())) {
+                    tokens::FOCUS_FILL.rgba()
+                } else if playing() {
+                    tokens::SELECTION.rgba()
+                } else {
+                    transparent()
+                }
+            })
+            .child(dynamic(move || {
+                let (number, title, seconds) = part()?;
+                Some(
+                    widgets::Episode {
+                        number,
+                        title,
+                        duration: (seconds > 0).then(|| clock(seconds)),
+                        selected: playing(),
+                        lines: if compact() { 1 } else { 2 },
+                        font: if compact() {
+                            14.
                         } else {
-                            tokens::MUTED.rgba()
-                        }
-                    }),
+                            TypeScale::for_distance(ctx.get().distance).body
+                        },
+                        ..Default::default()
+                    }
+                    .render(1.),
                 )
-                .child(
-                    text(move || part().map_or_else(String::new, |p| p.1))
-                        .number_of_lines(move || if compact() { 1_u32 } else { 2 })
-                        .text_color(move || {
-                            (if compact() && playing() {
-                                tokens::ACCENT
-                            } else {
-                                tokens::INK
-                            })
-                            .rgba()
-                        })
-                        .text_size(move || {
-                            px(if compact() {
-                                14.
-                            } else {
-                                TypeScale::for_distance(ctx.get().distance).body
-                            })
-                        })
-                        .flex_1(),
-                )
-                .child(label(
-                    move || {
-                        part()
-                            .filter(|p| p.2 > 0)
-                            .map_or_else(String::new, |p| clock(p.2))
-                    },
-                    13.,
-                    tokens::MUTED,
-                ))
+            }))
         })
         .flex_1()
         .estimated_item_size(move || px(if compact() { PART_HEIGHT } else { 60. }))
@@ -2609,6 +2586,80 @@ impl Details {
         );
     }
 
+    fn credits(self, data: &Detail, font: f32) -> View {
+        let staff = &data.video.staff;
+        let series = data.series().map(|s| &s.info);
+        view()
+            .gap(px(6.))
+            .child(series.map(|season| {
+                let items = [
+                    Some(season.title.clone()),
+                    season
+                        .rating
+                        .map(|rating| format!("评分 {:.1}", rating.score)),
+                    season.update.clone(),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+                widgets::season_info(&items, font / 14.)
+            }))
+            .child((!staff.is_empty()).then(|| {
+                widgets::staff_strip(
+                    staff.iter().map(|staff| {
+                        let name = if staff.role.is_empty() {
+                            staff.name.clone()
+                        } else {
+                            format!("{} · {}", staff.role, staff.name)
+                        };
+                        (name, staff.mid.is_some())
+                    }),
+                    font / 14.,
+                    move |index| {
+                        if let Some(mid) = self
+                            .data
+                            .get()
+                            .video
+                            .staff
+                            .get(index)
+                            .and_then(|staff| staff.mid)
+                        {
+                            self.shell.note_touch_input();
+                            self.text_action(mobile_client::rich::Action::Open(Target::Creator(
+                                mid.into(),
+                            )));
+                        }
+                    },
+                )
+            }))
+            .child(self.workspace.actions().map(|panel| {
+                dynamic(move || {
+                    let tags = panel.tags.get();
+                    (!tags.is_empty()).then(|| {
+                        widgets::tags(tags, Vec::new(), font / 14., move |index| {
+                            if let Some(term) =
+                                panel.tags.with_untracked(|tags| tags.get(index).cloned())
+                            {
+                                self.shell.note_touch_input();
+                                self.search_tag(term);
+                            }
+                        })
+                    })
+                })
+            }))
+    }
+
+    fn bvid(self, value: String, font: f32) -> View {
+        widgets::identifier(value.clone(), font, self.shell.clipboard, false).when(
+            self.shell.clipboard,
+            |row| {
+                row.role(AccessibilityRole::Button)
+                    .label("复制 BV 号")
+                    .on_press(move || self.player.copy_text(value.clone(), false, "BV 号已复制"))
+            },
+        )
+    }
+
     fn about_detail(self) -> impl IntoElement {
         let ctx = self.shell.ui_ctx;
         let data = self.data.get();
@@ -2628,7 +2679,7 @@ impl Details {
                 }
             }
         }
-        let mut meta = vec![v.bvid.to_string()];
+        let mut meta = Vec::new();
         if let Some(date) = v
             .published_at
             .map(mobile_client::rich::posted)
@@ -2657,12 +2708,7 @@ impl Details {
                     .flex_col()
                     .gap(px(tokens::space::LG))
                     .p(px(tokens::space::LG + 2.))
-                    .child(
-                        text(v.title.clone())
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_size(px(size + 2.))
-                            .text_color(tokens::INK),
-                    )
+                    .child(widgets::heading(v.title.clone(), size + 2.))
                     .child(
                         view()
                             .flex_row()
@@ -2693,7 +2739,10 @@ impl Details {
                                         size,
                                         tokens::ACCENT,
                                     ))
-                                    .child(label(meta.join("  ·  "), size - 2., tokens::MUTED)),
+                                    .child(self.bvid(v.bvid.to_string(), size - 2.))
+                                    .child((!meta.is_empty()).then(|| {
+                                        label(meta.join("  ·  "), size - 2., tokens::MUTED)
+                                    })),
                             ),
                     )
                     .child((!stats.is_empty()).then(|| {
@@ -2727,7 +2776,8 @@ impl Details {
                                 tokens::ACCENT,
                             ))
                     }))
-                    .child(self.links.prose(&data.description, size)),
+                    .child(self.links.prose(&data.description, size))
+                    .child(self.credits(&data, size)),
             )
     }
 }
@@ -2749,16 +2799,6 @@ fn format_stats_line(stats: Option<&app_core::video::VideoStats>) -> String {
         }
     }
     parts.join("  ·  ")
-}
-
-/// Format compact metadata for single-column related video rows (`UP主 · 播放量`).
-fn intro_preview(description: &str) -> String {
-    description
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 #[cfg(test)]

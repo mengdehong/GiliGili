@@ -7,6 +7,9 @@ pub mod comments;
 mod comments_tests;
 pub mod composer;
 pub mod controls;
+pub mod detail;
+#[cfg(test)]
+mod detail_tests;
 pub mod downloads;
 pub mod dynamics;
 #[cfg(test)]

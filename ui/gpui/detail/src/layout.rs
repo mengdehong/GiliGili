@@ -625,7 +625,9 @@ impl DetailView {
                 .map(|season| season.work.title.trim())
                 .filter(|title| !title.is_empty())
                 .map_or_else(|| self.playback_title(), str::to_owned);
-            player::title(title, self.palette)
+            div()
+                .min_w_0()
+                .child(super::video::Face::Title(title, 20.).surface("page-title", self.palette))
         })
     }
 

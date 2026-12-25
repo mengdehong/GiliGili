@@ -1,6 +1,9 @@
 use super::*;
 use crate::kit::focus::focus_chrome;
+#[cfg(test)]
+use actions::Caption;
 use actions::{Button, Panel};
+use widgets::{statistics, title_row};
 
 pub(super) const TABS: [Tab; 2] = [Tab::About, Tab::Comments];
 
@@ -25,38 +28,6 @@ fn stats(
     ]
 }
 
-fn statistics(line: [Option<String>; 3], warning: Option<String>) -> View {
-    view()
-        .test_id("detail-stats-line")
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(8.))
-        .children(
-            line.into_iter()
-                .zip([Some(PLAY), Some(CHAT), None])
-                .filter_map(|(value, glyph)| {
-                    let value = value?;
-                    Some(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(3.))
-                            .child(glyph.map(|g| icon(g, 13., || tokens::MUTED.rgba())))
-                            .child(label(value, 12., tokens::MUTED)),
-                    )
-                }),
-        )
-        .child(warning.filter(|s| !s.trim().is_empty()).map(|message| {
-            view()
-                .rounded(px(8.))
-                .px(px(6.))
-                .py(px(2.))
-                .bg(tokens::ACCENT.rgba().opacity(0.09))
-                .child(label(message, 11., tokens::ACCENT).test_id("detail-warning"))
-        }))
-}
-
 fn hairline() -> View {
     view()
         .w_full()
@@ -74,45 +45,6 @@ pub(super) enum Item {
     Section(Tab),
 }
 
-fn title_row(title: &str, expanded: Signal<bool>, press: impl Fn() + 'static) -> View {
-    view()
-        .test_id("detail-intro-toggle")
-        .w_full()
-        .flex_row()
-        .items_center()
-        .gap(px(8.))
-        .min_h(px(36.))
-        .role(AccessibilityRole::Button)
-        .label(title.to_owned())
-        .accessibility_state(move || AccessibilityState {
-            expanded: Some(expanded.get()),
-            ..Default::default()
-        })
-        .on_press(press)
-        .child(
-            text(title.to_owned())
-                .test_id("detail-title")
-                .flex_1()
-                .min_w_0()
-                .text_size(px(16.))
-                .line_height(px(23.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(tokens::INK)
-                .number_of_lines(move || if expanded.get() { 0u32 } else { 2u32 }),
-        )
-        .child(dynamic(move || {
-            icon(
-                if expanded.get() {
-                    CHEVRON_UP
-                } else {
-                    CHEVRON_DOWN
-                },
-                18.,
-                || tokens::MUTED.rgba(),
-            )
-        }))
-}
-
 impl Details {
     pub(super) fn phone_tabs(self) -> View {
         let ctx = self.shell.ui_ctx;
@@ -126,42 +58,17 @@ impl Details {
                 let title = tab.label();
                 let selected = move || (self.tab.get() == Tab::Comments) == (tab == Tab::Comments);
                 let focused = move || self.focus.get() == Focus::Tab(i);
-                let base = view()
+                let base = widgets::sidebar_tab(title.to_owned(), selected, 15.)
                     .test_id(&format!("detail-tab-{i}"))
                     .h_full()
                     .px(px(12.))
-                    .items_center()
-                    .justify_center()
                     .role(AccessibilityRole::Tab)
                     .label(title)
                     .accessibility_state(move || selection(selected()))
                     .on_press(move || {
                         self.shell.note_touch_input();
                         self.select_tab(i);
-                    })
-                    .child(
-                        text(title)
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(move || {
-                                (if selected() {
-                                    tokens::INK
-                                } else {
-                                    tokens::MUTED
-                                })
-                                .rgba()
-                            })
-                            .number_of_lines(1),
-                    )
-                    .child(when(selected, || {
-                        view()
-                            .absolute()
-                            .bottom(px(1.))
-                            .w(px(22.))
-                            .h(px(2.))
-                            .rounded(px(1.))
-                            .bg(tokens::ACCENT)
-                    }));
+                    });
                 focus_chrome(base, ctx, focused, || false, tokens::radius::SM)
             }))
     }
@@ -406,7 +313,7 @@ impl Details {
                         .and_then(|v| v.shares)
                         .map(|n| label(format!("分享 {}", number(n)), 12., tokens::MUTED)),
                 )
-                .child(label(v.bvid.to_string(), 12., tokens::MUTED))
+                .child(self.bvid(v.bvid.to_string(), 12.))
                 .children(
                     (!v.description.trim().is_empty())
                         .then(|| self.links.prose(&data.description, 14.)),
@@ -426,30 +333,11 @@ impl Details {
                         .on_press(move || self.about_links())
                         .child(label("时间点和链接", 13., tokens::ACCENT))
                 }))
-                .child(dynamic(move || {
-                    let names = panel.tags.get();
-                    (!names.is_empty()).then(|| {
-                        text(names.join("   ·   "))
-                            .text_size(px(12.))
-                            .line_height(px(19.))
-                            .text_color(tokens::MUTED)
-                    })
-                }))
+                .child(self.credits(&data, 14.))
         };
         let mut description = Some(when(self.about_expanded, expanded).otherwise(move || {
-            (!preview.is_empty()).then(|| {
-                view()
-                    .role(AccessibilityRole::Button)
-                    .label("展开简介")
-                    .on_press(move || self.activate_phone(panel, Item::Title))
-                    .child(
-                        text(preview.clone())
-                            .test_id("detail-intro-preview")
-                            .number_of_lines(2)
-                            .text_size(px(13.))
-                            .line_height(px(19.))
-                            .text_color(tokens::MUTED),
-                    )
+            widgets::description_preview(preview.clone(), move || {
+                self.activate_phone(panel, Item::Title)
             })
         }));
         view()
@@ -633,45 +521,22 @@ impl Details {
     }
 
     fn action_button(self, panel: Panel, button: Button) -> View {
-        let (id, name, glyph) = button.info();
-        let selected = move || panel.active(button);
-        let tint = move || {
-            (if selected() {
-                tokens::ACCENT
-            } else {
-                tokens::MUTED
-            })
-            .rgba()
-        };
-        let caption = move || panel.adjusted_count(button, self.data.get().video.stats.as_ref());
-        let base = view()
-            .test_id(id)
-            .flex_1()
-            .min_w_0()
-            .h(px(60.))
-            .items_center()
-            .justify_center()
-            .gap(px(if self.tablet_upload() { 2. } else { 4. }))
-            .role(AccessibilityRole::Button)
-            .label(name)
-            .accessibility_state(move || selection(selected()))
-            .on_press(move || {
-                self.shell.note_touch_input();
-                self.activate_phone(panel, Item::Button(button))
-            })
-            .when(button == Button::Like, |v| {
-                v.on_long_press(move || panel.triple(self))
-            })
-            .when(button == Button::Favorite, |v| {
-                v.on_long_press(move || panel.manage_folders(self))
-            })
-            .child(icon(glyph, 22., tint))
-            .child(
-                text(caption)
-                    .text_size(px(if self.tablet_upload() { 13. } else { 11. }))
-                    .text_color(tint)
-                    .number_of_lines(1),
-            );
+        let base = widgets::reaction(
+            button,
+            move || panel.active(button),
+            move || panel.adjusted_count(button, self.data.get().video.stats.as_ref()),
+            self.tablet_upload(),
+        )
+        .on_press(move || {
+            self.shell.note_touch_input();
+            self.activate_phone(panel, Item::Button(button))
+        })
+        .when(button == Button::Like, |v| {
+            v.on_long_press(move || panel.triple(self))
+        })
+        .when(button == Button::Favorite, |v| {
+            v.on_long_press(move || panel.manage_folders(self))
+        });
         focus_chrome(
             base,
             self.shell.ui_ctx,

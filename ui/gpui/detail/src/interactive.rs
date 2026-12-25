@@ -1,7 +1,7 @@
 use ui_core::network::{Priority, ReadExecutor};
 use std::num::NonZeroU64;
 
-use gpui_kit::{Context, Div, Task, Window, div, prelude::*, rgb};
+use gpui_kit::{Context, Div, Task, Window, div, prelude::*};
 
 use app_core::{
     RequestError,
@@ -11,7 +11,8 @@ use app_core::{
 
 use ui_core::snapshot::Load;
 use ui_core::playback::{PlaybackWindow, update_in_owner_window};
-use ui_kit::ui;
+use super::video::{InlineContent, InlinePanel};
+use ui_nsh_widgets::detail::ChoicePanel;
 use media_core::playback::{Phase, Start, Status};
 use media_output::Command;
 
@@ -156,7 +157,7 @@ impl DetailView {
         }
     }
 
-    fn choose_interaction(
+    pub(super) fn choose_interaction(
         &mut self,
         question: usize,
         index: usize,
@@ -218,65 +219,41 @@ impl DetailView {
     pub(super) fn interaction_controls(&self, cx: &Context<Self>) -> Option<Div> {
         let current = self.interaction.current.as_ref()?;
         let wrap = div().absolute().left_3().right_3().bottom_3().flex().justify_center();
-        let panel = div()
-            .max_w_full()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .rounded_md()
-            .p_3()
-            .bg(rgb(self.palette.player().surface))
-            .text_color(rgb(self.palette.player().ink));
-        if self.interaction.request.is_some() {
-            return Some(wrap.child(panel.child("正在加载剧情分支…")));
-        }
-
-        let prompt = current.prompt?;
-        let question_index = prompt.question;
-        let title = current.scene.prompt_title(prompt);
-        let countdown = match &self.playback {
-            Playback::Active { status, .. } if current.failure.is_none() => prompt
-                .remaining(status.position)
-                .map(|seconds| format!("剩余 {seconds} 秒")),
-            _ => None,
+        let loading = self.interaction.request.is_some();
+        let mut panel = ChoicePanel {
+            title: "正在加载剧情分支…".into(),
+            error: None,
+            retry: None,
+            choices: Vec::new(),
         };
-        let retry = current
-            .failure
-            .as_ref()
-            .and_then(|(index, failure)| failure.can_retry().then_some(*index));
-        let choices = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .children(current.scene.buttons(prompt).map(|(index, choice)| {
-                let label = choice.display_label(index);
-                ui::button(("interactive-choice", index), &label, true).on_click(cx.listener(
-                    move |view, _, window, cx| {
-                        cx.stop_propagation();
-                        view.choose_interaction(question_index, index, window, cx);
-                    },
-                ))
-            }))
-            .children(retry.map(|index| {
-                ui::button("interactive-retry", "重试", false).on_click(cx.listener(
-                    move |view, _, window, cx| {
-                        view.choose_interaction(question_index, index, window, cx);
-                    },
-                ))
-            }));
-        Some(
-            wrap.child(
-                panel
-                    .child(div().text_sm().child(title.to_owned()))
-                    .children(countdown.map(|text| div().text_sm().child(text)))
-                    .children(current.failure.as_ref().map(|(_, error)| {
-                        div()
-                            .text_sm()
-                            .text_color(rgb(self.palette.player().muted))
-                            .child(error.to_string())
-                    }))
-                    .child(choices),
-            ),
-        )
+        let mut remaining = None;
+        let mut question = 0;
+        if !loading {
+            let prompt = current.prompt?;
+            question = prompt.question;
+            panel.title = current.scene.prompt_title(prompt).to_owned();
+            if let Playback::Active { status, .. } = &self.playback
+                && current.failure.is_none()
+            {
+                remaining = prompt.remaining(status.position);
+            }
+            panel.choices = current
+                .scene
+                .buttons(prompt)
+                .map(|(index, choice)| (index, choice.display_label(index)))
+                .collect();
+            if let Some((index, error)) = &current.failure {
+                panel.error = Some(error.to_string());
+                if error.can_retry() {
+                    panel.retry = Some(*index);
+                }
+            }
+        }
+        Some(wrap.child(div().w_full().max_w(gpui::px(640.)).child(InlinePanel {
+            content: InlineContent::Story { cid: current.scene.cid(), question, panel },
+            owner: cx.weak_entity(),
+            palette: self.palette.player(),
+            remaining,
+        })))
     }
 }

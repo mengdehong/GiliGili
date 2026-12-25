@@ -5,35 +5,12 @@ use app_core::pgc_reviews::{ReviewCursor, ReviewKind, ReviewSort};
 use app_core::{pgc::FollowStatus, video::CoinAmount};
 use mobile_client::catalog::engagement::{self, Edit, Follow, Status};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Button {
-    Follow,
-    Like,
-    Coin,
-    Favorite,
-    Download,
-    Share,
-    More,
-    Subscribe,
-    Reviews,
+pub(super) use ui_nsh_widgets::detail::Action as Button;
+pub(super) trait Caption {
+    fn caption(self, stats: Option<&app_core::video::VideoStats>) -> String;
 }
-
-impl Button {
-    pub(super) fn info(self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::Follow => ("detail-follow", "关注", PLUS),
-            Self::Like => ("detail-like", "点赞", THUMB),
-            Self::Coin => ("detail-coin", "投币", COINS),
-            Self::Favorite => ("detail-favorite", "收藏", STAR),
-            Self::Download => ("download-open", "下载", DOWNLOAD),
-            Self::More => ("detail-more", "更多操作", MORE_HORIZ),
-            Self::Subscribe => ("detail-subscribe", "追番或追剧", PLUS),
-            Self::Reviews => ("detail-reviews", "作品评价", STAR),
-            Self::Share => ("detail-share", "分享", SHARE),
-        }
-    }
-
-    pub(super) fn caption(self, stats: Option<&app_core::video::VideoStats>) -> String {
+impl Caption for Button {
+    fn caption(self, stats: Option<&app_core::video::VideoStats>) -> String {
         stats
             .and_then(|s| match self {
                 Self::Like => s.likes,
@@ -1088,12 +1065,20 @@ impl Panel {
                 for amount in [CoinAmount::One, CoinAmount::Two] {
                     if amount.fits(status.coins) {
                         rows.push((
-                            Choice::new(format!("确认投 {} 枚硬币", amount.count()), "", false),
+                            Choice::new(
+                                format!("确认投 {} 枚硬币", amount.count()),
+                                widgets::CoinChoice::Available.subtitle(amount.count()),
+                                false,
+                            ),
                             Action::Edit(status, Edit::Coin(amount)),
                         ));
                         if !status.liked {
                             rows.push((
-                                Choice::new(format!("投 {} 枚并点赞", amount.count()), "", false),
+                                Choice::new(
+                                    format!("投 {} 枚并点赞", amount.count()),
+                                    widgets::CoinChoice::Available.subtitle(amount.count()),
+                                    false,
+                                ),
                                 Action::Edit(status, Edit::CoinLike(amount)),
                             ));
                         }

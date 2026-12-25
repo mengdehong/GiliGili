@@ -1,5 +1,6 @@
 use super::*;
 use actions::Button;
+use actions::Caption;
 use kit::focus::focus_chrome;
 use ui_model::design::{self, ActionLeading, VideoActionLayout};
 
@@ -413,12 +414,7 @@ impl Details {
             })
             .child(dynamic(move || {
                 if self.data.get().local().is_some() {
-                    return view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(icon(DOWNLOAD, 18., || tokens::MUTED.rgba()))
-                        .child(label("离线播放", scale.label, tokens::MUTED));
+                    return widgets::offline_badge("离线播放", scale.label / 14.);
                 }
                 let frame = self.inline.get();
                 let width = if frame.two_pane {
@@ -432,23 +428,17 @@ impl Details {
                 let items = self.workspace_actions();
                 untracked(|| self.action_bar(items, width))
             }))
-            .child(warning.map(|message| {
-                label(message, scale.meta, tokens::ACCENT).test_id("detail-warning")
-            }))
-            .child((!metadata.is_empty()).then(|| {
-                label(
-                    move || {
-                        if multi {
-                            format!("{metadata}  ·  第 {} P", self.player.part.get())
-                        } else {
-                            metadata.clone()
-                        }
-                    },
-                    scale.meta,
-                    tokens::MUTED,
-                )
-                .test_id("detail-stats-line")
-            }))
+            .child(widgets::metadata(
+                move || {
+                    if multi {
+                        format!("{metadata}  ·  第 {} P", self.player.part.get())
+                    } else {
+                        metadata.clone()
+                    }
+                },
+                warning,
+                scale.meta,
+            ))
     }
 
     fn stacked_summary(self) -> View {
@@ -598,19 +588,9 @@ impl Details {
                             .text_size(px(scale.section))
                             .text_color(tokens::INK),
                     )
-                    .child(label(
-                        current.video.bvid.to_string(),
-                        scale.meta,
-                        tokens::MUTED,
-                    ))
+                    .child(self.bvid(current.video.bvid.to_string(), scale.meta))
                     .child(self.links.prose(&current.description, scale.body))
-                    .child(self.workspace.actions().map(|panel| {
-                        label(
-                            move || panel.tags.get().join("  ·  "),
-                            scale.meta,
-                            tokens::ACCENT,
-                        )
-                    }))
+                    .child(self.credits(&current, scale.body))
                     .child(
                         current
                             .video
@@ -683,15 +663,6 @@ impl Details {
                 .items_center()
                 .children(items.iter().map(control));
         }
-        let owner = (leading > 0).then(|| {
-            view()
-                .flex_row()
-                .items_center()
-                .min_w_0()
-                .gap(px(4.))
-                .when(layout.inline, |v| v.flex_1())
-                .children(items[..leading].iter().map(control))
-        });
         let tools = &items[leading..];
         let reactions = tools.partition_point(|item| {
             matches!(
@@ -699,19 +670,13 @@ impl Details {
                 Focus::Action(Button::Like | Button::Coin | Button::Favorite)
             )
         });
-        let tools = view()
-            .flex_row()
-            .items_center()
-            .gap(px(4.))
-            .when(layout.inline, |v| v.flex_none())
-            .children(tools[..reactions].iter().map(control))
-            .child((!layout.inline).then(|| view().flex_1().min_w_0()))
-            .children(tools[reactions..].iter().map(control));
-        base.when(layout.inline, |v| {
-            v.flex_row().items_center().gap(px(design::ITEM_GAP))
-        })
-        .child(owner)
-        .child(tools)
+        widgets::action_bar(
+            (leading > 0).then(|| widgets::creator_strip(items[..leading].iter().map(control), 4.)),
+            tools[..reactions].iter().map(control),
+            tools[reactions..].iter().map(control),
+            layout.inline,
+            1.,
+        )
     }
 
     fn action_control(self, item: Focus, width: f32, compact: bool) -> View {
@@ -728,28 +693,19 @@ impl Details {
         let size = if tv { 44. } else { 36. };
         if item == Focus::Author {
             let name = video.owner.clone();
-            let row = view()
-                .test_id("detail-creator")
-                .role(AccessibilityRole::Button)
-                .label(format!("打开 {name} 的空间"))
-                .on_press(press)
-                .flex_row()
-                .when(tv, |v| v.flex_1())
-                .flex_shrink(1.)
-                .min_w_0()
-                .h(px(size))
-                .items_center()
-                .gap(px(6.))
-                .child(rich::avatar(
-                    video.owner_avatar.as_deref(),
-                    if tv { 32. } else { 28. },
-                ))
-                .child(
-                    label(name, scale.label, tokens::INK)
-                        .font_weight(FontWeight::MEDIUM)
-                        .min_w_0()
-                        .flex_shrink(1.),
-                );
+            let size_avatar = if tv { 32. } else { 28. };
+            let row = widgets::creator(
+                name.clone(),
+                rich::avatar(video.owner_avatar.as_deref(), size_avatar),
+                size_avatar,
+                scale.label,
+                None,
+            )
+            .label(format!("打开 {name} 的空间"))
+            .on_press(press)
+            .when(tv, |v| v.flex_1())
+            .flex_shrink(1.)
+            .h(px(size));
             return focus_chrome(row, ctx, focused, || false, tokens::radius::SM);
         }
         let (id, name, glyph) = match item {

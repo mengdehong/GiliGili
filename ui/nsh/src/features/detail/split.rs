@@ -214,31 +214,19 @@ impl Details {
                 None
             }
         });
-        view()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .child(
-                view()
-                    .flex_none()
+        widgets::split_sidebar(
+            top,
+            height,
+            divider,
+            move || self.dual(),
+            move || {
+                lower
+                    .pane(lower.detail_tabs(), lower.sidebar_body())
                     .overflow_hidden()
-                    .h(move || px(divider.get().unwrap_or_else(height)))
-                    .pb(move || px(if self.dual() { 5. } else { 0. }))
-                    .child(top),
-            )
-            .child(when(
-                move || self.dual(),
-                move || {
-                    lower
-                        .pane(lower.detail_tabs(), lower.sidebar_body())
-                        .overflow_hidden()
-                },
-            ))
-            .child(when(
-                move || self.dual(),
-                move || self.height_handle(divider),
-            ))
-            .child(self.drag_overlay())
+            },
+            move || self.height_handle(divider),
+        )
+        .child(self.drag_overlay())
     }
 
     fn height_handle(self, divider: Memo<Option<f32>>) -> View {
