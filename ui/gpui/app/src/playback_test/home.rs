@@ -247,7 +247,7 @@ async fn capture(
     cx: &mut AsyncWindowContext,
 ) -> Result<snapshot::Layout<Item>> {
     main.update_in(cx, |_, _, cx| {
-        Grid::begin_regions(reference, cx);
+        Grid::begin_titles(reference, cx);
         cx.notify();
     })?;
     let start = Instant::now();

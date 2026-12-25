@@ -479,9 +479,10 @@ impl SearchView {
         video: &SearchVideo,
         tile: VideoTile,
         background: Div,
+        title: AnyElement,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let ResultCard { index, item, keyword, ref focus, selected } = result;
+        let ResultCard { index, item, ref focus, selected, .. } = result;
         let palette = self.palette;
         let menu = focus.as_ref().and_then(|_| Self::video_menu(index, item, video, cx));
         let cover = tile.cover(item.cover.as_deref(), None, video.duration);
@@ -489,7 +490,7 @@ impl SearchView {
             .as_ref()
             .map(|video| video.later(cx).overlay(tile.scale).selected(selected));
         let menu = menu.map(VideoCardMenu::menu);
-        let (title, author) = (item.title.as_str(), video.author.as_deref().unwrap_or_default());
+        let author = video.author.as_deref().unwrap_or_default();
         let metadata =
             tile.video_metadata(palette, author.to_owned(), video.views, video.published, menu.as_ref());
         let element = div();
@@ -508,7 +509,7 @@ impl SearchView {
                 palette,
                 background,
                 cover,
-                self.highlighted_title(title, keyword),
+                title,
                 metadata,
             )
             .children(later)

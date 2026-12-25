@@ -283,7 +283,8 @@ impl SearchView {
         let positions = videos.into_iter().map(|(index, _)| index).collect::<Vec<_>>();
         let tile = VideoTile::feed(grid.width, scale, window);
         let gap = window.pixel_snap(px(tile.row_gap()));
-        let height = tile.height_without_title() + tile.title_line * tile.title_lines as f32;
+        let title_height = tile.title_line * tile.title_lines as f32;
+        let height = tile.height_without_title() + title_height;
         let owner = cx.weak_entity();
         let keys = results.ready.keyboard.clone();
         let active = keys.borrow().active().copied();
@@ -311,7 +312,7 @@ impl SearchView {
                     );
                     let background = ui::wallpaper::card_backgrounds(view.palette);
                     let region = Region::new(("search-videos", first), cx);
-                    rows.render_region(region, |position, _| {
+                    rows.render_titles(region, |position, _, title| {
                         let index = positions[position];
                         let item = &items[index];
                         let Some(video) = item.video() else {
@@ -324,7 +325,11 @@ impl SearchView {
                             focus: interactive.then(|| keys.borrow_mut().card_focus(&index, cx)),
                             selected: active == Some(index),
                         };
-                        view.video_result(result, video, tile, background(), cx)
+                        let text = item.title.as_str();
+                        let title = title
+                            .highlight(match_ranges(text, &keyword), view.palette.accent)
+                            .render(tile, text, title_height, || view.highlighted_title(text, &keyword));
+                        view.video_result(result, video, tile, background(), title, cx)
                     })
                 })
                 .unwrap_or_default()

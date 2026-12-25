@@ -28,7 +28,7 @@ use crate::{
     shortcuts::GridCommand,
     ui::{
         self, Palette,
-        grid::Region,
+        grid::{Region, TileTitle},
         reveal::CoverStyle,
         browse::{BrowseSections, StripPlacement, sub_tab, sub_tab_bar},
     },
@@ -326,7 +326,7 @@ impl MainView {
                             );
                             let background = ui::wallpaper::card_backgrounds(palette);
                             let region = Region::new(("home-videos", first), cx);
-                            rows.render_region(region, |position, height| {
+                            rows.render_titles(region, |position, height, slot| {
                                 let index = indices[position];
                                 let item = &state.cards[index];
                                 let cover = covers.render(position, item.cover.as_ref(), cx);
@@ -353,6 +353,7 @@ impl MainView {
                                         title_height: height - card.height_without_title(),
                                     },
                                     card,
+                                    slot,
                                     palette,
                                     cx,
                                 )
@@ -524,6 +525,7 @@ impl MainView {
         &self,
         input: FeedCard<'_>,
         layout: VideoTile,
+        slot: &mut TileTitle,
         palette: Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -540,7 +542,8 @@ impl MainView {
             title_height,
         } = input;
         let (width, scale) = (layout.width, layout.scale);
-        let (title, owner) = (&card.title, &card.owner);
+        let (title, owner) = (card.title.as_str(), &card.owner);
+        let label = slot.render(layout, title, title_height, || title.to_owned());
         let target = card.target.clone();
         let (video, preview, later) = match &card.target {
             CardTarget::Video(id) => {
@@ -689,7 +692,7 @@ impl MainView {
             .min_w_0()
             .child(
                 layout
-                    .play_button(cover, title.clone(), title_height, palette, visual.text)
+                    .play_button_with_title(cover, title, label, title_height, palette, visual.text)
                     .track_focus(&focus.play)
                     .on_click(open),
             )
