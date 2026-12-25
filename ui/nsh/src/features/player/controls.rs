@@ -287,8 +287,7 @@ impl Player {
             .pr(move || inset(false))
             .pointer_events(PointerEvents::BoxNone)
             .on_layout(move |bounds: &Bounds<Points>| {
-                self.controls_height
-                    .set((bounds.size.height.0 - 26.).max(0.))
+                self.controls_height.set(bounds.size.height.0)
             })
             .child(bottom_scrim(if tv { 152. } else { 108. }))
             .child(view().w_full().px(px(7.)).child(self.progress_bar()))

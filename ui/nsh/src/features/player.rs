@@ -596,7 +596,7 @@ impl Player {
                             51.
                         };
                         let bottom = if shown {
-                            self.controls_height.get()
+                            (self.controls_height.get() - 26.).max(0.)
                         } else {
                             0.
                         };
