@@ -99,7 +99,8 @@ fn video_cover_width(layout: Layout, content_width: f32, scale: f32, content_sca
     match layout {
         Layout::Quote => base_width,
         Layout::Grid => (content_width * 0.38).clamp(base_width, 256. * content_scale),
-        Layout::Feed | Layout::Detail => (content_width * 0.44).clamp(base_width, 320. * scale),
+        Layout::Feed => content_width.min(540. * scale),
+        Layout::Detail => content_width.min(600. * scale),
     }
 }
 
@@ -544,6 +545,10 @@ impl DynamicsView {
             };
             let linked = target.is_some();
             let feed_video = (feed || detail) && matches!(media.kind, MediaKind::Video { .. });
+            let stacked_video = media.cover.is_some()
+                && matches!(media.kind, MediaKind::Video { .. })
+                && matches!(preview, Layout::Feed | Layout::Detail);
+            let vertical_video = side_video || stacked_video;
             let palette = self.palette;
             let menu = CardMenu::managed(video, link.as_ref(), None);
             let opener = menu.as_ref().and_then(CardMenu::window_opener);
@@ -552,16 +557,29 @@ impl DynamicsView {
                 .when(later.is_some(), |card| card.group(CardOverlay::GROUP))
                 .flex()
                 .when_else(
-                    side_video,
+                    vertical_video,
                     |card| {
                         card.flex_col()
                             .self_start()
-                            .flex_none()
                             .w(px(video_width))
-                            .gap_1()
-                            .p_1()
+                            .max_w_full()
+                            .when_else(
+                                stacked_video,
+                                |card| card.gap(ui::rem(8.)).p(ui::rem(8.)),
+                                |card| card.flex_none().gap_1().p_1(),
+                            )
                     },
-                    |card| card.flex_wrap().items_center().gap_3().min_h(ui::rem(70.)).p_2(),
+                    |card| {
+                        card.flex_wrap()
+                            .items_center()
+                            .min_h(ui::rem(70.))
+                            .p_2()
+                            .when_else(
+                                fit_video,
+                                |card| card.gap_x(ui::rem(14.)).gap_y(ui::rem(8.)),
+                                |card| card.gap_3(),
+                            )
+                    },
                 )
                 .rounded_md()
                 .border_1()
@@ -588,8 +606,8 @@ impl DynamicsView {
             let info = div()
                 .flex()
                 .when_else(
-                    side_video,
-                    |row| row.px_1().pr(ui::rem(26.)),
+                    vertical_video,
+                    |row| row.px_1().pr(ui::rem(if stacked_video { 28. } else { 26. })),
                     |row| row.flex_1().flex_basis(ui::rem(120.)),
                 )
                 .min_w_0()
@@ -632,8 +650,8 @@ impl DynamicsView {
                 let media_card = match cover {
                     Some(cover) => media_card.child(
                         cover
-                            .when(side_video, |cover| cover.w_full())
-                            .when((feed_video || fit_video) && !side_video, |cover| cover.w(px(width)))
+                            .when(vertical_video, |cover| cover.w_full())
+                            .when((feed_video || fit_video) && !vertical_video, |cover| cover.w(px(width)))
                             .children(later),
                     ),
                     None => media_card
@@ -642,7 +660,7 @@ impl DynamicsView {
                 .child(info);
                 match menu {
                     Some(menu) => {
-                        menu.attach(media_card.when(!side_video, |card| {
+                        menu.attach(media_card.when(!vertical_video, |card| {
                             card.pr(ui::rem(if has_cover { 26. } else { 48. }))
                         }))
                     }
@@ -965,9 +983,10 @@ mod tests {
     #[test]
     fn video_cover_scales_larger_in_single_column_feeds_and_stays_compact_in_quotes() {
         assert_eq!(video_cover_width(Layout::Quote, 682., 1., 1.), ui::page::ATTACHMENT_WIDTH);
-        assert!((video_cover_width(Layout::Feed, 562., 1., 1.) - 562. * 0.44).abs() < 0.01);
-        assert!((video_cover_width(Layout::Feed, 682., 1., 1.1) - 682. * 0.44).abs() < 0.01);
-        assert_eq!(video_cover_width(Layout::Feed, 960., 1., 1.25), 320.);
+        assert_eq!(video_cover_width(Layout::Feed, 420., 1., 1.), 420.);
+        assert_eq!(video_cover_width(Layout::Feed, 562., 1., 1.), 540.);
+        assert_eq!(video_cover_width(Layout::Feed, 960., 1., 1.25), 540.);
+        assert_eq!(video_cover_width(Layout::Detail, 688., 1., 1.), 600.);
         assert_eq!(video_cover_width(Layout::Grid, 800., 1., 1.), 256.);
     }
 
