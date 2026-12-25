@@ -118,9 +118,9 @@ pub fn heading(title: String, count: Option<u64>, scale: f32) -> View {
 
 pub fn toolbar(
     title: View,
-    search: impl IntoElement,
+    search: Option<impl IntoElement>,
     sort: impl IntoElement,
-    play: impl IntoElement,
+    play: Option<impl IntoElement>,
     menu: impl IntoElement,
 ) -> View {
     flow()

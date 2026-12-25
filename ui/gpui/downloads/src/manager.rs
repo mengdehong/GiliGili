@@ -19,14 +19,18 @@ type Rows = Arc<Mutex<Queue<Key>>>;
 struct Scene {
     rows: Rows,
     send: async_channel::Sender<Command<Key>>,
-    palette: Palette,
-    scale: f32,
+}
+
+struct Host {
+    theme: ui::nsh_host::DesktopTheme,
+    transport: Arc<dyn nsh_core::image::loader::Transport>,
+    app: Entity<AppView>,
 }
 
 pub struct DownloadManager {
     rows: Rows,
     send: async_channel::Sender<Command<Key>>,
-    host: Option<(Palette, f32, Entity<AppView>)>,
+    host: Option<Host>,
     covers: Option<Task<()>>,
     _events: Task<()>,
     sample: Option<(Key, u64, Instant)>,
@@ -120,7 +124,7 @@ impl DownloadManager {
     }
 
     fn update(&self, cx: &App) {
-        if let Some((_, _, app)) = &self.host {
+        if let Some(Host { app, .. }) = &self.host {
             let _ = app.read(cx).send_host_event_now("queue", nsh_core::JsonValue::Null);
         }
     }
@@ -261,27 +265,21 @@ fn row(entry: &Entry, remember: bool) -> TaskRow {
 mod content {
     use super::Scene;
     use nsh_core::prelude::*;
-    use ui_nsh_widgets::{downloads, library_list::desktop_style};
+    use ui_nsh_widgets::downloads;
     #[component]
     pub(super) fn Manager() -> impl IntoElement {
         let Some(scene) = engine_context::<Scene>() else {
             return view();
         };
-        let scale = scene.scale;
-        crate::download_panel::content::theme(scene.palette);
+        let style = ui_kit::ui::nsh_host::provide_desktop_theme();
         let source = scene.rows.clone();
         let read = move || source.lock().unwrap_or_else(|err| err.into_inner()).clone();
         let rows = signal(read());
         on_host_event("queue", move |_| rows.set(read()));
         let tx = stored(scene.send.clone());
-        downloads::manager(
-            computed(move || desktop_style(scale)),
-            rows,
-            ui_kit::ui::format_bytes,
-            move |command| {
-                let _ = tx.with(|tx| tx.try_send(command));
-            },
-        )
+        downloads::manager(style, rows, ui_kit::ui::format_bytes, move |command| {
+            let _ = tx.with(|tx| tx.try_send(command));
+        })
     }
 }
 
@@ -289,18 +287,15 @@ impl Render for DownloadManager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::current(window, cx);
         let scale = cx.global::<CurrentSettings>().0.scale();
-        if let Some((p, s, app)) = &self.host
-            && *p == palette
-            && *s == scale
+        let transport = ui::nsh_host::desktop_image_transport(cx);
+        if let Some(host) = &self.host
+            && Arc::ptr_eq(&host.transport, &transport)
+            && host.theme.sync(&host.app, palette, scale, cx).is_ok()
         {
-            return app.clone();
+            return host.app.clone();
         }
-        let scene = Scene {
-            palette,
-            scale,
-            rows: self.rows.clone(),
-            send: self.send.clone(),
-        };
+        let theme = ui::nsh_host::DesktopTheme::new(palette, scale);
+        let scene = Scene { rows: self.rows.clone(), send: self.send.clone() };
         let app = cx.new(|cx| {
             let options = AppOptions {
                 transparent: true,
@@ -308,11 +303,11 @@ impl Render for DownloadManager {
                 context: nsh_core::element::EngineContext::default().with(scene),
                 ..Default::default()
             };
-            let app = AppView::new(options, window, cx).hosted(window);
+            let app = theme.view(options, window, cx).hosted(window);
             app.load(nsh_platform_gpui::App::Rust(Root::of::<content::Manager>()));
             app
         });
-        self.host = Some((palette, scale, app.clone()));
+        self.host = Some(Host { theme, transport, app: app.clone() });
         app
     }
 }
@@ -340,19 +335,15 @@ mod tests {
         }));
         let (send, requests) = async_channel::bounded(4);
         let (host, cx) = app.add_window_view(|window, cx| {
-            let scene = Scene {
-                rows: rows.clone(),
-                send,
-                palette: Palette::LIGHT,
-                scale: 1.,
-            };
+            let scene = Scene { rows: rows.clone(), send };
+            let theme = ui::nsh_host::DesktopTheme::new(Palette::LIGHT, 1.);
             let options = AppOptions {
                 context: nsh_core::element::EngineContext::default().with(scene),
                 transparent: true,
                 cache: CacheOptions::off(),
                 ..Default::default()
             };
-            let app = AppView::new(options, window, cx).hosted(window);
+            let app = theme.view(options, window, cx).hosted(window);
             app.load(nsh_platform_gpui::App::Rust(Root::of::<content::Manager>()));
             app
         });

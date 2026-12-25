@@ -1,7 +1,8 @@
 use crate::{
     controls::{ButtonVariant, button},
+    icons::{self, icon},
     status::Notice,
-    tokens::{self, ControlContext, ControlStyle},
+    tokens::{self, ControlContext},
 };
 use nsh_core::prelude::*;
 
@@ -201,15 +202,6 @@ pub fn history_confirmation(
         )
 }
 
-pub fn desktop_style(scale: f32) -> ControlStyle {
-    let mut style = ControlStyle::default();
-    style.scale.pill_height = 30. * scale;
-    style.typography.label = 13. * scale;
-    style.typography.meta = 12. * scale;
-    style.typography.body = 14. * scale;
-    style
-}
-
 pub(crate) fn flow() -> View {
     view().flex_row().items_center().flex_wrap().gap(px(5.))
 }
@@ -220,26 +212,34 @@ pub(crate) fn choices<A: Copy + 'static>(
     options: Vec<(String, bool, A)>,
     press: impl Fn(A) + Copy + 'static,
 ) -> View {
+    let enabled = !options.is_empty();
+    choice_menu(ctx, options, press, |open| {
+        button(
+            ctx,
+            None,
+            format!("{label} ▾"),
+            ButtonVariant::Outlined,
+            || false,
+            move || open.get(),
+            move || enabled,
+            move || open.update(|v| *v = !*v),
+        )
+        .px(px(8.))
+        .max_w(px(210.))
+    })
+}
+
+fn choice_menu<A: Copy + 'static>(
+    ctx: Memo<impl ControlContext>,
+    options: Vec<(String, bool, A)>,
+    press: impl Fn(A) + Copy + 'static,
+    trigger: impl FnOnce(Signal<bool>) -> View,
+) -> View {
     let anchor = element_ref();
     let open = signal(false);
     let dismiss = move || open.set(false);
-    let enabled = !options.is_empty();
     view()
-        .child(
-            button(
-                ctx,
-                None,
-                format!("{label} ▾"),
-                ButtonVariant::Outlined,
-                || false,
-                move || open.get(),
-                move || enabled,
-                move || open.update(|v| *v = !*v),
-            )
-            .element_ref(&anchor)
-            .px(px(8.))
-            .max_w(px(210.)),
-        )
+        .child(trigger(open).element_ref(&anchor))
         .child(when(open, move || {
             let items = options.clone();
             let room = signal(None::<f32>);
@@ -336,19 +336,52 @@ impl Toolbar {
             .px(px(7.))
         };
         let playback = || {
-            choices(
+            choice_menu(
                 ctx,
-                "播放全部".into(),
                 [
-                    ("顺序播放", A::Play),
+                    ("仅听音频", A::Audio),
                     ("继续播放", A::Continue),
                     ("倒序播放", A::Reverse),
-                    ("仅音频", A::Audio),
                 ]
                 .into_iter()
                 .map(|(s, a)| (s.into(), false, a))
                 .collect(),
                 press,
+                |open| {
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .rounded(move || px(ctx.get().controls().radii.small))
+                        .border_1()
+                        .border_color(|| tokens::ACCENT.rgba().opacity(0.18))
+                        .bg(|| tokens::ACCENT.rgba().opacity(0.12))
+                        .child(
+                            button(
+                                ctx,
+                                Some(icons::PLAY),
+                                "播放全部",
+                                ButtonVariant::Ghost,
+                                || false,
+                                || true,
+                                || true,
+                                move || press(A::Play),
+                            )
+                            .px(px(7.))
+                            .gap(px(4.))
+                            .bg(tokens::transparent()),
+                        )
+                        .child(
+                            crate::controls::icon_button(
+                                ctx,
+                                icons::CHEVRON_DOWN,
+                                "更多播放方式",
+                                || false,
+                                || true,
+                                move || open.update(|v| *v = !*v),
+                            )
+                            .bg(tokens::transparent()),
+                        )
+                },
             )
         };
         let play =
@@ -364,7 +397,11 @@ impl Toolbar {
                 )
                 .child(play)
                 .child(account)
-                .child(control("查看全部".into(), A::All, false, true));
+                .child(
+                    control("查看全部".into(), A::All, false, true)
+                        .gap(px(3.))
+                        .child(icon(icons::CHEVRON_RIGHT, 12., || tokens::MUTED.rgba())),
+                );
         }
         let mut bar = flow().child(search);
         if self.filters.is_empty() && !self.local {

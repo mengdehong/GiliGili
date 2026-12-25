@@ -72,6 +72,15 @@ pub fn words(
         .children(terms.iter().cloned().enumerate().map(|(i, s)| render(i, s)))
 }
 
+fn chip_radius(ctx: Memo<impl ControlContext>) -> f32 {
+    let style = ctx.get().controls();
+    if style.layout == ControlLayout::Desktop {
+        style.radii.medium
+    } else {
+        tokens::radius::PILL
+    }
+}
+
 pub struct Word {
     pub button: View,
     chip: bool,
@@ -89,15 +98,16 @@ impl Word {
             .min_w_0()
             .items_center()
             .h(move || {
-                px(if ctx.get().controls().layout == ControlLayout::Tv {
-                    38.
-                } else {
-                    32.
+                let style = ctx.get().controls();
+                px(match style.layout {
+                    ControlLayout::Tv => 38.,
+                    ControlLayout::Desktop if self.chip => style.scale.pill_height,
+                    _ => 32.,
                 })
             })
             .when(self.chip, |v| {
                 v.bg(tokens::HOVER)
-                    .rounded(px(99.))
+                    .rounded(move || px(chip_radius(ctx)))
                     .max_w(move || px(max_width.get()))
             })
             .child(
@@ -142,7 +152,13 @@ pub fn word(
                 .text_size(move || px(ctx.get().controls().typography.label)),
         );
     Word {
-        button: focus_chrome(body, ctx, focused, || false, if chip { 99. } else { 4. }),
+        button: focus_chrome(
+            body,
+            ctx,
+            focused,
+            || false,
+            move || if chip { chip_radius(ctx) } else { 4. },
+        ),
         chip,
     }
 }

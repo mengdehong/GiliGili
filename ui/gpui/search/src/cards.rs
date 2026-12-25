@@ -542,10 +542,10 @@ impl SearchView {
                     avatar: item.cover.clone(),
                     stats: user_metadata(user).collect::<Vec<_>>().join(" · "),
                     bio: user.bio.clone(),
-                    action: follow.is_some(),
+                    action_height: None,
                     scale: ui::scale(window),
                 };
-                div().child(nsh_host::Surface {
+                div().rounded_md().bg(palette.surface_fill()).child(nsh_host::Surface {
                     id: "search-user".into(),
                     palette,
                     model,
@@ -671,11 +671,26 @@ struct User {
     diameter: f32,
     stats: String,
     bio: Option<String>,
-    action: bool,
+    action_height: Option<f32>,
     scale: f32,
 }
 
 impl nsh_host::Widget for User {
+    fn measure_slots(&mut self, items: &mut [AnyElement], window: &mut Window, cx: &mut gpui_kit::App) {
+        use gpui_kit::gpui::{AvailableSpace, size};
+        if let Some(item) = items.first_mut() {
+            let width = px(88. * self.scale);
+            let bounds = window.with_element_namespace(("desktop-slot", 0usize), |window| {
+                item.layout_as_root(
+                    size(AvailableSpace::Definite(width), AvailableSpace::MaxContent),
+                    window,
+                    cx,
+                )
+            });
+            self.action_height = Some(f32::from(bounds.height).max(30. * self.scale));
+        }
+    }
+
     fn render(&self) -> nsh_core::element::View {
         use nsh_core::prelude::*;
         let scale = self.scale;
@@ -689,7 +704,6 @@ impl nsh_host::Widget for User {
             .p(px(10. * scale))
             .pr(px(24. * scale))
             .rounded(px(6. * scale))
-            .bg(ui_nsh_widgets::tokens::SURFACE)
             .child(
                 ui_nsh_widgets::search::user(
                     self.diameter,
@@ -703,8 +717,8 @@ impl nsh_host::Widget for User {
                 .flex_1(),
             )
             .children(
-                self.action
-                    .then(|| nsh_host::slot(0).w(px(88. * scale)).h(px(30. * scale)).flex_none()),
+                self.action_height
+                    .map(|height| nsh_host::slot(0).w(px(88. * scale)).h(px(height)).flex_none()),
             )
     }
 }
@@ -813,7 +827,7 @@ fn match_ranges(title: &str, keyword: &str) -> Vec<Range<usize>> {
 
 #[cfg(test)]
 mod tests {
-    use super::match_ranges;
+    use super::*;
 
     #[test]
     fn highlights_every_match_with_utf8_ranges() {
@@ -821,5 +835,74 @@ mod tests {
         let matches = match_ranges(title, "孤独 孤独摇滚 bocchi");
         let matched: Vec<_> = matches.into_iter().map(|range| &title[range]).collect();
         assert_eq!(matched, ["孤独摇滚", "BOCCHI", "孤独"]);
+    }
+
+    #[test]
+    fn user_follow_and_error_are_visible_above_the_card_background() {
+        use gpui_kit::{TestAppContext, TestDispatcher};
+        struct Row;
+        impl Render for Row {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let follow = crate::host::actions(
+                    "follow",
+                    ui::Palette::DARK,
+                    (),
+                    |_, _| {
+                        ui_nsh_widgets::UserCard::follow_button(
+                            crate::host::style(),
+                            || false,
+                            || false,
+                            || true,
+                            || {},
+                        )
+                    },
+                    |(), _, _| {},
+                );
+                let button = div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .child(follow)
+                    .child(div().w_full().h(px(28.)).bg(rgb(0x10abde)).child("重试"));
+                div().w(px(480.)).child(nsh_host::Surface {
+                    id: "search-user".into(),
+                    palette: ui::Palette::DARK,
+                    model: User {
+                        diameter: 46.,
+                        name: "User".into(),
+                        avatar: None,
+                        stats: String::new(),
+                        bio: None,
+                        action_height: None,
+                        scale: 1.,
+                    },
+                    slots: vec![button.into_any_element()],
+                })
+            }
+        }
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|_, _| Row);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let quads = &window.rendered_scene().quads;
+            let button = quads
+                .iter()
+                .position(|q| q.background == ui::Palette::DARK.selection_fill().into())
+                .unwrap();
+            let error = quads.iter().position(|q| q.background == rgb(0x10abde).into()).unwrap();
+            for i in [button, error] {
+                assert!(
+                    !quads[i + 1..]
+                        .iter()
+                        .any(|q| q.bounds.contains(&quads[i].bounds.center())
+                            && q.content_mask.bounds.contains(&quads[i].bounds.center())
+                            && q.background.as_solid().is_some_and(|c| c.a == 1.))
+                );
+            }
+            assert!(quads[button].bounds.bottom() <= quads[error].bounds.top());
+            assert_eq!(quads[button].bounds.top().0, 10. * window.scale_factor());
+        });
     }
 }

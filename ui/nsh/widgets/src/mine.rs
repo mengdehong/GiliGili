@@ -439,36 +439,6 @@ pub fn blacklist_tabs(
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Shortcut {
-    Favorites,
-    Following,
-    Blacklist,
-}
-pub fn shortcuts(
-    ctx: Memo<impl ControlContext>,
-    press: impl Fn(Shortcut) + Copy + 'static,
-) -> View {
-    flow().children(
-        [
-            (Shortcut::Favorites, SAVE, "收藏夹"),
-            (Shortcut::Following, PROFILE, "我的关注"),
-            (Shortcut::Blacklist, SHIELD, "黑名单"),
-        ]
-        .map(|(action, glyph, title)| {
-            button(
-                ctx,
-                Some(glyph),
-                title,
-                ButtonVariant::Ghost,
-                || false,
-                || false,
-                || true,
-                move || press(action),
-            )
-        }),
-    )
-}
 pub fn strip_heading(title: &'static str, size: f32, actions: impl IntoElement) -> View {
     crate::MediaRail::heading(
         label(title, size, PRIMARY).font_weight(FontWeight::MEDIUM),
@@ -539,7 +509,11 @@ impl Preview {
                     .h(px(style.body * 2.5))
                     .justify_center()
                     .px(px(8.))
-                    .child(label("查看全部", style.label, MUTED)),
+                    .flex_row()
+                    .items_center()
+                    .gap(px(3.))
+                    .child(label("查看全部", style.label, MUTED))
+                    .child(icon(crate::icons::CHEVRON_RIGHT, 12., || MUTED.rgba())),
                 format!("{title} 查看全部"),
             );
             view()

@@ -19,7 +19,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    black, px, rgb, white,
+    black, px, rgb, white, linear_gradient, linear_color_stop, transparent_black,
 };
 
 use ui_core::snapshot::{Load, Read};
@@ -245,11 +245,17 @@ impl SpaceView {
         let labels = entries.iter().map(|e| e.0).collect::<Vec<_>>();
         let active = entries.iter().position(|e| e.1);
         let owner = cx.weak_entity();
-        ui_search::host::tabs("space-tabs", self.palette, labels, active, move |index, _, _, cx| {
-            if let Some((_, _, target)) = entries.get(index) {
-                let _ = owner.update(cx, |_, cx| cx.emit(SpaceEvent::SelectSubpage(target.clone())));
-            }
-        })
+        ui_search::host::underlined_tabs(
+            "space-tabs",
+            self.palette,
+            labels,
+            active,
+            move |index, _, _, cx| {
+                if let Some((_, _, target)) = entries.get(index) {
+                    let _ = owner.update(cx, |_, cx| cx.emit(SpaceEvent::SelectSubpage(target.clone())));
+                }
+            },
+        )
     }
 
     fn media_header(&self, identity: Div, metrics: Div) -> Div {
@@ -290,19 +296,35 @@ impl SpaceView {
                 ..Default::default()
             })
         };
-        let model = Banner { identity, narrow, scale, sizes: vec![] };
-        let backdrop = Backdrop(profile.banner.clone(), narrow);
+        let model = Banner {
+            identity,
+            narrow,
+            scale,
+            width: self.layout.width,
+            sizes: vec![],
+        };
+        let radius = cx.theme().radius_lg;
+        let mask = self.palette.wallpaper_mask_alpha().unwrap_or(0.24);
         div()
             .relative()
-            .min_h(px(150.))
             .w_full()
             .flex_none()
-            .child(div().absolute().inset_0().child(ui::nsh_host::Surface {
-                id: "creator-art".into(),
-                model: backdrop,
-                palette: self.palette,
-                slots: vec![],
-            }))
+            .rounded(radius)
+            .bg(rgb(self.palette.player().surface))
+            .when_some(profile.banner.as_deref(), |card, url| {
+                card.child(div().absolute().inset_0().child(ui::display_cover(
+                    Some(url),
+                    ObjectFit::Cover,
+                    radius,
+                )))
+                .when(mask > 0., |card| {
+                    card.child(div().absolute().inset_0().rounded(radius).bg(linear_gradient(
+                        180.,
+                        linear_color_stop(transparent_black(), 0.35),
+                        linear_color_stop(black().opacity(mask), 1.),
+                    )))
+                })
+            })
             .child(ui::nsh_host::Surface {
                 id: "creator-banner".into(),
                 model,
@@ -1547,6 +1569,7 @@ struct Banner {
     identity: Option<ui_nsh_widgets::space::Identity>,
     narrow: bool,
     scale: f32,
+    width: f32,
     sizes: Vec<gpui::Size<gpui::Pixels>>,
 }
 
@@ -1557,11 +1580,14 @@ impl ui::nsh_host::Widget for Banner {
             .enumerate()
             .map(|(i, item)| {
                 window.with_element_namespace(("desktop-slot", i), |window| {
-                    item.layout_as_root(
-                        gpui::size(gpui::AvailableSpace::MaxContent, gpui::AvailableSpace::MaxContent),
-                        window,
-                        cx,
-                    )
+                    use gpui::AvailableSpace::{Definite, MaxContent};
+                    let natural = item.layout_as_root(gpui::size(MaxContent, MaxContent), window, cx);
+                    let limit = px((self.width - 32. * self.scale).max(1.));
+                    if i == 0 && natural.width > limit {
+                        item.layout_as_root(gpui::size(Definite(limit), MaxContent), window, cx)
+                    } else {
+                        natural
+                    }
                 })
             })
             .collect();
@@ -1579,23 +1605,11 @@ impl ui::nsh_host::Widget for Banner {
             Some(info) => info.view(self.scale, part(1), (self.sizes.len() > 2).then(|| part(2))),
             None => view().min_w_0().child(part(1)),
         };
-        view()
-            .w_full()
-            .min_h(px(150.))
-            .justify_end()
-            .child(ui_nsh_widgets::space::profile(
-                self.narrow,
-                identity,
-                view().max_w_full().child(part(0)),
-            ))
-    }
-}
-
-#[derive(PartialEq)]
-struct Backdrop(Option<String>, bool);
-impl ui::nsh_host::Widget for Backdrop {
-    fn render(&self) -> nsh_core::element::View {
-        ui_nsh_widgets::space::backdrop(self.0.clone(), self.1)
+        view().w_full().min_h(px(150. * self.scale)).justify_end().child(
+            ui_nsh_widgets::space::profile(self.narrow, identity, view().max_w_full().child(part(0)))
+                .px(px(16. * self.scale))
+                .py(px(12. * self.scale)),
+        )
     }
 }
 
@@ -1621,6 +1635,34 @@ impl ui::nsh_host::Widget for Collection {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn narrow_banner_reserves_the_wrapped_metrics_height() {
+        use super::*;
+        use gpui_kit::{TestAppContext, TestDispatcher};
+        use ui::nsh_host::Widget;
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let cx = app.add_empty_window();
+        cx.draw(gpui::point(px(0.), px(0.)), gpui::size(px(300.), px(230.)), |window, cx| {
+            let mut banner = Banner {
+                identity: None,
+                narrow: true,
+                scale: 1.5,
+                width: 300.,
+                sizes: vec![],
+            };
+            let metrics = div()
+                .flex()
+                .flex_wrap()
+                .max_w_full()
+                .children((0..3).map(|_| div().flex_none().w(px(120.)).h(px(40.))));
+            let mut items = [div().size_full().child(metrics).into_any_element()];
+            banner.measure_slots(&mut items, window, cx);
+            assert_eq!(banner.sizes[0], gpui::size(px(252.), px(80.)));
+            div()
+        });
+    }
+
     #[test]
     fn upload_filters_require_multiple_sections() {
         use super::{ContentKind::*, upload_sections};

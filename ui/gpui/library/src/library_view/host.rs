@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 use app_core::list::{
     AddedOrder, ListAction, ListItem, ListKey, Progress, WatchLaterCleanup, WatchLaterFilter,
     WatchLaterTransfer,
@@ -103,6 +103,7 @@ struct Surface {
 }
 
 struct Mounted {
+    transport: Arc<dyn nsh_core::image::loader::Transport>,
     scene: Scene,
     app: Entity<AppView>,
 }
@@ -110,10 +111,7 @@ struct Mounted {
 mod content {
     use super::{Scene, Content, Action, PageState, widgets};
     use nsh_core::prelude::*;
-    use ui_nsh_widgets::{
-        tokens::{provide_palette, UiPalette},
-        controls::{button, ButtonVariant},
-    };
+    use ui_nsh_widgets::controls::{button, ButtonVariant};
 
     #[component]
     pub(super) fn Library() -> impl IntoElement {
@@ -121,19 +119,7 @@ mod content {
             return view();
         };
         let scale = scene.scale;
-        let p = scene.palette;
-        provide_palette(computed(move || UiPalette {
-            surface: rgb(p.surface),
-            popover: rgb(p.popover),
-            ink: rgb(p.ink),
-            muted: rgb(p.muted),
-            border: rgb(p.border),
-            selection: rgb(p.selection),
-            hover: rgb(p.hover),
-            accent: rgb(p.accent),
-            ..Default::default()
-        }));
-        let ctx = computed(move || widgets::desktop_style(scale));
+        let ctx = ui_kit::ui::nsh_host::provide_desktop_theme();
         let events = stored(scene.events.clone());
         let revision = scene.revision;
         let press = move |event| {
@@ -229,6 +215,7 @@ impl NativeComponent for Slot {
 impl Surface {
     fn mount(self, window: &mut Window, cx: &mut App) -> Mounted {
         let scene = self.scene;
+        let transport = ui::nsh_host::desktop_image_transport(cx);
         let app = cx.new(|cx| {
             let options = AppOptions {
                 context: EngineContext::default().with(scene.clone()),
@@ -236,7 +223,8 @@ impl Surface {
                 transparent: true,
                 ..Default::default()
             };
-            let host = AppView::new(options, window, cx);
+            let host =
+                ui::nsh_host::DesktopTheme::new(scene.palette, scene.scale).view(options, window, cx);
             let host = if matches!(scene.content, Content::Card(..)) {
                 host.hosted(window)
             } else {
@@ -259,7 +247,7 @@ impl Surface {
             host.load(nsh_platform_gpui::App::Rust(Root::of::<content::Library>()));
             host
         });
-        Mounted { scene, app }
+        Mounted { scene, app, transport }
     }
 }
 
@@ -277,7 +265,8 @@ impl RenderOnce for Surface {
             window.with_element_state(id, |old: Option<Mounted>, window| {
                 let mounted = old
                     .filter(|m| {
-                        m.scene.content == self.scene.content
+                        Arc::ptr_eq(&m.transport, &ui::nsh_host::desktop_image_transport(cx))
+                            && m.scene.content == self.scene.content
                             && m.scene.palette == self.scene.palette
                             && m.scene.scale == self.scene.scale
                             && m.scene.revision == self.scene.revision
@@ -306,6 +295,16 @@ impl RenderOnce for Surface {
         }
         app.into_any_element()
     }
+}
+
+fn card_input(index: usize, palette: Palette) -> Stateful<Div> {
+    div()
+        .size_full()
+        .block_mouse_except_scroll()
+        .id(("library-entry", index))
+        .rounded_md()
+        .hover(move |v| v.bg(palette.hover_fill().opacity(0.12)))
+        .focus_visible(move |v| v.border_2().border_color(rgb(palette.accent)))
 }
 
 impl LibraryView {
@@ -661,13 +660,10 @@ impl LibraryView {
         };
         let (menu, actions) = self.entry_controls(item, cx);
         let panel = self.surface(("library-media", index), Content::Card(media, item.cover.clone()), cx);
-        let frame = div().size_full().block_mouse_except_scroll();
+
         #[cfg(feature = "playback-test")]
         let has_menu = menu.is_some();
-        let mut content = frame
-            .id(("library-entry", index))
-            .rounded_md()
-            .hover(|v| v.bg(self.palette.hover_fill()));
+        let mut content = card_input(index, self.palette);
         if self.selection.is_none() {
             content = self.entry_link(content, item, cx);
         } else if let Some(key) = item.key.clone() {
@@ -757,8 +753,6 @@ impl LibraryView {
     }
 
     fn entry_link(&self, content: Stateful<Div>, item: &ListItem, cx: &Context<Self>) -> Stateful<Div> {
-        let accent = rgb(self.palette.accent);
-        let hover = self.palette.hover_fill();
         let busy = self.actions.working();
         content.when_some(item.target.as_ref().filter(|_| !busy), |content, target| {
             let key = item
@@ -773,7 +767,6 @@ impl LibraryView {
                 .aria_label(entry_title(item).into_owned())
                 .cursor_pointer()
                 .track_focus(&self.card_focus.handle(key, cx))
-                .focus_visible(move |content| content.bg(hover).text_color(accent))
                 .on_click(cx.listener(move |view, event, window, cx| {
                     if view.selection.is_none()
                         && ui_kit::gallery::WindowOpener::click_target(&target, event, window, cx)
@@ -965,5 +958,31 @@ mod tests {
         assert_eq!(history.groups, [vec![0, 3], vec![2], vec![], vec![1]]);
         history.update(&items, today.succ_opt().unwrap());
         assert_eq!(history.groups, [vec![], vec![0, 3], vec![2], vec![1]]);
+    }
+
+    #[test]
+    fn hovering_library_input_keeps_artwork_visible() {
+        use gpui_kit::{TestAppContext, TestDispatcher, point};
+        struct Card;
+        impl Render for Card {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size(px(120.)).child(card_input(0, Palette::DARK))
+            }
+        }
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|_, _| Card);
+        cx.run_until_parked();
+        cx.simulate_mouse_move(point(px(40.), px(40.)), None, Default::default());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let hover = window
+                .rendered_scene()
+                .quads
+                .iter()
+                .find(|q| q.bounds.size.width.0 == 120. * window.scale_factor())
+                .unwrap();
+            assert!(hover.background.as_solid().unwrap().a < 1.);
+        });
     }
 }
