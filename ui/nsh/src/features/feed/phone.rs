@@ -201,33 +201,27 @@ impl Browser {
             .pl(move || px(self.left_inset() + 4.))
             .pr(move || px(ctx.get().overscan_padding().right + 4.))
             .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .h(move || px(ctx.get().top_bar_height()))
-                    .child(
-                        when(
-                            move || matches!(self.route.get(), Browse::Search(_)),
-                            move || filters::search_toolbar(self, self.search_tabs),
+                when(
+                    move || matches!(self.route.get(), Browse::Search(_)),
+                    move || filters::search_toolbar(self, self.search_tabs),
+                )
+                .otherwise(move || {
+                    view()
+                        .flex_row()
+                        .h(move || px(ctx.get().top_bar_height()))
+                        .items_center()
+                        .child(self.tool_icon(BACK_TOOL, BACK, "返回", "browse-back"))
+                        .child(self.page_title())
+                        .child(
+                            when(
+                                move || matches!(self.route.get(), Browse::History(_)),
+                                move || self.history_tools(),
+                            )
+                            .otherwise(move || {
+                                self.tool_icon(SEARCH_TOOL, SEARCH, "搜索", "search-open")
+                            }),
                         )
-                        .otherwise(move || {
-                            view()
-                                .flex_row()
-                                .flex_1()
-                                .items_center()
-                                .child(self.tool_icon(BACK_TOOL, BACK, "返回", "browse-back"))
-                                .child(self.page_title())
-                                .child(
-                                    when(
-                                        move || matches!(self.route.get(), Browse::History(_)),
-                                        move || self.history_tools(),
-                                    )
-                                    .otherwise(move || {
-                                        self.tool_icon(SEARCH_TOOL, SEARCH, "搜索", "search-open")
-                                    }),
-                                )
-                        }),
-                    ),
+                }),
             )
     }
 }

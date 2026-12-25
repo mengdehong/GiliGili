@@ -69,7 +69,7 @@ pub(super) fn step(at: Item, key: &str, tab: Option<Tab>, n: usize, tabs: &[Tab]
         (Field, "left" | "shiftTab") => Back,
         (Field, "right" | "tab") => Submit,
         (Back | Field | Submit, "down") if tab.is_some() => enter,
-        (Submit, "tab") if tab.is_some() => Switch(Tab::History),
+        (Submit, "tab") if tab.is_some() => tabs.first().copied().map_or(Back, Switch),
         (Switch(first), "left" | "shiftTab") => tabs
             .iter()
             .take_while(|t| **t != first)

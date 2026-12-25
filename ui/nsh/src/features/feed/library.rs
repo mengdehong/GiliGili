@@ -177,6 +177,13 @@ impl Browser {
     }
 }
 
+pub(super) fn history(route: &Browse) -> bool {
+    matches!(
+        route,
+        Browse::History(_) | Browse::Library(Query::History { .. }, _)
+    )
+}
+
 pub(super) fn keyword(route: &Browse) -> Option<&str> {
     match route {
         Browse::Saved(q) | Browse::History(q) => Some(q),

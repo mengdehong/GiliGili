@@ -54,6 +54,36 @@ impl Browser {
         true
     }
 
+    pub(in crate::features::feed) fn main_uid(self) -> Option<NonZeroU64> {
+        self.mine_state.user.with(|u| u.id)
+    }
+
+    pub(in crate::features::feed) fn mine_top(self) {
+        self.mine_state
+            .scroll
+            .scroll_to_offset(px(0.), !reduce_motion());
+    }
+
+    pub(in crate::features::feed) fn enter_mine(self) {
+        use mobile_client::preferences::navigation::MineStart;
+        let start = self
+            .shell
+            .preferences
+            .with_untracked(|p| p.navigation.mine_start);
+        if self
+            .mine_state
+            .user
+            .with_untracked(|user| user.id.is_some())
+        {
+            match start {
+                MineStart::Favorites => return self.open_mine(Favorites),
+                MineStart::Profile => return self.open_mine(Space),
+                MineStart::Media => {}
+            }
+        }
+        self.go(Browse::Mine);
+    }
+
     pub(in crate::features::feed) fn mine_tabs(self) -> usize {
         sections(self.shell.secure_storage).len()
     }
@@ -129,7 +159,6 @@ impl Browser {
     pub(super) fn media_library(self) -> View {
         let state = self.mine_state;
         let ctx = self.shell.ui_ctx;
-        let signed = move || state.user.with(|u| u.id.is_some());
         view().flex_1().min_h_0().test_id("mine-page").child(
             scroll()
                 .test_id("media-library")
@@ -157,16 +186,7 @@ impl Browser {
                                 .w_full()
                                 .gap(px(16.))
                                 .child(self.shell.secure_storage.then(|| self.account_strip()))
-                                .child(self.shelf(Rail::History))
-                                .child(when(signed, move || self.shelf(Rail::Later)))
-                                .child(dynamic(move || {
-                                    let current = state.reaction.get();
-                                    let available =
-                                        state.rows[current as usize].with(|r| !r.is_empty());
-                                    available.then(|| untracked(|| self.shelf(current)))
-                                }))
-                                .child(self.shell.offline.then(|| self.shelf(Rail::Downloads)))
-                                .child(self.shelf(Rail::Saved)),
+                                .child(self.library_sections()),
                         ),
                 ),
         )
@@ -225,7 +245,13 @@ impl Browser {
                                     },
                                 )),
                         )
-                        .child(label("登录主账号", scale.label, tokens::ACCENT));
+                        .child(
+                            label("登录主账号", scale.label, tokens::player::INK)
+                                .px(px(10.))
+                                .py(px(7.))
+                                .rounded(px(5.))
+                                .bg(tokens::ACCENT),
+                        );
                 }
                 let details = [
                     profile.following.map(|v| format!("{} 关注", number(v))),
@@ -283,152 +309,6 @@ impl Browser {
             .child(self.mine_button(Account, row, "主账号管理", || false))
     }
 
-    fn shelf(self, rail: Rail) -> View {
-        let state = self.mine_state;
-        let rows = state.rows[rail as usize];
-        let ctx = self.shell.ui_ctx;
-        let scale = TypeScale::for_distance(ctx.get_untracked().distance);
-        let shelf = crate::kit::media::MediaRail::new(ctx);
-        let heading = move |entry: Entry, title: &'static str, active: bool| {
-            self.mine_button(
-                entry,
-                view()
-                    .flex_row()
-                    .h(px(36.))
-                    .px(px(6.))
-                    .items_center()
-                    .child(label(
-                        title,
-                        scale.label,
-                        if active {
-                            tokens::ACCENT
-                        } else {
-                            tokens::MUTED
-                        },
-                    )),
-                title,
-                move || active,
-            )
-        };
-        let transition = move |forward: bool| {
-            shelf.page(
-                rows.with_untracked(|v| v.len()),
-                state.offsets.get()[rail as usize],
-                forward,
-            )
-        };
-        let reactions = matches!(rail, Rail::Likes | Rail::Coins);
-        let all = if reactions {
-            AllReactions
-        } else {
-            Section(rail)
-        };
-        let all_title = if rail == Rail::Downloads {
-            "下载管理"
-        } else {
-            "查看全部"
-        };
-        view()
-            .w_full()
-            .gap(px(4.))
-            .child(
-                view()
-                    .w_full()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(if reactions {
-                        view()
-                            .flex_row()
-                            .children([Rail::Coins, Rail::Likes].map(move |choice| {
-                                when(
-                                    move || state.rows[choice as usize].with(|v| !v.is_empty()),
-                                    move || {
-                                        heading(Section(choice), choice.label(), choice == rail)
-                                    },
-                                )
-                            }))
-                    } else {
-                        view().flex_shrink(1.).min_w_0().child(
-                            label(rail.label(), scale.section, tokens::INK)
-                                .font_weight(FontWeight::MEDIUM),
-                        )
-                    })
-                    .child(view().flex_1())
-                    .child((rail == Rail::History).then(|| {
-                        when(
-                            move || state.user.with(|u| u.id.is_some()),
-                            move || heading(Cloud, "云端历史", false),
-                        )
-                    }))
-                    .child((rail == Rail::Later).then(|| {
-                        when(
-                            move || state.playable(),
-                            move || heading(PlayLater, "播放全部", true),
-                        )
-                    }))
-                    .child(when(
-                        move || shelf.has_controls(rows.with(|v| v.len())),
-                        move || {
-                            view().flex_row().children(
-                                [(BACK, "上一组", false), (CHEVRON_RIGHT, "下一组", true)].map(
-                                    move |(glyph, title, forward)| {
-                                        crate::kit::controls::sized_icon_button(
-                                            ctx,
-                                            glyph,
-                                            title,
-                                            34.,
-                                            || false,
-                                            || false,
-                                            move || {
-                                                self.shell.note_touch_input();
-                                                transition(forward);
-                                            },
-                                        )
-                                    },
-                                ),
-                            )
-                        },
-                    ))
-                    .child(
-                        self.mine_button(
-                            all,
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .h(px(40.))
-                                .px(px(4.))
-                                .gap(px(3.))
-                                .child(label(all_title, scale.label, tokens::INK))
-                                .child(icon(CHEVRON_RIGHT, 14., || tokens::MUTED.rgba())),
-                            format!("{} {all_title}", rail.label()),
-                            || false,
-                        ),
-                    ),
-            )
-            .child(dynamic(move || {
-                let items = rows.get();
-                if items.is_empty() {
-                    let title = if state.failed[rail as usize].get() {
-                        "读取失败，请刷新"
-                    } else {
-                        match rail {
-                            Rail::History => "暂无观看记录",
-                            Rail::Downloads => "暂无离线缓存",
-                            Rail::Saved => "本机片单为空",
-                            _ => "暂无视频",
-                        }
-                    };
-                    return view()
-                        .h(px(42.))
-                        .justify_center()
-                        .child(label(title, scale.meta, tokens::MUTED))
-                        .into_element();
-                }
-                self.shelf_items(shelf, rail, &items).into_element()
-            }))
-    }
-
     pub(super) fn media_lines(self) -> Vec<Vec<Entry>> {
         let state = self.mine_state;
         let signed = state.user.with_untracked(|u| u.id.is_some());
@@ -445,7 +325,12 @@ impl Browser {
         ] {
             let count = state.rows[rail as usize].with_untracked(|v| v.len());
             let mut heading = match rail {
-                Rail::Later if !signed => continue,
+                Rail::Later
+                    if !self.shell.secure_storage
+                        || (!signed && self.shell.policy_untracked().is_tv()) =>
+                {
+                    continue;
+                }
                 Rail::Downloads if !self.shell.offline => continue,
                 Rail::History if signed => vec![Cloud],
                 Rail::Later if state.playable() => vec![PlayLater],

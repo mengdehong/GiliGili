@@ -89,12 +89,12 @@ pub(super) fn filtered(route: &Browse) -> bool {
 
 pub(super) fn posts(route: &Browse) -> bool {
     matches!(route, Browse::Social(q) if !q.stream.directory())
-        || matches!(route, Browse::Creator(q) if q.mine && q.at.shelf.posts())
+        || matches!(route, Browse::Creator(q) if q.at.shelf.posts())
 }
 
 pub(super) fn directory(route: &Browse) -> bool {
     matches!(route, Browse::Social(q) if q.stream.directory())
-        || matches!(route, Browse::Creator(q) if q.mine && q.at.shelf.directory())
+        || matches!(route, Browse::Creator(q) if q.at.shelf.directory())
 }
 
 pub(super) fn directory_height(ctx: UiContext) -> f32 {
@@ -592,7 +592,27 @@ impl Browser {
             let last = self.tabs.with(|tabs| tabs.social.unwrap_or(Filter::All));
             self.go(start(self.shell.secure_storage, last));
         } else {
-            self.go(start(self.shell.secure_storage, Filter::All));
+            let filter = if self.shell.policy_untracked().is_tablet() {
+                self.shell
+                    .preferences
+                    .with_untracked(|p| p.navigation.dynamics_start)
+                    .map(Filter::from)
+                    .or_else(|| {
+                        self.previous.with(|stack| {
+                            stack.iter().find_map(|page| match &page.grid.route {
+                                Browse::Social(Query {
+                                    stream: Stream::Timeline(filter),
+                                    ..
+                                }) => Some(*filter),
+                                _ => None,
+                            })
+                        })
+                    })
+                    .unwrap_or(Filter::All)
+            } else {
+                Filter::All
+            };
+            self.go(start(self.shell.secure_storage, filter));
         }
     }
 

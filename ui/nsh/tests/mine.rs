@@ -30,6 +30,13 @@ fn mine_fits_a_narrow_window_and_restores_keyboard_focus() -> Result<(), String>
         assert!(layout.bounds.origin.y.0 > last);
         last = layout.bounds.origin.y.0;
     }
+    for rail in ["history", "later", "downloads", "saved"] {
+        let empty = ui
+            .screen()
+            .layout(&format!("id:mine-empty-{rail}"))?
+            .ok_or("empty rail")?;
+        assert!((64.0..=72.0).contains(&empty.bounds.size.height.0));
+    }
     expect(&mut ui, "id:mine-favorites")?;
     assert!(ui.screen().id("id:mine-space").is_err());
     assert!(ui.screen().id("id:mine-play-later").is_err());
@@ -128,10 +135,16 @@ fn mine_fits_a_narrow_window_and_restores_keyboard_focus() -> Result<(), String>
     }
     ui.press("id:nav-mine")?;
     expect(&mut ui, "id:mine-saved-0")?;
+    ui.scroll("id:media-library", px(240.))?;
     let tile = ui.screen().layout("id:mine-saved-0")?.ok_or("first tile")?;
     assert!(!tile.clipped && !tile.hidden);
     assert!((125.0..136.0).contains(&tile.bounds.size.width.0));
     assert!(ui.shows("04:07"));
+    ui.press("id:mine-saved-0-more")?;
+    expect(&mut ui, "id:card-actions")?;
+    expect(&mut ui, "text:从本机片单移除")?;
+    key(&mut ui, "back")?;
+    expect(&mut ui, "id:mine-strip-saved")?;
     assert!(ui.screen().id("id:mine-saved-10").is_err());
     ui.drag(
         "id:mine-strip-saved",
@@ -149,6 +162,7 @@ fn mine_fits_a_narrow_window_and_restores_keyboard_focus() -> Result<(), String>
                 .is_some_and(|r| !r.clipped && !r.hidden)
         },
     )?;
+    ui.scroll("id:media-library", px(-240.))?;
     ui.press("id:mine-history")?;
     expect(&mut ui, "id:library-section-0")?;
     key(&mut ui, "back")?;

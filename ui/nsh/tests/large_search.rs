@@ -12,17 +12,20 @@ fn search_directory_keeps_direct_filters_in_compact_windows() -> Result<(), Stri
     ui.set_viewport(viewport(1280.))?;
     ui.wait_for("id:search-open")?;
     ui.press("id:search-open")?;
-    for id in [
-        "id:search-input",
-        "id:search-recent",
-        "id:search-hot",
-        "id:search-discovery",
-    ] {
+    for id in ["id:search-input", "id:search-hot", "id:search-discovery"] {
         ui.wait_for(id)?;
     }
+    assert!(ui.screen().id("id:search-recent").is_err());
+    ui.press("id:search-refresh")?;
+    ui.press("id:search-recording")?;
+    ui.wait_for("text:本机观看和搜索记录")?;
+    key(&mut ui, "back")?;
+    ui.wait_for("id:search-input")?;
     ui.type_text("id:search-input", "Rust")?;
     ui.submit("id:search-input")?;
     ui.wait_for("id:search-categories")?;
+    assert!(ui.shows("直播"));
+    assert!(!ui.shows("直播间"));
     ui.press("id:search-filter-0")?;
     ui.wait_for("id:search-options")?;
     ui.press("id:search-option-1")?;

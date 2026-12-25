@@ -1,6 +1,8 @@
 mod sections;
+use mobile_client::live::Browse as LiveSection;
 pub(super) use sections::Sections;
 use std::sync::Arc;
+use ui_model::navigation::{FilmTab, LiveTab, PgcMode};
 
 use app_core::{
     feed::RankCategory,
@@ -48,6 +50,11 @@ pub(super) fn controls(route: &Browse) -> Option<(usize, usize)> {
 }
 
 pub(super) fn focus_range(b: Browser, route: &Browse) -> Option<(usize, usize)> {
+    if let Browse::Live(section, _) = route
+        && b.shell.policy_untracked().is_tablet()
+    {
+        return Some((section.tab() as usize, LiveTab::TABS.len() - 1));
+    }
     let (active, last) = controls(route)?;
     if b.shell.family == UiFamily::LargeScreen
         && matches!(route.tab(), Some(Home::Ranking | Home::Weekly))
@@ -88,23 +95,43 @@ pub(super) fn activate(b: Browser, tab: Home, index: usize) {
         if let Some(route) = previous {
             return b.go(route);
         }
-        let channel = match (tab, index) {
-            (_, 0) => return b.go(Browse::Home(tab)),
-            (_, 1) => Channel::Following(FollowQuery {
-                kind: if tab == Home::Anime {
-                    BrowseKind::Anime
-                } else {
-                    BrowseKind::Film
-                },
-                status: None,
-            }),
-            (Home::Anime, 2) => Channel::Today,
-            (Home::Anime, _) => Channel::Index(IndexCategory::Anime, Arc::default()),
-            _ => Channel::Index(IndexCategory::Film(FilmCategory::Movie), Arc::default()),
-        };
-        return b.go(Browse::Channel(channel));
+        return b.go(channel_route(tab, index));
     }
     select(b, tab, index)
+}
+
+fn channel_route(tab: Home, index: usize) -> Browse {
+    let channel = match (tab, index) {
+        (_, 0) => return Browse::Home(tab),
+        (_, 1) => Channel::Following(FollowQuery {
+            kind: if tab == Home::Anime {
+                BrowseKind::Anime
+            } else {
+                BrowseKind::Film
+            },
+            status: None,
+        }),
+        (Home::Anime, 2) => Channel::Today,
+        (Home::Anime, _) => Channel::Index(IndexCategory::Anime, Arc::default()),
+        _ => Channel::Index(IndexCategory::Film(FilmCategory::Movie), Arc::default()),
+    };
+    Browse::Channel(channel)
+}
+
+pub(super) fn start(
+    tab: Home,
+    nav: &mobile_client::preferences::navigation::Navigation,
+) -> Option<Browse> {
+    let index = match tab {
+        Home::Anime => PgcMode::ANIME_TABS
+            .iter()
+            .position(|&(mode, _)| Some(mode) == nav.anime_start),
+        Home::Film => FilmTab::tabs(FilmTab::DEFAULT_CATEGORY)
+            .iter()
+            .position(|&(mode, _)| Some(mode) == nav.film_start),
+        _ => None,
+    }?;
+    Some(channel_route(tab, index))
 }
 
 fn select(b: Browser, tab: Home, index: usize) {
@@ -218,15 +245,48 @@ pub(super) fn bar(b: Browser) -> View {
 
 pub(super) fn large_swipe(b: Browser, swipe: Swipe) -> bool {
     let route = b.route.get_untracked();
-    let Some(tab @ (Home::Anime | Home::Film)) = route.tab() else {
+    if !matches!(route.tab(), Some(Home::Anime | Home::Film)) && !matches!(route, Browse::Live(..))
+    {
         return false;
     };
     if let Some((active, last)) = focus_range(b, &route)
         && let Some(index) = swipe.adjacent(active, last + 1)
     {
-        activate(b, tab, index);
+        select_tab(b, index);
     }
     true
+}
+
+pub(super) fn live_route(b: Browser, tab: LiveTab) -> Browse {
+    let section = match tab {
+        LiveTab::Area => {
+            if let Some(route) = b.previous.with(|stack| {
+                stack.iter().find_map(|page| {
+                    matches!(page.grid.route, Browse::Live(LiveSection::Area { .. }, _))
+                        .then(|| page.grid.route.clone())
+                })
+            }) {
+                return route;
+            }
+            LiveSection::All
+        }
+        LiveTab::Hot => LiveSection::Hot,
+        LiveTab::Following => LiveSection::Following,
+    };
+    Browse::Live(section, LiveTab::TABS[tab as usize].1.into())
+}
+
+pub(super) fn select_tab(b: Browser, index: usize) {
+    let route = b.route.get_untracked();
+    if let Browse::Live(section, _) = route {
+        if let Some(&(tab, _)) = LiveTab::TABS.get(index)
+            && tab != section.tab()
+        {
+            b.go(live_route(b, tab));
+        }
+    } else if let Some(tab) = route.tab() {
+        activate(b, tab, index);
+    }
 }
 
 pub(super) fn large_toolbar(b: Browser) -> View {
@@ -239,11 +299,15 @@ pub(super) fn large_toolbar(b: Browser) -> View {
     ScrollableTabs::new().view(
         ctx,
         move || {
-            let titles: &[&str] = if b.route.with(Browse::tab) == Some(Home::Anime) {
-                &["精选", "我的追番", "时间表", "全部番剧"]
-            } else {
-                &["精选", "我的追剧", "全部影视"]
-            };
+            let titles: Vec<_> = b.route.with(|route| match route {
+                Browse::Live(..) => LiveTab::TABS.map(|(_, label)| label).to_vec(),
+                _ if route.tab() == Some(Home::Anime) => {
+                    PgcMode::ANIME_TABS.map(|(_, label)| label).to_vec()
+                }
+                _ => FilmTab::tabs(FilmTab::DEFAULT_CATEGORY)
+                    .map(|(_, label)| label)
+                    .to_vec(),
+            });
             titles
                 .iter()
                 .enumerate()
@@ -255,11 +319,7 @@ pub(super) fn large_toolbar(b: Browser) -> View {
             Focus::Filter(i) => Some(i),
             _ => None,
         },
-        b.grid_tab_press(selected, move |index| {
-            if let Some(tab) = b.route.with_untracked(Browse::tab) {
-                activate(b, tab, index);
-            }
-        }),
+        b.grid_tab_press(selected, move |index| select_tab(b, index)),
     )
 }
 

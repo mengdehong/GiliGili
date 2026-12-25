@@ -19,6 +19,7 @@ type Select = Rc<dyn Fn(Action)>;
 enum Item {
     Action(Action),
     Pictures(Vec<Picture>),
+    Comment(Rc<dyn Fn()>),
 }
 
 #[derive(Clone, Copy)]
@@ -66,11 +67,27 @@ impl Links {
         author: Option<(NonZeroU64, &str)>,
         pictures: &[Picture],
     ) -> bool {
+        self.content_menu(&body.choices, author, pictures, None)
+    }
+
+    pub fn content_menu(
+        self,
+        choices: &[rich::Choice],
+        author: Option<(NonZeroU64, &str)>,
+        pictures: &[Picture],
+        comment: Option<(&'static str, Rc<dyn Fn()>)>,
+    ) -> bool {
         let mut entries = Vec::new();
         let mut labels = Vec::new();
         let mut add = |item, label: String, hint: &str| {
             entries.push(item);
             labels.push(Choice::new(label, hint, false));
+        };
+        let title = if let Some((label, open)) = comment {
+            add(Item::Comment(open), label.into(), "");
+            "评论操作"
+        } else {
+            "相关内容"
         };
         if !pictures.is_empty() {
             add(
@@ -86,7 +103,7 @@ impl Links {
                 "作者主页",
             );
         }
-        for item in &body.choices {
+        for item in choices {
             let hint = match &item.action {
                 Action::Jump(_) => "跳到视频位置",
                 Action::Open(Target::Creator(_)) => "主页",
@@ -102,7 +119,7 @@ impl Links {
             return false;
         }
         self.entries.replace(entries);
-        self.picker.set("相关内容", labels, None);
+        self.picker.set(title, labels, None);
         self.opened.set(true);
         true
     }
@@ -116,6 +133,7 @@ impl Links {
         let item = self.entries.with(|options| options.get(index).cloned());
         self.close();
         match item {
+            Some(Item::Comment(open)) => open(),
             Some(Item::Action(action)) => self.activate(action),
             Some(Item::Pictures(images)) => self.pictures(images, 0),
             None => {}
@@ -191,12 +209,29 @@ impl Links {
             .gap(px(6.))
             .children(sources.iter().enumerate().map(move |(index, picture)| {
                 let pictures = pictures.clone();
-                let thumb =
-                    rich::thumbnail(&picture.url, 256).unwrap_or_else(|| picture.url.clone());
+                let single = pictures.len() == 1;
+                let (w, h) = if single {
+                    let ratio = picture
+                        .size
+                        .map_or(1., |(w, h)| w as f32 / h as f32)
+                        .clamp(0.72, 1.8);
+                    let width = (156. * ratio).min(192.);
+                    (width, width / ratio)
+                } else {
+                    (size, size)
+                };
+                let thumb = rich::thumbnail_size(
+                    &picture.url,
+                    (w * 3.).ceil() as u16,
+                    (h * 3.).ceil() as u16,
+                )
+                .unwrap_or_else(|| picture.url.clone());
                 let failure = signal(false);
                 view()
-                    .size(px(size))
-                    .rounded(px(5.))
+                    .w(px(w))
+                    .h(px(h))
+                    .max_w_full()
+                    .rounded(px(8.))
                     .bg(RAISED)
                     .overflow_hidden()
                     .role(AccessibilityRole::Button)

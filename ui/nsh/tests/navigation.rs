@@ -174,6 +174,17 @@ fn handheld_navigation_survives_rotation_split_screen_and_settings() -> Result<(
     })?;
     ui.press("id:search-open")?;
     ui.wait_for("id:search-recent")?;
+    ui.wait_for("id:search-hot")?;
+    ui.wait_until("default hot tab", Duration::from_secs(3), |s| {
+        selected(s, "id:search-hot")
+    })?;
+    let bounds = ui.screen().layout("id:search-box")?.ok_or("search")?.bounds;
+    assert_eq!(bounds.size.width, px(412.));
+    assert_eq!(bounds.size.height, px(915.));
+    ui.type_text("id:search-input", "C++")?;
+    ui.press("id:search-clear")?;
+    assert!(ui.screen().id("id:search-clear").is_err());
+    ui.press("id:search-recent")?;
     ui.drag("text:暂无搜索记录", left, DragOptions::default())?;
     assert!(selected(ui.screen(), "id:search-hot"));
     ui.send_host_event("giligili.key", json!("back"))?;

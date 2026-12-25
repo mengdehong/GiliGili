@@ -35,6 +35,7 @@ struct Search {
     default_request: Task,
     focused: Signal<Item>,
     pending: Signal<bool>,
+    recording_open: Signal<bool>,
     confirm: Signal<bool>,
     delete: Signal<bool>,
     error: Signal<String>,
@@ -44,6 +45,7 @@ struct Search {
 
 #[derive(Clone, Copy)]
 pub(super) enum Area {
+    Live,
     Topics,
     Creator,
     Library,
@@ -118,6 +120,7 @@ fn page(shell: Shell, scope: Scope, initial: String, sidebar: Option<PageRail>) 
         words: Words::new(),
         focused: signal(Item::Field),
         pending: signal(false),
+        recording_open: signal(false),
         confirm: signal(false),
         delete: signal(false),
         error: signal(String::new()),
@@ -142,6 +145,8 @@ fn page(shell: Shell, scope: Scope, initial: String, sidebar: Option<PageRail>) 
     }
     if panel.is_global() && shell.preferences.with_untracked(|p| p.remember()) {
         panel.read_history();
+    } else if panel.is_global() {
+        panel.default_tab();
     }
     effect(move || {
         if lifecycle() == Lifecycle::Background {
@@ -153,7 +158,9 @@ fn page(shell: Shell, scope: Scope, initial: String, sidebar: Option<PageRail>) 
         true
     });
     on_host_event("giligili.key", move |e| {
-        if let Some(key) = e.as_str() {
+        if !panel.recording_open.get_untracked()
+            && let Some(key) = e.as_str()
+        {
             panel.key(key)
         }
     });
@@ -199,13 +206,31 @@ impl Search {
             .search_auto_focus(self.shell.fullscreen_input)
     }
 
+    fn default_tab(self) {
+        if self.shell.family == UiFamily::Phone
+            && self.focused.get_untracked() == Item::Field
+            && self.words.tab.get_untracked() == Tab::History
+            && let Some(tab) = [Tab::Hot, Tab::Discovery]
+                .into_iter()
+                .find(|t| self.visible(*t))
+        {
+            self.words.tab.set(tab);
+            self.request_words(tab);
+        }
+    }
+
     fn read_history(self) {
         self.shell.load(
             self.read,
             Priority::Interactive,
             catalog::search_history,
             move |result| match result {
-                Ok(terms) => self.history.set(terms),
+                Ok(terms) => {
+                    if terms.is_empty() {
+                        self.default_tab();
+                    }
+                    self.history.set(terms);
+                }
                 Err(_) => self.error.set("暂时无法读取搜索记录".into()),
             },
         );
@@ -316,6 +341,10 @@ impl Search {
             _ => term,
         };
         let (mut request, finish) = match self.scope {
+            Scope::Within(Area::Live, _) if mobile_client::live::room_input(term).is_none() => {
+                self.error.set("请输入有效的直播间号或直播链接".into());
+                return;
+            }
             Scope::Within(_, finish) => {
                 self.input.blur();
                 dismiss_keyboard();
@@ -486,6 +515,7 @@ impl Search {
         let ctx = self.shell.ui_ctx;
         let auto_focus = self.auto_focus();
         let (limit, placeholder) = match self.scope {
+            Scope::Within(Area::Live, _) => (2048, "直播间号或直播链接"),
             Scope::Within(Area::Topics, _) => (64u32, "搜索话题"),
             Scope::Within(Area::Creator, _) => (80, "搜索当前栏目"),
             Scope::Within(Area::Library, _) => (128, "搜索此列表"),
@@ -496,6 +526,21 @@ impl Search {
             let p = ctx.get();
             ControlScale::for_distance(p.distance).button
         };
+        let phone = self.is_global() && self.shell.family == UiFamily::Phone;
+        let field = if phone {
+            crate::kit::search::search_input(ctx, placeholder, limit).px(px(7.))
+        } else {
+            search_field(ctx, placeholder, limit, move || self.active(Item::Field))
+        }
+        .placeholder(move || self.placeholder(placeholder))
+        .element_ref(&self.input)
+        .test_id("search-input")
+        .auto_focus(auto_focus)
+        .disabled(move || self.confirm.get() || self.pending.get())
+        .value(move || self.term.get())
+        .on_focus(move || self.focused.set(Item::Field))
+        .on_change(move |s: &str| self.edit(s))
+        .on_submit(move |s: &str| self.submit(s));
         let panel = view()
             .child(
                 view()
@@ -515,47 +560,85 @@ impl Search {
                             self.back();
                         },
                     ))
+                    .child(if phone {
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .pl(px(10.))
+                            .rounded(px(9.))
+                            .bg(tokens::CHROME)
+                            .border_1()
+                            .border_color(move || {
+                                if self.active(Item::Field) {
+                                    tokens::FOCUS_RING.rgba()
+                                } else {
+                                    tokens::hairline()
+                                }
+                            })
+                            .child(icon(SEARCH, 17., || tokens::MUTED.rgba()))
+                            .child(field)
+                            .child(when(
+                                move || self.term.with(|s| !s.is_empty()),
+                                move || {
+                                    icon_button(
+                                        ctx,
+                                        CLOSE,
+                                        "清除输入",
+                                        || false,
+                                        || false,
+                                        move || {
+                                            if !self.pending.get_untracked() {
+                                                self.edit("");
+                                                self.input.focus();
+                                            }
+                                        },
+                                    )
+                                    .test_id("search-clear")
+                                },
+                            ))
+                    } else {
+                        view().flex_row().flex_1().min_w_0().child(field)
+                    })
                     .child(
-                        search_field(ctx, placeholder, limit, move || self.active(Item::Field))
-                            .placeholder(move || self.placeholder(placeholder))
-                            .element_ref(&self.input)
-                            .test_id("search-input")
-                            .auto_focus(auto_focus)
-                            .disabled(move || self.confirm.get() || self.pending.get())
-                            .value(move || self.term.get())
-                            .on_focus(move || self.focused.set(Item::Field))
-                            .on_change(move |s: &str| self.edit(s))
-                            .on_submit(move |s: &str| self.submit(s)),
-                    )
-                    .child(
-                        icon_button(
-                            ctx,
-                            SEARCH,
-                            "开始搜索",
-                            move || self.active(Item::Submit),
-                            || false,
-                            move || {
-                                self.shell.note_touch_input();
-                                self.activate(Item::Submit);
-                            },
-                        )
-                        .test_id("search-submit"),
-                    )
-                    .children(
-                        (self.shell.family == UiFamily::Phone && self.is_global()).then(|| {
+                        if phone {
                             crate::kit::controls::pill_button(
                                 ctx,
                                 None,
-                                "话题",
-                                move || self.active(Item::Topics),
+                                "搜索",
+                                move || self.active(Item::Submit),
                                 || false,
                                 move || {
                                     self.shell.note_touch_input();
-                                    self.activate(Item::Topics)
+                                    self.activate(Item::Submit)
                                 },
                             )
-                            .test_id("search-topics")
-                        }),
+                            .px(px(6.))
+                            .h_full()
+                        } else {
+                            icon_button(
+                                ctx,
+                                if matches!(self.scope, Scope::Within(Area::Live, _)) {
+                                    BROADCAST
+                                } else {
+                                    SEARCH
+                                },
+                                if matches!(self.scope, Scope::Within(Area::Live, _)) {
+                                    "打开直播间"
+                                } else {
+                                    "开始搜索"
+                                },
+                                move || self.active(Item::Submit),
+                                || false,
+                                move || {
+                                    self.shell.note_touch_input();
+                                    self.activate(Item::Submit);
+                                },
+                            )
+                        }
+                        .test_id("search-submit"),
                     ),
             )
             .child(when(
@@ -582,6 +665,17 @@ impl Search {
                     .child(when(move || self.is_global(), move || self.tabs()))
                     .child(self.words_content(count)),
             );
+        if phone {
+            return panel
+                .absolute()
+                .inset_0()
+                .bg(tokens::BG)
+                .gap(px(6.))
+                .pt(move || px(ctx.get().overscan_padding().top + 6.))
+                .pb(move || px(ctx.get().overscan_padding().bottom.max(keyboard_height().0)))
+                .pl(move || px(ctx.get().overscan_padding().left + 6.))
+                .pr(move || px(ctx.get().overscan_padding().right + 6.));
+        }
         search_surface(
             ctx,
             move || self.is_global().then(count),

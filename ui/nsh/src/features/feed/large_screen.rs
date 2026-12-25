@@ -78,7 +78,9 @@ impl Browser {
                                                         });
                                                     }
                                                     self.grid_with_header(
-                                                        route.with(social::directory),
+                                                        route.with(social::directory)
+                                                            || (ctx.get().is_tablet()
+                                                                && route.with(filters::users)),
                                                         route.with(social::posts),
                                                         header.get(),
                                                     )
@@ -103,8 +105,8 @@ impl Browser {
                 move || favorites() && !wide() && self.favorites.expanded.get(),
                 move || self.favorites.view(self),
             ));
-        chrome::workspace(self.workspace_toolbar(), self.browse_rail(), content)
-            .test_id("large-workspace")
+        let toolbar = self.workspace_toolbar();
+        chrome::workspace(toolbar, self.browse_rail(), content).test_id("large-workspace")
     }
 
     fn history_arrow(self, forward: bool) -> View {
@@ -134,6 +136,9 @@ impl Browser {
             let page = route.get();
             let library = self.mine_primary(&page).is_some() && !self.history.editing.get();
             untracked(|| match page {
+                Browse::Live(..) if ctx.get_untracked().is_tablet() => {
+                    channels::large_toolbar(self).into_element()
+                }
                 _ if page.tab().and_then(Primary::channel).is_some() => {
                     channels::large_toolbar(self).into_element()
                 }
@@ -183,6 +188,9 @@ impl Browser {
                         .test_id("social-topics")
                         .label("话题广场")
                         .tooltip(crate::kit::controls::icon_hint("话题广场")),
+                        Browse::Live(..) if ctx.get().is_tablet() => {
+                            self.tool_icon(SEARCH_TOOL, BROADCAST, "打开直播间", "live-open")
+                        }
                         Browse::Live(..) => {
                             self.tool_icon(SEARCH_TOOL, FILTER, "直播分区", "areas-open")
                         }

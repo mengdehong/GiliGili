@@ -81,7 +81,8 @@ fn disabling_search_modules_skips_their_controls_and_keeps_playback_history() ->
     );
     key(&mut ui, "back")?;
     ui.press("id:search-open")?;
-    ui.wait_for("id:search-recent")?;
+    ui.wait_for("id:search-input")?;
+    assert!(ui.screen().id("id:search-recent").is_err());
     for id in [
         "id:search-hot",
         "id:search-discovery",
@@ -93,7 +94,8 @@ fn disabling_search_modules_skips_their_controls_and_keeps_playback_history() ->
     ui.submit("id:search-input")?;
     ui.wait_for("id:search-categories")?;
     ui.press("id:search-open")?;
-    ui.wait_for("id:search-recent")?;
+    ui.wait_for("id:search-input")?;
+    assert!(ui.screen().id("id:search-recent").is_err());
     assert!(ui.screen().id("id:clear-searches").is_err());
     Ok(())
 }

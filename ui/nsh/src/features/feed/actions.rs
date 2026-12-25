@@ -71,6 +71,10 @@ pub(super) fn page(b: Browser, index: usize) -> View {
     let Some((source, card)) = item.and_then(|c| Some((c.clone(), c.preview()?))) else {
         return playlist::page(b, Some(index));
     };
+    card_menu(b, source, card)
+}
+
+pub(super) fn card_menu(b: Browser, source: Rc<Card>, card: VideoCard) -> View {
     let panel = Menu {
         owner: Owner::current(),
         browser: b,
@@ -167,7 +171,12 @@ impl Menu {
                 Choice::new("进入 UP 主空间", card.owner, false),
             ));
         }
-        rows.push((Action::Queue, Choice::new("播放列表", "", false)));
+        if !matches!(
+            self.browser.sheet.get_untracked(),
+            Some(Sheet::MineCard(..))
+        ) {
+            rows.push((Action::Queue, Choice::new("播放列表", "", false)));
+        }
         if card.owner_id.is_some() && self.browser.route.with_untracked(Browse::filters_creators) {
             rows.push((Action::Hide, Choice::new("屏蔽这位 UP 主", "仅本机", false)));
         }

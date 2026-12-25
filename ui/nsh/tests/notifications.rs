@@ -28,7 +28,12 @@ fn notifications_keep_the_rail_and_return_from_account_management() -> Result<()
         width: px(390.),
         height: px(720.),
     })?;
-    for i in 1..4 {
+    assert!(
+        ui.screen()
+            .accessibility_state("id:notifications-inbox")?
+            .selected
+    );
+    for i in 0..4 {
         key(&mut ui, "right")?;
         ui.wait_for("id:notifications-login")?;
         assert!(

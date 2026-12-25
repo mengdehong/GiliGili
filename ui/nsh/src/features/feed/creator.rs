@@ -6,12 +6,16 @@ use crate::{
     picker::{Choice, Picker},
     tokens::{self, ControlScale, TypeScale},
 };
+use app_core::space::content::{ContentKind, SpaceTab, Tab as SpaceSection};
 use mobile_client::creator::{self, Location, Query, Shelf};
 
 #[derive(Default, Clone, PartialEq, Eq)]
 struct Profile {
+    tabs: Vec<Section>,
     name: String,
     avatar: Option<String>,
+    banner: Option<String>,
+    level: Option<u8>,
     subtitle: String,
     room: Option<NonZeroU64>,
 }
@@ -34,11 +38,91 @@ const SHELVES: [Shelf; 8] = [
     Shelf::Series,
 ];
 
-fn selected(shelf: Shelf) -> usize {
-    SHELVES
-        .iter()
-        .position(|s| *s == shelf.parent())
-        .unwrap_or(0)
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Section {
+    tab: Option<SpaceTab>,
+    shelves: Vec<Shelf>,
+}
+
+fn sections(tabs: &[SpaceSection]) -> Vec<Section> {
+    tabs.iter()
+        .filter_map(|tab| {
+            let shelves = match tab.kind {
+                SpaceTab::Home => vec![Shelf::Overview],
+                SpaceTab::Dynamics => vec![Shelf::Posts, Shelf::PostVideos, Shelf::PostPictures],
+                SpaceTab::Uploads => mine::space::uploads(&tab.sections),
+                SpaceTab::Favorites => tab
+                    .sections
+                    .iter()
+                    .filter_map(|s| match s {
+                        ContentKind::Favorites => Some(Shelf::Favorites),
+                        ContentKind::FavoriteSubscriptions => Some(Shelf::Subscriptions),
+                        _ => None,
+                    })
+                    .collect(),
+                SpaceTab::Bangumi => vec![Shelf::Series],
+                SpaceTab::Courses => vec![Shelf::Courses],
+            };
+            (!shelves.is_empty()).then_some(Section {
+                tab: Some(tab.kind),
+                shelves,
+            })
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct Tabs {
+    items: Vec<(Shelf, &'static str, bool)>,
+    current: usize,
+    primary: usize,
+}
+
+impl Tabs {
+    fn new(sections: &[Section], shelf: Shelf) -> Self {
+        let shelf = shelf.parent();
+        if sections.is_empty() {
+            let items = SHELVES
+                .iter()
+                .map(|&kind| (kind, kind.label(), kind == shelf))
+                .collect();
+            let current = SHELVES.iter().position(|&s| s == shelf).unwrap_or(0);
+            return Self {
+                items,
+                current,
+                primary: SHELVES.len(),
+            };
+        }
+        let mut tabs = Self {
+            primary: sections.len(),
+            ..Default::default()
+        };
+        for (i, section) in sections.iter().enumerate() {
+            let active = section.shelves.contains(&shelf);
+            if active {
+                tabs.current = i;
+            }
+            tabs.items.push((
+                section.shelves[0],
+                section.tab.map_or("粉丝勋章", SpaceTab::label),
+                active,
+            ));
+        }
+        if let Some(section) = sections
+            .iter()
+            .find(|s| s.shelves.contains(&shelf) && s.shelves.len() > 1)
+        {
+            for &kind in &section.shelves {
+                let label = match kind {
+                    Shelf::Posts => "全部",
+                    Shelf::Collections => "合集与列表",
+                    _ => kind.label(),
+                };
+                tabs.items.push((kind, label, kind == shelf));
+            }
+        }
+        tabs
+    }
 }
 
 impl Header {
@@ -53,6 +137,15 @@ impl Header {
         self.request.cancel();
         self.owner.replace(None);
         self.data.set(Profile::default());
+    }
+
+    pub(super) fn title(self, uid: NonZeroU64) -> String {
+        let name = self.data.with_untracked(|p| p.name.clone());
+        if self.owner.get() == Some(uid) && !name.is_empty() {
+            name
+        } else {
+            uid.to_string()
+        }
     }
 
     pub(super) fn room(self) -> Option<NonZeroU64> {
@@ -71,45 +164,296 @@ impl Header {
             Priority::Interactive,
             move |app| creator::profile(app, uid),
             move |result| match result {
-                Ok(profile) => {
-                    let avatar = profile
-                        .avatar
-                        .as_deref()
-                        .and_then(|url| mobile_client::rich::thumbnail(url, 160));
-                    let name = profile.name;
-                    let room = profile
-                        .live
-                        .filter(|room| room.online)
-                        .map(|room| room.room);
-                    let subtitle = [
-                        profile.followers.map(|n| format!("{} 粉丝", number(n))),
-                        profile.following.map(|n| format!("{} 关注", number(n))),
-                        (!profile.description.trim().is_empty()).then_some(profile.description),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join("   ·   ");
-                    self.data.set(Profile {
-                        name,
-                        avatar,
-                        subtitle,
-                        room,
-                    });
-                }
-                Err(e) => {
-                    log::warn!("creator profile unavailable ({})", e.diagnostic());
-                    self.data.set(Profile {
-                        name: "UP 主空间".into(),
-                        subtitle: "资料暂时无法加载".into(),
-                        ..Default::default()
-                    });
+                Ok(profile) => self.apply(&profile),
+                Err(e) => self.failed(&e),
+            },
+        );
+    }
+
+    fn failed(self, e: &RequestError) {
+        log::warn!("creator profile unavailable ({})", e.diagnostic());
+        self.data.set(Profile {
+            name: "UP 主空间".into(),
+            subtitle: "资料暂时无法加载".into(),
+            ..Default::default()
+        });
+    }
+
+    fn apply(self, profile: &creator::Profile) {
+        let avatar = profile
+            .avatar
+            .as_deref()
+            .and_then(|url| mobile_client::rich::thumbnail(url, 160));
+        let name = profile.name.clone();
+        let room = profile
+            .live
+            .as_ref()
+            .filter(|room| room.online)
+            .map(|room| room.room);
+        let subtitle = [
+            profile.followers.map(|n| format!("{} 粉丝", number(n))),
+            profile.following.map(|n| format!("{} 关注", number(n))),
+            (!profile.description.trim().is_empty()).then(|| profile.description.clone()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("   ·   ");
+        let mut tabs = sections(&profile.tabs);
+        if tabs.is_empty() {
+            tabs.push(Section {
+                tab: Some(SpaceTab::Home),
+                shelves: vec![Shelf::Overview],
+            });
+        }
+        if profile.medals_visible {
+            tabs.push(Section {
+                tab: None,
+                shelves: vec![Shelf::Medals],
+            });
+        }
+        self.data.set(Profile {
+            tabs,
+            name,
+            banner: profile.banner.as_deref().and_then(catalog::image_source),
+            level: profile.level,
+            avatar,
+            subtitle,
+            room,
+        });
+    }
+
+    pub(super) fn enter(self, b: Browser, mut q: Query, mode: Load) {
+        let uid = q.at.uid;
+        self.request.cancel();
+        if self.owner.replace(Some(uid)) != Some(uid) {
+            self.data.set(Profile::default());
+        }
+        b.error.set(None);
+        b.retry.replace(Load::Refresh);
+        b.loading.set(true);
+        b.refreshing
+            .set(mode == Load::Refresh && b.count.get_untracked() > 0);
+        b.shell.load(
+            b.request,
+            Priority::Interactive,
+            move |app| creator::profile(app, uid),
+            move |result| {
+                let profile = match result {
+                    Ok(profile) => {
+                        self.apply(&profile);
+                        if q.at.shelf == Shelf::Start {
+                            q.at.shelf = self.data.with_untracked(|p| {
+                                p.tabs
+                                    .iter()
+                                    .find(|t| t.tab.is_some() && t.tab == profile.default_tab)
+                                    .or_else(|| p.tabs.first())
+                                    .map_or(Shelf::Videos, |t| t.shelves[0])
+                            });
+                        }
+                        Some(profile)
+                    }
+                    Err(e) => {
+                        self.failed(&e);
+                        if q.at.shelf == Shelf::Overview {
+                            b.error.set(Some(describe(&e)));
+                            b.refreshing.set(false);
+                            b.loading.set(false);
+                            return;
+                        }
+                        q.at.shelf = Shelf::Videos;
+                        None
+                    }
+                };
+                let shelf = q.at.shelf;
+                b.route.set(Browse::Creator(q));
+                if let Some(profile) = profile
+                    && shelf == Shelf::Overview
+                {
+                    b.display(creator::overview(profile).into(), mode);
+                    b.refreshing.set(false);
+                    b.loading.set(false);
+                } else {
+                    b.fetch(Load::Open);
                 }
             },
         );
     }
 
+    fn tabs(self, b: Browser, shelf: Shelf) -> Tabs {
+        self.data.with_untracked(|p| {
+            Tabs::new(
+                if b.shell.policy_untracked().is_tablet() {
+                    &p.tabs
+                } else {
+                    &[]
+                },
+                shelf,
+            )
+        })
+    }
+
+    pub(super) fn swipe(self, b: Browser, shelf: Shelf, swipe: Swipe) {
+        let index = if b.shell.family == UiFamily::LargeScreen {
+            let tabs = self.tabs(b, shelf);
+            let items = &tabs.items[..tabs.primary];
+            swipe.index(items, items[tabs.current])
+        } else {
+            swipe.index(&Shelf::MAIN, shelf.parent())
+        };
+        if let Some(i) = index {
+            self.activate(b, i);
+        }
+    }
+
+    fn tablet(self, browser: Browser) -> View {
+        let ctx = browser.shell.ui_ctx;
+        let bar = crate::kit::navigation::SectionBar::new(browser.shell);
+        let margin = move || ctx.get().grid_margin();
+        view()
+            .w_full()
+            .flex_none()
+            .test_id("creator-section")
+            .child(
+                view()
+                    .px(move || px(margin()))
+                    .pt(px(12.))
+                    .child(dynamic(move || {
+                        let Browse::Creator(q) = browser.route.get() else {
+                            return None;
+                        };
+                        let profile = self.data.get();
+                        let uid = q.at.uid;
+                        let white = tokens::player::INK;
+                        let name = if profile.name.is_empty() {
+                            "正在加载资料…".into()
+                        } else {
+                            profile.name
+                        };
+                        let row = view()
+                            .flex_row()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(12.))
+                            .child(crate::kit::media::avatar(profile.avatar.as_deref(), 56.))
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(4.))
+                                    .child(
+                                        label(name, 17., white)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .test_id("creator-name"),
+                                    )
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .child(label(format!("UID {uid}"), 12., white))
+                                            .child(profile.level.map(|level| {
+                                                label(format!("Lv.{level}"), 12., white)
+                                            })),
+                                    ),
+                            );
+                        let metrics = view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.))
+                            .rounded(px(6.))
+                            .bg(tokens::CHROME)
+                            .child(browser.follows.button(browser, uid))
+                            .child(profile.room.map(|room| {
+                                crate::kit::controls::pill_button(
+                                    ctx,
+                                    Some(LIVE),
+                                    "直播中",
+                                    move || {
+                                        browser.focused(Focus::Filter(
+                                            self.tabs(browser, q.at.shelf).items.len()
+                                                + usize::from(q.at.shelf.playable()),
+                                        ))
+                                    },
+                                    || false,
+                                    move || browser.open(Target::Live(room)),
+                                )
+                            }))
+                            .child(
+                                (browser.shell.clipboard || browser.shell.secure_storage).then(
+                                    || {
+                                        crate::kit::controls::icon_button(
+                                            ctx,
+                                            MORE_HORIZ,
+                                            "空间操作",
+                                            || false,
+                                            || false,
+                                            move || {
+                                                browser.shell.note_touch_input();
+                                                browser.sheet.set(Some(Sheet::Space));
+                                            },
+                                        )
+                                        .test_id("creator-actions")
+                                    },
+                                ),
+                            );
+                        Some(mine::space::profile_banner(
+                            ctx,
+                            profile.banner,
+                            row,
+                            metrics,
+                        ))
+                    })),
+            )
+            .child(when(
+                move || {
+                    self.data.with(|p| !p.subtitle.is_empty()) && ctx.get().content_height() > 460.
+                },
+                move || {
+                    label(
+                        move || self.data.with(|p| p.subtitle.clone()),
+                        13.,
+                        tokens::MUTED,
+                    )
+                    .px(move || px(margin()))
+                    .pt(px(6.))
+                },
+            ))
+            .child(bar.view(
+                margin,
+                dynamic(move || {
+                    let Browse::Creator(q) = browser.route.get() else {
+                        return view();
+                    };
+                    let tabs = self.data.with(|p| Tabs::new(&p.tabs, q.at.shelf));
+                    let mut line = bar.line();
+                    for (i, &(_, label, active)) in tabs.items.iter().enumerate() {
+                        if i == tabs.primary {
+                            line = line.child(view().flex_1().min_w(px(12.)));
+                        }
+                        line = line.child(bar.tab(
+                            &format!("space-tab-{i}"),
+                            label,
+                            active,
+                            move || browser.focused(Focus::Filter(i)),
+                            move || self.activate(browser, i),
+                        ));
+                    }
+                    if q.at.shelf.playable() && browser.count.get() > 0 {
+                        if tabs.primary == tabs.items.len() {
+                            line = line.child(view().flex_1());
+                        }
+                        line = line.child(playlist::button(browser, tabs.items.len()));
+                    }
+                    line
+                }),
+            ))
+    }
+
     pub(super) fn view(self, browser: Browser) -> View {
+        if browser.shell.policy_untracked().is_tablet() {
+            return self.tablet(browser);
+        }
         let ctx = browser.shell.ui_ctx;
         let shelf = move || {
             browser.route.with(|route| match route {
@@ -266,11 +610,12 @@ impl Header {
             })
     }
 
-    pub(super) fn controls(self, shelf: Shelf, family: UiFamily) -> (usize, usize) {
-        if family == UiFamily::LargeScreen {
+    pub(super) fn controls(self, b: Browser, shelf: Shelf) -> (usize, usize) {
+        if b.shell.family == UiFamily::LargeScreen {
+            let tabs = self.tabs(b, shelf);
             return (
-                selected(shelf),
-                SHELVES.len() - 1
+                tabs.current,
+                tabs.items.len() - 1
                     + usize::from(shelf.playable())
                     + usize::from(self.room().is_some()),
             );
@@ -286,9 +631,10 @@ impl Header {
             return;
         };
         if b.shell.family == UiFamily::LargeScreen {
-            if let Some(shelf) = SHELVES.get(index) {
-                b.change_shelf(*shelf);
-            } else if index == SHELVES.len() && query.at.shelf.playable() {
+            let tabs = self.tabs(b, query.at.shelf);
+            if let Some(&(shelf, _, _)) = tabs.items.get(index) {
+                b.change_shelf(shelf);
+            } else if index == tabs.items.len() && query.at.shelf.playable() {
                 b.offer_queue(None);
             } else if let Some(room) = self.room() {
                 b.open(Target::Live(room));
@@ -305,10 +651,6 @@ impl Header {
             b.open(Target::Live(room));
         }
     }
-}
-
-pub(super) fn shelves() -> &'static [Shelf] {
-    &SHELVES
 }
 
 pub(super) fn searchable(route: &Browse) -> bool {
@@ -361,7 +703,7 @@ impl Browser {
             }
         }
         let focus = Focus::Filter(if self.shell.family == UiFamily::LargeScreen {
-            selected(shelf)
+            self.creator.tabs(self, shelf).current
         } else {
             shelf.index()
         });
@@ -383,6 +725,52 @@ impl Browser {
 }
 
 pub(super) fn more(b: Browser) -> View {
+    if b.shell.policy_untracked().is_tablet()
+        && let Browse::Creator(q) = b.route.get_untracked()
+    {
+        let uid = q.at.uid;
+        let picker = Picker::for_shell(b.shell);
+        let can_chat = b.shell.secure_storage && b.main_uid() != Some(uid);
+        let mut items = if b.shell.clipboard {
+            vec![
+                Choice::new("分享主页", "复制链接", false),
+                Choice::new("复制 UID", uid.to_string(), false),
+            ]
+        } else {
+            Vec::new()
+        };
+        let chat_index = items.len();
+        if can_chat {
+            items.push(Choice::new("发私信", "", false));
+        }
+        picker.set("空间操作", items, None);
+        let close = move || b.sheet.set(None);
+        let choose = move |index| {
+            if index == chat_index && can_chat {
+                b.sheet.set(Some(Sheet::Chat(uid)));
+                return;
+            }
+            close();
+            mine::space::copy(
+                b,
+                if index == 0 {
+                    app_core::links::LinkTarget::user_home(uid).into()
+                } else {
+                    uid.to_string()
+                },
+            );
+        };
+        on_back_press(move || {
+            close();
+            true
+        });
+        on_host_event("giligili.key", move |event| {
+            if let Some(key) = event.as_str() {
+                picker.key(key, close, choose)
+            }
+        });
+        return picker.view(close, choose);
+    }
     let current = b.route.with_untracked(|r| {
         if let Browse::Creator(q) = r {
             q.at.shelf.parent()
@@ -428,4 +816,36 @@ pub(super) fn more(b: Browser) -> View {
         }
     });
     picker.view(close, choose)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_space_tabs_follow_the_profile_and_scope_filters_to_the_selected_tab() {
+        let input = |kind, sections| SpaceSection {
+            kind,
+            sections,
+            collections: Vec::new(),
+        };
+        let sections = sections(&[
+            input(SpaceTab::Home, vec![]),
+            input(SpaceTab::Dynamics, vec![ContentKind::Dynamics]),
+            input(
+                SpaceTab::Uploads,
+                vec![ContentKind::Articles, ContentKind::Videos],
+            ),
+            input(SpaceTab::Favorites, vec![]),
+        ]);
+        let posts = Tabs::new(&sections, Shelf::PostPictures);
+        assert_eq!(posts.primary, 3);
+        assert_eq!(posts.current, 1);
+        assert_eq!(posts.items[2], (Shelf::Uploads, "投稿", false));
+        assert_eq!(posts.items[5], (Shelf::PostPictures, "图文", true));
+        let uploads = Tabs::new(&sections, Shelf::Videos);
+        assert_eq!(uploads.current, 2);
+        assert_eq!(uploads.items[4], (Shelf::Videos, "视频", true));
+        assert_eq!(Tabs::new(&sections, Shelf::Overview).items.len(), 3);
+    }
 }

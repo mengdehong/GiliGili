@@ -64,10 +64,17 @@ impl Browser {
                     Focus::Filter(i) => Some(i),
                     _ => None,
                 },
-                move |i| {
-                    self.shell.note_touch_input();
-                    activate(self, i);
-                },
+                self.grid_tab_press(
+                    move || {
+                        self.route.with_untracked(|route| match route {
+                            Browse::Social(q) if matches!(q.stream, Stream::Timeline(_)) => {
+                                controls(self, q).0
+                            }
+                            _ => usize::MAX,
+                        })
+                    },
+                    move |i| activate(self, i),
+                ),
             ))
     }
     pub(in crate::features::feed) fn large_social_header(self) -> View {

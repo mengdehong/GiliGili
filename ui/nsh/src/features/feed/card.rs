@@ -13,6 +13,16 @@ impl Browser {
             let index = at.index();
             self.rows.with(|r| r.items.get(index).cloned())
         };
+        if directory
+            && self.shell.policy_untracked().is_tablet()
+            && self.route.with_untracked(filters::users)
+        {
+            return view().child(dynamic(move || {
+                let card = read()?;
+                let row = filters::user_card(self, card, focused, move || self.show(at.index()));
+                Some(row.bind_test_id(move || format!("video-card-{}", at.index())))
+            }));
+        }
         if directory {
             return social::tile(self, at, read, focused);
         }
@@ -36,6 +46,25 @@ impl Browser {
             let (width, portrait) = cover_size.get();
             let cover = catalog::cover_url(card.cover.as_deref(), width, portrait);
             let mut item = video_item(&card, cover);
+            if ctx.get().is_tablet() && self.route.with(library::history) {
+                item.history = true;
+                if self.history.list_mode.get() {
+                    let date = item.badge.take();
+                    let progress = ui_model::format::history_duration(item.duration, item.progress);
+                    item.owner = [Some(item.owner), date, progress]
+                        .into_iter()
+                        .flatten()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                }
+                if item.progress == Some(app_core::list::Progress::Completed) {
+                    item.badge = Some(
+                        item.badge
+                            .map_or_else(|| "已看完".into(), |date| format!("已看完 · {date}")),
+                    );
+                }
+            }
             if self.shell.family == UiFamily::LargeScreen
                 && let Some(tab @ (Home::Anime | Home::Film)) = self.route.with(Browse::tab)
             {
@@ -85,9 +114,12 @@ impl Browser {
             metrics: computed(move || geo.get().metrics),
         };
         let list_mode = move || {
-            self.route
-                .with(|r| library::favorites::active(ctx.get(), r))
-                && self.favorites.list_mode.get()
+            self.route.with(|r| {
+                (library::favorites::active(ctx.get(), r) && self.favorites.list_mode.get())
+                    || (ctx.get().is_tablet()
+                        && library::history(r)
+                        && self.history.list_mode.get())
+            })
         };
         let card = view().w_full().child(
             when(list_mode, move || {
@@ -110,6 +142,7 @@ impl Browser {
                         self.show(at.index())
                     },
                 )
+                .bind_test_id(move || format!("video-card-{}", at.index()))
                 .on_long_press(move || self.options(at.index()))
             })
             .otherwise(move || {

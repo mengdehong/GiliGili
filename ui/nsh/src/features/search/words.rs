@@ -100,7 +100,7 @@ impl Search {
         }
     }
 
-    fn request_words(self, tab: Tab) {
+    pub(super) fn request_words(self, tab: Tab) {
         let words = self.words;
         words.request.cancel();
         words.loading.set(false);
@@ -188,7 +188,9 @@ impl Search {
             .child(
                 text(move || {
                     if !self.is_global() {
-                        if matches!(self.scope, Scope::Within(Area::Topics, _)) {
+                        if matches!(self.scope, Scope::Within(Area::Live, _)) {
+                            "打开直播间".into()
+                        } else if matches!(self.scope, Scope::Within(Area::Topics, _)) {
                             "留空返回话题广场。本机不保存搜索记录。".into()
                         } else {
                             "留空查看全部。列表内搜索不保存记录。".into()
@@ -233,6 +235,16 @@ impl Search {
                 } else {
                     tab.title()
                 })
+            }))
+            .child((self.shell.family == UiFamily::Phone).then(|| {
+                crate::kit::tabs::fixed_tab(
+                    self.shell,
+                    "话题",
+                    || false,
+                    move || self.active(Item::Topics),
+                    move || self.activate(Item::Topics),
+                )
+                .test_id("search-topics")
             }))
             .child(when(
                 move || current.get() == Tab::History && self.history.with(|v| !v.is_empty()),

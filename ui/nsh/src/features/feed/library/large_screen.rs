@@ -3,6 +3,9 @@ enum Item {
     Visit(String, &'static str, bool, Browse),
     Folder(String),
     Queue,
+    Layout,
+    Account,
+    Clear,
 }
 
 const SECTIONS: [usize; 4] = [0, 1, 2, 4];
@@ -95,6 +98,17 @@ fn items(b: Browser, route: &Browse, queue: bool) -> Vec<Item> {
             }
         }
     }
+    if b.shell.policy_untracked().is_tablet() && history(route) {
+        if queue {
+            rows.push(Item::Layout);
+        }
+        if b.shell.secure_storage {
+            rows.push(Item::Account);
+        }
+        if matches!(route,Browse::History(s) if s.is_empty()) && queue {
+            rows.push(Item::Clear);
+        }
+    }
     if queue {
         rows.push(Item::Queue);
     }
@@ -120,6 +134,21 @@ pub(super) fn activate(b: Browser, index: usize) {
             Item::Visit(id, _, selected, next) if !selected || id == "watch-later-0" => b.go(next),
             Item::Folder(_) => b.sheet.set(Some(Sheet::Library)),
             Item::Queue => b.offer_queue(None),
+            Item::Account => b.sheet.set(Some(Sheet::AccountFor(
+                app_core::accounts::Purpose::History,
+            ))),
+            Item::Clear => b.history.ask(None),
+            Item::Layout => {
+                let first = b.visible.get().map_or(0, |(first, _)| first);
+                b.history.list_mode.update(|list| *list = !*list);
+                b.restore.start(async move {
+                    next_frame().await;
+                    if first < b.count.get_untracked() {
+                        b.list
+                            .scroll_to_index(first as u32, Percentage(0.), px(0.), false);
+                    }
+                });
+            }
             _ => {}
         }
     }
@@ -128,18 +157,74 @@ pub(super) fn activate(b: Browser, index: usize) {
 pub(in crate::features::feed) fn large_bar(b: Browser) -> View {
     let bar = crate::kit::navigation::SectionBar::new(b.shell);
     bar.view(
-        move || b.geometry.get().margin + TileMetrics::INSET,
+        move || {
+            if b.shell.policy().is_tablet() && b.route.with(history) {
+                b.shell.policy().grid_margin()
+            } else {
+                b.geometry.get().margin + TileMetrics::INSET
+            }
+        },
         dynamic(move || {
             let entries = items(
                 b,
                 &b.route.get(),
                 b.count.get() > 0 && !b.history.editing.get(),
             );
-            let mut line = view().flex_row().items_center().gap(px(3.));
+            let mut line = bar.line();
             for (i, item) in entries.into_iter().enumerate() {
                 let focused = move || b.focused(Focus::Filter(i));
                 match item {
                     Item::Queue => line = line.child(playlist::button(b, i)),
+                    Item::Layout => {
+                        let list = b.history.list_mode.get();
+                        line = line.child(view().flex_1()).child(
+                            crate::kit::controls::sized_icon_button(
+                                b.shell.ui_ctx,
+                                if list { MEDIA_IMAGE } else { LIST },
+                                if list { "网格视图" } else { "列表视图" },
+                                36.,
+                                focused,
+                                || false,
+                                move || {
+                                    b.shell.note_touch_input();
+                                    select(b, i);
+                                },
+                            )
+                            .test_id("history-layout"),
+                        );
+                    }
+                    Item::Account => {
+                        line = line.child(
+                            crate::kit::controls::pill_button(
+                                b.shell.ui_ctx,
+                                None,
+                                "切换同步账号",
+                                focused,
+                                || false,
+                                move || {
+                                    b.shell.note_touch_input();
+                                    select(b, i);
+                                },
+                            )
+                            .test_id("history-account"),
+                        );
+                    }
+                    Item::Clear => {
+                        line = line.child(
+                            crate::kit::controls::pill_button(
+                                b.shell.ui_ctx,
+                                None,
+                                "清空",
+                                focused,
+                                || false,
+                                move || {
+                                    b.shell.note_touch_input();
+                                    select(b, i);
+                                },
+                            )
+                            .test_id("history-clear-all"),
+                        );
+                    }
                     Item::Folder(title) => {
                         line = line.child(
                             crate::kit::controls::pill_button(

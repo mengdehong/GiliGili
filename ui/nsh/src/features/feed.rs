@@ -24,6 +24,7 @@ mod travel;
 use navigation::Chrome;
 pub(super) use navigation::PageRail;
 mod playlist;
+mod relations;
 mod social;
 mod social_card;
 
@@ -66,18 +67,22 @@ enum Sheet {
     FavoriteNote(usize),
     FavoriteBatch,
     Space,
+    Unfollow(std::num::NonZeroU64),
     Social,
     Find,
     Channels(channels::Directory),
     Section(usize),
     Playlist(Option<usize>),
     Card(usize),
+    MineCard(mine::Rail, usize),
     Shortcuts,
     Filters(Option<usize>),
     Areas,
     Downloads,
     Account,
+    AccountFor(app_core::accounts::Purpose),
     Notifications,
+    Chat(std::num::NonZeroU64),
     Settings,
     Feed,
     Recording,
@@ -102,6 +107,7 @@ enum Focus {
 
 #[derive(Clone, Default)]
 struct Rows {
+    bios: mobile_client::search::Bios,
     favorite_ids: mobile_client::library::ResourceIds,
     issue: Option<app_core::feed::WeeklyIssue>,
     order: Option<mobile_client::social::Order>,
@@ -356,6 +362,7 @@ pub(in crate::features) struct Browser {
     creator: creator::Header,
     space: mine::space::Space,
     social: social::Header,
+    follows: relations::Follows,
     following: following::Following,
     anime: anime::Featured,
     offset: Stored<f32>,
@@ -403,10 +410,22 @@ fn browser(shell: Shell) -> Browser {
     });
     let start = chrome.with_untracked(|c| c.start);
     let home = chrome.with_untracked(|c| c.home);
-    let route = signal(Browse::Home(start));
+    let initial = shell
+        .policy_untracked()
+        .is_tablet()
+        .then(|| {
+            shell
+                .preferences
+                .with_untracked(|p| channels::start(start, &p.navigation))
+        })
+        .flatten()
+        .unwrap_or(Browse::Home(start));
+    let route = signal(initial);
     let in_chart = computed(move || shell.family == UiFamily::Phone && route.with(chart));
     let grid_width = grid_width::GridResize::new(shell, route);
     let favorites = library::favorites::Directory::new();
+    let history = history::Manager::new();
+    let previous_grid = stored(None);
     Browser {
         shell,
         route,
@@ -428,13 +447,14 @@ fn browser(shell: Shell) -> Browser {
         creator: creator::Header::new(),
         space: mine::space::Space::new(),
         social: social::Header::new(),
+        follows: relations::Follows::new(),
         following: following::Following::new(),
         anime: anime::Featured::new(),
         offset: stored(0.),
         away: signal(false),
         restore: Task::new(),
         retry: stored(Load::Refresh),
-        history: history::Manager::new(),
+        history,
         confirm: confirm::Confirm::new(),
         count: signal(0),
         revision: signal(0),
@@ -452,6 +472,19 @@ fn browser(shell: Shell) -> Browser {
                 shell.preferences.with(|p| p.card_density)
             };
             let (layout, primary_count) = chrome.with(|nav| (nav.layout, nav.primary.len()));
+            let kind = route.with(|r| {
+                use ui_model::grid::GridKind;
+                if ctx.is_tablet() && matches!(r, Browse::Live(..)) {
+                    GridKind::Live
+                } else if r.portrait() {
+                    GridKind::Posters
+                } else {
+                    GridKind::Home
+                }
+            });
+            let previous = previous_grid
+                .get()
+                .and_then(|(k, d, n)| (k == kind && d == density).then_some(n));
             let mut geometry = Geometry::for_pane(
                 if favorite {
                     library::favorites::width(ctx)
@@ -459,21 +492,33 @@ fn browser(shell: Shell) -> Browser {
                     0.
                 },
                 ctx,
-                route.with(Browse::portrait),
+                kind,
                 layout,
                 if in_chart.get() { 0 } else { primary_count },
                 density,
+                previous,
             );
-            if favorite && favorites.list_mode.get() {
+            previous_grid.replace(Some((kind, density, geometry.columns as u16)));
+            let history_rows =
+                ctx.is_tablet() && route.with(library::history) && history.list_mode.get();
+            if history_rows || (favorite && favorites.list_mode.get()) {
                 geometry.columns = 1;
                 geometry.estimated = 104.;
-                let space = ctx.content_width() - ctx.rail_width() - library::favorites::width(ctx);
+                let space = ctx.content_width()
+                    - ctx.rail_width()
+                    - if favorite {
+                        library::favorites::width(ctx)
+                    } else {
+                        0.
+                    };
                 geometry.margin =
                     ((space - 880.) * 0.5).max(ctx.grid_margin()) - TileMetrics::INSET;
             } else if let Some((width, minimum)) = grid_width.manual(shell) {
                 geometry.fit_width(ctx, width, minimum);
             } else if shell.family == UiFamily::LargeScreen
-                && route.with(|r| matches!(r, Browse::Search(_)))
+                && route.with(|r| {
+                    matches!(r, Browse::Search(_)) || (ctx.is_tablet() && library::history(r))
+                })
             {
                 let space = (ctx.content_width() - ctx.rail_width()).max(1.);
                 let inset = TileMetrics::INSET;
@@ -485,7 +530,16 @@ fn browser(shell: Shell) -> Browser {
                 geometry.metrics = TileMetrics::new(ctx, geometry.width, geometry.portrait);
                 geometry.estimated = geometry.metrics.estimated;
             }
-            if route.with(social::posts) {
+            if ctx.is_tablet() && route.with(filters::users) {
+                use ui_model::design::{SEARCH_USER_COLUMNS, SEARCH_USER_MIN, grid_columns};
+                let width = (ctx.content_width() - ctx.rail_width() - geometry.margin * 2.).max(1.);
+                let gap = ctx.grid_spacing();
+                geometry.columns =
+                    usize::from(grid_columns(width, SEARCH_USER_MIN, gap).min(SEARCH_USER_COLUMNS));
+                geometry.spacing = gap;
+                geometry.width = (width + gap) / geometry.columns as f32 - gap;
+                geometry.estimated = 96.;
+            } else if route.with(social::posts) {
                 geometry.columns = 1;
                 geometry.spacing = 0.;
                 geometry.margin = 0.;
@@ -540,6 +594,7 @@ pub(crate) fn page(shell: Shell) -> View {
     }
     if shell.policy_untracked().is_tablet() {
         b.anime.listen(b);
+        b.follows.observe(b);
     }
     b.confirm.listen(b);
     b.history.listen(b);
@@ -780,10 +835,12 @@ pub(crate) fn page(shell: Shell) -> View {
                             b.space.menu(b).into_element()
                         }
                         Sheet::Space => creator::more(b).into_element(),
+                        Sheet::Unfollow(uid) => b.follows.confirm(b, uid).into_element(),
                         Sheet::Social => social::more(b).into_element(),
                         Sheet::Areas => areas::page(b).into_element(),
                         Sheet::Section(i) => b.sections.options(b, i).into_element(),
                         Sheet::Channels(directory) => channels::page(b, directory).into_element(),
+                        Sheet::MineCard(rail, index) => b.mine_actions(rail, index).into_element(),
                         Sheet::Card(index) => actions::page(b, index).into_element(),
                         Sheet::Playlist(index) => playlist::page(b, index).into_element(),
                         Sheet::Filters(group) => filters::page(b, group).into_element(),
@@ -797,9 +854,14 @@ pub(crate) fn page(shell: Shell) -> View {
                         .into_element(),
                         Sheet::Recording => settings::recording(shell, close).into_element(),
                         Sheet::Feed => settings::feed::page(shell, close).into_element(),
-                        Sheet::Notifications => notifications::page(b, close).into_element(),
+                        Sheet::Notifications => notifications::page(b, None, close).into_element(),
+                        Sheet::Chat(uid) => notifications::page(b, Some(uid), close).into_element(),
                         Sheet::Settings => settings::page(shell, b, close).into_element(),
                         Sheet::Shortcuts => super::shortcuts::help(shell, close).into_element(),
+                        Sheet::AccountFor(purpose) => {
+                            account::scoped_page(shell, Some(b), true, Some(purpose), close)
+                                .into_element()
+                        }
                         Sheet::Account => account::page(shell, Some(b), true, close).into_element(),
                     };
                     view()
@@ -811,7 +873,9 @@ pub(crate) fn page(shell: Shell) -> View {
                                 Sheet::Downloads
                                     | Sheet::Settings
                                     | Sheet::Account
+                                    | Sheet::AccountFor(_)
                                     | Sheet::Notifications
+                                    | Sheet::Chat(_)
                             ),
                             |v| v.bg(tokens::BG),
                         )
@@ -979,6 +1043,16 @@ impl Browser {
         if !append {
             self.favorites.finish_batch();
             self.history.cancel_update();
+            if let Browse::Creator(query) = &route
+                && self.shell.policy_untracked().is_tablet()
+                && matches!(
+                    query.at.shelf,
+                    mobile_client::creator::Shelf::Start | mobile_client::creator::Shelf::Overview
+                )
+            {
+                self.creator.enter(self, query.clone(), mode);
+                return;
+            }
             self.load_header(&route, mode == Load::Refresh);
             if self.shell.policy_untracked().is_tablet() && route == library::section(3) {
                 return;
@@ -1003,32 +1077,49 @@ impl Browser {
             .preferences
             .with_untracked(|prefs| prefs.feed.clone());
         self.request.start(async move {
+            let route = match route {
+                Browse::Live(section, _)
+                    if !append
+                        && self.shell.policy_untracked().is_tablet()
+                        && section.tab() == ui_model::navigation::LiveTab::Area =>
+                {
+                    self.sections
+                        .live_area(self, &client, section, mode == Load::Refresh)
+                        .await
+                }
+                _ => Ok(route),
+            };
             let result = match route {
-                Browse::Home(tab) if !append => self.load_home(&client, tab, mode, prefs).await,
-                Browse::Channel(Channel::Today) if self.shell.family == UiFamily::LargeScreen => {
+                Err(error) => Err(error),
+                Ok(Browse::Home(tab)) if !append => self.load_home(&client, tab, mode, prefs).await,
+                Ok(Browse::Channel(Channel::Today))
+                    if self.shell.family == UiFamily::LargeScreen =>
+                {
                     self.sections
                         .schedule(&client, None, mode == Load::Refresh)
                         .await
                 }
-                Browse::Channel(Channel::Schedule { day, .. })
+                Ok(Browse::Channel(Channel::Schedule { day, .. }))
                     if self.shell.family == UiFamily::LargeScreen =>
                 {
                     self.sections
                         .schedule(&client, Some(day), mode == Load::Refresh)
                         .await
                 }
-                _ => catalog::load(&client, route, cursor, prefs)
-                    .await
-                    .and_then(|loaded| {
-                        let identity = loaded.identity;
-                        if append && self.history.identity.get() != identity {
-                            return Err(RequestError::Unavailable(
-                                "内容库账号已切换，请刷新".into(),
-                            ));
-                        }
-                        self.history.identity.replace(identity);
-                        Ok(Some(loaded))
-                    }),
+                Ok(route) => {
+                    catalog::load(&client, route, cursor, prefs)
+                        .await
+                        .and_then(|loaded| {
+                            let identity = loaded.identity;
+                            if append && self.history.identity.get() != identity {
+                                return Err(RequestError::Unavailable(
+                                    "内容库账号已切换，请刷新".into(),
+                                ));
+                            }
+                            self.history.identity.replace(identity);
+                            Ok(Some(loaded))
+                        })
+                }
             };
             match result {
                 Err(error) => {
@@ -1038,6 +1129,7 @@ impl Browser {
                             self.route.get_untracked(),
                             Browse::Library(..)
                                 | Browse::Social(_)
+                                | Browse::Live(mobile_client::live::Browse::Following, _)
                                 | Browse::Channel(Channel::Following(_))
                         )
                     {
@@ -1166,6 +1258,7 @@ impl Browser {
                 }
             }
             rows.append(loaded.page);
+            rows.bios.extend(loaded.bios);
             for (key,id) in loaded.favorite_ids {
                 if rows.keys.contains(&key) {
                     rows.favorite_ids.entry(key).or_insert(id);
@@ -1301,16 +1394,7 @@ impl Browser {
                 }
                 Browse::Creator(q) if q.mine => self.space.swipe(self, &q, swipe),
                 Browse::Creator(q) => {
-                    if let Some(index) = swipe.index(
-                        if self.shell.family == UiFamily::LargeScreen {
-                            creator::shelves()
-                        } else {
-                            &mobile_client::creator::Shelf::MAIN
-                        },
-                        q.at.shelf.parent(),
-                    ) {
-                        self.creator.activate(self, index);
-                    }
+                    self.creator.swipe(self, q.at.shelf, swipe);
                 }
                 Browse::Social(q) => social::swipe(self, &q, swipe),
                 _ => {}
@@ -1370,7 +1454,12 @@ impl Browser {
             let saved = self.capture(old);
             self.tabs.with(|tabs| tabs.stash(saved));
         }
-        self.reset();
+        if self.shell.policy_untracked().is_tablet() && self.route.with_untracked(|previous|
+            matches!((previous, &route), (Browse::Creator(a),Browse::Creator(b)) if !a.mine && !b.mine && a.at.uid==b.at.uid)) {
+            self.reset_grid();
+        }else{
+            self.reset();
+        }
         self.route.set(route.clone());
         if self.shell.family == UiFamily::Phone
             && let Browse::Social(mobile_client::social::Query {
@@ -1417,6 +1506,12 @@ impl Browser {
     }
 
     fn open_grid(self, mut route: Browse, video: Option<detail::ReturnPath>) {
+        if let Browse::Creator(q) = &mut route
+            && q.at.shelf == mobile_client::creator::Shelf::Start
+            && !self.shell.policy_untracked().is_tablet()
+        {
+            q.at.shelf = mobile_client::creator::Shelf::Videos;
+        }
         let old = self.route.get_untracked();
         if matches!((&old,&route),(Browse::Creator(a),Browse::Creator(b)) if a.at == b.at)
             && video.is_none()
@@ -1505,7 +1600,15 @@ impl Browser {
     fn empty_action(self) {
         let route = self.route.get_untracked();
         if self.locked.get_untracked() && self.shell.secure_storage {
-            self.sheet.set(Some(Sheet::Account));
+            self.sheet
+                .set(Some(if self.shell.policy_untracked().is_tablet() {
+                    Sheet::AccountFor(match &route {
+                        Browse::Library(q, _) => q.purpose(),
+                        _ => app_core::accounts::Purpose::Main,
+                    })
+                } else {
+                    Sheet::Account
+                }));
         } else if self.error.get_untracked().is_some() {
             self.fetch(self.retry.get());
         } else if self.rows.with(|rows| rows.paused) {
@@ -1543,7 +1646,14 @@ impl Browser {
     fn page_open(self) -> bool {
         matches!(
             self.sheet.get(),
-            Some(Sheet::Downloads | Sheet::Settings | Sheet::Account | Sheet::Notifications)
+            Some(
+                Sheet::Downloads
+                    | Sheet::Settings
+                    | Sheet::Account
+                    | Sheet::AccountFor(_)
+                    | Sheet::Notifications
+                    | Sheet::Chat(_)
+            )
         )
     }
 
@@ -1651,7 +1761,12 @@ impl Browser {
                 if self.shell.family == UiFamily::LargeScreen
                     && matches!(self.route.get_untracked(), Browse::Live(..)) =>
             {
-                self.sheet.set(Some(Sheet::Areas))
+                self.sheet
+                    .set(Some(if self.shell.policy_untracked().is_tablet() {
+                        Sheet::Find
+                    } else {
+                        Sheet::Areas
+                    }))
             }
             SEARCH_TOOL
                 if self.route.with_untracked(|r| {
@@ -1751,7 +1866,7 @@ impl Browser {
                 filters::last(ctx, query.category),
             )),
             Browse::Creator(q) if q.mine => Some(self.space.controls(self, q)),
-            Browse::Creator(q) => Some(self.creator.controls(q.at.shelf, self.shell.family)),
+            Browse::Creator(q) => Some(self.creator.controls(self, q.at.shelf)),
             Browse::Social(_)
                 if self.shell.family == UiFamily::LargeScreen && social::topics(&route) =>
             {
@@ -2111,8 +2226,8 @@ impl Browser {
                     library::select(self, i);
                 } else if let Browse::Search(query) = route {
                     filters::select(self, query, i);
-                } else if let Some(tab) = route.tab() {
-                    channels::activate(self, tab, i);
+                } else if route.tab().is_some() || matches!(route, Browse::Live(..)) {
+                    channels::select_tab(self, i);
                 } else if matches!(route, Browse::Creator(_)) {
                     if mine::space::own(&route) {
                         self.space.activate(self, i);
@@ -2190,6 +2305,13 @@ impl Browser {
 
         let query = self.route.with_untracked(|route| match route {
             Browse::Search(query) => query.clone(),
+            _ if self.shell.policy_untracked().is_tablet() => mobile_client::search::Query {
+                category: self
+                    .shell
+                    .preferences
+                    .with_untracked(|p| p.navigation.search_start),
+                ..Default::default()
+            },
             _ => Default::default(),
         });
         search::global(
@@ -2229,6 +2351,7 @@ impl Browser {
                     _ => String::new(),
                 },
             ),
+            Browse::Live(..) => (Area::Live, String::new()),
             Browse::Creator(q) => (Area::Creator, q.keyword.clone()),
             _ => (
                 Area::Library,
@@ -2239,6 +2362,11 @@ impl Browser {
             self.sheet.set(None);
             let Some(term) = term else { return };
             match area {
+                Area::Live => {
+                    if let Some(room) = mobile_client::live::room_input(term) {
+                        self.open(Target::Live(room));
+                    }
+                }
                 Area::Topics => self.search_topics(term),
                 Area::Creator => self.search_space(term),
                 Area::Library => self.go(library::with_keyword(self.route.get_untracked(), term)),
@@ -2249,6 +2377,7 @@ impl Browser {
     fn inline_sections(self) -> bool {
         self.shell.family == UiFamily::LargeScreen
             && self.route.with(|r| match r {
+                Browse::Live(..) => self.shell.policy_untracked().is_tablet(),
                 Browse::Social(_) => !social::topic(r) && !social::topics(r),
                 _ if r.tab().and_then(Primary::channel).is_some() => true,
                 _ => false,
@@ -2541,6 +2670,34 @@ impl Browser {
                             {
                                 return following::guest(self).into_element();
                             }
+                            if ctx.get().is_tablet()
+                                && let Some((title, caption)) = self.route.with(|route| match route
+                                {
+                                    Browse::Social(_) if social::timeline(route) => {
+                                        Some(("登录后查看动态", "登录主账号"))
+                                    }
+                                    Browse::Live(mobile_client::live::Browse::Following, _) => {
+                                        Some(("登录后查看关注的直播", "账号与登录"))
+                                    }
+                                    _ => None,
+                                })
+                            {
+                                use crate::kit::controls::{ButtonVariant, button};
+                                return Notice::SignIn
+                                    .panel(ctx, title, None)
+                                    .child(button(
+                                        ctx,
+                                        None,
+                                        caption,
+                                        ButtonVariant::Primary,
+                                        focused,
+                                        || false,
+                                        || true,
+                                        move || self.empty_action(),
+                                    ))
+                                    .test_id("library-sign-in")
+                                    .into_element();
+                            }
                             let message = self.route.with(|route| match route {
                                 Browse::Library(
                                     mobile_client::library::Query::History { .. },
@@ -2587,7 +2744,7 @@ impl Browser {
                                 }
                                 Browse::Library(q, _) if q.favorites() => "暂无收藏内容".into(),
                                 Browse::Library(..) => "这个列表暂无可播放的内容".into(),
-                                Browse::Live(..) => "这个分区暂时没有直播".into(),
+                                Browse::Live(section, _) => section.tab().empty_text().into(),
                                 Browse::Search(_) => "没有找到相关内容".into(),
                                 Browse::Social(_)
                                     if posts
@@ -2603,9 +2760,7 @@ impl Browser {
                                 Browse::Creator(q) if !q.keyword.is_empty() => {
                                     "此栏目没有匹配结果".into()
                                 }
-                                Browse::Creator(q) if q.mine && q.at.shelf.posts() => {
-                                    "暂无动态".into()
-                                }
+                                Browse::Creator(q) if q.at.shelf.posts() => "暂无动态".into(),
                                 Browse::Creator(q) if q.mine => "暂无内容".into(),
                                 Browse::Creator(q) => {
                                     format!("{}中暂无可查看的内容", q.at.shelf.label())

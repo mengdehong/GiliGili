@@ -70,7 +70,9 @@ fn Replies() -> impl IntoElement {
             move || rows.with(Vec::len),
             move |at| {
                 view().child(dynamic(move || {
-                    list_item(rows, at).map(|n| notification_card(ctx, n, || false))
+                    list_item(rows, at).map(|n| {
+                        notification_card(ctx, n, signal(messages::Emotes::new()), || false, |_| {})
+                    })
                 }))
             },
         )

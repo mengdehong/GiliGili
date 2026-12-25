@@ -25,6 +25,7 @@ struct Removal {
 pub(super) struct Manager {
     pub(super) identity: Stored<Option<Identity>>,
     pub(super) editing: Signal<bool>,
+    pub(super) list_mode: Signal<bool>,
     removal: Signal<Option<Removal>>,
     approve: Signal<bool>,
     saving: Signal<bool>,
@@ -39,6 +40,7 @@ impl Manager {
         Self {
             identity: stored(None),
             editing: signal(false),
+            list_mode: signal(false),
             removal: signal(None),
             approve: signal(false),
             saving: signal(false),

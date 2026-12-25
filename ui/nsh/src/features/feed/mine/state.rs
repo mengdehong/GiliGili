@@ -401,11 +401,12 @@ mod tests {
             level: Some(5),
             ..Default::default()
         });
-        view()
-            .size_full()
-            .child(header(state.user, true, move |entry, base, _| {
-                base.test_id(&entry.id()).on_press(move || state.reset(1))
-            }))
+        view().size_full().child(header(
+            state.user,
+            computed(|| 1),
+            true,
+            move |entry, base, _| base.test_id(&entry.id()).on_press(move || state.reset(1)),
+        ))
     }
 
     #[test]
@@ -423,6 +424,7 @@ mod tests {
             "id:mine-account",
             "id:mine-space",
             "id:mine-favorites",
+            "id:mine-messages",
             "id:mine-settings",
         ] {
             let cell = ui.screen().layout(id)?.ok_or(id)?;

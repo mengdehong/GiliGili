@@ -24,6 +24,10 @@ fn tablet_keeps_the_media_library_when_narrow_and_restores_it_from_history() -> 
     }
     ui.press("id:mine-history")?;
     expect(&mut ui, "id:library-section-0")?;
+    ui.press("id:history-account")?;
+    expect(&mut ui, "id:login-qr")?;
+    key(&mut ui, "back")?;
+    expect(&mut ui, "id:history-account")?;
     key(&mut ui, "back")?;
     expect(&mut ui, "id:media-library")?;
     ui.press("id:mine-account")?;

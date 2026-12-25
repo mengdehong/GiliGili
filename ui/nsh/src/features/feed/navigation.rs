@@ -304,7 +304,7 @@ pub(super) fn short_label(item: Primary) -> &'static str {
         Primary::Mine => "我的",
         Primary::Downloads => "离线",
         Primary::Account => "账号",
-        Primary::Notifications => "通知",
+        Primary::Notifications => "消息",
         Primary::Settings => "设置",
     }
 }
@@ -317,7 +317,7 @@ pub(super) fn rail_icon(item: Primary) -> (&'static str, &'static str) {
         Primary::Live => (BROADCAST, "rail-live"),
         Primary::Anime => (ANIME, "rail-anime"),
         Primary::Film => (FILM, "rail-film"),
-        Primary::Social => (SOCIAL, "rail-social"),
+        Primary::Social => (ACTIVITY, "rail-social"),
         Primary::Mine => (PROFILE, "nav-mine"),
         Primary::Downloads => (DOWNLOAD, "rail-downloads"),
         Primary::Account => (PROFILE, "rail-account"),
@@ -392,10 +392,12 @@ impl Browser {
     fn rail_action(self, item: Primary) -> Reselect {
         let current = self.route.with(|route| {
             destination(route, self.shell.family) == item
-                && (matches!(
-                    route,
-                    Browse::Home(_) | Browse::Channel(_) | Browse::Live(..)
-                ) || social::timeline(route))
+                && (matches!(route, Browse::Mine)
+                    || matches!(
+                        route,
+                        Browse::Home(_) | Browse::Channel(_) | Browse::Live(..)
+                    )
+                    || social::timeline(route))
         });
         if !current {
             Reselect::Open
@@ -452,6 +454,7 @@ impl Browser {
             }
         }
         match item {
+            Primary::Mine if self.shell.policy_untracked().is_tablet() => self.enter_mine(),
             Primary::Mine => self.go(Browse::Mine),
             Primary::Home if self.shell.family == UiFamily::Phone => {
                 self.home(self.tabs.with(|tabs| tabs.active))
@@ -462,12 +465,39 @@ impl Browser {
                     current
                 } else {
                     let home = self.chrome.with_untracked(|c| c.home);
-                    self.tabs.with(|tabs| tabs.restore_section(item, home))
+                    let fixed = if self.shell.policy_untracked().is_tablet() {
+                        item.section().and_then(|tab| {
+                            self.shell
+                                .preferences
+                                .with_untracked(|p| channels::start(tab, &p.navigation))
+                        })
+                    } else {
+                        None
+                    };
+                    fixed.unwrap_or_else(|| self.tabs.with(|tabs| tabs.restore_section(item, home)))
                 };
                 self.go(route)
             }
             Primary::Search => self.search.set(true),
             Primary::History => self.go(Browse::History(String::new())),
+            Primary::Live if self.shell.policy_untracked().is_tablet() => {
+                if !matches!(self.route.get_untracked(), Browse::Live(..)) {
+                    let tab = self
+                        .shell
+                        .preferences
+                        .with_untracked(|p| p.navigation.live_start)
+                        .or_else(|| {
+                            self.previous.with(|stack| {
+                                stack.iter().find_map(|page| match page.grid.route {
+                                    Browse::Live(section, _) => Some(section.tab()),
+                                    _ => None,
+                                })
+                            })
+                        })
+                        .unwrap_or_default();
+                    self.go(channels::live_route(self, tab));
+                }
+            }
             Primary::Live if matches!(self.route.get_untracked(), Browse::Live(..)) => {
                 self.sheet.set(Some(Sheet::Areas))
             }
@@ -611,9 +641,7 @@ impl Browser {
             .copied()
             .map(|value| {
                 let (glyph, id) =
-                    if value == Primary::Social && self.shell.family == UiFamily::LargeScreen {
-                        (ACTIVITY, "rail-social")
-                    } else if value == Primary::Mine && self.shell.family == UiFamily::LargeScreen {
+                    if value == Primary::Mine && self.shell.family == UiFamily::LargeScreen {
                         (PROFILE, "rail-account")
                     } else {
                         rail_icon(value)
@@ -632,6 +660,7 @@ impl Browser {
                         && matches!(
                             value,
                             Primary::Home
+                                | Primary::Mine
                                 | Primary::Anime
                                 | Primary::Film
                                 | Primary::Social
@@ -676,7 +705,9 @@ impl Browser {
                     if !reselect || self.rail_action(item) == Reselect::Open {
                         self.select_rail(item);
                     } else if double(item) && !self.loading.get_untracked() {
-                        self.fetch(Load::Refresh);
+                        self.select_tool(REFRESH_TOOL);
+                    } else if item == Primary::Mine {
+                        self.mine_top();
                     } else {
                         self.grid_top();
                     }

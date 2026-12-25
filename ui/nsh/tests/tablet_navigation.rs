@@ -46,12 +46,23 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
             let rail = ui.screen().layout("id:side-rail")?.unwrap().bounds;
             let bounds = |id| ui.screen().layout(id).unwrap().unwrap().bounds;
             let first = bounds("id:home-tab-0");
-            let last = bounds("id:home-tab-4");
-            let center = (first.origin.x.0 + last.origin.x.0 + last.size.width.0) / 2.;
-            assert!(
-                (center - (width + rail.size.width.0) / 2.).abs() < 3.,
-                "tabs center {center}"
-            );
+            assert!(ui.screen().id("id:workspace-brand").is_err());
+            assert!(bounds("id:workspace-back").origin.x < rail.size.width);
+            let forward = bounds("id:workspace-forward");
+            assert!(first.origin.x >= forward.origin.x + forward.size.width);
+            if width >= 800. {
+                let last = bounds("id:home-tab-4");
+                assert!(last.origin.x + last.size.width <= bounds("id:search-open").origin.x);
+                let center = width * 0.5;
+                assert!(
+                    ((first.origin.x.0 + last.origin.x.0 + last.size.width.0) * 0.5 - center).abs()
+                        <= 2.
+                );
+            }
+            let middle = |b: nsh_core::prelude::Bounds<nsh_core::prelude::Points>| {
+                b.origin.y.0 + b.size.height.0 * 0.5
+            };
+            assert!((middle(forward) - middle(first)).abs() <= 1.);
         }
         assert!(!ui.shows("GiliGili"));
     }
@@ -80,6 +91,21 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
             .accessibility_state("id:workspace-forward")?
             .disabled
     );
+    let anchors = |screen: &Screen| {
+        ["id:workspace-back", "id:workspace-forward"]
+            .map(|id| screen.layout(id).unwrap().unwrap().bounds)
+    };
+    let home = anchors(ui.screen());
+    assert!(home[1].origin.x >= home[0].origin.x + home[0].size.width);
+    assert!(
+        home[1].origin.x
+            < ui.screen()
+                .layout("id:home-tab-0")?
+                .unwrap()
+                .bounds
+                .origin
+                .x
+    );
     let toolbar = ui.screen().layout("id:workspace-toolbar")?.unwrap().bounds;
     let rail = ui.screen().layout("id:side-rail")?.unwrap().bounds;
     assert!(toolbar.size.width.0 >= 1279. && rail.origin.y.0 >= toolbar.size.height.0);
@@ -99,6 +125,7 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
     assert!(selected(ui.screen(), "id:home-tab-1"));
     ui.press("id:workspace-back")?;
     ui.press("id:rail-account")?;
+    assert_eq!(anchors(ui.screen()), home);
     ui.press("id:mine-history")?;
     assert!(
         ui.screen()
@@ -115,17 +142,30 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
     ui.drag("id:videos", right, DragOptions::default())?;
     assert!(selected(ui.screen(), "id:home-tab-0"));
     ui.press("id:rail-live")?;
-    ui.wait_for("id:areas-open")?;
+    ui.wait_for("id:live-open")?;
+    assert_eq!(anchors(ui.screen()), home);
+    assert!(selected(ui.screen(), "id:channel-option-0"));
+    ui.press("id:channel-option-1")?;
+    assert!(selected(ui.screen(), "id:channel-option-1"));
+    ui.press("id:channel-option-2")?;
+    assert!(selected(ui.screen(), "id:channel-option-2"));
     ui.press("id:rail-live")?;
     assert!(!ui.shows("直播分区"));
-    ui.press("id:areas-open")?;
-    ui.wait_for("text:直播分区")?;
+    ui.press("id:live-open")?;
+    ui.wait_for("id:search-input")?;
+    ui.press("id:search-submit")?;
+    ui.wait_for("text:请输入有效的直播间号或直播链接")?;
     key(&mut ui, "back")?;
+    ui.press("id:workspace-back")?;
+    assert!(selected(ui.screen(), "id:channel-option-1"));
+    ui.press("id:workspace-back")?;
+    assert!(selected(ui.screen(), "id:channel-option-0"));
     ui.press("id:workspace-back")?;
     assert!(selected(ui.screen(), "id:home-tab-0"));
 
     ui.press("id:rail-social")?;
     ui.wait_for("id:topic-search")?;
+    assert_eq!(anchors(ui.screen()), home);
     assert!(position(ui.screen(), "id:topic-search").is_some());
     ui.press("id:rail-account")?;
     ui.press("id:mine-history")?;

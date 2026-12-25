@@ -62,9 +62,6 @@ pub(super) fn select(b: Browser, query: Query, index: usize) {
     }
 }
 
-/// Single compact Search Results header row combining Back, clickable inline
-/// query pill, scrollable category tabs, Filter trigger, and optional Refresh.
-/// Replaces the double-stacked Search top chrome to reclaim vertical grid space.
 pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
     let ctx = b.shell.ui_ctx;
     let category = move || {
@@ -104,14 +101,7 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
         CATEGORIES
             .into_iter()
             .enumerate()
-            .map(|(i, tab)| {
-                let title = match tab {
-                    Category::Live => "直播",
-                    Category::User => "用户",
-                    _ => tab.label(),
-                };
-                TabItem::new(title).with_test_id(format!("category-{i}"))
-            })
+            .map(|(i, tab)| TabItem::new(tab.label()).with_test_id(format!("category-{i}")))
             .collect()
     };
     let selected_tab = move || index(category());
@@ -120,38 +110,23 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
         _ => None,
     };
 
-    let tabs = tabs_ctl.view(ctx, tab_items, selected_tab, focused_tab, press_filter);
-    view()
-        .test_id("search-categories")
+    let tools = view()
         .flex_row()
-        .flex_1()
-        .min_w_0()
         .items_center()
-        .gap(move || {
-            px(if ctx.get().is_phone() {
-                tokens::space::XS
-            } else {
-                tokens::space::SM
-            })
-        })
-        .child(when(
-            move || b.shell.family == UiFamily::Phone,
+        .gap(px(tokens::space::XS))
+        .h(move || px(ctx.get().top_bar_height()))
+        .child(crate::kit::navigation::toolbar_button(
+            b.shell.ui_ctx,
+            BACK,
+            "返回",
+            move || b.focused(Focus::Tool(BACK_TOOL)),
+            || false,
             move || {
-                crate::kit::navigation::toolbar_button(
-                    b.shell.ui_ctx,
-                    BACK,
-                    "返回",
-                    move || b.focused(Focus::Tool(BACK_TOOL)),
-                    || false,
-                    move || {
-                        b.shell.note_touch_input();
-                        b.back();
-                    },
-                )
+                b.shell.note_touch_input();
+                b.back();
             },
         ))
-        .child((b.shell.family == UiFamily::Phone).then(query_pill))
-        .child(tabs)
+        .child(query_pill())
         .child(when(
             move || configurable(category()),
             move || {
@@ -168,7 +143,33 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
                 )
                 .test_id("search-filters")
             },
-        ))
+        ));
+    view()
+        .test_id("search-categories")
+        .w_full()
+        .child(tools)
+        .child(
+            view().flex_row().items_center().h(px(42.)).child(
+                when(
+                    move || ctx.get().safe_width() < 300.,
+                    move || tabs_ctl.view(ctx, tab_items, selected_tab, focused_tab, press_filter),
+                )
+                .otherwise(move || {
+                    view().flex_row().flex_1().h_full().children(
+                        CATEGORIES.into_iter().enumerate().map(move |(i, tab)| {
+                            crate::kit::tabs::fixed_tab(
+                                b.shell,
+                                tab.label(),
+                                move || selected_tab() == i,
+                                move || focused_tab() == Some(i),
+                                move || press_filter(i),
+                            )
+                            .test_id(&format!("category-{i}"))
+                        }),
+                    )
+                }),
+            ),
+        )
 }
 
 fn large_toolbar(b: Browser) -> View {
@@ -178,6 +179,19 @@ fn large_toolbar(b: Browser) -> View {
     };
     let ctx = b.shell.ui_ctx;
     let bar = SectionBar::new(b.shell);
+    let press_tab = b.grid_tab_press(
+        move || {
+            b.route.with_untracked(|r| match r {
+                Browse::Search(q) => index(q.category),
+                _ => usize::MAX,
+            })
+        },
+        move |i| {
+            if let Browse::Search(q) = b.route.get_untracked() {
+                select(b, q, i);
+            }
+        },
+    );
     bar.view(
         move || b.geometry.get().margin + TileMetrics::INSET,
         dynamic(move || {
@@ -192,17 +206,12 @@ fn large_toolbar(b: Browser) -> View {
             };
             let mut line = bar.line();
             for (i, category) in CATEGORIES.iter().copied().enumerate() {
-                let title = match category {
-                    Category::Live => "直播间",
-                    Category::User => "用户",
-                    _ => category.label(),
-                };
                 line = line.child(bar.tab(
                     &format!("category-{i}"),
-                    title,
+                    category.label(),
                     query.category == category,
                     move || b.focused(Focus::Filter(i)),
-                    move || press(i),
+                    move || press_tab(i),
                 ));
             }
             let groups = Group::direct(query.category);
@@ -637,35 +646,73 @@ pub(super) fn open_related(b: Browser, more: bool) {
     }
 }
 
-pub(super) fn related(b: Browser, user: Rc<Card>) -> View {
+pub(super) fn users(route: &Browse) -> bool {
+    matches!(route,Browse::Search(q) if q.category==Category::User)
+}
+
+pub(super) fn user_card(
+    b: Browser,
+    user: Rc<Card>,
+    focused: impl Fn() -> bool + Copy + 'static,
+    open: impl Fn() + 'static,
+) -> View {
     let ctx = b.shell.ui_ctx;
     let scale = TypeScale::for_distance(ctx.get_untracked().distance);
+    let bio = user
+        .owner_id
+        .and_then(|uid| b.rows.with(|r| r.bios.get(&uid).cloned()));
     let row = view()
         .flex_row()
-        .w_full()
-        .gap(px(12.))
-        .p(px(10.))
+        .flex_1()
+        .min_w_0()
+        .gap(px(10.))
         .items_center()
         .role(AccessibilityRole::Button)
         .label(user.title.clone())
-        .test_id("search-related-user")
-        .accessibility_state(move || selection(b.focused(Focus::Related(false))))
+        .accessibility_state(move || selection(focused()))
         .on_press(move || {
             b.shell.note_touch_input();
-            open_related(b, false);
+            open()
         })
-        .child(rich::avatar(user.cover.as_deref(), 52.))
+        .child(rich::avatar(user.cover.as_deref(), 46.))
         .child(
             view()
                 .flex_1()
                 .min_w_0()
-                .gap(px(4.))
+                .gap(px(3.))
                 .child(
-                    label(user.title.clone(), scale.body, tokens::INK)
+                    label(user.title.clone(), scale.body, tokens::ACCENT)
                         .font_weight(FontWeight::MEDIUM),
                 )
-                .child(label(user.owner.clone(), scale.meta, tokens::MUTED)),
+                .child(label(user.owner.clone(), scale.meta, tokens::MUTED))
+                .child(bio.map(|s| label(s, scale.meta, tokens::INK).number_of_lines(2))),
         );
+    let card = view()
+        .flex_row()
+        .w_full()
+        .items_center()
+        .gap(px(6.))
+        .p(px(10.))
+        .bg(tokens::SURFACE)
+        .child(row)
+        .child(
+            user.owner_id
+                .filter(|_| ctx.get_untracked().is_tablet())
+                .map(|uid| b.follows.button(b, uid)),
+        );
+    crate::kit::focus::focus_chrome(card, ctx, focused, || false, 6.)
+}
+
+pub(super) fn related(b: Browser, user: Rc<Card>) -> View {
+    let ctx = b.shell.ui_ctx;
+    let scale = TypeScale::for_distance(ctx.get_untracked().distance);
+    let row = user_card(
+        b,
+        user,
+        move || b.focused(Focus::Related(false)),
+        move || open_related(b, false),
+    )
+    .test_id("search-related-user");
     view()
         .w_full()
         .gap(px(8.))
@@ -691,14 +738,6 @@ pub(super) fn related(b: Browser, user: Rc<Card>) -> View {
                     .test_id("search-more-users"),
                 ),
         )
-        .child(view().w_full().rounded(px(6.)).bg(tokens::SURFACE).child(
-            crate::kit::focus::focus_chrome(
-                row,
-                ctx,
-                move || b.focused(Focus::Related(false)),
-                || false,
-                6.,
-            ),
-        ))
+        .child(row)
         .child(label("相关视频", scale.label, tokens::MUTED))
 }

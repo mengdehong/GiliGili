@@ -256,7 +256,12 @@ impl Featured {
                         .child(divider()),
                 )
             }))
-            .child(heading("精选推荐", "查看全部", Entry::Index, "anime-index"))
+            .child(heading(
+                "精选推荐",
+                "查看全部 ›",
+                Entry::Index,
+                "anime-index",
+            ))
             .pb(px(tokens::space::XS))
     }
 }

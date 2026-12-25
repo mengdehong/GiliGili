@@ -5,10 +5,13 @@ use crate::kit::{
     sheet::{Popover, option_row, sheet_key},
 };
 use app_core::{feed::WeeklyIssue, pgc_browse::IndexField};
+use mobile_client::live::{self, LiveArea};
+use ui_model::navigation::AreaSelection;
 
 #[derive(Clone, Copy)]
 pub(in crate::features::feed) struct Sections {
     request: Task,
+    areas: Stored<Vec<LiveArea>>,
     days: Stored<Vec<BroadcastDay>>,
     issues: Stored<Vec<WeeklyIssue>>,
     filters: Stored<Option<(IndexCategory, IndexFilters)>>,
@@ -18,15 +21,12 @@ pub(in crate::features::feed) struct Sections {
     failed: Signal<bool>,
 }
 
-const FILMS: [FilmCategory; 4] = [
-    FilmCategory::Movie,
-    FilmCategory::Series,
-    FilmCategory::Documentary,
-    FilmCategory::Variety,
-];
+const FILMS: [FilmCategory; 4] = FilmTab::CATEGORIES;
 
 #[derive(Clone, Copy)]
 enum Entry {
+    Area(usize),
+    Subarea(usize),
     Rank(RankCategory),
     Day(usize),
     Follow(FollowQuery),
@@ -43,6 +43,7 @@ impl Sections {
     pub(in crate::features::feed) fn new() -> Self {
         Self {
             request: Task::new(),
+            areas: stored(Vec::new()),
             days: stored(Vec::new()),
             issues: stored(Vec::new()),
             filters: stored(None),
@@ -55,6 +56,7 @@ impl Sections {
 
     pub(in crate::features::feed) fn clear(self) {
         self.request.cancel();
+        self.areas.replace(vec![]);
         self.days.replace(vec![]);
         self.issues.replace(vec![]);
         self.filters.replace(None);
@@ -141,6 +143,68 @@ impl Sections {
             .ok_or_else(|| RequestError::Unavailable("该日期暂无更新安排，请选择其他日期。".into()))
     }
 
+    pub(in crate::features::feed) async fn live_area(
+        self,
+        b: Browser,
+        client: &Client,
+        section: LiveSection,
+        refresh: bool,
+    ) -> Result<Browse, RequestError> {
+        if refresh || self.areas.with(|areas| areas.is_empty()) {
+            let areas = client.read(Priority::Interactive, live::areas).await?;
+            self.areas.replace(areas);
+            self.version.update(|n| *n += 1);
+        }
+        let previous = match section {
+            LiveSection::Area { parent, child } => Some(AreaSelection { parent, child }),
+            _ => None,
+        };
+        let route = self
+            .areas
+            .with(|areas| {
+                let AreaSelection { parent, child } = AreaSelection::resolve(areas, previous)?;
+                let area = areas.iter().find(|area| area.id == parent)?;
+                let name = area
+                    .children
+                    .iter()
+                    .find(|item| Some(item.id) == child)
+                    .map_or(&area.name, |item| &item.name);
+                Some(Browse::Live(
+                    LiveSection::Area { parent, child },
+                    name.clone(),
+                ))
+            })
+            .ok_or_else(|| RequestError::Unavailable("暂无直播分区".into()))?;
+        if b.route.get_untracked() != route {
+            b.route.set(route.clone());
+            b.rows.replace(Rows::default());
+            b.count.set(0);
+        }
+        Ok(route)
+    }
+
+    fn area(self, b: Browser, index: usize, sub: usize) {
+        let route = self.areas.with(|areas| {
+            let area = areas.get(index)?;
+            let (child, name) = if sub == 0 {
+                (None, &area.name)
+            } else {
+                let item = area.children.get(sub - 1)?;
+                (Some(item.id), &item.name)
+            };
+            Some(Browse::Live(
+                LiveSection::Area {
+                    parent: area.id,
+                    child,
+                },
+                name.clone(),
+            ))
+        });
+        if let Some(route) = route {
+            self.go(b, route);
+        }
+    }
+
     fn filters(self, route: &Browse) -> Option<(IndexCategory, IndexFilters)> {
         let Browse::Channel(Channel::Index(category, filters)) = route else {
             return None;
@@ -168,6 +232,16 @@ impl Sections {
 
     fn entries(self, route: &Browse) -> Vec<Entry> {
         match route {
+            Browse::Live(LiveSection::Area { parent, .. }, _) => self.areas.with(|areas| {
+                let mut entries: Vec<_> = (0..areas.len()).map(Entry::Area).collect();
+                if let Some(i) = areas
+                    .iter()
+                    .position(|area| area.id == *parent && !area.children.is_empty())
+                {
+                    entries.push(Entry::Subarea(i));
+                }
+                entries
+            }),
             Browse::Channel(Channel::Following(query)) => std::iter::once(None)
                 .chain(FollowStatus::FOLLOWING.into_iter().map(Some))
                 .map(|status| Entry::Follow(FollowQuery { status, ..*query }))
@@ -228,6 +302,9 @@ impl Sections {
                     _ => false,
                 })
             }),
+            (Entry::Area(i), Browse::Live(LiveSection::Area { parent, .. }, _)) => {
+                self.areas.with(|areas| areas[i].id == *parent)
+            }
             (Entry::Week, _) => true,
             _ => false,
         }
@@ -306,7 +383,8 @@ impl Sections {
                 }
             }
             Entry::Week if self.issues.with(|items| items.is_empty()) => b.fetch(Load::Refresh),
-            Entry::Select(_) | Entry::Week => {
+            Entry::Area(i) => self.area(b, i, 0),
+            Entry::Subarea(_) | Entry::Select(_) | Entry::Week => {
                 self.anchor
                     .replace(self.targets.with(|refs| refs.get(i).copied()));
                 b.sheet.set(Some(Sheet::Section(i)));
@@ -353,6 +431,31 @@ impl Sections {
                 };
                 let tab = |label: String, id: String| bar.tab(&id, label, active, focused, press);
                 let control = match entry {
+                    Entry::Area(index) => tab(
+                        self.areas.with(|areas| areas[index].name.clone()),
+                        format!("live-area-{index}"),
+                    ),
+                    Entry::Subarea(_) => {
+                        let Browse::Live(LiveSection::Area { child, .. }, name) = &route else {
+                            return None;
+                        };
+                        row = row.child(view().flex_1()).child(bar.divider());
+                        let chosen = child.is_some();
+                        pill_button(
+                            ctx,
+                            None,
+                            if chosen {
+                                name.clone()
+                            } else {
+                                "子分区".into()
+                            },
+                            focused,
+                            move || chosen,
+                            press,
+                        )
+                        .child(icon(CHEVRON_DOWN, 13., || tokens::MUTED.rgba()))
+                        .test_id("live-subarea")
+                    }
                     Entry::Rank(rank) => tab(rank.label().into(), format!("rank-{i}")),
                     Entry::Follow(query) => tab(
                         query.status.map_or("全部", FollowStatus::label).into(),
@@ -501,6 +604,23 @@ impl Sections {
         };
         let entry = self.entries(&route).get(index).copied();
         let (title, selected, choices) = match entry {
+            Some(Entry::Subarea(i)) => {
+                let Browse::Live(LiveSection::Area { child, .. }, _) = route else {
+                    return view();
+                };
+                self.areas.with(|areas| {
+                    let area = &areas[i];
+                    let selected = area
+                        .children
+                        .iter()
+                        .position(|item| Some(item.id) == child)
+                        .map_or(0, |i| i + 1);
+                    let choices = std::iter::once("全部".into())
+                        .chain(area.children.iter().map(|item| item.name.clone()))
+                        .collect();
+                    (area.name.clone(), selected, choices)
+                })
+            }
             Some(Entry::Week) => {
                 let options = self.issues.with(|issues| {
                     issues
@@ -543,6 +663,7 @@ impl Sections {
                 return;
             }
             match entry {
+                Some(Entry::Subarea(parent)) => self.area(b, parent, i),
                 Some(Entry::Week) => self.switch_week(b, i),
                 Some(Entry::Select(group)) => {
                     if let Some((category, mut filters)) = self.filters(&b.route.get_untracked())
