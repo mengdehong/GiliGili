@@ -52,12 +52,17 @@ impl Group {
 }
 
 pub fn keycaps(keys: Keycaps, size: f32) -> View {
+    render_caps(keys, size, None)
+}
+
+fn render_caps(keys: Keycaps, size: f32, desktop: Option<f32>) -> View {
+    let scale = desktop.unwrap_or(1.);
     let mut caps = view()
         .flex_row()
         .flex_wrap()
         .justify_end()
         .items_center()
-        .gap(px(4.))
+        .gap(px(4. * scale))
         .min_w_0();
     if keys.is_empty() {
         return caps.child(text("未绑定").text_color(tokens::MUTED).text_size(px(size)));
@@ -66,21 +71,43 @@ pub fn keycaps(keys: Keycaps, size: f32) -> View {
         if i > 0 {
             caps = caps.child(text("/").text_color(tokens::MUTED).text_size(px(size)));
         }
-        caps = caps.child(view().flex_row().items_center().gap(px(3.)).children(
-            chord.into_iter().map(move |key| {
-                view()
-                    .min_w(px(24.))
-                    .min_h(px(size + 11.))
-                    .px(px(5.))
-                    .justify_center()
-                    .items_center()
-                    .rounded(px(tokens::radius::XS))
-                    .border_1()
-                    .border_color(tokens::hairline_strong)
-                    .bg(|| tokens::INK.rgba().opacity(0.045))
-                    .child(text(key).text_size(px(size)).text_color(tokens::INK))
-            }),
-        ));
+        caps = caps.child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(3. * scale))
+                .children(chord.into_iter().map(move |key| {
+                    let mono = desktop.is_some() && !matches!(key.as_str(), "⌃" | "⌥" | "⌘" | "⇧");
+                    view()
+                        .min_w(px(24. * scale))
+                        .when(desktop.is_some(), |cap| {
+                            cap.h(px(22. * scale)).px(px(3.5 * scale))
+                        })
+                        .when(desktop.is_none(), |cap| {
+                            cap.min_h(px(size + 11.)).px(px(5.))
+                        })
+                        .justify_center()
+                        .items_center()
+                        .rounded(px(tokens::radius::XS * scale))
+                        .border_1()
+                        .border_color(move || {
+                            if desktop.is_some() {
+                                tokens::INK.rgba().opacity(0.10)
+                            } else {
+                                tokens::hairline_strong()
+                            }
+                        })
+                        .bg(|| tokens::INK.rgba().opacity(0.045))
+                        .child(text(key).text_size(px(size)).text_color(tokens::INK).when(
+                            desktop.is_some(),
+                            |t| {
+                                t.number_of_lines(1)
+                                    .line_height(px(16. * scale))
+                                    .when(mono, |t| t.font_family("monospace"))
+                            },
+                        ))
+                })),
+        );
     }
     caps
 }
@@ -91,13 +118,28 @@ pub fn guide(
     focused: impl Fn(usize) -> bool + Copy + 'static,
     dismiss: Option<impl Fn() + Copy + 'static>,
 ) -> View {
+    render_guide(ctx, groups, focused, dismiss, None)
+}
+
+pub fn desktop_guide(ctx: Memo<impl ControlContext>, groups: Vec<Group>, scale: f32) -> View {
+    render_guide(ctx, groups, |_| false, None::<fn()>, Some(scale))
+}
+
+fn render_guide(
+    ctx: Memo<impl ControlContext>,
+    groups: Vec<Group>,
+    focused: impl Fn(usize) -> bool + Copy + 'static,
+    dismiss: Option<impl Fn() + Copy + 'static>,
+    desktop: Option<f32>,
+) -> View {
+    let scale = desktop.unwrap_or(1.);
     let wide = signal(false);
     let mut start = 0;
     view()
         .w_full()
-        .gap(px(16.))
+        .gap(px(16. * scale))
         .on_layout(move |bounds: &Bounds<Points>| {
-            wide.set(bounds.size.width.0 >= 628.);
+            wide.set(bounds.size.width.0 >= 628. * scale);
         })
         .children(
             groups
@@ -108,15 +150,22 @@ pub fn guide(
                     start += group.rows.len();
                     view()
                         .w_full()
-                        .gap(px(4.))
+                        .gap(px(4. * scale))
                         .child(
                             view()
                                 .border_b_1()
-                                .border_color(tokens::hairline)
-                                .pb(px(5.))
+                                .border_color(move || {
+                                    if desktop.is_some() {
+                                        tokens::BORDER.rgba()
+                                    } else {
+                                        tokens::hairline()
+                                    }
+                                })
+                                .pb(px(if desktop.is_some() { 4. * scale } else { 5. }))
                                 .child(
                                     text(group.heading)
                                         .text_size(move || px(ctx.get().controls().typography.meta))
+                                        .when(desktop.is_some(), |t| t.line_height(px(16. * scale)))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(tokens::MUTED),
                                 ),
@@ -124,12 +173,14 @@ pub fn guide(
                         .child(dynamic(move || {
                             let count = if wide.get() { 2 } else { 1 };
                             let ty = ctx.get().controls().typography;
-                            view()
-                                .gap(px(3.))
-                                .children(group.rows.chunks(count).enumerate().map(|(i, items)| {
-                                    let row =
-                                        view().flex_row().gap(px(20.)).items_center().children(
-                                            items.iter().enumerate().map(|(j, (name, keys))| {
+                            view().gap(px(3. * scale)).children(
+                                group.rows.chunks(count).enumerate().map(|(i, items)| {
+                                    let row = view()
+                                        .flex_row()
+                                        .gap(px(20. * scale))
+                                        .items_center()
+                                        .children(items.iter().enumerate().map(
+                                            |(j, (name, keys))| {
                                                 let index = base + i * count + j;
                                                 let target = view()
                                                     .flex_1()
@@ -137,8 +188,12 @@ pub fn guide(
                                                     .min_w_0()
                                                     .items_center()
                                                     .justify_between()
-                                                    .gap(px(6.))
-                                                    .min_h(px(28.))
+                                                    .gap(px(6. * scale))
+                                                    .min_h(px(if desktop.is_some() {
+                                                        26. * scale
+                                                    } else {
+                                                        28.
+                                                    }))
                                                     .child(
                                                         view().flex_1().min_w_0().child(
                                                             text(*name)
@@ -146,7 +201,11 @@ pub fn guide(
                                                                 .text_color(tokens::INK),
                                                         ),
                                                     )
-                                                    .child(keycaps(keys.clone(), ty.badge));
+                                                    .child(render_caps(
+                                                        keys.clone(),
+                                                        ty.badge,
+                                                        desktop,
+                                                    ));
                                                 if let Some(close) = dismiss {
                                                     let active = move || focused(index);
                                                     let anchor = reveal_focused(ctx, active);
@@ -163,10 +222,11 @@ pub fn guide(
                                                 } else {
                                                     target
                                                 }
-                                            }),
-                                        );
+                                            },
+                                        ));
                                     row.children((items.len() < count).then(|| view().flex_1()))
-                                }))
+                                }),
+                            )
                         }))
                 }),
         )

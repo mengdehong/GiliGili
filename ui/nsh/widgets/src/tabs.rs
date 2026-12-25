@@ -218,10 +218,9 @@ impl ScrollableTabs {
                                     row.child(if self.leading {
                                         indicator
                                             .mx(px(tokens::space::MD))
-                                            .bottom(px(2.))
+                                            .bottom_0()
                                             .h(px(2.))
-                                            .rounded(px(1.))
-                                            .bg(tokens::INK)
+                                            .bg(tokens::ACCENT)
                                     } else {
                                         indicator
                                             .top(px(2.))

@@ -131,16 +131,23 @@ pub fn switch_indicator(
         ControlLayout::Tv => 22.,
         ControlLayout::Desktop => 16.,
     };
-    let travel = move || height() * 0.8;
+    let desktop = move || ctx.get().controls().layout == ControlLayout::Desktop;
+    let travel = move || if desktop() { 13. } else { height() * 0.8 };
     view()
         .flex_none()
         .w(move || px(height() + travel()))
         .h(move || px(height()))
         .rounded(px(tokens::radius::PILL))
         .bg(move || {
-            if checked() {
+            if desktop() {
+                if checked() {
+                    tokens::ACCENT.rgba().opacity(0.6)
+                } else {
+                    tokens::INK.rgba().opacity(0.12)
+                }
+            } else if checked() {
                 tokens::ACCENT.rgba()
-            } else if ctx.get().controls().layout != ControlLayout::Phone {
+            } else if ctx.get().controls().layout == ControlLayout::Tv {
                 tokens::MUTED.rgba().opacity(0.35)
             } else {
                 tokens::INPUT.rgba()
@@ -154,7 +161,7 @@ pub fn switch_indicator(
                 .ml(move || px(if checked() { travel() } else { 0. }))
                 .rounded(px(tokens::radius::PILL))
                 .bg(move || {
-                    if checked() {
+                    if desktop() || checked() {
                         tokens::ON_ACCENT.rgba()
                     } else {
                         tokens::INK.rgba()

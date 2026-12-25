@@ -336,18 +336,24 @@ impl MainView {
             .map(|key| format!("按住修饰键查看对应组合键，长按 {key} 查看按钮快捷键。"))
             .unwrap_or_else(|| "按住修饰键查看对应组合键。".to_owned());
         let palette = self.palette(window);
-        let guide = crate::shortcut_guide::mount(groups, guide_tip, palette, window, cx);
+        let guide = crate::shortcut_guide::Help { groups, tip: guide_tip };
         let scroll = ScrollHandle::new();
         window.open_dialog(cx, move |dialog, window, _| {
             let viewport = window.viewport_size();
-            let width = (viewport.width - px(32.)).clamp(px(1.), px(736.));
+            let scale = ui_kit::ui::scale(window);
+            let width = (viewport.width - px(32.)).clamp(px(1.), px(736. * scale));
             let list = div()
                 .id("shortcut-help-list")
                 .pr_3()
-                .max_h((viewport.height - px(156.)).clamp(px(108.), px(570.)))
+                .max_h((viewport.height - px(156. * scale)).clamp(px(1.), px(640. * scale)))
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
-                .child(guide.clone());
+                .child(ui_kit::ui::nsh_host::Interactive {
+                    id: "shortcut-guide".into(),
+                    model: guide.clone(),
+                    palette,
+                    slots: vec![],
+                });
             dialog
                 .entrance(DialogEntrance::Fade)
                 .title("快捷键速查")

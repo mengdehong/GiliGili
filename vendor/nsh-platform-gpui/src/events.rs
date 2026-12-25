@@ -76,6 +76,80 @@ fn update_cursor(surface: &Rc<Surface>, x: f32, y: f32) {
     }
 }
 
+fn takes_secondary_press(surface: &Surface, x: f32, y: f32) -> bool {
+    use crate::view::NshView;
+    use nsh_core::{EventKind, PointerEvents, Points, ViewKind, input};
+
+    fn target(view: &NshView, x: f32, y: f32) -> Option<(NshView, bool)> {
+        let s = view.state();
+        let pointer = s.props.pointer_events;
+        if pointer == PointerEvents::None
+            || s.style.hidden
+            || s.concealed
+            || s.live.as_ref().is_some_and(|live| live.dying())
+        {
+            return None;
+        }
+        let at = nsh_core::geometry::point(Points(x), Points(y));
+        let area = input::hit_area(
+            at,
+            s.frame.size,
+            s.props.hit_slop,
+            s.overflow,
+            s.clips(),
+            input::laid_out(s.kind, s.id),
+        )
+        .clipped(s.style.clip_path(), at, s.frame.size);
+        if (area.inside || (!s.clips() && s.style.clip_path().is_none()))
+            && s.natives.iter().any(|native| {
+                let r = native.rect;
+                native.item.hit(
+                    x - r.origin.x.0,
+                    y - r.origin.y.0,
+                    (r.size.width.0, r.size.height.0),
+                )
+            })
+        {
+            return Some((view.clone(), false));
+        }
+        if area.children
+            && pointer != PointerEvents::BoxOnly
+            && let Some(hit) = view.with_children(|children| {
+                children.iter().rev().find_map(|child| {
+                    let (x, y) = s.child_matrix(&child.state()).unproject(x, y)?;
+                    target(child, x, y)
+                })
+            })
+        {
+            return Some(hit);
+        }
+        (area.in_slop && pointer != PointerEvents::BoxNone).then(|| (view.clone(), true))
+    }
+
+    let root = surface.input_root();
+    let overlay = root.with_children(|children| {
+        children
+            .iter()
+            .rev()
+            .filter(|child| crate::beyond::shows_beyond(child))
+            .find_map(|child| {
+                let (x, y) = root.state().child_matrix(&child.state()).unproject(x, y)?;
+                target(child, x, y)
+            })
+    });
+    let Some((hit, auxiliary)) = overlay.or_else(|| target(&root, x, y)) else {
+        return false;
+    };
+    std::iter::successors(Some(hit), NshView::parent_view).any(|view| {
+        let state = view.state();
+        state.events.contains(EventKind::ContextMenu)
+            || (auxiliary && state.events.contains(EventKind::AuxClick))
+            || state.kind == ViewKind::Input
+            || state.props.selectable_view
+            || crate::text::selectable(&state)
+    })
+}
+
 fn button(b: MouseButton) -> Option<u8> {
     Some(match b {
         MouseButton::Left => 0,
@@ -201,6 +275,7 @@ pub(crate) fn install<V: gpui::EntityInputHandler>(
             return;
         }
         let (x, y) = root_point(&s, e.position);
+        let consume = e.button != MouseButton::Right || takes_secondary_press(&s, x, y);
         let require_target = s.is_hosted() || window.focused(cx).is_some();
         if takes_focus(f.is_focused(window), require_target, || {
             crate::input::focusable_at(&s, x, y)
@@ -240,7 +315,9 @@ pub(crate) fn install<V: gpui::EntityInputHandler>(
                 pressed_button: None,
             },
         );
-        cx.stop_propagation();
+        if consume {
+            cx.stop_propagation();
+        }
         crate::rt::flush(cx);
     });
 
