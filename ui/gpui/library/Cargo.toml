@@ -9,7 +9,6 @@ publish.workspace = true
 workspace = true
 
 [features]
-nsh = ["ui-kit/nsh"]
 playback-test = ["ui-kit/playback-test"]
 
 [dependencies]

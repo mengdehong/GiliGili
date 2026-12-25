@@ -9,7 +9,6 @@ publish.workspace = true
 workspace = true
 
 [features]
-nsh = []
 memory-soak = []
 playback-test = ["memory-soak"]
 

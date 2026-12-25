@@ -3,8 +3,6 @@
 mod placement_tests;
 
 pub mod export;
-#[cfg(feature = "nsh")]
-pub mod nsh;
 
 use std::{
     num::NonZeroU16,
