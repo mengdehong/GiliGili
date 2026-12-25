@@ -131,7 +131,10 @@ impl WindowOpener {
         match self {
             Self::Link { target, .. } => window
                 .dispatch_action(Box::new(OpenInWindow((**target).clone(), WindowMode::Browser)), cx),
-            Self::Video(open) => open(&WindowMode::Browser, window, cx),
+            Self::Video(open) => {
+                let open = open.clone();
+                window.defer(cx, move |window, cx| open(&WindowMode::Browser, window, cx));
+            }
         }
     }
 
@@ -1026,6 +1029,73 @@ fn window_actions_keep_the_current_card_closed() {
     card.update(cx, |card, _| {
         assert_eq!(card.local, 1);
         assert_eq!(card.opens, [WindowMode::Browser, WindowMode::Browser, WindowMode::Player]);
+    });
+}
+
+#[test]
+fn modified_clicks_open_windows_outside_the_card_lease() {
+    use gpui_kit::{Modifiers, MouseButton, Render, TestAppContext, TestDispatcher, component::Root, point};
+
+    struct Card {
+        focus: FocusHandle,
+        opens: Vec<WindowMode>,
+        local: usize,
+    }
+
+    impl Render for Card {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let menu = VideoCardMenu::new(
+                VideoLink {
+                    id: VideoId::Av(NonZeroU64::MIN),
+                    part: None,
+                    start: None,
+                },
+                "video",
+                None,
+                None,
+            )
+            .on_window(cx.listener(move |view, mode, _, _| {
+                view.opens.push(*mode);
+            }))
+            .menu();
+            let opener = menu.window_opener().unwrap();
+            let card = div()
+                .id("room")
+                .size(px(160.))
+                .child(Button::new("play").size_full().on_click(cx.listener(
+                    move |view, event, window, cx| {
+                        if !opener.handle_click(event, window, cx) {
+                            view.local += 1;
+                        }
+                    },
+                )));
+            div().track_focus(&self.focus).child(menu.attach(card))
+        }
+    }
+
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_global(ui::Palette::LIGHT);
+        cx.set_global(ui_core::incognito::Incognito::Temporary);
+    });
+    let card = app.update(|cx| cx.new(|cx| Card { focus: cx.focus_handle(), opens: vec![], local: 0 }));
+    let view = card.clone();
+    let (_, cx) = app.add_window_view(|window, cx| Root::new(view, window, cx));
+    let modifier = cx.update(|window, cx| {
+        card.read(cx).focus.clone().focus(window, cx);
+        Modifiers::secondary_key(cx)
+    });
+    cx.run_until_parked();
+    let at = point(px(50.), px(50.));
+    cx.simulate_click(at, Default::default());
+    cx.simulate_click(at, modifier);
+    cx.simulate_mouse_down(at, MouseButton::Middle, Default::default());
+    cx.simulate_mouse_up(at, MouseButton::Middle, Default::default());
+    cx.run_until_parked();
+    card.update(cx, |card, _| {
+        assert_eq!(card.local, 1);
+        assert_eq!(card.opens, [WindowMode::Browser, WindowMode::Browser]);
     });
 }
 
