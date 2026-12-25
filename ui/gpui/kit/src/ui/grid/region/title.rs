@@ -13,6 +13,7 @@ pub(super) enum PairLayout {
 pub(super) enum Caption {
     Video {
         title: String,
+        owner: Option<(String, f32)>,
         highlights: Vec<Range<usize>>,
         accent: u32,
         size: f32,
@@ -93,6 +94,7 @@ impl Caption {
         match self {
             Self::Video {
                 title,
+                owner,
                 highlights,
                 accent,
                 size,
@@ -118,12 +120,20 @@ impl Caption {
                     text("").children(parts)
                 };
                 let (size, line_height, single_line) = (*size, *line, *single);
-                primary.child(ui_nsh_widgets::tile_title(
+                let primary = primary.child(ui_nsh_widgets::tile_title(
                     label,
                     move || ui_nsh_widgets::TitleMetrics { size, line_height, single_line },
                     FontWeight(*weight),
                     rgb(0),
-                ))
+                ));
+                let Some((owner, scale)) = owner else {
+                    return primary;
+                };
+                let scale = *scale;
+                let nameplate = ui_nsh_widgets::tile_owner(owner.clone(), move || scale, false, rgb(0))
+                    .line_height(px(18. * scale));
+                let secondary = frame().native_id(&name(index, true));
+                frame().child(primary).child(secondary.child(nameplate))
             }
             Self::Finished { title, metadata, lines } => {
                 let metrics = engine_context::<RailMetrics>().unwrap_or_default();
@@ -199,6 +209,33 @@ impl TileTitle {
         height: Pixels,
         reference: impl FnOnce() -> E,
     ) -> AnyElement {
+        self.video_title(tile, title, height, None, reference)
+    }
+
+    pub fn render_with_owner<E: IntoElement>(
+        &mut self,
+        tile: VideoTile,
+        title: &str,
+        height: Pixels,
+        owner: &str,
+        reference: impl FnOnce() -> E,
+    ) -> (AnyElement, AnyElement) {
+        let title = self.video_title(tile, title, height, Some(owner), reference);
+        let owner = match &self.labels {
+            Some(labels) => labels.borrow_mut().measured(self.index, true),
+            None => owner.to_owned().into_any_element(),
+        };
+        (title, owner)
+    }
+
+    fn video_title<E: IntoElement>(
+        &mut self,
+        tile: VideoTile,
+        title: &str,
+        height: Pixels,
+        owner: Option<&str>,
+        reference: impl FnOnce() -> E,
+    ) -> AnyElement {
         let Some(labels) = &self.labels else {
             return reference().into_any_element();
         };
@@ -207,6 +244,7 @@ impl TileTitle {
             self.index,
             Caption::Video {
                 title: title.to_owned(),
+                owner: owner.map(|owner| (owner.to_owned(), tile.scale)),
                 highlights: std::mem::take(&mut self.highlights),
                 accent: self.accent,
                 size: tile.title_size.into(),
@@ -297,9 +335,18 @@ impl Labels {
     fn measured(&mut self, index: usize, secondary: bool) -> AnyElement {
         let slot = ContentSlot::new(name(index, secondary));
         self.slots.push(slot.clone());
+        #[cfg(feature = "playback-test")]
+        let owner = secondary
+            && matches!(self.captions.get(&index),Some(Caption::Video{owner: Some((owner,_)), ..}) if !owner.is_empty());
         slot.label(move |_painted, _window, _cx| {
             #[cfg(feature = "playback-test")]
-            crate::gallery::probe::paint_title(_window, _cx, (!secondary).then_some(index), _painted);
+            crate::gallery::probe::paint_title(
+                _window,
+                _cx,
+                (!secondary).then_some(index),
+                owner.then_some(index),
+                _painted,
+            );
         })
         .into_any_element()
     }
@@ -333,7 +380,7 @@ impl RenderOnce for Label {
             move |bounds, _, window, cx| {
                 let _painted = self.slot.paint(bounds, Some(ink), window, cx);
                 #[cfg(feature = "playback-test")]
-                crate::gallery::probe::paint_title(window, cx, self.index, _painted);
+                crate::gallery::probe::paint_title(window, cx, self.index, None, _painted);
             },
         )
         .size_full()

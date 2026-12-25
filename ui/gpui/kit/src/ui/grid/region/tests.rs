@@ -469,7 +469,7 @@ fn hosted_grid_rail_paints_real_nsh_labels_without_moving_the_cover_at_two_sizes
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn hosted_grid_updates_titles_and_visible_rows_in_the_same_view_before_paint() {
+fn hosted_grid_updates_titles_and_owners_in_the_same_view_before_paint() {
     use gpui_kit::{Context, Render};
 
     struct Feed {
@@ -492,12 +492,17 @@ fn hosted_grid_updates_titles_and_visible_rows_in_the_same_view_before_paint() {
                     rows.render_titles(region.clone(), |i, _, slot| {
                         let mounted = mounted.clone();
                         let label = "X".repeat(first + 1);
-                        let title = slot.render(tile, &label, tile.title_line, || label.clone());
+                        let owner = "V".repeat(10 - first / 2);
+                        let (title, owner) =
+                            slot.render_with_owner(tile, &label, tile.title_line, &owner, || {
+                                label.clone()
+                            });
                         let cell = div().on_children_prepainted(move |_, window, _| {
                             mounted.set(Some(window.current_view()))
                         });
                         Grid::track_region(div(), &(first + i), None, false, false, cx)
                             .child(cell.h(tile.title_line).child(title))
+                            .child(tile.metadata(Palette::DARK, owner))
                             .into_any_element()
                     })
                 },
@@ -512,7 +517,7 @@ fn hosted_grid_updates_titles_and_visible_rows_in_the_same_view_before_paint() {
     app.update(gpui_kit::init);
     let mounted = Rc::new(Cell::new(None));
     let (feed, cx) = app.add_window_view(|_, cx| {
-        Grid::<usize>::begin_titles(false, cx);
+        Grid::<usize>::begin_owners(false, cx);
         Feed { first: 0, count: 4, mounted: mounted.clone() }
     });
     let initial = mounted.get().unwrap();
@@ -527,7 +532,7 @@ fn hosted_grid_updates_titles_and_visible_rows_in_the_same_view_before_paint() {
             let scene = window.rendered_scene();
             assert_eq!(
                 scene.monochrome_sprites.len() + scene.subpixel_sprites.len(),
-                count * (first + 1)
+                count * (first + 1 + 10 - first / 2)
             );
             let (items, wrong) = Grid::<usize>::take(cx).unwrap();
             assert!(!wrong);

@@ -543,7 +543,8 @@ impl MainView {
         } = input;
         let (width, scale) = (layout.width, layout.scale);
         let (title, owner) = (card.title.as_str(), &card.owner);
-        let label = slot.render(layout, title, title_height, || title.to_owned());
+        let (label, owner_label) =
+            slot.render_with_owner(layout, title, title_height, owner, || title.to_owned());
         let target = card.target.clone();
         let (video, preview, later) = match &card.target {
             CardTarget::Video(id) => {
@@ -575,13 +576,13 @@ impl MainView {
                         .text_size(layout.owner_size)
                         .font_weight(layout.owner_weight)
                         .line_height(px(18. * scale))
-                        .child(owner.clone()),
+                        .child(owner_label),
                 )
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.open_space(SpaceLink::home(uid), window, cx);
                 }))
                 .into_any_element(),
-            None => owner.clone().into_any_element(),
+            None => owner_label,
         };
         let shared = Rc::new(card.clone());
         let hover_card = shared.clone();

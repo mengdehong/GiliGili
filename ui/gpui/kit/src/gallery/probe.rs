@@ -64,11 +64,13 @@ pub fn reference(cx: &App) -> bool {
 struct Painted {
     failed: bool,
     titles: HashSet<usize>,
+    owners: HashSet<usize>,
 }
 
 #[derive(Default)]
 struct Regions {
     require_titles: bool,
+    require_owners: bool,
     painted: HashMap<gpui::EntityId, Painted>,
     frame: Option<Instant>,
     hosts: Vec<(ElementId, gpui::EntityId)>,
@@ -118,7 +120,13 @@ pub(crate) fn enter_region(region: &(ElementId, gpui::EntityId), window: &gpui::
     }
 }
 
-pub(crate) fn paint_title(window: &gpui::Window, cx: &mut App, index: Option<usize>, ok: bool) {
+pub(crate) fn paint_title(
+    window: &gpui::Window,
+    cx: &mut App,
+    index: Option<usize>,
+    owner: Option<usize>,
+    ok: bool,
+) {
     if !cx.has_global::<Regions>() {
         return;
     }
@@ -127,6 +135,9 @@ pub(crate) fn paint_title(window: &gpui::Window, cx: &mut App, index: Option<usi
     painted.failed |= !ok || regions.frame != Some(window.frame_time());
     if let Some(index) = index {
         painted.titles.insert(index);
+    }
+    if let Some(index) = owner {
+        painted.owners.insert(index);
     }
 }
 
@@ -161,6 +172,11 @@ impl<T: Clone + 'static> Grid<T> {
         cx.global_mut::<Regions>().require_titles = true;
     }
 
+    pub fn begin_owners(reference: bool, cx: &mut App) {
+        Self::begin_titles(reference, cx);
+        cx.global_mut::<Regions>().require_owners = true;
+    }
+
     pub fn region_count(cx: &App) -> usize {
         cx.global::<Self>().regions.as_ref().map_or(0, Vec::len)
     }
@@ -174,10 +190,12 @@ impl<T: Clone + 'static> Grid<T> {
                     cx.global::<Self>().regions.as_ref().is_none_or(|hosts| {
                         hosts.is_empty()
                             || hosts.iter().any(|(_, id)| {
-                                regions
-                                    .painted
-                                    .get(id)
-                                    .is_none_or(|painted| painted.failed || painted.titles.is_empty())
+                                regions.painted.get(id).is_none_or(|painted| {
+                                    painted.failed
+                                        || painted.titles.is_empty()
+                                        || (regions.require_owners
+                                            && painted.owners.is_disjoint(&painted.titles))
+                                })
                             })
                     })
                 }

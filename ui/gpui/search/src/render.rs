@@ -479,7 +479,7 @@ impl SearchView {
         video: &SearchVideo,
         tile: VideoTile,
         background: Div,
-        title: AnyElement,
+        (title, author): (AnyElement, AnyElement),
         cx: &Context<Self>,
     ) -> AnyElement {
         let ResultCard { index, item, ref focus, selected, .. } = result;
@@ -490,9 +490,7 @@ impl SearchView {
             .as_ref()
             .map(|video| video.later(cx).overlay(tile.scale).selected(selected));
         let menu = menu.map(VideoCardMenu::menu);
-        let author = video.author.as_deref().unwrap_or_default();
-        let metadata =
-            tile.video_metadata(palette, author.to_owned(), video.views, video.published, menu.as_ref());
+        let metadata = tile.video_metadata(palette, author, video.views, video.published, menu.as_ref());
         let element = div();
         #[cfg(feature = "playback-test")]
         let element = ui_kit::gallery::probe::Grid::track_region(

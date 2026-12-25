@@ -312,7 +312,7 @@ impl SearchView {
                     );
                     let background = ui::wallpaper::card_backgrounds(view.palette);
                     let region = Region::new(("search-videos", first), cx);
-                    rows.render_titles(region, |position, _, title| {
+                    rows.render_titles(region, |position, _, slot| {
                         let index = positions[position];
                         let item = &items[index];
                         let Some(video) = item.video() else {
@@ -326,10 +326,16 @@ impl SearchView {
                             selected: active == Some(index),
                         };
                         let text = item.title.as_str();
-                        let title = title
+                        let labels = slot
                             .highlight(match_ranges(text, &keyword), view.palette.accent)
-                            .render(tile, text, title_height, || view.highlighted_title(text, &keyword));
-                        view.video_result(result, video, tile, background(), title, cx)
+                            .render_with_owner(
+                                tile,
+                                text,
+                                title_height,
+                                video.author.as_deref().unwrap_or_default(),
+                                || view.highlighted_title(text, &keyword),
+                            );
+                        view.video_result(result, video, tile, background(), labels, cx)
                     })
                 })
                 .unwrap_or_default()
