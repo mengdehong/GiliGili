@@ -44,41 +44,71 @@ pub struct Tab {
 }
 
 pub fn navigation(
-    ctx: Memo<impl ControlContext>,
     items: Vec<Tab>,
-    rail: bool,
     selected: impl Fn() -> usize + Copy + 'static,
     choose: impl Fn(usize) + Copy + 'static,
 ) -> View {
     let count = items.len();
-    let focus = signal(false);
-    let focused = move || focus.get().then(selected);
-    let body = if rail {
-        categories(ctx, items, true, selected, focused, choose)
-    } else {
-        tabs(
-            ctx,
-            items,
-            move |i| selected() == i,
-            move |i| focused() == Some(i),
-            choose,
-        )
+    let cursor = stored(selected());
+    effect(move || {
+        cursor.replace(selected());
+    });
+    let activate = move |i| {
+        cursor.replace(i);
+        choose(i);
     };
-    body.focusable(true)
-        .on_focus(move || focus.set(true))
-        .on_blur(move || focus.set(false))
+    view()
+        .w_full()
+        .flex_row()
+        .gap(px(18.))
+        .border_b_1()
+        .border_color(tokens::BORDER)
+        .focusable(true)
         .on_key_down(move |event: &KeyEvent| {
-            let next = match (rail, event.key.as_str()) {
-                (true, "ArrowDown") | (false, "ArrowRight") => destination(selected(), 1, count),
-                (true, "ArrowUp") | (false, "ArrowLeft") => destination(selected(), -1, count),
-                (_, "Home") if count > 0 => Some(0),
-                (_, "End") => count.checked_sub(1),
+            let next = match event.key.as_str() {
+                "ArrowRight" => destination(cursor.get(), 1, count),
+                "ArrowLeft" => destination(cursor.get(), -1, count),
+                "Home" if count > 0 => Some(0),
+                "End" => count.checked_sub(1),
                 _ => None,
             };
             if let Some(next) = next {
-                choose(next);
+                activate(next);
             }
         })
+        .children(items.into_iter().enumerate().map(move |(i, tab)| {
+            let active = move || selected() == i;
+            view()
+                .h(px(31.))
+                .justify_center()
+                .role(AccessibilityRole::Tab)
+                .test_id(tab.id)
+                .label(tab.label)
+                .accessibility_state(move || controls::selection(active()))
+                .on_press(move || activate(i))
+                .hover(|s| s.bg(tokens::HOVER))
+                .focus_visible(|s| s.bg(tokens::SELECTION))
+                .child(
+                    text(tab.label)
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(16.))
+                        .text_color(move || {
+                            if active() {
+                                tokens::ACCENT
+                            } else {
+                                tokens::MUTED
+                            }
+                            .rgba()
+                        }),
+                )
+                .child(view().absolute().bottom_0().w_full().h(px(2.)).bg(move || {
+                    if active() {
+                        tokens::ACCENT.rgba()
+                    } else {
+                        tokens::transparent()
+                    }
+                }))
+        }))
 }
 
 pub fn categories(

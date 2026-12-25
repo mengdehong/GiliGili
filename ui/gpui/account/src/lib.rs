@@ -286,7 +286,7 @@ impl RenderOnce for LoginButton {
             error: error.read(cx).clone(),
         };
         div()
-            .w(gpui::px(if model.error.is_some() { 300. } else { 96. }))
+            .w(ui::rem(if model.error.is_some() { 300. } else { 96. }))
             .max_w_full()
             .child(surface(("account-auth", error.entity_id()), model, move |(), window, cx| {
                 let result = (self.login)(window, cx);
@@ -792,9 +792,6 @@ impl Scene for Manager<Purpose> {
     fn body(&self, ctx: Memo<ControlStyle>, send: impl Fn(Self::Event) + Copy + 'static) -> View {
         self.manager(ctx, send)
     }
-    fn avatars(&self) -> bool {
-        self.profiles.iter().any(|p| p.avatar.is_some())
-    }
 }
 impl Render for AccountView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -831,9 +828,11 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[test]
-    fn embedded_account_surfaces_handle_uid_copy_and_cookie_retry() {
+    fn hosted_account_interactions() {
         let mut app = gpui_kit::TestAppContext::build(gpui_kit::TestDispatcher::new(0), None);
         app.update(gpui_kit::init);
+        privacy::tests::privacy_switch(&mut app);
+        login::tests::watch_sync(&mut app);
         long_name_leaves_space_for_the_main_badge_and_details_below(&mut app);
         login::tests::cookie_can_be_corrected_and_resubmitted_after_rejection(&mut app);
     }

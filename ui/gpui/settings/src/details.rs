@@ -383,7 +383,7 @@ pub(crate) mod tests {
     ) -> Result<(), &'static str> {
         let page = app.update(|cx| cx.new(|_| PrivacyPage(ScrollHandle::new(), None)));
         let (_, cx) = app.add_window_view(|window, cx| Root::new(page.clone(), window, cx));
-        cx.run_until_parked();
+        crate::host::tests::draw(cx);
         let back = cx.debug_bounds("breadcrumb-category").ok_or("breadcrumb-category")?;
         let group = cx.debug_bounds("breadcrumb-group").ok_or("breadcrumb-group")?;
         let title = cx.debug_bounds("breadcrumb-title").ok_or("breadcrumb-title")?;
@@ -395,14 +395,14 @@ pub(crate) mod tests {
                 cx.notify()
             })
         });
-        cx.run_until_parked();
+        crate::host::tests::draw(cx);
         let form = cx.debug_bounds("privacy-form").ok_or("privacy-form")?;
         assert_eq!(cx.debug_bounds("breadcrumb-category").ok_or("breadcrumb-category")?, back);
         assert!(form.bottom() > back.bottom() && form.bottom() <= viewport.bottom());
         let mut point = form.center();
         point.y = form.bottom() - px(20.);
         cx.simulate_click(point, gpui_kit::Modifiers::default());
-        cx.run_until_parked();
+        crate::host::tests::draw(cx);
         cx.update(|_, cx| assert!(page.read(cx).1 == Some(PrivacyKey::LessonVideo)));
         cx.update(|_, cx| assert!(page.read(cx).0.offset().y < px(0.)));
         Ok(())

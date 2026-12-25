@@ -1,41 +1,19 @@
 use std::{
     cell::RefCell,
     rc::Rc,
-    num::NonZeroU16,
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, Mutex},
 };
-
 use gpui::{App, AppContext, ElementId, Entity, RenderOnce, Task, Window};
-use nsh_core::{
-    element::EngineContext,
-    image::{
-        Fetched,
-        loader::{Get, Transport},
-    },
-    prelude::*,
-};
+use nsh_core::{element::EngineContext, prelude::*};
 use nsh_platform_gpui::{AppOptions, AppView, CacheOptions, Root};
-use ui_core::services::application;
-use ui_kit::ui::Palette;
-use ui_nsh_widgets::tokens::{self, ControlStyle, UiPalette};
+use ui_kit::ui::{
+    Palette,
+    nsh_host::{DesktopTheme, desktop_image_transport, provide_desktop_theme},
+};
+use nsh_core::image::loader::Transport;
+use ui_nsh_widgets::tokens::ControlStyle;
 
-struct Avatars(app_core::Application);
-
-impl Transport for Avatars {
-    fn get(&self, get: Get<'_>) -> Result<Fetched, String> {
-        if get.cancelled.load(Ordering::Relaxed) {
-            return Err("已取消".into());
-        }
-        let catalog = self.0.catalog();
-        let width = NonZeroU16::new(96).unwrap_or(NonZeroU16::MIN);
-        let data = catalog
-            .width_cover(get.url, width)
-            .or_else(|_| catalog.original_cover(get.url))
-            .map_err(|_| "无法读取头像".to_string())?;
-        Ok(Fetched::new(200, Default::default(), data.to_vec()))
-    }
-}
-
+const UPDATE: &str = "account.content";
 type Content = Arc<dyn Fn(Memo<ControlStyle>) -> View + Send + Sync>;
 
 #[component]
@@ -43,56 +21,19 @@ fn AccountSurface() -> impl IntoElement {
     let Some(content) = engine_context::<Content>() else {
         return view();
     };
-    let Some(palette) = engine_context::<UiPalette>() else {
-        return view();
-    };
-    tokens::provide_palette(computed(move || *palette));
-    let style = computed(|| {
-        let mut style = ControlStyle { sheet_row_height: 42., ..Default::default() };
-        style.typography.label = 13.;
-        style.typography.body = 14.;
-        style.scale.pill_height = 30.;
-        style.scale.tab_height = 38.;
-        style
-    });
-    content(style)
-}
-
-fn colors(p: Palette) -> UiPalette {
-    UiPalette {
-        background: rgb(p.background),
-        chrome: rgb(p.chrome),
-        popover: rgb(p.popover),
-        surface: rgb(p.surface).opacity(p.interface_alpha()),
-        input: rgb(p.input),
-        ink: rgb(p.ink),
-        muted: rgb(p.muted),
-        meta: rgb(p.meta),
-        border: rgb(p.border),
-        hover: rgb(p.hover),
-        pressed: rgb(p.pressed),
-        accent: rgb(p.accent),
-        accent_hover: rgb(p.focus_ring()),
-        accent_active: rgb(p.primary_fill()),
-        selection: rgb(p.selection),
-        on_accent: rgb(p.on_accent()),
-        divider: rgb(p.ink),
-        danger: rgb(p.danger.ink),
-        danger_tint: rgb(p.danger.tint),
-        warning: rgb(p.warning.ink),
-        warning_tint: rgb(p.warning.tint),
-        info_tint: rgb(p.info.tint),
-        player_accent: rgb(p.accent),
-    }
+    let style = provide_desktop_theme();
+    let revision = signal(0usize);
+    on_host_event(UPDATE, move |_| revision.update(|r| *r = r.wrapping_add(1)));
+    view().w_full().flex_none().child(dynamic(move || {
+        revision.get();
+        content(style)
+    }))
 }
 
 pub(super) trait Scene: PartialEq + Send + Sync + 'static {
     type Event: Send + 'static;
     fn body(&self, ctx: Memo<ControlStyle>, send: impl Fn(Self::Event) + Copy + 'static) -> View;
     fn update(&self, _previous: &Self, _app: &AppView) -> bool {
-        false
-    }
-    fn avatars(&self) -> bool {
         false
     }
 }
@@ -123,7 +64,12 @@ pub(super) fn surface<M: Scene>(
 pub(super) struct Mounted<M: Scene> {
     action: Rc<RefCell<Handler<M::Event>>>,
     model: Arc<M>,
-    palette: Palette,
+    theme: DesktopTheme,
+    density: f32,
+    font: gpui::Font,
+    transport: Arc<dyn Transport>,
+    scale: f32,
+    source: Arc<Mutex<Arc<M>>>,
     pub(super) app: Entity<AppView>,
     _events: Task<()>,
 }
@@ -135,32 +81,29 @@ impl<M: Scene> Surface<M> {
     }
     pub(super) fn mount(self, palette: Palette, window: &mut Window, cx: &mut App) -> Mounted<M> {
         let (tx, rx) = async_channel::bounded(16);
-        let model = self.model.clone();
+        let transport = desktop_image_transport(cx);
+        let theme = DesktopTheme::new(palette, 1.);
+        let scale = ui_kit::ui::scale(window);
+        let source = Arc::new(Mutex::new(self.model.clone()));
+        let current = source.clone();
         let content: Content = Arc::new(move |ctx| {
             let tx = stored(tx.clone());
+            let model = current.lock().unwrap_or_else(|e| e.into_inner()).clone();
             model.body(ctx, move |event| {
                 tx.with(|tx| {
                     let _ = tx.try_send(event);
                 });
             })
         });
-        let transport = self.model.avatars().then(|| Arc::new(Avatars(application(cx))));
         let app = cx.new(|cx| {
-            let colors = colors(palette);
             let options = AppOptions {
-                context: EngineContext::default().with(content).with(colors),
+                context: EngineContext::default().with(content),
                 cache: CacheOptions::off(),
                 transparent: true,
                 ..Default::default()
             };
-            let host = AppView::new(options, window, cx)
-                .fit_content_height(window)
-                .with_host_colors([colors.surface, colors.hover, colors.selection]);
-            let host = if let Some(transport) = transport {
-                host.with_image_transport(transport)
-            } else {
-                host
-            };
+            let host = theme.view(options, window, cx).fit_content_height(window);
+            host.set_ui_scale(scale, cx);
             host.on_error(|_| eprintln!("账号区域的 NSH 应用发生错误"));
             host.load(nsh_platform_gpui::App::Rust(Root::of::<AccountSurface>()));
             host
@@ -177,7 +120,12 @@ impl<M: Scene> Surface<M> {
         Mounted {
             action,
             model: self.model,
-            palette,
+            theme,
+            density: window.scale_factor(),
+            font: window.text_style().font(),
+            transport,
+            scale,
+            source,
             app,
             _events: events,
         }
@@ -186,14 +134,36 @@ impl<M: Scene> Surface<M> {
 
 impl<M: Scene> RenderOnce for Surface<M> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl gpui::IntoElement {
+        self.entity(window, cx)
+    }
+}
+
+impl<M: Scene> Surface<M> {
+    fn entity(self, window: &mut Window, cx: &mut App) -> Entity<AppView> {
         let palette = self.palette.unwrap_or_else(|| Palette::current(window, cx));
         window.with_global_id(self.id.clone(), |id, window| {
-            window.with_element_state(id, |last: Option<Mounted<M>>, window| {
-                let mounted = if let Some(mut m) = last.filter(|m| {
-                    m.palette == palette
-                        && (m.model == self.model || self.model.update(&m.model, m.app.read(cx)))
-                }) {
-                    m.model = self.model;
+            window.with_element_state(id, |previous: Option<Mounted<M>>, window| {
+                let transport = desktop_image_transport(cx);
+                let scale = ui_kit::ui::scale(window);
+                let previous = previous.filter(|m| {
+                    m.density == window.scale_factor()
+                        && m.font == window.text_style().font()
+                        && Arc::ptr_eq(&transport, &m.transport)
+                        && m.theme.sync(&m.app, palette, 1., cx).is_ok()
+                });
+                let mounted = if let Some(mut m) = previous {
+                    if scale != m.scale {
+                        m.app.update(cx, |app, cx| app.set_ui_scale(scale, cx));
+                        m.scale = scale;
+                    }
+                    if m.model != self.model {
+                        *m.source.lock().unwrap_or_else(|e| e.into_inner()) = self.model.clone();
+                        if !self.model.update(&m.model, m.app.read(cx)) {
+                            let _ =
+                                m.app.read(cx).send_host_event_now(UPDATE, nsh_core::JsonValue::Null);
+                        }
+                        m.model = self.model;
+                    }
                     *m.action.borrow_mut() = self.action;
                     m
                 } else {
@@ -202,5 +172,65 @@ impl<M: Scene> RenderOnce for Surface<M> {
                 (mounted.app.clone(), mounted)
             })
         })
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+pub(super) fn verify_switch<M: Scene>(
+    app: &mut gpui_kit::TestAppContext,
+    id: &'static str,
+    model: fn(bool) -> M,
+    value: fn(M::Event) -> bool,
+) {
+    use gpui::{Focusable, Render, Context, Styled, ParentElement, div, px};
+    struct Test<M: Scene> {
+        checked: bool,
+        model: fn(bool) -> M,
+        value: fn(M::Event) -> bool,
+        host: Option<Entity<AppView>>,
+    }
+    impl<M: Scene> Render for Test<M> {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+            let owner = cx.weak_entity();
+            let host = surface("switch", (self.model)(self.checked), move |event, _, cx| {
+                owner
+                    .update(cx, |state, cx| {
+                        state.checked = (state.value)(event);
+                        cx.notify();
+                    })
+                    .unwrap();
+            })
+            .palette(Palette::DARK)
+            .entity(window, cx);
+            self.host = Some(host.clone());
+            div().w(px(320.)).child(host)
+        }
+    }
+    let (page, cx) = app.add_window_view(|_, _| Test { checked: false, model, value, host: None });
+    cx.run_until_parked();
+    let host = cx.read(|cx| page.read(cx).host.clone().unwrap());
+    let target = cx.update(|_, cx| {
+        let mut target = None;
+        host.read(cx).visit_element_bounds(|key, bounds| {
+            if key == id {
+                target = Some(bounds.center());
+            }
+        });
+        target.unwrap()
+    });
+    cx.simulate_click(target, Default::default());
+    cx.run_until_parked();
+    for expected in [true, false] {
+        if !expected {
+            cx.simulate_keystrokes("space");
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+        cx.update(|window, cx| {
+            let state = page.read(cx);
+            assert_eq!(state.host.as_ref().unwrap().entity_id(), host.entity_id());
+            assert!(host.read(cx).focus_handle(cx).is_focused(window));
+            assert_eq!(state.checked, expected);
+        });
     }
 }

@@ -497,8 +497,10 @@ impl SettingsView {
                     .chain((!info.downloadable).then_some("此构建未提供签名组件"))
                     .collect::<Vec<_>>()
                     .join(" · ");
-                if !status.is_empty() {
-                    row.status = Some(status);
+                if !status.is_empty()
+                    && let Control::Actions(actions) = row.control
+                {
+                    row.control = Control::AnnotatedActions(status, actions);
                 }
             }
             form.bind(row, cx, move |view, i, _, cx| {

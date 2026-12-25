@@ -1009,16 +1009,17 @@ impl LoginPanel {
                     },
                 ));
             if let Some(enabled) = self.sync {
-                body = body.child(crate::controls::switch_row(
-                    ctx,
-                    None,
-                    "同步播放进度到 B 站观看记录",
-                    Some("从下次播放生效，不补传旧记录，可随时关闭".into()),
-                    || false,
-                    move || enabled,
-                    || true,
-                    move || send(LoginEvent::WatchSync(!enabled)),
-                ));
+                body = body.child(
+                    crate::settings::desktop_switch(
+                        ctx,
+                        "同步播放进度到 B 站观看记录",
+                        Some("从下次播放生效，不补传旧记录，可随时关闭".into()),
+                        enabled,
+                        true,
+                        move || send(LoginEvent::WatchSync(!enabled)),
+                    )
+                    .test_id("watch-sync"),
+                );
             }
             body
         };

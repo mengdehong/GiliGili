@@ -382,21 +382,27 @@ impl Range {
             .items_center()
             .gap(px(6.))
             .when(stacked, |v| v.flex_1())
-            .child(view().when(stacked, |v| v.flex_1()).child(range))
+            .child(
+                view()
+                    .when(stacked, |v| v.flex_1())
+                    .child(range.when(!stacked && reset.is_some(), |v| v.w(px(266.)))),
+            )
             .children(reset.map(|reset| {
-                button(
+                controls::render_icon_button(
                     ctx,
-                    None,
-                    "↻",
-                    ButtonVariant::Ghost,
+                    crate::icons::REFRESH,
+                    "恢复默认",
+                    Some(24.),
                     || false,
                     || false,
                     move || selected() != reset,
                     move || commit(reset),
                 )
                 .label(format!("恢复默认{title}"))
-                .size(px(30.))
+                .focusable(true)
             }));
         controls::control_row(ctx, None, title, None, controls, || false, stacked)
+            .px(px(14.))
+            .py(px(3.))
     }
 }

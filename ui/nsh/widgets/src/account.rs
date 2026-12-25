@@ -1,5 +1,5 @@
 use crate::{
-    controls::{ButtonVariant, button, grouped_row, render_icon_button, switch_row},
+    controls::{ButtonVariant, button, grouped_row, render_icon_button},
     focus::focus_chrome,
     icons::{self, icon},
     sheet::option_row,
@@ -121,9 +121,11 @@ fn choice(
         .flex_row()
         .items_center()
         .min_h(move || px(ctx.get().controls().sheet_row_height))
+        .py(px(4.))
         .gap(px(8.))
         .px(px(8.))
         .role(AccessibilityRole::Button)
+        .focusable(true)
         .label(label)
         .disabled(move || !enabled())
         .accessibility_state(move || AccessibilityState {
@@ -289,25 +291,31 @@ impl<P: Copy + Eq + 'static> Manager<P> {
                 .flex_row()
                 .items_center()
                 .justify_between()
+                .px(px(4.))
                 .child(
                     text("账号管理")
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(tokens::INK),
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tokens::MUTED),
                 )
-                .child(button(
-                    ctx,
-                    Some(icons::PLUS),
-                    "添加账号",
-                    ButtonVariant::Outlined,
-                    || false,
-                    || false,
-                    enabled,
-                    move || send(Action::Add),
-                )),
+                .child(
+                    button(
+                        ctx,
+                        Some(icons::PLUS),
+                        "添加账号",
+                        ButtonVariant::Primary,
+                        || false,
+                        || false,
+                        enabled,
+                        move || send(Action::Add),
+                    )
+                    .focusable(true)
+                    .px(px(7.))
+                    .gap(px(4.))
+                    .max_h(px(26.)),
+                ),
         );
-        if self.profiles.is_empty() {
-            return root.child(note("添加账号后可分场景指定账号"));
-        }
+
         let open = signal(None);
         let expanded = signal(self.expanded);
         let picker = signal(None);
@@ -315,8 +323,16 @@ impl<P: Copy + Eq + 'static> Manager<P> {
             .w_full()
             .bg(tokens::SURFACE)
             .border_1()
-            .border_color(tokens::hairline)
-            .rounded(px(8.));
+            .border_color(tokens::BORDER)
+            .rounded(px(6.));
+        if self.profiles.is_empty() {
+            return root.child(
+                body.px(px(16.))
+                    .min_h(px(44.))
+                    .justify_center()
+                    .child(note("添加账号后可分场景指定账号")),
+            );
+        }
         for profile in &self.profiles {
             let uid = profile.uid;
             let selected = Some(uid);
@@ -352,7 +368,7 @@ impl<P: Copy + Eq + 'static> Manager<P> {
                                 .flex_none()
                                 .rounded(px(4.))
                                 .px(px(5.))
-                                .py(px(2.))
+                                .py(px(1.))
                                 .bg(tokens::active_fill_rgba)
                                 .child(
                                     text(role.label)
@@ -362,13 +378,14 @@ impl<P: Copy + Eq + 'static> Manager<P> {
                         }),
                 );
             let copied = signal(false);
+            let has_status = !profile.status.is_empty();
             let details = view()
                 .test_id("account-details")
                 .flex_row()
                 .flex_wrap()
                 .items_center()
                 .gap(px(5.))
-                .children((!profile.status.is_empty()).then(|| {
+                .children(has_status.then(|| {
                     text(profile.status.clone())
                         .max_w_full()
                         .min_w_0()
@@ -376,8 +393,10 @@ impl<P: Copy + Eq + 'static> Manager<P> {
                         .text_size(px(12.))
                         .text_color(tokens::MUTED)
                 }))
+                .children(has_status.then(|| note("·")))
                 .child(
                     view()
+                        .focusable(true)
                         .flex_none()
                         .min_w_0()
                         .max_w_full()
@@ -417,10 +436,11 @@ impl<P: Copy + Eq + 'static> Manager<P> {
             ]);
             body = body.child(
                 view()
-                    .p(px(12.))
+                    .px(px(16.))
+                    .py(px(6.))
                     .gap(px(6.))
                     .border_b_1()
-                    .border_color(tokens::hairline)
+                    .border_color(tokens::BORDER)
                     .child(
                         view()
                             .flex_row()
@@ -431,7 +451,7 @@ impl<P: Copy + Eq + 'static> Manager<P> {
                                 view()
                                     .flex_1()
                                     .min_w_0()
-                                    .gap(px(3.))
+                                    .gap(px(1.))
                                     .child(title)
                                     .child(details),
                             )
@@ -520,21 +540,41 @@ impl<P: Copy + Eq + 'static> Manager<P> {
         }
         let accounts = self.clone();
         body = body
-            .child(grouped_row(
-                ctx,
-                Some(icons::CHEVRON_DOWN),
-                "分场景指定账号",
-                None,
-                note(self.summary.clone()),
-                false,
-                0.,
-                || false,
-                move || {
-                    let next = !expanded.get_untracked();
-                    expanded.set(next);
-                    send(Action::Expand(next));
-                },
-            ))
+            .child(
+                grouped_row(
+                    ctx,
+                    None,
+                    "分场景指定账号",
+                    None,
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(note(self.summary.clone()))
+                        .child(dynamic(move || {
+                            icon(
+                                if expanded.get() {
+                                    icons::CHEVRON_UP
+                                } else {
+                                    icons::CHEVRON_DOWN
+                                },
+                                12.,
+                                || tokens::MUTED.rgba(),
+                            )
+                        })),
+                    false,
+                    0.,
+                    || false,
+                    move || {
+                        let next = !expanded.get_untracked();
+                        expanded.set(next);
+                        send(Action::Expand(next));
+                    },
+                )
+                .px(px(14.))
+                .focusable(true)
+                .focus_visible(|s| s.border_color(tokens::FOCUS_RING)),
+            )
             .child(when(expanded, move || {
                 view().children(
                     accounts
@@ -701,16 +741,10 @@ pub fn privacy<K: Copy + 'static>(
                 }))
         }))
         .children(items.into_iter().map(move |(key, label, value)| {
-            switch_row(
-                ctx,
-                None,
-                label,
-                None,
-                || false,
-                move || value,
-                move || !saving,
-                move || change(key, !value),
-            )
+            crate::settings::desktop_switch(ctx, label, None, value, !saving, move || {
+                change(key, !value)
+            })
+            .test_id(label)
         }))
 }
 

@@ -102,9 +102,6 @@ impl Scene for Menu {
     fn body(&self, ctx: Memo<ControlStyle>, send: impl Fn(Self::Event) + Copy + 'static) -> View {
         self.0.switcher(ctx, send)
     }
-    fn avatars(&self) -> bool {
-        self.0.avatars()
-    }
 }
 
 fn switch(identity: Identity, window: &mut Window, cx: &mut gpui_kit::App) {
@@ -128,13 +125,14 @@ fn account_menu(
     let mut model = accounts.model();
     model.device = None;
     div()
-        .w(px(288. * scale).min((viewport.width - px(40.)).max(px(1.))))
+        .w(px(288. * scale).min((viewport.width - px(40. * scale)).max(px(1.))))
         .child(
             div()
                 .id("account-choices")
                 .max_h(viewport.height * 0.72)
                 .overflow_y_scroll()
-                .child(
+                .child(ui_kit::ui::page::scaled_content(
+                    scale,
                     surface(("switcher", cx.entity_id()), Menu(model), move |event, window, cx| {
                         if weak.update(cx, |state, cx| state.dismiss(window, cx)).is_err() {
                             return;
@@ -155,6 +153,6 @@ fn account_menu(
                         }
                     })
                     .palette(palette),
-                ),
+                )),
         )
 }

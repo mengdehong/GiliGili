@@ -15,7 +15,7 @@ pub(super) const SUPPORT_KEYWORDS: [&str; 3] = [SUPPORT_TEXT, "GitHub Star", FEE
 
 pub(super) fn repository_footer(form: &mut Form, cx: &Context<SettingsView>) {
     form.bind(
-        Row::new(SUPPORT_TEXT, Control::Actions(vec![FEEDBACK, "Star"])),
+        Row::new(SUPPORT_TEXT, Control::Repository { feedback: FEEDBACK }),
         cx,
         |_, index, _, cx| {
             if index == 0 {

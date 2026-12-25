@@ -12,9 +12,14 @@ pub struct Picker {
 #[derive(Clone, PartialEq)]
 pub enum Control {
     Update(Update),
+    Repository {
+        feedback: &'static str,
+    },
     Swatches {
         labels: Vec<String>,
         colors: Vec<(u32, u32, u32)>,
+        expanded: bool,
+        changed: bool,
         selected: Option<usize>,
     },
     Toggle(bool),
@@ -43,6 +48,7 @@ pub enum Control {
     },
     Value(String),
     Actions(Vec<&'static str>),
+    AnnotatedActions(String, Vec<&'static str>),
     Binding {
         keys: shortcuts::Keycaps,
         editable: bool,
@@ -73,6 +79,218 @@ pub struct Row {
     pub nested: bool,
     pub status: Option<String>,
     pub subtitle: Option<String>,
+}
+
+fn chip(
+    label: impl Into<String>,
+    selected: bool,
+    enabled: bool,
+    sample: Option<View>,
+    press: impl Fn() + 'static,
+) -> View {
+    let label = label.into();
+    let ink = move || {
+        if selected {
+            tokens::ACCENT
+        } else {
+            tokens::INK
+        }
+        .rgba()
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(4.))
+        .h(px(28.))
+        .px(px(8.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(move || {
+            if selected {
+                tokens::ACCENT.rgba().opacity(0.18)
+            } else {
+                tokens::BORDER.rgba()
+            }
+        })
+        .bg(move || {
+            if selected {
+                tokens::ACCENT.rgba().opacity(0.14)
+            } else {
+                tokens::transparent()
+            }
+        })
+        .hover(|s| s.bg(tokens::HOVER))
+        .focusable(true)
+        .focus_visible(|s| s.border_color(tokens::FOCUS_RING))
+        .role(AccessibilityRole::Button)
+        .accessibility_state(move || controls::selection(selected))
+        .label(label.clone())
+        .disabled(!enabled)
+        .on_press(press)
+        .children(selected.then(|| icons::icon(icons::DONE, 12., ink)))
+        .children(sample)
+        .child(
+            text(label)
+                .text_size(px(12.))
+                .text_color(ink)
+                .number_of_lines(1),
+        )
+}
+
+pub(crate) fn desktop_switch(
+    ctx: Memo<impl ControlContext>,
+    title: &'static str,
+    note: impl Into<controls::RowNote>,
+    checked: bool,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> View {
+    let track = view()
+        .w(px(28.))
+        .h(px(16.))
+        .p(px(2.))
+        .rounded(px(8.))
+        .bg(move || {
+            if checked {
+                tokens::ACCENT.rgba().opacity(0.7)
+            } else {
+                tokens::MUTED.rgba().opacity(0.22)
+            }
+        })
+        .child(
+            view()
+                .size(px(12.))
+                .rounded(px(6.))
+                .ml(px(if checked { 12. } else { 0. }))
+                .bg(move || {
+                    if checked {
+                        tokens::ON_ACCENT.rgba()
+                    } else {
+                        tokens::MUTED.rgba().opacity(0.58)
+                    }
+                }),
+        );
+    controls::control_row(ctx, None, title, note, track, || false, false)
+        .px(px(14.))
+        .min_h(px(44.))
+        .role(AccessibilityRole::Switch)
+        .accessibility_state(move || controls::switch_state(checked, false, enabled))
+        .focusable(true)
+        .focus_visible(|s| s.border_color(tokens::FOCUS_RING))
+        .disabled(!enabled)
+        .opacity(if enabled { 1. } else { 0.55 })
+        .on_press(move || {
+            if enabled {
+                press()
+            }
+        })
+}
+
+fn repository(
+    ctx: Memo<impl ControlContext>,
+    title: &'static str,
+    feedback: &'static str,
+    send: impl Fn(usize) + Copy + 'static,
+) -> View {
+    let link = |label: &'static str, glyph, i| {
+        button(
+            ctx,
+            glyph,
+            label,
+            ButtonVariant::Outlined,
+            || false,
+            || false,
+            || true,
+            move || send(i),
+        )
+        .max_h(px(22.))
+        .px(px(6.))
+        .gap(px(4.))
+        .focusable(true)
+        .child(icons::icon(
+            include_str!("../../../../../assets/icons/iconoir/open-new-window.svg"),
+            12.,
+            || tokens::INK.rgba(),
+        ))
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .flex_wrap()
+        .min_h(px(44.))
+        .px(px(16.))
+        .gap(px(6.))
+        .child(text(title).text_size(px(12.)).text_color(tokens::MUTED))
+        .child(
+            view()
+                .flex_row()
+                .gap(px(6.))
+                .child(link(feedback, None, 0))
+                .child(link("Star", Some(icons::STAR), 1)),
+        )
+}
+
+fn choice_track(
+    title: &'static str,
+    labels: Vec<String>,
+    selected: Option<usize>,
+    stacked: bool,
+    enabled: bool,
+    send: impl Fn(usize) + Copy + 'static,
+) -> View {
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(2.))
+        .p(px(1.))
+        .border_1()
+        .border_color(tokens::BORDER)
+        .rounded(px(6.))
+        .bg(|| tokens::INK.rgba().opacity(0.035))
+        .when(stacked, |v| v.max_w_full())
+        .when(!stacked, |v| v.max_w(px(440.)))
+        .children(labels.into_iter().enumerate().map(move |(i, label)| {
+            let active = selected == Some(i);
+            view()
+                .h(px(24.))
+                .px(px(8.))
+                .rounded(px(4.))
+                .justify_center()
+                .bg(move || {
+                    if active {
+                        tokens::INK.rgba().opacity(0.045)
+                    } else {
+                        tokens::transparent()
+                    }
+                })
+                .hover(|s| s.bg(tokens::HOVER))
+                .focusable(true)
+                .focus_visible(|s| s.bg(tokens::SELECTION))
+                .role(AccessibilityRole::Button)
+                .label(label.clone())
+                .disabled(!enabled)
+                .accessibility_state(move || controls::selection(active))
+                .test_id(&format!("{title}-option-{i}"))
+                .on_press(move || {
+                    if !active {
+                        send(i)
+                    }
+                })
+                .child(
+                    text(label)
+                        .number_of_lines(1)
+                        .text_size(px(12.))
+                        .font_weight(if active {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if active { tokens::INK } else { tokens::MUTED }),
+                )
+        }))
 }
 
 impl Row {
@@ -116,19 +334,71 @@ impl Row {
                 change(index)
             }
         };
-        let stacked = stacked || matches!(control, Control::Swatches { .. });
         let row = match control {
             Control::Update(info) => return info.view(ctx, title, send),
-            Control::Toggle(checked) => controls::switch_row(
-                ctx,
-                None,
-                title,
-                note,
-                focus,
-                move || checked,
-                allowed,
-                move || send(usize::from(!checked)),
-            ),
+            Control::Repository { feedback } => {
+                return repository(ctx, title, feedback, send);
+            }
+            Control::Swatches {
+                labels,
+                colors,
+                selected,
+                expanded,
+                changed,
+            } => {
+                let count = labels.len();
+                let glyph = if expanded {
+                    icons::CHEVRON_UP
+                } else {
+                    icons::CHEVRON_DOWN
+                };
+                return view()
+                    .w_full()
+                    .px(px(16.))
+                    .py(px(8.))
+                    .flex_row()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .children(labels.into_iter().zip(colors).enumerate().map(
+                        move |(i, (label, color))| {
+                            let sample = swatch(move || color).w(px(28.)).h(px(14.));
+                            chip(
+                                label,
+                                selected == Some(i),
+                                enabled,
+                                Some(sample),
+                                move || {
+                                    if selected != Some(i) {
+                                        send(i);
+                                    }
+                                },
+                            )
+                        },
+                    ))
+                    .child(view().flex_1())
+                    .child(
+                        button(
+                            ctx,
+                            Some(glyph),
+                            "微调配色",
+                            ButtonVariant::Ghost,
+                            || false,
+                            move || changed,
+                            allowed,
+                            move || send(count),
+                        )
+                        .focusable(true)
+                        .px(px(6.))
+                        .gap(px(4.))
+                        .max_h(px(28.)),
+                    );
+            }
+            Control::Toggle(checked) => {
+                desktop_switch(ctx, title, note, checked, enabled, move || {
+                    send(usize::from(!checked))
+                })
+            }
             Control::Entry {
                 value,
                 tooltip,
@@ -173,9 +443,10 @@ impl Row {
                 }
             })
             .role(AccessibilityRole::Button)
+            .focusable(true)
             .on_press(move || send(0)),
             control => {
-                let group = view().flex_row().items_center().flex_wrap().gap(px(5.));
+                let group = view().flex_row().items_center().flex_wrap().gap(px(4.));
                 let action = move |caption: &'static str, index: usize| {
                     button(
                         ctx,
@@ -187,44 +458,14 @@ impl Row {
                         allowed,
                         move || send(index),
                     )
-                    .h(px(30.))
+                    .h(px(28.))
+                    .px(px(8.))
+                    .focusable(true)
                 };
                 let trailing = match control {
-                    Control::Swatches {
-                        labels,
-                        colors,
-                        selected,
-                    } => segments(
-                        title,
-                        labels,
-                        move || selected.unwrap_or(usize::MAX),
-                        true,
-                        true,
-                        |i| {
-                            let color = colors.get(i).copied().unwrap_or_default();
-                            swatch(move || color)
-                        },
-                        allowed,
-                        move |i, current| {
-                            if !current {
-                                send(i)
-                            }
-                        },
-                    ),
-                    Control::Choice { labels, selected } => segments(
-                        title,
-                        labels,
-                        move || selected.unwrap_or(usize::MAX),
-                        stacked,
-                        false,
-                        |_| view(),
-                        allowed,
-                        move |i, current| {
-                            if !current {
-                                send(i)
-                            }
-                        },
-                    ),
+                    Control::Choice { labels, selected } => {
+                        choice_track(title, labels, selected, stacked, enabled, send)
+                    }
                     Control::Picker {
                         labels,
                         selected,
@@ -232,7 +473,8 @@ impl Row {
                         action: extra,
                     } => {
                         let index = labels.len();
-                        let select = picker(ctx, title, value, labels, selected, enabled, send);
+                        let select =
+                            picker(ctx, title, value, labels, selected, enabled, send).w(px(154.));
                         if let Some(label) = extra {
                             group.child(select).child(action(label, index))
                         } else {
@@ -241,28 +483,33 @@ impl Row {
                     }
                     Control::Pickers(fields) => {
                         let mut offset = 0;
-                        group.children(fields.into_iter().map(move |field| {
-                            let start = offset;
-                            offset += field.labels.len();
-                            view()
-                                .flex_row()
-                                .gap(px(6.))
-                                .items_center()
-                                .child(
-                                    text(field.label)
-                                        .text_color(tokens::MUTED)
-                                        .text_size(px(13.)),
-                                )
-                                .child(picker(
-                                    ctx,
-                                    field.label,
-                                    field.value,
-                                    field.labels,
-                                    field.selected,
-                                    enabled,
-                                    move |i| send(start + i),
-                                ))
-                        }))
+                        group
+                            .gap(px(8.))
+                            .children(fields.into_iter().map(move |field| {
+                                let start = offset;
+                                offset += field.labels.len();
+                                view()
+                                    .flex_row()
+                                    .gap(px(6.))
+                                    .items_center()
+                                    .child(
+                                        text(field.label)
+                                            .text_color(tokens::MUTED)
+                                            .text_size(px(13.)),
+                                    )
+                                    .child(
+                                        picker(
+                                            ctx,
+                                            field.label,
+                                            field.value,
+                                            field.labels,
+                                            field.selected,
+                                            enabled,
+                                            move |i| send(start + i),
+                                        )
+                                        .w(px(82.)),
+                                    )
+                            }))
                     }
                     Control::Step {
                         value,
@@ -283,42 +530,83 @@ impl Row {
                                 move || send(usize::from(plus)),
                             )
                             .label(format!("{label}{title}"))
-                            .size(px(30.))
+                            .focusable(true)
+                            .focus_visible(|s| s.border_color(tokens::FOCUS_RING))
+                            .p(px(0.))
+                            .size(px(28.))
                         };
                         group
-                            .rounded(px(6.))
-                            .bg(tokens::INPUT)
-                            .children(reset.map(|label| action(label, 2)))
-                            .child(step(false, decrease))
+                            .child(view().children(reset.map(|label| {
+                                controls::render_icon_button(
+                                    ctx,
+                                    icons::REFRESH,
+                                    label,
+                                    Some(26.),
+                                    || false,
+                                    || false,
+                                    allowed,
+                                    move || send(2),
+                                )
+                                .focusable(true)
+                            })))
                             .child(
                                 view()
-                                    .min_w(px(58.))
+                                    .flex_row()
                                     .items_center()
-                                    .child(text(value).text_size(px(13.)).text_color(tokens::INK)),
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(tokens::BORDER)
+                                    .bg(tokens::CHROME)
+                                    .child(step(false, decrease))
+                                    .child(
+                                        view()
+                                            .min_w(px(66.))
+                                            .h(px(28.))
+                                            .justify_center()
+                                            .items_center()
+                                            .border_l_1()
+                                            .border_r_1()
+                                            .border_color(tokens::BORDER)
+                                            .child(
+                                                text(value)
+                                                    .text_size(px(12.))
+                                                    .text_color(tokens::INK),
+                                            ),
+                                    )
+                                    .child(step(true, increase)),
                             )
-                            .child(step(true, increase))
                     }
                     Control::Value(value) => {
                         group.child(text(value).text_color(tokens::MUTED).text_size(px(13.)))
                     }
-                    Control::Checks(checks) => group.children(checks.into_iter().enumerate().map(
-                        move |(i, (label, checked))| {
-                            controls::check_button(
-                                ctx,
-                                label,
-                                || false,
-                                move || checked,
-                                allowed,
-                                move || send(i),
-                            )
-                        },
-                    )),
+                    Control::Checks(checks) => group
+                        .when(stacked, |v| v.max_w_full())
+                        .when(!stacked, |v| v.max_w(px(440.)))
+                        .children(checks.into_iter().enumerate().map(
+                            move |(i, (label, checked))| {
+                                chip(label, checked, enabled, None, move || send(i))
+                                    .role(AccessibilityRole::Switch)
+                                    .accessibility_state(move || {
+                                        controls::switch_state(checked, false, enabled)
+                                    })
+                            },
+                        )),
                     Control::Actions(actions) => group.children(
                         actions
                             .into_iter()
                             .enumerate()
                             .map(move |(i, label)| action(label, i)),
                     ),
+                    Control::AnnotatedActions(hint, actions) => group
+                        .gap(px(8.))
+                        .max_w(px(420.))
+                        .child(text(hint).text_size(px(12.)).text_color(tokens::MUTED))
+                        .children(
+                            actions
+                                .into_iter()
+                                .enumerate()
+                                .map(move |(i, label)| action(label, i).max_h(px(22.))),
+                        ),
                     Control::Binding {
                         keys,
                         editable,
@@ -385,7 +673,11 @@ impl Row {
                             }
                         }))
                     }
-                    Control::Toggle(_) | Control::Entry { .. } | Control::Update(_) => view(),
+                    Control::Toggle(_)
+                    | Control::Entry { .. }
+                    | Control::Update(_)
+                    | Control::Repository { .. }
+                    | Control::Swatches { .. } => view(),
                 };
                 controls::control_row(ctx, None, title, note, trailing, focus, stacked)
             }
@@ -394,7 +686,9 @@ impl Row {
             .w_full()
             .when(nested, |v| v.pl(px(20.)))
             .child(
-                row.test_id(title)
+                row.px(px(14.))
+                    .py(px(5.))
+                    .test_id(title)
                     .disabled(!enabled)
                     .on_focus(move || active.set(true))
                     .on_blur(move || active.set(false)),
@@ -413,17 +707,43 @@ pub fn panel(
     ctx: Memo<impl ControlContext>,
     title: Option<&'static str>,
     rows: Vec<Row>,
-    footer: Option<&'static str>,
+    note: Option<&'static str>,
     change: impl Fn(usize, usize) + Copy + 'static,
 ) -> View {
     let stacked = ctx.get_untracked().controls().safe_width < 540.;
     let count = rows.len();
     let entries = rows.into_iter().enumerate().map(move |(i, item)| {
         let content = item.view(ctx, stacked, move |value| change(i, value));
-        content.children((i + 1 < count).then(divider))
+        view()
+            .w_full()
+            .child(content)
+            .children((i + 1 < count).then(|| view().w_full().h(px(1.)).bg(tokens::BORDER)))
     });
-    if title.is_some() {
-        section(ctx, title, entries, footer, || false).pt(px(0.))
+    if let Some(title) = title {
+        view()
+            .w_full()
+            .gap(px(8.))
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .px(px(4.))
+                    .child(text(title).text_size(px(12.)).text_color(tokens::MUTED))
+                    .children(
+                        note.map(|note| text(note).text_size(px(12.)).text_color(tokens::MUTED)),
+                    ),
+            )
+            .child(
+                view()
+                    .w_full()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(tokens::BORDER)
+                    .bg(tokens::SURFACE)
+                    .children(entries),
+            )
     } else {
         view().w_full().children(entries)
     }
@@ -473,6 +793,7 @@ pub fn picker(
     enabled: bool,
     choose: impl Fn(usize) + Copy + 'static,
 ) -> View {
+    use nsh_core::keymap::{Key, Keystroke};
     let anchor = element_ref();
     let open = signal(false);
     let count = labels.len();
@@ -490,35 +811,59 @@ pub fn picker(
             choose(i)
         }
     };
-    let trigger = button(
-        ctx,
-        Some(icons::CHEVRON_DOWN),
-        value,
-        ButtonVariant::Outlined,
-        || false,
-        move || open.get(),
-        move || enabled && count > 0,
-        move || open.set(!open.get_untracked()),
-    )
-    .focusable(true)
-    .label(title)
-    .element_ref(&anchor)
-    .h(px(32.))
-    .on_key_down(move |e: &KeyEvent| match e.key.as_str() {
-        "Escape" => close(),
-        "Enter" if open.get_untracked() => pick(index.get_untracked()),
-        "ArrowUp" | "ArrowDown" if count > 0 => {
-            open.set(true);
-            let next = if e.key == "ArrowUp" {
-                index.get_untracked().saturating_sub(1)
-            } else {
-                (index.get_untracked() + 1).min(count - 1)
-            };
-            index.set(next);
-            list_ref.scroll_to_index(next as u32, Percentage(0.5), px(0.), false);
-        }
-        _ => {}
-    });
+    let trigger = view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .px(px(10.))
+        .gap(px(6.))
+        .h(px(28.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(tokens::BORDER)
+        .bg(tokens::BG)
+        .hover(|s| s.bg(tokens::HOVER))
+        .focus_visible(|s| s.border_color(tokens::FOCUS_RING))
+        .role(AccessibilityRole::Button)
+        .accessibility_state(move || controls::selection(open.get()))
+        .disabled(!enabled || count == 0)
+        .on_press(move || open.set(!open.get_untracked()))
+        .child(
+            text(value)
+                .min_w_0()
+                .flex_1()
+                .number_of_lines(1)
+                .text_color(tokens::INK)
+                .text_size(px(13.)),
+        )
+        .child(icons::icon(icons::CHEVRON_DOWN, 13., || {
+            tokens::MUTED.rgba()
+        }))
+        .focusable(true)
+        .label(title)
+        .element_ref(&anchor)
+        .capture_keys(nsh_core::KeyCapture::keys(
+            [Key::Enter, Key::Up, Key::Down].map(|key| Keystroke {
+                key,
+                modifiers: Default::default(),
+            }),
+        ))
+        .on_key_down(move |e: &KeyEvent| match e.key.as_str() {
+            "Escape" => close(),
+            "Enter" if open.get_untracked() => pick(index.get_untracked()),
+            "Enter" if enabled && count > 0 => open.set(true),
+            "ArrowUp" | "ArrowDown" if count > 0 => {
+                open.set(true);
+                let next = if e.key == "ArrowUp" {
+                    index.get_untracked().saturating_sub(1)
+                } else {
+                    (index.get_untracked() + 1).min(count - 1)
+                };
+                index.set(next);
+                list_ref.scroll_to_index(next as u32, Percentage(0.5), px(0.), false);
+            }
+            _ => {}
+        });
     trigger.child(when(
         move || open.get(),
         move || {
@@ -582,24 +927,40 @@ impl Update {
                 || true,
                 move || send(index),
             )
-            .h(px(30.))
+            .max_h(px(22.))
+            .px(px(6.))
+            .focusable(true)
         };
         let title = view()
             .flex_row()
             .items_center()
             .gap(px(8.))
-            .child(icons::icon(icons::BRAND_MARK, 32., || {
-                tokens::ACCENT.rgba()
-            }))
+            .child(
+                view()
+                    .size(px(23.))
+                    .rounded(px(5.))
+                    .bg(rgb(0xf5f6f7))
+                    .items_center()
+                    .justify_center()
+                    .child(icons::icon(icons::BRAND_MARK, 16., || rgb(0x202429))),
+            )
             .child(
                 text(name)
                     .text_color(tokens::INK)
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
-                text(format!("v{}", self.version))
-                    .text_size(px(12.))
-                    .text_color(tokens::MUTED),
+                view()
+                    .px(px(5.))
+                    .py(px(2.))
+                    .bg(tokens::BG)
+                    .rounded(px(4.))
+                    .child(
+                        text(format!("v{}", self.version))
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(tokens::MUTED),
+                    ),
             )
             .children(
                 self.notes
@@ -645,7 +1006,10 @@ impl Update {
             }));
         view()
             .w_full()
-            .p(px(12.))
+            .px(px(16.))
+            .py(px(6.))
+            .min_h(px(44.))
+            .justify_center()
             .gap(px(6.))
             .child(
                 view()

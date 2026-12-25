@@ -95,11 +95,7 @@ impl SettingsView {
     ) -> impl IntoElement {
         let selected = visit.section.get();
         let scale = self.content_scale();
-        let show_rail = width / scale >= 1080.
-            && visit.detail.get().is_none()
-            && visit.input.read(cx).value().trim().is_empty();
-        let usable_width =
-            content_width(width - if show_rail { 140. * scale } else { 0. }, scale).min(READING_WIDTH);
+        let usable_width = content_width(width, scale).min(READING_WIDTH);
         let row_width = (usable_width - 2. * SECTION_PADDING).max(0.);
         let reading_column = || details::reading_column(scale);
         if let Some(detail) = visit.detail.get() {
@@ -108,8 +104,8 @@ impl SettingsView {
         let query = visit.input.read(cx).value().trim().to_lowercase();
         let filtering = !query.is_empty();
         let shortcut_page = selected == Section::Shortcuts && !filtering;
-        let tabs = (!filtering).then(|| view::navigation(selected, false, cx)).flatten();
-        let body = div()
+        let tabs = (!filtering).then(|| view::navigation(selected, cx)).flatten();
+        div()
             .id("settings")
             .track_focus(&self.focus_handle(cx))
             .min_w_0()
@@ -138,19 +134,7 @@ impl SettingsView {
                 } else {
                     self.settings_options(visit, &query, row_width, reading_column(), palette, cx)
                 }),
-            ));
-        div()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .children(
-                show_rail
-                    .then(|| view::navigation(selected, true, cx))
-                    .flatten()
-                    .map(|rail| div().w(px(140. * scale)).pt(px(INSET * scale)).child(rail)),
-            )
-            .child(body)
+            ))
             .into_any_element()
     }
 

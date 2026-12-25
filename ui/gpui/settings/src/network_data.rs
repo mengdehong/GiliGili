@@ -397,7 +397,7 @@ pub(crate) mod interaction_tests {
             (entries, events)
         });
         let (_, cx) = app.add_window_view(|window, cx| Root::new(entries, window, cx));
-        cx.run_until_parked();
+        crate::host::tests::draw(cx);
         for item in Item::ALL {
             let Item::Detail(page) = item else { continue };
             let mut point = cx
@@ -406,7 +406,7 @@ pub(crate) mod interaction_tests {
                 .center();
             point.x = px(430.);
             cx.simulate_click(point, Modifiers::default());
-            cx.run_until_parked();
+            crate::host::tests::draw(cx);
             assert_eq!(selected.take(), Some(page));
         }
         Ok(())

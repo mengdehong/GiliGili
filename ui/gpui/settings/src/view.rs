@@ -461,25 +461,13 @@ impl SettingsView {
     }
 }
 
-pub(super) fn navigation(
-    active: Section,
-    rail: bool,
-    cx: &Context<SettingsView>,
-) -> Option<gpui_kit::Div> {
-    use ui_core::navigation::SettingsCategory as Category;
+pub(super) fn navigation(active: Section, cx: &Context<SettingsView>) -> Option<gpui_kit::Div> {
     use ui_nsh_widgets::settings::Tab;
-    let pages: Vec<_> = if rail {
-        Category::ALL
-            .into_iter()
-            .map(|c| (c.target(active), c.label()))
-            .collect()
-    } else {
-        active.category().tabs().iter().map(|&p| (p, p.label())).collect()
-    };
+    let pages: Vec<_> = active.category().tabs().iter().map(|&p| (p, p.label())).collect();
     let selected = pages.iter().position(|(page, _)| *page == active)?;
     let tabs = pages.iter().map(|&(_, label)| Tab { id: label, label }).collect();
     let owner = cx.weak_entity();
-    Some(crate::host::navigation(tabs, selected, rail, move |index, _, cx| {
+    Some(crate::host::navigation(tabs, selected, move |index, _, cx| {
         if let Some(&(page, _)) = pages.get(index)
             && page != active
         {

@@ -201,7 +201,7 @@ pub(crate) mod interaction_tests {
             (page, events)
         });
         let (_, cx) = app.add_window_view(|window, cx| Root::new(page, window, cx));
-        cx.run_until_parked();
+        crate::host::tests::draw(cx);
         let bounds = cx.debug_bounds("diagnostics").ok_or("diagnostics")?;
         for (index, detail) in [SettingsDetail::ErrorLog, SettingsDetail::Cdn].into_iter().enumerate() {
             assert_eq!(detail.section(), crate::Section::General);
@@ -209,13 +209,13 @@ pub(crate) mod interaction_tests {
             point.y = bounds.top() + bounds.size.height * (0.25 + 0.5 * index as f32);
             point.x = px(430.);
             cx.simulate_click(point, Modifiers::default());
-            cx.run_until_parked();
+            crate::host::tests::draw(cx);
             assert!(selected.take() == Some(detail));
         }
         let mut point = cx.debug_bounds(ENVIRONMENT).ok_or(ENVIRONMENT)?.center();
         point.x = px(450.);
         cx.simulate_click(point, Modifiers::default());
-        cx.run_until_parked();
+        crate::host::tests::draw(cx);
         let text = cx
             .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
             .ok_or("missing clipboard text")?;

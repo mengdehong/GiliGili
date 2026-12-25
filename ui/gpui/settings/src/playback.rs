@@ -609,7 +609,7 @@ pub(crate) mod interaction_tests {
     ) -> Result<(), &'static str> {
         let controls = app.update(|cx| cx.new(|_| Controls::default()));
         let (_, cx) = app.add_window_view(|window, cx| Root::new(controls.clone(), window, cx));
-        cx.run_until_parked();
+        crate::host::tests::draw(cx);
         let state = |view: &Controls| (view.0.home_mini_player, view.0.scroll_mini_player);
         let (home, scroll) = cx.read(|cx| state(controls.read(cx)));
         for (x, expected) in [
@@ -621,7 +621,7 @@ pub(crate) mod interaction_tests {
             let mut point = cx.debug_bounds("mini").ok_or("mini")?.center();
             point.x = px(x);
             cx.simulate_click(point, Modifiers::default());
-            cx.run_until_parked();
+            crate::host::tests::draw(cx);
             assert_eq!(cx.read(|cx| state(controls.read(cx))), expected, "x={x}");
         }
         Ok(())

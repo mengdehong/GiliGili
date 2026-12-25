@@ -89,8 +89,22 @@ impl PrivacyForm {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn privacy_switch(app: &mut gpui_kit::TestAppContext) {
+        crate::host::verify_switch(
+            app,
+            PrivacyKey::Fans.label(),
+            |enabled| Draft {
+                items: vec![PrivacySetting { key: PrivacyKey::Fans, enabled }],
+                changed: enabled,
+                saving: false,
+            },
+            |event| event.unwrap().enabled,
+        );
+    }
 
     #[test]
     fn summary_distinguishes_no_settings_from_disabled_settings() {

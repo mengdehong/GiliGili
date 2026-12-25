@@ -323,7 +323,14 @@ impl SettingsView {
         form.choice(SOURCE_LABEL, "", Source::ALL, source, cx, move |view, source, window, cx| {
             view.select_source(source, mode, window, cx)
         });
-        if source == Source::Preset {
+        let row = form.render("theme-source", None, None, self.narrow());
+        if let Some(generator) = generator {
+            return row.child(inset(palette).child(generator));
+        }
+        let expanded = matches!(self.theme_editor, Some(ThemeEditor::Custom(_)));
+        let changed = self.color_target(mode).colors(&self.settings) != ThemeColors::default();
+        let editable = source != Source::Wallpaper || palette.follows_wallpaper();
+        let summary = if source == Source::Preset {
             let presets: Vec<_> = match mode {
                 ThemeMode::Light => LightTheme::ALL
                     .into_iter()
@@ -343,70 +350,74 @@ impl SettingsView {
                 .collect();
             let labels = presets.iter().map(|&(_, label)| label.to_owned()).collect();
             let selected = presets.iter().position(|&(t, _)| prefs.preset(mode) == t);
-            form.bind(
-                crate::Row::new("预设主题", crate::Control::Swatches { labels, colors, selected }),
+            let mut chips = crate::Form::default();
+            chips.bind(
+                crate::Row::new(
+                    "预设主题",
+                    crate::Control::Swatches { labels, colors, selected, expanded, changed },
+                ),
                 cx,
                 move |view, i, window, cx| {
                     if let Some(&(preset, _)) = presets.get(i) {
                         view.edit_settings(window, cx, |s| s.theme.set_preset(preset));
+                    } else if i == presets.len() {
+                        view.toggle_colors(mode, window, cx);
                     }
                 },
             );
-        }
-        let row = form.render("theme-source", None, None, false);
-        if let Some(generator) = generator {
-            return row.child(inset(palette).child(generator));
-        }
-
-        let options = action_flow().min_w_0().max_w_full().gap_1();
-        let options = match source {
-            Source::Preset => options,
-            Source::Generated => options.when_some(prefs.seed(), |options, [r, g, b]| {
-                options
-                    .gap_2()
-                    .child(swatch(palette, format!("主色 #{r:02X}{g:02X}{b:02X}")))
-                    .child(
-                        Button::new("edit-seed")
-                            .small()
-                            .secondary()
-                            .outline()
-                            .h(CONTROL_HEIGHT)
-                            .label("更改主色…")
+            chips.render("theme-presets", None, None, self.narrow())
+        } else {
+            let options = action_flow().min_w_0().max_w_full().gap_1();
+            let options = if source == Source::Generated {
+                options.when_some(prefs.seed(), |options, [r, g, b]| {
+                    options
+                        .gap_2()
+                        .child(swatch(palette, format!("主色 #{r:02X}{g:02X}{b:02X}")))
+                        .child(
+                            Button::new("edit-seed")
+                                .small()
+                                .secondary()
+                                .outline()
+                                .h(CONTROL_HEIGHT)
+                                .label("更改主色…")
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.generate_theme(mode, Some([r, g, b]), window, cx);
+                                })),
+                        )
+                })
+            } else {
+                options.child(self.wallpaper.color_summary(palette, cx))
+            };
+            row_inset()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .items_center()
+                .child(options)
+                .when(editable, |row| {
+                    row.child(
+                        disclosure_button("custom-theme", "微调配色", expanded)
+                            .ml_auto()
+                            .when(changed, |b| b.text_color(rgb(palette.panel_accent())))
                             .on_click(cx.listener(move |view, _, window, cx| {
-                                view.generate_theme(mode, Some([r, g, b]), window, cx);
+                                view.toggle_colors(mode, window, cx);
                             })),
                     )
-            }),
-            Source::Wallpaper => options.child(self.wallpaper.color_summary(palette, cx)),
+                })
         };
-        let editable = source != Source::Wallpaper || palette.follows_wallpaper();
-        let expanded = matches!(self.theme_editor, Some(ThemeEditor::Custom(_)));
-        let summary = row_inset()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .items_center()
-            .child(options)
-            .when(editable, |row| {
-                let changed = self.color_target(mode).colors(&self.settings) != ThemeColors::default();
-                row.child(
-                    disclosure_button("custom-theme", "微调配色", expanded)
-                        .ml_auto()
-                        .when(changed, |b| b.text_color(rgb(palette.panel_accent())))
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            if expanded {
-                                view.preview_mode(mode, window, cx);
-                            } else {
-                                view.edit_theme(mode, window, cx);
-                            }
-                        })),
-                )
-            });
         let mut panel = inset(palette).child(summary);
         if editable && let Some(ThemeEditor::Custom(editor)) = &self.theme_editor {
             panel = panel.child(editor.render(palette, cx));
         }
         row.child(panel)
+    }
+
+    fn toggle_colors(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.theme_editor, Some(ThemeEditor::Custom(_))) {
+            self.preview_mode(mode, window, cx);
+        } else {
+            self.edit_theme(mode, window, cx);
+        }
     }
 
     fn select_source(

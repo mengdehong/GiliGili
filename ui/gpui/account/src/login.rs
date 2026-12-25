@@ -12,7 +12,7 @@ use app_core::accounts::{
 use gpui_kit::{
     App, ClipboardItem, Context, Image, ImageFormat, Subscription, Task, Window,
     component::{
-        ActiveTheme, WindowExt,
+        WindowExt,
         button::Button,
         notification::{Notification, NotificationDelivery},
     },
@@ -50,18 +50,16 @@ pub(super) fn open(intent: LoginIntent, window: &mut Window, cx: &mut App) {
     let login = cx.new(|cx| Login::new(intent, window, cx));
     window.open_dialog(cx, move |dialog, window, cx| {
         let on_close = login.downgrade();
+        let palette = ui::Palette::current(window, cx);
         ui::dialog(dialog, window, DialogSize::Small)
             .max_w(ui::rem(352.).to_pixels(window.rem_size()))
-            .when(cx.theme().is_dark(), |dialog| {
-                dialog
-                    .bg(rgb(0x18191c))
-                    .border_color(rgb(0x2a2c32))
-                    .text_color(rgb(0xf3f4f6))
-            })
-            .px(px(16.))
-            .pt(px(14.))
+            .bg(rgb(palette.popover))
+            .border_color(palette.panel_border())
+            .text_color(rgb(palette.panel_ink()))
+            .px(ui::rem(16.))
+            .pt(ui::rem(14.))
             .pb_0()
-            .rounded(px(12.))
+            .rounded(ui::rem(12.))
             .title("登录哔哩哔哩")
             .on_ok(|_, _, _| false)
             .child(login.clone())
@@ -532,7 +530,7 @@ impl Render for Login {
             .w_full()
             .min_h_0()
             .overflow_y_scroll()
-            .max_h((window.viewport_size().height - px(128.)).max(px(120.)))
+            .max_h((window.viewport_size().height - px(128. * ui::scale(window))).max(px(120.)))
             .child(surface(("login", cx.entity_id()), model, move |event, window, cx| {
                 let _ = weak.update(cx, |view, cx| view.event(event, window, cx));
             }))
@@ -545,6 +543,26 @@ pub(super) mod tests {
     use gpui_kit::{TestAppContext, component::Root};
     use std::{rc::Rc, cell::RefCell};
     use ui_kit::ui::Palette;
+
+    pub(crate) fn watch_sync(app: &mut TestAppContext) {
+        crate::host::verify_switch(
+            app,
+            "watch-sync",
+            |enabled| Panel {
+                form: LoginPanel {
+                    method: Method::Qr,
+                    hint: None,
+                    qr: Qr::Loading,
+                    deadline: None,
+                    saving: false,
+                    sync: Some(enabled),
+                },
+                busy: false,
+                notice: None,
+            },
+            |event| matches!(event, LoginEvent::WatchSync(true)),
+        );
+    }
 
     pub(crate) fn cookie_can_be_corrected_and_resubmitted_after_rejection(app: &mut TestAppContext) {
         let submitted = Rc::new(RefCell::new(Vec::new()));

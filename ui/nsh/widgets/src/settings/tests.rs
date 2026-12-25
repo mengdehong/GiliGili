@@ -86,6 +86,18 @@ fn SettingsFixture() -> impl IntoElement {
                 value: "自动".into(),
             },
         ),
+        Row::new(
+            "预设主题",
+            Control::Swatches {
+                labels: ["默认深色", "纯黑（OLED）", "松林"]
+                    .map(String::from)
+                    .to_vec(),
+                colors: vec![(0, 1, 2); 3],
+                expanded: false,
+                changed: false,
+                selected: Some(0),
+            },
+        ),
     ];
     view()
         .size_full()
@@ -302,5 +314,36 @@ fn invalid_pattern_can_be_edited_and_keyword_removal_uses_identity() -> Result {
         &press(&mut core, &first, "移除关键词 太阳")?,
         "移除太阳"
     ));
+    Ok(())
+}
+
+#[test]
+fn presets_and_color_editor_share_one_row_and_dispatch_separate_actions() -> Result {
+    let (mut core, batch) = mount()?;
+    let frame = |name| {
+        let target = node(&batch, name)?.0;
+        batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Frame { id, frame } if *id == target => Some(*frame),
+                _ => None,
+            })
+            .ok_or("missing frame")
+    };
+    let first = frame("默认深色")?;
+    let second = frame("纯黑（OLED）")?;
+    let third = frame("松林")?;
+    let edit = frame("微调配色")?;
+    for next in [second, third, edit] {
+        assert_eq!(next.origin.y, first.origin.y);
+    }
+    assert!(
+        first.origin.x < second.origin.x
+            && second.origin.x < third.origin.x
+            && third.origin.x < edit.origin.x
+    );
+    assert!(shows(&press(&mut core, &batch, "松林")?, "5/2"));
+    assert!(shows(&press(&mut core, &batch, "微调配色")?, "5/3"));
     Ok(())
 }
