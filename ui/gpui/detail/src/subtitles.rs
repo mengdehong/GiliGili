@@ -452,19 +452,18 @@ impl DetailView {
             SubtitleFormat::Srt => "srt",
             SubtitleFormat::Json => "json",
         };
-        let label: String = track
-            .label
-            .chars()
-            .filter(|c| {
-                !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
-            })
-            .take(48)
-            .collect();
-        let source = if track.automatic { "-AI" } else { "" };
-        let name = format!("{bvid}-{label}{source}.{extension}");
-        let directory = dirs::download_dir()
-            .or_else(dirs::home_dir)
-            .unwrap_or_else(std::env::temp_dir);
+        let title = match &self.detail {
+            super::Load::Ready(video) => Some(video.detail.title.as_str()),
+            _ => None,
+        };
+        let name = ui_core::export::subtitle_filename(
+            title,
+            bvid.as_str(),
+            &track.label,
+            track.automatic,
+            extension,
+        );
+        let directory = ui_kit::ui::export::prompt_directory(ui_kit::ui::export::ExportKind::Subtitle);
         let prompt = cx.prompt_for_new_path(&directory, Some(&name));
         let track = track.clone();
         let api = self.api.clone();

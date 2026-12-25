@@ -623,10 +623,9 @@ impl DynamicsView {
         if self.work.is_some() {
             return;
         }
-        let directory = dirs::picture_dir()
-            .or_else(dirs::home_dir)
-            .unwrap_or_else(std::env::temp_dir);
-        let name = format!("动态-{}.png", post.id.0);
+        let directory = ui_kit::ui::export::prompt_directory(ui_kit::ui::export::ExportKind::Card);
+        let author = post.author.as_ref().map_or("", |author| author.name.as_str());
+        let name = ui_core::export::dynamic_filename(author, &post.id.0.to_string());
         let prompt = cx.prompt_for_new_path(&directory, Some(&name));
         let api = self.api.clone();
         let cookie = self.cookie();

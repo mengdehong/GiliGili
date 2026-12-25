@@ -194,7 +194,10 @@ impl CommentsView {
         let job = cx.new(|_| Progress { phase, task: None });
         self.export = Some(job.downgrade());
         let key = ("comment-export", job.entity_id());
-        let name = format!("评论-{}.png", request.root.id);
+        let name = ui_core::export::comment_filename(
+            &request.root.author.name,
+            request.root.id.get(),
+        );
         job.update(cx, |progress, cx| {
             progress.task = Some(cx.spawn_in(window, async move |job, cx| {
                 let result = request.generate(&job, cx).await;
@@ -360,9 +363,7 @@ fn offer_save(result: Exported, name: String, window: &mut Window, cx: &mut App)
 }
 
 fn save_as(image: Arc<Image>, name: &str, window: &mut Window, cx: &mut App) {
-    let dir = dirs::picture_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(std::env::temp_dir);
+    let dir = export::prompt_directory(export::ExportKind::Card);
     let prompt = cx.prompt_for_new_path(&dir, Some(name));
     window
         .spawn(cx, async move |cx| {

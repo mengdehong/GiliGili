@@ -853,10 +853,8 @@ impl DetailView {
         let Some(cover) = video.cover.clone() else {
             return;
         };
-        let name = format!("{}-封面.png", video.bvid);
-        let directory = dirs::picture_dir()
-            .or_else(dirs::home_dir)
-            .unwrap_or_else(std::env::temp_dir);
+        let name = ui_core::export::cover_filename(Some(&video.title), video.bvid.as_str(), "png");
+        let directory = ui_kit::ui::export::prompt_directory(ui_kit::ui::export::ExportKind::Cover);
         let prompt = cx.prompt_for_new_path(&directory, Some(&name));
         let api = self.api.clone();
         self.tools.error = None;
