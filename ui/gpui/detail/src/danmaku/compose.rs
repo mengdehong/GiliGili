@@ -29,17 +29,8 @@ use ui_kit::ui::player::{self, compose, vod};
 
 use super::{Account, Id, Phase, Playback};
 
-const DEFAULT_COLOR: u32 = 0xffffff;
-const COLORS: [(u32, &str); 8] = [
-    (DEFAULT_COLOR, "白色"),
-    (0xfe5a61, "红色"),
-    (0xffa136, "橙色"),
-    (0xffda56, "黄色"),
-    (0x6add83, "绿色"),
-    (0x63dddb, "青色"),
-    (0x5bb5ff, "蓝色"),
-    (0xcc93ff, "紫色"),
-];
+use ui_nsh_widgets::player::{Swatch, DANMAKU_COLORS as COLORS};
+const DEFAULT_COLOR: u32 = COLORS[0].0;
 const MODES: [(SendMode, &str); 3] = [
     (SendMode::Scroll, "滚动"),
     (SendMode::Top, "顶部"),
@@ -517,27 +508,34 @@ impl DetailView {
             })
         };
         let preset = |choice, label: &'static str, selected| {
-            player::danmaku_preset(label, label, selected, palette).on_click(select(choice, label))
+            player::danmaku_preset(label, "", selected, palette)
+                .accessibility_label(label)
+                .w_full()
+                .on_click(select(choice, label))
+                .into_any_element()
         };
+        let slots =
+            SIZES
+                .into_iter()
+                .map(|(size, label)| preset(StyleChoice::Size(size), label, composer.size == size))
+                .chain(MODES.into_iter().map(|(mode, label)| {
+                    preset(StyleChoice::Position(mode), label, composer.mode == mode)
+                }))
+                .collect();
         let height = std::rc::Rc::new(std::cell::Cell::default());
         let measured = height.clone();
-        let panel =
-            div()
-                .relative()
-                .on_prepaint(move |bounds, _, _| measured.set(bounds.size.height))
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(player::danmaku_setting("弹幕字号").child(
-                    player::danmaku_presets(palette).children(SIZES.map(|(size, label)| {
-                        preset(StyleChoice::Size(size), label, composer.size == size)
-                    })),
-                ))
-                .child(player::danmaku_setting("弹幕模式").child(
-                    player::danmaku_presets(palette).children(MODES.map(|(mode, label)| {
-                        preset(StyleChoice::Position(mode), label, composer.mode == mode)
-                    })),
-                ));
+        let panel = div()
+            .relative()
+            .on_prepaint(move |bounds, _, _| measured.set(bounds.size.height))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(ui_kit::ui::nsh_host::Surface {
+                id: "danmaku-presets".into(),
+                palette,
+                slots,
+                model: Presets(composer.size, composer.mode),
+            });
         let membership = matches!(self.danmaku.membership, Some(Load::Ready(true)));
         let swatch = |choice, label: &'static str| {
             let selected = color == choice;
@@ -548,33 +546,21 @@ impl DetailView {
                 .p_0()
                 .size(ui_kit::ui::rem(23.))
                 .rounded_full()
-                .child(
-                    div()
-                        .size(ui_kit::ui::rem(21.))
-                        .rounded_full()
-                        .p(px(2.))
-                        .border_1()
-                        .border_color(rgb(palette.ink).opacity(if selected { 1. } else { 0. }))
-                        .child(color_dot(choice).size_full()),
-                )
                 .on_click(select(StyleChoice::Color(choice), label))
         };
-        let colors = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .justify_between()
-                    .children(COLORS.map(|(value, label)| swatch(SendColor::Rgb(value), label))),
-            )
-            .when(membership, |row| {
-                row.child(div().flex_none().w(px(1.)).h(px(14.)).bg(rgb(palette.border)))
-                    .child(swatch(SendColor::Vip, "会员彩色"))
-            });
+        let mut slots = COLORS
+            .into_iter()
+            .map(|(value, label)| swatch(SendColor::Rgb(value), label).into_any_element())
+            .collect::<Vec<_>>();
+        if membership {
+            slots.push(swatch(SendColor::Vip, "会员彩色").into_any_element());
+        }
+        let colors = ui_kit::ui::nsh_host::Surface {
+            id: "danmaku-colors".into(),
+            palette,
+            slots,
+            model: Colors { color, membership },
+        };
         let panel =
             panel.child(
                 divider()
@@ -826,5 +812,47 @@ fn sent_row(sent: SentDanmaku, uid: Id, draft: Draft) -> Danmaku {
         text: draft.text,
         advanced: None,
         weight: 10,
+    }
+}
+
+#[derive(PartialEq)]
+struct Colors {
+    color: SendColor,
+    membership: bool,
+}
+impl ui_kit::ui::nsh_host::Widget for Colors {
+    fn render(&self) -> nsh_core::element::View {
+        use nsh_core::prelude::*;
+        use ui_kit::ui::nsh_host::{desktop_scale, slot};
+        let tint = |f| {
+            let c: gpui_kit::Rgba = player::danmaku::vip_color(f).into();
+            Rgba { r: c.r, g: c.g, b: c.b, a: c.a }
+        };
+        let vip = Swatch::Gradient(tint(0.), tint(1.));
+        let selected = match self.color {
+            SendColor::Rgb(c) => Swatch::Solid(c),
+            SendColor::Vip => vip,
+        };
+        ui_nsh_widgets::player::color_picker(
+            desktop_scale(),
+            selected,
+            self.membership.then_some(vip),
+            |i| slot(i).absolute().inset_0().size_full(),
+        )
+    }
+}
+
+#[derive(PartialEq)]
+struct Presets(SendSize, SendMode);
+impl ui_kit::ui::nsh_host::Widget for Presets {
+    fn render(&self) -> nsh_core::element::View {
+        use nsh_core::prelude::*;
+        use ui_kit::ui::nsh_host::{desktop_scale, slot};
+        ui_nsh_widgets::player::danmaku_presets(
+            desktop_scale(),
+            SIZES.map(|(size, label)| (label, self.0 == size)),
+            MODES.map(|(mode, label)| (label, self.1 == mode)),
+            |i| slot(i).absolute().inset_0().size_full(),
+        )
     }
 }

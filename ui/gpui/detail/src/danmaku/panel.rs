@@ -7,7 +7,7 @@ use gpui_kit::{
     base::input::InputState,
     black,
     component::{
-        Disableable, Icon, Selectable, Sizable, WindowExt,
+        Disableable, Selectable, Sizable, WindowExt,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         input::Input,
         menu::{ContextMenuExt, PopupMenuItem},
@@ -31,7 +31,7 @@ use ui_kit::ui::{
     player::{
         self, SIDEBAR_COLUMN_GAP, SIDEBAR_ROW_HEIGHT,
         danmaku::HOVER_HEIGHT,
-        sidebar_tool_button, sidebar_toolbar,
+        overlay::{list_toolbar, list_button},
         compose::{FLOATING_GAP, FLOATING_HEIGHT, ToolbarEditor},
     },
     scroll_latch::ScrollFrame,
@@ -39,7 +39,6 @@ use ui_kit::ui::{
 
 use app_core::danmaku::REPORT_REASONS;
 
-const HOVER_BUTTON_HEIGHT: Pixels = px(24.);
 const INACTIVE_OPACITY: f32 = 0.74;
 
 #[derive(Clone, Copy)]
@@ -620,50 +619,44 @@ impl DetailView {
                     .child(list),
             }
         });
-        let actions = div()
-            .when_some(total.filter(|&last| last > 1), |actions, last| {
-                actions
-                    .child(
-                        sidebar_tool_button("danmaku-prev", "chevron-left", "上一页")
-                            .disabled(page <= 1 || state.write.is_some())
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.open_danmaku_list(page.saturating_sub(1).max(1), cx)
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .whitespace_nowrap()
-                            .text_xs()
-                            .text_color(rgb(palette.muted))
-                            .font_features(ui_kit::ui::tabular_numbers())
-                            .child(format!("{page} / {last}")),
-                    )
-                    .child(
-                        sidebar_tool_button("danmaku-next", "chevron-right", "下一页")
-                            .disabled(page >= last || state.write.is_some())
-                            .on_click(
-                                cx.listener(move |view, _, _, cx| view.open_danmaku_list(page + 1, cx)),
-                            ),
-                    )
-            })
-            .when(!cached, |actions| {
-                actions.child(
-                    sidebar_tool_button("danmaku-refresh", "refresh", "刷新列表")
-                        .disabled(refresh_disabled || state.write.is_some())
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.danmaku.refresh_account(&view.api);
-                            view.danmaku.notice = None;
-                            view.fetch_danmaku_index(true, cx);
-                            view.fetch_danmaku_segment(page, SegmentRequest::Refresh, cx);
-                        })),
-                )
-            });
+        let busy = state.write.is_some();
+        let tools = ui_nsh_widgets::player::ListTools::Danmaku {
+            summary: caption,
+            page,
+            total,
+            refresh: !cached,
+            can_refresh: !refresh_disabled,
+            busy,
+        };
+        let slots =
+            vec![
+                list_button("danmaku-prev", "上一页")
+                    .disabled(page <= 1 || busy)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.open_danmaku_list(page.saturating_sub(1).max(1), cx)
+                    }))
+                    .into_any_element(),
+                list_button("danmaku-next", "下一页")
+                    .disabled(total.is_none_or(|last| page >= last) || busy)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.open_danmaku_list(page.saturating_add(1), cx)
+                    }))
+                    .into_any_element(),
+                list_button("danmaku-refresh", "刷新列表")
+                    .disabled(refresh_disabled || busy)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.danmaku.refresh_account(&view.api);
+                        view.danmaku.notice = None;
+                        view.fetch_danmaku_index(true, cx);
+                        view.fetch_danmaku_segment(page, SegmentRequest::Refresh, cx);
+                    }))
+                    .into_any_element(),
+            ];
         div()
             .flex()
             .flex_col()
             .gap_1()
-            .child(sidebar_toolbar(caption, actions, palette))
+            .child(list_toolbar(tools, palette, slots))
             .when(
                 matches!(state.index, Some(Load::Failed(_)))
                     && !matches!(fetch, Some(Fetch::Failed { .. })),
@@ -792,9 +785,7 @@ impl DetailView {
     }
 
     pub(super) fn danmaku_hover_actions(&self, id: Id, view: WeakEntity<Self>, cx: &App) -> Div {
-        let copy_view = view.clone();
-        let like_view = view.clone();
-        let recall_view = view.clone();
+        use ui_nsh_widgets::player::{CommentAction, CommentMenu};
         let own = self.danmaku_row(id).and_then(|row| self.own_danmaku_uid(row)).is_some();
         let liked = self.danmaku_liked(id);
         let ink = rgb(0xf4f5f7);
@@ -809,25 +800,61 @@ impl DetailView {
             .hover_foreground(danger.into())
             .hover(danger.opacity(0.10).into())
             .active(danger.opacity(0.16).into());
-        let hover_button = |element, label: &'static str, icon, variant| {
-            Button::new((element, id.get()))
-                .xsmall()
-                .custom(variant)
-                .h(HOVER_BUTTON_HEIGHT)
-                .px(px(6.))
-                .rounded(px(4.))
-                .accessibility_label(label)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_size(ui::rem(12.))
-                        .whitespace_nowrap()
-                        .child(Icon::empty().path(format!("iconoir/{icon}.svg")).with_size(px(13.)))
-                        .child(label),
-                )
-        };
+        let menu = CommentMenu { liked, own, busy: self.danmaku.write.is_some() };
+        let slots = menu
+            .actions()
+            .map(|action| {
+                let view = view.clone();
+                let (element, block) = match action {
+                    CommentAction::Like => ("danmaku-hover-like", None),
+                    CommentAction::Copy => ("danmaku-hover-copy", None),
+                    CommentAction::Recall => ("danmaku-hover-recall", None),
+                    CommentAction::BlockExact => {
+                        ("danmaku-hover-block-exact", Some(BlockContent::Exact))
+                    }
+                    CommentAction::BlockSimilar => {
+                        ("danmaku-hover-block-keyword", Some(BlockContent::Keyword))
+                    }
+                };
+                let variant = if matches!(action, CommentAction::Like | CommentAction::Copy) {
+                    primary
+                } else {
+                    secondary
+                };
+                Button::new((element, id.get()))
+                    .xsmall()
+                    .custom(variant)
+                    .size_full()
+                    .px_0()
+                    .rounded(px(4.))
+                    .accessibility_label(menu.caption(action))
+                    .disabled(!menu.enabled(action))
+                    .when(action == CommentAction::Like, |b| b.toggled(liked))
+                    .when_some(block, |b, block| {
+                        b.accessibility_label(block.label()).tooltip(block.label())
+                    })
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        let _ = view.update(cx, |view, cx| {
+                            let Some(row) = view.hovered_danmaku(id, cx) else {
+                                return;
+                            };
+                            match action {
+                                CommentAction::Like => view.toggle_danmaku_like(id, window, cx),
+                                CommentAction::Copy => copy_danmaku(row.display_text(), cx),
+                                CommentAction::Recall => view.confirm_danmaku_recall(id, window, cx),
+                                CommentAction::BlockExact | CommentAction::BlockSimilar => {
+                                    let content = row.display_text().to_owned();
+                                    if let Some(block) = block {
+                                        view.block_danmaku_content(&content, block, window, cx);
+                                    }
+                                }
+                            }
+                        });
+                    })
+                    .into_any_element()
+            })
+            .collect();
         div()
             .flex()
             .items_center()
@@ -845,68 +872,12 @@ impl DetailView {
                 spread_radius: px(0.),
                 inset: false,
             }])
-            .child(
-                hover_button(
-                    "danmaku-hover-like",
-                    if liked { "取消点赞" } else { "点赞" },
-                    "thumbs-up",
-                    primary,
-                )
-                .toggled(liked)
-                .disabled(self.danmaku.write.is_some())
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    let _ = like_view.update(cx, |view, cx| {
-                        if view.hovered_danmaku(id, cx).is_some() {
-                            view.toggle_danmaku_like(id, window, cx);
-                        }
-                    });
-                }),
-            )
-            .child(hover_button("danmaku-hover-copy", "复制", "copy", primary).on_click(
-                move |_, _, cx| {
-                    cx.stop_propagation();
-                    let _ = copy_view.update(cx, |view, cx| {
-                        if let Some(row) = view.hovered_danmaku(id, cx) {
-                            copy_danmaku(row.display_text(), cx);
-                        }
-                    });
-                },
-            ))
-            .child(div().mx(px(2.)).w(px(1.)).h(px(14.)).flex_none().bg(edge))
-            .when(own, |menu| {
-                menu.child(
-                    hover_button("danmaku-hover-recall", "删除", "trash", secondary)
-                        .disabled(self.danmaku.write.is_some())
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            let _ = recall_view.update(cx, |view, cx| {
-                                view.confirm_danmaku_recall(id, window, cx);
-                            });
-                        }),
-                )
-            })
-            .children(
-                [
-                    (BlockContent::Exact, "本P同文", "danmaku-hover-block-exact"),
-                    (BlockContent::Keyword, "全局相似", "danmaku-hover-block-keyword"),
-                ]
-                .map(|(action, label, element)| {
-                    let view = view.clone();
-                    hover_button(element, label, "ban", secondary)
-                        .accessibility_label(action.label())
-                        .tooltip(action.label())
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            let _ = view.update(cx, |view, cx| {
-                                if let Some(row) = view.hovered_danmaku(id, cx) {
-                                    let content = row.display_text().to_owned();
-                                    view.block_danmaku_content(&content, action, window, cx);
-                                }
-                            });
-                        })
-                }),
-            )
+            .child(div().w(ui::rem(menu.width())).child(ui::nsh_host::Surface {
+                id: "hover-actions".into(),
+                model: HoverActions(menu),
+                palette: self.palette.player(),
+                slots,
+            }))
     }
 
     fn block_exact_danmaku(&mut self, content: &str, cx: &mut Context<Self>) -> Option<bool> {
@@ -1129,5 +1100,16 @@ fn mode_badge(mode: Mode) -> Option<&'static str> {
         Mode::Reverse => Some("逆"),
         Mode::Advanced => Some("高"),
         Mode::Other(_) => Some("其"),
+    }
+}
+
+#[derive(PartialEq)]
+struct HoverActions(ui_nsh_widgets::player::CommentMenu);
+impl ui::nsh_host::Widget for HoverActions {
+    fn render(&self) -> nsh_core::element::View {
+        use nsh_core::prelude::*;
+        self.0.view(ui::nsh_host::desktop_scale(), |i| {
+            ui::nsh_host::slot(i).absolute().inset_0().size_full()
+        })
     }
 }

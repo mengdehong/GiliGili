@@ -210,7 +210,7 @@ impl Player {
                     let mut marks = clips
                         .visible(prefs, duration)
                         .take(96)
-                        .map(|(clip, behavior, _)| {
+                        .filter_map(|(clip, behavior, _)| {
                             let (id, color) = match clip {
                                 Segment::Pgc(pgc) => (
                                     match pgc.kind {
@@ -225,14 +225,13 @@ impl Player {
                                 ),
                             };
                             let [start, end] = behavior.times(duration);
-                            let width = ((end - start) / duration).clamp(0.003, 1.);
-                            view()
-                                .absolute()
-                                .h_full()
-                                .test_id(id)
-                                .left(relative((start / duration).min(1. - width) as f32))
-                                .w(relative(width as f32))
-                                .bg(rgb(color))
+                            Some(
+                                ui_nsh_widgets::player::timeline::Span::new(
+                                    start, end, duration, 0.003,
+                                )?
+                                .view(rgb(color))
+                                .test_id(id),
+                            )
                         })
                         .peekable();
                     marks.peek()?;

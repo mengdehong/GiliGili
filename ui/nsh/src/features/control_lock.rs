@@ -76,52 +76,10 @@ impl ControlLock {
                     .on_wheel(move |_: &WheelEvent| self.reveal()),
             )
             .child(when(self.shown, move || {
-                let focused = move || kit::focus::shows_focus(ctx.get(), true);
-                view()
-                    .test_id("unlock-controls")
-                    .role(AccessibilityRole::Button)
-                    .label("解锁控件")
-                    .accessibility_state(move || selection(focused()))
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .h(move || px(tokens::ControlScale::for_distance(ctx.get().distance).button))
-                    .px(px(tokens::space::LG))
-                    .gap(px(tokens::space::SM))
-                    .rounded_full()
-                    .bg(move || {
-                        if focused() {
-                            tokens::FOCUS_SURFACE.rgba()
-                        } else {
-                            tokens::player::floating_btn_bg()
-                        }
-                    })
-                    .border(move || px(kit::focus::focus_border_width(ctx.get())))
-                    .border_color(move || {
-                        if focused() {
-                            tokens::FOCUS_RING.rgba()
-                        } else {
-                            tokens::player::floating_btn_border()
-                        }
-                    })
-                    .hover(|v| v.bg(tokens::player::floating_btn_hover()))
-                    .on_press(move || {
-                        shell.note_touch_input();
-                        unlock();
-                    })
-                    .child(dynamic(move || {
-                        let size = tokens::ControlScale::for_distance(ctx.get().distance).icon;
-                        icon(tokens::icons::UNLOCK, size, || tokens::ACCENT.rgba())
-                    }))
-                    .child(
-                        text("解锁控件")
-                            .text_size(move || {
-                                px(tokens::TypeScale::for_distance(ctx.get().distance).label)
-                            })
-                            .text_color(rgb(tokens::player::INK))
-                            .font_weight(FontWeight::MEDIUM)
-                            .number_of_lines(1),
-                    )
+                ui_nsh_widgets::player::unlock_button(ctx, move || {
+                    shell.note_touch_input();
+                    unlock();
+                })
             }))
     }
 }

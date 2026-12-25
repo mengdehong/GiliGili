@@ -8,16 +8,19 @@ use gpui_kit::{
     component::{Disableable, Icon, button::ButtonVariants},
     div,
     prelude::*,
-    rgb,
 };
 use media_core::playback::{
     DynamicRange, EnhancementState, HardwareDecoder, Mode, PlaybackInfo, PlaybackStats, Status,
 };
 
-use crate::ui::{Palette, quality::enhancement_status, rem, tabular_numbers};
+use crate::ui::{
+    Palette,
+    quality::enhancement_status,
+    nsh_host::{self, Widget, Surface},
+};
 
 pub const WIDTH: f32 = 306.;
-const KEY_WIDTH: f32 = 84.;
+
 pub use ui_core::statistics::{AUDIO_TITLE, source_fps, title};
 use ui_core::statistics::{UNKNOWN, audio_summary, buffer_summary, color_summary, frame_rate, video_summary};
 
@@ -144,26 +147,41 @@ pub fn body(status: Option<&Status>, rates: ViewRates, palette: Palette) -> Div 
 }
 
 fn render_groups(status: Option<&Status>, groups: Option<Groups>, palette: Palette) -> Div {
-    let body = div().text_sm().line_height(super::MENU_LINE_HEIGHT);
-    match groups {
-        Some(groups) => {
-            body.children(groups.into_iter().filter(|group| !group.is_empty()).map(|group| {
-                div()
-                    .px_2()
-                    .py_1()
-                    .border_t_1()
-                    .border_color(rgb(palette.border))
-                    .children(group.into_iter().map(|row| row.render(palette)))
-            }))
-        }
-        None => body.px_2().py_1().text_color(rgb(palette.muted)).child(
-            if status.is_some_and(|status| matches!(status.phase, media_core::playback::Phase::Loading))
-            {
-                "正在读取播放信息…"
-            } else {
-                "暂无播放统计"
-            },
-        ),
+    let rows = groups
+        .into_iter()
+        .flatten()
+        .map(|g| {
+            g.into_iter()
+                .map(|r| ui_nsh_widgets::player::Statistic {
+                    label: r.key,
+                    value: r.value,
+                    drops: r.drops.map(|drop| (drop.label, drop.count > 0)),
+                })
+                .collect()
+        })
+        .collect();
+    let empty =
+        if status.is_some_and(|status| matches!(status.phase, media_core::playback::Phase::Loading)) {
+            "正在读取播放信息…"
+        } else {
+            "暂无播放统计"
+        };
+    div().w_full().child(Surface {
+        id: "playback-statistics".into(),
+        model: Report { rows, empty },
+        palette,
+        slots: vec![],
+    })
+}
+
+#[derive(PartialEq)]
+struct Report {
+    rows: Vec<Vec<ui_nsh_widgets::player::Statistic>>,
+    empty: &'static str,
+}
+impl Widget for Report {
+    fn render(&self) -> nsh_core::element::View {
+        ui_nsh_widgets::player::report(&self.rows, self.empty, nsh_host::desktop_scale())
     }
 }
 
@@ -365,39 +383,6 @@ struct Row {
 impl Row {
     fn new(key: &'static str, value: impl Into<String>) -> Self {
         Self { key, value: value.into(), drops: None }
-    }
-
-    fn render(self, palette: Palette) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .min_w_0()
-            .h(rem(22.))
-            .child(
-                div()
-                    .w(rem(KEY_WIDTH))
-                    .flex_none()
-                    .truncate()
-                    .text_color(rgb(palette.muted))
-                    .child(self.key),
-            )
-            .child(
-                div()
-                    .flex()
-                    .min_w_0()
-                    .items_center()
-                    .gap_1()
-                    .font_features(tabular_numbers())
-                    .text_color(rgb(palette.ink))
-                    .child(div().min_w_0().truncate().child(self.value))
-                    .children(self.drops.map(|drops| {
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .when(drops.count > 0, |value| value.text_color(rgb(palette.warning.ink)))
-                            .child(format!("· {}", drops.label))
-                    })),
-            )
     }
 }
 

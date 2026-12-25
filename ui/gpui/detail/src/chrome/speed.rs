@@ -83,27 +83,36 @@ impl DetailView {
         self.open_keyboard_picker(ControlPanel::Speed, index, window, cx);
     }
 
-    pub(super) fn speed_menu(&self, width: f32, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn speed_menu(&self, width: f32, cx: &Context<Self>) -> (super::Control, Stateful<Div>) {
         let selected = self.video_options().rate;
         let label = current_rate_label(selected);
         let scale = cx.global::<CurrentSettings>().0.scale().max(1.);
-        div()
-            .id("speed-control")
-            .flex_none()
-            .capture_any_mouse_up(cx.listener(Self::reset_speed))
-            .child(
-                self.control_popover(
-                    "player-speed-popover",
-                    ControlPanel::Speed,
-                    vod::speed_button("speed-menu", label.clone(), cx)
-                        .accessibility_label(format!("倍速 · {label}"))
-                        .when(self.control_menu.active().is_none(), |button| button.tooltip("播放倍速")),
-                    width.min(WIDTH * scale),
-                    (self.control_menu.active() == Some(ControlPanel::Speed))
-                        .then(|| self.speed_options(cx)),
-                    cx,
+        let face = super::Control {
+            width: 48.,
+            ..super::Control::new(super::Face::Caption(label.clone()), vod::CONTROL_SIZE)
+        };
+        (
+            face,
+            div()
+                .id("speed-control")
+                .flex_none()
+                .capture_any_mouse_up(cx.listener(Self::reset_speed))
+                .child(
+                    self.control_popover(
+                        "player-speed-popover",
+                        ControlPanel::Speed,
+                        vod::speed_button("speed-menu", String::new(), cx)
+                            .accessibility_label(format!("倍速 · {label}"))
+                            .when(self.control_menu.active().is_none(), |button| {
+                                button.tooltip("播放倍速")
+                            }),
+                        width.min(WIDTH * scale),
+                        (self.control_menu.active() == Some(ControlPanel::Speed))
+                            .then(|| self.speed_options(cx)),
+                        cx,
+                    ),
                 ),
-            )
+        )
     }
 
     pub fn speed_options(&self, cx: &Context<Self>) -> Div {

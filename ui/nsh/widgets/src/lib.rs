@@ -33,6 +33,9 @@ pub mod mine;
 mod mine_tests;
 pub mod nav_shell;
 mod palette;
+pub mod player;
+#[cfg(test)]
+mod player_tests;
 pub mod relations;
 pub mod rich_text;
 pub mod search;
