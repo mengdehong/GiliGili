@@ -295,7 +295,7 @@ impl DynamicsView {
         self.column_width.unwrap_or(reference).min(available)
     }
 
-    fn feed_grid(&self) -> Option<CardGrid> {
+    pub(super) fn feed_grid(&self) -> Option<CardGrid> {
         if self.panel.is_some() || !matches!(self.body, Body::Feed(_)) {
             return None;
         }

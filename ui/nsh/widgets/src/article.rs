@@ -1,6 +1,7 @@
 use crate::{
     UserCard,
     controls::{divider, selection},
+    dynamics::{COMMENT, REPOST},
     icons::*,
     rich_text::{self, Run},
     tokens::*,
@@ -180,9 +181,9 @@ impl Action {
             Self::Like => (THUMB, if active { "已点赞" } else { "点赞" }),
             Self::Coin => (COINS, "投币"),
             Self::Favorite => (STAR, if active { "已收藏" } else { "收藏" }),
-            Self::Repost => (REPEAT, "转发"),
+            Self::Repost => (REPOST, "转发"),
             Self::Share => (SHARE, "复制链接"),
-            Self::Comments => (CHAT, "评论"),
+            Self::Comments => (COMMENT, "评论"),
         };
         let label = count.map_or_else(|| name.to_owned(), |n| format!("{name} {n}"));
         crate::dynamics::Tool::new(label, command).icon(glyph, active)
@@ -195,9 +196,9 @@ pub fn actions<A: Clone + 'static>(
     crate::dynamics::tool_row(items, send, |glyph| match glyph {
         Some(g) if g == THUMB => "article-like",
         Some(g) if g == STAR => "article-favorite",
-        Some(g) if g == CHAT => "article-comments",
+        Some(g) if g == COMMENT => "article-comments",
         Some(g) if g == COINS => "article-coin",
-        Some(g) if g == REPEAT => "article-repost",
+        Some(g) if g == REPOST => "article-repost",
         Some(g) if g == SHARE => "article-share",
         _ => "",
     })

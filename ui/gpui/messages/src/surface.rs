@@ -67,11 +67,12 @@ pub(crate) enum NoticeCommand {
 #[derive(PartialEq)]
 pub(crate) enum Content {
     Tabs(Option<usize>, [u64; 5]),
+    Toolbar(bool),
     Conversation(m::Conversation, Option<Command>, Vec<Tool<Command>>),
     Bubble(Box<m::Bubble<Command>>, Vec<Tool<Command>>, f32),
     Notice(Box<m::Notice<Command>>, Option<Command>),
     Tools(Vec<Tool<Command>>),
-    Composer(f32, [f32; 2]),
+    Composer(f32, f32, [f32; 2]),
     Emotes(ConversationId, Vec<(String, String)>),
     Header(String, Option<String>, Option<Command>, Vec<Tool<Command>>),
 }
@@ -94,12 +95,13 @@ impl Widget for Model {
         window: &mut Window,
         cx: &mut gpui::App,
     ) {
-        if let Content::Composer(width, heights) = &mut self.content {
-            let size = gpui::size(
-                gpui::AvailableSpace::Definite(gpui::px(*width)),
-                gpui::AvailableSpace::MaxContent,
-            );
+        if let Content::Composer(width, _, heights) = &mut self.content {
             for (i, (height, field)) in heights.iter_mut().zip(items).enumerate() {
+                let width = if i == 0 { *width - 2. } else { *width };
+                let size = gpui::size(
+                    gpui::AvailableSpace::Definite(gpui::px(width)),
+                    gpui::AvailableSpace::MaxContent,
+                );
                 *height = window
                     .with_element_namespace(("desktop-slot", i), |w| field.layout_as_root(size, w, cx))
                     .height
@@ -109,7 +111,7 @@ impl Widget for Model {
     }
     fn render(&self) -> nsh_core::element::View {
         use nsh_core::prelude::*;
-        use ui_nsh_widgets::{UserCard, tokens::*, tabs::ScrollableTabs};
+        use ui_nsh_widgets::UserCard;
         let events = stored(self.events.clone());
         let revision = self.revision;
         let send = move |cmd| {
@@ -126,28 +128,20 @@ impl Widget for Model {
             })
         };
         match &self.content {
-            Content::Tabs(active, counts) => {
-                let active = *active;
-                let counts = *counts;
-                let ctx = computed(ControlStyle::default);
-                ScrollableTabs::new().view(
-                    ctx,
-                    move || {
-                        m::tabs(
-                            Some(counts[0]),
-                            NoticeKind::ALL
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, k)| (k.label(), counts[i + 1])),
-                        )
-                    },
-                    move || active,
-                    || None,
-                    move |i| send(Command::Tab(i)),
-                )
-            }
+            Content::Tabs(active, counts) => m::desktop_tabs(
+                crate::interactive::control_style().get_untracked(),
+                *active,
+                *counts,
+                move |i| send(Command::Tab(i)),
+            ),
+            Content::Toolbar(contacts) => m::desktop_toolbar(
+                crate::interactive::control_style().get_untracked(),
+                *contacts,
+                [Command::Contacts, Command::Refresh, Command::Settings],
+                send,
+            ),
             Content::Conversation(row, target, actions) => {
-                dynamics::menu(clickable(row.render(scale), target.clone()), actions, send)
+                row.desktop_row(scale, target.clone(), actions, send)
             }
             Content::Bubble(row, actions, width) => {
                 let width = *width;
@@ -157,10 +151,10 @@ impl Widget for Model {
                 clickable(row.render(14. * scale, 72. * scale, send), target.clone())
             }
             Content::Tools(items) => dynamics::tools(items, send),
-            Content::Composer(_, heights) => m::chat_composer(
-                nsh_host::slot(0).w_full().h(px(heights[0].max(38.))),
-                nsh_host::slot(1).w_full().h(px(heights[1].max(32.))),
-                true,
+            Content::Composer(_, alpha, heights) => m::chat_composer(
+                nsh_host::slot(0).w_full().h(px(heights[0].max(38. * scale))),
+                nsh_host::slot(1).w_full().h(px(heights[1].max(32. * scale))),
+                Some((scale, *alpha)),
             ),
             Content::Header(name, avatar, target, items) => {
                 let size = 30. * scale;

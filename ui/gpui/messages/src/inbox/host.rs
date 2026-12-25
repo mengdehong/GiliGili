@@ -509,7 +509,8 @@ impl MessagesView {
             .surface(
                 "chat-composer",
                 Content::Composer(
-                    (self.layout.chat_width().min(CHAT_WIDTH) - 24.).max(100.) * self.layout.scale,
+                    (self.layout.chat_width().min(CHAT_WIDTH) - 21.).max(100.) * self.layout.scale,
+                    self.palette.interface_alpha(),
                     [0.; 2],
                 ),
             )

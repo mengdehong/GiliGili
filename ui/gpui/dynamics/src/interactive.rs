@@ -1,6 +1,10 @@
 use std::sync::Arc;
 
-use gpui::{App, AppContext, Entity, IntoElement, RenderOnce, Window};
+use gpui::{
+    App, AppContext, Entity, IntoElement, RenderOnce, Window, InteractiveElement as _, ParentElement,
+    Styled,
+};
+use ui_nsh_widgets::dynamics::MenuHost;
 use nsh_core::{element::EngineContext, prelude as ns};
 use nsh_platform_gpui::{AppOptions, AppView, CacheOptions, Root};
 use ui_kit::ui::nsh_host::{self, DesktopTheme, Surface, Widget};
@@ -9,13 +13,18 @@ struct Content(Box<dyn Fn() -> ns::View + Send + Sync>);
 
 #[ns::component]
 fn Interactive() -> impl ns::IntoElement {
-    nsh_host::provide_desktop_theme();
+    ns::provide_context(nsh_host::provide_desktop_theme());
     ns::engine_context::<Content>().map_or_else(ns::view, |content| (content.0)())
+}
+
+pub(crate) fn control_style() -> ns::Memo<ui_nsh_widgets::tokens::ControlStyle> {
+    ns::use_context().unwrap_or_else(nsh_host::provide_desktop_theme)
 }
 
 struct Mounted<T> {
     model: Arc<T>,
     theme: DesktopTheme,
+    menu: MenuHost,
     app: Entity<AppView>,
     transport: Arc<dyn nsh_core::image::loader::Transport>,
     density: f32,
@@ -49,9 +58,11 @@ impl<T: Widget> RenderOnce for Controls<T> {
                         let theme = DesktopTheme::new(palette, scale);
                         let model = Arc::new(model);
                         let draw = model.clone();
+                        let menu = MenuHost::default();
                         let app = cx.new(|cx| {
                             let options = AppOptions {
                                 context: EngineContext::default()
+                                    .with(menu.clone())
                                     .with(Content(Box::new(move || draw.render()))),
                                 cache: CacheOptions::off(),
                                 transparent: true,
@@ -62,9 +73,33 @@ impl<T: Widget> RenderOnce for Controls<T> {
                             app.load(nsh_platform_gpui::App::Rust(Root::of::<Interactive>()));
                             app
                         });
-                        Mounted { model, theme, app, transport, scale, density, font }
+                        Mounted {
+                            model,
+                            theme,
+                            menu,
+                            app,
+                            transport,
+                            scale,
+                            density,
+                            font,
+                        }
                     });
-                (mounted.app.clone(), mounted)
+                let menu = mounted.menu.clone();
+                let app = mounted.app.clone();
+                let surface = gpui::div()
+                    .w_full()
+                    .on_action(move |_: &ui_core::actions::Dismiss, _, cx| {
+                        if !menu.is_open()
+                            || app
+                                .read(cx)
+                                .send_host_event_now(MenuHost::DISMISS, nsh_core::JsonValue::Null)
+                                .is_err()
+                        {
+                            cx.propagate();
+                        }
+                    })
+                    .child(mounted.app.clone());
+                (surface, mounted)
             })
         })
     }
