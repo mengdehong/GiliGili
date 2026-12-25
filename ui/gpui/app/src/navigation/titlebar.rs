@@ -239,7 +239,8 @@ impl MainView {
                 refreshing: self.page_refreshing(cx),
                 ..RefreshState::default()
             },
-            can_back: self.history.route_at_offset(-1).is_some(),
+            can_back: self.history.route_at_offset(-1).is_some()
+                || self.history.current().has_overlay(cx),
             can_forward: self.history.route_at_offset(1).is_some(),
         };
         spec.center =
@@ -302,7 +303,6 @@ impl MainView {
                 }
                 Route::Dynamics { view, .. } => {
                     let dynamics = view.read(cx);
-                    spec.can_back |= dynamics.has_overlay(cx);
                     spec.refresh.refreshed = dynamics.refresh_feedback(cx).0;
                     spec.actions
                         .extend(dynamics.toolbar_actions(view).into_iter().flatten());

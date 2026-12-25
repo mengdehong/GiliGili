@@ -226,7 +226,7 @@ impl ArticleView {
             || self
                 .comments
                 .as_ref()
-                .is_some_and(|(view, _)| view.read(cx).has_panel())
+                .is_some_and(|(view, _)| view.read(cx).blocks_navigation())
     }
 
     pub(crate) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

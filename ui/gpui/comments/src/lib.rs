@@ -188,6 +188,12 @@ enum Panel {
     Blocked,
 }
 
+impl Panel {
+    fn blocks_navigation(&self) -> bool {
+        matches!(self, Self::Blocked)
+    }
+}
+
 struct ReturnToComments {
     presentation: CommentsPresentation,
     offset: Position,
@@ -948,8 +954,8 @@ impl CommentsView {
         }
     }
 
-    pub fn has_panel(&self) -> bool {
-        !matches!(self.panel, Panel::Comments)
+    pub fn blocks_navigation(&self) -> bool {
+        self.panel.blocks_navigation()
     }
 
     fn dismiss_thread(&mut self, root: Id, window: &mut Window, cx: &mut Context<Self>) {
@@ -961,7 +967,7 @@ impl CommentsView {
     }
 
     pub fn dismiss_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.has_panel() {
+        if matches!(self.panel, Panel::Comments) {
             return false;
         }
         self.close_panel(window, cx);
@@ -1307,6 +1313,14 @@ fn scroll_to(anchor: &Anchor, window: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_replies_leave_page_navigation_available() {
+        let thread = Panel::Thread(Box::new(Thread::new(Id::MIN, None)));
+        assert!(!Panel::Comments.blocks_navigation());
+        assert!(!thread.blocks_navigation());
+        assert!(Panel::Blocked.blocks_navigation());
+    }
 
     #[test]
     fn an_empty_append_pauses_prefetch_without_losing_the_next_cursor() {

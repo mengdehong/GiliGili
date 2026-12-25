@@ -42,6 +42,15 @@ const MAX_VISITS: usize = 64;
 pub(crate) type DetailSubscriptions = Rc<[Subscription; 7]>;
 
 impl Route {
+    pub(crate) fn has_overlay(&self, cx: &App) -> bool {
+        match self {
+            Self::Comments { view, .. } => view.read(cx).blocks_navigation(),
+            Self::Article { view, .. } => view.read(cx).has_overlay(cx),
+            Self::Dynamics { view, .. } => view.read(cx).has_overlay(cx),
+            _ => false,
+        }
+    }
+
     pub(crate) fn image_claim_scope(&self) -> ImageClaimScope {
         match self {
             Route::Dynamics { .. }

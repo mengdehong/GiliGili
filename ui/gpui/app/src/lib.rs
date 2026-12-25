@@ -1886,6 +1886,7 @@ impl MainView {
 
     fn dismiss_route_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match self.history.current() {
+            Route::Comments { view, .. } => view.update(cx, |view, cx| view.dismiss_panel(window, cx)),
             Route::Article { view, .. } => view.update(cx, |article, cx| article.dismiss(window, cx)),
             Route::Dynamics { view, .. } => view.update(cx, |dynamics, cx| dynamics.dismiss(window, cx)),
             _ => false,
@@ -1895,7 +1896,9 @@ impl MainView {
     fn travel(&mut self, direction: isize, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_history_swipe(cx);
         let dismissed = self.close_gallery(Some(window), cx)
-            || (direction < 0 && self.dismiss_route_panel(window, cx));
+            || (direction < 0
+                && self.history.current().has_overlay(cx)
+                && self.dismiss_route_panel(window, cx));
         let transition = if dismissed {
             None
         } else {
@@ -1941,7 +1944,6 @@ impl MainView {
         let dismissed = match self.history.current() {
             Route::Detail { view, .. } => view.update(cx, |view, cx| view.dismiss_player(window, cx)),
             Route::Live { view, .. } => view.update(cx, |view, cx| view.dismiss_player(window, cx)),
-            Route::Comments { view, .. } => view.update(cx, |view, cx| view.dismiss_panel(window, cx)),
             _ => self
                 .current_favorites()
                 .is_some_and(|view| view.update(cx, FavoritesView::dismiss_panel)),

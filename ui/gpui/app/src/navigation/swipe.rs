@@ -325,9 +325,7 @@ impl MainView {
             && match self.history.current() {
                 Route::Detail { view, .. } => !view.read(cx).is_player_fullscreen(window),
                 Route::Live { view, .. } => !view.read(cx).is_player_fullscreen(window),
-                Route::Article { view, .. } => !view.read(cx).has_overlay(cx),
-                Route::Dynamics { view, .. } => !view.read(cx).has_overlay(cx),
-                _ => true,
+                route => !route.has_overlay(cx),
             }
     }
 
