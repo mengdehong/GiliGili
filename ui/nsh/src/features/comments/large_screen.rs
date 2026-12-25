@@ -46,8 +46,7 @@ impl Discussion {
         self.conversation(panel, attach, focused, move |row, index, pinned| {
             self.card(
                 row,
-                index,
-                pinned,
+                (index, pinned),
                 focused,
                 press,
                 |_, _| false,
@@ -81,8 +80,7 @@ impl Discussion {
     fn card(
         self,
         row: Arc<Comment>,
-        index: usize,
-        pinned: bool,
+        (index, pinned): (usize, bool),
         focused: impl Fn(usize) -> bool + Copy + 'static,
         press: impl Fn(usize) + Copy + 'static,
         action_focus: impl Fn(usize, Interaction) -> bool + Copy + 'static,
@@ -181,8 +179,7 @@ impl Discussion {
         self.conversation(panel, attach, focused, move |row, index, pinned| {
             self.card(
                 row,
-                index,
-                pinned,
+                (index, pinned),
                 focused,
                 press,
                 action_focus,

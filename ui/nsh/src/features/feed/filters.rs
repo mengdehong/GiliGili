@@ -45,8 +45,8 @@ pub(super) fn select(b: Browser, query: Query, index: usize) {
         if target == tab(&query) {
             return;
         }
-        if b.shell.family == UiFamily::LargeScreen {
-            if let Some(route) = b.previous.with(|pages| {
+        if b.shell.family == UiFamily::LargeScreen
+            && let Some(route) = b.previous.with(|pages| {
                 pages
                     .iter()
                     .map_while(|p| match &p.grid.route {
@@ -56,9 +56,9 @@ pub(super) fn select(b: Browser, query: Query, index: usize) {
                     .find(|q| tab(q) == target)
                     .cloned()
                     .map(Browse::Search)
-            }) {
-                return b.go(route);
-            }
+            })
+        {
+            return b.go(route);
         }
         let category = match target {
             ResultTab::Video => {
