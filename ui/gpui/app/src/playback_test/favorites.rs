@@ -5,8 +5,10 @@ use std::{
 };
 
 use app_core::{
-    favorites::{Folder, SubscriptionId},
+    favorites::{FavoriteCategory, Folder, SubscriptionId},
     links::LinkTarget,
+    pgc::FollowStatus,
+    pgc_browse::BrowseKind,
 };
 use gpui_kit::{AsyncWindowContext, Entity, Result, WeakEntity, point, px};
 use ui_core::{
@@ -24,6 +26,102 @@ use super::{MainView, click, key, playlist_frame as frame, snapshot};
 
 type Grid = probe::Grid<RowTarget>;
 type Item = probe::Item<RowTarget>;
+
+pub(super) async fn categories(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext) -> Result<()> {
+    let view = main
+        .update_in(cx, |main, window, cx| {
+            cx.set_reduce_motion(true);
+            main.open_favorites(Location::Favorites, window, cx);
+            main.current_favorites().cloned()
+        })?
+        .ok_or_else(|| io::Error::other("未打开主账号收藏目录"))?;
+    let mut available = Vec::new();
+    let mut failures = Vec::new();
+    for (name, category) in [
+        ("anime", FavoriteCategory::Pgc(BrowseKind::Anime, FollowStatus::Watching)),
+        ("films", FavoriteCategory::Pgc(BrowseKind::Film, FollowStatus::Watching)),
+        ("articles", FavoriteCategory::Articles),
+        ("topics", FavoriteCategory::Topics),
+        ("courses", FavoriteCategory::Courses),
+    ] {
+        match load_category(&view, category, cx).await {
+            Ok(0) => println!("收藏分类 {name} 为空"),
+            Ok(_) => {
+                println!("收藏分类 {name} 有数据");
+                available.push((name, category));
+            }
+            Err(error) => {
+                let message = format!("收藏分类 {name} 加载失败，{error}");
+                println!("{message}");
+                failures.push(message);
+            }
+        }
+    }
+    if available.is_empty() && failures.is_empty() {
+        return Err(io::Error::other("主账号五个收藏分类均为空，无法验证实际卡片").into());
+    }
+    let initial = cx.update(|window, _| window.viewport_size())?;
+    for (name, category) in available.into_iter().rev() {
+        snapshot::hover(point(px(4.), px(4.)), cx)?;
+        if load_category(&view, category, cx).await? == 0 {
+            return Err(io::Error::other(format!("收藏分类 {name} 再次打开后为空")).into());
+        }
+        snapshot::settle(cx).await?;
+        let name = format!("favorites-{name}");
+        let rows = compare(&view, &name, MediaLayout::List, cx).await?;
+        let scroll = view.read_with(cx, |view, _| view.content_scroll().clone());
+        let (first, center) = snapshot::visible_rail_item(&rows, &scroll)?;
+        if !first.target.menu
+            || first.target.id != gpui::ElementId::from(("favorite-entry-row", 0usize))
+            || scroll.offset().y != px(0.)
+        {
+            return Err(io::Error::other(format!("{name} 缺少菜单或未从首行显示")).into());
+        }
+        snapshot::hover(center, cx)?;
+        compare(&view, &format!("{name}-hover"), MediaLayout::List, cx).await?;
+        snapshot::context_menu(center, &format!("{name}-menu"), cx, async |reference, cx| {
+            capture(&view, reference, cx).await
+        })
+        .await?;
+        snapshot::hover(point(px(4.), px(4.)), cx)?;
+        cx.update(|window, _| window.resize(gpui::size(px(600.), initial.height)))?;
+        snapshot::settle(cx).await?;
+        let narrow = compare(&view, &format!("{name}-narrow"), MediaLayout::List, cx).await?;
+        let (narrow_first, center) = snapshot::visible_rail_item(&narrow, &scroll)?;
+        if narrow_first.target != first.target {
+            return Err(io::Error::other(format!("{name} 窄屏首条内容改变")).into());
+        }
+        if scroll.max_offset().y > px(240.) {
+            snapshot::scroll_list(&scroll, center, cx).await?;
+            compare(&view, &format!("{name}-scroll"), MediaLayout::List, cx).await?;
+        }
+        cx.update(|window, _| window.resize(initial))?;
+        snapshot::settle(cx).await?;
+    }
+    if !failures.is_empty() {
+        return Err(io::Error::other(failures.join("，")).into());
+    }
+    Ok(())
+}
+
+async fn load_category(
+    view: &Entity<FavoritesView>,
+    category: FavoriteCategory,
+    cx: &mut AsyncWindowContext,
+) -> Result<usize> {
+    view.update_in(cx, |view, _, cx| view.sample_category(category, cx))?
+        .map_err(io::Error::other)?;
+    let start = Instant::now();
+    while view.read_with(cx, |view, _| view.refreshing()) {
+        if start.elapsed() > Duration::from_secs(20) {
+            return Err(io::Error::other("等待收藏分类超时").into());
+        }
+        frame(cx).await?;
+    }
+    Ok(view
+        .read_with(cx, |view, _| view.sampled_entries(category))
+        .map_err(io::Error::other)?)
+}
 
 pub(super) async fn run(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext) -> Result<()> {
     cx.update(|_, cx| {
@@ -308,7 +406,7 @@ async fn capture(
             ))
         })? {
             if wrong {
-                return Err(io::Error::other("收藏夹详情未使用指定的整区标题渲染路径").into());
+                return Err(io::Error::other("收藏卡片未使用指定的整区标题渲染路径").into());
             }
             return Ok(snapshot::Layout { area, items, action: None });
         }

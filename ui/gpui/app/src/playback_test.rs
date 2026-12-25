@@ -33,6 +33,7 @@ pub enum Input {
     Mine,
     Library,
     Favorites,
+    FavoriteCategories,
     Cached(Bvid),
     Search,
     Space(Bvid),
@@ -51,6 +52,7 @@ async fn measure(
         Input::Mine => return mine::run(main, cx).await,
         Input::Library => return library::run(main, cx).await,
         Input::Favorites => return favorites::run(main, cx).await,
+        Input::FavoriteCategories => return favorites::categories(main, cx).await,
         Input::Cached(_) => return cached::run(main, cx).await,
         Input::Space(id) => return space::run(main, id, cx).await,
         Input::Search => return search::run(main, cx).await,
@@ -126,6 +128,7 @@ pub fn run(
         Input::Mine
         | Input::Library
         | Input::Favorites
+        | Input::FavoriteCategories
         | Input::Search
         | Input::Space(_)
         | Input::Home(None)

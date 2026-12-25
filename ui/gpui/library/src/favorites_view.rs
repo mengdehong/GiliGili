@@ -577,6 +577,41 @@ impl FavoritesView {
     }
 
     #[cfg(feature = "playback-test")]
+    pub fn sample_category(
+        &mut self,
+        category: FavoriteCategory,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        use FavoritesTab::*;
+        let tab = [Anime, Films, Articles, Topics, Courses]
+            .into_iter()
+            .find(|tab| tab.category(self.follow, self.notes) == Some(category))
+            .ok_or("不支持的收藏分类")?;
+        if self.directory.is_none() || self.uid.is_none() {
+            return Err("收藏分类需要已登录主账号的收藏目录");
+        }
+        if self.tab != tab {
+            self.select_directory_item(Location::Favorites, tab, cx);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "playback-test")]
+    pub fn sampled_entries(&self, category: FavoriteCategory) -> Result<usize, &'static str> {
+        if !matches!(self.location, Location::Favorites)
+            || self.tab.category(self.follow, self.notes) != Some(category)
+        {
+            return Err("未进入指定收藏分类");
+        }
+        match &self.data {
+            Read::Ready(Page::Entries { items, .. }) => Ok(items.len()),
+            Read::Ready(Page::Guest) => Err("收藏分类需要已登录的主账号"),
+            Read::Failed(error) => Err(error.diagnostic()),
+            _ => Err("收藏分类尚未就绪"),
+        }
+    }
+
+    #[cfg(feature = "playback-test")]
     pub fn sampled_resources(&self) -> Result<(NonZeroU64, usize), &'static str> {
         match &self.data {
             Read::Idle | Read::Loading { .. } => Err("收藏夹尚未加载完成"),

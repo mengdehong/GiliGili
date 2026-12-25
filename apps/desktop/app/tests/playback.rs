@@ -42,6 +42,7 @@ fn main() -> Result<()> {
             match mode.as_str() {
                 "mine" => Input::Mine,
                 "library" => Input::Library,
+                "favorites" if input == "categories" => Input::FavoriteCategories,
                 "favorites" => Input::Favorites,
                 "cached" => {
                     Input::Cached(input.to_str().and_then(Bvid::parse).ok_or("离线缓存测试需要 BV 号")?)
@@ -77,6 +78,7 @@ fn main() -> Result<()> {
             ("--mine", []) => (CardTest::Mine, "mine"),
             ("--library", []) => (CardTest::Library, "library"),
             ("--favorites", []) => (CardTest::Favorites, "favorites"),
+            ("--favorites", [scope]) if scope == "categories" => (CardTest::Favorites, "categories"),
             ("--cached", [id]) => {
                 Bvid::parse(id).ok_or("离线缓存测试需要 BV 号")?;
                 (CardTest::Cached, id.as_str())
@@ -101,7 +103,7 @@ fn main() -> Result<()> {
             }
             _ => {
                 return Err(
-                    "用法：--mine、--library、--favorites、--cached BV号、--space BV号、--search、--home [预览 BV 号]、--related BV号|ep号|ss号 或 --finished BV号"
+                    "用法：--mine、--library、--favorites [categories]、--cached BV号、--space BV号、--search、--home [预览 BV 号]、--related BV号|ep号|ss号 或 --finished BV号"
                         .into(),
                 );
             }
@@ -282,6 +284,7 @@ fn worker(input: Input) -> Result<()> {
         Input::Mine => "mine".into(),
         Input::Library => "library".into(),
         Input::Favorites => "favorites".into(),
+        Input::FavoriteCategories => "favorite-categories".into(),
         Input::Search => "search".into(),
         Input::Home(id) => id.as_ref().map_or_else(|| "home".into(), ToString::to_string),
     };
@@ -290,7 +293,7 @@ fn worker(input: Input) -> Result<()> {
         Input::RelatedSeason(_) => &[Purpose::Playback],
         Input::Mine | Input::Space(_) => &[Purpose::Main, Purpose::Recommendations],
         Input::Library => &[Purpose::Main, Purpose::History, Purpose::Recommendations],
-        Input::Favorites => &[Purpose::Main],
+        Input::Favorites | Input::FavoriteCategories => &[Purpose::Main],
         Input::Cached(_) => &[Purpose::Main, Purpose::Playback, Purpose::Recommendations],
         Input::Home(_) | Input::Finished(_) => &[Purpose::Recommendations, Purpose::Playback],
         _ => &[],

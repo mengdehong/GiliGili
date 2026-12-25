@@ -133,6 +133,10 @@ class GiliGiliEmulator(unittest.TestCase):
         self.assertEqual(lines[lines.index("--features") + 1], "playback-test")
         self.assertEqual(lines[-1], "--library")
         self.assertNotEqual(subprocess.run([*args, "extra"], capture_output=True, env=env).returncode, 0)
+        args = [self.script, "nsh-favorites", "x11", "categories"]
+        lines = subprocess.check_output(args, env=env, text=True).splitlines()
+        self.assertEqual(lines[-2:], ["--favorites", "categories"])
+        self.assertNotEqual(subprocess.run([*args, "extra"], capture_output=True, env=env).returncode, 0)
         args = [self.script, "nsh-cached", "x11"]
         self.assertNotEqual(subprocess.run(args, capture_output=True, env=env).returncode, 0)
         result = subprocess.run(

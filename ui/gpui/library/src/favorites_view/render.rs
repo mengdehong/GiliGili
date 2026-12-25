@@ -24,7 +24,7 @@ use gpui_kit::{
 
 use super::{
     Append, DetailOrigin, Editor, FavoritesEvent, FavoriteOrder, FavoritesTab, FavoritesView, Location,
-    NoteKind, Page, Panel, Resources,
+    NoteKind, Page, Panel, ResourceKey, Resources,
     reorder::{Direction, OrderItem, OrderList, OrderRow},
 };
 use ui_core::snapshot::Read;
@@ -34,7 +34,7 @@ use ui_kit::{
     ui::{
         self, AuthGateEmptyState,
         browse::CONTROL_HEIGHT,
-        grid::CardGrid,
+        grid::{CardGrid, Region, TileTitle},
         page::{
             LibraryToolbar, MediaLayout, PageLayout, RowActions, RowSelection, VideoRow, empty_state,
             icon_button, library_body_width, list_playback_button, more_button, segmented_filter,
@@ -394,7 +394,13 @@ impl FavoritesView {
             .py(px(8.))
     }
 
-    fn category_entry(&self, index: usize, item: &FavoriteEntry, cx: &Context<Self>) -> Stateful<Div> {
+    fn category_entry(
+        &self,
+        index: usize,
+        item: &FavoriteEntry,
+        slot: Option<&TileTitle>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let selecting = !self.selected_notes.is_empty();
         let event = item.link.clone().filter(|_| !selecting).map(FavoritesEvent::Open);
         let video = self.video_menu(&item.title, item.cover.as_deref(), &event, None, cx);
@@ -457,11 +463,20 @@ impl FavoritesView {
             self.palette,
         )
         .menu(menu);
-        let content = row.content(
-            &item.title,
-            &item.subtitle,
-            item.cover.as_ref().map(|cover| ui::video_cover(Some(cover))),
-        );
+        let cover = item.cover.as_ref().map(|cover| ui::video_cover(Some(cover)));
+        let (row, content) = if let Some(slot) = slot {
+            let row = row.region();
+            let content = row
+                .content_in_region(slot, &item.title, &item.subtitle, cover)
+                .when_some(item.link.as_ref().filter(|_| !selecting), |content, target| {
+                    let key = (None, ResourceKey::Link(target.clone()));
+                    content.track_focus(&self.resource_focus.handle(key, cx))
+                });
+            (row, content)
+        } else {
+            let content = row.content(&item.title, &item.subtitle, cover);
+            (row, content)
+        };
         let card = self.card_link(content, &item.title, event, cx);
         if let Some(FavoriteEntryTarget::Note { id, .. }) = item.action {
             let checked = self.selected_notes.contains(&id);
@@ -559,12 +574,31 @@ impl FavoritesView {
             Read::Ready(Page::Entries { items, .. }) if !items.is_empty() => {
                 let width = library_body_width(self.detail_width(cx), window);
                 let grid = CardGrid::fit(width, 8. * cx.global::<CurrentSettings>().0.scale(), 1);
-                div().child(grid.items(items.len(), self.media_row(cx).height, cx, |view, index, cx| {
-                    let Read::Ready(Page::Entries { items, .. }) = &view.data else {
-                        return None;
+                let height = self.media_row(cx).height;
+                let render =
+                    |view: &Self, index: usize, slot: Option<&TileTitle>, cx: &Context<Self>| {
+                        let Read::Ready(Page::Entries { items, .. }) = &view.data else {
+                            return None;
+                        };
+                        Some(
+                            view.category_entry(index, items.get(index)?, slot, cx)
+                                .into_any_element(),
+                        )
                     };
-                    Some(view.category_entry(index, items.get(index)?, cx).into_any_element())
-                }))
+                if self.tab == FavoritesTab::Notes {
+                    return div().child(grid.items(items.len(), height, cx, move |view, index, cx| {
+                        render(view, index, None, cx)
+                    }));
+                }
+                let region =
+                    Region::media_rows(("favorite-category", self.tab as usize), MediaLayout::List, cx);
+                div().child(grid.region_items(
+                    region,
+                    items.len(),
+                    height,
+                    cx,
+                    move |view, index, slot, cx| render(view, index, Some(slot), cx),
+                ))
             }
             _ => self.empty(),
         }
