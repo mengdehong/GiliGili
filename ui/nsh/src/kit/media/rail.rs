@@ -88,6 +88,7 @@ impl MediaRail {
         self,
         id: &str,
         video: Video,
+        more: Option<impl Fn() + Copy + 'static>,
         focused: impl Fn() -> bool + Copy + 'static,
         press: impl Fn() + 'static,
     ) -> View {
@@ -127,13 +128,27 @@ impl MediaRail {
                 title,
                 secondary,
                 [tokens::INK, tokens::MUTED],
-                views.filter(|_| large).map(|count| {
+                more.map(|open| {
                     view()
-                        .flex_row()
-                        .gap(px(3.))
+                        .w(px(26.))
+                        .h(px(22.))
                         .items_center()
-                        .child(icon(EYE, scale.meta, || tokens::MUTED.rgba()))
-                        .child(label(number(count), scale.meta, tokens::MUTED))
+                        .justify_center()
+                        .test_id(&format!("{id}-more"))
+                        .role(AccessibilityRole::Button)
+                        .label("更多操作")
+                        .child(icon(MORE_HORIZ, 15., || tokens::MUTED.rgba()))
+                        .on_press(open)
+                })
+                .or_else(|| {
+                    views.filter(|_| large).map(|count| {
+                        view()
+                            .flex_row()
+                            .gap(px(3.))
+                            .items_center()
+                            .child(icon(EYE, scale.meta, || tokens::MUTED.rgba()))
+                            .child(label(number(count), scale.meta, tokens::MUTED))
+                    })
                 }),
             )
             .test_id(id)
@@ -142,6 +157,11 @@ impl MediaRail {
             .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
             .on_press(press)
             .w(move || px(self.item_width()));
+        let base = if let Some(open) = more {
+            base.on_long_press(open)
+        } else {
+            base
+        };
         focus_chrome(base, ctx, focused, || false, tokens::radius::MD)
     }
 }

@@ -38,13 +38,7 @@ pub fn search_field(
     limit: u32,
     focused: impl Fn() -> bool + Copy + 'static,
 ) -> nsh_core::element::Input {
-    nsh_core::element::input()
-        .min_w_0()
-        .flex_1()
-        .h(move || px(ControlScale::for_distance(ctx.get().distance).button))
-        .px(px(tokens::space::MD))
-        .rounded(px(tokens::radius::MD))
-        .bg(tokens::CHROME)
+    search_input(ctx, placeholder, limit)
         .border(move || px(crate::kit::focus::focus_border_width(ctx.get())))
         .border_color(move || {
             if shows_focus(ctx.get(), focused()) {
@@ -53,6 +47,20 @@ pub fn search_field(
                 tokens::hairline()
             }
         })
+}
+
+pub(crate) fn search_input(
+    ctx: Memo<UiContext>,
+    placeholder: &'static str,
+    limit: u32,
+) -> nsh_core::element::Input {
+    nsh_core::element::input()
+        .min_w_0()
+        .flex_1()
+        .h(move || px(ControlScale::for_distance(ctx.get().distance).button))
+        .px(px(tokens::space::MD))
+        .rounded(px(tokens::radius::MD))
+        .bg(tokens::CHROME)
         .select_text_on_focus(true)
         .max_length(limit)
         .text_color(tokens::INK)
@@ -156,9 +164,8 @@ pub fn query_button(
                 .pill_height
                 .min(ctx.get().top_bar_height() - 8.))
         })
-        .min_w(px(108.))
-        .max_w(px(148.))
-        .flex_shrink(1.)
+        .flex_1()
+        .min_w_0()
         .flex_row()
         .items_center()
         .gap(px(tokens::space::XS))

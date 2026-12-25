@@ -41,11 +41,7 @@ pub(crate) fn avatar(raw: Option<&str>, size: f32) -> impl IntoElement {
         }))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum WatchProgress {
-    Completed,
-    Elapsed(Duration),
-}
+pub use app_core::list::Progress as WatchProgress;
 
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct Video {
@@ -57,6 +53,7 @@ pub struct Video {
     pub danmaku: Option<u64>,
     pub published: Option<String>,
     pub progress: Option<WatchProgress>,
+    pub history: bool,
     pub badge: Option<String>,
     pub fallback: Option<(&'static str, String)>,
 }
@@ -93,7 +90,12 @@ impl Video {
         } else {
             duration
         }
-        .or_else(|| self.badge.clone())
+        .or_else(|| {
+            self.badge
+                .as_ref()
+                .filter(|s| !phone_grid || s.as_str() != "直播中")
+                .cloned()
+        })
     }
     pub fn metadata(&self) -> String {
         match (self.owner.is_empty(), self.views) {
@@ -206,7 +208,10 @@ impl VideoCover {
         let failed = signal(None);
         let badge = computed(move || {
             data.with(|v| {
-                if format == Format::Playlist || (grid && large && v.duration.is_none()) {
+                if grid && large && v.history {
+                    ui_model::format::history_duration(v.duration, v.progress)
+                        .or_else(|| v.watched(false))
+                } else if format == Format::Playlist || (grid && large && v.duration.is_none()) {
                     None
                 } else {
                     v.badge(grid && !large)

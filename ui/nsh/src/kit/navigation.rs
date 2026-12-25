@@ -34,6 +34,7 @@ fn navigation_surface(ctx: Memo<UiContext>, vertical: bool) -> View {
         base.bg_linear_to_r()
     };
     surface
+        .bg(tokens::CHROME)
         .gradient_from(move || colors.get()[0])
         .gradient_to(move || colors.get()[1])
         .child(navigation_grain())
@@ -598,7 +599,27 @@ pub fn toolbar(
     center: impl IntoElement,
     trailing: impl IntoElement,
 ) -> View {
+    let leading = actions().child(leading).child(
+        ctx.get_untracked()
+            .is_tablet()
+            .then(|| history_button(ctx, true, || false, || false, || {})),
+    );
     toolbar_at(ctx, || true, leading, center, trailing)
+}
+
+fn toolbar_inset(ctx: UiContext) -> f32 {
+    if ctx.content_width() < 560. { 2. } else { 8. }
+}
+
+fn toolbar_surface(ctx: Memo<UiContext>) -> View {
+    navigation_surface(ctx, false)
+        .w_full()
+        .flex_none()
+        .pt(move || px(ctx.get().overscan_padding().top))
+        .pl(move || px(ctx.get().overscan_padding().left + toolbar_inset(ctx.get())))
+        .pr(move || px(ctx.get().overscan_padding().right + toolbar_inset(ctx.get())))
+        .border_b_1()
+        .border_color(tokens::BORDER)
 }
 
 pub fn toolbar_at(
@@ -608,62 +629,48 @@ pub fn toolbar_at(
     center: impl IntoElement,
     trailing: impl IntoElement,
 ) -> View {
+    let tablet = ctx.get_untracked().is_tablet();
     let left = signal(0.);
     let right = signal(0.);
-    let inset = move || {
-        if ctx.get().content_width() < 560. {
-            2.
-        } else {
-            8.
-        }
-    };
     let shift = computed(move || {
         let p = ctx.get();
-        let align = align_content();
-        let offset = if align { p.rail_width() } else { 0. };
+        let align = tablet || align_content();
+        let offset = if align && !tablet { p.rail_width() } else { 0. };
         let minimum = if !p.is_phone() && align {
-            320. * p.rail_scale() + 2. * inset()
+            320. * p.rail_scale() + 2. * toolbar_inset(p)
         } else {
             460.
         };
         let room = (p.content_width() - left.get() - right.get() - minimum).max(0.);
         (offset + right.get() - left.get()).clamp(-room, room)
     });
-    navigation_surface(ctx, false)
-        .w_full()
-        .flex_none()
-        .pt(move || px(ctx.get().overscan_padding().top))
-        .pl(move || px(ctx.get().overscan_padding().left + inset()))
-        .pr(move || px(ctx.get().overscan_padding().right + inset()))
-        .border_b_1()
-        .border_color(tokens::BORDER)
-        .child(
-            view()
-                .w_full()
-                .flex_row()
-                .h(move || px(ctx.get().top_bar_height()))
-                .items_center()
-                .child(
-                    actions()
-                        .on_layout(move |b: &Bounds<Points>| left.set(b.size.width.0))
-                        .child(leading),
-                )
-                .child(
-                    view()
-                        .flex_1()
-                        .pl(move || px(shift.get().max(0.)))
-                        .pr(move || px((-shift.get()).max(0.)))
-                        .min_w_0()
-                        .overflow_hidden()
-                        .justify_center()
-                        .child(center),
-                )
-                .child(
-                    actions()
-                        .on_layout(move |b: &Bounds<Points>| right.set(b.size.width.0))
-                        .child(trailing),
-                ),
-        )
+    toolbar_surface(ctx).child(
+        view()
+            .w_full()
+            .flex_row()
+            .h(move || px(ctx.get().top_bar_height()))
+            .items_center()
+            .child(
+                actions()
+                    .on_layout(move |b: &Bounds<Points>| left.set(b.size.width.0))
+                    .child(leading),
+            )
+            .child(
+                view()
+                    .flex_1()
+                    .pl(move || px(shift.get().max(0.)))
+                    .pr(move || px((-shift.get()).max(0.)))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .justify_center()
+                    .child(center),
+            )
+            .child(
+                actions()
+                    .on_layout(move |b: &Bounds<Points>| right.set(b.size.width.0))
+                    .child(trailing),
+            ),
+    )
 }
 
 pub fn actions() -> View {

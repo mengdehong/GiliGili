@@ -19,10 +19,24 @@ impl Popover {
         hover: impl Fn(bool) + Copy + 'static,
         dismiss: impl Fn() + Copy + 'static,
     ) -> View {
+        self.view_with_row_height(ctx, None, body, hover, dismiss)
+    }
+
+    pub(crate) fn view_with_row_height(
+        self,
+        ctx: Memo<UiContext>,
+        row_height: Option<f32>,
+        body: impl IntoElement + 'static,
+        hover: impl Fn(bool) + Copy + 'static,
+        dismiss: impl Fn() + Copy + 'static,
+    ) -> View {
         let room = signal(None::<f32>);
         let height = move || {
             let policy = ctx.get();
-            let ideal = policy.sheet_row_height() * self.rows as f32 + 12.;
+            let ideal = policy.sheet_row_height()
+                + row_height.unwrap_or(policy.sheet_row_height())
+                    * self.rows.saturating_sub(1) as f32
+                + 12.;
             let available = room.get().unwrap_or(policy.viewport.height.0);
             px(ideal
                 .min(policy.viewport.height.0 * 0.68)
@@ -39,8 +53,16 @@ impl Popover {
             .w(move || px(self.width.min(ctx.get().safe_width() - 24.)))
             .h(height)
             .bg(move || tokens::POPOVER.rgba().opacity(0.98))
-            .rounded(px(tokens::radius::SM))
-            .border_1()
+            .rounded(px(10.))
+            .shadow([BoxShadow {
+                offset_x: px(0.),
+                offset_y: px(4.),
+                blur: px(14.),
+                spread: px(0.),
+                color: rgb(0).opacity(0.22).to_packed(),
+                inset: false,
+            }])
+            .border(move || px(1. / pixel_ratio().max(1.)))
             .border_color(tokens::hairline_strong)
             .overflow_hidden()
             .on_mouse_enter(move |_: &MouseEvent| hover(true))
@@ -51,7 +73,7 @@ impl Popover {
                     .flex_none()
                     .items_center()
                     .pl(px(12.))
-                    .border_b_1()
+                    .border_b(move || px(1. / pixel_ratio().max(1.)))
                     .border_color(tokens::hairline)
                     .child(
                         text(self.title)

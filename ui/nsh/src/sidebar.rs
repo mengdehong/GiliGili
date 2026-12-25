@@ -74,6 +74,10 @@ impl Sidebar {
     }
 
     pub(crate) fn divider(self, shell: Shell) -> View {
+        self.divider_at(shell, move || self.width(shell.ui_ctx.get_untracked()))
+    }
+
+    pub(crate) fn divider_at(self, shell: Shell, width: impl Fn() -> f32 + Copy + 'static) -> View {
         let ctx = shell.ui_ctx;
         let state = shell.sidebars;
         let id = match self {
@@ -98,45 +102,40 @@ impl Sidebar {
                     0.
                 })
             });
-        let handle = width_handle(
-            handle,
-            shell,
-            move || self.width(ctx.get_untracked()),
-            move |event| {
-                let policy = ctx.get_untracked();
-                match event {
-                    Resize::Cancel => state.preview.set(None),
-                    Resize::Reset => state.commit(
-                        shell,
-                        self,
-                        (self == Self::Navigation).then_some(SidebarWidths::RAIL_DEFAULT),
-                    ),
-                    Resize::Drag { start, delta, end } => {
-                        let width = start
-                            + if self == Self::Navigation {
-                                delta
-                            } else {
-                                -delta
-                            };
-                        if end {
-                            state.commit(shell, self, self.dragged(policy, width));
+        let handle = width_handle(handle, shell, width, move |event| {
+            let policy = ctx.get_untracked();
+            match event {
+                Resize::Cancel => state.preview.set(None),
+                Resize::Reset => state.commit(
+                    shell,
+                    self,
+                    (self == Self::Navigation).then_some(SidebarWidths::RAIL_DEFAULT),
+                ),
+                Resize::Drag { start, delta, end } => {
+                    let width = start
+                        + if self == Self::Navigation {
+                            delta
                         } else {
-                            let preview = if self == Self::Navigation {
-                                Some(
-                                    (width / policy.rail_scale())
-                                        .round()
-                                        .min(policy.rail_limit())
-                                        as u16,
-                                )
-                            } else {
-                                self.dragged(policy, width)
-                            };
-                            state.preview.set(Some((self, preview)));
-                        }
+                            -delta
+                        };
+                    if end {
+                        state.commit(shell, self, self.dragged(policy, width));
+                    } else {
+                        let preview = if self == Self::Navigation {
+                            Some(
+                                (width / policy.rail_scale())
+                                    .round()
+                                    .min(policy.rail_limit())
+                                    as u16,
+                            )
+                        } else {
+                            self.dragged(policy, width)
+                        };
+                        state.preview.set(Some((self, preview)));
                     }
                 }
-            },
-        );
+            }
+        });
         match self {
             Self::Navigation => handle.right_0().top_0().bottom_0(),
             Self::Detail => handle

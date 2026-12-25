@@ -82,25 +82,44 @@ impl VideoTile {
                         move || geo.get().portrait,
                     )
                     .w_full()
-                    .child(when(
-                        move || large && !ranked() && !geo.get().portrait && read().badge.is_some(),
-                        move || {
-                            view()
-                                .absolute()
-                                .left(px(6.))
-                                .top(px(6.))
-                                .px(px(5.))
-                                .py(px(2.))
+                    .child(dynamic(move || {
+                        if ranked() || geo.get().portrait {
+                            return None;
+                        }
+                        let badge = read().badge.clone()?;
+                        let live = (!large || ctx.get().is_tablet()) && badge == "直播中";
+                        if !large && !live {
+                            return None;
+                        }
+                        let base = view().absolute().left(px(6.)).top(px(6.)).py(px(2.));
+                        let base = if live {
+                            base.flex_row()
+                                .items_center()
+                                .gap(px(4.))
+                                .px(px(6.))
+                                .rounded(px(12.))
+                                .bg(rgb(0x101318).opacity(0.76))
+                                .child(view().size(px(5.)).rounded(px(3.)).bg(rgb(0xff797d)))
+                        } else {
+                            base.px(px(5.))
                                 .rounded(px(4.))
                                 .bg(move || tokens::CHROME.rgba().opacity(0.85))
-                                .child(
-                                    text(move || read().badge.clone().unwrap_or_default())
-                                        .number_of_lines(1)
-                                        .text_size(move || px(11. * geo.get().scale))
-                                        .text_color(tokens::INK),
-                                )
-                        },
-                    ))
+                        };
+                        Some(
+                            base.child(
+                                text(badge)
+                                    .number_of_lines(1)
+                                    .text_size(move || px(11. * geo.get().scale))
+                                    .text_color(move || {
+                                        if live {
+                                            rgb(0xffffff)
+                                        } else {
+                                            tokens::INK.rgba()
+                                        }
+                                    }),
+                            ),
+                        )
+                    }))
                     .child(dynamic(move || {
                         if !large || !geo.get().portrait {
                             return None;
@@ -220,13 +239,7 @@ impl VideoTile {
                     )
                     .child(when(
                         move || read().views.is_some(),
-                        move || {
-                            text(move || read().views.map_or_else(String::new, number))
-                                .flex_none()
-                                .number_of_lines(1)
-                                .text_color(tokens::MUTED)
-                                .text_size(move || px(geo.get().metadata))
-                        },
+                        move || metric(geo, EYE, tokens::MUTED, move || read().views),
                     ))
                     .child(when(
                         move || !compact_stats() && read().danmaku.is_some(),
@@ -242,22 +255,26 @@ impl VideoTile {
                     if ring() {
                         tokens::FOCUS_RING.rgba()
                     } else {
-                        tokens::INK
-                            .rgba()
-                            .opacity(if hovered.get() { 0.20 } else { 0.08 })
+                        tokens::transparent()
                     }
                 })
                 .bg(move || {
                     if ring() {
                         tokens::FOCUS_SURFACE.rgba()
                     } else {
-                        tokens::SURFACE.rgba()
+                        tile_surface()
                     }
                 })
                 .hover(|v| v.bg(tokens::HOVER))
                 .active(|v| v.opacity(0.8))
         } else {
-            focus_card_chrome(base, ctx, focused, tokens::radius::LG)
+            focus_card_chrome(base, ctx, focused, tokens::radius::LG).bg(move || {
+                if shows_focus(ctx.get(), focused()) {
+                    tokens::FOCUS_SURFACE.rgba()
+                } else {
+                    tile_surface()
+                }
+            })
         };
         let wrapper = view().w_full().child(primary);
         if large {
@@ -325,27 +342,38 @@ impl VideoTile {
                 0.
             }
         };
-        let date = computed(move || {
+        let extras = computed(move || {
             let video = data.get();
-            let date = video.published.as_ref()?;
             let g = geo.get();
-            let text = if video.views.is_some() {
-                format!("· {date}")
-            } else {
-                date.clone()
-            };
             let font = format!("{}px sans-serif", g.metadata);
-            let views = video.views.map_or(0., |count| {
-                measure_text(&font, &number(count)).0 + g.metadata + 8.
-            });
+            let width = |count| measure_text(&font, &number(count)).0 + g.metadata + 8.;
+            let views = video.views.map_or(0., width);
             let minimum = if video.owner.is_empty() {
                 0.
             } else {
                 5. * 12. * g.scale
             };
-            (g.width - 2. * TileMetrics::INSET - menu() - views - measure_text(&font, &text).0 - 8.
-                >= minimum)
-                .then_some(text)
+            let mut remaining = g.width - 2. * TileMetrics::INSET - menu() - views - minimum - 8.;
+            let chat = video.danmaku.filter(|&count| {
+                let needed = width(count);
+                if needed > remaining {
+                    return false;
+                }
+                remaining -= needed;
+                true
+            });
+            let date = video
+                .published
+                .as_ref()
+                .map(|date| {
+                    if video.views.is_some() || chat.is_some() {
+                        format!("· {date}")
+                    } else {
+                        date.clone()
+                    }
+                })
+                .filter(|text| measure_text(&font, text).0 <= remaining);
+            (chat, date)
         });
         let owner = move || {
             dynamic(move || {
@@ -404,9 +432,13 @@ impl VideoTile {
                 move || metric(geo, EYE, tokens::MUTED, move || data.get().views),
             ))
             .child(when(
-                move || date.with(Option::is_some),
+                move || extras.with(|(chat, _)| chat.is_some()),
+                move || metric(geo, CHAT, tokens::MUTED, move || extras.get().0),
+            ))
+            .child(when(
+                move || extras.with(|(_, date)| date.is_some()),
                 move || {
-                    text(move || date.get().unwrap_or_default())
+                    text(move || extras.get().1.unwrap_or_default())
                         .number_of_lines(1)
                         .text_color(tokens::MUTED)
                         .text_size(move || px(geo.get().metadata))
@@ -417,6 +449,15 @@ impl VideoTile {
     }
 }
 
+fn tile_surface() -> Rgba {
+    let surface = tokens::SURFACE.rgba();
+    if crate::theme::local::backdrop().is_some() {
+        surface.opacity(0.78)
+    } else {
+        tokens::transparent()
+    }
+}
+
 fn metric(
     geo: Memo<TileMetrics>,
     glyph: &'static str,
@@ -424,17 +465,12 @@ fn metric(
     value: impl Fn() -> Option<u64> + Copy + 'static,
 ) -> View {
     view()
+        .flex_none()
         .flex_row()
         .items_center()
         .gap(px(3.))
         .child(dynamic(move || {
-            let size = if glyph == EYE {
-                geo.get().metadata
-            } else if geo.get().metadata > 14. {
-                16.
-            } else {
-                13.
-            };
+            let size = geo.get().metadata;
             icon(glyph, size, move || color.rgba())
         }))
         .child(

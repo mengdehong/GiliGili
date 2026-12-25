@@ -55,6 +55,7 @@ fn MediaFixture() -> impl IntoElement {
         computed(move || TileMetrics::new(ctx.get(), ctx.get().viewport.width.0.min(320.), false));
     let cover = VideoCover::new(ctx, move || {
         let mut item = video();
+        item.danmaku = Some(573);
         if selected.get() {
             item.title = "新标题".to_owned();
             item.progress = Some(WatchProgress::Completed);
@@ -104,6 +105,7 @@ fn MediaFixture() -> impl IntoElement {
                 rail.item(
                     &format!("item-{i}"),
                     video(),
+                    None::<fn()>,
                     || false,
                     move || pressed.set("横架"),
                 )
@@ -151,7 +153,7 @@ fn media_targets_react_independently_at_tablet_and_split_widths() -> Result<(), 
         .accessibility(Some("id:video-card-0"))?
         .ok_or("missing tile")?;
     assert!(card.selected && card.name.contains("第 1 名") && card.name.contains("333 次播放"));
-    assert!(ui.shows("· 昨天"));
+    assert!(ui.shows("333") && ui.shows("573") && ui.shows("· 昨天"));
     ui.press("id:video-card-0")?;
     assert!(ui.shows("加载中"));
     ui.press("id:card-owner-0")?;

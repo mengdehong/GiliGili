@@ -302,6 +302,13 @@ pub(crate) fn segmented(
                 move || choose(index),
             )
             .min_w(px(48.))
+            .bg(move || {
+                if selected.get() == index {
+                    tokens::INK.rgba().opacity(0.08)
+                } else {
+                    tokens::transparent()
+                }
+            })
             .min_h(px(32.))
             .rounded(px(tokens::radius::SM))
             .test_id(&format!("{id}-option-{index}"))
@@ -366,5 +373,43 @@ pub fn value_indicator(
                 size,
                 || tokens::META.rgba(),
             )
+        }))
+}
+
+pub(crate) fn send_button(
+    id: &'static str,
+    ready: impl Fn() -> bool + Copy + 'static,
+    send: impl Fn() + 'static,
+) -> View {
+    view()
+        .test_id(id)
+        .role(AccessibilityRole::Button)
+        .label("发送")
+        .h(px(34.))
+        .min_w(px(58.))
+        .items_center()
+        .justify_center()
+        .rounded(px(7.))
+        .disabled(move || !ready())
+        .bg(move || {
+            if ready() {
+                tokens::ACCENT
+            } else {
+                tokens::HOVER
+            }
+            .rgba()
+        })
+        .on_press(move || {
+            if ready() {
+                send()
+            }
+        })
+        .child(text("发送").text_size(px(14.)).text_color(move || {
+            if ready() {
+                tokens::ON_ACCENT
+            } else {
+                tokens::MUTED
+            }
+            .rgba()
         }))
 }

@@ -46,6 +46,7 @@ impl TabItem {
 #[derive(Clone, Copy)]
 pub struct ScrollableTabs {
     items: Stored<Vec<ElementRef>>,
+    leading: bool,
 }
 
 impl Default for ScrollableTabs {
@@ -58,7 +59,13 @@ impl ScrollableTabs {
     pub fn new() -> Self {
         Self {
             items: stored(Vec::new()),
+            leading: false,
         }
+    }
+
+    pub fn leading(mut self, leading: bool) -> Self {
+        self.leading = leading;
+        self
     }
 
     /// Scroll the horizontal strip so tab `index` is comfortably visible.
@@ -79,15 +86,16 @@ impl ScrollableTabs {
     /// - `selected`: currently active tab index.
     /// - `focused`: optional keyboard/remote focused tab index (`None` when focus is elsewhere).
     /// - `on_select`: invoked when the user presses a tab.
-    pub fn view(
+    pub fn view<S: Into<Option<usize>>>(
         self,
         ctx: Memo<UiContext>,
         items: impl Fn() -> Vec<TabItem> + Copy + 'static,
-        selected: impl Fn() -> usize + Copy + 'static,
+        selected: impl Fn() -> S + Copy + 'static,
         focused: impl Fn() -> Option<usize> + Copy + 'static,
         on_select: impl Fn(usize) + Copy + 'static,
     ) -> View {
-        let target = move || focused().unwrap_or_else(selected);
+        let selected = move || selected().into();
+        let target = move || focused().or_else(selected).unwrap_or_default();
         effect(move || self.reveal(target()));
         let width = signal(0.);
         let desktop = ctx.get_untracked().family() == crate::policy::UiFamily::LargeScreen;
@@ -112,20 +120,27 @@ impl ScrollableTabs {
                     view()
                         .flex_row()
                         .items_center()
-                        .when(desktop, |row| {
+                        .when(desktop && !self.leading, |row| {
                             row.min_w(move || px(width.get())).justify_center()
                         })
                         .gap(gap)
-                        .px(px(tokens::space::XS))
+                        .px(px(if self.leading { 0. } else { tokens::space::XS }))
                         .child(dynamic(move || {
                             let tabs = items();
                             self.items
                                 .replace((0..tabs.len()).map(|_| element_ref()).collect());
-                            view().flex_row().items_center().gap(gap).children(
-                                tabs.into_iter().enumerate().map(move |(index, item)| {
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(gap)
+                                .when(ctx.get_untracked().is_tablet() && !self.leading, |row| {
+                                    row.p(px(2.))
+                                        .rounded(px(8.))
+                                        .bg(move || tokens::INK.rgba().opacity(0.055))
+                                })
+                                .children(tabs.into_iter().enumerate().map(move |(index, item)| {
                                     self.render_tab(ctx, index, item, selected, focused, on_select)
-                                }),
-                            )
+                                }))
                         })),
                 ),
             )
@@ -136,14 +151,13 @@ impl ScrollableTabs {
         ctx: Memo<UiContext>,
         index: usize,
         item: TabItem,
-        selected: impl Fn() -> usize + Copy + 'static,
+        selected: impl Fn() -> Option<usize> + Copy + 'static,
         focused: impl Fn() -> Option<usize> + Copy + 'static,
         on_select: impl Fn(usize) + Copy + 'static,
     ) -> View {
         let policy = ctx.get_untracked();
         let desktop = !policy.is_phone();
-        let width = ui_model::design::toolbar_tab_width(&item.label) * policy.rail_scale();
-        let is_selected = move || selected() == index;
+        let is_selected = move || selected() == Some(index);
         let is_focused = move || shows_focus(ctx.get(), focused() == Some(index));
         let label_text = item.label.clone();
         let badge_text = item.badge.clone();
@@ -167,22 +181,26 @@ impl ScrollableTabs {
                     ControlScale::for_distance(ctx.get().distance).tab_height
                 })
             })
-            .px(move || {
-                px(if desktop {
-                    if policy.is_tv() { 8. } else { 6. }
-                } else {
-                    tokens::space::MD
-                })
-            })
-            .when(desktop, |tab| {
+            .px(px(if policy.is_tablet() {
+                10.
+            } else if policy.is_tv() {
+                8.
+            } else {
+                tokens::space::MD
+            }))
+            .when(policy.is_tv(), |tab| {
                 super::navigation::navigation_button(
-                    tab.group().min_w(px(width)),
+                    tab.group().when(policy.is_tv(), |tab| {
+                        tab.min_w(px(
+                            ui_model::design::toolbar_tab_width(&item.label) * policy.rail_scale()
+                        ))
+                    }),
                     ctx,
                     is_focused,
                     is_selected,
                 )
             })
-            .when(!desktop, |tab| {
+            .when(!policy.is_tv(), |tab| {
                 tab.rounded(px(tokens::radius::SM))
                     .border(move || px(focus_border_width(ctx.get())))
                     .border_color(move || {
@@ -195,6 +213,8 @@ impl ScrollableTabs {
                     .bg(move || {
                         if is_focused() {
                             tokens::FOCUS_SURFACE.rgba()
+                        } else if desktop && !self.leading && is_selected() {
+                            tokens::INK.rgba().opacity(0.11)
                         } else {
                             tokens::transparent()
                         }
@@ -206,7 +226,7 @@ impl ScrollableTabs {
             .label(label_text.clone())
             .accessibility_state(move || selection(is_selected() || is_focused()))
             .on_layout(move |_: &Bounds<Points>| {
-                if focused().unwrap_or_else(selected) == index {
+                if focused().or_else(selected) == Some(index) {
                     self.reveal(index);
                 }
             })
@@ -235,7 +255,7 @@ impl ScrollableTabs {
                                 })
                             })
                             .text_color(move || {
-                                (if desktop && is_selected() {
+                                (if policy.is_tv() && is_selected() {
                                     tokens::ACCENT
                                 } else if is_selected() || is_focused() {
                                     tokens::INK
@@ -244,7 +264,7 @@ impl ScrollableTabs {
                                 })
                                 .rgba()
                             })
-                            .when(desktop, |label| {
+                            .when(policy.is_tv(), |label| {
                                 label.group_hover(|style| {
                                     style.text_color(move || {
                                         if is_selected() {
@@ -275,7 +295,7 @@ impl ScrollableTabs {
                     })),
             )
             .child(when(
-                move || !desktop && is_selected(),
+                move || (!desktop || self.leading) && is_selected(),
                 move || {
                     view()
                         .absolute()
@@ -284,7 +304,7 @@ impl ScrollableTabs {
                         .bottom(px(2.))
                         .h(px(2.))
                         .rounded(px(1.))
-                        .bg(tokens::ACCENT)
+                        .bg(if desktop { tokens::INK } else { tokens::ACCENT })
                         .pointer_events(PointerEvents::None)
                 },
             ));

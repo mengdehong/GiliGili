@@ -19,8 +19,7 @@ mod statistics;
 use crate::*;
 
 fn video_item(card: &mobile_client::catalog::Card, cover: Option<String>) -> kit::media::Video {
-    use app_core::list::Progress;
-    use kit::media::{Video, WatchProgress};
+    use kit::media::Video;
     Video {
         title: card.display_title().into_owned(),
         owner: card.owner.clone(),
@@ -29,10 +28,8 @@ fn video_item(card: &mobile_client::catalog::Card, cover: Option<String>) -> kit
         views: card.views,
         danmaku: card.danmaku,
         published: card.published_label(),
-        progress: card.progress.map(|p| match p {
-            Progress::Completed => WatchProgress::Completed,
-            Progress::Elapsed(position) => WatchProgress::Elapsed(position),
-        }),
+        progress: card.progress,
+        history: card.history_key.is_some(),
         badge: card.badge.clone(),
         fallback: None,
     }

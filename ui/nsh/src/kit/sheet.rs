@@ -139,7 +139,7 @@ pub fn adaptive_sheet(
         .gap(px(tokens::space::SM))
         .min_h(move || px(if ctx.get().is_tv() { 60. } else { 52. }))
         .px(px(tokens::space::MD))
-        .border_b_1()
+        .border_b(move || px(1. / pixel_ratio().max(1.)))
         .border_b_color(tokens::hairline)
         // Omit the mouse `×` close button on TV top-level drawers (TV closes via Back/Menu).
         .child(when(
@@ -196,14 +196,14 @@ pub fn adaptive_sheet(
         .overflow_hidden()
         .border_l(move || {
             px(match presentation() {
-                SheetPresentation::RightDrawer => 1.,
+                SheetPresentation::RightDrawer => 1. / pixel_ratio().max(1.),
                 SheetPresentation::BottomSheet => 0.,
             })
         })
         .border_l_color(tokens::hairline)
         .border_t(move || {
             px(match presentation() {
-                SheetPresentation::BottomSheet => 1.,
+                SheetPresentation::BottomSheet => 1. / pixel_ratio().max(1.),
                 SheetPresentation::RightDrawer => 0.,
             })
         })
@@ -218,7 +218,13 @@ pub fn adaptive_sheet(
                     }
                     let pad = policy.overscan_padding();
                     let max_w = (policy.viewport.width.0 - pad.left).max(240.);
-                    px((policy.sheet_drawer_width() + pad.right).min(max_w))
+                    let width = policy.sheet_drawer_width();
+                    let width = if translucent && !policy.is_tv() {
+                        width.min(320.)
+                    } else {
+                        width
+                    };
+                    px((width + pad.right).min(max_w))
                 }
             }
         })
