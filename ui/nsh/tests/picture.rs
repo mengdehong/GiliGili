@@ -80,7 +80,11 @@ fn fit_menu_works_while_paused_without_replacing_the_media() -> Result<(), &'sta
     menu(&mut ui)?;
     key(&mut ui, "back")?;
     expect_fit(&ui, PictureFit::Width, id)?;
+    expect(&mut ui, "id:more-picture")?;
+    ui.send_host_event("giligili.shortcut", json!("shift-r"))
+        .map_err(|_| "ignored rotation")?;
     transform(&ui, [1, 0, 0, 1], id)?;
+    key(&mut ui, "back")?;
     ui.send_host_event("giligili.shortcut", json!("shift-r"))
         .map_err(|_| "rotate")?;
     transform(&ui, [0, -1, 1, 0], id)?;

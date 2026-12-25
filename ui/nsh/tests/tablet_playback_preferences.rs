@@ -1,7 +1,10 @@
 mod common;
 
 use common::*;
-use nsh_core::prelude::{Size, px};
+use nsh_core::{
+    Command,
+    prelude::{Size, px},
+};
 use nsh_testing::Headless;
 use serde_json::json;
 
@@ -26,6 +29,10 @@ fn tablet_playback_uses_the_selected_meter_and_consumes_fullscreen_once() -> Res
     ui.wait_for("id:settings-viewing")?;
     ui.press("id:settings-viewing")?;
     wait_selected(&mut ui, "id:settings-progress-style-option-0")?;
+    ui.press("id:settings-hold")?;
+    ui.wait_for("id:setting-choice-4 >> text:1.50×")?;
+    ui.press("id:setting-choice-4")?;
+    ui.wait_for("id:settings-hold >> text:1.50×")?;
     ui.press("id:settings-enter-fullscreen")?;
     ui.wait_for("text:已保存")?;
     ui.press("id:settings-end-behavior")?;
@@ -70,6 +77,18 @@ fn tablet_playback_uses_the_selected_meter_and_consumes_fullscreen_once() -> Res
     assert_eq!(stage_size(&ui)?, inline);
     ui.send_host_event("giligili.shortcut", json!("f"))?;
     assert_eq!(stage_size(&ui)?.height.0, 1280.);
+    ui.clear_commands();
+    ui.long_press("id:player-stage")?;
+    let rates: Vec<_> = ui
+        .screen()
+        .commands()
+        .iter()
+        .filter_map(|(_, c)| match c {
+            Command::Native { name, args } if name.as_ref() == "hold" => args.as_f64(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rates, [1.5, 0.]);
     report(&mut ui, id, "ended", 120000)?;
     assert_eq!(stage_size(&ui)?, inline);
     assert_eq!(media_id(ui.screen()), Some(id));
