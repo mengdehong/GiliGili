@@ -1,5 +1,7 @@
 //! Navigation preferences use stable identities. Each host chooses which
 //! destinations exist and which slots are fixed for the active layout.
+use app_core::{live_browse::LiveArea, pgc_browse::FilmCategory};
+use std::num::NonZeroU32;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -166,9 +168,133 @@ impl<T: Copy + PartialEq + Default> Placement<T> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LiveTab {
+    #[default]
+    Area,
+    Hot,
+    Following,
+}
+
+impl LiveTab {
+    pub const TABS: [(Self, &'static str); 3] =
+        [(Self::Area, "全部分区"), (Self::Hot, "热门"), (Self::Following, "关注")];
+
+    pub fn empty_text(self) -> &'static str {
+        match self {
+            Self::Hot => "暂无热门直播",
+            Self::Following => "关注的主播暂未开播",
+            Self::Area => "当前分区暂无直播",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PgcMode {
+    Cards(PgcCardList),
+    Schedule,
+}
+
+impl PgcMode {
+    pub const ANIME_TABS: [(Self, &'static str); 4] = [
+        (Self::Cards(PgcCardList::Recommendations), "精选"),
+        (Self::Cards(PgcCardList::Follows), "我的追番"),
+        (Self::Schedule, "时间表"),
+        (Self::Cards(PgcCardList::Index), "全部番剧"),
+    ];
+}
+
+impl Default for PgcMode {
+    fn default() -> Self {
+        Self::Cards(PgcCardList::Recommendations)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PgcCardList {
+    Recommendations,
+    Follows,
+    Index,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FilmTab {
+    Featured,
+    Following,
+    Category(FilmCategory),
+}
+
+impl FilmTab {
+    pub const DEFAULT_CATEGORY: FilmCategory = FilmCategory::Movie;
+
+    pub fn tabs(category: FilmCategory) -> [(Self, &'static str); 3] {
+        [
+            (Self::Featured, "精选"),
+            (Self::Following, "我的追剧"),
+            (Self::Category(category), "全部影视"),
+        ]
+    }
+
+    pub const CATEGORIES: [FilmCategory; 4] = [
+        FilmCategory::Movie,
+        FilmCategory::Series,
+        FilmCategory::Documentary,
+        FilmCategory::Variety,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AreaSelection {
+    pub parent: NonZeroU32,
+    pub child: Option<NonZeroU32>,
+}
+
+impl AreaSelection {
+    pub fn resolve(areas: &[LiveArea], previous: Option<Self>) -> Option<Self> {
+        let parent = previous
+            .and_then(|selection| areas.iter().find(|area| area.id == selection.parent))
+            .or_else(|| areas.first())?;
+        let child = previous
+            .filter(|selection| selection.parent == parent.id)
+            .and_then(|selection| selection.child)
+            .filter(|id| parent.children.iter().any(|area| area.id == *id));
+        Some(Self { parent: parent.id, child })
+    }
+}
+
+pub fn with_last_tab<T>(
+    tabs: impl IntoIterator<Item = (T, &'static str)>,
+) -> impl Iterator<Item = (Option<T>, &'static str)> {
+    tabs.into_iter()
+        .map(|(tab, label)| (Some(tab), label))
+        .chain([(None, "上次选择")])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_refresh_keeps_valid_children_and_never_moves_a_child_to_another_parent() {
+        use app_core::live_browse::LiveSubarea;
+        let parent = NonZeroU32::MIN;
+        let child = NonZeroU32::MAX;
+        let mut areas = [LiveArea {
+            id: parent,
+            name: "游戏".into(),
+            children: vec![LiveSubarea { id: child, name: "独立游戏".into() }],
+        }];
+        let valid = AreaSelection { parent, child: Some(child) };
+        let root = AreaSelection { parent, child: None };
+        assert_eq!(AreaSelection::resolve(&areas, Some(valid)), Some(valid));
+        assert_eq!(
+            AreaSelection::resolve(&areas, Some(AreaSelection { parent: child, ..valid })),
+            Some(root)
+        );
+        areas[0].children.clear();
+        assert_eq!(AreaSelection::resolve(&areas, Some(valid)), Some(root));
+        assert_eq!(AreaSelection::resolve(&[], Some(root)), None);
+    }
 
     #[test]
     fn reorder_preserves_fixed_slots_and_first_occurrences() {

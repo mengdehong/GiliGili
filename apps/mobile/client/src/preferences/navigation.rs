@@ -1,8 +1,17 @@
 //! Persistent page identities are independent of the current input mode,
 //! screen size and available host services.
 use crate::catalog::Home;
+use app_core::search::Category;
 use serde::{Deserialize, Serialize};
-use ui_model::navigation::{NavigationLayout, Placement};
+use ui_model::navigation::{FeedTab, FilmTab, LiveTab, NavigationLayout, PgcMode, Placement};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MineStart {
+    #[default]
+    Media,
+    Favorites,
+    Profile,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -89,6 +98,12 @@ pub struct Navigation {
     pub home_views: Vec<Placement<Home>>,
     pub destinations: Vec<Placement<Primary>>,
     pub home_start: Home,
+    pub search_start: Category,
+    pub dynamics_start: Option<FeedTab>,
+    pub live_start: Option<LiveTab>,
+    pub anime_start: Option<PgcMode>,
+    pub film_start: Option<FilmTab>,
+    pub mine_start: MineStart,
 }
 
 impl Default for Navigation {
@@ -98,6 +113,12 @@ impl Default for Navigation {
             home_views: Placement::defaults(&Self::TABS),
             destinations: Placement::defaults(&Primary::ALL),
             home_start: Home::default(),
+            search_start: Category::default(),
+            dynamics_start: Some(FeedTab::default()),
+            live_start: Some(LiveTab::default()),
+            anime_start: Some(PgcMode::default()),
+            film_start: Some(FilmTab::Featured),
+            mine_start: MineStart::default(),
         }
     }
 }
@@ -111,6 +132,9 @@ impl Navigation {
         Home::Classics,
     ];
     pub fn normalize(&mut self) {
+        if matches!(self.film_start, Some(FilmTab::Category(_))) {
+            self.film_start = Some(FilmTab::Category(FilmTab::DEFAULT_CATEGORY));
+        }
         let mut legacy: Vec<_> = self
             .home_views
             .iter()

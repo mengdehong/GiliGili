@@ -1,12 +1,11 @@
-use app_core::{
-    messages::NoticeKind,
-    pgc_browse::{BrowseKind, FilmCategory},
-};
+use app_core::{messages::NoticeKind, pgc_browse::BrowseKind};
 use gpui_kit::{Window, WindowId, assets::IconName};
 use serde::{Deserialize, Serialize};
 
 use crate::preferences::{NavigationLayout, NavigationPrefs};
-pub use ui_model::navigation::{FeedTab, HomeTab};
+pub use ui_model::navigation::{
+    with_last_tab, AreaSelection, FeedTab, HomeTab, LiveTab, PgcMode, PgcCardList, FilmTab,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -264,81 +263,6 @@ impl BrowseSubpage {
             Self::Film(_) => Page::Section(Destination::Film),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum LiveTab {
-    #[default]
-    Area,
-    Hot,
-    Following,
-}
-
-impl LiveTab {
-    pub const TABS: [(Self, &'static str); 3] =
-        [(Self::Area, "全部分区"), (Self::Hot, "热门"), (Self::Following, "关注")];
-
-    pub fn empty_text(self) -> &'static str {
-        match self {
-            Self::Hot => "暂无热门直播",
-            Self::Following => "关注的主播暂未开播",
-            Self::Area => "当前分区暂无直播",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum PgcMode {
-    Cards(PgcCardList),
-    Schedule,
-}
-
-impl PgcMode {
-    pub const ANIME_TABS: [(Self, &'static str); 4] = [
-        (Self::Cards(PgcCardList::Recommendations), "精选"),
-        (Self::Cards(PgcCardList::Follows), "我的追番"),
-        (Self::Schedule, "时间表"),
-        (Self::Cards(PgcCardList::Index), "全部番剧"),
-    ];
-}
-
-impl Default for PgcMode {
-    fn default() -> Self {
-        Self::Cards(PgcCardList::Recommendations)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum PgcCardList {
-    Recommendations,
-    Follows,
-    Index,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum FilmTab {
-    Featured,
-    Following,
-    Category(FilmCategory),
-}
-
-impl FilmTab {
-    pub const DEFAULT_CATEGORY: FilmCategory = FilmCategory::Movie;
-
-    pub fn tabs(category: FilmCategory) -> [(Self, &'static str); 3] {
-        [
-            (Self::Featured, "精选"),
-            (Self::Following, "我的追剧"),
-            (Self::Category(category), "全部影视"),
-        ]
-    }
-
-    pub const CATEGORIES: [FilmCategory; 4] = [
-        FilmCategory::Movie,
-        FilmCategory::Series,
-        FilmCategory::Documentary,
-        FilmCategory::Variety,
-    ];
 }
 
 #[cfg(test)]
