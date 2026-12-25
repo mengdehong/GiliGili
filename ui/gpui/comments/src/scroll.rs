@@ -354,7 +354,7 @@ impl ReplyScrollbar {
     fn measured(&self) -> bool {
         self.before.is_none()
             && self.after.is_none()
-            && self.list.item_count() <= super::render::INLINE_REPLY_LIMIT
+            && self.list.item_count() <= super::host::INLINE_REPLY_LIMIT
     }
 
     fn max_offset(&self) -> Pixels {

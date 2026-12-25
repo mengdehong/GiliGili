@@ -437,48 +437,38 @@ impl Panel {
         if !self.overlay {
             return reader.into_element();
         }
-        view()
-            .absolute()
-            .inset_0()
-            .bg(tokens::BG)
-            .overflow_hidden()
-            .test_id("comment-detail")
-            .child(
-                view()
-                    .flex_none()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .pl(px(14.))
-                    .pr(px(6.))
-                    .h(px(46.))
-                    .border_b_1()
-                    .border_color(tokens::hairline)
-                    .child(label("评论详情", 16., PRIMARY).font_weight(FontWeight::MEDIUM))
-                    .child(
-                        sized_icon_button(
-                            self.shell.ui_ctx,
-                            CLOSE,
-                            "关闭评论详情",
-                            36.,
-                            move || self.focused(Focus::Close),
-                            || false,
-                            move || self.discussion.close_replies(),
-                        )
-                        .test_id("comment-thread-close"),
-                    ),
-            )
-            .child(
-                self.discussion
-                    .discussion_list(self.list, |_, _, _| view())
-                    .element_ref(&self.list)
-                    .flex_1()
-                    .min_h_0()
-                    .estimated_item_size(px(158.)),
-            )
-            .child(self.discussion.reply_editor(self.list))
-            .child(reader)
-            .into_element()
+        ui_nsh_widgets::comments::drawer(
+            view()
+                .flex_none()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .pl(px(14.))
+                .pr(px(6.))
+                .h(px(46.))
+                .border_b_1()
+                .border_color(tokens::hairline)
+                .child(label("评论详情", 16., PRIMARY).font_weight(FontWeight::MEDIUM))
+                .child(
+                    sized_icon_button(
+                        self.shell.ui_ctx,
+                        CLOSE,
+                        "关闭评论详情",
+                        36.,
+                        move || self.focused(Focus::Close),
+                        || false,
+                        move || self.discussion.close_replies(),
+                    )
+                    .test_id("comment-thread-close"),
+                ),
+            self.discussion
+                .discussion_list(self.list, |_, _, _| view())
+                .element_ref(&self.list)
+                .estimated_item_size(px(158.)),
+            self.discussion.reply_editor(self.list),
+            reader,
+        )
+        .into_element()
     }
 
     fn more_near(self, visible: &ViewableItems) {
@@ -571,7 +561,7 @@ impl Discussion {
                 count
             }
         };
-        list(
+        ui_nsh_widgets::comments::feed(
             move || {
                 start()
                     + match self.inline(target) {
@@ -580,26 +570,35 @@ impl Discussion {
                         None => self.rows.with(Vec::len),
                     }
             },
-            move |at| {
-                view().w_full().child(dynamic(move || {
-                    let index = at.index();
-                    let Some(index) = index.checked_sub(start()) else {
-                        return Some(untracked(|| prefix(index)));
-                    };
-                    match self.cell(target, index) {
-                        Cell::Comment(i) => {
-                            let row = self.rows.with(|rows| rows.get(i).cloned())?;
-                            let pinned = i == 0 && self.located.get() == Some(true);
-                            Some(untracked(|| render(row, i, pinned)))
-                        }
-                        Cell::Root(p) => Some(p.root.with(|row| {
-                            untracked(|| p.card(row, 0).test_id(&format!("comment-{index}")))
-                        })),
-                        Cell::Controls(p) => Some(untracked(|| p.controls())),
-                        Cell::Reply(p, i, item) => untracked(|| p.reply(i, item)),
-                        Cell::Footer(p) => Some(untracked(|| p.footer())),
+            move |index| {
+                let Some(index) = index.checked_sub(start()) else {
+                    return Some((4, NonZeroU64::new(index as u64 + 1)?));
+                };
+                match self.cell(target, index) {
+                    Cell::Comment(i) => self.rows.with(|rows| rows.get(i).map(|r| (0, r.id))),
+                    Cell::Root(p) => Some((0, p.root_id)),
+                    Cell::Controls(p) => Some((1, p.root_id)),
+                    Cell::Reply(_, _, item) => Some((2, item.id)),
+                    Cell::Footer(p) => Some((3, p.root_id)),
+                }
+            },
+            move |index| {
+                let Some(index) = index.checked_sub(start()) else {
+                    return Some(untracked(|| prefix(index)));
+                };
+                match self.cell(target, index) {
+                    Cell::Comment(i) => {
+                        let row = self.rows.with(|rows| rows.get(i).cloned())?;
+                        let pinned = i == 0 && self.located.get() == Some(true);
+                        Some(untracked(|| render(row, i, pinned)))
                     }
-                }))
+                    Cell::Root(p) => Some(p.root.with(|row| {
+                        untracked(|| p.card(row, 0).test_id(&format!("comment-{index}")))
+                    })),
+                    Cell::Controls(p) => Some(untracked(|| p.controls())),
+                    Cell::Reply(p, i, item) => untracked(|| p.reply(i, item)),
+                    Cell::Footer(p) => Some(untracked(|| p.footer())),
+                }
             },
         )
         .map(crate::kit::transition::changes(
@@ -607,18 +606,6 @@ impl Discussion {
             move || self.inline(target).is_some_and(|p| p.overlay),
             |_, open| if *open { 10. } else { -8. },
         ))
-        .key_at(move |index| {
-            let Some(index) = index.checked_sub(start()) else {
-                return Some((4, NonZeroU64::new(index as u64 + 1)?));
-            };
-            match self.cell(target, index) {
-                Cell::Comment(i) => self.rows.with(|rows| rows.get(i).map(|r| (0, r.id))),
-                Cell::Root(p) => Some((0, p.root_id)),
-                Cell::Controls(p) => Some((1, p.root_id)),
-                Cell::Reply(_, _, item) => Some((2, item.id)),
-                Cell::Footer(p) => Some((3, p.root_id)),
-            }
-        })
         .on_viewable_items_change(move |visible: &ViewableItems| {
             if let Some(panel) = self.inline(target) {
                 panel.more_near(visible);

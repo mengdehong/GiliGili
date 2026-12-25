@@ -8,7 +8,6 @@ pub(in crate::features) enum Interaction {
     Reply,
 }
 
-use crate::kit::status::Notice;
 impl Discussion {
     pub(in crate::features) fn workspace_editor(
         self,
@@ -45,7 +44,15 @@ impl Discussion {
         press: impl Fn(usize) + Copy + 'static,
     ) -> View {
         self.conversation(panel, attach, focused, move |row, index, pinned| {
-            self.card(row, index, pinned, focused, press)
+            self.card(
+                row,
+                index,
+                pinned,
+                focused,
+                press,
+                |_, _| false,
+                None::<fn()>,
+            )
         })
     }
 
@@ -68,31 +75,7 @@ impl Discussion {
             )
             .child(self.continuation(focused))
             .child(self.reply_editor(panel))
-            .child(when(self.loading, move || {
-                Notice::Loading.inline(self.shell.ui_ctx, "正在加载评论…")
-            }))
-            .child(when(self.failed, move || {
-                Notice::Error.action(
-                    self.shell.ui_ctx,
-                    if self.error.get().is_empty() {
-                        "评论暂时不可用".into()
-                    } else {
-                        self.error.get()
-                    },
-                    "重试",
-                    move || focused(0),
-                    move || self.retry(),
-                )
-            }))
-            .child(when(
-                move || {
-                    !self.loading.get()
-                        && !self.failed.get()
-                        && !self.paused.get()
-                        && self.rows.with(Vec::is_empty)
-                },
-                move || Notice::Empty.inline(self.shell.ui_ctx, "暂无评论"),
-            ))
+            .child(self.list_status(focused))
     }
 
     fn card(
@@ -102,120 +85,61 @@ impl Discussion {
         pinned: bool,
         focused: impl Fn(usize) -> bool + Copy + 'static,
         press: impl Fn(usize) + Copy + 'static,
+        action_focus: impl Fn(usize, Interaction) -> bool + Copy + 'static,
+        login: Option<impl Fn() + Copy + 'static>,
     ) -> View {
-        let scale = tokens::TypeScale::for_distance(self.shell.policy_untracked().distance);
-        let badges = badges(&row);
-        let mut meta = vec![];
-        if !badges.is_empty() {
-            meta.push(badges.as_str());
+        let ctx = self.shell.ui_ctx;
+        let scale = tokens::TypeScale::for_distance(ctx.get_untracked().distance);
+        let body = self
+            .comment_body(&row, scale.body)
+            .max_w(move || px(ui_model::design::COMMENT_BODY_WIDTH * ctx.get().rail_scale()))
+            .line_height(px(scale.body * 1.45))
+            .number_of_lines(self.lines());
+        let mut card = self.item(&row, index, false, pinned, body);
+        card.meta = prose::posted(row.posted_at);
+        if let Some(ip) = &row.ip_location {
+            card.meta.push_str(&format!(" · {ip}"));
         }
-        if pinned {
-            meta.push("指定评论");
-        }
-        if row.pin.is_some() {
-            meta.push("置顶");
-        }
-        if row.author_liked {
-            meta.push("UP 主觉得很赞");
-        }
-        if row.commercial {
-            meta.push("推广");
-        }
-        let posted = prose::posted(row.posted_at);
-        if !posted.is_empty() {
-            meta.push(&posted);
-        }
-        let photos = if row.folded {
-            vec![]
-        } else {
-            prose::pictures(&row)
-        };
-        let replies = if self.my_reply(row.id).is_some() {
-            Some("定位我的回复  ›".to_owned())
+        let title = if self.my_reply(row.id).is_some() {
+            Some("定位我的回复".to_owned())
         } else if pinned && self.anchor.get().is_some_and(|a| a.id != row.id) {
-            Some("定位指定回复  ›".to_owned())
+            Some("定位指定回复".to_owned())
         } else if row.reply_count > 0 {
-            Some(format!("{} 条回复  ›", number(row.reply_count)))
+            Some(format!("{} 条回复", number(row.reply_count)))
         } else if self.folded(&row) {
-            Some("查看全文  ›".to_owned())
+            Some("查看全文".to_owned())
         } else {
             None
         };
-        let ctx = self.shell.ui_ctx;
-        let is_focused =
-            move || !self.in_replies() && kit::focus::shows_focus(ctx.get(), focused(index));
-        view()
-            .w_full()
-            .rounded(px(tokens::radius::SM))
-            .border(move || px(kit::focus::focus_border_width(ctx.get())))
-            .p(px(tokens::space::SM + 2.))
-            .gap(px(tokens::space::SM - 1.))
-            .bg(move || {
-                if is_focused() {
-                    tokens::FOCUS_FILL.rgba()
-                } else {
-                    tokens::transparent()
-                }
-            })
-            .border_color(move || {
-                if is_focused() {
-                    tokens::FOCUS_RING.rgba()
-                } else {
-                    transparent()
-                }
-            })
-            .hover(|s| s.bg(tokens::HOVER))
-            .on_press(move || {
+        if login.is_some() {
+            card = card
+                .action(CardAction::Like, number(row.likes), row.vote == Vote::Like)
+                .action(CardAction::Reply, "回复", false);
+        } else {
+            card.meta.push_str(&format!(" · {} 赞", number(row.likes)));
+        }
+        if let Some(title) = title {
+            card = card.action(CardAction::Thread, title, false);
+        }
+        let interaction = |kind| match kind {
+            CardAction::Like => Some(Interaction::Like),
+            CardAction::Reply => Some(Interaction::Reply),
+            _ => None,
+        };
+        card.render(
+            ctx,
+            move || !self.in_replies() && focused(index),
+            move |kind| interaction(kind).is_some_and(|kind| action_focus(index, kind)),
+            move |kind| {
                 self.shell.note_touch_input();
-                press(index);
-            })
-            .test_id(&format!("comment-{index}"))
-            .role(AccessibilityRole::Button)
-            .accessibility_state(move || selection(is_focused()))
-            .label(format!(
-                "{}，{}，{} 条回复",
-                row.author.name,
-                if row.folded {
-                    "已折叠"
+                if let Some((kind, login)) = interaction(kind).zip(login) {
+                    self.interact(index, kind, login)
                 } else {
-                    &row.message
-                },
-                row.reply_count
-            ))
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(9.))
-                    .child(rich::avatar(
-                        row.author.avatar.as_deref(),
-                        scale.body * 2.25,
-                    ))
-                    .child(
-                        view()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(4.))
-                            .child(label(row.author.name.clone(), scale.label, ACCENT))
-                            .child(
-                                (!meta.is_empty())
-                                    .then(|| label(meta.join("  ·  "), scale.meta, MUTED)),
-                            ),
-                    )
-                    .child(label(
-                        format!("{} 赞", number(row.likes)),
-                        scale.meta,
-                        MUTED,
-                    )),
-            )
-            .child(
-                self.links
-                    .comment_text(&row, scale.body)
-                    .line_height(px(scale.body * 1.47))
-                    .number_of_lines(self.lines()),
-            )
-            .child((!photos.is_empty()).then(|| self.links.gallery_grid(&photos, scale.body * 4.8)))
-            .children(replies.map(|title| label(title, scale.label, ACCENT)))
+                    press(index)
+                }
+            },
+        )
+        .test_id(&format!("comment-{index}"))
     }
 
     pub(in crate::features) fn interact(
@@ -253,175 +177,16 @@ impl Discussion {
         action_focus: impl Fn(usize, Interaction) -> bool + Copy + 'static,
         login: impl Fn() + Copy + 'static,
     ) -> View {
-        let ctx = self.shell.ui_ctx;
-        let scale = tokens::TypeScale::for_distance(ctx.get_untracked().distance);
         let writable = self.topic.is_some_and(Topic::phone_interactions);
         self.conversation(panel, attach, focused, move |row, index, pinned| {
-            let up = row.author.id.is_some() && row.author.id == self.topic.and_then(Topic::owner);
-            let badges = badges(&row);
-            let meta = [
-                (!badges.is_empty()).then_some(badges.as_str()),
-                pinned.then_some("指定评论"),
-                row.pin.is_some().then_some("置顶"),
-                row.author_liked.then_some("UP 主觉得很赞"),
-                row.commercial.then_some("推广"),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ");
-            let photos = if row.folded {
-                Vec::new()
-            } else {
-                prose::pictures(&row)
-            };
-            let open = move || {
-                self.shell.note_touch_input();
-                press(index);
-            };
-            let like = row.vote == Vote::Like;
-            let action =
-                move |kind: Interaction, icon_name, title: &'static str, caption: String| {
-                    let active = like && kind == Interaction::Like;
-                    let tint = if active { ACCENT } else { MUTED };
-                    let target = view()
-                        .test_id(&format!(
-                            "comment-{}-{index}",
-                            if kind == Interaction::Like {
-                                "like"
-                            } else {
-                                "reply"
-                            }
-                        ))
-                        .role(AccessibilityRole::Button)
-                        .label(title)
-                        .accessibility_state(move || selection(active))
-                        .on_press(move || {
-                            self.shell.note_touch_input();
-                            self.interact(index, kind, login);
-                        })
-                        .flex_row()
-                        .items_center()
-                        .gap(px(5.))
-                        .h(px(if self.shell.tv { 38. } else { 32. }))
-                        .min_w(px(44.))
-                        .px(px(4.))
-                        .child(icon(icon_name, scale.body, move || tint.rgba()))
-                        .child(label(caption, scale.meta, tint));
-                    kit::focus::focus_chrome(
-                        target,
-                        ctx,
-                        move || action_focus(index, kind),
-                        move || active,
-                        tokens::radius::SM,
-                    )
-                };
-            let replies = if self.my_reply(row.id).is_some() {
-                Some("定位我的回复".to_owned())
-            } else if pinned && self.anchor.get().is_some_and(|a| a.id != row.id) {
-                Some("定位指定回复".to_owned())
-            } else if row.reply_count > 0 {
-                Some(format!("{} 条回复", number(row.reply_count)))
-            } else if self.folded(&row) {
-                Some("查看全文".to_owned())
-            } else {
-                None
-            };
-            let body =
-                view()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(4.))
-                    .border_b_1()
-                    .border_color(tokens::hairline)
-                    .child(
-                        view()
-                            .role(AccessibilityRole::Button)
-                            .test_id(&format!("comment-{index}"))
-                            .label(format!("{}，{}", row.author.name, comment_label(&row)))
-                            .on_press(open)
-                            .accessibility_state(move || {
-                                selection(kit::focus::shows_focus(ctx.get(), focused(index)))
-                            })
-                            .gap(px(5.))
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .gap(px(7.))
-                                    .items_center()
-                                    .child(
-                                        label(row.author.name.clone(), scale.label, PRIMARY)
-                                            .min_w_0()
-                                            .flex_shrink(1.)
-                                            .font_weight(FontWeight::MEDIUM),
-                                    )
-                                    .child(up.then(|| label("UP", scale.meta, ACCENT)))
-                                    .child(label(prose::posted(row.posted_at), scale.meta, MUTED))
-                                    .child((!meta.is_empty()).then(|| {
-                                        label(meta, scale.meta, MUTED).min_w_0().flex_shrink(1.)
-                                    })),
-                            )
-                            .child(
-                                self.links
-                                    .comment_text(&row, scale.body)
-                                    .max_w(move || {
-                                        px(ui_model::design::COMMENT_BODY_WIDTH
-                                            * ctx.get().rail_scale())
-                                    })
-                                    .line_height(px(scale.body * 1.45))
-                                    .number_of_lines(self.lines()),
-                            ),
-                    )
-                    .child(
-                        (!photos.is_empty())
-                            .then(|| self.links.gallery_grid(&photos, scale.body * 4.8)),
-                    )
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(writable.then(|| {
-                                action(
-                                    Interaction::Like,
-                                    THUMB,
-                                    if like { "取消点赞" } else { "点赞" },
-                                    number(row.likes),
-                                )
-                            }))
-                            .child(writable.then(|| {
-                                action(Interaction::Reply, CHAT, "回复", "回复".to_owned())
-                            }))
-                            .child(replies.map(|title| {
-                                view()
-                                    .role(AccessibilityRole::Button)
-                                    .label(title.clone())
-                                    .on_press(open)
-                                    .h(px(32.))
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(3.))
-                                    .child(label(title, scale.meta, MUTED))
-                                    .child(icon(CHEVRON_RIGHT, scale.meta, || MUTED.rgba()))
-                            })),
-                    );
-            let item = view()
-                .flex_row()
-                .gap(px(11.))
-                .pt(px(7.))
-                .px(px(4.))
-                .items_start()
-                .child(view().on_press(open).child(rich::avatar(
-                    row.author.avatar.as_deref(),
-                    scale.body * 2.25,
-                )))
-                .child(body);
-            kit::focus::focus_chrome(
-                item,
-                ctx,
-                move || !self.in_replies() && focused(index),
-                || false,
-                tokens::radius::SM,
+            self.card(
+                row,
+                index,
+                pinned,
+                focused,
+                press,
+                action_focus,
+                writable.then_some(login),
             )
         })
     }

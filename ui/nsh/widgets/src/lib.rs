@@ -1,7 +1,13 @@
+pub mod comments;
+#[cfg(test)]
+mod comments_tests;
+pub mod composer;
 pub mod controls;
+pub mod emote_picker;
 pub mod focus;
 pub mod icons;
 mod palette;
+pub mod rich_text;
 pub mod sheet;
 pub mod status;
 pub mod tabs;

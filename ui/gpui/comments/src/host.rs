@@ -1,33 +1,25 @@
-mod emotes;
-
 use gpui_kit::component::tooltip::ManagedTooltipExt as _;
-use std::{cell::Cell, collections::BTreeMap, ops::Range, rc::Rc, sync::Arc};
+use std::{collections::BTreeMap, rc::Rc};
 
 use app_core::{
     RequestError,
     accounts::Purpose,
     download,
-    comments::{Action, Comment, Pin, Sort, Source, Vote},
-    links::{CommentAnchor, SpaceLink},
+    comments::{Action, Comment, Pin, Sort, Source},
+    links::CommentAnchor,
 };
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, FontWeight, HighlightStyle, KeyContext, ListSizingBehavior,
-    MouseButton, MouseDownEvent, ObjectFit, Pixels, Rems, Stateful, Window,
+    AnyElement, App, Context, Div, FontWeight, KeyContext, ListSizingBehavior, Pixels, Rems, Stateful,
+    Window,
     assets::IconName,
-    base::{
-        Button as RowButton, ElementExt, GlobalState, TextSelection,
-        input::{Escape as InputEscape, TextareaState},
-    },
+    base::TextSelection,
     component::{
-        ActiveTheme, Disableable, Icon, Selectable, Sizable, WindowExt,
+        Disableable, Selectable, WindowExt,
         button::{Button, ButtonVariants},
-        collapsible::Collapsible,
-        input::{Input, InputToken, Textarea},
         menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
-        tab::Tab,
         tooltip::Tooltip,
     },
-    div, img, list,
+    div, list,
     prelude::*,
     px, rems, rgb,
 };
@@ -35,27 +27,20 @@ use url::Url;
 
 use super::{
     CommentsView, Id, Pagination, Panel, Thread, ThreadMode,
-    compose::{Destination, Editor, MAX_PICTURES, Picker, SendOrigin, emote_url},
+    compose::{Destination, Editor, Picker, SendOrigin},
     format,
     sent::{Filter, Sent},
 };
 use ui_core::{
-    actions::{Dismiss, OpenSpace},
+    actions::Dismiss,
     browser,
-    services::CurrentSettings,
     snapshot::Load,
     shortcuts::{
         COMMENT_INPUT_CONTEXT, COMMENT_REPLIES_CONTEXT, CommentCommand, FixedAction, MovePlayerPane,
-        SEND_COMMENT_SHORTCUT, SendComment,
+        SendComment,
     },
 };
-use ui_kit::ui::{
-    self,
-    keycaps::shortcut_keycaps,
-    picture_input::{PictureInput, PictureSource},
-    rem,
-    scroll_latch::NestedListRouting,
-};
+use ui_kit::ui::{self, rem, scroll_latch::NestedListRouting};
 
 const AVATAR_SIZE: f32 = 32.;
 const REPLY_AVATAR_SIZE: f32 = 24.;
@@ -66,12 +51,10 @@ const REPLY_INDENT: Rems = rem(AVATAR_SIZE + COMMENT_GAP);
 const REPLY_TEXT_INDENT: Rems = rem(REPLY_AVATAR_SIZE + COMMENT_GAP);
 const TREE_INDENT: Rems = rem(60.);
 const TREE_PADDING: Rems = rem(12.);
-const COMMENT_CARD: &str = "comment-card";
 const THREAD_PADDING: Rems = rems(0.75);
 const PAGE_PADDING: Rems = rems(1.);
 const COMMENTS_MAX_WIDTH: Pixels = px(ui_core::preferences::DEFAULT_COMMENT_WIDTH);
-const BODY_MAX_WIDTH: Rems = rem(720.);
-const COMMENT_SORTS: [Sort; 2] = [Sort::Hot, Sort::New];
+
 pub(super) const INLINE_REPLY_LIMIT: usize = 12;
 
 fn prefetch_comments(rows: Div, append: impl FnOnce(&mut App) + Clone + 'static) -> Div {
@@ -109,14 +92,6 @@ fn nested_picker(
     match frame {
         Some(frame) => frame.chain_vertical_scroll(id.into(), scroll, picker),
         None => picker,
-    }
-}
-
-fn expansion_action(expanded: bool) -> (&'static str, &'static str) {
-    if expanded {
-        ("chevron-up", "收起")
-    } else {
-        ("chevron-down", "展开")
     }
 }
 
@@ -375,43 +350,14 @@ impl CommentsView {
                 .child(
                     div()
                         .relative()
-                        .child(
-                            ui::page::segmented_filter("comments-sort")
-                                .last_empty_space(div())
-                                .child(Tab::from("热门").disabled(busy))
-                                .child(Tab::from("最新").disabled(busy))
-                                .when(self.sent.available(), |tabs| {
-                                    tabs.child(Tab::from("我的").disabled(busy))
-                                })
-                                .selected_index(if self.sent.active() {
-                                    COMMENT_SORTS.len()
-                                } else {
-                                    usize::from(self.sort == Sort::New)
-                                })
-                                .on_click(cx.listener(|view, &index: &usize, window, cx| {
-                                    if let Some(&sort) = COMMENT_SORTS.get(index) {
-                                        view.sort_page(sort, cx);
-                                    } else {
-                                        view.select_sent(window, cx);
-                                    }
-                                })),
-                        )
+                        .when(in_sidebar, |v| v.w_full())
+                        .when(!in_sidebar, |v| v.w(rem(252.)))
+                        .child(self.toolbar(in_sidebar, cx))
                         .children(
                             self.shortcut_hints
                                 .cap(FixedAction::Comment(CommentCommand::Sort), cx)
                                 .map(|cap| cap.absolute().right(px(-4.)).top(px(-6.))),
                         ),
-                )
-                .when(!in_sidebar, |controls| {
-                    controls.child(div().w(px(1.)).h(rem(14.)).bg(self.palette.panel_border()))
-                })
-                .child(
-                    ui::page::icon_button("comments-refresh", IconName::RefreshCw, "刷新")
-                        .when(in_sidebar, |button| button.ml_auto())
-                        .disabled(busy)
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.refresh(cx);
-                        })),
                 )
                 .when(!in_sidebar && !self.blocked.is_empty(), |bar| {
                     bar.child(
@@ -565,22 +511,14 @@ impl CommentsView {
         let visible = self.feed_entries();
         let count = visible.len();
         let status = match &self.sent.filter {
-            Filter::Loading { .. } => {
-                Some(ui::notice(self.palette, "正在加载我的评论…", None).into_any_element())
-            }
+            Filter::Loading { .. } => Some(self.status(
+                "sent-loading",
+                ui_nsh_widgets::comments::Status::Disabled("正在加载我的评论…".into()),
+            )),
             Filter::Ready(_) | Filter::Failed => None,
             Filter::Off => match &self.page {
-                Load::Loading if self.player_pane => Some(
-                    ui::player::shell::loading_row(
-                        div().size(rem(AVATAR_SIZE)).rounded_full(),
-                        [0.24, 0.68],
-                        cx,
-                    )
-                    .py(rem(COMMENT_PADDING))
-                    .into_any_element(),
-                ),
                 Load::Loading => {
-                    Some(ui::notice(self.palette, "正在加载评论…", None).into_any_element())
+                    Some(self.status("comments-loading", ui_nsh_widgets::comments::Status::Loading))
                 }
                 Load::Failed(error) => Some(
                     self.request_notice(
@@ -595,18 +533,14 @@ impl CommentsView {
                     )
                     .into_any_element(),
                 ),
-                Load::Ready(page) if count == 0 => Some(
-                    ui::notice(
-                        self.palette,
-                        if page.items.is_empty() {
-                            "暂无评论"
-                        } else {
-                            "本页评论已被过滤"
-                        },
-                        None,
-                    )
-                    .into_any_element(),
-                ),
+                Load::Ready(page) if count == 0 => Some(self.status(
+                    "comments-empty",
+                    if page.items.is_empty() {
+                        ui_nsh_widgets::comments::Status::Empty
+                    } else {
+                        ui_nsh_widgets::comments::Status::Disabled("本页评论已被过滤".into())
+                    },
+                )),
                 Load::Ready(_) => None,
             },
         };
@@ -695,12 +629,19 @@ impl CommentsView {
         let active = self.inline_thread().filter(|thread| thread.root == row.id);
         let width = self.content_width(window);
         let has_replies = self.can_open_replies(row);
+        let preview = has_replies
+            && active.is_none()
+            && !row.previews.is_empty()
+            && (!row.folded || self.expanded.contains(&row.id));
         let content = div()
             .id(("comment-row", row.id.get()))
             .w_full()
             .relative()
             .child(self.card(row, 0, false, width, window, cx))
-            .when(has_replies, |item| {
+            .when(preview && self.thread_buttons.opener == Some(row.id), |item| {
+                item.track_focus(&self.thread_buttons.open)
+            })
+            .when(has_replies && !preview, |item| {
                 let width = width - REPLY_INDENT.to_pixels(window.rem_size());
                 item.child(
                     self.thread_panel(row.id, row.reply_count, active, width, window, cx)
@@ -768,42 +709,68 @@ impl CommentsView {
             Some(Load::Ready(data)) if reply_count == 0 => data.replies.root.reply_count,
             _ => reply_count,
         };
-        let label = match (expanded, total) {
+        let label: String = match (expanded, total) {
             (true, 0) => "收起回复".into(),
             (true, total) => format!("收起 {} 条回复", ui::grouped_count(total)),
             (false, total) => format!("查看 {} 条回复", ui::grouped_count(total)),
         };
-        let header = flow().flex_none().pr_2().items_start().justify_between().child(
-            self.row_button("toggle-comment-thread")
-                .pl_0()
-                .text_xs()
-                .text_color(rgb(self.palette.accent))
-                .font_features(ui::tabular_numbers())
-                .child(label)
-                .when(self.keyboard_row_focused(root, window), |button| {
-                    button.relative().children(
-                        self.shortcut_hints
-                            .cap(FixedAction::Comment(CommentCommand::ToggleReplies), cx)
-                            .map(|cap| cap.absolute().left_full().top_1()),
+        let latest = thread
+            .filter(|t| matches!(t.data, Load::Ready(_)))
+            .map(|t| t.sort == Sort::New);
+        let busy = self.work.is_some();
+        let owner = cx.weak_entity();
+        let header = div()
+            .relative()
+            .flex_none()
+            .min_w_0()
+            .when(self.thread_buttons.opener == Some(root), |v| {
+                v.track_focus(&self.thread_buttons.open)
+            })
+            .child(super::surface::region(
+                ("thread-header", root.get()),
+                self.palette,
+                (label, expanded, latest, busy),
+                |(label, expanded, latest, busy), tx| {
+                    use nsh_core::prelude::*;
+                    let tx = stored(tx);
+                    ui_nsh_widgets::comments::thread_header(
+                        computed(ui_nsh_widgets::tokens::ControlStyle::default),
+                        label.clone(),
+                        *expanded,
+                        *latest,
+                        *busy,
+                        move |action| {
+                            let _ = tx.with(|tx| tx.try_send(action));
+                        },
                     )
-                })
-                .child(
-                    Icon::new(if expanded {
-                        IconName::ChevronUp
-                    } else {
-                        IconName::ChevronDown
-                    })
-                    .size(rem(12.)),
+                },
+                move |action, window, cx| {
+                    use ui_nsh_widgets::comments::ThreadAction;
+                    let _ = owner.update(cx, |view, cx| match action {
+                        ThreadAction::Toggle => view.open_thread_from_list(root, window, cx),
+                        _ if view.inline_thread().is_some_and(|t| t.root == root)
+                            && view.work.is_none() =>
+                        {
+                            view.sort_thread(
+                                if action == ThreadAction::Hot {
+                                    Sort::Hot
+                                } else {
+                                    Sort::New
+                                },
+                                cx,
+                            )
+                        }
+                        _ => {}
+                    });
+                },
+            ))
+            .when(self.keyboard_row_focused(root, window), |v| {
+                v.children(
+                    self.shortcut_hints
+                        .cap(FixedAction::Comment(CommentCommand::ToggleReplies), cx)
+                        .map(|cap| cap.absolute().top_0().left(rem(112.))),
                 )
-                .aria_expanded(expanded)
-                .disabled(!expanded && self.work.is_some())
-                .when(self.thread_buttons.opener == Some(root), |button| {
-                    button.track_focus(&self.thread_buttons.open)
-                })
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.open_thread_from_list(root, window, cx);
-                })),
-        );
+            });
         let border = self.palette.panel_border();
         div()
             .id(("inline-replies", root.get()))
@@ -832,14 +799,7 @@ impl CommentsView {
                         .on_action(cx.listener(move |view, _: &Dismiss, window, cx| {
                             view.dismiss_thread(root, window, cx);
                         }))
-                        .child(
-                            header
-                                .border_b_1()
-                                .border_color(border)
-                                .when(matches!(thread.data, Load::Ready(_)), |header| {
-                                    header.child(self.thread_sort(thread, cx))
-                                }),
-                        )
+                        .child(header.border_b_1().border_color(border))
                         .child(self.thread_body(thread, height, width, window, cx))
                 }
             })
@@ -857,7 +817,10 @@ impl CommentsView {
         let data = match &thread.data {
             Load::Loading => {
                 return body
-                    .child(ui::notice(self.palette, "正在加载回复…", None))
+                    .child(self.status(
+                        "reply-loading",
+                        ui_nsh_widgets::comments::Status::Disabled("正在加载回复…".into()),
+                    ))
                     .into_any_element();
             }
             Load::Failed(error) => {
@@ -968,39 +931,9 @@ impl CommentsView {
             )
         })
         .when_some(thread.page_error.as_ref(), |body, (_, error)| {
-            body.child(
-                flow()
-                    .flex_none()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(self.palette.muted))
-                            .child(error.to_string()),
-                    )
-                    .children(error.can_retry().then(|| {
-                        self.row_button("retry-replies")
-                            .px_0()
-                            .text_xs()
-                            .text_color(rgb(self.palette.accent))
-                            .disabled(self.work.is_some())
-                            .child("重试")
-                            .on_click(cx.listener(|view, _, _, cx| view.load_thread(cx)))
-                    })),
-            )
+            body.child(self.request_notice("回复加载失败", error, Self::load_thread, cx))
         })
         .into_any_element()
-    }
-
-    fn thread_sort(&self, thread: &Thread, cx: &Context<Self>) -> impl IntoElement {
-        let busy = self.work.is_some();
-        ui::page::segmented_filter("thread-sort")
-            .last_empty_space(div())
-            .child(Tab::from("热度").disabled(busy))
-            .child(Tab::from("时间").disabled(busy))
-            .selected_index(usize::from(thread.sort == Sort::New))
-            .on_click(
-                cx.listener(|view, &index: &usize, _, cx| view.sort_thread(COMMENT_SORTS[index], cx)),
-            )
     }
 
     fn card(
@@ -1014,299 +947,20 @@ impl CommentsView {
     ) -> impl IntoElement {
         let id = row.id;
         let focused = self.keyboard_row_focused(id, window);
-        let row_hint = |command| {
-            if focused {
-                self.shortcut_hints.cap(FixedAction::Comment(command), cx)
-            } else {
-                None
-            }
-        };
         let selected = self.selected == Some(id);
         let palette = self.palette;
         let author = row.author.id;
         let own = self.uid().is_some_and(|uid| author == Some(uid));
         let owner = self.content().and_then(|content| content.owner);
         let can_manage = self.uid().is_some_and(|uid| owner == Some(uid));
-        let is_publisher = author.is_some() && author == owner;
-        let expanded = self.expanded.contains(&id);
-        let platform_fold = row.folded && !expanded;
         let rem_size = window.rem_size();
         let is_reply = row.root.is_some();
         let avatar = rem(if is_reply { REPLY_AVATAR_SIZE } else { AVATAR_SIZE }).to_pixels(rem_size);
         let gap = rem(COMMENT_GAP).to_pixels(rem_size);
         let tree_indent = tree_text_indent(depth > 0, rem_size);
-        let text_width =
-            (width - avatar - gap - tree_indent).clamp(px(1.), BODY_MAX_WIDTH.to_pixels(rem_size));
-        let lines = usize::from(self.prefs.fold_lines);
-        let body = format::comment_body(
-            &row.message,
-            &row.emotes,
-            &row.mentions,
-            &row.links,
-            self.seek_timestamp.is_some(),
-        );
-        let message = super::inline::Message::from_fragments(body.fragments, rem_size);
-        let inline_actions: std::rc::Rc<[_]> = if platform_fold {
-            std::rc::Rc::default()
-        } else {
-            let mut seen = std::collections::HashSet::new();
-            message
-                .actions()
-                .filter(|(_, action)| seen.insert(*action))
-                .map(|(label, action)| (label.to_owned(), action.clone()))
-                .chain(body.additional_links)
-                .collect()
-        };
-        let long = message.exceeds_lines(text_width, lines, window);
-        let clamped = long && !expanded;
-        let card = div()
-            .id(("comment-card", id.get() as usize))
-            .group(COMMENT_CARD)
-            .relative()
-            .when(focused, |card| {
-                card.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(palette.accent).opacity(0.45)),
-                )
-            })
-            .when(self.keyboard_row_to_reveal(window) == Some(id), |card| {
-                card.child(self.keyboard_reveal_marker(id, cx).absolute().inset_0())
-            })
-            .when(selected, |card| card.rounded_md().bg(palette.accent_fill(0.12)))
-            .when(selected && self.pending_reveal == Some(id), |card| {
-                self.track_selected_card(card, id, cx)
-            })
-            .min_w_0()
-            .flex()
-            .gap(gap)
-            .py(rem(if is_reply { 8. } else { COMMENT_PADDING }))
-            .when(self.can_open_replies(row), |card| card.pb_0())
-            .border_color(palette.panel_border())
-            .when(depth > 0, |card| card.ml(TREE_INDENT).border_l_1().pl(TREE_PADDING))
-            .child(
-                div()
-                    .size(avatar)
-                    .flex_none()
-                    .rounded_full()
-                    .overflow_hidden()
-                    .child(ui::comment_avatar(row.author.avatar.as_ref(), avatar, window)),
-            );
-        let name = match author {
-            Some(uid) => self
-                .row_button(("comment-author", id.get() as usize))
-                .px_0()
-                .font_weight(FontWeight::SEMIBOLD)
-                .accessibility_label(row.author.name.clone())
-                .child(row.author.name.clone())
-                .on_click(move |_, window, cx| {
-                    window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(uid))), cx);
-                })
-                .into_any_element(),
-            None => div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(row.author.name.clone())
-                .into_any_element(),
-        };
-        let full_time = format::timestamp(row.posted_at);
-        let muted = rgb(palette.muted);
-        let author_bar = flow()
-            .gap_x_1()
-            .flex_1()
-            .min_w_0()
-            .child(name)
-            .when(is_publisher, |bar| {
-                let accent = rgb(palette.accent);
-                bar.child(
-                    div()
-                        .px_1()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(palette.accent_fill(0.24))
-                        .bg(palette.accent_fill(0.08))
-                        .text_xs()
-                        .text_color(accent)
-                        .child("UP"),
-                )
-            })
-            .when_some(row.author.level.filter(|_| self.prefs.show_level), |bar, level| {
-                bar.child(ui::caption(palette).text_xs().child(format!("LV{level}")))
-            })
-            .when(self.prefs.show_vip && row.author.vip, |bar| {
-                bar.child(ui::caption(palette).text_xs().child("大会员"))
-            })
-            .when(self.prefs.show_author_liked && row.author_liked, |bar| {
-                bar.child(ui::badge(palette, "UP 主点赞", None, false))
-            })
-            .child(
-                ui::caption(palette)
-                    .id("comment-time")
-                    .text_xs()
-                    .font_features(ui::tabular_numbers())
-                    .managed_tooltip(move |window, cx| Tooltip::new(full_time.clone()).build(window, cx))
-                    .child(format!("· {}", format::timestamp_label(row.posted_at))),
-            )
-            .when_some(
-                row.ip_location.as_deref().filter(|_| self.prefs.show_ip_location),
-                |bar, location| bar.child(ui::caption(palette).text_xs().child(format!("· {location}"))),
-            );
-
-        let content = if platform_fold {
-            div()
-                .text_sm()
-                .text_color(rgb(palette.muted))
-                .child("平台已折叠这条评论")
-                .into_any_element()
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .max_w(BODY_MAX_WIDTH)
-                .gap_1()
-                .when(!message.text().trim().is_empty(), |body| {
-                    let height = message.line_height();
-                    let inline = message.has_images();
-                    let message = message.into_interactive_text(
-                        Vec::new(),
-                        true,
-                        palette,
-                        self.seek_timestamp.clone(),
-                    );
-                    body.child(
-                        div()
-                            .text_base()
-                            .line_height(height)
-                            .when(clamped, |text| {
-                                text.overflow_hidden()
-                                    .when(inline, |text| text.max_h(height * lines as f32))
-                                    .when(!inline, |text| text.line_clamp(lines).text_ellipsis())
-                            })
-                            .child(message),
-                    )
-                })
-                .when(!row.pictures.is_empty(), |body| {
-                    let pictures: Arc<[_]> = row.pictures.clone().into();
-                    body.child(flow().children((0..pictures.len()).map(|index| {
-                        let thumbnail = super::pictures::Thumbnail { pictures: pictures.clone(), index };
-                        let hint = if index == 0 {
-                            row_hint(CommentCommand::OpenPicture)
-                        } else {
-                            None
-                        };
-                        match hint {
-                            Some(cap) => div()
-                                .relative()
-                                .child(thumbnail)
-                                .child(cap.absolute().top_1().left_1())
-                                .into_any_element(),
-                            None => thumbnail.into_any_element(),
-                        }
-                    })))
-                })
-                .into_any_element()
-        };
+        let (surface, actions) = self.card_surface(row, branch, window, cx);
+        let inline_actions: Rc<[_]> = actions.into();
         let busy = self.work.is_some() || self.request.is_some() || self.thread_request.is_some();
-        let vote = |target, label, key, icon| {
-            let previous = row.vote;
-            let active = previous == target;
-            self.action_with_hint(
-                key,
-                icon,
-                label,
-                active,
-                if target == Vote::Like {
-                    row_hint(CommentCommand::Like)
-                } else {
-                    None
-                },
-            )
-            .when(target == Vote::Dislike, |button| button.w_6().px_0())
-            .when(target == Vote::Like, |button| {
-                button.pl_0().child(
-                    div()
-                        .font_features(ui::tabular_numbers())
-                        .child(ui::grouped_count(row.likes)),
-                )
-            })
-            .disabled(busy)
-            .on_click(
-                cx.listener(move |view, _, window, cx| view.vote(id, previous, target, window, cx)),
-            )
-        };
-        let reply = row.clone();
-        let mut operations = flow()
-            .gap_x_1()
-            .child(vote(
-                Vote::Like,
-                if row.vote == Vote::Like {
-                    "取消点赞"
-                } else {
-                    "点赞"
-                },
-                "comment-like",
-                "thumbs-up",
-            ))
-            .child(vote(
-                Vote::Dislike,
-                if row.vote == Vote::Dislike {
-                    "取消点踩"
-                } else {
-                    "点踩"
-                },
-                "comment-dislike",
-                "thumbs-down",
-            ))
-            .child(
-                self.action_with_hint(
-                    "reply-to-comment",
-                    "chat-lines",
-                    "回复",
-                    false,
-                    row_hint(CommentCommand::Reply),
-                )
-                .child("回复")
-                .disabled(self.work.is_some())
-                .on_click(cx.listener(move |view, _, window, cx| view.reply_to(&reply, window, cx))),
-            )
-            .when(long || row.folded, |bar| {
-                let (icon, label) = expansion_action(expanded);
-                bar.child(
-                    self.action_icon("expand-comment", icon, label, false)
-                        .child(label)
-                        .aria_expanded(expanded)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            if !view.expanded.remove(&id) {
-                                view.expanded.insert(id);
-                            }
-                            cx.notify();
-                        })),
-                )
-            });
-        if branch && let Panel::Thread(thread) = &self.panel {
-            operations = operations.child(
-                self.row_button("expand-branch")
-                    .relative()
-                    .children(
-                        row_hint(CommentCommand::ToggleReplies)
-                            .map(|cap| cap.absolute().right_0().top(px(-6.))),
-                    )
-                    .h_8()
-                    .px_2p5()
-                    .text_sm()
-                    .child(if thread.open_branches.contains(&id) {
-                        "折叠子线程"
-                    } else {
-                        "展开子线程"
-                    })
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.toggle_reply_branch(id, cx);
-                    })),
-            );
-        }
         let copy = row.message.clone();
         let link = self.link_for(row);
         let export = row.clone();
@@ -1426,378 +1080,97 @@ impl CommentsView {
         };
         let menu_button = ui::page::icon_button("comment-menu", IconName::Ellipsis, "更多")
             .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, menu.clone());
-        let menu_button = if is_reply {
-            ui::page::RowActions::in_group(COMMENT_CARD)
-                .child(menu_button)
-                .into_any_element()
-        } else {
-            menu_button.into_any_element()
-        };
-        card.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div().w_full().flex().items_start().gap_2().child(author_bar).child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .when(row.pin.is_some(), |bar| {
-                                bar.child(
-                                    flow()
-                                        .gap_x_1()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(Icon::new(IconName::Pin).size(rem(12.)))
-                                        .child("置顶"),
-                                )
-                            })
-                            .child(menu_button),
+        let card = div()
+            .id(("comment-card", id.get()))
+            .relative()
+            .min_w_0()
+            .w_full()
+            .when(depth > 0, |card| {
+                card.ml(TREE_INDENT)
+                    .border_l_1()
+                    .border_color(palette.panel_border())
+                    .pl(TREE_PADDING)
+                    .w((width - tree_indent).max(px(1.)))
+            })
+            .when(self.keyboard_row_to_reveal(window) == Some(id), |card| {
+                card.child(self.keyboard_reveal_marker(id, cx).absolute().inset_0())
+            })
+            .when(selected && self.pending_reveal == Some(id), |card| {
+                self.track_selected_card(card, id, cx)
+            })
+            .child(
+                div()
+                    .relative()
+                    .child(surface)
+                    .child(div().absolute().top_1().right_1().child(menu_button)),
+            )
+            .when(focused, |card| {
+                card.child(
+                    flow().children(
+                        [CommentCommand::Like, CommentCommand::Reply, CommentCommand::OpenPicture]
+                            .into_iter()
+                            .filter_map(|command| {
+                                self.shortcut_hints.cap(FixedAction::Comment(command), cx)
+                            }),
                     ),
                 )
-                .child(content)
-                .child(operations)
-                .when(self.composers.replying_to(id), |body| {
-                    body.child(self.editor(
-                        Destination::Reply(id),
-                        width - avatar - gap - tree_indent,
-                        window,
-                        cx,
-                    ))
-                })
-                .children(self.row_notice.as_ref().filter(|(target, _)| *target == id).map(
-                    |(_, notice)| div().text_sm().text_color(rgb(palette.accent)).child(notice.clone()),
-                )),
-        )
-        .context_menu(menu)
-    }
-
-    fn row_button(&self, id: impl Into<gpui_kit::ElementId>) -> RowButton {
-        let hover = self.palette.hover_fill();
-        let accent = rgb(self.palette.accent);
-        RowButton::new(id)
-            .h_6()
-            .px_2()
-            .gap_1()
-            .flex_shrink_0()
-            .rounded_md()
-            .text_sm()
-            .line_height(gpui_kit::relative(1.25))
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                GlobalState::suppress_text_selection(cx);
             })
-            .hover(move |button| button.bg(hover))
-            .active(move |button| button.bg(accent.opacity(0.18)))
-            .focus_visible(move |button| {
-                button.shadow(vec![
-                    gpui_kit::BoxShadow::new(px(0.), px(0.), accent.into())
-                        .spread_radius(px(1.))
-                        .inset(),
-                ])
+            .when(self.composers.replying_to(id), |card| {
+                card.child(div().ml(avatar + gap).child(self.editor(
+                    Destination::Reply(id),
+                    width - avatar - gap - tree_indent,
+                    window,
+                    cx,
+                )))
             })
-            .styles(|styles| styles.disabled(|button| button.opacity(0.5).cursor_default()))
-    }
-
-    fn action_icon(&self, id: &'static str, icon: &str, label: &str, active: bool) -> RowButton {
-        self.action_with_hint(id, icon, label, active, None)
-    }
-
-    fn action_with_hint(
-        &self,
-        id: &'static str,
-        icon: &str,
-        label: &str,
-        active: bool,
-        hint: Option<Div>,
-    ) -> RowButton {
-        let label: gpui_kit::SharedString = label.to_owned().into();
-        let accent = rgb(self.palette.selection_ink());
-        self.row_button(id)
-            .when(self.palette.has_wallpaper(), |button| button.font_weight(FontWeight::MEDIUM))
-            .text_color(rgb(self.palette.muted))
-            .when(active, |button| button.bg(self.palette.soft_fill(0.15)).text_color(accent))
-            .map(|button| match hint {
-                Some(cap) => {
-                    button.child(div().size(rem(15.)).flex().items_center().justify_center().child(cap))
-                }
-                None => button.child(Icon::empty().path(format!("iconoir/{icon}.svg")).size(rem(15.))),
-            })
-            .managed_tooltip({
-                let label = label.clone();
-                move |window, cx| Tooltip::new(label.clone()).build(window, cx)
-            })
-            .accessibility_label(label)
+            .children(self.row_notice.as_ref().filter(|(target, _)| *target == id).map(
+                |(_, notice)| div().text_sm().text_color(rgb(palette.accent)).child(notice.clone()),
+            ));
+        card.context_menu(menu)
     }
 
     fn editor(
         &self,
         destination: Destination,
-        width: Pixels,
+        _width: Pixels,
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let editor = destination.editor();
         let composer = &self.composers[editor];
-        let busy = self.work.is_some();
         let focused = composer.focus.contains_focused(window, cx);
-        let expanded = focused
-            || !composer.input.read(cx).content().text().is_empty()
-            || editor == Editor::Reply
-            || composer.picker.is_some()
-            || !composer.pictures.is_empty()
-            || composer.picture_import.is_some();
-        let platform = cx.platform_info();
-        let keys = cx
-            .global::<CurrentSettings>()
-            .0
-            .shortcuts
-            .fixed_keys(&SEND_COMMENT_SHORTCUT)
-            .collect::<Vec<_>>();
-        let shortcut = shortcut_keycaps(&keys, platform.os)
-            .into_iter()
-            .map(|caps| caps.join(if platform.is_mac() { "" } else { "+" }))
-            .collect::<Vec<_>>()
-            .join(" / ");
-        let math = if composer.math_on(cx) {
-            "恢复 LaTeX 原文"
-        } else {
-            "LaTeX 转 Unicode"
-        };
-        let owner = cx.weak_entity();
-        let field = comment_input(&composer.input, move |inputs, cx| {
-            let _ = owner.update(cx, |view, cx| view.paste_pictures(editor, inputs, cx));
-        })
-        .disabled(busy)
-        .accessibility_id(match editor {
-            Editor::Main => "comment-editor",
-            Editor::Reply => "comment-reply-editor",
-        });
-        let draft = div()
+        div()
             .id("comment-draft")
-            .when(editor == Editor::Main, |element| self.scroll.active().draft.attach(element))
+            .when(editor == Editor::Main, |v| self.scroll.active().draft.attach(v))
+            .relative()
             .track_focus(&composer.focus)
-            .when(composer.picker == Some(Picker::Emotes), |draft| {
-                draft
-                    .on_action(cx.listener(move |view, _: &Dismiss, window, cx| {
-                        view.dismiss_emotes(editor, window, cx);
-                    }))
-                    .capture_action(cx.listener(move |view, _: &InputEscape, window, cx| {
-                        view.dismiss_emotes(editor, window, cx);
-                    }))
-                    .when(
-                        composer.reveal_emotes && self.composers.emotes.packages().is_some(),
-                        |draft| {
-                            draft
-                                .relative()
-                                .child(self.emote_reveal_marker(editor, cx).absolute().inset_0())
-                        },
-                    )
-            })
             .flex()
             .flex_col()
-            .rounded_md()
-            .border_1()
-            .border_color(if focused {
-                rgb(self.palette.accent)
-            } else {
-                self.palette.panel_border()
+            .min_w_0()
+            .w_full()
+            .when(composer.picker == Some(Picker::Emotes), |draft| {
+                draft.on_action(cx.listener(move |view, _: &Dismiss, window, cx| {
+                    view.dismiss_emotes(editor, window, cx)
+                }))
             })
-            .bg(self.palette.control_fill())
             .child(
                 div()
+                    .relative()
                     .key_context(COMMENT_INPUT_CONTEXT)
                     .on_action(cx.listener(move |view, _: &SendComment, window, cx| {
-                        if !view.composers[editor].input.read(cx).is_composing() {
+                        if !view.composers[editor].composing {
                             view.send(destination, SendOrigin::Shortcut, window, cx);
                         }
                     }))
-                    .child(field)
-                    .when(editor == Editor::Main && !focused, |field| {
-                        field.relative().children(
+                    .child(self.field(editor, cx))
+                    .when(editor == Editor::Main && !focused, |v| {
+                        v.children(
                             self.shortcut_hints
                                 .cap(FixedAction::Comment(CommentCommand::Compose), cx)
                                 .map(|cap| cap.absolute().right_2().top_2()),
                         )
                     }),
             )
-            .children(self.composers.for_editor(editor).map(|reply| {
-                flow()
-                    .px_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(self.palette.accent))
-                            .child(format!("回复 @{}", reply.name)),
-                    )
-                    .child(
-                        Button::new("cancel-reply")
-                            .ghost()
-                            .label("取消回复")
-                            .disabled(busy)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.composers.cancel_reply();
-                                cx.notify();
-                            })),
-                    )
-            }))
-            .when(!composer.pictures.is_empty(), |draft| {
-                draft.child(flow().p_2().children(composer.pictures.iter().enumerate().map(
-                    |(index, picture)| {
-                        let label = match picture {
-                            PictureSource::File(path) => path
-                                .file_name()
-                                .unwrap_or(path.as_os_str())
-                                .to_string_lossy()
-                                .into_owned(),
-                            PictureSource::Clipboard(_) => format!("剪贴板图片 {}", index + 1),
-                        };
-                        let remove = format!("移除{label}");
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                img(picture.path().to_owned())
-                                    .size(rem(44.))
-                                    .rounded_sm()
-                                    .object_fit(ObjectFit::Cover),
-                            )
-                            .child(
-                                Button::new(("remove-picture", index))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::X)
-                                    .accessibility_label(remove.clone())
-                                    .tooltip(remove)
-                                    .disabled(busy || composer.picture_import.is_some())
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        let composer = &mut view.composers[editor];
-                                        if index < composer.pictures.len() {
-                                            composer.pictures.remove(index);
-                                            composer.notice = None;
-                                            cx.notify();
-                                        }
-                                    })),
-                            )
-                    },
-                )))
-            });
-        let emotes_open = composer.picker == Some(Picker::Emotes);
-        let emote_button = ui::chip("pick-emotes", "", emotes_open, self.palette)
-            .icon(Icon::empty().path("iconoir/emoji-satisfied.svg").size(rem(15.)))
-            .track_focus(&composer.emote_trigger)
-            .aria_expanded(emotes_open)
-            .tooltip("表情")
-            .accessibility_label("表情")
-            .disabled(busy)
-            .on_click(cx.listener(move |view, _, window, cx| {
-                view.toggle_picker(editor, Picker::Emotes, window, cx)
-            }));
-        let trigger_bounds = Rc::new(Cell::new(None));
-        let tools = flow()
-            .w_full()
-            .gap_x_1()
-            .px_2()
-            .py_1()
-            .border_t_1()
-            .border_color(self.palette.panel_border())
-            .child(
-                self.action_icon("pick-pictures", "image", "添加图片，也可直接粘贴", false)
-                    .disabled(
-                        busy || composer.picture_import.is_some()
-                            || composer.pictures.len() >= MAX_PICTURES,
-                    )
-                    .on_click(cx.listener(move |view, _, _, cx| view.choose_pictures(editor, cx))),
-            )
-            .child(
-                div()
-                    .relative()
-                    .when(emotes_open, |trigger| {
-                        let bounds = trigger_bounds.clone();
-                        trigger.on_prepaint(move |rect, _, _| bounds.set(Some(rect)))
-                    })
-                    .child(emote_button),
-            )
-            .child(
-                self.action_icon(
-                    "pick-user",
-                    "at-sign",
-                    "@ 用户",
-                    composer.picker == Some(Picker::Users),
-                )
-                .disabled(busy)
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.toggle_picker(editor, Picker::Users, window, cx)
-                })),
-            )
-            .child(
-                self.action_icon("comment-math", "asterisk", math, composer.math_on(cx))
-                    .disabled(busy)
-                    .on_click(
-                        cx.listener(move |view, _, window, cx| view.toggle_math(editor, window, cx)),
-                    ),
-            )
-            .child(div().flex_1().min_w_0())
-            .when(!shortcut.is_empty(), |tools| {
-                tools.child(
-                    div()
-                        .px_1()
-                        .text_xs()
-                        .text_color(rgb(self.palette.muted))
-                        .child(shortcut),
-                )
-            })
-            .child(
-                ui::submit_button(
-                    "send-comment",
-                    if editor == Editor::Reply {
-                        "发送回复"
-                    } else {
-                        "发表评论"
-                    },
-                    busy || self.request.is_some()
-                        || self.thread_request.is_some()
-                        || composer.picture_import.is_some(),
-                )
-                .small()
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.send(destination, SendOrigin::Button, window, cx)
-                })),
-            );
-        draft
-            .child(
-                Collapsible::new()
-                    .motion_id("comment-composer-tools")
-                    .w_full()
-                    .open(expanded)
-                    .content(tools),
-            )
-            .children(match composer.picker {
-                Some(Picker::Emotes) => Some(
-                    div()
-                        .on_mouse_down_out(cx.listener(move |view, event: &MouseDownEvent, _, cx| {
-                            if trigger_bounds.get().is_some_and(|rect| rect.contains(&event.position)) {
-                                return;
-                            }
-                            let composer = &mut view.composers[editor];
-                            if composer.picker == Some(Picker::Emotes) {
-                                composer.picker = None;
-                                cx.notify();
-                            }
-                        }))
-                        .child(self.emote_picker(editor, width, window, cx))
-                        .into_any_element(),
-                ),
-                Some(Picker::Users) => Some(self.user_picker(editor, cx)),
-                None => None,
-            })
             .children(composer.notice.as_ref().map(|notice| {
                 div()
                     .px_2()
@@ -1805,141 +1178,32 @@ impl CommentsView {
                     .text_color(rgb(self.palette.accent))
                     .child(notice.clone())
             }))
-            .when(editor == Editor::Main, |draft| {
-                draft.children(
-                    self.composers
-                        .report
-                        .as_ref()
-                        .map(|report| self.report_form(report, cx)),
+    }
+
+    fn status(&self, id: &'static str, state: ui_nsh_widgets::comments::Status) -> AnyElement {
+        super::surface::region(
+            id,
+            self.palette,
+            state,
+            |state, _: async_channel::Sender<()>| {
+                ui_nsh_widgets::comments::status(
+                    nsh_core::prelude::computed(ui_nsh_widgets::tokens::ControlStyle::default),
+                    state.clone(),
+                    || false,
+                    || {},
                 )
-            })
+            },
+            |_, _, _| {},
+        )
     }
-
-    fn user_picker(&self, editor: Editor, cx: &Context<Self>) -> AnyElement {
-        let user = |uid: Id, name: &str| {
-            let name = name.to_owned();
-            Button::new(("mention-result", uid.get() as usize))
-                .secondary()
-                .label(format!("@{name}"))
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.insert_mention(editor, &name, uid, window, cx)
-                }))
-        };
-        let reply_user = self
-            .composers
-            .for_editor(editor)
-            .and_then(|reply| reply.author.map(|uid| (uid, reply.name.as_str())));
-        let controls = flow()
-            .child(Input::new(&self.composers[editor].user_input).w(rem(190.)))
-            .child(
-                Button::new("search-mention-user")
-                    .secondary()
-                    .label("查找")
-                    .on_click(cx.listener(move |view, _, _, cx| view.search_users(editor, cx))),
-            );
-        let mut body = div().flex().flex_col().gap_2().child(controls);
-        if let Some((uid, name)) = reply_user {
-            body = body.child(flow().child(user(uid, name)));
-        }
-        match &self.composers[editor].users {
-            Some(Load::Ready(items)) if items.is_empty() => body = body.child("没有匹配的用户"),
-            Some(Load::Ready(items)) => {
-                body = body.child(flow().children(items.iter().filter_map(|item| {
-                    let uid = item.uid?;
-                    (reply_user.map(|(id, _)| id) != Some(uid)).then(|| user(uid, item.title.as_str()))
-                })));
-            }
-            Some(Load::Loading) => body = body.child("正在查找用户…"),
-            Some(Load::Failed(error)) => body = body.child(error.to_string()),
-            None => {}
-        }
-        body.into_any_element()
-    }
-
-    fn report_form(&self, report: &super::compose::Report, cx: &Context<Self>) -> impl IntoElement {
-        let selected = report.reason;
-        let causes = [
-            (9, "违法违规"),
-            (2, "色情"),
-            (10, "低俗"),
-            (12, "赌博诈骗"),
-            (23, "违法信息外链"),
-            (19, "涉政谣言"),
-            (22, "虚假不实信息"),
-            (20, "涉社会事件谣言"),
-            (7, "人身攻击"),
-            (15, "侵犯隐私"),
-            (1, "垃圾广告"),
-            (4, "引战"),
-            (5, "剧透"),
-            (3, "刷屏"),
-            (8, "视频不相关"),
-            (18, "违规抽奖"),
-            (17, "青少年不良信息"),
-            (0, "其他"),
-        ];
-        div()
-            .flex()
-            .flex_col()
-            .p_3()
-            .gap_2()
-            .bg(self.palette.field_fill())
-            .rounded_md()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("举报评论"))
-            .child(flow().children(causes.map(|(reason, label)| {
-                Button::new(("report-reason", reason as usize))
-                    .secondary()
-                    .label(label)
-                    .selected(selected == Some(reason))
-                    .disabled(self.work.is_some())
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if let Some(report) = &mut view.composers.report {
-                            report.reason = Some(reason);
-                        }
-                        cx.notify();
-                    }))
-            })))
-            .child(Input::new(&self.composers.report_input).disabled(self.work.is_some()))
-            .child(
-                flow()
-                    .children(report.author.clone().map(|(uid, name)| {
-                        Button::new("report-block-author")
-                            .label("本地屏蔽")
-                            .disabled(self.work.is_some())
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                if view.change_block(uid, Some(&name), cx) {
-                                    view.composers.report = None;
-                                    window.push_notification(format!("已在本地屏蔽 {name} 的评论"), cx);
-                                }
-                            }))
-                    }))
-                    .child(
-                        Button::new("submit-report")
-                            .primary()
-                            .label("提交举报")
-                            .disabled(self.work.is_some())
-                            .on_click(cx.listener(|view, _, window, cx| view.report(window, cx))),
-                    )
-                    .child(
-                        Button::new("cancel-report")
-                            .ghost()
-                            .label("取消")
-                            .disabled(self.work.is_some())
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.composers.report = None;
-                                cx.notify();
-                            })),
-                    ),
-            )
-    }
-
-    fn request_notice(
+    pub(super) fn request_notice(
         &self,
-        title: &str,
+        title: &'static str,
         error: &RequestError,
         retry: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &Context<Self>,
     ) -> Div {
+        use ui_nsh_widgets::comments::Status;
         if error.needs_sign_in() {
             let login =
                 (self.integrations.login_button)("login-comments", Purpose::Main, cx, |view, _, cx| {
@@ -1947,17 +1211,33 @@ impl CommentsView {
                         view.start(cx);
                     }
                 });
-            return ui::status(self.palette, ui::Notice::SignIn, "登录后查看评论", None).child(login);
+            return div()
+                .child(self.status(title, Status::Disabled("登录后查看评论".into())))
+                .child(login);
         }
-        ui::request_notice(
-            self.palette,
+        let message = format!("{title} · {error}");
+        if !error.can_retry() {
+            return div().child(self.status(title, Status::Disabled(message)));
+        }
+        let owner = cx.weak_entity();
+        div().child(super::surface::region(
             title,
-            error,
-            Button::new("retry-comments")
-                .secondary()
-                .label("重试")
-                .on_click(cx.listener(move |view, _, _, cx| retry(view, cx))),
-        )
+            self.palette,
+            Status::Error(message),
+            |state, send| {
+                ui_nsh_widgets::comments::status(
+                    nsh_core::prelude::computed(ui_nsh_widgets::tokens::ControlStyle::default),
+                    state.clone(),
+                    || false,
+                    move || {
+                        let _ = send.try_send(());
+                    },
+                )
+            },
+            move |(), _, cx| {
+                let _ = owner.update(cx, |view, cx| retry(view, cx));
+            },
+        ))
     }
 
     fn more_button(
@@ -1976,35 +1256,6 @@ impl CommentsView {
                 .on_click(cx.listener(move |view, _, _, cx| load(view, cx))),
         )
     }
-}
-
-fn comment_input(
-    input: &Entity<TextareaState>,
-    add_pictures: impl Fn(Vec<PictureInput>, &mut App) + 'static,
-) -> Textarea {
-    Textarea::new(input)
-        .appearance(false)
-        .token(|context, _, cx| {
-            let Some(url) = emote_url(context.token()) else {
-                return InputToken::new(context).into_any_element();
-            };
-            div()
-                .size(context.line_height().min(context.available_width()))
-                .when(context.is_selected(), |el| el.bg(cx.theme().selection))
-                .when(context.is_disabled(), |el| el.opacity(0.5))
-                .child(ui::emote::inline_image(
-                    ("comment-emote", context.range().start),
-                    ui::emote::inline_source(url),
-                ))
-                .into_any_element()
-        })
-        .on_paste(move |item, _, cx| {
-            let Some(inputs) = PictureInput::from_clipboard(item) else {
-                return false;
-            };
-            add_pictures(inputs, cx);
-            true
-        })
 }
 
 fn flow() -> Div {
@@ -2035,40 +1286,6 @@ fn tree_text_indent(nested: bool, rem_size: Pixels) -> Pixels {
     }
 }
 
-pub(super) fn highlights(
-    text: &str,
-    tokens: impl IntoIterator<Item = String>,
-    accent: u32,
-) -> Vec<(Range<usize>, HighlightStyle)> {
-    let mut ranges = tokens
-        .into_iter()
-        .filter(|token| !token.is_empty())
-        .flat_map(|token| {
-            text.match_indices(&token)
-                .map(|(start, value)| start..start + value.len())
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    ranges.sort_by_key(|range| (range.start, std::cmp::Reverse(range.end)));
-    let mut end = 0;
-    ranges
-        .into_iter()
-        .filter_map(|range| {
-            if range.start < end {
-                return None;
-            }
-            end = range.end;
-            Some((
-                range,
-                HighlightStyle {
-                    color: Some(rgb(accent).into()),
-                    ..Default::default()
-                },
-            ))
-        })
-        .collect()
-}
-
 fn bangumi_source(source: Source) -> Option<download::Source> {
     match source {
         Source::Episode(id) => Some(download::Source::Episode(id)),
@@ -2080,11 +1297,9 @@ fn bangumi_source(source: Source) -> Option<download::Source> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use super::*;
-    use gpui_kit::{
-        ClipboardEntry, ClipboardItem, ClipboardString, Image, TestAppContext, TestDispatcher,
-        component::{Root, input::Paste},
-    };
+    use gpui_kit::{TestAppContext, TestDispatcher};
 
     #[test]
     fn comments_prefetch_with_half_a_viewport_left_in_both_scroll_containers() {
@@ -2143,7 +1358,7 @@ mod tests {
     }
 
     #[test]
-    fn emote_picker_keeps_each_scroll_gesture_in_its_starting_view() {
+    fn nested_episode_picker_keeps_each_scroll_gesture_in_its_starting_view() {
         use crate::CommentScroll;
         use gpui_kit::{ScrollDelta, ScrollEvent, ScrollHandle, ScrollSource, TouchPhase, point};
 
@@ -2225,19 +1440,6 @@ mod tests {
         });
         assert_eq!(grid.offset().y, -grid.max_offset().y);
         assert_eq!(page.offset().y, px(-51.));
-    }
-
-    #[test]
-    fn comment_expansion_uses_registered_directional_icons() {
-        use gpui_kit::AssetSource;
-        use ui::icons::Icons;
-
-        for (expanded, arrow) in [(false, IconName::ChevronDown), (true, IconName::ChevronUp)] {
-            let (icon, _) = expansion_action(expanded);
-            let path = format!("iconoir/{icon}.svg");
-            let expected = Icons.load(arrow.path().as_ref()).unwrap().unwrap();
-            assert!(Icons.load(&path).unwrap() == Some(expected), "{path}");
-        }
     }
 
     #[test]
@@ -2344,51 +1546,5 @@ mod tests {
             assert!(layout.bounds().right() <= width - px(ui::theme::SCROLLBAR_TRACK_WIDTH));
             assert!(!layout.line_layouts()[0].wrap_boundaries().is_empty());
         }
-    }
-
-    #[test]
-    fn paste_action_routes_images_to_attachments_and_leaves_text_editable() {
-        struct EditorView {
-            input: Entity<TextareaState>,
-            images: Rc<Cell<usize>>,
-        }
-
-        impl Render for EditorView {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                let images = self.images.clone();
-                comment_input(&self.input, move |inputs, _| images.set(images.get() + inputs.len()))
-            }
-        }
-
-        let mut cx = TestAppContext::build(TestDispatcher::new(0), None);
-        cx.update(gpui_kit::init);
-        let images = Rc::new(Cell::new(0));
-        let mut state = None;
-        let (_, cx) = cx.add_window_view(|window, cx| {
-            let input = cx.new(|cx| TextareaState::new(window, cx));
-            state = Some(input.clone());
-            let editor = cx.new(|_| EditorView { input, images: images.clone() });
-            Root::new(editor, window, cx)
-        });
-        let input = state.unwrap();
-        cx.update(|window, cx| input.update(cx, |input, cx| input.focus(window, cx)));
-        cx.run_until_parked();
-        for item in [
-            ClipboardItem::new_string("保留文字".into()),
-            ClipboardItem {
-                entries: vec![
-                    ClipboardEntry::Image(Image::empty()),
-                    ClipboardEntry::String(ClipboardString::new("图片说明".into())),
-                ],
-            },
-        ] {
-            cx.update(|window, cx| {
-                cx.write_to_clipboard(item);
-                window.dispatch_action(Box::new(Paste), cx);
-            });
-            cx.run_until_parked();
-        }
-        assert_eq!(images.get(), 1);
-        cx.update(|_, cx| assert_eq!(input.read(cx).content().text(), "保留文字"));
     }
 }

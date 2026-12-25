@@ -11,9 +11,8 @@ use app_core::{
     snapshots::SnapshotLookup,
 };
 use gpui_kit::{
-    AppContext, Context, Entity, EntityId, FocusHandle, Focusable, PathPromptOptions, Subscription,
-    ScrollHandle, Task, Window,
-    base::input::{InlineToken, InputContent, InputEvent, InputState, TextareaState},
+    Context, Entity, EntityId, FocusHandle, Focusable, PathPromptOptions, Subscription, Task, Window,
+    base::input::{InlineToken, InputContent},
     component::WindowExt,
 };
 
@@ -115,7 +114,6 @@ pub(super) struct Composers {
     pub emotes: Emotes,
     _reclaim: Subscription,
     pub target: Option<ReplyTo>,
-    pub report_input: Entity<InputState>,
     pub report: Option<Report>,
 }
 
@@ -131,7 +129,6 @@ impl Composers {
                 }
             }),
             target: None,
-            report_input: cx.new(|cx| InputState::new(window, cx).placeholder("补充说明")),
             report: None,
         }
     }
@@ -143,9 +140,6 @@ impl Composers {
                 .packages()
                 .and_then(|packages| packages.get(composer.emote_package))
                 .and_then(|previous| package_index(previous, &panel.packages));
-            if selected.is_none() {
-                composer.emote_scroll = ScrollHandle::new();
-            }
             composer.emote_package = selected.unwrap_or_default();
         }
     }
@@ -226,7 +220,7 @@ impl std::ops::IndexMut<Editor> for Composers {
 
 pub(super) struct ReplyTo {
     pub root: Id,
-    id: Id,
+    pub id: Id,
     pub name: String,
     pub author: Option<Id>,
 }
@@ -240,7 +234,6 @@ impl ReplyTo {
 pub(super) struct Report {
     pub id: Id,
     pub author: Option<(Id, String)>,
-    pub reason: Option<u32>,
 }
 
 pub(super) struct PictureImport {
@@ -249,22 +242,24 @@ pub(super) struct PictureImport {
 }
 
 pub(super) struct Composer {
-    pub input: Entity<TextareaState>,
+    pub input: Entity<nsh_platform_gpui::AppView>,
+    pub content: InputContent,
+    pub settings: super::editor::Settings,
+    pub composing: bool,
+    pub pending: Option<InlineToken>,
     pub focus: FocusHandle,
-    pub user_input: Entity<InputState>,
     pub notice: Option<String>,
     pub pictures: Vec<PictureSource>,
     pub picker: Option<Picker>,
-    pub emote_scroll: ScrollHandle,
+
     pub emote_package: usize,
-    pub emote_trigger: FocusHandle,
-    pub reveal_emotes: bool,
+
     pub users: Option<Load<Vec<SearchItem>>>,
     pub picture_import: Option<PictureImport>,
     lookup: Option<Task<()>>,
     formula: Option<(InputContent, InputContent)>,
     input_blurs: u64,
-    _events: [Subscription; 4],
+    _events: [Subscription; 3],
 }
 
 pub(super) enum SendOrigin {
@@ -289,14 +284,7 @@ struct Submission {
 
 impl Composer {
     fn new(editor: Editor, window: &mut Window, cx: &mut Context<CommentsView>) -> Self {
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(1, 6)
-                .placeholder(match editor {
-                    Editor::Main => "写评论…",
-                    Editor::Reply => "写回复…",
-                })
-        });
+        let (input, settings) = super::editor::mount(editor, window, cx);
         let focus = cx.focus_handle();
         let input_focus = input.focus_handle(cx);
         let events = [
@@ -320,23 +308,20 @@ impl Composer {
                 }
                 cx.notify();
             }),
-            cx.subscribe(&input, |_, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }),
         ];
         Self {
             input,
+            settings,
+            content: InputContent::new(""),
+            composing: false,
+            pending: None,
             focus,
-            user_input: cx.new(|cx| InputState::new(window, cx).placeholder("搜索用户名")),
             notice: None,
             pictures: Vec::new(),
             picker: None,
-            emote_scroll: ScrollHandle::new(),
+
             emote_package: 0,
-            emote_trigger: cx.focus_handle(),
-            reveal_emotes: false,
+
             users: None,
             picture_import: None,
             lookup: None,
@@ -350,9 +335,8 @@ impl Composer {
         self.notice = None;
         self.picker = None;
         self.lookup.take();
-        self.emote_scroll = ScrollHandle::new();
+
         self.emote_package = 0;
-        self.reveal_emotes = false;
         self.users = None;
     }
 
@@ -363,10 +347,10 @@ impl Composer {
         })
     }
 
-    pub fn math_on(&self, cx: &Context<CommentsView>) -> bool {
+    pub fn math_on(&self) -> bool {
         self.formula
             .as_ref()
-            .is_some_and(|(_, converted)| self.input.read(cx).content() == *converted)
+            .is_some_and(|(_, converted)| self.content == *converted)
     }
 }
 
@@ -398,6 +382,7 @@ fn emote_token(url: &str, text: &str) -> InlineToken {
     InlineToken::new(format!("{EMOTE_PREFIX}{url}"), text.to_owned())
 }
 
+#[cfg(test)]
 pub(super) fn emote_url(token: &InlineToken) -> Option<&str> {
     token.id().strip_prefix(EMOTE_PREFIX).filter(|url| !url.is_empty())
 }
@@ -414,17 +399,13 @@ impl CommentsView {
             author: row.author.id,
         });
         self.composers[Editor::Reply].notice = None;
-        self.composers[Editor::Reply]
-            .input
-            .update(cx, |input, cx| input.focus(window, cx));
+        self.composers[Editor::Reply].focus_input(window, cx);
         cx.notify();
     }
 
     pub(super) fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         scroll_to(&self.scroll.active().draft, window, cx);
-        self.composers[Editor::Main]
-            .input
-            .update(cx, |input, cx| input.focus(window, cx));
+        self.composers[Editor::Main].focus_input(window, cx);
         cx.notify();
     }
 
@@ -442,13 +423,10 @@ impl CommentsView {
             self.composers[editor].picker = Some(picker);
             match picker {
                 Picker::Emotes => {
-                    self.composers[editor].reveal_emotes = true;
-                    window.focus(&self.composers[editor].emote_trigger, cx);
+                    self.composers[editor].focus_input(window, cx);
                     self.fetch_emotes(cx);
                 }
-                Picker::Users => self.composers[editor]
-                    .user_input
-                    .update(cx, |input, cx| input.focus(window, cx)),
+                Picker::Users => {}
             }
         }
         cx.notify();
@@ -461,12 +439,12 @@ impl CommentsView {
         cx: &mut Context<Self>,
     ) {
         let composer = &mut self.composers[editor];
-        if composer.input.read(cx).is_composing() {
+        if composer.composing {
             cx.propagate();
             return;
         }
         composer.picker = None;
-        window.focus(&composer.emote_trigger, cx);
+        composer.focus_input(window, cx);
         cx.stop_propagation();
         cx.notify();
     }
@@ -475,7 +453,7 @@ impl CommentsView {
         self.load_emotes(Priority::Interactive, cx);
     }
 
-    fn load_emotes(&mut self, priority: Priority, cx: &mut Context<Self>) {
+    pub(super) fn load_emotes(&mut self, priority: Priority, cx: &mut Context<Self>) {
         let uid = self.uid();
         match &self.composers.emotes {
             Emotes::Loading { scope, .. } => {
@@ -528,8 +506,8 @@ impl CommentsView {
         cx.notify();
     }
 
-    pub(super) fn search_users(&mut self, editor: Editor, cx: &mut Context<Self>) {
-        let term = self.composers[editor].user_input.read(cx).value().trim().to_owned();
+    pub(super) fn search_users(&mut self, editor: Editor, term: String, cx: &mut Context<Self>) {
+        let term = term.trim().to_owned();
         if term.is_empty() {
             self.composers[editor].lookup.take();
             self.composers[editor].users = None;
@@ -575,10 +553,7 @@ impl CommentsView {
                 self.insert_token(editor, emote_token(&image.url, &image.token), false, window, cx);
             }
             EmoteChoice::Text(text) => {
-                self.composers[editor].input.update(cx, |input, cx| {
-                    input.replace(text.clone(), window, cx);
-                    input.focus(window, cx);
-                });
+                self.composers[editor].insert(text.clone(), None, window, cx);
                 cx.notify();
             }
         }
@@ -609,30 +584,24 @@ impl CommentsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let result = self.composers[editor].input.update(cx, |input, cx| {
-            input.replace_with_token(token, window, cx)?;
-            if space {
-                input.insert(" ", window, cx);
-            }
-            input.focus(window, cx);
-            Ok::<(), gpui_kit::base::input::InlineTokenError>(())
-        });
-        if let Err(error) = result {
-            self.composers[editor].notice = Some(format!("无法插入到草稿。{error}"));
-        } else if self.composers[editor].picker == Some(Picker::Users) {
+        let mut text = token.text().to_string();
+        if space {
+            text.push(' ');
+        }
+        let composer = &mut self.composers[editor];
+        composer.insert(text, Some(token), window, cx);
+        if composer.picker == Some(Picker::Users) {
             self.composers[editor].picker = None;
         }
         cx.notify();
     }
 
-    pub(super) fn toggle_math(&mut self, editor: Editor, window: &mut Window, cx: &mut Context<Self>) {
-        let original = self.composers[editor].input.read(cx).content();
-        if self.composers[editor].math_on(cx)
+    pub(super) fn toggle_math(&mut self, editor: Editor, cx: &mut Context<Self>) {
+        let original = self.composers[editor].content.clone();
+        if self.composers[editor].math_on()
             && let Some((original, _)) = self.composers[editor].formula.take()
         {
-            self.composers[editor]
-                .input
-                .update(cx, |input, cx| input.set_value(original, window, cx));
+            self.composers[editor].set_content(original, cx);
         } else {
             let converted = convert_formula(&original);
             if converted == original {
@@ -640,9 +609,7 @@ impl CommentsView {
             } else {
                 self.composers[editor].notice = None;
                 self.composers[editor].formula = Some((original, converted.clone()));
-                self.composers[editor]
-                    .input
-                    .update(cx, |input, cx| input.set_value(converted, window, cx));
+                self.composers[editor].set_content(converted, cx);
             }
         }
         cx.notify();
@@ -754,7 +721,7 @@ impl CommentsView {
             cx.notify();
             return;
         }
-        let draft = self.composers[editor].input.read(cx).content();
+        let draft = self.composers[editor].content.clone();
         let message = draft.text().trim();
         if message.is_empty() && self.composers[editor].pictures.is_empty() {
             self.composers[editor].notice = Some("请输入评论或添加图片。".into());
@@ -860,12 +827,10 @@ impl CommentsView {
                         view.composers[editor].notice = None;
                         if view.composers.for_editor(editor).map(ReplyTo::address)
                             == submission.draft.reply_to
-                            && view.composers[editor].input.read(cx).content() == submission.input
+                            && view.composers[editor].content == submission.input
                             && view.composers[editor].pictures == submission.pictures
                         {
-                            view.composers[editor]
-                                .input
-                                .update(cx, |input, cx| input.set_value("", window, cx));
+                            view.composers[editor].set_content(InputContent::new(""), cx);
                             if editor == Editor::Reply {
                                 view.composers.target = None;
                             }
@@ -1022,21 +987,24 @@ impl CommentsView {
         if self.writer(cx).is_none() {
             return;
         }
-        self.composers.report = Some(Report { id, author, reason: None });
-        self.composers
-            .report_input
-            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.composers.report = Some(Report { id, author });
         scroll_to(&self.scroll.active().draft, window, cx);
         cx.notify();
     }
 
-    pub(super) fn report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(&Report { id, reason: Some(reason), .. }) = self.composers.report.as_ref() else {
+    pub(super) fn report(
+        &mut self,
+        reason: Option<u32>,
+        detail: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((&Report { id, .. }, reason)) = self.composers.report.as_ref().zip(reason) else {
             self.notice = Some("请选择举报原因。".into());
             cx.notify();
             return;
         };
-        let detail = self.composers.report_input.read(cx).value().trim().to_owned();
+        let detail = detail.trim().to_owned();
         if matches!(reason, 0 | 22) && detail.is_empty() {
             self.notice = Some("请填写举报说明。".into());
             cx.notify();
