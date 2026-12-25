@@ -66,33 +66,6 @@ impl Viewport {
         true
     }
 
-    pub(super) fn prefetch_images(
-        &self,
-        items: &FeedRows,
-        window: &mut gpui_kit::Window,
-        cx: &mut gpui_kit::App,
-    ) {
-        let viewport = self.state.viewport_bounds();
-        if viewport.is_empty() {
-            return;
-        }
-        for row in self.state.logical_scroll_top().item_ix..=self.row_count() {
-            let Some(bounds) = self.state.bounds_for_item(row) else {
-                break;
-            };
-            if bounds.top() > viewport.bottom() + self.overdraw {
-                break;
-            }
-            for position in self.positions(row) {
-                if let Some(FeedRow::Post(post)) = items.get(position) {
-                    for images in post.list_images() {
-                        images.prefetch(bounds, viewport, window, cx);
-                    }
-                }
-            }
-        }
-    }
-
     pub(super) fn invalidate(&mut self) {
         self.projected_end = None;
     }

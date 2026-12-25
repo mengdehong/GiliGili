@@ -322,14 +322,17 @@ impl Header {
                                 .child(tabs.into_iter().enumerate().map(move |(i, tab)| {
                                     let active = i == current;
                                     let focus = move || b.focused(Focus::Filter(i));
-                                    crate::kit::tabs::section_tab(
-                                        b.shell,
+                                    ui_nsh_widgets::dynamics::category_tab(
+                                        ctx,
+                                        i,
                                         tab.label,
-                                        move || active,
+                                        active,
                                         focus,
-                                        move || activate(b, i),
+                                        move || {
+                                            b.shell.note_touch_input();
+                                            activate(b, i);
+                                        },
                                     )
-                                    .test_id(&format!("social-tab-{i}"))
                                 })),
                         )
                         .when(folded, |v| {

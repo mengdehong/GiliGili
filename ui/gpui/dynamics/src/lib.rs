@@ -3,9 +3,12 @@ use app_core::accounts::LoginTarget;
 mod actions;
 pub mod compose;
 mod feed;
-mod render;
+mod host;
+pub mod interactive;
+mod cards;
+mod panels;
 mod snapshot;
-pub use render::upload_title;
+pub use cards::upload_title;
 pub use snapshot::{has_emote_token, topic_ranges};
 mod viewport;
 
@@ -549,6 +552,7 @@ struct DynamicsRevision(u64);
 impl Global for DynamicsRevision {}
 
 pub struct DynamicsView {
+    events: async_channel::Sender<(u64, cards::Command)>,
     space: Option<(FeedTab, String)>,
     body: Body,
     api: Application,
@@ -651,7 +655,24 @@ impl DynamicsView {
         cx.observe_global::<ui_core::feed::WatchLater>(|_, cx| cx.notify())
             .detach();
         let scroll = ScrollHandle::new();
+        let (events, rx) = async_channel::bounded(32);
+        cx.spawn_in(window, async move |view, cx| {
+            while let Ok((revision, event)) = rx.recv().await {
+                if view
+                    .update_in(cx, |v, w, cx| {
+                        if revision == v.account_revision {
+                            v.dispatch(event, w, cx)
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         Self {
+            events,
             body,
             space: None,
             api,

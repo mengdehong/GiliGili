@@ -9364,18 +9364,22 @@ name = "ui-dynamics"
 version = "0.1.24"
 dependencies = [
  "app-core",
+ "async-channel",
  "chrono",
  "dirs 5.0.1",
  "gpui",
  "gpui-kit",
  "http",
  "image",
+ "nsh-core",
+ "nsh-platform-gpui",
  "regex",
  "serde",
  "ui-account",
  "ui-comments",
  "ui-core",
  "ui-kit",
+ "ui-nsh-widgets",
  "url",
 ]
 
@@ -9456,15 +9460,18 @@ name = "ui-messages"
 version = "0.1.24"
 dependencies = [
  "app-core",
+ "async-channel",
  "chrono",
  "gpui",
  "gpui-kit",
+ "nsh-core",
+ "nsh-platform-gpui",
  "platform",
  "regex",
  "ui-account",
- "ui-comments",
  "ui-core",
  "ui-kit",
+ "ui-nsh-widgets",
 ]
 
 [[package]]

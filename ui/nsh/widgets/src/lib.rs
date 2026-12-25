@@ -1,17 +1,22 @@
 pub mod account;
 #[cfg(test)]
 mod account_tests;
+pub mod article;
 pub mod comments;
 #[cfg(test)]
 mod comments_tests;
 pub mod composer;
 pub mod controls;
 pub mod downloads;
+pub mod dynamics;
+#[cfg(test)]
+mod dynamics_tests;
 pub mod emote_picker;
 pub mod focus;
 pub mod icons;
 pub mod library_list;
 pub mod login;
+pub mod messages;
 mod palette;
 pub mod rich_text;
 pub mod sheet;

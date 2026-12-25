@@ -13,10 +13,11 @@ mod large_screen;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone)]
 enum Action {
     Read,
     Open(Target),
-    Pictures(Vec<Picture>, usize),
+    Pictures(std::rc::Rc<Vec<Picture>>, usize),
 }
 
 impl Browser {
@@ -34,7 +35,9 @@ impl Browser {
                 match action {
                     Action::Read => self.show(index),
                     Action::Open(target) => self.open(target),
-                    Action::Pictures(pictures, start) => self.gallery.show(pictures, start),
+                    Action::Pictures(pictures, start) => {
+                        self.gallery.show(pictures.as_ref().clone(), start)
+                    }
                 }
             };
             Some(untracked(|| {
@@ -111,7 +114,22 @@ fn post_view(
     embedded: bool,
     activate: impl Fn(Action) + Copy + 'static,
 ) -> View {
-    let mut column = view().w_full().flex_col().gap(px(tokens::space::SM));
+    let c = ctx.get_untracked();
+    let width = c.content_width().min(748.) - if embedded { 64. } else { 36. };
+    model(post).render(
+        id,
+        d::Layout {
+            width,
+            horizontal: c.is_tablet() && width >= 524.,
+            ..Default::default()
+        },
+        activate,
+    )
+}
+
+use ui_nsh_widgets::{dynamics as d, rich_text::Run};
+
+fn model(post: &PostPreview) -> d::Card<Action> {
     let byline = [
         Some(post.published.as_str()),
         post.action.as_deref(),
@@ -119,198 +137,143 @@ fn post_view(
     ]
     .into_iter()
     .flatten()
-    .filter(|s| !s.trim().is_empty())
+    .filter(|v| !v.trim().is_empty())
     .collect::<Vec<_>>()
     .join("  ·  ");
-    if let Some(person) = &post.author {
-        let uid = person.id;
-        let name = if person.name.trim().is_empty() {
-            format!("UID {uid}")
-        } else {
-            person.name.clone()
-        };
-        column = column.child(
-            view()
-                .test_id(&format!("social-author-{id}"))
-                .flex_row()
-                .items_center()
-                .gap(px(10.))
-                .min_h(px(if embedded { 32. } else { 44. }))
-                .role(AccessibilityRole::Button)
-                .label(format!("查看{name}的空间"))
-                .on_press(move || activate(Action::Open(Target::Creator(uid.into()))))
-                .active(|s| s.opacity(0.7))
-                .child(rich::avatar(
-                    person.avatar.as_deref(),
-                    if embedded { 28. } else { 40. },
-                ))
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w_0()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(label(name, 14., tokens::INK).font_weight(FontWeight::MEDIUM))
-                        .children((!byline.is_empty()).then(|| label(byline, 12., tokens::MUTED))),
-                ),
-        );
-    } else if !byline.is_empty() {
-        column = column.child(label(byline, 12., tokens::MUTED));
-    }
+    let author = post.author.as_ref().map(|p| {
+        (
+            if p.name.trim().is_empty() {
+                format!("UID {}", p.id)
+            } else {
+                p.name.clone()
+            },
+            p.avatar.clone(),
+            Action::Open(Target::Creator(p.id.into())),
+        )
+    });
+    let mut card = d::Card {
+        byline,
+        author,
+        title: String::new(),
+        runs: vec![],
+        media: vec![],
+        pictures: vec![],
+        expand: None,
+        open: None,
+        original: None,
+        actions: vec![],
+        menu: vec![],
+    };
     if let Some(reason) = &post.folded {
-        return column.child(body(reason, 3));
+        card.runs.push(Run::Plain(reason.clone()));
+        return card;
     }
     let title = post.title.trim();
     let text = post.text.trim();
-    let media = post.media.as_ref().filter(|m| {
+    let mut caption = "";
+    let mut summary = false;
+    if let Some(m) = post.media.as_ref().filter(|m| {
         m.target.is_some() || m.cover.is_some() || !matches!(m.label.trim(), "" | "查看内容")
-    });
-    let article = post.pictures.is_empty() && media.is_some_and(|m| {
-        matches!(&m.target, Some(Target::Reading(s)) if matches!(s.kind, mobile_client::article::Kind::Article(_)))
-    });
-    let caption = match media.map(|m| m.label.trim()) {
-        Some("" | "查看内容") if article => title,
-        Some(label) => label,
-        None => "",
-    };
-    let summary = article && !text.is_empty() && text != caption && text != title;
-    if !title.is_empty() && title != caption && title != text {
-        column = column.child(body(title, 2).font_weight(FontWeight::SEMIBOLD));
+    }) {
+        let kind = match &m.target {
+            Some(Target::Live(_)) => d::Kind::Live,
+            Some(Target::Online(_) | Target::Series(_)) => d::Kind::Video,
+            Some(Target::Reading(_)) => d::Kind::Article,
+            _ => d::Kind::Other,
+        };
+        let article = post.pictures.is_empty()
+            && matches!(&m.target,Some(Target::Reading(s)) if matches!(s.kind,mobile_client::article::Kind::Article(_)));
+        caption = match m.label.trim() {
+            "" | "查看内容" if article => title,
+            s => s,
+        };
+        summary = article && !text.is_empty() && text != caption && text != title;
+        card.media.push(d::Media {
+            kind,
+            title: if caption.is_empty() {
+                "查看详情".into()
+            } else {
+                caption.into()
+            },
+            cover: catalog::thumbnail(
+                m.cover.as_deref(),
+                if matches!(kind, d::Kind::Live | d::Kind::Video) {
+                    720
+                } else {
+                    320
+                },
+            ),
+            badge: if kind == d::Kind::Live {
+                Some("直播".into())
+            } else {
+                m.duration.map(|d| clock(d.as_secs()))
+            },
+            meta: media_meta(m),
+            summary: if summary { text.into() } else { String::new() },
+            action: m.target.clone().map(Action::Open),
+        });
+    }
+    if title != caption && title != text {
+        card.title = title.into();
     }
     if !summary && !text.is_empty() && text != caption {
-        let expanded = signal(false);
-        let prose = if post.spans.is_empty() {
-            body(text, 6)
+        card.runs = if post.spans.is_empty() {
+            vec![Run::Plain(text.into())]
         } else {
-            body("", 6).children(post.spans.iter().map(|span| {
-                if let Some(url) = &span.emoji {
-                    return image(ImageSrc::from(url.clone()))
-                        .size(px(20.))
-                        .object_fit(ResizeMode::Contain)
-                        .label(span.text.clone())
-                        .into_element();
-                }
-                nsh_core::prelude::text(span.text.clone())
-                    .when(span.link.is_some(), |t| t.text_color(tokens::ACCENT))
-                    .when_some(
-                        span.link
-                            .as_ref()
-                            .and_then(|url| app_core::links::LinkTarget::parse(url.as_str()))
-                            .and_then(Target::from_link),
-                        |t, target| t.on_press(move || activate(Action::Open(target.clone()))),
-                    )
-                    .into_element()
-            }))
+            post.spans
+                .iter()
+                .map(|span| {
+                    if let Some(source) = &span.emoji {
+                        Run::Emote {
+                            source: source.clone(),
+                            label: span.text.clone(),
+                            large: false,
+                        }
+                    } else if let Some(target) = span
+                        .link
+                        .as_ref()
+                        .and_then(|u| app_core::links::LinkTarget::parse(u.as_str()))
+                        .and_then(Target::from_link)
+                    {
+                        Run::link(span.text.clone(), Action::Open(target))
+                    } else {
+                        Run::Plain(span.text.clone())
+                    }
+                })
+                .collect()
         };
-        column = column.child(
-            prose
-                .number_of_lines(move || if expanded.get() { 768_u32 } else { 6 })
-                .test_id(&format!("social-body-{id}")),
-        );
-        let capacity = ((ctx.get_untracked().content_width().min(748.)
-            - if embedded { 64. } else { 36. })
-            / 15.)
-            .max(1.) as usize;
-        if text
-            .lines()
-            .map(|l| l.chars().count().max(1).div_ceil(capacity))
-            .sum::<usize>()
-            > 6
-        {
-            column = column.child(
-                view()
-                    .role(AccessibilityRole::Button)
-                    .on_press(move || expanded.update(|v| *v = !*v))
-                    .child(label(
-                        move || {
-                            if expanded.get() {
-                                "收起"
-                            } else {
-                                "展开全文"
-                            }
-                        },
-                        14.,
-                        tokens::ACCENT,
-                    )),
-            );
-        }
     }
-    if !post.pictures.is_empty() {
-        column = column.child(pictures(id, &post.pictures, activate));
-    }
-    if let Some(media) = media {
-        column = column.child(attachment(
-            ctx,
-            id,
-            media,
-            caption,
-            summary.then_some(text),
-            activate,
-        ));
-    }
-    if !embedded && let Some(original) = &post.original {
-        let source = original.source;
-        column = column.child(
-            view()
-                .test_id(&format!("social-original-{id}"))
-                .w_full()
-                .rounded(px(10.))
-                .border_l(px(2.))
-                .border_color(tokens::BORDER)
-                .bg(tokens::SURFACE)
-                .p(px(tokens::space::MD))
-                .role(AccessibilityRole::Button)
-                .label("查看原动态")
-                .on_press(move || activate(Action::Open(Target::Reading(source))))
-                .child(post_view(
-                    ctx,
-                    &format!("{id}-original"),
-                    original,
-                    true,
-                    activate,
-                )),
-        );
-    }
-    if !embedded {
-        let stats = post.stats;
-        column = column.child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(32.))
-                .pt(px(4.))
-                .children(
-                    [
-                        (SHARE, stats.forwards, "转发", false),
-                        (CHAT, stats.comments, "评论", false),
-                        (THUMB, stats.likes, "点赞", stats.liked),
-                    ]
-                    .into_iter()
-                    .map(|(glyph, count, title, active)| {
-                        let color = if active {
-                            tokens::ACCENT
-                        } else {
-                            tokens::MUTED
-                        };
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.))
-                            .label(format!("{title} {count}"))
-                            .child(icon(glyph, 16., move || color.rgba()))
-                            .child(label(number(count), 12., color).font_family("monospace"))
-                    }),
-                ),
-        );
-    }
-    column
-}
-
-fn pictures(id: &str, sources: &[Picture], activate: impl Fn(Action) + Copy + 'static) -> View {
-    let photos = stored(sources.to_vec());
-    rich::post_grid(id, sources, 9, move |i| {
-        activate(Action::Pictures(photos.get(), i))
-    })
+    let photos = std::rc::Rc::new(post.pictures.clone());
+    card.pictures = post
+        .pictures
+        .iter()
+        .enumerate()
+        .map(|(i, p)| d::Photo {
+            url: mobile_client::rich::thumbnail(
+                &p.url,
+                if post.pictures.len() == 1 { 960 } else { 320 },
+            )
+            .unwrap_or_else(|| p.url.clone()),
+            size: p.size,
+            action: Action::Pictures(photos.clone(), i),
+        })
+        .collect();
+    card.original = post.original.as_ref().map(|p| {
+        let mut original = model(p);
+        original.open = Some(Action::Open(Target::Reading(p.source)));
+        original.actions.clear();
+        Box::new(original)
+    });
+    let stats = post.stats;
+    card.actions = [
+        (SHARE, stats.forwards, false),
+        (CHAT, stats.comments, false),
+        (THUMB, stats.likes, stats.liked),
+    ]
+    .into_iter()
+    .map(|(glyph, count, active)| d::Tool::new(number(count), Action::Read).icon(glyph, active))
+    .collect();
+    card
 }
 
 fn media_meta(media: &PostMedia) -> String {
@@ -331,142 +294,4 @@ fn media_meta(media: &PostMedia) -> String {
     })
     .collect::<Vec<_>>()
     .join("  ·  ")
-}
-
-fn media_cover(ctx: Memo<UiContext>, id: &str, media: &PostMedia, url: String, live: bool) -> View {
-    use crate::kit::media::{Video, VideoCover};
-    let duration = media.duration.filter(|_| !live);
-    VideoCover::new(ctx, move || Video {
-        cover: Some(url.clone()),
-        duration,
-        badge: live.then(|| "直播".to_owned()),
-        ..Default::default()
-    })
-    .thumbnail()
-    .test_id(&format!("social-cover-{id}"))
-}
-
-fn attachment(
-    ctx: Memo<UiContext>,
-    id: &str,
-    media: &PostMedia,
-    caption: &str,
-    summary: Option<&str>,
-    activate: impl Fn(Action) + Copy + 'static,
-) -> View {
-    if media.target.is_none() && !caption.is_empty() && caption != "查看内容" {
-        return view().flex_row().child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(5.))
-                .bg(tokens::RAISED)
-                .rounded_full()
-                .px(px(9.))
-                .py(px(3.))
-                .child(media.cover.as_ref().map(|url| {
-                    view()
-                        .size(px(18.))
-                        .rounded_full()
-                        .overflow_hidden()
-                        .child(rich::preview_image(url.clone(), false))
-                }))
-                .child(label(caption.to_owned(), 12., tokens::MUTED).flex_shrink(1.)),
-        );
-    }
-    let target = media.target.clone();
-    let live = matches!(target, Some(Target::Live(_)));
-    let video = live || matches!(target, Some(Target::Online(_) | Target::Series(_)));
-    let reference = matches!(target, Some(Target::Reading(_)));
-    let cover = catalog::thumbnail(media.cover.as_deref(), if video { 720 } else { 320 });
-    let title = if !caption.is_empty() {
-        caption
-    } else if live {
-        "直播"
-    } else if video {
-        "视频"
-    } else if reference {
-        "专栏"
-    } else {
-        "动态详情"
-    };
-    let base = view()
-        .test_id(&format!("social-media-{id}"))
-        .w_full()
-        .overflow_hidden()
-        .rounded(px(10.))
-        .bg(tokens::SURFACE)
-        .role(AccessibilityRole::Button)
-        .label(title.to_owned())
-        .on_press(move || activate(target.clone().map_or(Action::Read, Action::Open)))
-        .active(|s| s.opacity(0.78));
-    if video {
-        let meta = media_meta(media);
-        let horizontal =
-            ctx.get_untracked().is_tablet() && ctx.get_untracked().content_width() >= 560.;
-        base.when(horizontal, |v| v.flex_row().items_center().p(px(8.)))
-            .children(cover.map(|url| {
-                media_cover(ctx, id, media, url, live)
-                    .w_full()
-                    .when(horizontal, |v| v.w(px(228.)).flex_none())
-                    .rounded(px(8.))
-                    .child((!meta.is_empty()).then(|| {
-                        view()
-                            .absolute()
-                            .left(px(6.))
-                            .bottom(px(5.))
-                            .bg(rgb(0).opacity(0.65))
-                            .px(px(5.))
-                            .py(px(2.))
-                            .rounded(px(4.))
-                            .child(label(meta, 11., 0xffffff).font_family("monospace"))
-                    }))
-            }))
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(tokens::space::SM))
-                    .p(px(10.))
-                    .when(horizontal, |v| v.flex_1().min_w_0())
-                    .child((!horizontal).then(|| {
-                        icon(if live { LIVE } else { PLAY }, 18., || tokens::MUTED.rgba())
-                    }))
-                    .child(
-                        view()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(3.))
-                            .child(body(title, 2).font_weight(FontWeight::MEDIUM)),
-                    ),
-            )
-    } else {
-        base.flex_row()
-            .items_center()
-            .gap(px(10.))
-            .p(px(10.))
-            .children(cover.map(|url| {
-                view()
-                    .w(px(96.))
-                    .h(px(64.))
-                    .rounded(px(tokens::radius::SM))
-                    .overflow_hidden()
-                    .child(rich::preview_image(url, false))
-            }))
-            .child(
-                view()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(4.))
-                    .child(body(title, 2).font_weight(FontWeight::MEDIUM))
-                    .children(summary.map(|value| {
-                        text(value.to_owned())
-                            .test_id(&format!("social-summary-{id}"))
-                            .text_size(px(13.))
-                            .line_height(px(18.))
-                            .text_color(tokens::MUTED)
-                            .number_of_lines(2)
-                    })),
-            )
-    }
 }

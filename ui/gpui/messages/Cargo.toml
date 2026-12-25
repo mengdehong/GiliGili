@@ -10,12 +10,15 @@ workspace = true
 
 [dependencies]
 app-core.workspace = true
+async-channel.workspace = true
 chrono.workspace = true
-gpui.workspace = true
 gpui-kit.workspace = true
+gpui.workspace = true
+nsh-core.workspace = true
+nsh-platform-gpui.workspace = true
 platform.workspace = true
 regex.workspace = true
 ui-account.workspace = true
-ui-comments.workspace = true
 ui-core.workspace = true
 ui-kit.workspace = true
+ui-nsh-widgets.workspace = true

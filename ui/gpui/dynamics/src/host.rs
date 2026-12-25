@@ -1,14 +1,9 @@
-mod body;
-pub use body::upload_title;
-mod card;
-mod followed;
-mod panel;
-mod photos;
-
+use crate::cards::{Content, Command};
+use ui_nsh_widgets::dynamics::Tool;
 use app_core::{
     Episode,
     accounts::Purpose,
-    dynamics::{MediaKind, Person, Post, Source, Topic, TopicAction, topic_report_url},
+    dynamics::{MediaKind, Post, Source, Topic},
     links::LinkTarget,
     list::ListAction,
 };
@@ -16,7 +11,7 @@ use gpui_kit::{
     AnyElement, Context, Div, Entity, FontWeight, Stateful, Window,
     assets::IconName,
     component::{
-        Disableable, Selectable,
+        Disableable,
         button::{Button, ButtonVariants},
     },
     div, list,
@@ -268,11 +263,9 @@ impl Render for DynamicsView {
     }
 }
 
-const AVATAR_SIZE: f32 = 36.;
-const AUTHOR_GAP: f32 = 12.;
 const DETAIL_GUTTER: f32 = 16.;
 const CARD_PADDING: f32 = 14.;
-const INLINE_COMMENTS_PADDING: f32 = 10.5;
+pub(super) const INLINE_COMMENTS_PADDING: f32 = 10.5;
 
 impl DynamicsView {
     pub fn composer_title(&self, cx: &gpui_kit::App) -> Option<&'static str> {
@@ -310,7 +303,7 @@ impl DynamicsView {
         (grid.columns > 1).then_some(grid)
     }
 
-    fn post_body_width(&self, detail: bool) -> f32 {
+    pub(super) fn post_body_width(&self, detail: bool) -> f32 {
         let card_inset = 2. * (CARD_PADDING * self.scale + 1.);
         let width = if detail {
             self.reading_width() - 2. * DETAIL_GUTTER * self.scale
@@ -324,7 +317,7 @@ impl DynamicsView {
             } else {
                 0.
             };
-            self.reading_width() - inset - (AVATAR_SIZE + AUTHOR_GAP) * self.scale
+            self.reading_width() - inset
         };
         width.max(1.)
     }
@@ -567,7 +560,7 @@ impl DynamicsView {
         }
     }
 
-    fn listing_header(&self, cx: &Context<Self>) -> Div {
+    fn listing_header(&self, _: &Context<Self>) -> Div {
         let controls = match &self.body {
             Body::Topic { details, listing, .. } => {
                 let busy = self.work.is_some();
@@ -575,66 +568,31 @@ impl DynamicsView {
                     Load::Loading => self.muted("正在加载话题信息…"),
                     Load::Failed(error) => self.muted(error.to_string()),
                     Load::Ready(detail) => {
-                        let like = detail.topic.clone();
-                        let favorite = detail.topic.clone();
-                        let share = detail.topic.url();
-                        let report = topic_report_url(&detail.topic);
-                        let liked = detail.liked;
-                        let saved = detail.favorite;
-                        self.section()
-                            .children(
-                                (!detail.description.is_empty())
-                                    .then(|| div().child(detail.description.clone())),
-                            )
-                            .child(
-                                flow()
-                                    .child(
-                                        Button::new("dyn-topic-like")
-                                            .ghost()
-                                            .disabled(busy)
-                                            .selected(liked)
-                                            .label(format!(
-                                                "{} {}",
-                                                if liked { "已点赞" } else { "点赞" },
-                                                detail.likes
-                                            ))
-                                            .on_click(cx.listener(move |view, _, window, cx| {
-                                                view.topic_action(
-                                                    like.clone(),
-                                                    TopicAction::Like(!liked),
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("dyn-topic-favorite")
-                                            .ghost()
-                                            .disabled(busy)
-                                            .selected(saved)
-                                            .label(if saved { "取消收藏" } else { "收藏" })
-                                            .on_click(cx.listener(move |view, _, window, cx| {
-                                                view.topic_action(
-                                                    favorite.clone(),
-                                                    TopicAction::Favorite(!saved),
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(ui::feedback::copy_button(
-                                        "dyn-topic-share",
-                                        "复制话题链接",
-                                        share.to_string(),
-                                        |button| button.ghost(),
-                                    ))
-                                    .child(
-                                        Button::new("dyn-topic-report")
-                                            .ghost()
-                                            .label("举报话题")
-                                            .on_click(move |_, _, cx| cx.open_url(report.as_str())),
-                                    ),
-                            )
+                        let topic = &detail.topic;
+                        let mut like = Tool::new(
+                            format!("{} {}", if detail.liked { "已点赞" } else { "点赞" }, detail.likes),
+                            Command::TopicLike(topic.clone(), !detail.liked),
+                        )
+                        .enabled(!busy);
+                        like.active = detail.liked;
+                        let mut save = Tool::new(
+                            if detail.favorite { "取消收藏" } else { "收藏" },
+                            Command::TopicFavorite(topic.clone(), !detail.favorite),
+                        )
+                        .enabled(!busy);
+                        save.active = detail.favorite;
+                        self.section().child(self.surface(
+                            "topic-heading",
+                            Content::Topic(
+                                detail.description.clone(),
+                                vec![
+                                    like,
+                                    save,
+                                    Tool::new("复制话题链接", Command::TopicCopy(topic.clone())),
+                                    Tool::new("举报话题", Command::TopicReport(topic.clone())),
+                                ],
+                            ),
+                        ))
                     }
                 };
                 let active = match listing.source {
@@ -647,14 +605,17 @@ impl DynamicsView {
                     .gap_3()
                     .child(section)
                     .when(!listing.sorts.is_empty(), |body| {
-                        body.child(flow().children(listing.sorts.iter().map(|sort| {
-                            let id = sort.id;
-                            Button::new(format!("dynamic-sort-{id}"))
-                                .ghost()
-                                .label(sort.label.clone())
-                                .selected(Some(id) == active)
-                                .on_click(cx.listener(move |view, _, _, cx| view.choose_sort(id, cx)))
-                        })))
+                        let tools = listing
+                            .sorts
+                            .iter()
+                            .map(|s| Tool {
+                                label: s.label.clone(),
+                                active: active == Some(s.id),
+                                action: Some(Command::Sort(s.id)),
+                                glyph: None,
+                            })
+                            .collect();
+                        body.child(self.surface("dynamic-sort", Content::Tools(tools)))
                     })
             }
             _ => div(),
@@ -662,7 +623,7 @@ impl DynamicsView {
         div().w_full().child(controls)
     }
 
-    pub(super) fn discussion_tabs(&self, owner: &Entity<Self>) -> Option<AnyElement> {
+    pub(super) fn discussion_tabs(&self, _: &Entity<Self>) -> Option<AnyElement> {
         let Body::Post(_, Load::Ready(post), discussion) = &self.body else {
             return None;
         };
@@ -681,24 +642,14 @@ impl DynamicsView {
                 post.stats.likes,
             ),
         ];
-        let owner = owner.downgrade();
+        let actions = tabs.map(|(tab, _, label, count)| Tool {
+            label: format!("{label} {}", ui::reaction_count(count)),
+            active: discussion.active == tab,
+            glyph: None,
+            action: Some(Command::Discuss(tab)),
+        });
         Some(
-            ui::page::underline_tabs("dynamic-discussion-tabs")
-                .font_features(ui::tabular_numbers())
-                .children(tabs.map(|(tab, id, label, count)| {
-                    let owner = owner.clone();
-                    ui::page::underline_tab(
-                        id,
-                        format!("{label} {}", ui::reaction_count(count)),
-                        discussion.active == tab,
-                        self.palette,
-                    )
-                    .px_0()
-                    .mr_3()
-                    .on_click(move |_, _, cx| {
-                        let _ = owner.update(cx, |view, cx| view.select_discussion(tab, cx));
-                    })
-                }))
+            self.surface("dynamic-discussion-tabs", Content::Tools(actions.into()))
                 .into_any_element(),
         )
     }
@@ -953,22 +904,7 @@ impl DynamicsView {
                 });
             })
         });
-        let owner = cx.weak_entity();
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .child(timeline)
-            .on_children_prepainted(move |_, window, cx| {
-                let _ = owner.update(cx, |view, cx| {
-                    if let Some(listing) = view.body.listing().filter(|listing| listing.source == source)
-                    {
-                        listing.viewport.prefetch_images(&listing.posts.rows, window, cx);
-                    }
-                });
-            })
+        timeline
     }
 
     fn listing_status(&self, listing: &Listing, empty: bool, cx: &Context<Self>) -> Div {
@@ -1087,28 +1023,19 @@ impl DynamicsView {
             }))
     }
 
-    fn avatar(&self, person: Option<&Person>) -> Div {
-        div()
-            .size(ui::rem(AVATAR_SIZE))
-            .flex_none()
-            .rounded_full()
-            .overflow_hidden()
-            .child(ui::original_avatar(person.and_then(|person| person.avatar.as_ref())))
-    }
-
-    fn section(&self) -> Div {
+    pub(super) fn section(&self) -> Div {
         div().w_full().min_w_0().flex().flex_col().gap_3().py(ui::rem(12.))
     }
 
-    fn muted(&self, text: impl Into<gpui_kit::SharedString>) -> Div {
+    pub(super) fn muted(&self, text: impl Into<gpui_kit::SharedString>) -> Div {
         ui::caption(self.palette).text_sm().child(text.into())
     }
 }
 
-fn flow() -> Div {
+pub(super) fn flow() -> Div {
     div().flex().flex_wrap().items_center().gap_2()
 }
 
-fn heading(text: impl Into<gpui_kit::SharedString>) -> Div {
+pub(super) fn heading(text: impl Into<gpui_kit::SharedString>) -> Div {
     div().text_base().font_weight(FontWeight::SEMIBOLD).child(text.into())
 }

@@ -2,6 +2,11 @@ use app_core::accounts::LoginTarget;
 pub use ui_core::preferences::message_badge as badge;
 mod contacts;
 mod inbox;
+mod surface;
+#[path = "../../dynamics/src/interactive.rs"]
+mod interactive;
+use surface::{Command, Content};
+use ui_nsh_widgets::dynamics::Tool;
 mod notices;
 #[cfg(target_os = "linux")]
 mod notification;
@@ -24,12 +29,12 @@ use gpui_kit::{
     assets::IconName,
     base::input::InputState,
     component::{
-        Disableable, Selectable,
+        Disableable,
         button::{Button, ButtonVariants},
     },
     div,
     prelude::*,
-    px, rgb,
+    px,
 };
 
 use ui_core::snapshot::{Load, Read};
@@ -44,13 +49,6 @@ use self::{
     inbox::InboxState,
     notices::Notices,
 };
-
-const NOTICE_TABS: [(NoticeKind, &str, IconName); 4] = [
-    (NoticeKind::Reply, "回复我的", IconName::MessageSquare),
-    (NoticeKind::Mention, "我的", IconName::AtSign),
-    (NoticeKind::Like, "收到的赞", IconName::Heart),
-    (NoticeKind::System, "系统通知", IconName::Bell),
-];
 
 const UNREAD_FRESHNESS: Duration = Duration::from_secs(30);
 
@@ -200,6 +198,7 @@ impl MessageLayout {
 }
 
 pub struct MessagesView {
+    events: Option<async_channel::Sender<(u64, Command)>>,
     client: Result<Option<MessagesClient>, RequestError>,
     accounts: Entity<AccountView>,
     _account_profiles: Subscription,
@@ -263,6 +262,7 @@ impl MessagesView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut view = Self {
+            events: None,
             client,
             _account_profiles: cx.observe(&accounts, |_, _, cx| cx.notify()),
             accounts,
@@ -632,23 +632,6 @@ impl MessagesView {
         ui::scroll_area(scroll, content.id(id).p_3())
     }
 
-    fn avatar(&self, image: Option<&String>, name: &str) -> Div {
-        div()
-            .size(px(36.))
-            .flex_none()
-            .rounded_full()
-            .overflow_hidden()
-            .bg(self.palette.subtle_fill())
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(if image.is_some() {
-                ui::avatar(image)
-            } else {
-                self.caption(name.chars().next().unwrap_or('·').to_string())
-            })
-    }
-
     fn title(&self, text: impl Into<gpui_kit::SharedString>) -> Div {
         div().font_weight(FontWeight::SEMIBOLD).child(text.into())
     }
@@ -690,91 +673,51 @@ impl Render for MessagesView {
         if matches!(self.screen, Screen::Inbox) {
             self.acknowledge_displayed_chat(cx);
         }
-        let tab_style = |button: Button, selected: bool| {
-            button
-                .selected(selected)
-                .when(selected && self.palette.has_wallpaper(), |tab| {
-                    tab.bg(self.palette.selection_fill())
-                        .text_color(rgb(self.palette.selection_ink()))
-                        .font_weight(FontWeight::SEMIBOLD)
-                })
-        };
+        self.bind(window, cx);
         let counts = self.unread_counts().unwrap_or_default();
-        let private_count = BadgeSource::Private.shown_count(&counts, self.prefs);
+        let active = match &self.screen {
+            Screen::Inbox | Screen::Assistant(_) => Some(0),
+            Screen::Notices(p) => NoticeKind::ALL.iter().position(|k| *k == p.kind).map(|i| i + 1),
+            Screen::Contacts(_) => None,
+        };
+        let badges = std::array::from_fn(|i| {
+            let source = if i == 0 {
+                BadgeSource::Private
+            } else {
+                BadgeSource::Notice(NoticeKind::ALL[i - 1])
+            };
+            source.shown_count(&counts, self.prefs)
+        });
         let tabs = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_1()
-            .child(
-                div().child(
-                    Button::new("private-messages")
-                        .label(count_label("私信", private_count))
-                        .icon(IconName::MessagesSquare)
-                        .ghost()
-                        .map(|tab| {
-                            tab_style(tab, matches!(self.screen, Screen::Inbox | Screen::Assistant(_)))
-                        })
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(MessageEvent::SelectTab(MessageTab::Inbox));
-                        })),
-                ),
-            )
-            .children(NOTICE_TABS.iter().map(|&(kind, name, icon)| {
-                let count = BadgeSource::Notice(kind).shown_count(&counts, self.prefs);
-                Button::new(("notice-tab", kind as usize))
-                    .label(count_label(name, count))
-                    .accessibility_label(count_label(kind.label(), count))
-                    .icon(icon)
-                    .ghost()
-                    .map(|tab| {
-                        tab_style(
-                            tab,
-                            matches!(&self.screen, Screen::Notices(page) if page.kind == kind),
-                        )
-                    })
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(MessageEvent::SelectTab(MessageTab::Notices(kind)));
-                    }))
-            }));
+            .min_w(px(210.))
+            .flex_1()
+            .child(self.surface("messages-tabs", Content::Tabs(active, badges)));
         let tools = div()
             .flex()
-            .flex_wrap()
-            .gap_1()
             .items_center()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .children(
-                        matches!(self.screen, Screen::Inbox)
-                            .then(|| self.mark_group_read_button(cx))
-                            .flatten(),
-                    )
-                    .children(
-                        matches!(self.screen, Screen::Inbox | Screen::Assistant(_))
-                            .then(|| self.inbox_shortcuts(cx)),
-                    )
-                    .child(
-                        self.header_button("messages-contacts", "通讯录", IconName::Users)
-                            .map(|tab| tab_style(tab, matches!(self.screen, Screen::Contacts(_))))
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.open_contacts(None, view.screen.tab(), window, cx)
-                            })),
-                    ),
+            .gap_1()
+            .children(
+                matches!(self.screen, Screen::Inbox)
+                    .then(|| self.mark_group_read_button(cx))
+                    .flatten(),
             )
-            .child(
-                self.refresh_button("refresh-messages", "刷新")
-                    .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
+            .children(
+                matches!(self.screen, Screen::Inbox | Screen::Assistant(_))
+                    .then(|| self.inbox_shortcuts(cx)),
             )
-            .child(
-                self.header_button("messages-settings", "消息设置", IconName::Settings)
-                    .on_click(|_, window, cx| {
-                        use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
-                        window.dispatch_action(Box::new(OpenSettings::Section(Section::Accounts)), cx)
-                    }),
-            );
+            .child(div().w(ui::rem(208.)).child(self.surface(
+                "messages-tools",
+                Content::Tools(vec![
+                    Tool {
+                        label: "通讯录".into(),
+                        glyph: None,
+                        active: matches!(self.screen, Screen::Contacts(_)),
+                        action: Some(Command::Contacts),
+                    },
+                    Tool::new("刷新", Command::Refresh),
+                    Tool::new("消息设置", Command::Settings),
+                ]),
+            )));
         let body = match &self.screen {
             Screen::Inbox | Screen::Assistant(_) => self.inbox_view(window, cx),
             Screen::Notices(page) => self.notices_view(page, cx),

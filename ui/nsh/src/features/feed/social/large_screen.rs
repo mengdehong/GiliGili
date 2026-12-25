@@ -1,5 +1,4 @@
 use super::*;
-use crate::kit::tabs::TabItem;
 
 impl Browser {
     pub(in crate::features::feed) fn large_social_toolbar(self) -> View {
@@ -47,9 +46,7 @@ impl Browser {
                         .into_iter()
                         .take(FeedTab::TABS.len())
                         .enumerate()
-                        .map(|(i, button)| {
-                            TabItem::new(button.label).with_test_id(format!("social-tab-{i}"))
-                        })
+                        .map(|(i, button)| ui_nsh_widgets::dynamics::category(i, button.label))
                         .collect()
                 },
                 move || {

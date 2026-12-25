@@ -1,8 +1,9 @@
 mod actions;
+use ui_nsh_widgets::{messages as workspace, rich_text::Run as RichRun};
 
 use super::*;
 use crate::kit::{
-    ScrollableTabs, TabItem,
+    ScrollableTabs,
     controls::{ButtonVariant, button, pill_button},
     focus::focus_card_chrome,
     navigation::{toolbar, toolbar_button},
@@ -372,42 +373,13 @@ pub(super) fn page(
                         ScrollableTabs::new().view(
                             ctx,
                             move || {
-                                let mut tabs: Vec<_> = NoticeKind::ALL
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(|(i, kind)| {
-                                        let tab = TabItem::new(kind.label())
-                                            .with_test_id(format!("notifications-tab-{i}"));
-                                        let count = p.badges.counts.get().for_notice(kind);
-                                        if count == 0 {
-                                            tab
-                                        } else {
-                                            tab.with_badge(if count > 99 {
-                                                "99+".to_owned()
-                                            } else {
-                                                count.to_string()
-                                            })
-                                        }
-                                    })
-                                    .collect();
-                                if inbox {
-                                    let tab =
-                                        TabItem::new("私信").with_test_id("notifications-inbox");
-                                    let count = p.badges.counts.get().conversations;
-                                    tabs.insert(
-                                        0,
-                                        if count == 0 {
-                                            tab
-                                        } else {
-                                            tab.with_badge(if count > 99 {
-                                                "99+".to_owned()
-                                            } else {
-                                                count.to_string()
-                                            })
-                                        },
-                                    );
-                                }
-                                tabs
+                                let counts = p.badges.counts.get();
+                                workspace::tabs(
+                                    inbox.then_some(counts.conversations),
+                                    NoticeKind::ALL
+                                        .into_iter()
+                                        .map(|kind| (kind.label(), counts.for_notice(kind))),
+                                )
                             },
                             move || p.tab.get(),
                             move || p.focused(Focus::Tabs).then(|| p.tab.get()),
@@ -1031,7 +1003,7 @@ impl Panel {
                 ))),
                 _ => None,
             });
-            let list = list(move || self.rows.with(Vec::len), move |at| self.row(at))
+            let list = workspace::rows(move || self.rows.with(Vec::len), move |at| self.row(at))
                 .element_ref(&self.list)
                 .when(ctx.get_untracked().is_tablet() && !history, |v| {
                     v.refreshing(move || {
@@ -1039,9 +1011,6 @@ impl Panel {
                     })
                     .on_refresh(move || self.refresh())
                 })
-                .flex_1()
-                .estimated_item_size(px(100.))
-                .scrollbar(false)
                 .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input());
             if history {
                 list.header(status)
@@ -1088,51 +1057,16 @@ impl Panel {
                     avatar,
                     ..
                 } = *item;
-                let card = view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.))
-                    .px(px(12.))
-                    .py(px(12.))
-                    .child(crate::kit::media::avatar(avatar.as_deref(), 38.))
-                    .child(
-                        view()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(4.))
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(5.))
-                                    .child(
-                                        label(title, 14., tokens::INK)
-                                            .number_of_lines(1)
-                                            .flex_1()
-                                            .min_w_0(),
-                                    )
-                                    .child(label(timestamp, 11., tokens::MUTED)),
-                            )
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .child(
-                                        label(
-                                            content.replace(['\r', '\n'], " "),
-                                            13.,
-                                            tokens::MUTED,
-                                        )
-                                        .number_of_lines(1)
-                                        .flex_1()
-                                        .min_w_0(),
-                                    )
-                                    .child((unread > 0 && !selected).then(|| {
-                                        view().size(px(6.)).rounded(px(3.)).bg(tokens::ACCENT)
-                                    })),
-                            ),
-                    );
+                let card = workspace::Conversation {
+                    name: title,
+                    avatar,
+                    preview: content,
+                    timestamp,
+                    unread,
+                    selected,
+                    ..Default::default()
+                }
+                .render(1.);
                 focus_card_chrome(card, ctx, focused, tokens::radius::SM)
             }
             Row::Item(item) => {
@@ -1155,92 +1089,36 @@ impl Panel {
                     Some(Action::Image(p)) => Some(p.url.clone()),
                     _ => None,
                 };
-                let bubble = view()
-                    .min_w_0()
-                    .max_w(move || {
-                        let c = ctx.get();
-                        let width =
-                            self.rail.content_width(c) - if self.split.get() { 325. } else { 0. };
-                        px((width * 0.71).clamp(120., 540.))
-                    })
-                    .px(px(12.))
-                    .py(px(10.))
-                    .rounded(px(12.))
-                    .when(outgoing, |v| v.rounded_tr(px(4.)))
-                    .when(!outgoing, |v| v.rounded_tl(px(4.)))
-                    .border_1()
-                    .border_color(tokens::BORDER)
-                    .bg(move || {
-                        if outgoing {
-                            tokens::ACCENT.rgba().opacity(0.18)
-                        } else {
-                            tokens::HOVER.rgba()
-                        }
-                    })
-                    .gap(px(6.))
-                    .child(cover.map(|url| {
-                        view()
-                            .rounded(px(7.))
-                            .overflow_hidden()
-                            .w(px(190.))
-                            .h(px(107.))
-                            .child(
-                                image(ImageSrc::from(url))
-                                    .size_full()
-                                    .object_fit(ResizeMode::Cover),
-                            )
-                    }))
-                    .child(picture.clone().map(|url| {
-                        view()
-                            .rounded(px(7.))
-                            .overflow_hidden()
-                            .w(px(164.))
-                            .h(px(130.))
-                            .child(
-                                image(ImageSrc::from(url))
-                                    .size_full()
-                                    .object_fit(ResizeMode::Contain),
-                            )
-                    }))
-                    .child(picture.is_none().then(|| {
-                        let body = inline_text(content, runs, 17.);
-                        body.text_size(px(14.))
-                            .line_height(px(20.5))
-                            .text_color(tokens::INK)
-                    }))
-                    .child(
-                        matches!(action, Some(Action::Target(MessageTarget::Web(_))))
-                            .then(|| label("在浏览器打开 ↗", 12., tokens::ACCENT)),
-                    );
-                let card = view()
-                    .px(px(10.))
-                    .py(px(7.))
-                    .gap(px(6.))
-                    .child(show_time.then(|| {
-                        view()
-                            .items_center()
-                            .child(label(timestamp, 11., tokens::META))
-                    }))
-                    .child(
-                        view()
-                            .flex_row()
-                            .gap(px(8.))
-                            .when(outgoing, |v| v.justify_end())
-                            .child(
-                                (!outgoing)
-                                    .then(|| crate::kit::media::avatar(avatar.as_deref(), 32.)),
-                            )
-                            .child(
-                                view()
-                                    .min_w_0()
-                                    .gap(px(3.))
-                                    .child(
-                                        (!outgoing && self.page.with(|p| p.title() != title))
-                                            .then(|| label(title, 12., tokens::MUTED)),
-                                    )
-                                    .child(bubble),
-                            ),
-                    );
+                let card = workspace::Bubble {
+                    outgoing,
+                    name: (!outgoing && self.page.with(|p| p.title() != title)).then_some(title),
+                    avatar: if outgoing { None } else { avatar },
+                    timestamp: show_time.then_some(timestamp),
+                    cover,
+                    body: if picture.is_none() {
+                        inline_runs(content, runs)
+                    } else {
+                        vec![]
+                    },
+                    image: picture,
+                    hint: if matches!(action, Some(Action::Target(MessageTarget::Web(_)))) {
+                        "在浏览器打开 ↗".into()
+                    } else {
+                        String::new()
+                    },
+                    heading: String::new(),
+                    details: vec![],
+                    actions: vec![],
+                    target: None,
+                }
+                .render(
+                    move || {
+                        self.rail.content_width(ctx.get())
+                            - if self.split.get() { 325. } else { 0. }
+                    },
+                    14.,
+                    move |target| self.open(Action::Target(target)),
+                );
                 focus_card_chrome(card, ctx, focused, tokens::radius::SM)
             }
         };
@@ -1270,22 +1148,28 @@ impl Panel {
     }
 }
 
-fn inline_text(content: String, runs: Vec<mobile_client::rich::Run>, size: f32) -> Text {
+fn inline_runs(
+    content: String,
+    runs: Vec<mobile_client::rich::Run>,
+) -> Vec<RichRun<MessageTarget>> {
     use mobile_client::rich::Run;
     if runs.is_empty() {
-        text(content)
-    } else {
-        text("").children(runs.into_iter().map(|run| {
-            match run {
-                Run::Text(s) | Run::Link(s, _) => text(s).into_element(),
-                Run::Emote { source, label, .. } => image(ImageSrc::from(source))
-                    .label(label)
-                    .object_fit(ResizeMode::Contain)
-                    .size(px(size))
-                    .into_element(),
-            }
-        }))
+        return vec![RichRun::Plain(content)];
     }
+    runs.into_iter()
+        .map(|run| match run {
+            Run::Text(s) | Run::Link(s, _) => RichRun::Plain(s),
+            Run::Emote {
+                source,
+                label,
+                large,
+            } => RichRun::Emote {
+                source,
+                label,
+                large,
+            },
+        })
+        .collect()
 }
 
 fn notification_card(
@@ -1302,7 +1186,7 @@ fn notification_card(
         .unwrap_or_default();
     let liked = n.kind == NoticeKind::Like;
     let heading = if actor.is_empty() {
-        text(n.title.clone())
+        n.title.clone()
     } else if liked {
         let what = match n.subject {
             NoticeSubject::Comment => "评论",
@@ -1316,19 +1200,9 @@ fn notification_card(
         } else {
             format!(" 赞了你的{what}")
         };
-        text("")
-            .child(
-                text(actor.to_owned())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(tokens::INK),
-            )
-            .child(
-                text(suffix)
-                    .text_color(tokens::MUTED)
-                    .font_weight(FontWeight::NORMAL),
-            )
+        format!("{actor}{suffix}")
     } else {
-        text(actor.to_owned())
+        actor.to_owned()
     };
     let system = n.kind == NoticeKind::System;
     if n.kind == NoticeKind::Mention && n.content.trim().is_empty() {
@@ -1340,9 +1214,9 @@ fn notification_card(
         }
         .into();
     }
-    let prose = |s: String, size| {
+    let prose = |s: String| {
         let runs = emotes.with(|map| messages::inline_runs(&s, map));
-        inline_text(s, runs, size)
+        inline_runs(s, runs)
     };
     let quoted = if liked && n.quoted_reply.is_none() {
         if n.content.trim().is_empty() && !actor.is_empty() {
@@ -1353,131 +1227,45 @@ fn notification_card(
     } else {
         n.quoted_reply
     };
-    let scale = move || TypeScale::for_distance(ctx.get().distance);
-    let cover = catalog::cover_url(n.cover.as_deref(), 160, false);
-    let card = view()
-        .flex_row()
-        .gap(px(10.))
-        .px(px(12.))
-        .py(px(12.))
-        .child((!system).then(|| {
-            crate::kit::media::avatar(n.actors.first().and_then(|a| a.avatar.as_deref()), 36.)
-        }))
-        .child(
-            view()
-                .flex_1()
-                .min_w_0()
-                .gap(px(if system { 5. } else { 6. }))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(
-                            heading
-                                .min_w_0()
-                                .flex_1()
-                                .number_of_lines(if system || liked { 3 } else { 1 })
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || {
-                                    tokens::INK.rgba().opacity(if system || liked {
-                                        1.
-                                    } else {
-                                        0.78
-                                    })
-                                })
-                                .text_size(move || {
-                                    px(if ctx.get().is_tv() {
-                                        scale().body
-                                    } else if system {
-                                        14.5
-                                    } else {
-                                        13.
-                                    })
-                                }),
-                        )
-                        .child(
-                            text(n.timestamp)
-                                .text_color(tokens::META)
-                                .text_size(move || {
-                                    px(if ctx.get().is_tv() {
-                                        scale().meta
-                                    } else {
-                                        11.5
-                                    })
-                                })
-                                .flex_none(),
-                        ),
-                )
-                .child((!n.content.is_empty()).then(|| {
-                    let body = if system && !n.system_segments.is_empty() && !ctx.get().is_tv() {
-                        text("").children(n.system_segments.into_iter().map(|segment| {
-                            match segment {
-                                app_core::messages::SystemNoticeSegment::Link { label, target } => {
-                                    text(label)
-                                        .text_color(tokens::ACCENT)
-                                        .on_press(move || open(target.clone()))
-                                }
-                                other => text(other.text().to_owned()),
-                            }
-                        }))
-                    } else {
-                        prose(n.content, 17.)
-                    };
-                    let size = move || {
-                        if ctx.get().is_tv() {
-                            scale().body
-                        } else if system {
-                            13.
-                        } else {
-                            14.5
-                        }
-                    };
-                    body.line_height(move || px(size() * if system { 1.45 } else { 1.42 }))
-                        .text_size(move || px(size()))
-                        .text_color(move || {
-                            tokens::INK.rgba().opacity(if system { 0.78 } else { 1. })
-                        })
-                }))
-                .child(quoted.filter(|q| !q.is_empty()).map(|q| {
-                    view()
-                        .border_l(px(2.))
-                        .border_color(tokens::BORDER)
-                        .pl(px(8.))
-                        .child(
-                            prose(q, 15.)
-                                .line_height(move || {
-                                    px(if ctx.get().is_tv() {
-                                        scale().label * 1.4
-                                    } else {
-                                        17.5
-                                    })
-                                })
-                                .text_size(move || {
-                                    px(if ctx.get().is_tv() {
-                                        scale().label
-                                    } else {
-                                        12.5
-                                    })
-                                })
-                                .text_color(tokens::MUTED),
-                        )
-                })),
-        )
-        .child(cover.map(|url| {
-            view()
-                .w(move || px(if ctx.get().is_phone() { 46. } else { 72. }))
-                .h(px(44.))
-                .rounded(px(6.))
-                .overflow_hidden()
-                .child(
-                    image(ImageSrc::from(url))
-                        .size_full()
-                        .object_fit(ResizeMode::Cover),
-                )
-        }));
+    let c = ctx.get();
+    let body = if system && !n.system_segments.is_empty() && !c.is_tv() {
+        n.system_segments
+            .into_iter()
+            .map(|segment| match segment {
+                app_core::messages::SystemNoticeSegment::Link { label, target } => {
+                    RichRun::link(label, target)
+                }
+                other => RichRun::Plain(other.text().to_owned()),
+            })
+            .collect()
+    } else if n.content.is_empty() {
+        vec![]
+    } else {
+        prose(n.content)
+    };
+    let card = workspace::Notice {
+        heading,
+        avatar: n.actors.first().and_then(|a| a.avatar.clone()),
+        timestamp: n.timestamp,
+        system,
+        body,
+        quote: quoted
+            .filter(|s| !s.is_empty())
+            .map(prose)
+            .unwrap_or_default(),
+        cover: catalog::cover_url(n.cover.as_deref(), 160, false),
+        actions: vec![],
+    }
+    .render(
+        if c.is_tv() {
+            TypeScale::for_distance(c.distance).body
+        } else {
+            14.
+        },
+        if c.is_phone() { 46. } else { 72. },
+        open,
+    );
     focus_card_chrome(card, ctx, focused, tokens::radius::SM)
 }
-
 #[cfg(test)]
 mod tests;

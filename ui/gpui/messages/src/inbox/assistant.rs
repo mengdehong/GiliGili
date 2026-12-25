@@ -123,10 +123,9 @@ impl MessagesView {
                     .border_b_1()
                     .border_color(view.palette.panel_border())
                     .children(
-                        super::render::time_separator(None, item.timestamp)
-                            .map(|time| view.caption(time)),
+                        super::host::time_separator(None, item.timestamp).map(|time| view.caption(time)),
                     )
-                    .child(view.message_body(None, &item.body, cx))
+                    .child(view.assistant_body(row, &item.body))
                     .into_any_element(),
             )
         });

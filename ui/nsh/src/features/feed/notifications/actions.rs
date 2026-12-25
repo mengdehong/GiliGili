@@ -196,40 +196,8 @@ impl Panel {
                 move || !self.status.get().is_empty(),
                 move || label(move || self.status.get(), 13., tokens::MUTED),
             ))
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        view()
-                            .flex_1()
-                            .min_w_0()
-                            .px(px(10.))
-                            .bg(tokens::BG)
-                            .border_1()
-                            .border_color(tokens::BORDER)
-                            .rounded(px(tokens::radius::SM))
-                            .child(
-                                nsh_core::element::input()
-                                    .test_id("message-input")
-                                    .w_full()
-                                    .h(px(38.))
-                                    .text_color(tokens::INK)
-                                    .caret_color(Hsla::from(tokens::ACCENT.rgba()))
-                                    .text_size(px(14.))
-                                    .placeholder("发送私信…")
-                                    .placeholder_color(Hsla::from(tokens::META.rgba()))
-                                    .value(move || self.draft.get())
-                                    .disabled(move || self.sending.get())
-                                    .on_change(move |s: &str| self.draft.set(s.into())),
-                            ),
-                    )
-                    .child(crate::kit::controls::send_button(
-                        "message-send",
-                        move || !self.sending.get() && self.draft.with(|v| !v.trim().is_empty()),
-                        move || self.send(),
-                    )),
-            )
+            .child(workspace::composer(self.draft, self.sending, move || {
+                self.send()
+            }))
     }
 }
