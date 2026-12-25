@@ -44,8 +44,13 @@ fn main() -> Result<()> {
                 "library" => Input::Library,
                 "favorites" if input == "categories" => Input::FavoriteCategories,
                 "favorites" => Input::Favorites,
-                "cached" => {
-                    Input::Cached(input.to_str().and_then(Bvid::parse).ok_or("离线缓存测试需要 BV 号")?)
+                "cached" | "cached-full" => {
+                    let id = input.to_str().and_then(Bvid::parse).ok_or("离线缓存测试需要 BV 号")?;
+                    if mode == "cached-full" {
+                        Input::CachedList(id)
+                    } else {
+                        Input::Cached(id)
+                    }
                 }
                 "search" => Input::Search,
                 "space" => {
@@ -79,6 +84,10 @@ fn main() -> Result<()> {
             ("--library", []) => (CardTest::Library, "library"),
             ("--favorites", []) => (CardTest::Favorites, "favorites"),
             ("--favorites", [scope]) if scope == "categories" => (CardTest::Favorites, "categories"),
+            ("--cached", [id, scope]) if scope == "full" => {
+                Bvid::parse(id).ok_or("离线缓存测试需要 BV 号")?;
+                (CardTest::CachedList, id.as_str())
+            }
             ("--cached", [id]) => {
                 Bvid::parse(id).ok_or("离线缓存测试需要 BV 号")?;
                 (CardTest::Cached, id.as_str())
@@ -103,7 +112,7 @@ fn main() -> Result<()> {
             }
             _ => {
                 return Err(
-                    "用法：--mine、--library、--favorites [categories]、--cached BV号、--space BV号、--search、--home [预览 BV 号]、--related BV号|ep号|ss号 或 --finished BV号"
+                    "用法：--mine、--library、--favorites [categories]、--cached BV号 [full]、--space BV号、--search、--home [预览 BV 号]、--related BV号|ep号|ss号 或 --finished BV号"
                         .into(),
                 );
             }
@@ -150,6 +159,7 @@ enum CardTest {
     Library,
     Favorites,
     Cached,
+    CachedList,
     Space,
     Search,
     Home,
@@ -238,6 +248,7 @@ fn run(input: &str, mode: Mode) -> Result<()> {
                 CardTest::Library => "library",
                 CardTest::Favorites => "favorites",
                 CardTest::Cached => "cached",
+                CardTest::CachedList => "cached-full",
                 CardTest::Space => "space",
             },
         );
@@ -280,7 +291,7 @@ fn worker(input: Input) -> Result<()> {
         }
         Input::Online(id) | Input::Related(id) | Input::Finished(id) => id.to_string(),
         Input::RelatedSeason(link) => link.address(),
-        Input::Space(id) | Input::Cached(id) => id.to_string(),
+        Input::Space(id) | Input::Cached(id) | Input::CachedList(id) => id.to_string(),
         Input::Mine => "mine".into(),
         Input::Library => "library".into(),
         Input::Favorites => "favorites".into(),
@@ -294,7 +305,9 @@ fn worker(input: Input) -> Result<()> {
         Input::Mine | Input::Space(_) => &[Purpose::Main, Purpose::Recommendations],
         Input::Library => &[Purpose::Main, Purpose::History, Purpose::Recommendations],
         Input::Favorites | Input::FavoriteCategories => &[Purpose::Main],
-        Input::Cached(_) => &[Purpose::Main, Purpose::Playback, Purpose::Recommendations],
+        Input::Cached(_) | Input::CachedList(_) => {
+            &[Purpose::Main, Purpose::Playback, Purpose::Recommendations]
+        }
         Input::Home(_) | Input::Finished(_) => &[Purpose::Recommendations, Purpose::Playback],
         _ => &[],
     };
@@ -308,7 +321,7 @@ fn worker(input: Input) -> Result<()> {
         None
     };
     let cached = match &input {
-        Input::Cached(id) => Some(id.clone()),
+        Input::Cached(id) | Input::CachedList(id) => Some(id.clone()),
         _ => None,
     };
     let offline_ui = matches!(input, Input::Journey(..) | Input::Controls(_));

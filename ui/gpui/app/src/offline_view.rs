@@ -228,6 +228,43 @@ impl CachePage {
         self.tab
     }
 
+    #[cfg(feature = "playback-test")]
+    pub(crate) fn sampled_list(&self) -> (&ListState, Option<usize>) {
+        (&self.rows, self.selection.as_ref().map(|keys| keys.len()))
+    }
+
+    #[cfg(feature = "playback-test")]
+    pub(crate) fn sampled_visible<'a>(&self, entries: &'a [Entry]) -> Vec<(ElementId, &'a str)> {
+        let mut visible = Vec::new();
+        let viewport = self.rows.viewport_bounds();
+        if let Some(index) = &self.index {
+            for (position, row) in index
+                .rows
+                .iter()
+                .enumerate()
+                .skip(self.rows.logical_scroll_top().item_ix)
+            {
+                let Some(bounds) = self.rows.bounds_for_item(position) else {
+                    break;
+                };
+                if bounds.top() >= viewport.bottom() {
+                    break;
+                }
+                if let CacheRow::Media(items) = row
+                    && bounds.bottom() > viewport.top()
+                {
+                    visible.extend(items.iter().map(|item| {
+                        let entry = &entries[item.index];
+                        let key = entry.key();
+                        let id = format!("{}-{}-{:?}", key.bvid, key.cid, key.kind);
+                        (id.into(), episode_title(entry))
+                    }));
+                }
+            }
+        }
+        visible
+    }
+
     fn set_tab(&mut self, tab: OfflineTab) -> bool {
         if self.tab == tab {
             return false;
@@ -612,7 +649,7 @@ impl MainView {
         }
         let scale = self.settings.scale();
         let metrics = ui::MediaRow::new(width / scale, scale);
-        let list = ui::virtual_list("offline-items", &cache.rows, cx, move |view, position, cx| {
+        let render = move |view: &Self, position: usize, region: Option<&Region>, cx: &Context<Self>| {
             let cache = view.offline()?.borrow();
             let rows = &cache.index.as_ref()?.rows;
             let queue = downloads::global(cx).read(cx);
@@ -657,21 +694,28 @@ impl MainView {
                     )
                 }
                 CacheRow::Media(items) => {
+                    let region = region?;
                     let cards = items.iter().filter_map(|item| {
-                        Some(view.cached_row(
-                            &cache,
-                            entries.get(item.index)?,
-                            &item.playlist,
-                            metrics,
-                            palette,
-                            cx,
-                        ))
+                        view.cached_row(&cache, item, region.title(item.index), metrics, palette, cx)
                     });
                     row.child(grid.container().pb(px(grid.gap)).children(cards))
                 }
             };
             Some(row.into_any_element())
-        });
+        };
+        let list = match tab {
+            OfflineTab::Cached => Region::new("offline-cache", cx).virtual_list(
+                "offline-items",
+                &cache.rows,
+                cx,
+                move |view, position, region, cx| render(view, position, Some(region), cx),
+            ),
+            OfflineTab::Queue => {
+                ui::virtual_list("offline-items", &cache.rows, cx, move |view, position, cx| {
+                    render(view, position, None, cx)
+                })
+            }
+        };
         page::PageLayout::library_list(header, list).into_any_element()
     }
 
@@ -760,15 +804,16 @@ impl MainView {
     fn cached_row(
         &self,
         cache: &CachePage,
-        entry: &Entry,
-        playlist: &Rc<[Key]>,
+        item: &CacheItem,
+        slot: TileTitle,
         metrics: ui::MediaRow,
         palette: Palette,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Option<Div> {
+        let queue = downloads::global(cx).read(cx);
+        let entry = queue.entries().ok()?.get(item.index)?;
         let key = entry.key();
         let layout = cache.layout;
-        let queue = downloads::global(cx).read(cx);
         let media = queue.media_availability(&key);
         let busy = queue.refreshing();
         let inspect = cache.inspect.as_ref() == Some(&key);
@@ -802,14 +847,14 @@ impl MainView {
             metrics,
             palette,
         )
-        .compact(layout == MediaLayout::List);
+        .compact(layout == MediaLayout::List)
+        .region();
         let selecting = cache.selection.is_some();
         let mut row = row;
         if !selecting {
             let (menu, actions) = self.cached_controls(entry, media, Some(inspect), busy, cx);
             row = row.actions(Some(actions)).menu(Some(menu));
         }
-        let content = row.content(title, &subtitle, Some(cover));
         let selection = cache.selection.as_ref().map(|selection| {
             let checked = selection.contains(&key);
             let key = key.clone();
@@ -822,8 +867,10 @@ impl MainView {
                 }),
             )
         });
+        let row = row.metadata(bytes.map(ui::format_bytes)).selection(selection);
+        let content = row.content_in_region(&slot, title, &subtitle, Some(cover));
         let content = content.when(bytes.is_some() && !selecting, |row| {
-            let playlist = playlist.clone();
+            let playlist = item.playlist.clone();
             row.role(Role::Link)
                 .aria_label(title.to_owned())
                 .focusable()
@@ -834,13 +881,16 @@ impl MainView {
                     view.open_cached(key.clone(), playlist.to_vec(), window, cx)
                 }))
         });
-        let row = row
-            .metadata(bytes.map(ui::format_bytes))
-            .selection(selection)
-            .render(content);
-        div().min_w_0().flex().flex_col().child(row).when(inspect, |row| {
-            row.child(metadata_details(app.offline().metadata(entry), palette))
-        })
+        Some(
+            div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(row.render(content))
+                .when(inspect, |row| {
+                    row.child(metadata_details(app.offline().metadata(entry), palette))
+                }),
+        )
     }
 
     fn cache_entry_checkbox(

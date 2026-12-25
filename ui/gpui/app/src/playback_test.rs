@@ -35,6 +35,7 @@ pub enum Input {
     Favorites,
     FavoriteCategories,
     Cached(Bvid),
+    CachedList(Bvid),
     Search,
     Space(Bvid),
     Related(Bvid),
@@ -54,6 +55,7 @@ async fn measure(
         Input::Favorites => return favorites::run(main, cx).await,
         Input::FavoriteCategories => return favorites::categories(main, cx).await,
         Input::Cached(_) => return cached::run(main, cx).await,
+        Input::CachedList(_) => return cached::full(main, cx).await,
         Input::Space(id) => return space::run(main, id, cx).await,
         Input::Search => return search::run(main, cx).await,
         Input::Home(None) => return home::run(main, cx).await,
@@ -122,7 +124,7 @@ pub fn run(
 ) {
     let backend = move |_: app_core::Application| backend;
     let background = match &input {
-        Input::Home(Some(_)) | Input::Cached(_) => false,
+        Input::Home(Some(_)) | Input::Cached(_) | Input::CachedList(_) => false,
         Input::Journey(..) => !cfg!(target_os = "macos"),
         #[cfg(target_os = "linux")]
         Input::Mine

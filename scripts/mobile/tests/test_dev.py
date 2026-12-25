@@ -210,6 +210,10 @@ class MobileDev(unittest.TestCase):
             [*args, "BV1et411b73Z"], capture_output=True, text=True, check=True, env=env
         )
         self.assertEqual(result.stdout.splitlines()[-2:], ["--cached", "BV1et411b73Z"])
+        full = [*args, "BV1et411b73Z", "full"]
+        lines = subprocess.check_output(full, env=env, text=True).splitlines()
+        self.assertEqual(lines[-3:], ["--cached", "BV1et411b73Z", "full"])
+        self.assertNotEqual(subprocess.run([*full, "extra"], capture_output=True, env=env).returncode, 0)
         for mode in ("home", "search", "space", "mine", "favorites", "cached", "finished"):
             args = [self.script, f"nsh-{mode}", "x11"]
             if mode in ("space", "cached", "finished"):

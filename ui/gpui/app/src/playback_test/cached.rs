@@ -13,6 +13,10 @@ use crate::{
     navigation::{MineTab, Page},
 };
 
+mod full;
+
+pub(super) use full::run as full;
+
 type Target = (Key, Option<Progress>, bool);
 type Grid = ui_kit::gallery::probe::Grid<Target>;
 type Item = ui_kit::gallery::probe::Item<Target>;
@@ -61,32 +65,7 @@ pub(super) async fn run(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext)
         capture(&main, reference, cx).await
     })
     .await?;
-    click(center, cx)?;
-    let detail = current(&main, cx)?;
-    let started = Instant::now();
-    loop {
-        frame(cx).await?;
-        if let Some(position) = detail.read_with(cx, |view, _| {
-            let status = view.sample_status()?;
-            (view.sampled_cached() == Some(&playable.target.0)
-                && view.sampled_frames() >= 2
-                && status.phase == media_core::playback::Phase::Playing)
-                .then_some(status.confirmed_position?)
-        })? {
-            if position.abs_diff(resume) > Duration::from_secs(1) {
-                return Err(io::Error::other(format!(
-                    "缓存续播位置不符，原进度 {resume:?}，实际 {position:?}"
-                ))
-                .into());
-            }
-            println!("已验证缓存分集续播，原进度 {resume:?}，实际 {position:?}");
-            break;
-        }
-        if started.elapsed() > Duration::from_secs(10) {
-            return Err(io::Error::other("选中的缓存分集未开始本地播放").into());
-        }
-    }
-    main.update_in(cx, |main, window, cx| main.travel(-1, window, cx))?;
+    resume_and_return(&main, &playable.target.0, center, resume, cx).await?;
     let back = compare(&main, "cached-back", cx).await?;
     if main.read_with(cx, |main, _| main.history.current_visit_id())? != visit
         || scroll(&main, cx)?.offset().x != offset
@@ -164,6 +143,42 @@ pub(super) async fn run(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext)
     if single.len() != 1 || single[0].target != compact[0].target {
         return Err(io::Error::other("缓存列表缩减后显示的不是保留的分集").into());
     }
+    Ok(())
+}
+
+async fn resume_and_return(
+    main: &WeakEntity<MainView>,
+    target: &Key,
+    center: gpui::Point<gpui::Pixels>,
+    resume: Duration,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    click(center, cx)?;
+    let detail = current(main, cx)?;
+    let started = Instant::now();
+    loop {
+        frame(cx).await?;
+        if let Some(position) = detail.read_with(cx, |view, _| {
+            let status = view.sample_status()?;
+            (view.sampled_cached() == Some(target)
+                && view.sampled_frames() >= 2
+                && status.phase == media_core::playback::Phase::Playing)
+                .then_some(status.confirmed_position?)
+        })? {
+            if position.abs_diff(resume) > Duration::from_secs(1) {
+                return Err(io::Error::other(format!(
+                    "缓存续播位置不符，原进度 {resume:?}，实际 {position:?}"
+                ))
+                .into());
+            }
+            println!("已验证缓存分集续播，原进度 {resume:?}，实际 {position:?}");
+            break;
+        }
+        if started.elapsed() > Duration::from_secs(10) {
+            return Err(io::Error::other("选中的缓存分集未开始本地播放").into());
+        }
+    }
+    main.update_in(cx, |main, window, cx| main.travel(-1, window, cx))?;
     Ok(())
 }
 
