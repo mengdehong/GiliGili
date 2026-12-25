@@ -164,6 +164,11 @@ pub trait NativeComponent {
         None
     }
 
+    #[expect(missing_docs)]
+    fn parent_focus_ring(&self) -> Option<&FocusHandle> {
+        None
+    }
+
     /// Prop `name` changed (`None`: removed). Every prop the app set comes
     /// right after the component is made. Delivered soon after it changed,
     /// whether or not the surface draws (before the next
@@ -324,6 +329,7 @@ pub(crate) struct NativeState {
     focused: RefCell<Vec<(NodeId, FocusHandle)>>,
     /// The component Tab moved to, focused by [`apply_focus`].
     tab_to: std::cell::Cell<Option<NodeId>>,
+    parent_focus: std::cell::Cell<Option<NodeId>>,
 }
 
 impl NativeState {
@@ -354,6 +360,7 @@ impl NativeState {
         drop(hosts);
         self.focused.borrow_mut().clear();
         self.tab_to.set(None);
+        self.parent_focus.set(None);
     }
 }
 
@@ -578,7 +585,36 @@ pub(crate) fn prepaint(surface: &Rc<Surface>, window: &mut Window, cx: &mut App)
             HostRef::Video(_) => {}
         }
     }
+    if this == ROOT_ID && surface.is_hosted() {
+        let parent = focused.iter().find_map(|(id, handle)| {
+            if !window.last_input_was_keyboard() || !handle.is_focused(window) {
+                return None;
+            }
+            let item = component_item(surface, *id)?;
+            let component = item.component.borrow();
+            if component.as_ref()?.parent_focus_ring()? != handle {
+                return None;
+            }
+            Some(surface.view(*id)?.parent_view()?.id())
+        });
+        project_focus(surface, parent);
+    }
     *surface.native.focused.borrow_mut() = focused;
+}
+
+fn project_focus(surface: &Rc<Surface>, parent: Option<NodeId>) {
+    use nsh_core::tailwind::state::FOCUSED;
+    let previous = surface.native.parent_focus.replace(parent);
+    if previous == parent {
+        return;
+    }
+    if let Some(old) = previous.and_then(|id| surface.view(id)) {
+        crate::input::set_state(surface, &old, FOCUSED, false);
+    }
+    if let Some(current) = parent.and_then(|id| surface.view(id)) {
+        crate::input::set_state(surface, &current, FOCUSED, true);
+    }
+    surface.prepare_hosted();
 }
 
 /// True when focus is inside one of the surface's components: keys go

@@ -84,6 +84,27 @@ struct Saved {
     clip_polygon: Option<Rc<[shape::Pt]>>,
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct HostColors(Option<Rc<rustc_hash::FxHashMap<Color, [f32; 4]>>>);
+
+impl HostColors {
+    pub(crate) fn new(colors: impl IntoIterator<Item = nsh_core::Rgba>) -> Self {
+        let colors = colors
+            .into_iter()
+            .map(|c| (c.to_packed(), [c.r, c.g, c.b, c.a]))
+            .collect();
+        Self(Some(Rc::new(colors)))
+    }
+
+    fn resolve(&self, color: Color) -> [f32; 4] {
+        if let Some(value) = self.0.as_ref().and_then(|colors| colors.get(&color)) {
+            return *value;
+        }
+        let (r, g, b, a) = color.to_f64();
+        [r as f32, g as f32, b as f32, a as f32]
+    }
+}
+
 /// The state of one drawing pass.
 pub(crate) struct DrawCx<'a> {
     /// The window painted into (in its paint phase).
@@ -119,6 +140,7 @@ pub(crate) struct DrawCx<'a> {
     /// their own draws them over the window ([`crate::beyond`]).
     pub(crate) skip_beyond: bool,
     pub(crate) host_ink: Option<Hsla>,
+    host_colors: HostColors,
 }
 
 impl<'a> DrawCx<'a> {
@@ -147,6 +169,7 @@ impl<'a> DrawCx<'a> {
             measured: None,
             skip_beyond: false,
             host_ink: None,
+            host_colors: HostColors::default(),
         }
     }
 
@@ -238,8 +261,7 @@ impl<'a> DrawCx<'a> {
 
     /// `color` with the pass's color filters and opacity.
     pub(crate) fn color(&self, color: Color) -> Hsla {
-        let (r, g, b, a) = color.to_f64();
-        let mut c = [r as f32, g as f32, b as f32, a as f32];
+        let mut c = self.host_colors.resolve(color);
         if let Some(m) = &self.matrix {
             c = crate::decor::apply_color_matrix(m, c);
         }
@@ -813,6 +835,7 @@ pub(crate) fn draw_children(
 pub(crate) struct SurfaceElement {
     pub(crate) surface: Rc<Surface>,
     pub(crate) fit_height: bool,
+    pub(crate) host_colors: HostColors,
     pub(crate) focus: gpui::FocusHandle,
     pub(crate) view: gpui::WeakEntity<crate::app::AppView>,
 }
@@ -964,6 +987,7 @@ impl Element for SurfaceElement {
                 bounds.intersect(&viewport)
             };
             let mut dcx = DrawCx::new(window, cx, clip, dark);
+            dcx.host_colors = self.host_colors.clone();
             dcx.skip_beyond = surface.beyond.deferred.get();
             if surface.stats.borrow().is_some() {
                 dcx.measured = Some((0, 0.0));

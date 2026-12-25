@@ -3464,6 +3464,26 @@ pub(crate) fn modifiers_changed(surface: &Surface, modifiers: Modifiers) {
     }
 }
 
+pub(crate) fn host_hover(surface: &Rc<Surface>, position: Option<(f32, f32)>) {
+    let input = &surface.input;
+    if input.last_window.get().is_some()
+        || (input.hover_tracked.borrow().is_empty() && input.hovered.borrow().is_empty())
+    {
+        return;
+    }
+    let previous = input.last.replace(position);
+    if position == previous {
+        return;
+    }
+    surface.input_hovered.set(position.is_some());
+    if position.is_some() {
+        rehover(surface);
+    } else if let Some(at) = previous {
+        set_hovered(surface, Vec::new(), at, input.modifiers.get(), None);
+    }
+    surface.prepare_hosted();
+}
+
 /// Picks the hovered views again under a mouse that did not move: after a
 /// batch or a scroll moved views under it (or away), as on macOS.
 pub(crate) fn rehover(surface: &Surface) {

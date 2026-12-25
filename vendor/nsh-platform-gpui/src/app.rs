@@ -369,6 +369,7 @@ pub enum CloseRequest {
 pub struct AppView {
     surface: Rc<Surface>,
     fit_height: bool,
+    host_colors: crate::render::HostColors,
     focus: FocusHandle,
     options: RefCell<AppOptions>,
     /// Tab into the view from the host's widgets ([`AppView::tab_entered`]).
@@ -434,6 +435,7 @@ impl AppView {
         AppView {
             surface,
             fit_height: false,
+            host_colors: Default::default(),
             focus: cx.focus_handle().tab_stop(true),
             options: RefCell::new(options),
             tabbed: std::cell::Cell::new(false),
@@ -480,6 +482,12 @@ impl AppView {
         self.surface
             .host_font
             .replace(Some((font, f32::from(height))));
+        self
+    }
+
+    #[expect(missing_docs)]
+    pub fn with_host_colors(mut self, colors: impl IntoIterator<Item = nsh_core::Rgba>) -> Self {
+        self.host_colors = crate::render::HostColors::new(colors);
         self
     }
 
@@ -809,6 +817,21 @@ impl AppView {
     }
 
     #[expect(missing_docs)]
+    pub fn visit_visible_text(&self, mut visit: impl FnMut(&str, &str)) {
+        let named = self.surface.mounter.borrow().views.named();
+        for view in named {
+            let state = view.state();
+            if !state.projected
+                && let Some(name) = state.props.test_id.as_deref()
+                && let Some(text) = state.text.as_ref()
+                && crate::native::geometry(&self.surface, &view).is_some_and(|box_| box_.shows())
+            {
+                visit(name, &text.text.text);
+            }
+        }
+    }
+
+    #[expect(missing_docs)]
     pub fn visit_element_bounds(&self, mut visit: impl FnMut(&str, gpui::Bounds<gpui::Pixels>)) {
         let named = self.surface.mounter.borrow().views.named();
         for view in named {
@@ -1091,6 +1114,7 @@ impl Render for AppView {
         let surface = SurfaceElement {
             surface: self.surface.clone(),
             fit_height: self.fit_height,
+            host_colors: self.host_colors.clone(),
             focus: self.focus.clone(),
             view: cx.entity().downgrade(),
         };

@@ -18,6 +18,20 @@ mod fixture {
     }
 
     #[component]
+    pub(super) fn Translucent() -> impl IntoElement {
+        view()
+            .size_full()
+            .bg(rgb(0x121418).opacity(0.78))
+            .border_1()
+            .border_color(rgb(0xffffff).opacity(0.08))
+    }
+
+    #[component]
+    pub(super) fn Rollover() -> impl IntoElement {
+        view().size_full().bg(rgb(0x0000ff)).hover(|v| v.bg(rgb(0xff0000)))
+    }
+
+    #[component]
     pub(super) fn Sidebar() -> impl IntoElement {
         view()
             .w_full()
@@ -151,4 +165,98 @@ fn embedded_region_measures_the_first_frame_and_each_resize_in_the_host_pixel_gr
         assert_eq!(rows[1].top(), rows[0].top() + row_height + px(7.));
         assert_eq!(EngineContext::snap_length(3.5), 3.5);
     }
+}
+
+#[test]
+fn embedded_region_accounts_for_a_stationary_pointer_on_mount_and_occlusion() {
+    struct Page {
+        panel: Option<gpui::Entity<AppView>>,
+        covered: bool,
+        left: f32,
+    }
+
+    impl gpui::Render for Page {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+                .relative()
+                .w(px(320.))
+                .h(px(180.))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(self.left))
+                        .size(px(120.))
+                        .children(self.panel.clone()),
+                )
+                .when(self.covered, |frame| frame.child(div().absolute().inset_0().occlude()))
+        }
+    }
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(gpui_kit::init);
+    let (page, cx) = app.add_window_view(|_, _| Page { panel: None, covered: false, left: 0. });
+    cx.simulate_mouse_move(point(px(54.), px(54.)), None, Default::default());
+    let host = cx.update(|window, cx| {
+        cx.new(|cx| {
+            let host = AppView::new(
+                AppOptions {
+                    cache: CacheOptions::off(),
+                    transparent: true,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+            .hosted(window);
+            host.load(App::Rust(Root::of::<fixture::Rollover>()));
+            host
+        })
+    });
+    for (covered, left, hovered) in [
+        (false, 0., true),
+        (true, 0., false),
+        (false, 0., true),
+        (false, 150., false),
+        (false, 25., true),
+    ] {
+        page.update(cx, |page, cx| {
+            page.panel = Some(host.clone());
+            page.covered = covered;
+            page.left = left;
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let expected = gpui::Background::from(gpui::rgb(if hovered { 0xff0000 } else { 0x0000ff }));
+            assert!(
+                window.rendered_scene().quads.iter().any(|q| q.background == expected),
+                "covered={covered} left={left} hover={hovered}"
+            );
+        });
+    }
+}
+
+#[test]
+fn embedded_region_keeps_the_original_host_palette_alpha() {
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(gpui_kit::init);
+    let (_, cx) = app.add_window_view(|window, cx| {
+        let options = AppOptions {
+            cache: CacheOptions::off(),
+            transparent: true,
+            ..Default::default()
+        };
+        let panel = AppView::new(options, window, cx).hosted(window).with_host_colors([
+            nsh_core::color::rgb(0x121418).opacity(0.78),
+            nsh_core::color::rgb(0xffffff).opacity(0.08),
+        ]);
+        panel.load(App::Rust(Root::of::<fixture::Translucent>()));
+        panel
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        let quads = &window.rendered_scene().quads;
+        let fill = gpui::Background::from(gpui::rgb(0x121418).opacity(0.78));
+        assert!(quads.iter().any(|q| q.background == fill));
+        assert!(quads.iter().any(|q| q.border_color.a == 0.08));
+    });
 }
