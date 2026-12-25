@@ -95,7 +95,10 @@ impl WorkerConfig {
                 (Some(Target::CoreVideo), Some(Target::CoreVideo)) => true,
                 #[cfg(target_os = "linux")]
                 (Some(Target::DmaBuf(left)), Some(Target::DmaBuf(right))) => {
-                    left.render_node == right.render_node && left.hdr == right.hdr
+                    left.render_node == right.render_node
+                        && left.device_uuid == right.device_uuid
+                        && left.hdr == right.hdr
+                        && left.direct_yuv == right.direct_yuv
                 }
                 _ => false,
             }

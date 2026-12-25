@@ -186,7 +186,7 @@ pub(super) fn verify(app: &Path, patchelf: &Path) -> Result<()> {
     for file in files {
         let needed = read(Command::new(patchelf).arg("--print-needed").arg(&file))?;
         if file == mpv {
-            for backend in ["libpulse.so.0", "libasound.so.2"] {
+            for backend in ["libpulse.so.0", "libasound.so.2", "libvulkan.so.1"] {
                 ensure!(needed.lines().any(|name| name == backend), "libmpv must link {backend}");
             }
         }

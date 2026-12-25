@@ -49,6 +49,10 @@ impl RenderedFrame {
         if matches!(self.shared, Some(SharedFrame::CoreVideo(_))) {
             return None;
         }
+        #[cfg(target_os = "linux")]
+        if self.shared.is_some() {
+            return None;
+        }
         Some(self.image)
     }
 

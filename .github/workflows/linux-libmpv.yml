@@ -59,6 +59,7 @@ jobs:
           name: linux-libmpv-${{ runner.arch }}
           path: |
             ${{ env.MPV_DIR }}/libmpv.so.2
+            ${{ env.MPV_DIR }}/glslang.LICENSE
             ${{ env.MPV_DIR }}/libass.LICENSE
           if-no-files-found: error
           retention-days: 1

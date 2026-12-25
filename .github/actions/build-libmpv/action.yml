@@ -41,7 +41,7 @@ runs:
       uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
       with:
         path: ${{ steps.playback-deps.outputs.root }}/build
-        key: libmpv-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ steps.playback-deps.outputs.versions }}-${{ hashFiles('scripts/desktop/build-libmpv', 'scripts/desktop/macos/libmpv-videotoolbox.patch', 'tools/xtask/src/mpv.rs') }}
+        key: libmpv-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ steps.playback-deps.outputs.versions }}-${{ hashFiles('scripts/desktop/build-libmpv', 'scripts/desktop/macos/libmpv-videotoolbox.patch', 'scripts/desktop/linux/libmpv-vulkan.c', 'scripts/desktop/linux/libmpv-vulkan.patch', 'tools/xtask/src/mpv.rs') }}
 
     - name: Build playback libraries
       if: steps.playback-cache.outputs.cache-hit != 'true'
