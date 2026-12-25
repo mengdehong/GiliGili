@@ -309,7 +309,19 @@ impl LiveView {
             .on_mouse_move(cx.listener(|view, _, window, cx| {
                 view.show_controls(window, cx);
             }))
+            .capture_any_mouse_down(cx.listener(|view, event: &gpui_kit::MouseDownEvent, window, cx| {
+                if event.button == MouseButton::Left {
+                    let suppress = view.control_menu.active().is_some()
+                        || view.editing_player_chat(window, cx)
+                        || gpui_kit::base::GlobalState::is_in_deferred_context(cx);
+                    view.overlay.capture_stage_press(suppress);
+                }
+            }))
             .on_click(cx.listener(|view, event: &ClickEvent, window, cx| {
+                if matches!(event, ClickEvent::Mouse(_)) && view.overlay.take_suppressed_stage_press()
+                {
+                    return;
+                }
                 if window.last_input_was_touch() && !view.controls_locked && event.standard_click() {
                     view.touch_tap(
                         matches!(event, ClickEvent::Mouse(mouse) if mouse.up.click_count == 2),
@@ -331,6 +343,14 @@ impl LiveView {
                 cx.listener(|view, _, window, cx| {
                     window.focus(&view.focus, cx);
                 }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|view, _, _, _| view.overlay.clear_stage_press()),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|view, _, _, _| view.overlay.clear_stage_press()),
             )
             .on_mouse_up(
                 MouseButton::Middle,
@@ -375,6 +395,7 @@ impl LiveView {
                         }),
                 )
             })
+            .occlude(true)
             .into_any_element()
     }
 

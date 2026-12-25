@@ -2920,9 +2920,22 @@ impl DetailView {
                 embedded && window.last_input_was_keyboard() && self.focus.is_focused(window),
                 |stage| stage.border_1().border_color(rgb(self.palette.accent).opacity(0.7)),
             )
+            .capture_any_mouse_down(cx.listener(|view, event: &gpui_kit::MouseDownEvent, window, cx| {
+                if event.button == MouseButton::Left {
+                    view.capture_stage_press(window, cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, _, window, cx| window.focus(&view.focus, cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|view, _, _, _| view.overlay.clear_stage_press()),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|view, _, _, _| view.overlay.clear_stage_press()),
             )
             .on_mouse_up(
                 MouseButton::Middle,
@@ -3019,7 +3032,9 @@ impl DetailView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|view, _, window, cx| {
-                            if !window.last_input_was_touch() {
+                            if !window.last_input_was_touch()
+                                && !view.overlay.stage_press_suppressed()
+                            {
                                 view.begin_speed_hold(HoldTrigger::Pointer, window, cx);
                             }
                         }),

@@ -264,6 +264,13 @@ impl DetailView {
             .is_some_and(|composer| composer.input.read(cx).focus_handle(cx).is_focused(window))
     }
 
+    pub(crate) fn editing_danmaku(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        self.danmaku
+            .composer
+            .as_ref()
+            .is_some_and(|composer| composer.editing(window, cx))
+    }
+
     pub(crate) fn focus_danmaku_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_control_panel();
         self.prepare_inline_danmaku(window, cx);

@@ -82,7 +82,7 @@ impl DetailView {
                     },
                 ))
             } else { menu }
-        }).into_any_element()
+        }).occlude(true).into_any_element()
     }
 
     fn detach_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {

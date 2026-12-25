@@ -357,6 +357,10 @@ impl DetailView {
         matches!(self.video_panel_at(site), Some(Panel::Coins(_) | Panel::Folders(_)))
     }
 
+    pub(crate) fn has_action_popover_open(&self) -> bool {
+        matches!(self.tools.panel, Some(Panel::Coins(_) | Panel::Folders(_) | Panel::Share(_)))
+    }
+
     pub(crate) fn video_panel_region(
         &self,
         buttons: Div,

@@ -32,6 +32,17 @@ impl DetailView {
         }
     }
 
+    pub(super) fn capture_stage_press(&mut self, window: &Window, cx: &Context<Self>) {
+        let suppress = self.control_menu.active().is_some()
+            || self.has_action_popover_open()
+            || self.editing_danmaku(window, cx)
+            || gpui_kit::base::GlobalState::is_in_deferred_context(cx);
+        if suppress {
+            self.pending_stage_click.take();
+        }
+        self.overlay.capture_stage_press(suppress);
+    }
+
     pub(super) fn stage_clicks(&self, cx: &Context<Self>) -> Div {
         let view = cx.weak_entity();
         let hold = canvas(
@@ -49,6 +60,9 @@ impl DetailView {
                             if !window.default_prevented() && hitbox.is_hovered(window) =>
                         {
                             owner.update(cx, |view, cx| {
+                                if view.overlay.stage_press_suppressed() {
+                                    return;
+                                }
                                 view.pending_stage_click.take();
                                 view.begin_speed_hold(HoldTrigger::Touch, window, cx);
                                 if view.speed_hold.applied() {
@@ -101,6 +115,9 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(event, ClickEvent::Mouse(_)) && self.overlay.take_suppressed_stage_press() {
+            return;
+        }
         if !event.standard_click() || self.controls_locked(window) || self.speed_hold.applied() {
             return;
         }
