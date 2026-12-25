@@ -27,6 +27,7 @@ use ui_kit::{
     ui::{
         self,
         browse::CONTROL_HEIGHT,
+        grid::Region,
         page::{
             BatchBar, LibraryToolbar, PageHeader, RowActions, RowSelection, SelectionMark, VideoRow,
             batch_action, batch_done, batch_remove, icon_button, library_body_width, more_button,
@@ -37,7 +38,7 @@ use ui_kit::{
 
 use super::{DetailOrigin, FavoritesEvent, FavoritesView, Location, MediaLayout, Resources, bar};
 use crate::{
-    favorites_view::{Panel, SearchScope},
+    favorites_view::{Panel, ResourceKey, SearchScope},
     relative_date,
 };
 
@@ -192,13 +193,7 @@ impl FavoritesView {
                     let owner = view.clone();
                     menu = menu.item(PopupMenuItem::new(label).checked(layout == choice).on_click(
                         move |_, _, cx| {
-                            let _ = owner.update(cx, |view, cx| {
-                                if view.layout != choice {
-                                    view.layout = choice;
-                                    view.scroll.set_offset(Default::default());
-                                    cx.notify();
-                                }
-                            });
+                            let _ = owner.update(cx, |view, cx| view.set_resource_layout(choice, cx));
                         },
                     ));
                 }
@@ -209,12 +204,7 @@ impl FavoritesView {
                             .icon(IconName::SquareCheckBig)
                             .disabled(!has_items)
                             .on_click(move |_, _, cx| {
-                                let _ = owner.update(cx, |view, cx| {
-                                    if view.can_select_resources() && !view.busy() {
-                                        view.batch_selection = Some(Default::default());
-                                        cx.notify();
-                                    }
-                                });
+                                let _ = owner.update(cx, FavoritesView::begin_batch);
                             }),
                     );
                 }
@@ -424,12 +414,17 @@ impl FavoritesView {
         let metrics = ui::MediaRow::new(width / scale, scale);
         let now = Utc::now();
         let selecting = self.batch_selection.is_some();
-        div().child(grid.items_with_row_gap(
+        let collection = match self.location {
+            Location::Detail { id, .. } => Some(id),
+            Location::Favorites => None,
+        };
+        div().child(grid.region_items_with_row_gap(
+            Region::media_rows(("favorite-resources", cx.entity_id()), self.layout, cx),
             resources.items.len(),
             height,
             px(row_gap),
             cx,
-            move |view, index, cx| {
+            move |view, index, slot, cx| {
                 let ui_core::snapshot::Read::Ready(super::Page::Resources(resources)) = &view.data
                 else {
                     return None;
@@ -463,8 +458,24 @@ impl FavoritesView {
                 } else {
                     thumbnail(div().size_full().bg(rgb(view.palette.surface)), None, None, view.palette)
                 };
+                let selection = item.id.filter(|_| selecting && view.can_select_resources()).map(|id| {
+                    let checked = view
+                        .batch_selection
+                        .as_ref()
+                        .is_some_and(|items| items.contains_key(&id));
+                    RowSelection::new(
+                        format!("选择 {}", item.title),
+                        checked,
+                        view.busy() || view.panel.is_some(),
+                        cx.listener(move |view, &checked: &bool, _, cx| {
+                            view.set_resource_selection(id, checked, cx);
+                        }),
+                    )
+                });
                 let mut row =
-                    VideoRow::new(("favorite-resource", index), view.layout, metrics, view.palette);
+                    VideoRow::new(("favorite-resource", index), view.layout, metrics, view.palette)
+                        .region()
+                        .selection(selection);
                 if !selecting && view.panel.is_none() {
                     let video = view
                         .video_menu(&item.title, item.cover.as_deref(), &event, creator, cx)
@@ -483,19 +494,18 @@ impl FavoritesView {
                 let (row, link) = if grid_mode {
                     let row = row.natural_title();
                     let subtitle = grid_subtitle(&item.subtitle, plays.as_deref());
-                    let link = row.content(&item.title, &subtitle, Some(cover)).when_some(
-                        item.added_at,
-                        |link, date| {
+                    let link = row
+                        .content_in_region(slot, &item.title, &subtitle, Some(cover))
+                        .when_some(item.added_at, |link, date| {
                             let date =
                                 date.with_timezone(&chrono::Local).format("收藏于 %Y-%m-%d").to_string();
                             link.managed_tooltip(move |window, cx| {
                                 Tooltip::new(date.clone()).build(window, cx)
                             })
-                        },
-                    );
+                        });
                     (row, link)
                 } else {
-                    let link = row.content(&item.title, &item.subtitle, Some(cover));
+                    let link = row.content_in_region(slot, &item.title, &item.subtitle, Some(cover));
                     (
                         row.metadata(
                             [item.added_at.map(|time| relative_date(time, now)), plays]
@@ -505,22 +515,16 @@ impl FavoritesView {
                         link,
                     )
                 };
+                let link =
+                    link.when_some(item.target.as_ref().filter(|_| event.is_some()), |link, target| {
+                        let key = item
+                            .id
+                            .map(ResourceKey::Id)
+                            .unwrap_or_else(|| ResourceKey::Link(target.clone()));
+                        link.track_focus(&view.resource_focus.handle((collection, key), cx))
+                    });
                 let link = view.card_link(link, &item.title, event, cx);
-                let selection = item.id.filter(|_| selecting && view.can_select_resources()).map(|id| {
-                    let checked = view
-                        .batch_selection
-                        .as_ref()
-                        .is_some_and(|items| items.contains_key(&id));
-                    RowSelection::new(
-                        format!("选择 {}", item.title),
-                        checked,
-                        view.busy() || view.panel.is_some(),
-                        cx.listener(move |view, &checked: &bool, _, cx| {
-                            view.set_resource_selection(id, checked, cx);
-                        }),
-                    )
-                });
-                Some(row.selection(selection).render(link).into_any_element())
+                Some(row.render(link).into_any_element())
             },
         ))
     }

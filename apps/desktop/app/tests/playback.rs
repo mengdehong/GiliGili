@@ -42,6 +42,7 @@ fn main() -> Result<()> {
             match mode.as_str() {
                 "mine" => Input::Mine,
                 "library" => Input::Library,
+                "favorites" => Input::Favorites,
                 "cached" => {
                     Input::Cached(input.to_str().and_then(Bvid::parse).ok_or("离线缓存测试需要 BV 号")?)
                 }
@@ -68,13 +69,14 @@ fn main() -> Result<()> {
     }
     let args = env::args().skip(1).collect::<Vec<_>>();
     if let Some(
-        flag @ ("--mine" | "--library" | "--cached" | "--search" | "--space" | "--home" | "--related"
-        | "--finished"),
+        flag @ ("--mine" | "--library" | "--favorites" | "--cached" | "--search" | "--space" | "--home"
+        | "--related" | "--finished"),
     ) = args.first().map(String::as_str)
     {
         let (mode, input) = match (flag, &args[1..]) {
             ("--mine", []) => (CardTest::Mine, "mine"),
             ("--library", []) => (CardTest::Library, "library"),
+            ("--favorites", []) => (CardTest::Favorites, "favorites"),
             ("--cached", [id]) => {
                 Bvid::parse(id).ok_or("离线缓存测试需要 BV 号")?;
                 (CardTest::Cached, id.as_str())
@@ -99,7 +101,7 @@ fn main() -> Result<()> {
             }
             _ => {
                 return Err(
-                    "用法：--mine、--library、--cached BV号、--space BV号、--search、--home [预览 BV 号]、--related BV号|ep号|ss号 或 --finished BV号"
+                    "用法：--mine、--library、--favorites、--cached BV号、--space BV号、--search、--home [预览 BV 号]、--related BV号|ep号|ss号 或 --finished BV号"
                         .into(),
                 );
             }
@@ -144,6 +146,7 @@ enum Mode {
 enum CardTest {
     Mine,
     Library,
+    Favorites,
     Cached,
     Space,
     Search,
@@ -231,6 +234,7 @@ fn run(input: &str, mode: Mode) -> Result<()> {
                 CardTest::Search => "search",
                 CardTest::Mine => "mine",
                 CardTest::Library => "library",
+                CardTest::Favorites => "favorites",
                 CardTest::Cached => "cached",
                 CardTest::Space => "space",
             },
@@ -277,6 +281,7 @@ fn worker(input: Input) -> Result<()> {
         Input::Space(id) | Input::Cached(id) => id.to_string(),
         Input::Mine => "mine".into(),
         Input::Library => "library".into(),
+        Input::Favorites => "favorites".into(),
         Input::Search => "search".into(),
         Input::Home(id) => id.as_ref().map_or_else(|| "home".into(), ToString::to_string),
     };
@@ -285,6 +290,7 @@ fn worker(input: Input) -> Result<()> {
         Input::RelatedSeason(_) => &[Purpose::Playback],
         Input::Mine | Input::Space(_) => &[Purpose::Main, Purpose::Recommendations],
         Input::Library => &[Purpose::Main, Purpose::History, Purpose::Recommendations],
+        Input::Favorites => &[Purpose::Main],
         Input::Cached(_) => &[Purpose::Main, Purpose::Playback, Purpose::Recommendations],
         Input::Home(_) | Input::Finished(_) => &[Purpose::Recommendations, Purpose::Playback],
         _ => &[],

@@ -44,7 +44,7 @@ use ui_core::accounts::VideoIdentity;
 use ui_core::snapshot::{LoadMode, Read, publish_follow_change};
 use ui_core::accounts::AccountChanges;
 use ui_core::incognito::Incognito;
-use ui_kit::ui::{self, ConfirmAction, Palette, page::MediaLayout};
+use ui_kit::ui::{self, ConfirmAction, Palette, grid::CardFocus, page::MediaLayout};
 
 const SEARCH_DELAY: Duration = Duration::from_millis(300);
 
@@ -264,6 +264,12 @@ fn write_folder_change(
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum ResourceKey {
+    Id(ResourceId),
+    Link(LinkTarget),
+}
+
 pub struct FavoritesView {
     directory: Option<Directory>,
     reset_input: bool,
@@ -284,6 +290,7 @@ pub struct FavoritesView {
     content_revision: u64,
     details: CollectionDetails,
     layout: MediaLayout,
+    resource_focus: CardFocus<(Option<SubscriptionId>, ResourceKey)>,
     batch_selection: Option<HashMap<ResourceId, usize>>,
     selected_notes: BTreeSet<NonZeroU64>,
     uid: Option<NonZeroU64>,
@@ -433,6 +440,7 @@ impl FavoritesView {
             content_revision: 0,
             details: CollectionDetails::default(),
             layout: options.layout,
+            resource_focus: CardFocus::default(),
             batch_selection: None,
             selected_notes: BTreeSet::new(),
             uid: None,
@@ -522,6 +530,7 @@ impl FavoritesView {
             self.directory = Some(Directory::default());
         }
         self.details = CollectionDetails::default();
+        self.resource_focus = CardFocus::default();
         self.batch_selection = None;
         self.panel = None;
         if self.uid.is_some_and(|uid| {
@@ -565,6 +574,37 @@ impl FavoritesView {
 
     pub fn content_scroll(&self) -> &ScrollHandle {
         &self.scroll
+    }
+
+    #[cfg(feature = "playback-test")]
+    pub fn sampled_resources(&self) -> Result<(NonZeroU64, usize), &'static str> {
+        match &self.data {
+            Read::Idle | Read::Loading { .. } => Err("收藏夹尚未加载完成"),
+            Read::Failed(error) => Err(error.diagnostic()),
+            Read::Ready(Page::Guest) => Err("收藏夹需要登录"),
+            Read::Ready(Page::Entries { .. }) => Err("未进入收藏夹详情"),
+            Read::Ready(Page::Resources(resources)) => {
+                let folder = self.folder_id().ok_or("未进入收藏夹详情")?;
+                if resources.items.is_empty() {
+                    return Err("收藏夹没有资源");
+                }
+                Ok((folder, resources.items.len()))
+            }
+        }
+    }
+
+    #[cfg(feature = "playback-test")]
+    pub fn resource_at(&self, index: usize) -> Option<(bool, Option<LinkTarget>)> {
+        let Read::Ready(Page::Resources(resources)) = &self.data else {
+            return None;
+        };
+        let item = resources.items.get(index)?;
+        Some((item.id.is_some() && self.can_select_resources(), item.target.clone()))
+    }
+
+    #[cfg(feature = "playback-test")]
+    pub fn sampled_selection(&self) -> Option<usize> {
+        self.batch_selection.as_ref().map(HashMap::len)
     }
 
     pub fn refreshing(&self) -> bool {
@@ -663,6 +703,25 @@ impl FavoritesView {
             && self.folder_id().is_some()
             && self.uid.is_some()
             && self.details.info.as_ref().is_some_and(|info| info.owner.is_some())
+    }
+
+    pub fn set_resource_layout(&mut self, layout: MediaLayout, cx: &mut Context<Self>) {
+        if self.layout != layout {
+            self.layout = layout;
+            self.scroll.set_offset(Default::default());
+            cx.notify();
+        }
+    }
+
+    pub fn begin_batch(&mut self, cx: &mut Context<Self>) {
+        if self.can_select_resources()
+            && self.batch_selection.is_none()
+            && !self.busy()
+            && matches!(&self.data, Read::Ready(Page::Resources(page)) if !page.positions.is_empty())
+        {
+            self.batch_selection = Some(Default::default());
+            cx.notify();
+        }
     }
 
     fn finish_batch(&mut self, cx: &mut Context<Self>) {

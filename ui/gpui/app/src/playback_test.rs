@@ -1,4 +1,5 @@
 mod cached;
+mod favorites;
 mod home;
 mod journey;
 mod library;
@@ -31,6 +32,7 @@ pub enum Input {
     Home(Option<Bvid>),
     Mine,
     Library,
+    Favorites,
     Cached(Bvid),
     Search,
     Space(Bvid),
@@ -48,6 +50,7 @@ async fn measure(
     match input {
         Input::Mine => return mine::run(main, cx).await,
         Input::Library => return library::run(main, cx).await,
+        Input::Favorites => return favorites::run(main, cx).await,
         Input::Cached(_) => return cached::run(main, cx).await,
         Input::Space(id) => return space::run(main, id, cx).await,
         Input::Search => return search::run(main, cx).await,
@@ -122,6 +125,7 @@ pub fn run(
         #[cfg(target_os = "linux")]
         Input::Mine
         | Input::Library
+        | Input::Favorites
         | Input::Search
         | Input::Space(_)
         | Input::Home(None)
