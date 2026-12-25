@@ -1,6 +1,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -11,6 +12,20 @@
 #include <drm_fourcc.h>
 #include <linux/dma-buf.h>
 #include <linux/sync_file.h>
+
+#ifndef DMA_BUF_BASE
+#define DMA_BUF_BASE 'b'
+#endif
+#ifndef DMA_BUF_SYNC_READ
+#define DMA_BUF_SYNC_READ (1 << 0)
+#endif
+#ifndef DMA_BUF_IOCTL_EXPORT_SYNC_FILE
+struct dma_buf_export_sync_file {
+    __u32 flags;
+    __s32 fd;
+};
+#define DMA_BUF_IOCTL_EXPORT_SYNC_FILE _IOWR(DMA_BUF_BASE, 2, struct dma_buf_export_sync_file)
+#endif
 #include <libavutil/hwcontext.h>
 #include <libavutil/hwcontext_drm.h>
 #include <libavutil/hwcontext_vaapi.h>
@@ -671,7 +686,7 @@ static bool drmprime_planes(struct state *s, struct mp_image *image, const struc
     }
     bool unsupported = false;
     int sync_fd = export_objects_sync_fd(s, out->objects, (uint32_t)desc->nb_objects, &unsupported);
-    if (sync_fd < 0 && !unsupported)
+    if (sync_fd < 0)
         return false;
     uint32_t fourcc = ten_bit ? DRM_FORMAT_P010 : DRM_FORMAT_NV12;
     uint64_t surface_id = 0;
@@ -1261,21 +1276,47 @@ static bool ensure_slot_semaphores(struct state *s, struct slot *slot)
     return true;
 }
 
-static bool import_release_semaphore(struct state *s, struct slot *slot, int *release_fd)
+enum release_sync_result {
+    RELEASE_SYNC_NONE = 0,
+    RELEASE_SYNC_IMPORTED = 1,
+    RELEASE_SYNC_FAILED = 2,
+};
+
+static bool wait_sync_fd(int fd, int timeout_ms)
 {
-    if (!release_fd || *release_fd < 0 || !s->import_sem_fd || !slot->wait_sem)
-        return false;
-    VkImportSemaphoreFdInfoKHR info = {
-        .sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR,
-        .semaphore = slot->wait_sem,
-        .flags = VK_SEMAPHORE_IMPORT_TEMPORARY_BIT,
-        .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-        .fd = *release_fd,
+    struct pollfd pfd = {
+        .fd = fd,
+        .events = POLLIN,
     };
-    if (s->import_sem_fd(s->vk->device, &info) != VK_SUCCESS)
-        return false;
+    int ret;
+    do {
+        ret = poll(&pfd, 1, timeout_ms);
+    } while (ret < 0 && errno == EINTR);
+    return ret > 0 && (pfd.revents & POLLIN) && !(pfd.revents & (POLLERR | POLLNVAL));
+}
+
+static enum release_sync_result import_release_semaphore(struct state *s, struct slot *slot,
+                                                         int *release_fd)
+{
+    if (!release_fd || *release_fd < 0)
+        return RELEASE_SYNC_NONE;
+    if (s->import_sem_fd && slot->wait_sem) {
+        VkImportSemaphoreFdInfoKHR info = {
+            .sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR,
+            .semaphore = slot->wait_sem,
+            .flags = VK_SEMAPHORE_IMPORT_TEMPORARY_BIT,
+            .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+            .fd = *release_fd,
+        };
+        if (s->import_sem_fd(s->vk->device, &info) == VK_SUCCESS) {
+            *release_fd = -1;
+            return RELEASE_SYNC_IMPORTED;
+        }
+    }
+    bool ready = wait_sync_fd(*release_fd, 2000);
+    close(*release_fd);
     *release_fd = -1;
-    return true;
+    return ready ? RELEASE_SYNC_NONE : RELEASE_SYNC_FAILED;
 }
 
 static void trim(struct state *s, uint32_t mask)
@@ -1319,14 +1360,16 @@ static bool download(struct state *s, uint32_t index, uint8_t *data, size_t len,
     pl_gpu gpu = s->vk->gpu;
     bool was_held = slot->external && slot->held;
     if (was_held) {
-        bool imported = import_release_semaphore(s, slot, &release_fd);
-        if (release_fd >= 0)
-            close(release_fd);
+        enum release_sync_result sync = import_release_semaphore(s, slot, &release_fd);
+        if (sync == RELEASE_SYNC_FAILED)
+            return false;
         pl_vulkan_release_ex(gpu, pl_vulkan_release_params(
             .tex = slot->tex,
             .layout = slot->initialized ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
             .qf = slot->initialized ? slot_ext_qf(slot->memory_kind) : VK_QUEUE_FAMILY_IGNORED,
-            .semaphore = imported ? (pl_vulkan_sem){ .sem = slot->wait_sem } : (pl_vulkan_sem){0},
+            .semaphore = sync == RELEASE_SYNC_IMPORTED
+                ? (pl_vulkan_sem){ .sem = slot->wait_sem }
+                : (pl_vulkan_sem){0},
         ));
         slot->held = false;
     } else if (release_fd >= 0) {
@@ -1521,17 +1564,17 @@ static int wrap(struct libmpv_gpu_context *ctx, mpv_render_param *params, struct
         out->buffer_is_new = true;
     }
     out->slot_id = slot->slot_id;
-    bool imported = import_release_semaphore(s, slot, &out->release_fd);
-    if (out->release_fd >= 0) {
-        close(out->release_fd);
-        out->release_fd = -1;
-    }
+    enum release_sync_result sync = import_release_semaphore(s, slot, &out->release_fd);
+    if (sync == RELEASE_SYNC_FAILED)
+        return MPV_ERROR_GENERIC;
     if (slot->held) {
         pl_vulkan_release_ex(gpu, pl_vulkan_release_params(
             .tex = slot->tex,
             .layout = slot->initialized ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
             .qf = slot->initialized ? slot_ext_qf(slot->memory_kind) : VK_QUEUE_FAMILY_IGNORED,
-            .semaphore = imported ? (pl_vulkan_sem){ .sem = slot->wait_sem } : (pl_vulkan_sem){0},
+            .semaphore = sync == RELEASE_SYNC_IMPORTED
+                ? (pl_vulkan_sem){ .sem = slot->wait_sem }
+                : (pl_vulkan_sem){0},
         ));
         slot->held = false;
     }

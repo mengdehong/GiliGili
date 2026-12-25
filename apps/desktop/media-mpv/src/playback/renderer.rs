@@ -407,9 +407,8 @@ impl<'mpv> Renderer<'mpv> {
                 let frame = match _frame {
                     SharedFrame::DmaBuf(frame) => frame,
                     SharedFrame::Decoded(frame) => {
-                        let image = frame
-                            .source
-                            .capture(frame.yuv, frame.visible_rect, frame.output_size)?;
+                        let image =
+                            frame.source.capture(frame.yuv, frame.visible_rect, frame.output_size)?;
                         if !frame.mirrored {
                             return Ok(image);
                         }

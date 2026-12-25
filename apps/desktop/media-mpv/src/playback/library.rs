@@ -99,7 +99,9 @@ fn load_linux_library() -> io::Result<()> {
             };
             match result {
                 Ok(()) => return Ok(()),
-                Err(error) => eprintln!("Vulkan 版 libmpv 加载失败（{}：{error}），尝试备用库", path.display()),
+                Err(error) => {
+                    eprintln!("Vulkan 版 libmpv 加载失败（{}：{error}），尝试备用库", path.display())
+                }
             }
         }
     }

@@ -226,12 +226,7 @@ impl DecodedSource for Lease {
         }
     }
 
-    fn capture(
-        &self,
-        yuv: Yuv,
-        visible_rect: [u32; 4],
-        output: [u32; 2],
-    ) -> Result<BgraImage, String> {
+    fn capture(&self, yuv: Yuv, visible_rect: [u32; 4], output: [u32; 2]) -> Result<BgraImage, String> {
         let copy;
         let (image, planes_kind) = if let Some(download) = self.image.download {
             let mut downloaded: Native = unsafe { std::mem::zeroed() };
@@ -294,9 +289,7 @@ impl Sink<'_> {
         if !color.supports(planes) {
             return None;
         }
-        if self.range == VideoRange::Pq
-            && !matches!(color.transfer, Transfer::Pq | Transfer::Hlg)
-        {
+        if self.range == VideoRange::Pq && !matches!(color.transfer, Transfer::Pq | Transfer::Hlg) {
             return None;
         }
         let surface = match image.source_kind {

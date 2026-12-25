@@ -50,8 +50,7 @@ pub fn verify_mpv(path: &Path) -> Result<()> {
         ensure!(
             symbols
                 .lines()
-                .any(|line| line.split_whitespace().next_back()
-                    == Some("mpv_giligili_vulkan_abi_v1")),
+                .any(|line| line.split_whitespace().next_back() == Some("mpv_giligili_vulkan_abi_v1")),
             "Missing Vulkan ABI symbol in {}",
             path.display()
         );

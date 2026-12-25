@@ -17,7 +17,7 @@ use media_output::{BgraImage, Frame, SharedFrame};
 use video_frame::{
     ImportFeedback, Presentation, VideoRange,
     linux::{Buffer, BufferFormat, ExternalMemory, Frame as Shared, Target},
-    yuv::HdrToSdr,
+    yuv::{Hdr10, HdrToSdr},
 };
 
 use super::{RenderContext, end_param, param, render_image};
@@ -294,19 +294,13 @@ impl<'mpv> NativeRenderer<'mpv> {
         };
         let reusable = self.slots.iter().position(|slot| {
             slot.as_ref().is_some_and(|s| {
-                !s.busy()
-                    && [s.buffer.width, s.buffer.height] == size
-                    && s.buffer.format == buf_format
+                !s.busy() && [s.buffer.width, s.buffer.height] == size && s.buffer.format == buf_format
             })
         });
         let index = if let Some(i) = reusable {
             i
         } else {
-            let Some(i) = self
-                .slots
-                .iter()
-                .position(|s| s.as_ref().is_none_or(|s| !s.busy()))
-            else {
+            let Some(i) = self.slots.iter().position(|s| s.as_ref().is_none_or(|s| !s.busy())) else {
                 return Ok(None);
             };
             i
@@ -392,14 +386,7 @@ impl<'mpv> NativeRenderer<'mpv> {
                 },
                 _ => return Err("Vulkan 返回了未知的共享显存类型".into()),
             };
-            let buffer = Arc::new(Buffer::new(
-                out.slot_id,
-                buf_format,
-                memory,
-                fd,
-                size[0],
-                size[1],
-            ));
+            let buffer = Arc::new(Buffer::new(out.slot_id, buf_format, memory, fd, size[0], size[1]));
             self.slots[index] = Some(Slot { buffer, lease: Weak::new() });
         }
         let Some(slot) = &mut self.slots[index] else {
@@ -408,6 +395,13 @@ impl<'mpv> NativeRenderer<'mpv> {
         let mut frame = Shared::new(slot.buffer.clone(), Some(ready), self.feedback.clone());
         frame.range = range;
         frame.mirrored = mirrored;
+        frame.hdr = pq.then_some(Hdr10 {
+            mastering_primaries: [0.; 8],
+            min_luma: 0.,
+            max_luma: out.max_luma,
+            max_cll: out.max_cll,
+            max_fall: 0.,
+        });
         let frame = Arc::new(frame);
         slot.lease = Arc::downgrade(&frame);
         Ok(Some(Frame::Shared(SharedFrame::DmaBuf(frame))))
@@ -540,7 +534,8 @@ fn image(
             let tone = pq.unwrap_or_default();
             for pixel in pixels.as_chunks_mut::<4>().0 {
                 let packed = u32::from_le_bytes(*pixel);
-                *pixel = tone.bgra([0, 10, 20].map(|shift| ((packed >> shift) & 1023u32) as f32 / 1023.));
+                *pixel =
+                    tone.bgra([0, 10, 20].map(|shift| ((packed >> shift) & 1023u32) as f32 / 1023.));
             }
             render_image(size, pixels, 0)
         }
@@ -548,8 +543,7 @@ fn image(
             let tone = pq.unwrap_or_default();
             let mut out = Vec::with_capacity(size[0] as usize * size[1] as usize * 4);
             for pixel in pixels.as_chunks::<8>().0 {
-                let rgb = [0, 2, 4]
-                    .map(|off| f16::from_le_bytes([pixel[off], pixel[off + 1]]).to_f32());
+                let rgb = [0, 2, 4].map(|off| f16::from_le_bytes([pixel[off], pixel[off + 1]]).to_f32());
                 out.extend_from_slice(&tone.bgra(rgb));
             }
             render_image(size, out, 0)
@@ -563,13 +557,8 @@ mod tests {
 
     #[test]
     fn sdr_readback_converts_rgba_to_opaque_bgra() {
-        let data = image(
-            [2, 1],
-            vec![255, 10, 0, 0, 0, 20, 255, 128],
-            BufferFormat::Rgba8Unorm,
-            None,
-        )
-        .unwrap();
+        let data =
+            image([2, 1], vec![255, 10, 0, 0, 0, 20, 255, 128], BufferFormat::Rgba8Unorm, None).unwrap();
         assert_eq!(data.into_bgra().into_raw(), [0, 10, 255, 255, 255, 20, 0, 255]);
     }
 
