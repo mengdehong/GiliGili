@@ -37,6 +37,62 @@ pub enum Rule {
     User(NonZeroU64),
 }
 
+pub fn matching_rules<'a>(
+    rules: impl IntoIterator<Item = (RuleKind, std::borrow::Cow<'a, str>)>,
+    kind: Option<RuleKind>,
+    query: &str,
+) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    rules
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, (category, text))| {
+            (kind.is_none_or(|selected| selected == category)
+                && (query.is_empty() || text.to_lowercase().contains(&query)))
+            .then_some(index)
+        })
+        .collect()
+}
+
+impl RuleKind {
+    pub const ALL: [Self; 3] = [Self::Keyword, Self::Regex, Self::User];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Keyword => "关键词",
+            Self::Regex => "正则",
+            Self::User => "UID",
+        }
+    }
+
+    pub fn draft(self, text: &str) -> Result<Rule, &'static str> {
+        if text.trim().is_empty() {
+            return Err("请输入规则内容。");
+        }
+        match self {
+            Self::Keyword => Ok(Rule::Keyword(text.trim().into())),
+            Self::Regex => Ok(Rule::Regex(text.into())),
+            Self::User => text
+                .trim()
+                .parse::<NonZeroU64>()
+                .ok()
+                .filter(|_| text.trim().bytes().all(|c| c.is_ascii_digit()))
+                .map(Rule::User)
+                .ok_or("请输入有效的用户 UID。"),
+        }
+    }
+}
+
+impl Rule {
+    pub fn parts(&self) -> (RuleKind, std::borrow::Cow<'_, str>) {
+        match self {
+            Self::Keyword(text) => (RuleKind::Keyword, text.into()),
+            Self::Regex(pattern) => (RuleKind::Regex, pattern.into()),
+            Self::User(uid) => (RuleKind::User, uid.to_string().into()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Prefs {
@@ -250,7 +306,21 @@ fn cloud_level(value: u16) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Prefs, Rule, Style};
+    use super::{Prefs, Rule, RuleKind, Style, matching_rules};
+
+    #[test]
+    fn searching_rules_preserves_source_indices_and_treats_patterns_as_text() {
+        let rules = [
+            Rule::Keyword("ABC".into()),
+            Rule::Regex("aBc[12]".into()),
+            Rule::Keyword("abc1".into()),
+        ];
+        let matching = |kind, query: &str| matching_rules(rules.iter().map(Rule::parts), kind, query);
+        assert_eq!(matching(None, "  aBc "), [0, 1, 2]);
+        assert_eq!(matching(Some(RuleKind::Keyword), "BC"), [0, 2]);
+        assert_eq!(matching(None, "[1"), [1]);
+        assert!(matching(Some(RuleKind::Regex), "abc1").is_empty());
+    }
 
     #[test]
     fn outline_strength_is_relative_to_the_standard_preset() {

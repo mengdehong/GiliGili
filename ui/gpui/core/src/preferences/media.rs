@@ -1,6 +1,7 @@
 use std::{collections::BTreeSet, num::NonZeroU64};
 
-use app_core::{pgc::SeasonKind, system_media::MediaTrackButtons};
+use app_core::pgc::SeasonKind;
+pub use app_core::system_media::SystemMedia;
 
 use serde::{Deserialize, Serialize};
 
@@ -445,26 +446,6 @@ impl Default for MediaPrefs {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct SystemMedia {
-    pub enabled: bool,
-    pub hide_metadata: bool,
-    pub track_buttons: MediaTrackButtons,
-    pub pause_on_disconnect: bool,
-}
-
-impl Default for SystemMedia {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            hide_metadata: false,
-            track_buttons: MediaTrackButtons::Episodes,
-            pause_on_disconnect: true,
-        }
-    }
-}
-
 impl MediaPrefs {
     pub fn video_enhancement(
         &self,
@@ -741,7 +722,7 @@ mod tests {
 
     #[test]
     fn missing_system_media_settings_use_playback_defaults() {
-        use super::MediaTrackButtons;
+        use app_core::system_media::MediaTrackButtons;
 
         let prefs: MediaPrefs = serde_json::from_str("{}").unwrap();
         assert!(prefs.system_media.enabled);

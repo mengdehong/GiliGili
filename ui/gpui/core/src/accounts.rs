@@ -1,5 +1,4 @@
-use std::num::NonZeroU64;
-
+pub use app_core::accounts::numeric_uid;
 use app_core::accounts::{Accounts, Identity, Purpose};
 pub use app_core::video::VideoIdentity;
 use gpui_kit::{App, Global};
@@ -64,13 +63,5 @@ impl AccountChanges {
                 handler(cx);
             }
         }
-    }
-}
-
-pub fn numeric_uid(term: &str) -> Option<NonZeroU64> {
-    if term.bytes().all(|byte| byte.is_ascii_digit()) {
-        term.parse().ok()
-    } else {
-        None
     }
 }

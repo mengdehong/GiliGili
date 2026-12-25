@@ -1,5 +1,25 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct SystemMedia {
+    pub enabled: bool,
+    pub hide_metadata: bool,
+    pub track_buttons: MediaTrackButtons,
+    pub pause_on_disconnect: bool,
+}
+
+impl Default for SystemMedia {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hide_metadata: false,
+            track_buttons: MediaTrackButtons::Episodes,
+            pause_on_disconnect: true,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MediaTrackButtons {
@@ -27,20 +47,25 @@ pub enum TrackButtonAction {
 }
 
 impl MediaTrackButtons {
+    pub fn seeks(self, has_queue: bool) -> bool {
+        self == Self::Seek || !has_queue
+    }
+
     pub fn action(
         self,
         button: TrackButton,
         neighbors: Option<EpisodeNeighbors>,
         seekable: bool,
     ) -> Option<TrackButtonAction> {
-        match (self, neighbors) {
-            (Self::Episodes, Some(neighbors)) => match button {
-                TrackButton::Previous => neighbors.previous,
-                TrackButton::Next => neighbors.next,
-            }
-            .then_some(TrackButtonAction::Episode),
-            _ => seekable.then_some(TrackButtonAction::Seek),
+        if self.seeks(neighbors.is_some()) {
+            return seekable.then_some(TrackButtonAction::Seek);
         }
+        let neighbors = neighbors?;
+        match button {
+            TrackButton::Previous => neighbors.previous,
+            TrackButton::Next => neighbors.next,
+        }
+        .then_some(TrackButtonAction::Episode)
     }
 }
 

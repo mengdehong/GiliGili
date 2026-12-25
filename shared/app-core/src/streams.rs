@@ -1,5 +1,6 @@
 mod live;
 mod preview;
+mod probe;
 mod quality;
 mod routes;
 
@@ -12,6 +13,7 @@ use url::Url;
 
 pub use live::{LiveArea, LiveContainer, LiveRoom, LiveRoomInfo, LiveSourceMetadata, LiveStream};
 pub use preview::{VideoPreview, PreviewTarget, PreviewProgress};
+pub use probe::{CdnSample, CdnTarget};
 pub use quality::{AudioQualityPreference, LiveQualityPreference, VideoQualityPreference};
 pub use routes::is_pcdn_host;
 pub(crate) use routes::RouteHistory;

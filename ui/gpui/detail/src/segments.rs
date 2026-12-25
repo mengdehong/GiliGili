@@ -6,7 +6,7 @@ use std::{num::NonZeroU64, time::Instant};
 use app_core::{
     RequestError,
     links::Bvid,
-    segments::{Behavior, Clip, Clips, Connection, PgcSegment, Preferences, SegmentRun},
+    segments::{Behavior, Clip, Clips, Connection, Effect, PgcSegment, Preferences, SegmentRun},
 };
 use gpui_kit::{Context, Entity, Rgba, Task, rgb};
 
@@ -181,13 +181,13 @@ impl DetailView {
         }
         let playing = status.phase == Phase::Playing;
         let Segments { clips, prefs, run, .. } = &mut self.segments;
-        if playing && let Some(end) = run.skip_target(clips, prefs, position, duration, revision) {
-            self.seek_to(end);
-            self.segments.run.did_skip(end, self.seek_revision);
-            return;
+        match run.effect_at(clips, prefs, position, duration, revision, playing) {
+            Effect::Skip(end) => {
+                self.seek_to(end);
+                self.segments.run.did_skip(end, self.seek_revision);
+            }
+            Effect::Mute(muted) => self.set_segment_mute(muted),
         }
-        let muted = run.mute_at(clips, prefs, position, duration, playing);
-        self.set_segment_mute(muted);
     }
 
     fn set_segment_mute(&mut self, muted: bool) {

@@ -329,7 +329,7 @@ pub enum ShareSource {
     Live,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UnreadCounts {
     pub conversations: u64,
     pub reply: u64,

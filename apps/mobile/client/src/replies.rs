@@ -274,6 +274,7 @@ mod tests {
             likes: value % 3,
             vote: Vote::None,
             reply_count: 1000,
+            previews: Vec::new(),
             pictures: Vec::new(),
             emotes: BTreeMap::new(),
             mentions: BTreeMap::new(),

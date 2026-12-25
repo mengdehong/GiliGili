@@ -213,13 +213,6 @@ impl FavoritesView {
     }
 }
 
-pub(super) fn default_folder(folders: &[Folder]) -> Option<&Folder> {
-    folders
-        .iter()
-        .find(|folder| folder.is_default())
-        .or_else(|| folders.first())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

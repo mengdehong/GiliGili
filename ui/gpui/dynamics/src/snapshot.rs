@@ -9,15 +9,15 @@ use std::{
 
 use app_core::{
     comments::Picture,
-    dynamics::{FeedItem, Post, ReservationControl, ReservationUpdate, Segment, Stats, Topic},
+    dynamics::{
+        FeedItem, Post, ReservationControl, ReservationUpdate, Segment, Stats, Topic, segment_text,
+    },
 };
 use gpui_kit::SharedString;
 use regex::Regex;
 use url::Url;
 
 use ui_core::content_links;
-
-use super::actions::segment_text;
 
 pub(super) enum FeedRow {
     Post(PostSnapshot),

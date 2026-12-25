@@ -11,18 +11,16 @@ mod scroll;
 mod sent;
 mod thread;
 
-use std::{
-    cell::Cell,
-    num::{NonZeroU32, NonZeroU64},
-    rc::Rc,
-    time::Duration,
-};
+use std::{cell::Cell, num::NonZeroU64, rc::Rc};
 
 use app_core::{
     Application, RequestError,
     accounts::{Account, LoginTarget, Purpose},
     download,
-    comments::{Action, Comment, CommentAccount, Content, Page, Pin, Sort, Source, Subject, Vote},
+    comments::{
+        Action, Comment, CommentAccount, Content, Page, Pin, Sort, Source, Subject, VisibilityCheck,
+        Vote,
+    },
     history::BlockedAuthor,
     links::CommentAnchor,
 };
@@ -34,7 +32,7 @@ use http::HeaderValue;
 use url::Url;
 
 use ui_core::{
-    preferences::{CommentPrefs, InteractionPrefs, contains_keyword},
+    preferences::{CommentPrefs, InteractionPrefs},
     services::{LocalHistory, application},
     snapshot::Load,
 };
@@ -1054,13 +1052,18 @@ impl CommentsView {
         let api = self.api.clone();
         self.row_notice = Some((id, "正在检查评论在游客模式下是否可见…".into()));
         let task = cx.spawn(async move |view, cx| {
-            if automatic {
-                cx.background_executor().timer(Duration::from_secs(8)).await;
-            }
-            let result = cx
-                .background_executor()
-                .spawn_read(Priority::Background, async move { guest_visible(&api, subject, anchor) })
-                .await;
+            let check = if automatic {
+                cx.background_executor().timer(VisibilityCheck::DELAY).await;
+                VisibilityCheck::AfterPost
+            } else {
+                VisibilityCheck::Manual
+            };
+            let result =
+                cx.background_executor()
+                    .spawn_read(Priority::Background, async move {
+                        check.run(api.comments(), subject, anchor)
+                    })
+                    .await;
             let _ = view.update(cx, |view, cx| {
                 view.checks.retain(|(pending, _)| *pending != id);
                 view.row_notice = Some((
@@ -1270,22 +1273,7 @@ fn comment_visible(
     description: Option<&str>,
     is_blocked: impl FnOnce(Id) -> bool,
 ) -> bool {
-    if row.author.id.is_some_and(is_blocked) {
-        return false;
-    }
-    let text = row.message.trim();
-    let keywords = contains_keyword(&prefs.keywords, text);
-    let commercial = prefs.hide_commercial && row.commercial;
-    let description = prefs.hide_description
-        && !text.is_empty()
-        && description.is_some_and(|description| text == description.trim());
-    let mention_limit = app_core::comments::reaches_mention_limit(&row.mentions, prefs.mention_limit);
-    let mentions_only = prefs.hide_mentions_only
-        && row.pictures.is_empty()
-        && row.emotes.is_empty()
-        && row.links.is_empty()
-        && app_core::comments::only_mentions(text, &row.mentions);
-    !(keywords || commercial || description || mention_limit || mentions_only)
+    prefs.allows(row, description, is_blocked)
 }
 
 fn clear_owner_pin(rows: &mut [Comment], id: Id, pin: bool) {
@@ -1314,27 +1302,6 @@ fn append_page_items(current: &mut Page, incoming: Page) -> Pagination {
 fn scroll_to(anchor: &Anchor, window: &mut Window, cx: &mut App) {
     anchor.scroll_to(window, cx);
     window.on_next_frame(|window, _| window.refresh());
-}
-
-fn guest_visible(
-    api: &Application,
-    subject: Subject,
-    anchor: CommentAnchor,
-) -> Result<bool, RequestError> {
-    let Some(root) = anchor.root.filter(|root| *root != anchor.id) else {
-        return api.comments().comment_at(subject, anchor.id, None).map(|_| true);
-    };
-    let mut page = NonZeroU32::MIN;
-    loop {
-        let replies = api.comments().replies(subject, root, page, None)?;
-        if replies.items.iter().any(|row| row.id == anchor.id) {
-            return Ok(true);
-        }
-        let Some(next) = replies.next.filter(|next| *next > page) else {
-            return Ok(false);
-        };
-        page = next;
-    }
 }
 
 #[cfg(test)]

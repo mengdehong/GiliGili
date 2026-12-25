@@ -198,7 +198,7 @@ struct HotRoomList {
 #[serde(tag = "card_type")]
 enum HotItem {
     #[serde(rename = "small_card_v1")]
-    Room { card_data: HotCard },
+    Room { card_data: Box<HotCard> },
     #[serde(other)]
     Other,
 }
@@ -237,6 +237,8 @@ fn subarea_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<NonZeroU32, 
 
 #[derive(Deserialize)]
 struct Room {
+    #[serde(default)]
+    uid: serde_json::Value,
     id: Option<u64>,
     roomid: Option<u64>,
     title: Option<String>,
@@ -260,6 +262,11 @@ impl Room {
                 .title
                 .filter(|title| !title.trim().is_empty())
                 .unwrap_or_else(|| format!("直播间 {room}")),
+            streamer_id: self
+                .uid
+                .as_u64()
+                .and_then(NonZeroU64::new)
+                .or_else(|| self.uid.as_str()?.parse().ok()),
             streamer: self.uname.filter(|name| !name.trim().is_empty()),
             area: self.area_name.filter(|area| !area.trim().is_empty()),
             cover: self
@@ -277,6 +284,23 @@ impl Room {
 mod tests {
     use super::*;
     use app_core::accounts::{Account, Cookies, LoginMethod};
+
+    #[test]
+    fn streamers_are_identified_only_by_valid_user_ids() {
+        for (uid, id) in [
+            (serde_json::json!(42), Some(42)),
+            (serde_json::json!("43"), Some(43)),
+            (serde_json::json!(0), None),
+            (serde_json::json!(null), None),
+            (serde_json::json!("bad"), None),
+        ] {
+            let room: Room = serde_json::from_value(serde_json::json!({
+                "uid": uid, "roomid": 8, "uname": "示例"
+            }))
+            .unwrap();
+            assert_eq!(room.into_card().unwrap().streamer_id.map(NonZeroU64::get), id);
+        }
+    }
 
     #[test]
     fn live_hot_selects_app_cookie_or_guest_credentials() {
