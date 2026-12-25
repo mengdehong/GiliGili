@@ -1,3 +1,5 @@
+mod rows;
+
 use std::{
     io,
     time::{Duration, Instant},
@@ -73,13 +75,17 @@ pub(super) async fn run(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext)
         let area = scroll.bounds();
         click(point(area.right() - px(32.), area.top() - px(16.)), cx)?;
         snapshot::settle(cx).await?;
-        main.update_in(cx, |main, window, cx| {
+        let full = main.read_with(cx, |main, _| {
             if !matches!(main.history.current(), Route::List(Page::Mine(MineTab::Library(active)), _) if *active == page) {
                 return Err(io::Error::other(format!("{name} 查看全部未打开目标列表")));
             }
-            main.travel(-1, window, cx);
-            Ok(())
+            match main.current_page().map(|page| &page.content) {
+                Some(PageContent::Library { view, .. }) => Ok(view.clone()),
+                _ => Err(io::Error::other("没有找到完整媒体列表")),
+            }
         })??;
+        rows::verify(&full, name, cx).await?;
+        main.update_in(cx, |main, window, cx| main.travel(-1, window, cx))?;
         let restored = compare(&main, list, &format!("{name}-back"), cx).await?;
         if main.read_with(cx, |main, _| main.history.current_visit_id())? != visit
             || preview_scroll(&main, list, cx)?.offset() != offset
@@ -145,7 +151,7 @@ async fn capture(
 ) -> Result<snapshot::Layout<Item>> {
     wait_for_previews(main, cx).await?;
     main.update_in(cx, |_, window, cx| {
-        Grid::begin(reference, cx);
+        Grid::begin_regions(reference, cx);
         window.refresh();
         cx.notify();
     })?;

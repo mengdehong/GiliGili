@@ -29,9 +29,10 @@ use ui_kit::{
     ui::{
         self,
         browse::CONTROL_HEIGHT,
+        grid::Region,
         page::{
             MediaRail, banner_button_colors, banner_metric, icon_button, library_search,
-            list_playback_button, more_button, segmented_filter, thumbnail, underline_tab,
+            list_playback_button, media_card, more_button, segmented_filter, thumbnail, underline_tab,
             underline_tabs,
         },
     },
@@ -39,8 +40,8 @@ use ui_kit::{
 
 use ui_core::space::upload_sections;
 use super::{
-    AccountSection, FeedTab, Content, Mode, Panel, PlaylistPreparation, SpaceEvent, SpaceSubpage,
-    SpaceView, grid, search_label,
+    AccountSection, CardKey, FeedTab, Content, Mode, Panel, PlaylistPreparation, SpaceEvent,
+    SpaceSubpage, SpaceView, grid, search_label,
 };
 
 const AVATAR_SIZE: f32 = 56.;
@@ -99,7 +100,7 @@ impl Render for SpaceView {
 }
 
 impl SpaceView {
-    fn profile_page(&self, profile: &grid::DisplayProfile, window: &Window, cx: &Context<Self>) -> Div {
+    fn profile_page(&self, profile: &Profile, window: &Window, cx: &Context<Self>) -> Div {
         if self.mode == Mode::Mine
             && let Panel::Content(content) = &self.panel
             && content.tab == SpaceTab::Home
@@ -700,7 +701,8 @@ impl SpaceView {
         if page.items.is_empty() {
             return (header, Some(div().child(section.child(self.muted("暂无内容")))));
         }
-        let section = section.child(rail.items(cx, move |view, index, width, cx| {
+        let region = Region::new(("space-reactions", kind as usize), cx);
+        let section = section.child(rail.region_items(region, cx, move |view, index, width, cx| {
             let Load::Ready(profile) = &view.profile else {
                 return None;
             };
@@ -715,19 +717,20 @@ impl SpaceView {
             );
             #[cfg(feature = "playback-test")]
             let cover = match &item.target {
-                ItemTarget::Link(link @ LinkTarget::Video(_)) => ui_kit::gallery::probe::Grid::track(
-                    cover,
-                    link,
-                    Some(profile.uid),
-                    view.palette.has_wallpaper(),
-                    false,
-                    item.mounted(cx),
-                    cx,
-                ),
+                ItemTarget::Link(link @ LinkTarget::Video(_)) => {
+                    ui_kit::gallery::probe::Grid::track_region(
+                        cover,
+                        link,
+                        Some(profile.uid),
+                        view.palette.has_wallpaper(),
+                        false,
+                        cx,
+                    )
+                }
                 _ => cover,
             };
-            let card =
-                item.rail_card(("recent", index), grid::rail_labels, cover, width, view.palette, cx);
+            let (title, subtitle) = grid::rail_labels(item);
+            let card = media_card(("recent", index), title, subtitle, cover, width, view.palette);
             let ItemTarget::Link(link) = &item.target else {
                 return Some(card.into_any_element());
             };
@@ -737,8 +740,7 @@ impl SpaceView {
             let card = card
                 .role(gpui_kit::accesskit::Role::Link)
                 .aria_label(item.title.clone())
-                .focusable()
-                .tab_stop(true)
+                .track_focus(&view.card_focus.handle((kind, CardKey::Reaction(link.clone())), cx))
                 .cursor_pointer()
                 .hover(move |card| card.text_color(rgb(palette.accent)))
                 .focus_visible(move |card| card.bg(palette.hover_fill()))
@@ -758,13 +760,7 @@ impl SpaceView {
         (header, Some(div().child(section)))
     }
 
-    fn home(
-        &self,
-        profile: &grid::DisplayProfile,
-        own: bool,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn home(&self, profile: &Profile, own: bool, window: &Window, cx: &Context<Self>) -> Div {
         div()
             .flex()
             .flex_col()
@@ -1129,7 +1125,7 @@ impl SpaceView {
         &self,
         tab: SpaceTab,
         kind: ContentKind,
-        items: &[grid::Item],
+        items: &[ContentItem],
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
@@ -1152,208 +1148,192 @@ impl SpaceView {
         let background = ui::wallpaper::card_backgrounds(self.palette);
         let hover = self.palette.hover_fill();
         let border = rgb(self.palette.input);
-        div().child(
-            grid.container()
-                .id(("space-items", kind as usize))
-                .gap_y(
-                    if matches!(
-                        kind,
-                        ContentKind::AllUploads | ContentKind::Videos | ContentKind::ChargingVideos
-                    ) || recent
-                    {
-                        window.pixel_snap(px(tile.row_gap()))
-                    } else {
-                        px(grid.gap)
-                    },
+        let row_gap = if matches!(
+            kind,
+            ContentKind::AllUploads | ContentKind::Videos | ContentKind::ChargingVideos
+        ) || recent
+        {
+            window.pixel_snap(px(tile.row_gap()))
+        } else {
+            px(grid.gap)
+        };
+        let region = items
+            .iter()
+            .any(|item| grid::video_labels(tab, kind, recent, item).is_some());
+        let cards = items.iter().enumerate().map(|(index, item)| {
+            let target = item.target.clone();
+            let labels = grid::video_labels(tab, kind, recent, item);
+            let title = item.title.clone();
+            let clickable = !matches!(target, ItemTarget::None);
+            let collection = matches!(target, ItemTarget::Collection(_));
+            let share = share_card(kind, item);
+            let creator = match (kind, &self.profile) {
+                (
+                    ContentKind::AllUploads | ContentKind::Videos | ContentKind::ChargingVideos,
+                    Load::Ready(profile),
+                ) => VideoCreator::known(Some(profile.uid), &profile.name),
+                _ => None,
+            };
+            let video = match &target {
+                ItemTarget::Link(link) => {
+                    VideoCardMenu::from_link(link, &title, item.image.as_deref(), creator)
+                }
+                _ => None,
+            };
+            let page_menu = match &target {
+                ItemTarget::Link(link_target @ (LinkTarget::Page(url) | LinkTarget::Short(url))) => {
+                    let link = url.to_string();
+                    Some(
+                        CardMenu::new(None, move |mut menu, _, _| {
+                            if let Some(share) = &share {
+                                menu =
+                                    menu.menu("分享至站内私信", Box::new(ShareMessage(share.clone())));
+                            }
+                            menu.item(ui::feedback::copy_text_item("复制链接", link.clone()))
+                        })
+                        .with_target(Some(link_target)),
+                    )
+                }
+                _ => None,
+            };
+            let label = if tab == SpaceTab::Uploads {
+                ui_dynamics::upload_title(&title, emotes, self.palette)
+            } else {
+                title.clone().into_any_element()
+            };
+            let content = div();
+            #[cfg(feature = "playback-test")]
+            let content = match &target {
+                ItemTarget::Link(link @ LinkTarget::Video(_)) if labels.is_some() => {
+                    ui_kit::gallery::probe::Grid::track_region(
+                        content,
+                        link,
+                        Some(self.link.uid),
+                        self.palette.has_wallpaper(),
+                        false,
+                        cx,
+                    )
+                }
+                _ => content,
+            };
+            let content = content
+                .id(("space-item-content", index))
+                .text_color(rgb(self.palette.ink))
+                .when(clickable, |card| {
+                    let card = match &target {
+                        ItemTarget::Link(link) if region => card.track_focus(
+                            &self.card_focus.handle((kind, CardKey::Link(link.clone())), cx),
+                        ),
+                        ItemTarget::Collection(id) if region => card
+                            .track_focus(&self.card_focus.handle((kind, CardKey::Collection(*id)), cx)),
+                        _ => card.focusable().tab_stop(true),
+                    };
+                    card.cursor_pointer()
+                        .hover(move |card| card.text_color(rgb(accent)))
+                        .focus_visible(move |card| card.text_color(rgb(accent)))
+                        .on_click(cx.listener(move |view, event, window, cx| match &target {
+                            ItemTarget::Link(target) => {
+                                if !ui_kit::gallery::WindowOpener::click_target(
+                                    target, event, window, cx,
+                                ) {
+                                    cx.emit(SpaceEvent::Content(target.clone()))
+                                }
+                            }
+                            ItemTarget::Collection(id) => {
+                                view.select_collection(tab, kind, *id, &title, cx)
+                            }
+                            ItemTarget::None => {}
+                        }))
+                });
+            if let Some((_, author)) = labels {
+                let metadata = item.video_metadata.as_ref();
+                let cover = tile.cover(item.image.as_deref(), None, metadata.and_then(|m| m.duration));
+                let later = video.as_ref().map(|video| video.later(cx).overlay(tile.scale));
+                let menu = video.map(VideoCardMenu::menu).or(page_menu);
+                let details = tile.video_metadata_at(
+                    self.palette,
+                    author.to_owned(),
+                    metadata.and_then(|m| m.views),
+                    metadata.and_then(|m| m.published_at).map(|date| (date, now)),
+                    menu.as_ref(),
+                );
+                let card = tile
+                    .card(content, self.palette, background(), cover, label, details)
+                    .children(later);
+                return match menu {
+                    Some(menu) => menu.bind(card),
+                    None => card.into_any_element(),
+                };
+            }
+            let cover = if kind == ContentKind::Favorites {
+                Some(
+                    div()
+                        .w_full()
+                        .h(cover_height)
+                        .child(ui::collection_cover(item.image.as_ref(), self.palette)),
                 )
-                .children(items.iter().enumerate().map(|(index, item)| {
-                    #[cfg(feature = "nsh")]
-                    let presentation = item.grid_card(cx);
-                    let item = &item.card;
-                    let target = item.target.clone();
-                    let (title, author) = (item.title.as_str(), grid::creator(item, recent));
-                    #[cfg(feature = "nsh")]
-                    let (title, author) = presentation.map_or((title, author), |card| {
-                        (card.title.text.as_str(), card.owner.text.as_str())
-                    });
-                    let title = title.to_owned();
-                    let clickable = !matches!(target, ItemTarget::None);
-                    let collection = matches!(target, ItemTarget::Collection(_));
-                    let share = share_card(kind, item);
-                    let creator = match (kind, &self.profile) {
-                        (
-                            ContentKind::AllUploads | ContentKind::Videos | ContentKind::ChargingVideos,
-                            Load::Ready(profile),
-                        ) => VideoCreator::known(Some(profile.uid), &profile.name),
-                        _ => None,
-                    };
-                    let video = match &target {
-                        ItemTarget::Link(link) => {
-                            VideoCardMenu::from_link(link, &title, item.image.as_deref(), creator)
-                        }
-                        _ => None,
-                    };
-                    let upload_video = grid::upload_video(tab, kind, item);
-                    let page_menu = match &target {
-                        ItemTarget::Link(
-                            link_target @ (LinkTarget::Page(url) | LinkTarget::Short(url)),
-                        ) => {
-                            let link = url.to_string();
-                            Some(
-                                CardMenu::new(None, move |mut menu, _, _| {
-                                    if let Some(share) = &share {
-                                        menu = menu.menu(
-                                            "分享至站内私信",
-                                            Box::new(ShareMessage(share.clone())),
-                                        );
-                                    }
-                                    menu.item(ui::feedback::copy_text_item("复制链接", link.clone()))
-                                })
-                                .with_target(Some(link_target)),
-                            )
-                        }
-                        _ => None,
-                    };
-                    let label = if tab == SpaceTab::Uploads {
-                        ui_dynamics::upload_title(&title, emotes, self.palette)
-                    } else {
-                        title.clone().into_any_element()
-                    };
-                    let content = div();
-                    #[cfg(feature = "playback-test")]
-                    let content = match &target {
-                        ItemTarget::Link(link @ LinkTarget::Video(_)) if upload_video || recent => {
-                            ui_kit::gallery::probe::Grid::track(
-                                content,
-                                link,
-                                Some(self.link.uid),
-                                self.palette.has_wallpaper(),
-                                false,
-                                #[cfg(feature = "nsh")]
-                                presentation.is_some(),
-                                #[cfg(not(feature = "nsh"))]
-                                false,
-                                cx,
-                            )
-                        }
-                        _ => content,
-                    };
-                    let content = content
-                        .id(("space-item-content", index))
-                        .text_color(rgb(self.palette.ink))
-                        .when(clickable, |card| {
-                            card.focusable()
-                                .tab_stop(true)
-                                .cursor_pointer()
-                                .hover(move |card| card.text_color(rgb(accent)))
-                                .focus_visible(move |card| card.text_color(rgb(accent)))
-                                .on_click(cx.listener(move |view, event, window, cx| match &target {
-                                    ItemTarget::Link(target) => {
-                                        if !ui_kit::gallery::WindowOpener::click_target(
-                                            target, event, window, cx,
-                                        ) {
-                                            cx.emit(SpaceEvent::Content(target.clone()))
-                                        }
-                                    }
-                                    ItemTarget::Collection(id) => {
-                                        view.select_collection(tab, kind, *id, &title, cx)
-                                    }
-                                    ItemTarget::None => {}
-                                }))
-                        });
-                    if upload_video || recent {
-                        #[cfg(feature = "nsh")]
-                        let tile = presentation
-                            .map_or(tile, |card| tile.with_grid_style(card, self.layout.scale, window));
-                        let metadata = item.video_metadata.as_ref();
-                        let cover =
-                            tile.cover(item.image.as_deref(), None, metadata.and_then(|m| m.duration));
-                        let later = video.as_ref().map(|video| video.later(cx).overlay(tile.scale));
-                        let menu = video.map(VideoCardMenu::menu).or(page_menu);
-                        let details = tile.video_metadata_at(
-                            self.palette,
-                            author.to_owned(),
-                            metadata.and_then(|m| m.views),
-                            metadata.and_then(|m| m.published_at).map(|date| (date, now)),
-                            menu.as_ref(),
-                        );
-                        let card = tile
-                            .card(content, self.palette, background(), cover, label, details)
-                            .children(later);
-                        return match menu {
-                            Some(menu) => menu.bind(card),
-                            None => card.into_any_element(),
-                        };
-                    }
-                    let cover = if kind == ContentKind::Favorites {
-                        Some(
-                            div()
-                                .w_full()
-                                .h(cover_height)
-                                .child(ui::collection_cover(item.image.as_ref(), self.palette)),
-                        )
-                    } else {
-                        item.image.as_ref().map(|image| {
-                            div()
-                                .w_full()
-                                .h(cover_height)
-                                .child(ui::cover(Some(image), ObjectFit::Cover))
-                        })
-                    };
-                    let content = content.children(cover).child(
+            } else {
+                item.image.as_ref().map(|image| {
+                    div()
+                        .w_full()
+                        .h(cover_height)
+                        .child(ui::cover(Some(image), ObjectFit::Cover))
+                })
+            };
+            let content = content.children(cover).child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_3()
+                    .when(tab == SpaceTab::Uploads, |body| body.p_2())
+                    .when(video.is_some() || page_menu.is_some(), |body| body.pr(ui::rem(24.)))
+                    .child(
                         div()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .p_3()
-                            .when(tab == SpaceTab::Uploads, |body| body.p_2())
-                            .when(video.is_some() || page_menu.is_some(), |body| body.pr(ui::rem(24.)))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .line_clamp(2)
-                                    .child(label),
-                            )
-                            .when(!item.description.is_empty(), |body| {
-                                body.child(self.muted(item.description.clone()).line_clamp(3))
-                            }),
-                    );
-                    let content = if let Some(video) = video {
-                        video.attach(content, self.layout.scale, cx)
-                    } else if let Some(menu) = page_menu {
-                        menu.attach(content)
-                    } else {
-                        content.into_any_element()
-                    };
-                    let colors = if tab == SpaceTab::Uploads {
-                        Some(self.palette.card_colors())
-                    } else {
-                        None
-                    };
-                    let hover =
-                        colors.map_or(hover.into(), |(_, hover)| self.palette.card_material(hover));
-                    self.card()
-                        .id(("space-item", index))
-                        .when_some(colors, |card, (fill, _)| {
-                            card.bg(self.palette.card_material(fill))
-                                .border_color(self.palette.card_edge(fill))
-                        })
-                        .min_w_0()
-                        .overflow_hidden()
-                        .when(collection, |card| {
-                            card.bg(
-                                rgb(self.palette.chrome).opacity(0.5 * self.palette.interface_alpha())
-                            )
-                        })
-                        .when(clickable, |card| {
-                            card.hover(move |card| card.bg(hover).border_color(border))
-                        })
-                        .child(content)
-                        .into_any_element()
-                })),
-        )
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .line_clamp(2)
+                            .child(label),
+                    )
+                    .when(!item.description.is_empty(), |body| {
+                        body.child(self.muted(item.description.clone()).line_clamp(3))
+                    }),
+            );
+            let content = if let Some(video) = video {
+                video.attach(content, self.layout.scale, cx)
+            } else if let Some(menu) = page_menu {
+                menu.attach(content)
+            } else {
+                content.into_any_element()
+            };
+            let colors = if tab == SpaceTab::Uploads {
+                Some(self.palette.card_colors())
+            } else {
+                None
+            };
+            let hover = colors.map_or(hover.into(), |(_, hover)| self.palette.card_material(hover));
+            self.card()
+                .id(("space-item", index))
+                .when_some(colors, |card, (fill, _)| {
+                    card.bg(self.palette.card_material(fill))
+                        .border_color(self.palette.card_edge(fill))
+                })
+                .min_w_0()
+                .overflow_hidden()
+                .when(collection, |card| {
+                    card.bg(rgb(self.palette.chrome).opacity(0.5 * self.palette.interface_alpha()))
+                })
+                .when(clickable, |card| card.hover(move |card| card.bg(hover).border_color(border)))
+                .child(content)
+                .into_any_element()
+        });
+        let id = ("space-items", kind as usize);
+        if region {
+            div().child(grid.region(Region::new(id, cx), row_gap, cards))
+        } else {
+            div().child(grid.container().id(id).gap_y(row_gap).children(cards))
+        }
     }
 
     fn medal_panel(&self, medals: &Read<Vec<Medal>>, cx: &Context<Self>) -> Div {

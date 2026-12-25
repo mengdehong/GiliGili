@@ -262,17 +262,14 @@ struct MainView {
 
 impl MainView {
     fn prepare(
-        session: Option<startup::PreparedSession>,
+        mut session: Option<navigation::Session>,
         accounts: Result<account_view::SavedAccounts, String>,
         cx: &gpui_kit::App,
     ) -> WindowStartup {
         let settings = &cx.global::<CurrentSettings>().0;
         let home_tab = settings.navigation.first_home_tab();
         let home_feeds = HomeFeeds::new(accounts.as_ref().ok(), cx);
-        let (session, home) = match session {
-            Some(prepared) => (Some(prepared.session), prepared.home),
-            None => (None, None),
-        };
+        let home = session.as_mut().and_then(|session| session.home.take());
         let page = session
             .as_ref()
             .map(navigation::Session::page)

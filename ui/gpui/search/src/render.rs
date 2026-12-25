@@ -479,7 +479,6 @@ impl SearchView {
         video: &SearchVideo,
         tile: VideoTile,
         background: Div,
-        #[cfg(feature = "nsh")] presentation: Option<&ui::nsh::GridCard>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let ResultCard { index, item, keyword, ref focus, selected } = result;
@@ -491,23 +490,16 @@ impl SearchView {
             .map(|video| video.later(cx).overlay(tile.scale).selected(selected));
         let menu = menu.map(VideoCardMenu::menu);
         let (title, author) = (item.title.as_str(), video.author.as_deref().unwrap_or_default());
-        #[cfg(feature = "nsh")]
-        let (title, author) = presentation
-            .map_or((title, author), |card| (card.title.text.as_str(), card.owner.text.as_str()));
         let metadata =
             tile.video_metadata(palette, author.to_owned(), video.views, video.published, menu.as_ref());
         let element = div();
         #[cfg(feature = "playback-test")]
-        let element = ui_kit::gallery::probe::Grid::track(
+        let element = ui_kit::gallery::probe::Grid::track_region(
             element,
             &item.target,
             item.uid,
             palette.has_wallpaper(),
             selected,
-            #[cfg(feature = "nsh")]
-            presentation.is_some(),
-            #[cfg(not(feature = "nsh"))]
-            false,
             cx,
         );
         let card = tile

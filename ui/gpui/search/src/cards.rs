@@ -13,7 +13,7 @@ use ui_kit::{
     gallery::{CardMenu, CardOverlay, SeasonAction, VideoTile},
     ui::{
         self,
-        grid::{CardGrid, selection_outline},
+        grid::{CardGrid, Region, selection_outline},
         page::{MediaRail, section_more_link},
         theme::StatusColor,
     },
@@ -282,11 +282,6 @@ impl SearchView {
         let scale = ui::scale(window);
         let positions = videos.into_iter().map(|(index, _)| index).collect::<Vec<_>>();
         let tile = VideoTile::feed(grid.width, scale, window);
-        #[cfg(feature = "nsh")]
-        let tile = positions
-            .first()
-            .and_then(|index| results.ready.items[*index].grid_card(cx))
-            .map_or(tile, |card| tile.with_grid_style(card, scale, window));
         let gap = window.pixel_snap(px(tile.row_gap()));
         let height = tile.height_without_title() + tile.title_line * tile.title_lines as f32;
         let owner = cx.weak_entity();
@@ -315,7 +310,8 @@ impl SearchView {
                         cx,
                     );
                     let background = ui::wallpaper::card_backgrounds(view.palette);
-                    rows.render(|position| {
+                    let region = Region::new(("search-videos", first), cx);
+                    rows.render_region(region, |position, _| {
                         let index = positions[position];
                         let item = &items[index];
                         let Some(video) = item.video() else {
@@ -328,15 +324,7 @@ impl SearchView {
                             focus: interactive.then(|| keys.borrow_mut().card_focus(&index, cx)),
                             selected: active == Some(index),
                         };
-                        view.video_result(
-                            result,
-                            video,
-                            tile,
-                            background(),
-                            #[cfg(feature = "nsh")]
-                            item.grid_card(cx),
-                            cx,
-                        )
+                        view.video_result(result, video, tile, background(), cx)
                     })
                 })
                 .unwrap_or_default()

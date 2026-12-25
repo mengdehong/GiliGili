@@ -247,13 +247,13 @@ async fn capture(
     cx: &mut AsyncWindowContext,
 ) -> Result<snapshot::Layout<Item>> {
     main.update_in(cx, |_, _, cx| {
-        Grid::begin(reference, cx);
+        Grid::begin_regions(reference, cx);
         cx.notify();
     })?;
     let start = Instant::now();
     loop {
         frame(cx).await?;
-        if let Some((area, items, wrong)) = main.update_in(cx, |main, _, cx| {
+        if let Some((area, items, wrong, regions, limit)) = main.update_in(cx, |main, _, cx| {
             let Route::List(Page::Home(tab), page) = main.history.current() else {
                 return None;
             };
@@ -263,8 +263,17 @@ async fn capture(
                 return None;
             }
             let area = page.scroll.bounds();
-            Grid::take(cx).map(|(items, wrong)| (area, items, wrong))
+            let regions = Grid::region_count(cx);
+            let limit =
+                1 + usize::from(*tab == HomeTab::Recommend && main.settings.feed.keep_on_refresh);
+            Grid::take(cx).map(|(items, wrong)| (area, items, wrong, regions, limit))
         })? {
+            if (reference && regions != 0) || (!reference && !(1..=limit).contains(&regions)) {
+                return Err(io::Error::other(format!(
+                    "首页网格 AppView 数量错误，实测 {regions}，基准模式 {reference}"
+                ))
+                .into());
+            }
             if wrong {
                 return Err(io::Error::other(if reference {
                     "首页未渲染旧版卡片"

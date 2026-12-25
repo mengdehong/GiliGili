@@ -35,6 +35,7 @@ use crate::{
     navigation::{Library, MineTab, Page, Subpage},
     ui::{
         self, ConfirmAction, Palette,
+        grid::{CardFocus, CardGrid, Region},
         page::{self, MediaLayout},
     },
 };
@@ -251,34 +252,24 @@ impl OfflineTab {
 #[derive(Default)]
 pub(super) struct OfflinePreview {
     pub(super) scroll: ScrollHandle,
-    items: RefCell<Option<Rc<OfflineItems>>>,
-}
-
-struct OfflineItems {
-    indices: Vec<usize>,
-    #[cfg(feature = "nsh")]
-    captions: ui::nsh::RailCache,
+    indices: RefCell<Option<Rc<[usize]>>>,
+    card_focus: CardFocus<Key>,
 }
 
 impl OfflinePreview {
     pub(super) fn invalidate(&self) {
-        self.items.borrow_mut().take();
+        self.indices.borrow_mut().take();
     }
 
-    fn items(&self, entries: &[Entry]) -> Rc<OfflineItems> {
-        self.items
+    fn indices(&self, entries: &[Entry]) -> Rc<[usize]> {
+        self.indices
             .borrow_mut()
             .get_or_insert_with(|| {
-                let indices = entries
+                entries
                     .iter()
                     .enumerate()
                     .filter_map(|(index, entry)| OfflineTab::Cached.includes(entry).then_some(index))
-                    .collect();
-                Rc::new(OfflineItems {
-                    indices,
-                    #[cfg(feature = "nsh")]
-                    captions: Default::default(),
-                })
+                    .collect()
             })
             .clone()
     }
@@ -324,8 +315,8 @@ impl MainView {
         let downloads = downloads::global(cx);
         let queue = downloads.read(cx);
         let entries = queue.entries();
-        let items = preview.items(entries.unwrap_or_default());
-        let count = items.indices.len();
+        let indices = preview.indices(entries.unwrap_or_default());
+        let count = indices.len();
         let rail = page::MediaRail::new(width, &self.settings, &preview.scroll, count);
         let more = Button::new("manage-downloads").label("下载管理").on_click(cx.listener(
             |view, _, window, cx| {
@@ -356,10 +347,10 @@ impl MainView {
         let app = crate::application(cx);
         let scale = self.settings.scale();
         let compact = count <= 2 && width / scale >= 640.;
-        let card_width = (width - rail.gap()) / 2.;
+        let card_focus = preview.card_focus.clone();
         let render = move |view: &Self, index: usize, width: f32, cx: &Context<Self>| {
             let queue = downloads.read(cx);
-            let entry = queue.entries().ok()?.get(*items.indices.get(index)?)?;
+            let entry = queue.entries().ok()?.get(*indices.get(index)?)?;
             let key = entry.key();
             let (duration, progress) = cache_progress(entry);
             let cover = page::thumbnail(
@@ -378,26 +369,20 @@ impl MainView {
                 "文件不可用".into()
             };
             let title = episode_title(entry);
-            let item = ui_kit::gallery::GridItem {
-                card: entry,
-                #[cfg(feature = "nsh")]
-                tile: items.captions.get(index, title, &subtitle, compact),
-            };
             #[cfg(feature = "playback-test")]
-            let cover = ui_kit::gallery::probe::Grid::track(
+            let cover = ui_kit::gallery::probe::Grid::track_region(
                 cover,
                 &(key.clone(), progress, available),
                 None,
                 palette.has_wallpaper(),
                 false,
-                item.mounted(cx),
                 cx,
             );
             let card = if compact {
-                let metrics = ui::MediaRow::new(card_width / scale, scale);
+                let metrics = ui::MediaRow::new(width / scale, scale);
                 div()
                     .id(("offline", index))
-                    .w(px(card_width))
+                    .w(px(width))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -407,24 +392,31 @@ impl MainView {
                     .p_2()
                     .child(metrics.thumbnail(cover))
                     .pr(ui::rem(72.))
-                    .child(item.compact_rail_caption(title, subtitle, palette, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(palette.title_weight())
+                                    .line_clamp(2)
+                                    .child(title.to_owned()),
+                            )
+                            .child(ui::caption(palette).text_xs().truncate().child(subtitle)),
+                    )
             } else {
-                item.rail_card(
-                    ("offline", index),
-                    |_| (title.to_owned(), subtitle),
-                    cover,
-                    width,
-                    palette,
-                    cx,
-                )
+                page::media_card(("offline", index), title, subtitle, cover, width, palette)
             };
             let (menu, actions) = view.cached_controls(entry, media, None, queue.refreshing(), cx);
             let card = actions.attach(card, palette);
             Some(menu.attach(card.when(available, |card| {
                 card.role(Role::Link)
                     .aria_label(title.to_owned())
-                    .focusable()
-                    .tab_stop(true)
+                    .track_focus(&card_focus.handle(key.clone(), cx))
                     .cursor_pointer()
                     .hover(move |card| card.text_color(rgb(palette.accent)))
                     .focus_visible(move |card| card.bg(palette.hover_fill()))
@@ -449,10 +441,16 @@ impl MainView {
                     }))
             })))
         };
+        let region = Region::new(("offline-preview", cx.entity_id()), cx);
         if compact {
-            section.child(rail.row((0..count).filter_map(|index| render(self, index, card_width, cx))))
+            let grid = CardGrid::fit(width, rail.gap(), 2);
+            let cards = (0..count).filter_map(|index| render(self, index, grid.width, cx));
+            if region.is_reference() {
+                return section.child(rail.row(cards));
+            }
+            section.child(rail.row([region.rail(px(0.), grid.width, None, grid.gap, cards.collect())]))
         } else {
-            section.child(rail.items(cx, render))
+            section.child(rail.region_items(region, cx, render))
         }
     }
 

@@ -248,7 +248,7 @@ async fn capture(
     cx: &mut AsyncWindowContext,
 ) -> Result<snapshot::Layout<Item>> {
     space.update_in(cx, |_, _, cx| {
-        Grid::begin(reference, cx);
+        Grid::begin_regions(reference, cx);
         cx.set_global(Pager::default());
         cx.notify();
     })?;
@@ -256,17 +256,24 @@ async fn capture(
     loop {
         frame(cx).await?;
         if let Some((area, items, wrong, action)) = space.update_in(cx, |view, _, cx| {
+            let regions = Grid::region_count(cx);
             let (items, wrong) = Grid::take(cx)?;
             if view.refreshing() {
                 return None;
             }
+            let wrong = wrong
+                || match (reference, view.subpage(cx)) {
+                    (true, _) => regions != 0,
+                    (false, Some(SpaceSubpage::Home)) => regions == 0,
+                    (false, _) => regions != 1,
+                };
             Some((view.content_scroll()?.bounds(), items, wrong, cx.global::<Pager>().button))
         })? {
             if wrong {
                 return Err(io::Error::other(if reference {
                     "空间未渲染旧版视频卡片"
                 } else {
-                    "空间未渲染 NSH 视频卡片"
+                    "空间视频网格未按区域使用 NSH AppView"
                 })
                 .into());
             }

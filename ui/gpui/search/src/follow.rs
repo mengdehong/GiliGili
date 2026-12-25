@@ -86,7 +86,7 @@ impl SearchView {
             return;
         }
         let end = results.ready.items.len();
-        let targets = users.pending(results.ready.items.iter().map(|item| &item.card));
+        let targets = users.pending(results.ready.items.iter());
         if targets.is_empty() {
             users.checked = end;
             return;

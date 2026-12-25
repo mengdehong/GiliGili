@@ -142,7 +142,7 @@ async fn capture(
 ) -> Result<snapshot::Layout<Item>> {
     super::library::wait_for_previews(main, cx).await?;
     main.update_in(cx, |_, _, cx| {
-        Grid::begin(reference, cx);
+        Grid::begin_regions(reference, cx);
         cx.set_global(Probe::default());
         cx.notify();
     })?;
@@ -165,14 +165,16 @@ async fn capture(
             if main.mine_profile()?.read(cx).refreshing() {
                 return None;
             }
+            let regions = Grid::region_count(cx);
             let (items, wrong) = Grid::take(cx)?;
+            let wrong = wrong || regions != usize::from(!reference);
             Some((area, items, wrong, Some(activity.tabs)))
         })? {
             if wrong {
                 return Err(io::Error::other(if reference {
                     "未显示原有横向卡片"
                 } else {
-                    "未显示 NSH 横向卡片"
+                    "最近投币和点赞未使用单个 NSH AppView"
                 })
                 .into());
             }

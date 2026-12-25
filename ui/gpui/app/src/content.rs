@@ -5,7 +5,7 @@ mod feed;
 mod resize;
 mod video_card;
 
-pub(crate) use feed::{FeedPage, HomeFeed, HomeFeeds};
+pub(crate) use feed::{HomeFeed, HomeFeeds};
 pub(crate) use ui_kit::ui::grid::{
     BrowseCardLayout, CardGrid, GridSelection, TitleLayout, adjacent_category, selection_outline,
 };

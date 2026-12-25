@@ -28,15 +28,16 @@ use crate::{
     shortcuts::GridCommand,
     ui::{
         self, Palette,
+        grid::Region,
         reveal::CoverStyle,
         browse::{BrowseSections, StripPlacement, sub_tab, sub_tab_bar},
     },
 };
 
-use super::{AppendTrigger, CardFocus, Feed, FeedItem, LoadKind, Status, actions::Feedback};
+use super::{AppendTrigger, CardFocus, Feed, LoadKind, Status, actions::Feedback};
 
 struct FeedCard<'a> {
-    item: &'a FeedItem,
+    card: &'a Card,
     now: DateTime<Local>,
     background: Div,
     keyboard: &'a std::cell::RefCell<super::super::GridSelection<CardTarget>>,
@@ -252,10 +253,6 @@ impl MainView {
         if any {
             let scale = self.settings.scale();
             let card = VideoTile::feed(grid.width, scale, window);
-            #[cfg(feature = "nsh")]
-            let card = state.cards[indices[0]]
-                .grid_card(cx)
-                .map_or(card, |tile| card.with_grid_style(tile, scale, window));
             let columns = usize::from(grid.columns);
             let mut cache = state.titles.borrow_mut();
             let layout = TitleLayout::prepare(
@@ -328,7 +325,8 @@ impl MainView {
                                 cx,
                             );
                             let background = ui::wallpaper::card_backgrounds(palette);
-                            rows.render_with_height(|position, height| {
+                            let region = Region::new(("home-videos", first), cx);
+                            rows.render_region(region, |position, height| {
                                 let index = indices[position];
                                 let item = &state.cards[index];
                                 let cover = covers.render(position, item.cover.as_ref(), cx);
@@ -343,7 +341,7 @@ impl MainView {
                                     .clone();
                                 view.feed_card(
                                     FeedCard {
-                                        item,
+                                        card: item,
                                         now,
                                         background: background(),
                                         keyboard: &state.keyboard,
@@ -530,7 +528,7 @@ impl MainView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let FeedCard {
-            item,
+            card,
             now,
             background,
             keyboard,
@@ -542,12 +540,7 @@ impl MainView {
             title_height,
         } = input;
         let (width, scale) = (layout.width, layout.scale);
-        let card = &item.card;
         let (title, owner) = (&card.title, &card.owner);
-        #[cfg(feature = "nsh")]
-        let tile = item.grid_card(cx);
-        #[cfg(feature = "nsh")]
-        let (title, owner) = tile.map_or((title, owner), |tile| (&tile.title.text, &tile.owner.text));
         let target = card.target.clone();
         let (video, preview, later) = match &card.target {
             CardTarget::Video(id) => {
@@ -679,16 +672,12 @@ impl MainView {
             .child(cover);
         let element = div();
         #[cfg(feature = "playback-test")]
-        let element = ui_kit::gallery::probe::Grid::track(
+        let element = ui_kit::gallery::probe::Grid::track_region(
             element,
             &card.target,
             card.owner_id,
             palette.has_wallpaper(),
             selected,
-            #[cfg(feature = "nsh")]
-            tile.is_some(),
-            #[cfg(not(feature = "nsh"))]
-            false,
             cx,
         );
         let element = element

@@ -25,12 +25,13 @@ use ui_kit::{
     ui::{
         self, AuthGateEmptyState,
         browse::{CONTROL_HEIGHT, FilterBar},
+        grid::Region,
         page::*,
         settings::settings_switch,
     },
 };
 
-use super::{Append, Contents, Entry, LibraryEvent, LibraryList, LibraryView, actions::Change};
+use super::{Append, CardKey, Contents, LibraryEvent, LibraryList, LibraryView, actions::Change};
 
 #[derive(Default)]
 pub(super) struct HistoryGroups {
@@ -49,7 +50,7 @@ fn entry_title(item: &ListItem) -> std::borrow::Cow<'_, str> {
     }
 }
 
-pub(super) fn preview_labels(item: &ListItem) -> (String, String) {
+fn entry_subtitle(item: &ListItem) -> String {
     let mut subtitle = item.subtitle.clone();
     if let Some(progress) = progress_label(item.progress) {
         if !subtitle.is_empty() {
@@ -57,11 +58,15 @@ pub(super) fn preview_labels(item: &ListItem) -> (String, String) {
         }
         subtitle.push_str(&progress);
     }
-    (entry_title(item).into_owned(), subtitle)
+    subtitle
+}
+
+pub(super) fn preview_labels(item: &ListItem) -> (String, String) {
+    (entry_title(item).into_owned(), entry_subtitle(item))
 }
 
 impl HistoryGroups {
-    fn update(&mut self, items: &[Entry], today: chrono::NaiveDate) {
+    fn update(&mut self, items: &[ListItem], today: chrono::NaiveDate) {
         if self.day != Some(today) {
             *self = Self { day: Some(today), ..Default::default() };
         }
@@ -459,7 +464,8 @@ impl LibraryView {
                 },
             ));
         }
-        section.child(rail.items(cx, move |view, index, width, cx| {
+        let region = Region::new(("library-preview", cx.entity_id()), cx);
+        section.child(rail.region_items(region, cx, move |view, index, width, cx| {
             let item = view.entries()?.items.get(index)?;
             let cover = thumbnail(
                 ui::cover(item.cover.as_ref(), ObjectFit::Cover),
@@ -468,17 +474,16 @@ impl LibraryView {
                 view.palette,
             );
             #[cfg(feature = "playback-test")]
-            let cover = ui_kit::gallery::probe::Grid::track(
+            let cover = ui_kit::gallery::probe::Grid::track_region(
                 cover,
                 &(view.list, item.target.clone()?, item.progress),
                 item.owner_id,
                 view.palette.has_wallpaper(),
                 false,
-                item.mounted(cx),
                 cx,
             );
-            let content =
-                item.rail_card(("preview", index), preview_labels, cover, width, view.palette, cx);
+            let (title, subtitle) = preview_labels(item);
+            let content = media_card(("preview", index), title, subtitle, cover, width, view.palette);
             let content = view.entry_link(content, item, cx);
             let (menu, actions) = view.entry_controls(item, cx);
             let content = content.when_some(actions, |card, actions| actions.attach(card, view.palette));
@@ -535,7 +540,8 @@ impl LibraryView {
                 let later = matches!(self.list, LibraryList::WatchLater);
                 let (grid, height) = self.layout.row_grid_with_metadata(width, settings, later);
                 if later {
-                    return div().child(grid.items(
+                    return div().child(grid.region_items(
+                        Region::new(("watch-later", cx.entity_id()), cx),
                         entries.items.len(),
                         height,
                         cx,
@@ -567,7 +573,8 @@ impl LibraryView {
                                         .text_color(rgb(self.palette.muted))
                                         .child(labels[group]),
                                 )
-                                .child(grid.items(
+                                .child(grid.region_items(
+                                    Region::new(("history-group", group), cx),
                                     indices.len(),
                                     height,
                                     cx,
@@ -595,7 +602,6 @@ impl LibraryView {
         group: Option<usize>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let progress = progress_label(item.progress);
         let grid = self.layout == MediaLayout::Grid;
         let history = group.is_some();
         let viewed = item.viewed_at.map(|date| {
@@ -614,30 +620,7 @@ impl LibraryView {
             thumbnail(image, item.duration, item.progress, self.palette)
         };
         let (menu, actions) = self.entry_controls(item, cx);
-        let row = VideoRow::new(("library-entry", index), self.layout, metrics, self.palette)
-            .compact(history || !grid)
-            .menu(menu)
-            .actions(actions.map(|actions| {
-                if grid {
-                    actions
-                } else {
-                    actions.fade_on_hover(self.hovered == Some(index))
-                }
-            }));
-        let mut subtitle = item.subtitle.clone();
-        if !grid && let Some(progress) = &progress {
-            if !subtitle.is_empty() {
-                subtitle.push_str(" · ");
-            }
-            subtitle.push_str(progress);
-        }
         let title = entry_title(item);
-        let content = row.content(&title, &subtitle, Some(cover));
-        let content = if self.selection.is_some() {
-            content
-        } else {
-            self.entry_link(content, item, cx)
-        };
         let selection = self.selection.as_ref().zip(item.key.clone()).map(|(selection, key)| {
             RowSelection::new(
                 format!("选择 {title}"),
@@ -646,9 +629,32 @@ impl LibraryView {
                 cx.listener(move |view, &checked: &bool, _, cx| view.set_selected(&key, checked, cx)),
             )
         });
-        let metadata = if history && grid { None } else { viewed };
-        row.metadata(metadata.into_iter().chain(progress.filter(|_| !history && grid)))
+        let row = VideoRow::new(("library-entry", index), self.layout, metrics, self.palette)
+            .region()
+            .compact(history || !grid)
+            .menu(menu)
             .selection(selection)
+            .actions(actions.map(|actions| {
+                if grid {
+                    actions
+                } else {
+                    actions.fade_on_hover(self.hovered == Some(index))
+                }
+            }));
+        let subtitle = if grid {
+            &item.subtitle
+        } else {
+            &entry_subtitle(item)
+        };
+        let content = row.content(&title, subtitle, Some(cover));
+        let content = if self.selection.is_some() {
+            content
+        } else {
+            self.entry_link(content, item, cx)
+        };
+        let metadata = if history && grid { None } else { viewed };
+        let progress = (!history && grid).then(|| progress_label(item.progress)).flatten();
+        row.metadata(metadata.into_iter().chain(progress))
             .render(content)
             .when(!grid, |row| {
                 row.on_hover(cx.listener(move |view, &hovered, _, cx| {
@@ -693,29 +699,32 @@ impl LibraryView {
     fn entry_link(&self, content: Stateful<Div>, item: &ListItem, cx: &Context<Self>) -> Stateful<Div> {
         let accent = rgb(self.palette.accent);
         let hover = self.palette.hover_fill();
-        let action = item.target.clone().map(|target| LibraryEvent::Open {
-            target,
-            progress: item.progress,
-            play_now: false,
-        });
         let busy = self.actions.working();
-        content.when_some(action.filter(|_| !busy), |content, action| {
+        content.when_some(item.target.as_ref().filter(|_| !busy), |content, target| {
+            let key = item
+                .key
+                .clone()
+                .map(CardKey::Entry)
+                .unwrap_or_else(|| CardKey::Link(target.clone()));
+            let target = target.clone();
+            let progress = item.progress;
             content
                 .role(Role::Link)
                 .aria_label(entry_title(item).into_owned())
                 .cursor_pointer()
-                .focusable()
-                .tab_stop(true)
+                .track_focus(&self.card_focus.handle(key, cx))
                 .hover(move |content| content.text_color(accent))
                 .focus_visible(move |content| content.bg(hover).text_color(accent))
                 .on_click(cx.listener(move |view, event, window, cx| {
-                    if let LibraryEvent::Open { target, .. } = &action
-                        && view.selection.is_none()
-                        && ui_kit::gallery::WindowOpener::click_target(target, event, window, cx)
+                    if view.selection.is_none()
+                        && ui_kit::gallery::WindowOpener::click_target(&target, event, window, cx)
                     {
                         return;
                     }
-                    view.open_item(action.clone(), cx)
+                    view.open_item(
+                        LibraryEvent::Open { target: target.clone(), progress, play_now: false },
+                        cx,
+                    )
                 }))
         })
     }
@@ -1005,8 +1014,7 @@ mod tests {
             }),
             queueable: false,
         };
-        let items =
-            [item(Some(today)), item(None), item(today.pred_opt()), item(Some(today))].map(Entry::plain);
+        let items = [item(Some(today)), item(None), item(today.pred_opt()), item(Some(today))];
         let mut history = HistoryGroups::default();
         history.update(&items[..2], today);
         history.update(&items, today);

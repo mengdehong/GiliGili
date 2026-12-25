@@ -151,20 +151,27 @@ async fn capture(
     cx: &mut AsyncWindowContext,
 ) -> Result<snapshot::Layout<Item>> {
     search.update_in(cx, |_, _, cx| {
-        Grid::begin(reference, cx);
+        Grid::begin_regions(reference, cx);
         cx.notify();
     })?;
     let start = Instant::now();
     loop {
         frame(cx).await?;
-        if let Some((area, items, wrong)) = search.update_in(cx, |view, _, cx| {
+        if let Some((area, items, wrong, regions)) = search.update_in(cx, |view, _, cx| {
+            let regions = Grid::region_count(cx);
             let (items, wrong) = Grid::take(cx)?;
             let (query, count) = view.sampled_results()?;
             if query != QUERY || count == 0 {
                 return None;
             }
-            Some((view.results_scroll()?.bounds(), items, wrong))
+            Some((view.results_scroll()?.bounds(), items, wrong, regions))
         })? {
+            if !reference && regions != 1 {
+                return Err(io::Error::other(format!(
+                    "搜索视频网格应使用一个 AppView，实际为 {regions}"
+                ))
+                .into());
+            }
             if wrong {
                 return Err(io::Error::other(if reference {
                     "搜索未渲染旧版视频卡片"

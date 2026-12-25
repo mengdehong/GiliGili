@@ -208,14 +208,14 @@ async fn capture(
 ) -> Result<snapshot::Layout<Item>> {
     library::wait_for_previews(main, cx).await?;
     main.update_in(cx, |_, window, cx| {
-        Grid::begin(reference, cx);
+        Grid::begin_regions(reference, cx);
         window.refresh();
         cx.notify();
     })?;
     let start = Instant::now();
     loop {
         frame(cx).await?;
-        if let Some((area, items, wrong)) = main.update_in(cx, |main, _, cx| {
+        if let Some((area, items, wrong, regions)) = main.update_in(cx, |main, _, cx| {
             let page = main.current_page()?;
             let PageContent::Media(media) = &page.content else {
                 return None;
@@ -230,10 +230,14 @@ async fn capture(
             }
             let area = media.cached_scroll().bounds();
             let (items, wrong) = Grid::take(cx)?;
-            Some((area, items, wrong))
+            Some((area, items, wrong, Grid::region_count(cx)))
         })? {
-            if wrong {
-                return Err(io::Error::other("离线缓存卡片未使用指定的渲染路径").into());
+            if wrong || regions != usize::from(!reference) {
+                return Err(io::Error::other(format!(
+                    "离线缓存卡片未使用指定的渲染路径，预期 {} 个 AppView，实际 {regions} 个",
+                    usize::from(!reference)
+                ))
+                .into());
             }
             return Ok(snapshot::Layout { area, items, action: None });
         }
