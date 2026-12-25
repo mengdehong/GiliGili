@@ -110,57 +110,16 @@ impl RailStyle {
         [ink, muted]: [T; 2],
         details: Option<impl IntoElement>,
     ) -> View {
-        let title = self.title(title, ink);
-        view()
-            .role(AccessibilityRole::Button)
-            .flex_none()
-            .gap(px(self.gap))
-            .child(cover)
-            .child(title)
-            .child(
-                view()
-                    .flex_row()
-                    .gap(px(4.))
-                    .items_center()
-                    .child(self.subtitle(subtitle, muted).flex_1().min_w_0())
-                    .children(details),
-            )
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct GridStyle {
-    pub title_size: f32,
-    pub title_line: f32,
-    pub title_weight: u16,
-    pub title_gap: f32,
-    pub metadata_height: f32,
-}
-
-impl GridStyle {
-    pub fn tile(
-        self,
-        cover: impl IntoElement,
-        title: impl IntoReactive<SharedString>,
-        owner: impl IntoReactive<SharedString>,
-        details: impl IntoElement,
-    ) -> View {
-        let metadata = tile_metadata(px(0.), px(self.metadata_height), px(0.))
-            .child(tile_owner(owner, || 1., false, rgb(0)).flex_1().min_w_0())
-            .child(details);
-        video_tile().child(cover).child(
-            tile_caption(
-                title,
-                move || TitleMetrics {
-                    size: self.title_size,
-                    line_height: self.title_line,
-                    single_line: false,
-                },
-                FontWeight(self.title_weight),
-                rgb(0),
-                metadata,
-            )
-            .mt(px(self.title_gap)),
+        crate::MediaRail::tile(
+            self.gap,
+            cover,
+            self.title(title, ink),
+            view()
+                .flex_row()
+                .gap(px(4.))
+                .items_center()
+                .child(self.subtitle(subtitle, muted).flex_1().min_w_0())
+                .children(details),
         )
     }
 }

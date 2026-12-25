@@ -114,7 +114,7 @@ impl<'a> MediaRail<'a> {
         let width = self.width();
         let grid = CardGrid { width, ..self.grid };
         self.row([grid.horizontal_region_items(
-            region.into(),
+            Some(region.into().unwrap_or_else(|| Region::new("media-strip", cx))),
             self.count,
             self.height(),
             cx,
@@ -180,21 +180,52 @@ impl<'a> MediaRail<'a> {
     }
 
     pub fn heading(&self, title: impl IntoElement, actions: Div, more: Button) -> Div {
-        let actions = self.controls(actions);
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_1()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(
-                actions.child(
-                    more.ghost()
-                        .small()
-                        .child(Icon::new(IconName::ChevronRight).size(px(12. * self.scale))),
-                ),
-            )
+        let actions = self.controls(actions).child(
+            more.ghost()
+                .small()
+                .child(Icon::new(IconName::ChevronRight).size(px(12. * self.scale))),
+        );
+        div().w_full().child(crate::ui::browse::nsh_host::Surface {
+            id: "rail-heading".into(),
+            model: Heading::default(),
+            palette: super::Palette::DARK,
+            slots: vec![
+                div().font_weight(FontWeight::SEMIBOLD).child(title).into_any_element(),
+                actions.into_any_element(),
+            ],
+        })
+    }
+}
+
+#[derive(Default, PartialEq)]
+struct Heading([gpui::Size<gpui::Pixels>; 2]);
+
+impl crate::ui::browse::nsh_host::Widget for Heading {
+    fn measure_slots(
+        &mut self,
+        items: &mut [AnyElement],
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) {
+        let size = gpui::size(gpui::AvailableSpace::MaxContent, gpui::AvailableSpace::MaxContent);
+        for (i, (slot, item)) in self.0.iter_mut().zip(items).enumerate() {
+            *slot = window.with_element_namespace(("desktop-slot", i), |window| {
+                item.layout_as_root(size, window, cx)
+            });
+        }
+    }
+
+    fn render(&self) -> nsh_core::element::View {
+        use nsh_core::prelude::*;
+        use crate::ui::browse::nsh_host::{slot, desktop_scale};
+        let part = |i: usize| {
+            slot(i)
+                .w(px(self.0[i].width.into()))
+                .max_w_full()
+                .h(px(self.0[i].height.into()))
+                .flex_none()
+        };
+        ui_nsh_widgets::MediaRail::heading(part(0), part(1), 3.5 * desktop_scale())
     }
 }
 
@@ -219,94 +250,87 @@ impl TileTitle {
         width: f32,
         palette: super::Palette,
     ) -> Stateful<Div> {
+        if !self.projected() {
+            let model = super::video_row::MediaContent {
+                title: title.into(),
+                subtitle,
+                thumbnail: Some([width, width * 9. / 16.]),
+                menu: false,
+                layout: super::MediaLayout::Grid,
+                natural: false,
+                rail: true,
+                projected: false,
+                weight: palette.title_weight().0 as u16,
+                wallpaper: palette.has_wallpaper(),
+            };
+            return div().id(id).w(px(width)).flex_none().overflow_hidden().child(
+                crate::ui::browse::nsh_host::Surface {
+                    id: "rail-media".into(),
+                    model,
+                    palette,
+                    slots: vec![cover.into_any_element()],
+                },
+            );
+        }
         let (title, subtitle) = self.rail_labels(title.into(), subtitle, palette);
-        media_frame(id, cover, width)
-            .gap_1()
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(palette.title_weight())
-                    .truncate()
-                    .child(title),
-            )
-            .child(
-                crate::ui::caption(palette)
-                    .text_xs()
-                    .pr(crate::ui::rem(22.))
-                    .truncate()
-                    .child(subtitle),
-            )
+        let title = div()
+            .text_sm()
+            .font_weight(palette.title_weight())
+            .truncate()
+            .child(title);
+        let subtitle = crate::ui::caption(palette)
+            .text_xs()
+            .pr(crate::ui::rem(22.))
+            .truncate()
+            .child(subtitle);
+        div().id(id).w(px(width)).flex_none().overflow_hidden().child(RailTile {
+            palette,
+            slots: vec![
+                cover.into_any_element(),
+                title.into_any_element(),
+                subtitle.into_any_element(),
+            ],
+        })
     }
 }
 
-impl<T> crate::gallery::GridItem<T> {
-    pub fn rail_card(
-        &self,
-        id: impl Into<gpui_kit::ElementId>,
-        labels: impl FnOnce(&T) -> (String, String),
-        cover: Div,
-        width: f32,
-        palette: super::Palette,
-        _cx: &gpui_kit::App,
-    ) -> Stateful<Div> {
-        #[cfg(feature = "nsh")]
-        if let Some(tile) = self.grid_card(_cx) {
-            let (title, subtitle) =
-                crate::ui::nsh::rail_labels(tile, palette, crate::ui::caption(palette));
-            return media_frame(id, cover, width)
-                .gap(crate::ui::rem(tile.title_gap))
-                .child(title.truncate())
-                .child(subtitle.pr(crate::ui::rem(22.)).truncate());
-        }
-        let (title, subtitle) = labels(&self.card);
-        media_card(id, title, subtitle, cover, width, palette)
-    }
+#[derive(IntoElement)]
+struct RailTile {
+    palette: super::Palette,
+    slots: Vec<AnyElement>,
+}
 
-    pub fn compact_rail_caption(
-        &self,
-        title: &str,
-        subtitle: String,
-        palette: super::Palette,
-        _cx: &gpui_kit::App,
-    ) -> Div {
-        let column = div().flex_1().min_w_0().flex().flex_col();
-        #[cfg(feature = "nsh")]
-        if let Some(tile) = self.grid_card(_cx) {
-            let (title, subtitle) =
-                crate::ui::nsh::rail_labels(tile, palette, crate::ui::caption(palette));
-            return column
-                .gap(crate::ui::rem(tile.title_gap))
-                .child(title.line_clamp(tile.title.max_lines))
-                .child(subtitle.truncate());
-        }
-        column
-            .gap_1()
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(palette.title_weight())
-                    .line_clamp(2)
-                    .child(title.to_owned()),
+impl gpui::RenderOnce for RailTile {
+    fn render(self, window: &mut gpui::Window, _: &mut gpui::App) -> impl IntoElement {
+        let rem = window.rem_size();
+        let heights = [0.875, 0.75].map(|factor| {
+            f32::from(
+                window.pixel_snap(window.text_style().line_height.to_pixels((rem * factor).into(), rem)),
             )
-            .child(crate::ui::caption(palette).text_xs().truncate().child(subtitle))
+        });
+        crate::ui::browse::nsh_host::Surface {
+            id: "rail-media".into(),
+            model: RailLabels(heights),
+            palette: self.palette,
+            slots: self.slots,
+        }
     }
 }
 
-fn media_frame(id: impl Into<gpui_kit::ElementId>, cover: Div, width: f32) -> Stateful<Div> {
-    div()
-        .id(id)
-        .w(px(width))
-        .flex_none()
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .relative()
-                .w_full()
-                .aspect_ratio(16. / 9.)
-                .child(div().absolute().inset_0().child(cover)),
+#[derive(PartialEq)]
+struct RailLabels([f32; 2]);
+
+impl crate::ui::browse::nsh_host::Widget for RailLabels {
+    fn render(&self) -> nsh_core::element::View {
+        use nsh_core::prelude::*;
+        use crate::ui::browse::nsh_host::{slot, desktop_scale};
+        ui_nsh_widgets::MediaRail::tile(
+            3.5 * desktop_scale(),
+            slot(0).w_full().aspect_ratio(16. / 9.),
+            slot(1).w_full().h(px(self.0[0])),
+            slot(2).w_full().h(px(self.0[1])),
         )
+    }
 }
 
 #[cfg(test)]
@@ -346,7 +370,8 @@ mod tests {
                             |_, _, _| {},
                         )));
                         let subtitle = if index == 0 { "" } else { "作者" };
-                        let content = row.content_in_region(slot, &format!("视频 {index}"), subtitle, None);
+                        let content =
+                            row.content_in_region(slot, &format!("视频 {index}"), subtitle, None);
                         Some(row.render(content).w(px(width)).flex_none().into_any_element())
                     }))
             }

@@ -1,3 +1,4 @@
+use crate::ui::browse::nsh_host::DesktopTheme;
 use std::{cell::RefCell, sync::Arc};
 
 use gpui_kit::{Entity, RenderOnce};
@@ -304,7 +305,7 @@ struct Scene {
     rem: Pixels,
     font: gpui::Font,
     text_size: gpui::AbsoluteLength,
-    color: gpui::Hsla,
+    revisions: [u64; app_core::accounts::Purpose::ALL.len()],
 }
 
 struct Mounted {
@@ -312,6 +313,7 @@ struct Mounted {
     model: content::Model,
     cards: Cards,
     app: Entity<AppView>,
+    theme: DesktopTheme,
     pool: Option<Pool>,
 }
 
@@ -327,6 +329,7 @@ impl Mounted {
         let horizontal = scene.horizontal;
         let model = content::Model::new(frame);
         let pool = scene.viewport.then(Pool::default);
+        let theme = DesktopTheme::new(palette(window, cx), f32::from(window.rem_size()) / 14.);
         let app = cx.new(|cx| {
             let mut context = EngineContext::default().with(model.clone()).with(scene.rail);
             if let Some(pool) = pool.as_ref() {
@@ -338,7 +341,7 @@ impl Mounted {
                 transparent: true,
                 ..Default::default()
             };
-            let host = AppView::new(options, window, cx);
+            let host = theme.view(options, window, cx);
             let host = if scene.viewport {
                 host.hosted(window)
             } else {
@@ -368,7 +371,15 @@ impl Mounted {
             host.load(nsh_platform_gpui::App::Rust(Root::of::<content::Media>()));
             host
         });
-        Self { scene, model, cards, app, pool }
+        Self { scene, model, cards, app, pool, theme }
+    }
+}
+
+fn palette(window: &Window, cx: &App) -> Palette {
+    if cx.has_global::<ui_core::services::CurrentSettings>() {
+        Palette::current(window, cx)
+    } else {
+        cx.try_global::<Palette>().copied().unwrap_or(Palette::DARK)
     }
 }
 
@@ -391,14 +402,25 @@ impl RenderOnce for Host {
             rem: window.rem_size(),
             font: text.font(),
             text_size: text.font_size,
-            color: text.color,
+            revisions: app_core::accounts::Purpose::ALL
+                .map(|p| ui_core::accounts::AccountChanges::revision(cx, p)),
         };
         window.with_global_id(self.id.clone(), |key, window| {
             window.with_element_state(key, |previous: Option<Mounted>, window| {
                 let frame = Arc::new(content::Frame { layout: self.layout, titles: captions });
                 let host = previous
                     .filter(|state| {
-                        state.scene == scene && state.model.update(&frame, state.app.read(cx))
+                        state.scene == scene
+                            && state
+                                .theme
+                                .sync(
+                                    &state.app,
+                                    palette(window, cx),
+                                    f32::from(window.rem_size()) / 14.,
+                                    cx,
+                                )
+                                .is_ok()
+                            && state.model.update(&frame, state.app.read(cx))
                     })
                     .unwrap_or_else(|| Mounted::new(scene, frame, self.id, window, cx));
                 if let (Some(live), Some(pool)) = (self.live, host.pool.as_ref()) {

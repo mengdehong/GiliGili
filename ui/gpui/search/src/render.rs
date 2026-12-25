@@ -507,7 +507,7 @@ impl SearchView {
                 palette,
                 background,
                 cover,
-                title,
+                (&item.title, title),
                 metadata,
             )
             .children(later)

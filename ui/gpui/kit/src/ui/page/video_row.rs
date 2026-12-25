@@ -8,6 +8,7 @@ use gpui_kit::{
     px, rems, rgb, transparent_black,
 };
 
+use crate::ui::browse::nsh_host;
 use super::{MediaLayout, ROW, RowActions, interactive_row_with_hover};
 use crate::gallery::CardMenu;
 use crate::ui::{MediaRow, Palette, browse::CONTROL_HEIGHT, grid::TileTitle, tabular_numbers};
@@ -45,19 +46,116 @@ impl RowSelection {
     }
 }
 
+#[derive(PartialEq)]
+pub(super) struct MediaContent {
+    pub title: String,
+    pub subtitle: String,
+    pub thumbnail: Option<[f32; 2]>,
+    pub menu: bool,
+    pub layout: MediaLayout,
+    pub natural: bool,
+    pub rail: bool,
+    pub projected: bool,
+    pub weight: u16,
+    pub wallpaper: bool,
+}
+
+impl nsh_host::Widget for MediaContent {
+    fn tracks_hover(&self) -> bool {
+        !self.projected && !self.rail
+    }
+
+    fn render(&self) -> nsh_core::element::View {
+        use nsh_core::prelude::*;
+        use ui_nsh_widgets::{VideoRow, RailStyle, tokens};
+        let scale = nsh_host::desktop_scale();
+        let grid = self.layout == MediaLayout::Grid;
+        let style = RailStyle {
+            title_size: 12.25 * scale,
+            title_lines: if self.rail { 1 } else { 2 },
+            title_weight: Some(self.weight),
+            subtitle_size: 10.5 * scale,
+            gap: if self.natural { 5. * scale } else { 3.5 * scale },
+        };
+        let cover = self.thumbnail.map(|[w, h]| {
+            nsh_host::slot(0)
+                .flex_none()
+                .when(grid, |cover| cover.w_full().aspect_ratio(16. / 9.))
+                .when(!grid, |cover| cover.w(px(w)).h(px(h)))
+        });
+        let label = if self.subtitle.is_empty() {
+            self.title.clone()
+        } else {
+            format!("{}，{}", self.title, self.subtitle)
+        };
+        let gap = if self.rail {
+            3.5
+        } else if grid {
+            7.
+        } else {
+            10.5
+        };
+        let row = VideoRow::new(grid, gap * scale, style.gap);
+        if self.projected {
+            let height = if grid {
+                super::GRID_TITLE_LINE * 2. * scale
+                    + if self.subtitle.is_empty() {
+                        0.
+                    } else {
+                        style.gap + 16. * scale
+                    }
+            } else {
+                self.thumbnail.map_or(54. * scale, |size| size[1])
+            };
+            return row
+                .content(cover, view().h(px(height)).child(nsh_host::slot(1).size_full()))
+                .label(label);
+        }
+        let hovered = nsh_host::hovered();
+        let title = style
+            .title(self.title.clone(), move || {
+                if hovered.get() {
+                    tokens::ACCENT.rgba()
+                } else {
+                    tokens::INK.rgba()
+                }
+            })
+            .when(grid && !self.rail, |t| {
+                t.line_height(px(super::GRID_TITLE_LINE * scale))
+                    .when(!self.natural, |t| t.h(px(2. * super::GRID_TITLE_LINE * scale)))
+            });
+        let menu = 22. * scale;
+        let subtitle = (!self.subtitle.is_empty() || self.rail).then(|| {
+            style
+                .subtitle(self.subtitle.clone(), tokens::MUTED)
+                .when(self.wallpaper, |t| t.font_weight(FontWeight::MEDIUM))
+                .when(self.menu || self.rail, |t| t.mr(px(menu)))
+        });
+        let labels = view()
+            .gap(px(style.gap))
+            .when(self.menu && self.subtitle.is_empty(), |v| v.pr(px(menu)))
+            .child(title)
+            .children(subtitle)
+            .when(self.menu, |v| {
+                v.child(nsh_host::slot(1).absolute().right_0().bottom_0().size(px(20. * scale)))
+            });
+        row.content(cover, labels).label(label)
+    }
+}
+
 #[derive(IntoElement)]
 struct VideoCaption {
     #[cfg(feature = "playback-test")]
     id: ElementId,
     #[cfg(feature = "playback-test")]
     selected: bool,
-    #[cfg(any(feature = "nsh", feature = "playback-test"))]
+    #[cfg(feature = "playback-test")]
     region: bool,
     layout: MediaLayout,
     palette: Palette,
-    #[cfg(any(feature = "nsh", feature = "playback-test"))]
+    #[cfg(feature = "playback-test")]
     title: String,
-    #[cfg(any(feature = "nsh", feature = "playback-test"))]
+    #[cfg(feature = "playback-test")]
     subtitle: String,
     title_label: AnyElement,
     subtitle_label: Option<AnyElement>,
@@ -69,16 +167,6 @@ impl gpui_kit::RenderOnce for VideoCaption {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let menu = self.more.is_some();
         let empty = self.subtitle_label.is_none();
-        #[cfg(feature = "nsh")]
-        let tile = if self.region {
-            None
-        } else {
-            crate::ui::nsh::row_caption(&self.title, &self.subtitle, self.natural_title, _window, _cx)
-        };
-        #[cfg(all(feature = "playback-test", feature = "nsh"))]
-        let mounted = tile.is_some();
-        #[cfg(all(feature = "playback-test", not(feature = "nsh")))]
-        let mounted = false;
         #[cfg(feature = "playback-test")]
         let target = crate::gallery::probe::RowTarget {
             id: self.id,
@@ -93,33 +181,17 @@ impl gpui_kit::RenderOnce for VideoCaption {
         });
         let column = || div().min_w_0().flex_1().flex().flex_col();
         let status = || VideoRow::caption(self.palette, self.layout);
-        let native = || {
-            (
-                column()
-                    .gap_1()
-                    .when(self.natural_title, |text| text.gap(crate::ui::rem(5.))),
-                div()
-                    .text_sm()
-                    .font_weight(self.palette.title_weight())
-                    .child(self.title_label),
-                status().text_xs().children(self.subtitle_label),
-                2,
-            )
-        };
-        #[cfg(not(feature = "nsh"))]
-        let (text, title, subtitle, lines) = native();
-        #[cfg(feature = "nsh")]
-        let (text, title, subtitle, lines) = if let Some(tile) = tile {
-            let (title, subtitle) = crate::ui::nsh::rail_labels(&tile, self.palette, status());
-            (
-                column().gap(crate::ui::rem(tile.title_gap)),
-                title,
-                subtitle,
-                tile.title.max_lines,
-            )
-        } else {
-            native()
-        };
+        let (text, title, subtitle, lines) = (
+            column()
+                .gap_1()
+                .when(self.natural_title, |text| text.gap(crate::ui::rem(5.))),
+            div()
+                .text_sm()
+                .font_weight(self.palette.title_weight())
+                .child(self.title_label),
+            status().text_xs().children(self.subtitle_label),
+            2,
+        );
         let text = text
             .child(
                 title
@@ -164,7 +236,7 @@ impl gpui_kit::RenderOnce for VideoCaption {
                 None,
                 self.palette.has_wallpaper(),
                 false,
-                mounted,
+                false,
                 _cx,
             )
         };
@@ -174,7 +246,6 @@ impl gpui_kit::RenderOnce for VideoCaption {
 
 pub struct VideoRow {
     id: ElementId,
-    #[cfg(any(feature = "nsh", feature = "playback-test"))]
     region: bool,
     layout: MediaLayout,
     metrics: MediaRow,
@@ -196,7 +267,6 @@ impl VideoRow {
     ) -> Self {
         Self {
             id: id.into(),
-            #[cfg(any(feature = "nsh", feature = "playback-test"))]
             region: false,
             layout,
             metrics,
@@ -227,50 +297,68 @@ impl VideoRow {
         subtitle: &str,
         cover: Option<Div>,
     ) -> Stateful<Div> {
-        let (title_label, subtitle_label) = slot.row_labels(title, subtitle, self.palette, self.layout);
-        let content = div().id("video-row-content").flex().flex_1().min_w_0();
-        let content = match self.layout {
-            MediaLayout::List => content.items_center().gap_3(),
-            MediaLayout::Grid => content.flex_col().gap_2(),
+        let projected = self.region || slot.projected();
+        let model = MediaContent {
+            title: title.to_owned(),
+            subtitle: subtitle.to_owned(),
+            thumbnail: cover
+                .as_ref()
+                .map(|_| [self.metrics.cover.width.into(), self.metrics.cover.height.into()]),
+            menu: self.menu.is_some(),
+            layout: self.layout,
+            natural: self.natural_title,
+            rail: false,
+            projected,
+            weight: self.palette.title_weight().0 as u16,
+            wallpaper: self.palette.has_wallpaper(),
         };
-        content
-            .children(cover.map(|cover| {
-                match self.layout {
-                    MediaLayout::List => self.metrics.thumbnail(cover),
-                    MediaLayout::Grid => div()
-                        .relative()
-                        .flex_none()
-                        .w_full()
-                        .aspect_ratio(16. / 9.)
-                        .child(div().absolute().inset_0().child(cover)),
-                }
-            }))
-            .child(VideoCaption {
+        let mut slots = vec![cover.unwrap_or_else(div).into_any_element()];
+        if projected {
+            let (title_label, subtitle_label) =
+                slot.row_labels(title, subtitle, self.palette, self.layout);
+            let caption = VideoCaption {
                 #[cfg(feature = "playback-test")]
                 id: self.id.clone(),
                 #[cfg(feature = "playback-test")]
                 selected: self.selection.as_ref().is_some_and(|selection| selection.checked),
-                #[cfg(any(feature = "nsh", feature = "playback-test"))]
+                #[cfg(feature = "playback-test")]
                 region: self.region,
                 layout: self.layout,
                 palette: self.palette,
-                #[cfg(any(feature = "nsh", feature = "playback-test"))]
+                #[cfg(feature = "playback-test")]
                 title: title.to_owned(),
-                #[cfg(any(feature = "nsh", feature = "playback-test"))]
+                #[cfg(feature = "playback-test")]
                 subtitle: subtitle.to_owned(),
                 title_label,
                 subtitle_label: (!subtitle.is_empty()).then_some(subtitle_label),
                 natural_title: self.natural_title,
                 more: self.menu.as_ref().map(CardMenu::more),
+            };
+            slots.push(
+                div()
+                    .size_full()
+                    .flex()
+                    .when(self.layout == MediaLayout::List, |v| v.items_center())
+                    .child(caption)
+                    .into_any_element(),
+            );
+        } else if let Some(menu) = &self.menu {
+            slots.push(menu.more().into_any_element());
+        }
+        div()
+            .id("video-row-content")
+            .flex_1()
+            .min_w_0()
+            .child(nsh_host::Surface {
+                id: "row-media".into(),
+                model,
+                palette: self.palette,
+                slots,
             })
     }
 
     pub fn region(self) -> Self {
-        Self {
-            #[cfg(any(feature = "nsh", feature = "playback-test"))]
-            region: true,
-            ..self
-        }
+        Self { region: true, ..self }
     }
 
     pub fn menu(mut self, menu: Option<CardMenu>) -> Self {

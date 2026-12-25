@@ -1302,7 +1302,7 @@ impl SpaceView {
                     menu.as_ref(),
                 );
                 let card = tile
-                    .card(content, self.palette, background(), cover, label, details)
+                    .card(content, self.palette, background(), cover, (text, label), details)
                     .children(later);
                 return match menu {
                     Some(menu) => menu.bind(card),

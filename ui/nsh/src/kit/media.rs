@@ -13,32 +13,14 @@ use crate::{
     policy::{UiContext, UiFamily},
     tokens::{self, TypeScale},
 };
-use nsh_core::{element::ImageSrc, prelude::*};
+use nsh_core::prelude::*;
 use std::{rc::Rc, time::Duration};
 use ui_model::design;
+use ui_nsh_widgets::{PosterCard, VideoCard};
 
 pub(crate) fn avatar(raw: Option<&str>, size: f32) -> impl IntoElement {
     let source = raw.and_then(|s| mobile_client::rich::thumbnail(s, 96));
-    let show_icon = signal(true);
-    view()
-        .size(px(size))
-        .flex_none()
-        .overflow_hidden()
-        .rounded(px(size * 0.5))
-        .bg(RAISED)
-        .items_center()
-        .justify_center()
-        .child(when(show_icon, move || {
-            icon(PROFILE, size * 0.76, || MUTED.rgba())
-        }))
-        .child(source.map(|s| {
-            image(ImageSrc::from(s))
-                .on_load(move |_: &Size<DevicePixels>| show_icon.set(false))
-                .absolute()
-                .inset_0()
-                .size_full()
-                .object_fit(ResizeMode::Cover)
-        }))
+    ui_nsh_widgets::UserCard::avatar(source, size)
 }
 
 pub use app_core::list::Progress as WatchProgress;
@@ -204,8 +186,6 @@ impl VideoCover {
         let large = ctx.get_untracked().family() == UiFamily::LargeScreen;
         let grid = format == Format::Grid;
         let compact = format == Format::Compact;
-        let url = computed(move || data.with(|v| v.cover.clone()));
-        let failed = signal(None);
         let badge = computed(move || {
             data.with(|v| {
                 if grid && large && v.history {
@@ -225,7 +205,49 @@ impl VideoCover {
         } else {
             tokens::radius::SM
         };
-        view()
+        let art = VideoCard::image(
+            move || data.with(|v| v.cover.clone()),
+            move || {
+                view()
+                    .absolute()
+                    .inset_0()
+                    .items_center()
+                    .justify_center()
+                    .when(grid, |v| v.bg(tokens::SELECTION))
+                    .child(dynamic(move || {
+                        let glyph = data.with(|v| v.fallback.as_ref().map_or(PLAY, |pair| pair.0));
+                        let size = if !grid {
+                            22.
+                        } else if ctx.get().is_tv() {
+                            44.
+                        } else {
+                            32.
+                        };
+                        icon(glyph, size, move || {
+                            (if grid { tokens::ACCENT } else { tokens::MUTED }).rgba()
+                        })
+                    }))
+                    .child(when(
+                        move || data.with(|v| v.fallback.is_some()),
+                        move || {
+                            text(move || {
+                                data.with(|v| {
+                                    v.fallback
+                                        .as_ref()
+                                        .map(|pair| pair.1.clone())
+                                        .unwrap_or_default()
+                                })
+                            })
+                            .mt(px(5.))
+                            .number_of_lines(1)
+                            .text_color(tokens::MUTED)
+                            .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
+                        },
+                    ))
+            },
+        );
+        VideoCard::cover(art, radius)
+            .bg(tokens::RAISED)
             .aspect_ratio(move || {
                 if portrait() {
                     0.75_f32
@@ -235,80 +257,22 @@ impl VideoCover {
                     16. / 9.
                 }
             })
-            .overflow_hidden()
-            .rounded(px(radius))
-            .bg(tokens::RAISED)
-            .child(when(
-                move || url.with(Option::is_some),
-                move || {
-                    image(move || ImageSrc::from(url.get().unwrap_or_default()))
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ResizeMode::Cover)
-                        .on_load(move |_: &Size<DevicePixels>| failed.set(None))
-                        .on_error(move |_: &str| failed.set(url.get_untracked()))
-                },
-            ))
-            .child(when(
-                move || url.with(Option::is_none) || failed.get() == url.get(),
-                move || {
-                    view()
-                        .absolute()
-                        .inset_0()
-                        .items_center()
-                        .justify_center()
-                        .when(grid, |v| v.bg(tokens::SELECTION))
-                        .child(dynamic(move || {
-                            let glyph =
-                                data.with(|v| v.fallback.as_ref().map_or(PLAY, |pair| pair.0));
-                            let size = if !grid {
-                                22.
-                            } else if ctx.get().is_tv() {
-                                44.
-                            } else {
-                                32.
-                            };
-                            icon(glyph, size, move || {
-                                (if grid { tokens::ACCENT } else { tokens::MUTED }).rgba()
-                            })
-                        }))
-                        .child(when(
-                            move || data.with(|v| v.fallback.is_some()),
-                            move || {
-                                text(move || {
-                                    data.with(|v| {
-                                        v.fallback
-                                            .as_ref()
-                                            .map(|pair| pair.1.clone())
-                                            .unwrap_or_default()
-                                    })
-                                })
-                                .mt(px(5.))
-                                .number_of_lines(1)
-                                .text_color(tokens::MUTED)
-                                .text_size(move || {
-                                    px(TypeScale::for_distance(ctx.get().distance).meta)
-                                })
-                            },
-                        ))
-                },
-            ))
-            .child(when(
-                move || data.with(|v| v.fraction() > 0.),
-                move || {
-                    view()
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .h(px(if grid && !large { 3. } else { 2. }))
-                        .bg(tokens::ACCENT)
-                        .w(move || relative(data.with(|v| v.fraction())))
-                },
+            .child(VideoCard::progress(
+                move || data.with(|v| v.fraction()),
+                if grid && !large { 3. } else { 2. },
             ))
             .child(when(
                 move || badge.with(Option::is_some),
                 move || {
+                    if grid && large {
+                        return VideoCard::duration(
+                            move || badge.get().unwrap_or_default(),
+                            move || size() / 11.,
+                            rgb(tokens::player::COVER_BADGE)
+                                .opacity(tokens::player::COVER_BADGE_ALPHA),
+                            rgb(tokens::player::INK),
+                        );
+                    }
                     view()
                         .absolute()
                         .inset_0()
@@ -324,7 +288,7 @@ impl VideoCover {
                                 .bottom(px(if grid { 6. } else { 4. }))
                                 .when(!compact, |v| {
                                     v.px(px(if grid && !large { 6. } else { 4. }))
-                                        .py(px(if grid && large { 0. } else { 2. }))
+                                        .py(px(2.))
                                         .rounded(px(if large {
                                             design::COVER_RADIUS
                                         } else {
@@ -335,9 +299,6 @@ impl VideoCover {
                                 })
                                 .child(
                                     text(move || badge.get().unwrap_or_default())
-                                        .when(grid && large, |v| {
-                                            v.line_height(move || px(size() * 14. / 11.))
-                                        })
                                         .text_size(move || px(size()))
                                         .text_color(rgb(tokens::player::INK))
                                         .number_of_lines(1),
@@ -530,25 +491,46 @@ impl VideoRow {
                     .map_or_else(String::new, |n| format!("{} 播放", number(n)))
             })
         });
-        let base = ui_nsh_widgets::RelatedStyle::mobile_row(
-            cover,
-            text(move || data.get().title.clone()),
-            text(move || {
-                let video = data.get();
-                if compact {
-                    video.owner.clone()
-                } else {
-                    video.metadata()
-                }
-            }),
-            stats,
-            [tokens::INK, tokens::MUTED],
-            tokens::space::MD,
-            move || {
-                let sizes = scale();
-                [sizes.card_title, sizes.meta]
-            },
+        let mut title = text(move || data.get().title.clone())
+            .number_of_lines(2)
+            .text_color(tokens::INK);
+        let mut owner = text(move || {
+            let video = data.get();
+            if compact {
+                video.owner.clone()
+            } else {
+                video.metadata()
+            }
+        })
+        .number_of_lines(1)
+        .text_color(tokens::MUTED);
+        if compact {
+            title = title.text_size(px(14.)).line_height(px(19.));
+            owner = owner.text_size(px(12.)).mr(px(24.));
+        } else {
+            title = title
+                .text_size(move || px(scale().card_title))
+                .font_weight(FontWeight::MEDIUM);
+            owner = owner.text_size(move || px(scale().meta));
+        }
+        let base = ui_nsh_widgets::VideoRow::new(
+            false,
+            if compact { 10. } else { tokens::space::MD },
+            if compact { 3. } else { 6. },
         )
+        .render(
+            cover,
+            title,
+            Some(owner),
+            stats.map(|t| {
+                t.number_of_lines(1)
+                    .text_size(px(12.))
+                    .text_color(tokens::MUTED)
+                    .mr(px(24.))
+            }),
+        )
+        .px(px(if compact { 12. } else { 6. }))
+        .py(px(6.))
         .label(move || data.get().summary())
         .accessibility_state(move || selection(active() || shows_focus(ctx.get(), focused())))
         .hover(|s| s.bg(tokens::HOVER))

@@ -43,7 +43,146 @@ impl VideoTile {
             let p = ctx.get();
             geo.get().width < if p.is_tv() { 245. } else { 226. }
         };
-        let base = ui_nsh_widgets::video_tile()
+        let summary = move || {
+            let summary = self.cover.data.get().summary();
+            if ranked() {
+                format!("第 {} 名，{summary}", index() + 1)
+            } else {
+                summary
+            }
+        };
+        let art = self
+            .cover
+            .render(
+                Format::Grid,
+                move || {
+                    if large {
+                        11. * geo.get().scale
+                    } else {
+                        geo.get().metadata
+                    }
+                },
+                move || geo.get().portrait,
+            )
+            .w_full()
+            .child(dynamic(move || {
+                if ranked() || geo.get().portrait {
+                    return None;
+                }
+                let badge = read().badge.clone()?;
+                let live = (!large || ctx.get().is_tablet()) && badge == "直播中";
+                if !large && !live {
+                    return None;
+                }
+                let base = view().absolute().left(px(6.)).top(px(6.)).py(px(2.));
+                let base = if live {
+                    base.flex_row()
+                        .items_center()
+                        .gap(px(4.))
+                        .px(px(6.))
+                        .rounded(px(12.))
+                        .bg(rgb(0x101318).opacity(0.76))
+                        .child(view().size(px(5.)).rounded(px(3.)).bg(rgb(0xff797d)))
+                } else {
+                    base.px(px(5.))
+                        .rounded(px(4.))
+                        .bg(move || tokens::CHROME.rgba().opacity(0.85))
+                };
+                Some(
+                    base.child(
+                        text(badge)
+                            .number_of_lines(1)
+                            .text_size(move || px(11. * geo.get().scale))
+                            .text_color(move || {
+                                if live {
+                                    rgb(0xffffff)
+                                } else {
+                                    tokens::INK.rgba()
+                                }
+                            }),
+                    ),
+                )
+            }))
+            .child(dynamic(move || {
+                if !large || !geo.get().portrait {
+                    return None;
+                }
+                let label = read().badge.clone()?;
+                Some(PosterCard::badge(label, geo.get().scale))
+            }))
+            .child(when(ranked, move || {
+                view()
+                    .absolute()
+                    .top(px(6.))
+                    .left(px(6.))
+                    .rounded(px(tokens::radius::XS))
+                    .px(px(7.))
+                    .py(px(3.))
+                    .bg(move || {
+                        if index() < 3 {
+                            tokens::ACCENT_ACTIVE.rgba()
+                        } else {
+                            rgb(tokens::player::COVER_BADGE)
+                                .opacity(tokens::player::COVER_BADGE_ALPHA)
+                        }
+                    })
+                    .child(
+                        text(move || (index() + 1).to_string())
+                            .text_size(
+                                move || px(TypeScale::for_distance(ctx.get().distance).label),
+                            )
+                            .text_color(rgb(tokens::player::INK))
+                            .font_weight(FontWeight::BOLD)
+                            .number_of_lines(1),
+                    )
+            }));
+        let caption = if large {
+            self.large_caption(state, hovered, index, creator)
+        } else {
+            view()
+                .child(
+                    text(move || read().title.clone())
+                        .mt(px(8.))
+                        .number_of_lines(2)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tokens::INK)
+                        .text_size(move || px(geo.get().title))
+                        .h(move || px(geo.get().title * 2.85)),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(6.))
+                        .items_center()
+                        .h(move || px(geo.get().metadata * 2.))
+                        .pr(move || {
+                            px(if !has_menu() {
+                                0.
+                            } else if compact_more() {
+                                18.
+                            } else {
+                                32.
+                            })
+                        })
+                        .child(
+                            text(move || read().owner.clone())
+                                .number_of_lines(1)
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(tokens::MUTED)
+                                .text_size(move || px(geo.get().metadata)),
+                        )
+                        .child(when(
+                            move || read().views.is_some(),
+                            move || metric(geo, EYE, tokens::MUTED, move || read().views),
+                        ))
+                        .child(when(
+                            move || !compact_stats() && read().danmaku.is_some(),
+                            move || metric(geo, CHAT, tokens::MUTED, move || read().danmaku),
+                        )),
+                )
+        };
+        let base = VideoCard::content(summary, art, caption)
             .p(move || {
                 px(if large {
                     TileMetrics::INSET
@@ -56,139 +195,8 @@ impl VideoTile {
                     3.
                 })
             })
-            .on_press(open)
-            .on_long_press(options)
             .bind_test_id(move || format!("video-card-{}", index()))
             .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
-            .label(move || {
-                let summary = self.cover.data.get().summary();
-                if ranked() {
-                    format!("第 {} 名，{summary}", index() + 1)
-                } else {
-                    summary
-                }
-            })
-            .child(
-                self.cover
-                    .render(
-                        Format::Grid,
-                        move || {
-                            if large {
-                                11. * geo.get().scale
-                            } else {
-                                geo.get().metadata
-                            }
-                        },
-                        move || geo.get().portrait,
-                    )
-                    .w_full()
-                    .child(dynamic(move || {
-                        if ranked() || geo.get().portrait {
-                            return None;
-                        }
-                        let badge = read().badge.clone()?;
-                        let live = (!large || ctx.get().is_tablet()) && badge == "直播中";
-                        if !large && !live {
-                            return None;
-                        }
-                        let base = view().absolute().left(px(6.)).top(px(6.)).py(px(2.));
-                        let base = if live {
-                            base.flex_row()
-                                .items_center()
-                                .gap(px(4.))
-                                .px(px(6.))
-                                .rounded(px(12.))
-                                .bg(rgb(0x101318).opacity(0.76))
-                                .child(view().size(px(5.)).rounded(px(3.)).bg(rgb(0xff797d)))
-                        } else {
-                            base.px(px(5.))
-                                .rounded(px(4.))
-                                .bg(move || tokens::CHROME.rgba().opacity(0.85))
-                        };
-                        Some(
-                            base.child(
-                                text(badge)
-                                    .number_of_lines(1)
-                                    .text_size(move || px(11. * geo.get().scale))
-                                    .text_color(move || {
-                                        if live {
-                                            rgb(0xffffff)
-                                        } else {
-                                            tokens::INK.rgba()
-                                        }
-                                    }),
-                            ),
-                        )
-                    }))
-                    .child(dynamic(move || {
-                        if !large || !geo.get().portrait {
-                            return None;
-                        }
-                        let label = read().badge.clone()?;
-                        let vip = label.contains("会员");
-                        let scale = geo.get().scale;
-                        let label = if label == "会员" {
-                            "大会员".to_string()
-                        } else {
-                            label
-                        };
-                        Some(
-                            view()
-                                .absolute()
-                                .bottom(px(8. * scale))
-                                .left(px(8. * scale))
-                                .min_h(px(18. * scale))
-                                .justify_center()
-                                .px(px(4. * scale))
-                                .rounded(px(4. * scale))
-                                .bg(if vip {
-                                    tokens::status::WARNING_TINT.rgba()
-                                } else {
-                                    rgb(0).opacity(0.65)
-                                })
-                                .when(!vip, |v| {
-                                    v.border_1().border_color(rgb(0xffffff).opacity(0.14))
-                                })
-                                .child(
-                                    text(label)
-                                        .number_of_lines(1)
-                                        .text_size(px(11. * scale))
-                                        .line_height(px(16. * scale))
-                                        .text_color(if vip {
-                                            tokens::status::WARNING.rgba()
-                                        } else {
-                                            rgb(0xffffff).opacity(0.92)
-                                        }),
-                                ),
-                        )
-                    }))
-                    .child(when(ranked, move || {
-                        view()
-                            .absolute()
-                            .top(px(6.))
-                            .left(px(6.))
-                            .rounded(px(tokens::radius::XS))
-                            .px(px(7.))
-                            .py(px(3.))
-                            .bg(move || {
-                                if index() < 3 {
-                                    tokens::ACCENT_ACTIVE.rgba()
-                                } else {
-                                    rgb(tokens::player::COVER_BADGE)
-                                        .opacity(tokens::player::COVER_BADGE_ALPHA)
-                                }
-                            })
-                            .child(
-                                text(move || (index() + 1).to_string())
-                                    .text_size(move || {
-                                        px(TypeScale::for_distance(ctx.get().distance).label)
-                                    })
-                                    .text_color(rgb(tokens::player::INK))
-                                    .font_weight(FontWeight::BOLD)
-                                    .number_of_lines(1),
-                            )
-                    })),
-            )
             .child(when(editing, || {
                 view()
                     .absolute()
@@ -202,72 +210,20 @@ impl VideoTile {
                     .bg(move || tokens::status::DANGER_TINT.rgba().opacity(0.92))
                     .child(icon(ERASE, 20., || tokens::status::DANGER.rgba()))
             }));
-        let base = if large {
-            base.child(self.large_caption(state, hovered, index, creator))
-        } else {
-            base.child(
-                text(move || read().title.clone())
-                    .mt(px(8.))
-                    .number_of_lines(2)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(tokens::INK)
-                    .text_size(move || px(geo.get().title))
-                    .h(move || px(geo.get().title * 2.85)),
-            )
-            .child(
-                view()
-                    .flex_row()
-                    .gap(px(6.))
-                    .items_center()
-                    .h(move || px(geo.get().metadata * 2.))
-                    .pr(move || {
-                        px(if !has_menu() {
-                            0.
-                        } else if compact_more() {
-                            18.
-                        } else {
-                            32.
-                        })
-                    })
-                    .child(
-                        text(move || read().owner.clone())
-                            .number_of_lines(1)
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(tokens::MUTED)
-                            .text_size(move || px(geo.get().metadata)),
-                    )
-                    .child(when(
-                        move || read().views.is_some(),
-                        move || metric(geo, EYE, tokens::MUTED, move || read().views),
-                    ))
-                    .child(when(
-                        move || !compact_stats() && read().danmaku.is_some(),
-                        move || metric(geo, CHAT, tokens::MUTED, move || read().danmaku),
-                    )),
-            )
-        };
+
         let primary = if large {
-            let ring = move || shows_focus(ctx.get(), focused());
-            base.rounded(px(8.))
-                .border(move || px(if ring() { 2. } else { 1. }))
-                .border_color(move || {
-                    if ring() {
-                        tokens::FOCUS_RING.rgba()
-                    } else {
-                        tokens::transparent()
-                    }
-                })
-                .bg(move || {
-                    if ring() {
-                        tokens::FOCUS_SURFACE.rgba()
-                    } else {
-                        tile_surface()
-                    }
-                })
-                .hover(|v| v.bg(tokens::HOVER))
-                .active(|v| v.opacity(0.8))
+            VideoCard::interactive(
+                base,
+                move || shows_focus(ctx.get(), focused()),
+                tile_surface,
+                open,
+                options,
+            )
         } else {
+            let base = base
+                .on_press(open)
+                .on_long_press(options)
+                .on_context_menu(move |_: &ContextMenuEvent| options());
             focus_card_chrome(base, ctx, focused, tokens::radius::LG).bg(move || {
                 if shows_focus(ctx.get(), focused()) {
                     tokens::FOCUS_SURFACE.rgba()

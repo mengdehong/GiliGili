@@ -25,14 +25,13 @@ use gpui_kit::{
     Anchor, App, ClickEvent, Context, Div, ElementId, FontWeight, Pixels, Task, Window,
     assets::IconName,
     base::Tabs,
-    black,
     component::{
         button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
     },
     div,
     prelude::*,
-    px, relative, rems, rgb, white,
+    px, rems,
 };
 
 use ui_core::feed::{BrowseIdentity, Reader};
@@ -547,20 +546,6 @@ impl PgcCardStyle {
 
     fn cover_style(self) -> CoverStyle {
         CoverStyle::Sized { size: self.size, radius: self.radius() }
-    }
-
-    fn badge(self, label: &str, palette: Palette) -> Div {
-        let vip = label.contains("会员");
-        let label = if label == "会员" { "大会员" } else { label };
-        if vip {
-            ui::badge(palette, label.to_owned(), Some(palette.warning), false)
-        } else {
-            ui::badge(palette, label.to_owned(), None, false)
-                .bg(black().opacity(0.65))
-                .text_color(white().opacity(0.92))
-                .border_1()
-                .border_color(white().opacity(0.14))
-        }
     }
 }
 
@@ -1806,30 +1791,10 @@ impl MainView {
             PgcCardPreview::Scheduled(_, true) => Some("已追番".into()),
             _ => None,
         };
-        let badge = card
-            .badge
-            .as_ref()
-            .map(|label| div().absolute().bottom_2().left_2().child(style.badge(label, palette)));
-        let callout = callout.map(|label| {
-            div().absolute().top_2().left_2().child(
-                ui::badge(palette, label, None, false)
-                    .bg(rgb(palette.primary_fill()))
-                    .text_color(rgb(palette.on_accent())),
-            )
-        });
+        let badge = card.badge.clone();
         let progress = followed
             .filter(|item| item.status == FollowStatus::Watching && !item.is_complete())
-            .and_then(FollowedSeason::completion)
-            .map(|progress| {
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(3. * scale))
-                    .bg(black().opacity(0.6))
-                    .child(div().h_full().w(relative(progress)).bg(rgb(palette.primary_fill())))
-            });
+            .and_then(FollowedSeason::completion);
         let title = card.title.clone();
         let subtitle = details.clone();
         let content = move |tile: CoverTile| {
@@ -1848,46 +1813,20 @@ impl MainView {
                 .h(layout.cover)
                 .rounded(style.radius())
                 .overflow_hidden()
-                .children(
-                    [badge, callout, progress]
-                        .into_iter()
-                        .flatten()
-                        .map(|overlay| overlay.opacity(tile.visual.opacity)),
-                )
                 .child(ui::CoverOutline(style.radius()));
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .child(poster)
-                .child(
-                    div()
-                        .w_full()
-                        .opacity(tile.visual.text)
-                        .mt(layout.gap)
-                        .h(layout.title)
-                        .overflow_hidden()
-                        .whitespace_normal()
-                        .text_size(style.title_size())
-                        .font_weight(FontWeight::MEDIUM)
-                        .line_height(style.title_line)
-                        .line_clamp(2)
-                        .text_overflow(gpui_kit::TextOverflow::Truncate("…".into()))
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .opacity(tile.visual.text)
-                        .mt(layout.metadata_gap)
-                        .pr(ui::rem(22.))
-                        .w_full()
-                        .h(layout.metadata)
-                        .truncate()
-                        .text_size(px(12. * scale))
-                        .line_height(layout.metadata)
-                        .text_color(rgb(palette.muted))
-                        .child(subtitle),
-                )
+            SeasonAction::poster(
+                poster,
+                layout,
+                style.title_line,
+                scale,
+                palette,
+                title,
+                subtitle,
+                badge,
+                callout,
+                progress,
+                tile.visual,
+            )
         };
         Button::new(id)
             .ghost()

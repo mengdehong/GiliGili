@@ -9,7 +9,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-nsh = ["ui-nsh-widgets/inline"]
+nsh = []
 memory-soak = []
 playback-test = ["memory-soak"]
 
