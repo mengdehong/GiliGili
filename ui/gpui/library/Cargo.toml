@@ -13,6 +13,10 @@ nsh = ["ui-kit/nsh"]
 playback-test = ["ui-kit/playback-test"]
 
 [dependencies]
+async-channel.workspace = true
+nsh-core.workspace = true
+nsh-platform-gpui.workspace = true
+ui-nsh-widgets.workspace = true
 app-core.workspace = true
 chrono.workspace = true
 gpui-kit.workspace = true

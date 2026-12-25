@@ -9348,8 +9348,11 @@ dependencies = [
  "async-channel",
  "gpui-kit",
  "media-core",
+ "nsh-core",
+ "nsh-platform-gpui",
  "ui-core",
  "ui-kit",
+ "ui-nsh-widgets",
 ]
 
 [[package]]
@@ -9413,12 +9416,16 @@ name = "ui-library"
 version = "0.1.24"
 dependencies = [
  "app-core",
+ "async-channel",
  "chrono",
  "gpui-kit",
  "http",
+ "nsh-core",
+ "nsh-platform-gpui",
  "ui-account",
  "ui-core",
  "ui-kit",
+ "ui-nsh-widgets",
 ]
 
 [[package]]

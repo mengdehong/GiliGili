@@ -9,6 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+nsh-core.workspace = true
+nsh-platform-gpui.workspace = true
+ui-nsh-widgets.workspace = true
 app-core.workspace = true
 async-channel.workspace = true
 gpui-kit.workspace = true

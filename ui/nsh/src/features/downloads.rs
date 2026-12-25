@@ -5,7 +5,8 @@ use large_screen::Section;
 mod menu;
 mod rows;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use ui_nsh_widgets::downloads::{Filter, filters};
 
 use app_core::offline::Key;
 use mobile_client::downloads::{Downloads, Row, Snapshot, State};
@@ -41,6 +42,7 @@ enum Confirmation {
     Remove(Key),
     Resume,
     ClearPositions,
+    ClearCompleted(Vec<Key>),
 }
 
 enum Operation {
@@ -49,6 +51,7 @@ enum Operation {
     Resume(Key),
     SetPaused(bool),
     ClearPositions,
+    ClearCompleted(Vec<Key>),
 }
 
 #[derive(Clone, Copy)]
@@ -61,6 +64,9 @@ struct Manager {
     shell: Shell,
     service: Stored<Option<Downloads>>,
     rows: Signal<Vec<Row>>,
+    phase: Signal<Filter>,
+    sample: Stored<Option<(Key, u64, Instant)>>,
+    speed: Signal<Option<(Key, u64)>>,
     section: Signal<Option<Section>>,
     other_rows: Stored<Vec<Row>>,
     counts: Signal<(usize, usize)>,
@@ -98,6 +104,9 @@ pub(super) fn page(
         picking: signal(false),
         picker: Picker::for_shell(shell),
         service: stored(shell.client.get().downloads()),
+        phase: signal(Filter::All),
+        sample: stored(None),
+        speed: signal(None),
         rows: signal_with(Vec::new(), SignalEquals::Never),
         other_rows: stored(Vec::new()),
         section: signal((shell.family == UiFamily::LargeScreen).then_some(Section::Cached)),
@@ -243,6 +252,19 @@ pub(super) fn page(
                                         .child(manager.sections())
                                 },
                             ))
+                            .child((shell.family == UiFamily::Phone).then(|| {
+                                filters(ctx, manager.phase, move |phase| {
+                                    if manager.busy.get_untracked()
+                                        || manager.phase.get_untracked() == phase
+                                    {
+                                        return;
+                                    }
+                                    shell.note_touch_input();
+                                    manager.phase.set(phase);
+                                    manager.list.scroll_to_offset(px(0.), false);
+                                    manager.refresh();
+                                })
+                            }))
                             .child(when(move || !empty.get(), move || manager.summary()))
                             .child(
                                 manager
@@ -430,6 +452,24 @@ impl Manager {
             _ => 0,
         };
         let running = poll_needed(&snapshot.rows);
+        let now = Instant::now();
+        let sample = snapshot
+            .rows
+            .iter()
+            .find(|row| row.state == State::Downloading)
+            .map(|row| (row.key.clone(), row.progress.bytes, now));
+        let prior_sample = self.sample.replace(sample.clone());
+        self.speed.set(sample.zip(prior_sample).and_then(
+            |((key, bytes, _), (last, before, time))| {
+                let seconds = now.duration_since(time).as_secs_f64();
+                (key == last && seconds >= 0.25)
+                    .then(|| (key, (bytes.saturating_sub(before) as f64 / seconds) as u64))
+            },
+        ));
+        let phase = self.phase.get_untracked();
+        snapshot
+            .rows
+            .retain(|row| phase.includes(rows::phase(&row.state)));
         if let Some(section) = self.section.get_untracked() {
             let (visible, other) = section.split(snapshot.rows);
             self.counts.set(match section {
@@ -535,6 +575,9 @@ impl Manager {
         self.write.start(async move {
             let result = client
                 .write(move |_| match operation {
+                    Operation::ClearCompleted(keys) => {
+                        keys.iter().try_for_each(|key| service.remove(key))
+                    }
                     Operation::Remove(key) => service.remove(&key),
                     Operation::Pause(key) => service.pause(&key),
                     Operation::Resume(key) => service.resume(&key),
@@ -582,6 +625,9 @@ impl Manager {
 
     fn accept(self) {
         match self.confirmation.get_untracked() {
+            Some(Confirmation::ClearCompleted(keys)) => {
+                self.operate(Operation::ClearCompleted(keys))
+            }
             Some(Confirmation::Remove(key)) => self.operate(Operation::Remove(key)),
             Some(Confirmation::Resume) => self.operate(Operation::SetPaused(false)),
             Some(Confirmation::ClearPositions) => self.operate(Operation::ClearPositions),
@@ -703,6 +749,11 @@ impl Manager {
 
     fn dialog(self) -> impl IntoElement {
         let (title, message, action) = match self.confirmation.get_untracked() {
+            Some(Confirmation::ClearCompleted(_)) => (
+                "清除已完成的下载？",
+                "将删除已完成的媒体文件和对应离线进度。此操作无法撤销。",
+                "清除",
+            ),
             Some(Confirmation::Resume) => (
                 "继续全部已暂停任务？",
                 "应用在前台时会依次继续下载，可能消耗流量。失败的任务需单独重试。",

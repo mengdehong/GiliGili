@@ -1,5 +1,5 @@
 mod actions;
-mod render;
+mod host;
 
 use ui_core::network::{Priority, ReadExecutor};
 use std::{collections::BTreeSet, num::NonZeroU64};
@@ -129,7 +129,7 @@ struct Entries {
     items: Vec<ListItem>,
     keys: BTreeSet<ListKey>,
     has_completed: bool,
-    history: Box<render::HistoryGroups>,
+    history: Box<host::HistoryGroups>,
     next: Append,
     consumed: Vec<Cursor>,
     removed: Vec<NonZeroU64>,
@@ -190,6 +190,8 @@ enum CardKey {
 }
 
 pub struct LibraryView {
+    events: async_channel::Sender<(u64, ui_nsh_widgets::library_list::Action)>,
+    _dispatch: Task<()>,
     preview: bool,
     revalidation: Option<Task<()>>,
     last_checked: std::time::Instant,
@@ -206,7 +208,6 @@ pub struct LibraryView {
     account: Option<LibraryAccount>,
     account_revision: u64,
     history_watermark: u64,
-    hovered: Option<usize>,
     card_focus: CardFocus<CardKey>,
     contents: Read<Contents>,
     actions: actions::Actions,
@@ -259,7 +260,26 @@ impl LibraryView {
             let sync = watch_sync::global(cx).clone();
             cx.observe(&sync, |_, _, cx| cx.notify())
         });
+        let (events, receiver) = async_channel::bounded(32);
+        let dispatch = cx.spawn_in(window, async move |this, cx| {
+            while let Ok((revision, action)) = receiver.recv().await {
+                if this
+                    .update_in(cx, |view, window, cx| {
+                        if revision == view.account_revision
+                            && revision == AccountChanges::revision(cx, view.list.purpose())
+                        {
+                            view.handle(action, window, cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         Self {
+            events,
+            _dispatch: dispatch,
             preview,
             revalidation: None,
             last_checked: std::time::Instant::now(),
@@ -267,7 +287,6 @@ impl LibraryView {
             preview_failed: false,
             account_revision: AccountChanges::revision(cx, list.purpose()),
             history_watermark: 0,
-            hovered: None,
             card_focus: CardFocus::default(),
             list,
             search,
@@ -936,10 +955,10 @@ mod tests {
         assert_eq!(entries.items[19].title, "20");
         assert_eq!(entries.items[20].title, "22");
         assert_eq!(
-            render::preview_labels(&entries.items[20]),
+            host::preview_labels(&entries.items[20]),
             ("22".into(), "作者 · 已看完".into())
         );
-        assert_eq!(render::preview_labels(&entries.items[19]).1, "已观看 00:01");
+        assert_eq!(host::preview_labels(&entries.items[19]).1, "已观看 00:01");
         assert!(matches!(entries.next, Append::Finished));
     }
 
@@ -961,7 +980,7 @@ mod tests {
         let entries = history(Some(LibraryList::History));
         let item = &entries.items[0];
         assert_eq!(
-            render::preview_labels(item),
+            host::preview_labels(item),
             ("P2 · 视频标题".into(), "作者 · 已观看 01:10".into())
         );
         assert_eq!(item.title, "视频标题");
@@ -1000,5 +1019,67 @@ mod tests {
         entries.append(history(4, Progress::Elapsed(Duration::from_secs(3))));
         assert_eq!(entries.items[0].title, "4");
         assert!(entries.prefetch());
+    }
+
+    #[cfg(feature = "playback-test")]
+    #[test]
+    fn watch_later_toolbar_toggles_layout_and_batch_selection() {
+        use ui_kit::gallery::probe::{LibraryTools, Grid, RowTarget};
+        let mut app = library_app(Incognito::Off);
+        app.update(|cx| {
+            cx.set_global(LibraryTools::default());
+            Grid::<RowTarget>::begin_regions(false, cx);
+        });
+        let mut library = None;
+        let (_, cx) = app.add_window_view(|window, cx| {
+            window.set_rem_size(ui_kit::ui::BASE_REM_SIZE);
+            let view = cx.new(|cx| {
+                let visit = LibraryVisit::new(LibraryList::WatchLater);
+                let mut view = LibraryView::new(visit, false, window, cx);
+                view.account = Some(LibraryAccount {
+                    uid: NonZeroU64::MIN,
+                    cookie: HeaderValue::from_static(""),
+                    csrf: None,
+                });
+                view.contents =
+                    Read::Ready(Contents::Entries(Entries::new(page(1..=2, 0), None, vec![])));
+                view
+            });
+            library = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        let library = library.unwrap();
+        let list = cx.update(|_, cx| cx.global::<LibraryTools>().list.unwrap());
+        cx.simulate_mouse_move(list.center(), None, Default::default());
+        cx.simulate_click(list.center(), Default::default());
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        library.update(cx, |view, _| assert!(view.layout == MediaLayout::List));
+        let batch = cx.update(|_, cx| cx.global::<LibraryTools>().batch.unwrap());
+        cx.simulate_click(batch.center(), Default::default());
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        library.update(cx, |view, _| assert_eq!(view.sampled_selection(), Some(0)));
+        let first = cx.update(|_, cx| {
+            let (items, wrong) = Grid::<RowTarget>::take(cx).unwrap();
+            assert!(!wrong);
+            assert_eq!(items.len(), 2);
+            items[0].bounds[0].center()
+        });
+        cx.simulate_mouse_move(first, None, Default::default());
+        cx.simulate_click(first, Default::default());
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        library.update(cx, |view, _| assert_eq!(view.sampled_selection(), Some(1)));
     }
 }

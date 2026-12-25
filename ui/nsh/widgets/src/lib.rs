@@ -2,8 +2,10 @@ pub mod account;
 #[cfg(test)]
 mod account_tests;
 pub mod controls;
+pub mod downloads;
 pub mod focus;
 pub mod icons;
+pub mod library_list;
 pub mod login;
 mod palette;
 pub mod sheet;

@@ -1,6 +1,8 @@
 pub mod cache;
 mod download_panel;
 mod downloads;
+mod manager;
+pub use manager::DownloadManager;
 
 use std::path::PathBuf;
 

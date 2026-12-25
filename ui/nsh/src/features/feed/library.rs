@@ -338,25 +338,15 @@ pub(super) fn bar(b: Browser, inline: bool) -> View {
         .pl(move || px(b.left_inset() + if compact() { 4. } else { 14. }))
         .pr(move || px(ctx.get().overscan_padding().right + if compact() { 4. } else { 14. }))
         .gap(move || px(if compact() { 2. } else { 6. }))
-        .child((0..count).map(move |i| {
-            let focused = move || b.focused(Focus::Filter(i));
-            let is_active = move || active() == i;
-            crate::kit::tabs::section_tab(
-                b.shell,
-                move || {
-                    if compact() && secure {
-                        SHORT[i]
-                    } else {
-                        LABELS[i]
-                    }
-                },
-                is_active,
-                focused,
-                move || select(b, i),
-            )
-            .label(LABELS[i])
-            .test_id(&format!("library-section-{i}"))
-        }))
+        .child(ui_nsh_widgets::library_list::sections(
+            ctx,
+            &LABELS[..count],
+            &SHORT,
+            move || compact() && secure,
+            active,
+            move |i| b.focused(Focus::Filter(i)),
+            press,
+        ))
         .child(when(
             move || b.route.with(configurable),
             move || {
