@@ -696,3 +696,127 @@ fn centered_rail_preserves_the_menu_icon_on_an_odd_device_pixel() {
         }
     }
 }
+
+#[test]
+fn favorite_resources_keep_custom_row_spacing_in_grid_and_list_layouts() {
+    use gpui_kit::{Context, Render};
+    fn resource(i: usize, height: Pixels, cx: &App) -> AnyElement {
+        Grid::track_region(div().relative().w_full().h(height).px_2(), &i, None, false, false, cx)
+            .child(div().absolute().inset_0())
+            .child(div().w_full().aspect_ratio(16. / 9.))
+            .child(div().absolute().size(px(9.5)).right_0().top_0())
+            .into_any_element()
+    }
+
+    struct Resources {
+        columns: u16,
+        reference: bool,
+    }
+    impl Render for Resources {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let grid = CardGrid::fit(272.5, 12., self.columns);
+            let gap = if self.columns == 1 { px(grid.gap) } else { px(30.) };
+            let height = px(89.);
+            let stage = div().w(px(272.5)).h(px(470.));
+            if self.reference {
+                stage.child(grid.items_with_row_gap(4, height, gap, cx, move |_, i, cx| {
+                    Some(resource(i, height, cx))
+                }))
+            } else {
+                stage.child(grid.region_items_with_row_gap(
+                    Region::new("resources", cx),
+                    4,
+                    height,
+                    gap,
+                    cx,
+                    move |_, i, _, cx| Some(resource(i, height, cx)),
+                ))
+            }
+        }
+    }
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(gpui_kit::init);
+    let (view, cx) = app.add_window_view(|_, cx| {
+        Grid::<usize>::begin_regions(true, cx);
+        Resources { columns: 2, reference: true }
+    });
+    for columns in [2, 1, 2] {
+        let mut reference_items = None;
+        for reference in [true, false] {
+            view.update(cx, |view, cx| {
+                Grid::<usize>::begin_regions(reference, cx);
+                view.reference = reference;
+                view.columns = columns;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let items = cx.update(|_, cx| {
+                let (items, wrong) = Grid::<usize>::take(cx).unwrap();
+                assert!(!wrong);
+                assert_eq!(Grid::<usize>::region_count(cx), usize::from(!reference));
+                items.into_iter().map(|item| item.bounds).collect::<Vec<_>>()
+            });
+            assert_eq!(items.len(), 4);
+            assert_eq!(
+                items[usize::from(columns)][0].top() - items[0][0].bottom(),
+                px(if columns == 1 { 12. } else { 30. })
+            );
+            if reference {
+                reference_items = Some(items);
+            } else {
+                assert_eq!(reference_items, Some(items));
+            }
+        }
+    }
+}
+
+#[test]
+fn constrained_media_rows_keep_their_minimum_height_when_text_is_taller() {
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(gpui_kit::init);
+    let cx = app.add_empty_window();
+    let mut expected = None;
+    for reference in [true, false] {
+        cx.update(|_, cx| Grid::<usize>::begin_regions(reference, cx));
+        cx.draw(point(px(0.), px(0.)), size(px(564.), px(300.)), |_, _| {
+            let grid = CardGrid::fit(564., 0., 1);
+            div()
+                .size_full()
+                .child(grid.uniform_rows(3, px(96.), px(0.), |rows, _, cx| {
+                    rows.render_cards(
+                        Region::media_rows("compact", crate::ui::page::MediaLayout::List, cx),
+                        Some(rows.bounds.size.width),
+                        |index, _| {
+                            let height = if index == 1 { 100. } else { 82. };
+                            Grid::track_region(
+                                div().relative().flex().items_center().min_h(px(96.)),
+                                &index,
+                                None,
+                                false,
+                                false,
+                                cx,
+                            )
+                            .child(div().absolute().inset_0())
+                            .child(div().w(px(112.)).h(px(62.)).flex_none())
+                            .child(div().w(px(210.)).h(px(height)).flex_none())
+                            .into_any_element()
+                        },
+                    )
+                }))
+        });
+        let result = cx.update(|_, cx| {
+            let (items, wrong) = Grid::<usize>::take(cx).unwrap();
+            assert!(!wrong);
+            items
+                .into_iter()
+                .map(|item| (item.bounds[0].size.height, item.bounds[1].origin.y))
+                .collect::<Vec<_>>()
+        });
+        if reference {
+            assert_eq!(result[1], (px(96.), px(113.)));
+            expected = Some(result);
+        } else {
+            assert_eq!(expected, Some(result));
+        }
+    }
+}

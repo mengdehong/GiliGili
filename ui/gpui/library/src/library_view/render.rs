@@ -542,7 +542,7 @@ impl LibraryView {
                 let (grid, height) = self.layout.row_grid_with_metadata(width, settings, later);
                 if later {
                     return div().child(grid.region_items(
-                        Region::new(("watch-later", cx.entity_id()), cx),
+                        Region::media_rows(("watch-later", cx.entity_id()), self.layout, cx),
                         entries.items.len(),
                         height,
                         cx,
@@ -575,7 +575,7 @@ impl LibraryView {
                                         .child(labels[group]),
                                 )
                                 .child(grid.region_items(
-                                    Region::new(("history-group", group), cx),
+                                    Region::media_rows(("history-group", group), self.layout, cx),
                                     indices.len(),
                                     height,
                                     cx,

@@ -822,7 +822,22 @@ pub(crate) fn measure_components(
         style.inset.left = (rect.origin.x - px(x)).into();
         style.inset.top = (rect.origin.y - px(y)).into();
         style.size = rect.size.map(Into::into);
-        children.push(window.request_layout(style, [id], cx));
+        let mut child = id;
+        if let Some(layout) = item.unsnapped.get()
+            && !empty(&rect)
+            && (layout.origin.x.0 != 0.
+                || layout.origin.y.0 != 0.
+                || px(layout.size.width.0) != rect.size.width
+                || px(layout.size.height.0) != rect.size.height)
+        {
+            let mut raw = gpui::Style::default();
+            raw.inset.left = gpui::relative(px(layout.origin.x.0) / rect.size.width).into();
+            raw.inset.top = gpui::relative(px(layout.origin.y.0) / rect.size.height).into();
+            raw.size.width = gpui::relative(px(layout.size.width.0) / rect.size.width).into();
+            raw.size.height = gpui::relative(px(layout.size.height.0) / rect.size.height).into();
+            child = window.request_layout(raw, [child], cx);
+        }
+        children.push(window.request_layout(style, [child], cx));
     }
     (height, children)
 }
@@ -1010,8 +1025,7 @@ impl ComponentItem {
         let element = component.render(window, cx);
         let takes_pointer = component.takes_pointer();
         self.put(component);
-        let size = gpui::size(px(layout.size.width.0), px(layout.size.height.0));
-        let mut root = Self::root(element?, Some(layout), size);
+        let mut root = gpui::div().size_full().child(element?).into_any_element();
         let (id, measured) =
             window.with_element_namespace(("nsh-native", self.id as usize), |window| {
                 let id = root.request_layout(window, cx);
@@ -1019,7 +1033,7 @@ impl ComponentItem {
                 window.compute_layout(
                     probe,
                     gpui::size(
-                        AvailableSpace::Definite(size.width),
+                        AvailableSpace::Definite(px(layout.size.width.0)),
                         AvailableSpace::MaxContent,
                     ),
                     cx,

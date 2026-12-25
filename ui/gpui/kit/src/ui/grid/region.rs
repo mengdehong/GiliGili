@@ -45,6 +45,7 @@ impl<K: Eq> CardFocus<K> {
 pub struct Region {
     id: ElementId,
     labels: Rc<RefCell<Labels>>,
+    fixed_rows: bool,
     #[cfg(feature = "playback-test")]
     reference: bool,
 }
@@ -54,8 +55,16 @@ impl Region {
         Self {
             id: id.into(),
             labels: Rc::default(),
+            fixed_rows: false,
             #[cfg(feature = "playback-test")]
             reference: crate::gallery::probe::reference(_cx),
+        }
+    }
+
+    pub fn media_rows(id: impl Into<ElementId>, layout: crate::ui::page::MediaLayout, cx: &App) -> Self {
+        Self {
+            fixed_rows: layout == crate::ui::page::MediaLayout::List,
+            ..Self::new(id, cx)
         }
     }
 
@@ -184,7 +193,7 @@ impl VisibleRows<'_> {
             columns: self.grid.columns,
             gap: self.grid.gap,
             heights,
-            measure_width,
+            measure_width: measure_width.filter(|_| !region.fixed_rows),
             row_gap: row_gap.into(),
             count: cards.len(),
         };
@@ -232,8 +241,23 @@ impl CardGrid {
         cx: &gpui_kit::Context<V>,
         item: F,
     ) -> impl IntoElement + use<V, F> {
+        self.region_items_with_row_gap(region, count, height, px(self.gap), cx, item)
+    }
+
+    pub fn region_items_with_row_gap<
+        V: 'static,
+        F: Fn(&mut V, usize, &mut TileTitle, &gpui_kit::Context<V>) -> Option<AnyElement> + 'static,
+    >(
+        self,
+        region: Region,
+        count: usize,
+        height: Pixels,
+        row_gap: Pixels,
+        cx: &gpui_kit::Context<V>,
+        item: F,
+    ) -> impl IntoElement + use<V, F> {
         let owner = cx.weak_entity();
-        self.uniform_rows(count, height, px(self.gap), move |rows, _, cx| {
+        self.uniform_rows(count, height, row_gap, move |rows, _, cx| {
             if rows.is_empty() {
                 return Vec::new();
             }
