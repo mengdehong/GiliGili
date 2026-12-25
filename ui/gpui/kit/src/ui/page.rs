@@ -203,6 +203,8 @@ pub struct PageLayout {
 }
 
 const PAGE_PADDING: Rems = rems(1.);
+const LIBRARY_PADDING: Rems = rems(PAGE_INSET / 14.);
+const LIBRARY_MAX_WIDTH: Rems = rems(1200. / 14.);
 const LIBRARY_SCROLL_GUTTER: Rems = rems(0.75);
 
 pub enum PaginationTrigger {
@@ -264,8 +266,11 @@ impl PaginationTrigger {
 }
 
 pub fn library_body_width(width: f32, window: &Window) -> f32 {
-    let inset = (PAGE_PADDING * 2. + LIBRARY_SCROLL_GUTTER).to_pixels(window.rem_size());
-    (width - f32::from(inset)).max(1.)
+    let rem = window.rem_size();
+    let inset = (LIBRARY_PADDING * 2.).to_pixels(rem);
+    let max = LIBRARY_MAX_WIDTH.to_pixels(rem);
+    let gutter = LIBRARY_SCROLL_GUTTER.to_pixels(rem);
+    ((width - f32::from(inset)).min(f32::from(max)) - f32::from(gutter)).max(1.)
 }
 
 impl PageLayout {
@@ -291,11 +296,30 @@ impl PageLayout {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .px(PAGE_PADDING)
+            .px(LIBRARY_PADDING)
             .pt_4()
             .gap_3()
-            .child(header)
-            .child(list)
+            .child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .max_w(LIBRARY_MAX_WIDTH)
+                    .mx_auto()
+                    .pr(LIBRARY_SCROLL_GUTTER)
+                    .child(header),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .w_full()
+                    .max_w(LIBRARY_MAX_WIDTH)
+                    .mx_auto()
+                    .child(list),
+            )
     }
 
     pub fn library_row() -> Div {
@@ -313,6 +337,7 @@ impl PageLayout {
     }
 
     pub fn render(self) -> Div {
+        let padding = if self.library { LIBRARY_PADDING } else { PAGE_PADDING };
         let (header, body) = match self.content_width {
             Some(width) => {
                 let column = |content: AnyElement| div().w_full().max_w(width).mx_auto().child(content);
@@ -321,6 +346,22 @@ impl PageLayout {
                     div().id("page-grid-scroll").child(column(self.body.into_any_element())),
                 )
             }
+            None if self.library => (
+                div()
+                    .flex_none()
+                    .w_full()
+                    .max_w(LIBRARY_MAX_WIDTH)
+                    .mx_auto()
+                    .pr(LIBRARY_SCROLL_GUTTER)
+                    .child(self.header)
+                    .into_any_element(),
+                div()
+                    .id("library-grid-scroll")
+                    .w_full()
+                    .max_w(LIBRARY_MAX_WIDTH)
+                    .mx_auto()
+                    .child(self.body),
+            ),
             None => (self.header, self.body),
         };
         div()
@@ -329,7 +370,7 @@ impl PageLayout {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .when(self.content_width.is_none(), |page| page.px(PAGE_PADDING))
+            .when(self.content_width.is_none(), |page| page.px(padding))
             .pt_4()
             .gap_3()
             .child(header)
