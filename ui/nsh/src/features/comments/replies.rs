@@ -1,27 +1,80 @@
-use crate::features::rich::Links;
-use app_core::links::CommentAnchor;
-use mobile_client::rich::{self, Prose};
+mod render;
+#[cfg(test)]
+mod tests;
+
 use std::{
     num::{NonZeroU32, NonZeroU64},
+    rc::Rc,
     sync::Arc,
 };
 
-use app_core::comments::{Comment, Sort};
-use mobile_client::replies::{Location, Thread, Topic};
+use app_core::{
+    comments::{Comment, Sort, Vote},
+    links::CommentAnchor,
+};
+use mobile_client::{
+    replies::{Batch, Change, Edit, Location, Thread, Topic},
+    rich::{self, Prose},
+};
+use ui_model::comments::{ReplyRow, ThreadMode};
 
+use super::Discussion;
 use crate::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Focus {
-    Tool(usize),
-    Root,
-    Row(NonZeroU64),
+enum Order {
+    Time,
+    Hot,
+    Tree,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Action {
+    Context,
+    Branch,
+    Like,
+    Dislike,
+    Reply,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Focus {
+    Close,
+    Refresh,
+    Order(Order),
+    Previous,
+    Retry,
+    Next,
+    End,
+    Row(NonZeroU64),
+    Action(NonZeroU64, Action),
+}
+
+impl Focus {
+    fn id(self) -> Option<NonZeroU64> {
+        match self {
+            Self::Row(id) | Self::Action(id, _) => Some(id),
+            _ => None,
+        }
+    }
+}
+
+const FILL_PAGES: u8 = 12;
+
 #[derive(Clone, Copy)]
-struct Request {
-    page: NonZeroU32,
-    reset: bool,
+enum Request {
+    Reset,
+    Page(NonZeroU32),
+    Fill(NonZeroU32, u8),
+}
+
+impl Request {
+    fn page(self) -> NonZeroU32 {
+        match self {
+            Self::Reset => NonZeroU32::MIN,
+            Self::Page(page) | Self::Fill(page, _) => page,
+        }
+    }
 }
 
 struct Full {
@@ -33,12 +86,15 @@ struct Full {
 #[derive(Clone, Copy)]
 pub(super) struct Panel {
     shell: Shell,
+    discussion: Discussion,
     topic: Topic,
-    root_id: NonZeroU64,
+    pub(super) root_id: NonZeroU64,
+    login: Stored<Option<Rc<dyn Fn()>>>,
     root: Signal<Comment>,
     thread: Stored<Option<Thread>>,
-    rows: Signal<Vec<Comment>>,
-    sort: Signal<Sort>,
+    rows: Signal<Vec<ReplyRow>>,
+    order: Signal<Order>,
+    context: Signal<Option<NonZeroU64>>,
     previous: Signal<Option<NonZeroU32>>,
     next: Signal<Option<NonZeroU32>>,
     focus: Signal<Focus>,
@@ -46,10 +102,12 @@ pub(super) struct Panel {
     error: Signal<Option<String>>,
     pending: Stored<Request>,
     request: Task,
-    list: ElementRef,
+    pub(super) list: ElementRef,
+    overlay: bool,
+    start: Memo<usize>,
+    loaded: Signal<usize>,
     expanded: Signal<Option<Arc<Full>>>,
     format: Task,
-    links: Links,
     only_text: bool,
     target: Option<NonZeroU64>,
     location: Signal<Location>,
@@ -61,35 +119,48 @@ pub(super) struct Panel {
 
 impl Panel {
     pub(super) fn new(
-        shell: Shell,
+        discussion: Discussion,
         topic: Topic,
+        list: ElementRef,
         parent: Arc<Comment>,
-        links: Links,
         target: Option<NonZeroU64>,
+        login: Option<Rc<dyn Fn()>>,
     ) -> Self {
+        let shell = discussion.shell;
         let only_text = target.is_none() && parent.root.is_none() && parent.reply_count == 0;
+        let root_id = parent.root.unwrap_or(parent.id);
+        let overlay = login.is_some() && !shell.tv && !only_text;
         let this = Self {
             shell,
+            discussion,
             topic,
-            root_id: parent.root.unwrap_or(parent.id),
+            root_id,
+            login: stored(login),
             root: signal((*parent).clone()),
             thread: stored(None),
-            rows: signal(Vec::new()),
-            sort: signal(Sort::New),
+            rows: signal_with(Vec::new(), SignalEquals::Never),
+            order: signal(Order::Time),
+            context: signal(None),
             previous: signal(None),
             next: signal(None),
-            focus: signal(Focus::Root),
+            focus: signal(Focus::Row(root_id)),
             loading: signal(false),
             error: signal(None),
-            pending: stored(Request {
-                page: NonZeroU32::MIN,
-                reset: true,
-            }),
+            pending: stored(Request::Reset),
             request: Task::new(),
-            list: element_ref(),
+            overlay,
+            list: if overlay { element_ref() } else { list },
+            start: computed(move || {
+                if overlay {
+                    return 0;
+                }
+                discussion
+                    .rows
+                    .with(|rows| rows.iter().position(|row| row.id == root_id).unwrap_or(0))
+            }),
+            loaded: signal(0),
             expanded: signal_with(None, SignalEquals::Never),
             format: Task::new(),
-            links,
             only_text,
             target,
             location: signal(Location::Ordinary),
@@ -113,23 +184,27 @@ impl Panel {
         if only_text || parent.root.is_some_and(|root| root != parent.id) {
             this.expand((*parent).clone());
         }
-        if !only_text {
-            this.fetch(Request {
-                page: NonZeroU32::MIN,
-                reset: true,
+        this
+    }
+
+    pub(super) fn load(self) {
+        if !self.only_text {
+            self.fetch(self.pending.get());
+            spawn(async move {
+                next_frame().await;
+                if !self.closed.get_untracked() {
+                    self.reveal();
+                }
             });
         }
-        this
     }
 
     pub(super) fn anchor(self) -> CommentAnchor {
         let id = self
             .expanded
             .with_untracked(|f| f.as_ref().map(|f| f.row.id))
-            .unwrap_or_else(|| match self.focus.get_untracked() {
-                Focus::Row(id) => id,
-                _ => self.root_id,
-            });
+            .or_else(|| self.focus.get_untracked().id())
+            .unwrap_or(self.root_id);
         CommentAnchor {
             id,
             root: Some(self.root_id),
@@ -156,16 +231,23 @@ impl Panel {
             return;
         }
         self.pending.replace(request);
-        let looking = request.reset
+        let page = request.page();
+        let looking = matches!(request, Request::Reset)
             || (self.location.get_untracked() == Location::More
-                && self.next.get_untracked() == Some(request.page));
+                && self.next.get_untracked() == Some(page));
         let target = self.target.filter(|_| looking);
+        let priority = if matches!(request, Request::Fill(..)) {
+            Priority::Background
+        } else {
+            Priority::Interactive
+        };
         self.loading.set(true);
         self.error.set(None);
+        let display = self.discussion.display.get();
         self.shell.load(
             self.request,
-            Priority::Interactive,
-            move |app| self.topic.replies(app, self.root_id, request.page, target),
+            priority,
+            move |app| display.replies(app, self.topic, self.root_id, page, target),
             move |result| {
                 self.loading.set(false);
                 if self.closed.get_untracked()
@@ -173,74 +255,167 @@ impl Panel {
                 {
                     return;
                 }
-                match result {
-                    Err(error) => self.error.set(Some(describe(&error))),
-                    Ok(batch) => {
-                        let incoming = batch
-                            .pages
-                            .iter()
-                            .flat_map(|(_, page)| page.items.iter().map(|row| row.id))
-                            .collect::<Vec<_>>();
-                        let reveal_incoming = !request.reset
-                            && matches!(self.focus.get_untracked(), Focus::Tool(2 | 4));
-                        let result = self.thread.with(|thread| {
-                            for (number, replies) in batch.pages {
-                                if (request.reset && number == request.page) || thread.is_none() {
-                                    *thread = Some(Thread::new(number, replies)?);
-                                } else if let Some(thread) = thread {
-                                    thread.receive(number, replies)?;
-                                }
-                            }
-                            Ok::<_, RequestError>(())
-                        });
-                        match result {
-                            Err(error) => self.error.set(Some(describe(&error))),
-                            Ok(()) => {
-                                self.rebuild();
-                                self.location.set(batch.location);
-                                if let Some(error) = batch.paused
-                                    && let Some(page) = self.next.get_untracked()
-                                {
-                                    self.pending.replace(Request { page, reset: false });
-                                    self.error.set(Some(describe(&error)));
-                                    self.focus.set(Focus::Tool(3));
-                                } else if let Location::Found(id) = batch.location {
-                                    self.focus.set(Focus::Row(id));
-                                    self.reveal();
-                                } else if batch.location == Location::More {
-                                    self.focus.set(Focus::Tool(4));
-                                } else if reveal_incoming
-                                    && let Some(id) = self.rows.with(|rows| {
-                                        rows.iter()
-                                            .find(|row| incoming.contains(&row.id))
-                                            .map(|row| row.id)
-                                    })
-                                {
-                                    self.focus.set(Focus::Row(id));
-                                    self.reveal();
-                                }
-                            }
-                        }
-                    }
+                if let Err(error) = result.and_then(|batch| self.receive(request, batch)) {
+                    self.failed(error);
                 }
             },
         );
     }
 
+    fn fill(self, pages: u8) {
+        if pages == 0
+            || self.order.get_untracked() == Order::Time
+            || self.context.get_untracked().is_some()
+            || self.error.get_untracked().is_some()
+            || self.location.get_untracked() == Location::More
+        {
+            return;
+        }
+        if let Some(page) = self.previous.get_untracked().or(self.next.get_untracked()) {
+            self.fetch(Request::Fill(page, pages - 1));
+        }
+    }
+
+    fn stop_fill(self) {
+        if matches!(self.pending.get(), Request::Fill(..)) {
+            self.request.cancel();
+            self.loading.set(false);
+            self.error.set(None);
+        }
+    }
+
+    fn receive(self, request: Request, batch: Batch) -> Result<(), RequestError> {
+        let reset = matches!(request, Request::Reset);
+        let focused = self.focus.get_untracked();
+        let incoming = if !reset && matches!(focused, Focus::Previous | Focus::Next | Focus::Retry)
+        {
+            batch
+                .pages
+                .iter()
+                .flat_map(|(_, page)| page.items.iter().map(|row| row.id))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        Discussion::observe(
+            self.discussion.sent,
+            self.topic,
+            Vec::new(),
+            batch.pages.iter().flat_map(|(_, page)| page.items.iter()),
+        );
+        self.thread.with(|thread| {
+            for (number, replies) in batch.pages {
+                if (reset && number == request.page()) || thread.is_none() {
+                    let mut new = Thread::new(number, replies)?;
+                    new.ordered(self.order.get_untracked() != Order::Time);
+                    *thread = Some(new);
+                } else if let Some(thread) = thread {
+                    thread.receive(number, replies)?;
+                }
+            }
+            Ok::<_, RequestError>(())
+        })?;
+        if reset || batch.location != Location::Ordinary {
+            self.location.set(batch.location);
+        }
+        if let Location::Found(id) = batch.location {
+            self.focus.set(Focus::Row(id));
+        }
+        self.rebuild();
+        if let Some(error) = batch.paused
+            && let Some(page) = self.next.get_untracked()
+        {
+            self.pending.replace(Request::Page(page));
+            self.focus.set(Focus::Retry);
+            return Err(error);
+        }
+        if batch.location == Location::More {
+            self.focus.set(Focus::Next);
+            self.reveal();
+            return Ok(());
+        }
+        if matches!(batch.location, Location::Found(_)) {
+            self.reveal();
+        } else if matches!(
+            focused,
+            Focus::Previous | Focus::Next | Focus::Retry | Focus::Refresh
+        ) {
+            let id = self.rows.with_untracked(|rows| {
+                rows.iter()
+                    .find(|row| incoming.contains(&row.id))
+                    .map(|r| r.id)
+            });
+            self.focus.set(Focus::Row(id.unwrap_or(self.root_id)));
+            self.reveal();
+        } else if self.shell.policy_untracked().shows_focus_ring() && focused.id().is_some() {
+            self.reveal();
+        }
+        self.fill(match request {
+            Request::Fill(_, remaining) => remaining,
+            _ => FILL_PAGES,
+        });
+        Ok(())
+    }
+
+    fn failed(self, error: RequestError) {
+        log::warn!(
+            "reply page {} failed ({})",
+            self.pending.get().page(),
+            error.diagnostic()
+        );
+        let message = match error {
+            RequestError::Unavailable(_)
+                if self.loaded.get_untracked() > 0
+                    && !matches!(self.pending.get(), Request::Reset) =>
+            {
+                "暂时无法加载更多回复".to_owned()
+            }
+            _ => describe(&error),
+        };
+        self.error.set(Some(message));
+        if matches!(
+            self.focus.get_untracked(),
+            Focus::Next | Focus::Previous | Focus::Retry
+        ) {
+            self.focus.set(Focus::Retry);
+            self.reveal();
+        }
+    }
+
     fn rebuild(self) {
         let focus = self.focus.get_untracked();
-        let old_index = if let Focus::Row(id) = focus {
+        let order = self.order.get_untracked();
+        let mode = match self.context.get_untracked() {
+            Some(id) => ThreadMode::Context(id),
+            None if order == Order::Tree => ThreadMode::Tree,
+            None => ThreadMode::List,
+        };
+        let old_index = if let Some(id) = focus.id() {
             self.rows
                 .with(|rows| rows.iter().position(|row| row.id == id))
                 .unwrap_or(0)
         } else {
             0
         };
-        let Some((root, rows, previous, next)) = self.thread.with(|thread| {
-            thread.as_ref().map(|thread| {
+        let Some((root, rows, loaded, previous, next)) = self.thread.with(|thread| {
+            thread.as_mut().map(|thread| {
+                if mode == ThreadMode::Tree
+                    && let Some(id) = focus.id()
+                    && id != self.root_id
+                {
+                    thread.reveal(id);
+                }
                 (
                     thread.root().clone(),
-                    thread.rows(self.sort.get_untracked()),
+                    thread.rows(
+                        if order == Order::Hot {
+                            Sort::Hot
+                        } else {
+                            Sort::New
+                        },
+                        mode,
+                    ),
+                    thread.items().len(),
                     thread.previous(),
                     thread.next(),
                 )
@@ -248,94 +423,286 @@ impl Panel {
         }) else {
             return;
         };
-        if let Focus::Row(id) = focus
+        if let Some(id) = focus.id()
+            && id != self.root_id
             && !rows.iter().any(|row| row.id == id)
         {
             self.focus.set(
                 rows.get(old_index.min(rows.len().saturating_sub(1)))
-                    .map_or(Focus::Root, |row| Focus::Row(row.id)),
+                    .map_or(Focus::Row(self.root_id), |row| Focus::Row(row.id)),
             );
         }
         self.root.set(root);
+        self.loaded.set(loaded);
         self.rows.set(rows);
         self.previous.set(previous);
         self.next.set(next);
-        self.reveal();
+    }
+
+    pub(super) fn apply(self, change: &Change) {
+        self.thread.with(|thread| {
+            if let Some(thread) = thread {
+                thread.apply(change);
+            }
+        });
+        let posted = match change {
+            Change::Posted {
+                root: Some(root),
+                row: Some(row),
+            } if *root == self.root_id => Some(row.id),
+            Change::Vote { .. } => None,
+            _ => return,
+        };
+        if let Some(id) = posted {
+            self.context.set(None);
+            self.focus.set(Focus::Row(id));
+        }
+        self.rebuild();
+        if posted.is_some() || self.shell.policy_untracked().shows_focus_ring() {
+            self.reveal();
+        }
     }
 
     fn reveal(self) {
-        if let Focus::Row(id) = self.focus.get_untracked()
-            && let Some(index) = self
-                .rows
-                .with(|rows| rows.iter().position(|row| row.id == id))
-        {
-            self.list
-                .scroll_to_index(index as u32, Percentage(0.4), px(0.), false);
+        let focus = self.focus.get_untracked();
+        let start = self.start.get_untracked();
+        let index = match focus {
+            Focus::Row(id) | Focus::Action(id, _) if id != self.root_id => {
+                let Some(i) = self
+                    .rows
+                    .with_untracked(|rows| rows.iter().position(|row| row.id == id))
+                else {
+                    return;
+                };
+                start + 2 + i
+            }
+            Focus::Retry | Focus::Next | Focus::End => {
+                start + 2 + self.rows.with_untracked(Vec::len)
+            }
+            Focus::Close | Focus::Order(_) | Focus::Refresh | Focus::Previous => start + 1,
+            _ => start,
+        };
+        let align = if index == start {
+            0.
+        } else if index == start + 1 {
+            0.12
+        } else {
+            0.4
+        };
+        self.list
+            .scroll_to_index(index as u32, Percentage(align), px(0.), false);
+    }
+
+    pub(super) fn restore(self) {
+        if !self.only_text && !self.overlay {
+            self.list.scroll_to_index(
+                self.start.get_untracked() as u32,
+                Percentage(0.15),
+                px(0.),
+                false,
+            );
         }
     }
 
-    fn sorted(self) {
-        self.sort.update(|sort| {
-            *sort = if *sort == Sort::New {
-                Sort::Hot
-            } else {
-                Sort::New
-            }
-        });
-        self.rebuild();
+    fn comment(self, id: NonZeroU64) -> Option<Comment> {
+        if id == self.root_id {
+            return Some(self.root.get_untracked());
+        }
+        self.thread.with(|thread| {
+            thread
+                .as_ref()?
+                .items()
+                .iter()
+                .find(|row| row.id == id)
+                .cloned()
+        })
     }
 
-    fn tool(self, tool: usize, close: impl Fn()) {
-        match tool {
-            0 => {
-                self.cancel();
-                close();
-            }
-            1 => self.sorted(),
-            2 => {
-                if let Some(page) = self.previous.get_untracked() {
-                    self.fetch(Request { page, reset: false });
-                }
-            }
-            4 => {
-                if let Some(page) = self.next.get_untracked() {
-                    self.fetch(Request { page, reset: false });
-                }
-            }
-            3 => self.fetch(if self.error.get_untracked().is_some() {
-                self.pending.get()
-            } else {
-                Request {
-                    page: NonZeroU32::MIN,
-                    reset: true,
-                }
-            }),
-            _ => {}
+    fn with_parent<T>(self, row: &Comment, f: impl FnOnce(&Comment) -> T) -> Option<T> {
+        let id = row
+            .parent
+            .filter(|&id| id != self.root_id && id != row.id)?;
+        self.thread.with(|thread| {
+            thread
+                .as_ref()?
+                .items()
+                .iter()
+                .find(|parent| parent.id == id)
+                .map(f)
+        })
+    }
+
+    fn horizontal(self, id: NonZeroU64, current: Focus, forward: bool) -> Option<Focus> {
+        let writable = self.writable();
+        let quote = self.context.get_untracked().is_none()
+            && id != self.root_id
+            && self
+                .comment(id)
+                .and_then(|row| self.with_parent(&row, |_| ()))
+                .is_some();
+        let branch = self
+            .rows
+            .with_untracked(|rows| rows.iter().any(|row| row.id == id && row.branch));
+        let mut controls = [
+            Some(Focus::Row(id)),
+            quote.then_some(Focus::Action(id, Action::Context)),
+            writable.then_some(Focus::Action(id, Action::Like)),
+            writable.then_some(Focus::Action(id, Action::Dislike)),
+            writable.then_some(Focus::Action(id, Action::Reply)),
+            branch.then_some(Focus::Action(id, Action::Branch)),
+        ]
+        .into_iter()
+        .flatten();
+        if !forward {
+            return controls.rev().skip_while(|f| *f != current).nth(1);
+        }
+        controls.find(|f| *f == current)?;
+        controls.next()
+    }
+
+    pub(super) fn writable(self) -> bool {
+        self.login.with(|login| login.is_some())
+    }
+
+    fn login(self) {
+        if let Some(login) = self.login.get() {
+            login();
         }
     }
 
-    pub(super) fn key(self, key: &str, close: impl Fn() + Copy + 'static) {
+    fn back(self) {
+        if self.expanded.get_untracked().is_some() && !self.only_text {
+            self.collapse();
+        } else if let Some(id) = self.context.get_untracked() {
+            self.context.set(None);
+            self.focus.set(Focus::Row(id));
+            self.rebuild();
+            self.reveal();
+        } else {
+            self.discussion.close_replies();
+        }
+    }
+
+    fn has_more(self) -> bool {
+        self.next.get().is_some()
+            || (self.order.get() != Order::Time && self.previous.get().is_some())
+    }
+
+    fn show_refresh(self) -> bool {
+        !self.shell.tv
+    }
+
+    fn activate(self, focus: Focus) {
+        match focus {
+            Focus::Close | Focus::End => self.back(),
+            Focus::Order(order) => {
+                if self.order.get_untracked() != order {
+                    self.stop_fill();
+                    self.order.set(order);
+                    self.thread.with(|thread| {
+                        if let Some(thread) = thread {
+                            thread.ordered(order != Order::Time);
+                            if order == Order::Tree
+                                && let Location::Found(id) = self.location.get_untracked()
+                            {
+                                thread.reveal(id);
+                            }
+                        }
+                    });
+                    self.rebuild();
+                    self.fill(FILL_PAGES);
+                }
+            }
+            Focus::Next
+                if self.order.get_untracked() != Order::Time
+                    && self.location.get_untracked() != Location::More =>
+            {
+                self.fill(FILL_PAGES)
+            }
+            Focus::Previous | Focus::Next => {
+                let page = if focus == Focus::Previous {
+                    self.previous
+                } else {
+                    self.next
+                };
+                if let Some(page) = page.get_untracked() {
+                    self.fetch(Request::Page(page));
+                }
+            }
+            Focus::Refresh => {
+                self.stop_fill();
+                self.fetch(Request::Reset);
+            }
+            Focus::Retry => self.fetch(self.pending.get()),
+            Focus::Row(id) => {
+                if let Some(row) = self.comment(id) {
+                    self.expand(row);
+                }
+            }
+            Focus::Action(id, action) => {
+                let Some(row) = self.comment(id) else { return };
+                match action {
+                    Action::Branch => {
+                        self.thread.with(|thread| {
+                            if let Some(thread) = thread {
+                                thread.toggle(id);
+                            }
+                        });
+                        self.rebuild();
+                        self.reveal();
+                    }
+                    Action::Context => {
+                        self.stop_fill();
+                        if self.loading.get_untracked() || self.with_parent(&row, |_| ()).is_none()
+                        {
+                            return;
+                        }
+                        self.context.set(Some(id));
+                        self.focus.set(Focus::Row(id));
+                        self.rebuild();
+                        self.reveal();
+                    }
+                    Action::Reply => {
+                        self.discussion
+                            .reply(Some(self.root_id), id, row.author.name, move || {
+                                self.login()
+                            })
+                    }
+                    Action::Like | Action::Dislike => self.discussion.write(
+                        Edit::Vote {
+                            id,
+                            previous: row.vote,
+                            button: if action == Action::Like {
+                                Vote::Like
+                            } else {
+                                Vote::Dislike
+                            },
+                        },
+                        None,
+                        move || self.login(),
+                    ),
+                }
+            }
+        }
+    }
+
+    pub(super) fn key(self, key: &str) {
         if self.closed.get_untracked() || lifecycle() == Lifecycle::Background {
             return;
         }
-        self.shell.keys.set(true);
+        self.shell.note_key_event(key);
         if key == "back" {
-            if self.expanded.get_untracked().is_some() && !self.only_text {
-                self.collapse();
-            } else {
-                self.cancel();
-                close();
-            }
+            self.back();
             return;
         }
         if let Some(full) = self.expanded.get_untracked() {
             match key {
                 "ok" | "right" | "menu" => {
                     if !self.choices(&full) {
-                        self.key("back", close);
+                        self.key("back");
                     }
                 }
-                "left" => self.key("back", close),
+                "left" => self.key("back"),
                 "up" | "down" | "pageUp" | "pageDown" => {
                     let event = self.scroll.get();
                     let step = if key.starts_with("page") {
@@ -355,64 +722,102 @@ impl Panel {
             }
             return;
         }
-        let rows = self.rows.get_untracked();
         let current = self.focus.get_untracked();
-        let next = match (current, key) {
-            (Focus::Tool(tool), "ok") => {
-                self.tool(tool, close);
-                return;
+        let context = self.context.get_untracked().is_some();
+        let root = Focus::Row(self.root_id);
+        let previous = !context
+            && self.previous.get_untracked().is_some()
+            && self.order.get_untracked() == Order::Time;
+        let next = !context
+            && untracked(|| self.has_more())
+            && self.error.get_untracked().is_none()
+            && !self.loading.get_untracked();
+        let retry = !context && self.error.get_untracked().is_some();
+        let controls = if context {
+            Focus::Close
+        } else {
+            Focus::Order(self.order.get_untracked())
+        };
+        let last = || {
+            self.rows
+                .with_untracked(|rows| rows.last().map_or(controls, |row| Focus::Row(row.id)))
+        };
+        let target = match (current, key) {
+            (_, "ok") => return self.activate(current),
+            (Focus::Close, "left") if !context && self.show_refresh() => Focus::Refresh,
+            (Focus::Close | Focus::Refresh, "left") if !context => Focus::Order(Order::Tree),
+            (Focus::Order(Order::Time), "right") | (Focus::Order(Order::Tree), "left") => {
+                Focus::Order(Order::Hot)
             }
-            (Focus::Tool(tool), "left") => {
-                Focus::Tool(tool.saturating_sub(1).max(if tool >= 2 { 2 } else { 0 }))
+            (Focus::Order(Order::Hot), "left") => Focus::Order(Order::Time),
+            (Focus::Order(Order::Hot), "right") => Focus::Order(Order::Tree),
+            (Focus::Order(Order::Tree), "right") if self.show_refresh() => Focus::Refresh,
+            (Focus::Order(Order::Tree) | Focus::Refresh, "right") => Focus::Close,
+            (Focus::Order(_) | Focus::Refresh | Focus::Close, "up" | "pageUp") => root,
+            (Focus::Previous, "up" | "pageUp") => controls,
+            (Focus::Next | Focus::Retry | Focus::End, "up") => last(),
+            (Focus::Next | Focus::Retry, "right") => Focus::End,
+            (Focus::End, "left") if next => Focus::Next,
+            (Focus::End, "left") if retry => Focus::Retry,
+            (Focus::Next | Focus::Retry | Focus::End, "down") if self.writable() => {
+                return self.discussion.focus_editor(true);
             }
-            (Focus::Tool(tool), "right") => {
-                Focus::Tool((tool + 1).min(if tool >= 2 { 4 } else { 1 }))
+            (Focus::Row(id) | Focus::Action(id, _), "left" | "right") => {
+                let Some(next) = self.horizontal(id, current, key == "right") else {
+                    return;
+                };
+                next
             }
-            (Focus::Tool(tool), "up") if tool >= 2 => {
-                rows.last().map_or(Focus::Root, |row| Focus::Row(row.id))
-            }
-            (Focus::Tool(tool), "down") if tool < 2 => Focus::Root,
-            (Focus::Root, "up") => Focus::Tool(0),
-            (Focus::Root, "down" | "pageDown") => rows
-                .first()
-                .map_or(Focus::Tool(4), |row| Focus::Row(row.id)),
-            (Focus::Root, "ok") => {
-                self.expand(self.root.get_untracked());
-                return;
-            }
-            (Focus::Row(id), "ok") => {
-                if let Some(row) = rows.iter().find(|row| row.id == id) {
-                    self.expand(row.clone());
-                }
-                return;
-            }
-            (Focus::Row(id), "up" | "down" | "pageUp" | "pageDown") => {
-                let index = rows.iter().position(|row| row.id == id).unwrap_or(0);
+            (
+                Focus::Row(_)
+                | Focus::Action(..)
+                | Focus::Previous
+                | Focus::Order(_)
+                | Focus::Refresh
+                | Focus::Close,
+                "up" | "down" | "pageUp" | "pageDown",
+            ) => {
                 let forward = matches!(key, "down" | "pageDown");
                 let step = if key.starts_with("page") { 5 } else { 1 };
-                if !forward && index == 0 {
-                    Focus::Root
-                } else if forward && index + 1 >= rows.len() {
-                    Focus::Tool(4)
-                } else {
-                    let index = if forward {
-                        (index + step).min(rows.len().saturating_sub(1))
-                    } else {
-                        index.saturating_sub(step)
+                let position = self.rows.with_untracked(|rows| {
+                    current
+                        .id()
+                        .and_then(|id| rows.iter().position(|row| row.id == id))
+                });
+                if current.id() == Some(self.root_id) {
+                    if !forward {
+                        return;
+                    }
+                    controls
+                } else if !forward && position == Some(0) {
+                    if previous { Focus::Previous } else { controls }
+                } else if forward && position.is_none() && previous && current != Focus::Previous {
+                    Focus::Previous
+                } else if let Some(row) = self.rows.with_untracked(|rows| {
+                    let index = match position {
+                        None => 0,
+                        Some(i) if !forward => i.saturating_sub(step),
+                        Some(i) if i + 1 < rows.len() => (i + step).min(rows.len() - 1),
+                        _ => return None,
                     };
-                    rows.get(index)
-                        .map_or(Focus::Root, |row| Focus::Row(row.id))
+                    rows.get(index).copied()
+                }) {
+                    Focus::Row(row.id)
+                } else if next {
+                    Focus::Next
+                } else if retry {
+                    Focus::Retry
+                } else {
+                    Focus::End
                 }
             }
-            (_, "left") => Focus::Tool(2),
-            (_, "right") => Focus::Tool(4),
-            (_, "menu") => {
-                self.tool(3, close);
+            (_, "menu") if !context => {
+                self.activate(if retry { Focus::Retry } else { Focus::Refresh });
                 return;
             }
             _ => return,
         };
-        self.focus.set(next);
+        self.focus.set(target);
         self.reveal();
     }
 
@@ -430,7 +835,7 @@ impl Panel {
             row: row.clone(),
         })));
         let timestamps = self.topic.supports_timestamps();
-        let follow = self.links.follow;
+        let follow = self.discussion.links.follow;
         self.shell.load(
             self.format,
             Priority::Interactive,
@@ -453,7 +858,7 @@ impl Panel {
 
     fn choices(self, full: &Full) -> bool {
         let author = &full.row.author;
-        self.links.menu(
+        self.discussion.links.menu(
             &full.body,
             author.id.map(|id| (id, author.name.as_str())),
             &full.photos,
@@ -467,337 +872,26 @@ impl Panel {
         )
     }
 
-    fn button(
-        self,
-        title: impl IntoReactive<SharedString>,
-        label_text: &'static str,
-        tool: usize,
-        close: impl Fn() + Copy + 'static,
-    ) -> View {
-        let ctx = self.shell.ui_ctx;
-        let base = view()
-            .h(move || px(tokens::ControlScale::for_distance(ctx.get().distance).button))
-            .px(px(tokens::space::MD))
-            .items_center()
-            .justify_center()
-            .role(AccessibilityRole::Button)
-            .label(label_text)
-            .on_press(move || {
-                self.shell.note_touch_input();
-                self.focus.set(Focus::Tool(tool));
-                self.tool(tool, close);
-            })
-            .child(
-                text(title)
-                    .text_size(
-                        move || px(tokens::TypeScale::for_distance(ctx.get().distance).label),
-                    )
-                    .text_color(rgb(tokens::INK))
-                    .number_of_lines(1),
-            );
-        kit::focus::focus_chrome(
-            base,
-            ctx,
-            move || self.focus.get() == Focus::Tool(tool) && self.expanded.get().is_none(),
-            || false,
-            tokens::radius::MD,
-        )
-    }
-
-    pub(super) fn view(self, close: impl Fn() + Copy + 'static) -> View {
-        let empty = computed(move || self.rows.with(Vec::is_empty));
-        view()
-            .size_full()
-            .bg(rgb(BG))
-            .child(
-                view()
-                    .flex_1()
-                    .flex_col()
-                    .accessibility_elements_hidden(move || self.expanded.get().is_some())
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .bg(rgb(BAR))
-                            .flex_none()
-                            .child(self.button("返回", "返回评论", 0, close))
-                            .child(label(
-                                move || format!("{} 条回复", number(self.root.get().reply_count)),
-                                if self.shell.tv { 19. } else { 16. },
-                                PRIMARY,
-                            ))
-                            .child(self.button(
-                                move || {
-                                    if self.sort.get() == Sort::Hot {
-                                        "热度"
-                                    } else {
-                                        "时间"
-                                    }
-                                },
-                                "切换已加载回复排序",
-                                1,
-                                close,
-                            )),
-                    )
-                    .child(
-                        view()
-                            .flex_col()
-                            .p(px(tokens::space::MD))
-                            .mx(px(tokens::space::XS))
-                            .mt(px(tokens::space::XS))
-                            .gap(px(tokens::space::SM - 2.))
-                            .flex_none()
-                            .rounded(px(tokens::radius::MD))
-                            .bg(move || {
-                                if self.focused(Focus::Root) {
-                                    rgb(tokens::FOCUS_FILL)
-                                } else {
-                                    rgb(tokens::SURFACE)
-                                }
-                            })
-                            .border(move || px(kit::focus::focus_border_width(self.shell.policy())))
-                            .border_color(move || {
-                                if self.focused(Focus::Root) {
-                                    rgb(tokens::FOCUS_RING)
-                                } else {
-                                    transparent()
-                                }
-                            })
-                            .role(AccessibilityRole::Button)
-                            .label("展开原评论")
-                            .on_press(move || {
-                                self.shell.note_touch_input();
-                                self.focus.set(Focus::Root);
-                                self.expand(self.root.get_untracked());
-                            })
-                            .child(label(
-                                move || self.root.get().author.name,
-                                if self.shell.tv { 17. } else { 14. },
-                                ACCENT,
-                            ))
-                            .child(
-                                text(move || {
-                                    let row = self.root.get();
-                                    if row.pictures.is_empty() {
-                                        row.message
-                                    } else {
-                                        format!("{}  ·  {} 张图片", row.message, row.pictures.len())
-                                    }
-                                })
-                                .text_color(rgb(PRIMARY))
-                                .text_size(px(if self.shell.tv { 18. } else { 15. }))
-                                .number_of_lines(3),
-                            ),
-                    )
-                    .child(view().px(px(12.)).py(px(6.)).flex_none().child(label(
-                        move || {
-                            if self.sort.get() == Sort::Hot {
-                                "按当前已加载回复的热度排序"
-                            } else {
-                                "按当前已加载回复的时间排序"
-                            }
-                        },
-                        12.,
-                        MUTED,
-                    )))
-                    .child(
-                        list(
-                            move || self.rows.with(Vec::len),
-                            move |at| {
-                                let row = move || list_item(self.rows, at);
-                                // Consistent rounded focus rings on sub-replies (#9 fix).
-                                view()
-                                    .flex_col()
-                                    .p(px(tokens::space::MD))
-                                    .gap(px(tokens::space::SM - 1.))
-                                    .rounded(px(tokens::radius::MD))
-                                    .border(move || {
-                                        px(kit::focus::focus_border_width(self.shell.policy()))
-                                    })
-                                    .border_color(move || {
-                                        if row().is_some_and(|row| self.focused(Focus::Row(row.id)))
-                                        {
-                                            rgb(tokens::FOCUS_RING)
-                                        } else {
-                                            transparent()
-                                        }
-                                    })
-                                    .bg(move || {
-                                        if row().is_some_and(|row| self.focused(Focus::Row(row.id)))
-                                        {
-                                            rgb(tokens::FOCUS_FILL)
-                                        } else {
-                                            rgb(tokens::SURFACE)
-                                        }
-                                    })
-                                    .role(AccessibilityRole::Button)
-                                    .label(move || {
-                                        row().map_or_else(String::new, |row| {
-                                            format!("{}，{}", row.author.name, row.message)
-                                        })
-                                    })
-                                    .accessibility_state(move || {
-                                        selection(
-                                            row().is_some_and(|r| self.focused(Focus::Row(r.id))),
-                                        )
-                                    })
-                                    .on_press(move || {
-                                        if let Some(row) = row() {
-                                            self.shell.note_touch_input();
-                                            self.focus.set(Focus::Row(row.id));
-                                            self.expand(row);
-                                        }
-                                    })
-                                    .child(
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap(px(8.))
-                                            .child(
-                                                label(
-                                                    move || {
-                                                        row().map_or_else(String::new, |row| {
-                                                            if self.location.get()
-                                                                == Location::Found(row.id)
-                                                            {
-                                                                format!(
-                                                                    "指定回复  ·  {}",
-                                                                    row.author.name
-                                                                )
-                                                            } else {
-                                                                row.author.name
-                                                            }
-                                                        })
-                                                    },
-                                                    if self.shell.tv { 17. } else { 14. },
-                                                    ACCENT,
-                                                )
-                                                .flex_1(),
-                                            )
-                                            .child(label(
-                                                move || {
-                                                    row().map_or_else(String::new, |row| {
-                                                        format!("{} 赞", number(row.likes))
-                                                    })
-                                                },
-                                                12.,
-                                                MUTED,
-                                            )),
-                                    )
-                                    .child(
-                                        text(move || {
-                                            row().map_or_else(String::new, |row| row.message)
-                                        })
-                                        .text_color(rgb(PRIMARY))
-                                        .text_size(px(if self.shell.tv { 18. } else { 15. }))
-                                        .number_of_lines(6),
-                                    )
-                                    .child(when(
-                                        move || {
-                                            row().is_some_and(|row| {
-                                                row.message.chars().count() > 80
-                                                    || row.message.lines().count() > 6
-                                                    || !row.pictures.is_empty()
-                                            })
-                                        },
-                                        || label("查看全文  ›", 14., ACCENT),
-                                    ))
-                            },
-                        )
-                        .element_ref(&self.list)
-                        .flex_1()
-                        .estimated_item_size(px(150.))
-                        .content_padding(px(4.))
-                        .key_at(move |index| {
-                            self.rows.with(|rows| rows.get(index).map(|row| row.id))
-                        })
-                        .on_scroll_drag_start(move |_: &Point<Points>| self.shell.keys.set(false)),
-                    )
-                    .child(view().flex_none().px(px(12.)).py(px(8.)).child(label(
-                        move || {
-                            if self.loading.get() {
-                                "正在加载回复…".into()
-                            } else if let Some(error) = self.error.get() {
-                                error
-                            } else if self.location.get() == Location::More {
-                                "本批次未找到，可继续定位".into()
-                            } else if self.location.get() == Location::Missing {
-                                "无法找到指定回复".into()
-                            } else if empty.get() {
-                                "暂无子回复".into()
-                            } else {
-                                format!("已加载 {} 条", self.rows.with(Vec::len))
-                            }
-                        },
-                        13.,
-                        MUTED,
-                    )))
-                    .child(
-                        view()
-                            .flex_row()
-                            .justify_between()
-                            .bg(rgb(BAR))
-                            .flex_none()
-                            .child(self.button(
-                                move || {
-                                    if self.previous.get().is_some() {
-                                        "更早"
-                                    } else {
-                                        "已到开头"
-                                    }
-                                },
-                                "读取更早回复",
-                                2,
-                                close,
-                            ))
-                            .child(self.button(
-                                move || {
-                                    if self.error.get().is_some() {
-                                        "重试"
-                                    } else {
-                                        "刷新"
-                                    }
-                                },
-                                "重试或刷新回复",
-                                3,
-                                close,
-                            ))
-                            .child(self.button(
-                                move || {
-                                    if self.location.get() == Location::More {
-                                        "继续定位"
-                                    } else if self.next.get().is_some() {
-                                        "更多"
-                                    } else {
-                                        "没有更多"
-                                    }
-                                },
-                                "读取更多回复",
-                                4,
-                                close,
-                            )),
-                    ),
-            )
-            .child(dynamic(move || {
-                self.expanded.get().map(|full| self.full_text(full, close))
-            }))
-    }
-
-    fn full_text(self, full: Arc<Full>, close: impl Fn() + Copy + 'static) -> View {
+    fn full_text(self, full: Arc<Full>, phone: bool) -> View {
         let row = &full.row;
         let tv = self.shell.tv;
         let font = if tv { 19. } else { 16. };
         let has_menu = !full.photos.is_empty()
             || !full.body.choices.is_empty()
-            || (self.links.follow && row.author.id.is_some());
+            || (self.discussion.links.follow && row.author.id.is_some());
         let menu = full.clone();
         let mut meta = vec![];
+        let badges = super::badges(row);
+        if !badges.is_empty() {
+            meta.push(badges)
+        }
         let date = rich::posted(row.posted_at);
         if !date.is_empty() {
             meta.push(date);
         }
-        meta.push(format!("{} 赞", number(row.likes)));
+        if !phone || row.likes > 0 {
+            meta.push(format!("{} 赞", number(row.likes)));
+        }
         if row.author_liked {
             meta.push("UP 主觉得很赞".into());
         }
@@ -805,7 +899,7 @@ impl Panel {
             .test_id("full-comment")
             .absolute()
             .inset_0()
-            .bg(rgb(BG))
+            .bg(BG)
             .flex_col()
             .child(
                 view()
@@ -814,7 +908,7 @@ impl Panel {
                     .gap(px(8.))
                     .px(px(10.))
                     .py(px(5.))
-                    .bg(rgb(BAR))
+                    .bg(BAR)
                     .flex_none()
                     .child(label(row.author.name.clone(), font, ACCENT).flex_1())
                     .child(has_menu.then(|| {
@@ -829,7 +923,7 @@ impl Panel {
                             .rounded(px(7.))
                             .border_color(move || {
                                 if self.shell.keys.get() {
-                                    rgb(ACCENT)
+                                    ACCENT.rgba()
                                 } else {
                                     transparent()
                                 }
@@ -839,13 +933,14 @@ impl Panel {
                             })
                             .child(label("相关内容", font - 1., PRIMARY))
                     }))
-                    .child(action(
+                    .child(crate::kit::controls::sized_icon_button(
+                        self.shell.ui_ctx,
                         CLOSE,
                         "关闭全文",
                         44.,
                         move || !has_menu,
                         || false,
-                        move || self.key("back", close),
+                        move || self.back(),
                     )),
             )
             .child(
@@ -860,9 +955,10 @@ impl Panel {
                             .p(px(14.))
                             .gap(px(12.))
                             .child(label(meta.join("  ·  "), font - 2., MUTED))
-                            .child(self.links.prose(&full.body, font + 1.))
+                            .child(self.discussion.links.prose(&full.body, font + 1.))
                             .child((!full.photos.is_empty()).then(|| {
-                                self.links
+                                self.discussion
+                                    .links
                                     .gallery_grid(&full.photos, if tv { 105. } else { 91. })
                             })),
                     ),

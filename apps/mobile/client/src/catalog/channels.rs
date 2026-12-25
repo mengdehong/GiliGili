@@ -3,13 +3,22 @@
 use super::*;
 use app_core::{
     feed::WeeklyIssue,
+    pgc::FollowStatus,
     pgc_browse::{IndexCategory, IndexFilters},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FollowQuery {
+    pub kind: BrowseKind,
+    pub status: Option<FollowStatus>,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub enum Channel {
+    Following(FollowQuery),
     Rank(RankCategory),
     Weekly(WeeklyIssue),
+    Today,
     Schedule { day: u64, label: String },
     Index(IndexCategory, Arc<IndexFilters>),
 }
@@ -17,9 +26,15 @@ pub enum Channel {
 impl Channel {
     pub fn tab(&self) -> Home {
         match self {
+            Self::Following(query) => match query.kind {
+                BrowseKind::Anime => Home::Anime,
+                BrowseKind::Film => Home::Film,
+            },
             Self::Rank(_) => Home::Ranking,
             Self::Weekly(_) => Home::Weekly,
-            Self::Schedule { .. } | Self::Index(IndexCategory::Anime, _) => Home::Anime,
+            Self::Today | Self::Schedule { .. } | Self::Index(IndexCategory::Anime, _) => {
+                Home::Anime
+            }
             Self::Index(IndexCategory::Film(_), _) => Home::Film,
         }
     }
@@ -29,12 +44,16 @@ impl Channel {
         app: &Application,
         cursor: Option<&Cursor>,
         rules: &Filters,
-    ) -> Result<Page, RequestError> {
+    ) -> Result<Loaded, RequestError> {
         let number = page_number(cursor)?;
-        if number != NonZeroU32::MIN && !matches!(self, Self::Index(..)) {
+        if number != NonZeroU32::MIN && !matches!(self, Self::Index(..) | Self::Following(_)) {
             return Err(RequestError::Unavailable("此列表没有下一页。".into()));
         }
-        match self {
+        let page = match self {
+            Self::Following(query) => {
+                let (page, identity) = series::following(app, query.kind, query.status, number)?;
+                return Ok(Loaded::owned(seasons(page), identity));
+            }
             Self::Rank(category) => {
                 let reader = Reader::selected(app, Purpose::Recommendations)?;
                 feed::list(
@@ -53,6 +72,11 @@ impl Channel {
                 };
                 feed::list(app, listing, &reader, PageRequest::Initial, rules)
             }
+            Self::Today => schedule(app)?
+                .into_iter()
+                .find(|entry| entry.today)
+                .map(|entry| entry.page)
+                .ok_or_else(|| RequestError::Unavailable("暂无今日安排，请选择其他日期。".into())),
             Self::Schedule { day, .. } => schedule(app)?
                 .into_iter()
                 .find(|entry| entry.day == *day)
@@ -63,7 +87,8 @@ impl Channel {
             Self::Index(category, filters) => Ok(seasons(series::index_page(
                 app, *category, filters, number,
             )?)),
-        }
+        }?;
+        Ok(page.into())
     }
 }
 
@@ -79,6 +104,10 @@ impl Browse {
     pub fn portrait(&self) -> bool {
         match self {
             Self::Search(query) => query.portrait(),
+            Self::Library(
+                library::Query::Category(app_core::favorites::FavoriteCategory::Pgc(..)),
+                _,
+            ) => true,
             Self::Channel(Channel::Rank(category)) => matches!(
                 category,
                 RankCategory::Anime
@@ -155,6 +184,8 @@ pub(super) fn seasons(page: series::Page) -> Page {
                 duration: None,
                 views: None,
                 document: None,
+                post: None,
+                published: None,
                 owner_id: None,
                 danmaku: None,
                 history_key: None,

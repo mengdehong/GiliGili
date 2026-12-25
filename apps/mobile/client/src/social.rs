@@ -1,20 +1,111 @@
 //! Read the public topic directory or the selected main account's timeline.
 //! No mark-read, like, subscription or other write is implied by browsing.
-use std::{fmt, num::NonZeroU64};
+use std::{
+    collections::HashSet,
+    fmt,
+    num::{NonZeroU32, NonZeroU64},
+    time::Duration,
+};
 
 use app_core::{
     Application, RequestError,
     accounts::{Identity, Purpose},
-    dynamics::{FeedItem, FeedPage, Source, TopicSort},
+    dynamics::{self, FeedItem, FeedPage, Person, Source, Stats, TopicSort},
     links::PageLink,
 };
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
-    article::post_card,
+    article::{self, social_card},
     catalog::{Card, Cursor, Loaded, Page, Target, image_source},
 };
+
+#[derive(Clone)]
+pub struct PostPreview {
+    pub source: article::Source,
+    pub author: Option<Person>,
+    pub published: String,
+    pub action: Option<String>,
+    pub title: String,
+    pub text: String,
+    pub spans: Vec<app_core::article::ArticleSpan>,
+    pub pictures: Vec<article::Image>,
+    pub media: Option<PostMedia>,
+    pub original: Option<Box<PostPreview>>,
+    pub stats: Stats,
+    pub commercial: bool,
+    pub folded: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct PostMedia {
+    pub label: String,
+    pub target: Option<Target>,
+    pub cover: Option<String>,
+    pub duration: Option<Duration>,
+    pub views: Option<String>,
+    pub danmaku: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct FollowedAuthor {
+    pub id: NonZeroU64,
+    pub name: String,
+    pub avatar: Option<String>,
+    pub has_update: bool,
+    pub room: Option<NonZeroU64>,
+}
+
+fn strip_authors(
+    authors: Vec<dynamics::FollowedAuthor>,
+    rooms: &[crate::live::LiveRoomCard],
+) -> Vec<FollowedAuthor> {
+    let mut seen = HashSet::new();
+    authors
+        .into_iter()
+        .take(200)
+        .filter(|author| seen.insert(author.person.id))
+        .take(32)
+        .map(|author| {
+            let Person { id, name, avatar } = author.person;
+            FollowedAuthor {
+                id,
+                name: name.trim().chars().take(128).collect(),
+                avatar: avatar.as_deref().and_then(image_source),
+                has_update: author.has_update,
+                room: rooms
+                    .iter()
+                    .find(|room| room.live && room.streamer_id == Some(id))
+                    .map(|room| room.room),
+            }
+        })
+        .collect()
+}
+
+pub fn following_strip(app: &Application) -> Result<Vec<FollowedAuthor>, RequestError> {
+    let account = app.playback_account_for(Purpose::Main)?;
+    let (Some(uid), Some(cookie)) = (account.uid, account.cookie.as_ref()) else {
+        return Err(RequestError::SignIn("登录主账号后可查看关注动态。".into()));
+    };
+    let authors = app
+        .dynamic_feed()
+        .dynamic_followed(None, Some(cookie))?
+        .items;
+    let rooms = if authors.is_empty() {
+        Vec::new()
+    } else {
+        match app.live_directory().live_following(NonZeroU32::MIN, cookie) {
+            Ok(page) => page.rooms,
+            Err(error) => {
+                log::warn!("followed live status unavailable ({})", error.diagnostic());
+                Vec::new()
+            }
+        }
+    };
+    app.verify_reader(Purpose::Main, Identity::Saved(uid))?;
+    Ok(strip_authors(authors, &rooms))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Link {
@@ -60,6 +151,19 @@ pub enum Filter {
     Pictures,
     Forward,
     Series,
+}
+
+impl From<ui_model::navigation::FeedTab> for Filter {
+    fn from(tab: ui_model::navigation::FeedTab) -> Self {
+        use ui_model::navigation::FeedTab;
+        match tab {
+            FeedTab::All => Self::All,
+            FeedTab::Video => Self::Video,
+            FeedTab::TextAndImage => Self::Pictures,
+            FeedTab::Forward => Self::Forward,
+            FeedTab::Pgc => Self::Series,
+        }
+    }
 }
 
 impl Filter {
@@ -269,11 +373,22 @@ fn directory_card(link: Link, title: &str, owner: &str, cover: Option<String>) -
         duration: None,
         views: None,
         document: None,
+        post: None,
+        published: None,
         owner_id: None,
         danmaku: None,
         history_key: None,
         progress: None,
         badge: None,
+    }
+}
+
+pub(crate) fn apply_cards(filters: &dynamics::Filters, post: &mut dynamics::Post) {
+    if filters.visible_media(post).is_none() {
+        post.media = None
+    }
+    if let Some(inner) = &mut post.original {
+        apply_cards(filters, inner)
     }
 }
 
@@ -283,6 +398,7 @@ pub fn load(
     app: &Application,
     query: &Query,
     position: Option<&Position>,
+    filters: &dynamics::Filters,
 ) -> Result<Loaded, RequestError> {
     let account = app.playback_account_for(Purpose::Main)?;
     let reader = account.uid;
@@ -291,6 +407,11 @@ pub fn load(
     let api = app.dynamic_feed();
     let cookie = account.cookie.as_ref();
     let identity = reader.map_or(Identity::Guest, Identity::Saved);
+    let blocked = if stream.directory() {
+        Default::default()
+    } else {
+        crate::creator::blocked(app)?
+    };
     let mut page_number = position.map_or(0, |p| p.page);
     let mut order = Order {
         selected: position.and_then(|p| p.effective_sort),
@@ -337,7 +458,12 @@ pub fn load(
                     }
                     for entry in page.items.into_iter().take(100) {
                         match entry {
-                            FeedItem::Post(post) => items.push(post_card(*post, identity, true)),
+                            FeedItem::Post(mut post) => {
+                                if filters.allows(&post, &|id| blocked.contains_key(&id)) {
+                                    apply_cards(filters, &mut post);
+                                    items.push(social_card(*post, identity));
+                                }
+                            }
                             FeedItem::Folded(_) => order.folded = true,
                         }
                     }
@@ -367,6 +493,10 @@ pub fn load(
         }))
     });
     Ok(Loaded {
+        bios: Default::default(),
+        favorite_ids: Default::default(),
+        issue: None,
+        weekly_issues: Vec::new(),
         page: Page { items, next },
         identity: Some(identity),
         order: matches!(stream, Stream::Topic { .. }).then_some(order),
@@ -376,6 +506,42 @@ pub fn load(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strip_deduplicates_by_uid_and_matches_only_live_rooms() {
+        let author = |uid| dynamics::FollowedAuthor {
+            person: Person {
+                id: NonZeroU64::new(uid).unwrap(),
+                name: "同名".into(),
+                avatar: Some("https://example.invalid/avatar.jpg".into()),
+            },
+            has_update: uid == 2,
+        };
+        let room = |uid, live| crate::live::LiveRoomCard {
+            room: NonZeroU64::new(uid + 10).unwrap(),
+            title: String::new(),
+            streamer_id: NonZeroU64::new(uid),
+            streamer: Some("同名".into()),
+            area: None,
+            cover: None,
+            first_frame: None,
+            live,
+            online: None,
+        };
+        let authors = strip_authors(
+            vec![author(1), author(2), author(1), author(3)],
+            &[room(0, true), room(1, false), room(3, true)],
+        );
+        assert_eq!(authors.len(), 3);
+        assert!(authors.iter().all(|author| author.avatar.is_none()));
+        assert!(authors[0].room.is_none());
+        assert!(authors[1].has_update && authors[1].room.is_none());
+        assert_eq!(authors[2].room, NonZeroU64::new(13));
+        assert_eq!(
+            strip_authors((1..=100).map(author).collect(), &[]).len(),
+            32
+        );
+    }
 
     #[test]
     fn cursor_is_bound_to_reader_filter_and_originating_sort() {

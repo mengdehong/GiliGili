@@ -7,8 +7,12 @@ use std::{
 use app_core::{
     Application, RequestError,
     accounts::{AccountReader, AccountScope, AccountSelection, Identity, PlaybackAccount, Purpose},
-    favorites::{FavoriteOrder, FavoriteScope},
+    favorites::{
+        FavoriteCategory, FavoritePage, FavoriteScope, SubscriptionId, SubscriptionPage,
+        default_folder,
+    },
     list::{AddedOrder, List, WatchLaterFilter, WatchLaterQuery},
+    pgc_browse::BrowseKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -16,25 +20,55 @@ use crate::catalog::{Card, Target};
 
 const MAX_PAGES: u16 = 256;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Sort {
-    #[default]
-    Added,
-    Views,
-    Published,
+pub use app_core::favorites::FavoriteOrder as Sort;
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Collection {
+    pub account: NonZeroU64,
+    pub id: SubscriptionId,
+    pub order: Sort,
+    pub reverse: bool,
+    pub keyword: String,
+    pub search_all: Option<NonZeroU64>,
 }
 
-impl Sort {
-    pub const ALL: [Self; 3] = [Self::Added, Self::Views, Self::Published];
-    pub fn label(self) -> &'static str {
-        self.core().label()
-    }
-    fn core(self) -> FavoriteOrder {
-        match self {
-            Self::Added => FavoriteOrder::Added,
-            Self::Views => FavoriteOrder::Views,
-            Self::Published => FavoriteOrder::Published,
+impl Collection {
+    pub fn new(account: NonZeroU64, id: SubscriptionId) -> Self {
+        Self {
+            account,
+            id,
+            order: Sort::Added,
+            reverse: matches!(id, SubscriptionId::Season(_)),
+            keyword: String::new(),
+            search_all: None,
         }
+    }
+
+    fn from_folder(
+        account: NonZeroU64,
+        folder: Option<FolderKey>,
+        id: NonZeroU64,
+        keyword: &str,
+        order: Sort,
+    ) -> Self {
+        Self {
+            order,
+            keyword: keyword.into(),
+            search_all: (folder.is_none() && !keyword.is_empty()).then_some(id),
+            ..Self::new(account, SubscriptionId::Folder(id))
+        }
+    }
+
+    pub fn season(&self) -> bool {
+        matches!(self.id, SubscriptionId::Season(_))
+    }
+
+    fn source(&self) -> SubscriptionId {
+        self.search_all.map_or(self.id, SubscriptionId::Folder)
+    }
+
+    pub fn reversed(&self) -> bool {
+        self.reverse && !(self.season() && self.search_all.is_some())
     }
 }
 
@@ -53,6 +87,7 @@ impl fmt::Debug for FolderKey {
 #[derive(Clone)]
 pub struct Folder {
     pub key: FolderKey,
+    pub is_default: bool,
     pub title: String,
     pub cover: Option<String>,
     pub count: u64,
@@ -60,6 +95,8 @@ pub struct Folder {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Query {
+    Collection(Collection),
+    Category(FavoriteCategory),
     WatchLater {
         unfinished: bool,
         oldest: bool,
@@ -86,29 +123,61 @@ impl Default for Query {
 }
 
 impl Query {
+    pub fn favorites(&self) -> bool {
+        matches!(
+            self,
+            Self::Collection(_) | Self::Category(_) | Self::Favorites { .. }
+        )
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
+            Self::Collection(c) if c.search_all.is_some() => "全部收藏",
+            Self::Collection(c) if c.season() => "合集",
+            Self::Collection(_) => "收藏夹",
+            Self::Category(category) => match category {
+                FavoriteCategory::Pgc(BrowseKind::Anime, _) => "追番",
+                FavoriteCategory::Pgc(BrowseKind::Film, _) => "追剧",
+                FavoriteCategory::Articles => "专栏",
+                FavoriteCategory::Notes(_) => "笔记",
+                FavoriteCategory::Topics => "话题",
+                FavoriteCategory::Courses => "课堂",
+            },
             Self::WatchLater { .. } => "稍后再看",
             Self::History { .. } => "云端历史",
+            Self::Favorites {
+                folder: None,
+                keyword,
+                ..
+            } if keyword.is_empty() => "默认收藏夹",
             Self::Favorites { folder: None, .. } => "全部收藏",
             Self::Favorites { .. } => "收藏夹",
         }
     }
     pub fn keyword(&self) -> &str {
         match self {
+            Self::Category(_) => "",
+            Self::Collection(c) => &c.keyword,
             Self::WatchLater { keyword, .. }
             | Self::History { keyword }
             | Self::Favorites { keyword, .. } => keyword,
         }
     }
     pub fn with_keyword(mut self, value: &str) -> Self {
-        let text = value
+        let text: String = value
             .trim()
             .chars()
             .filter(|c| !c.is_control())
             .take(128)
             .collect();
         match &mut self {
+            Self::Category(_) => {}
+            Self::Collection(c) => {
+                if text.is_empty() {
+                    c.search_all = None;
+                }
+                c.keyword = text;
+            }
             Self::WatchLater { keyword, .. }
             | Self::History { keyword }
             | Self::Favorites { keyword, .. } => *keyword = text,
@@ -138,7 +207,7 @@ impl Query {
                 },
             })),
             Self::History { .. } => Some(List::History(None)),
-            Self::Favorites { .. } => None,
+            Self::Favorites { .. } | Self::Collection(_) | Self::Category(_) => None,
         }
     }
 }
@@ -151,8 +220,12 @@ impl fmt::Debug for Query {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum Position {
+    Category(NonZeroU32),
     List(app_core::list::Cursor),
-    Favorite(NonZeroU32),
+    Favorite {
+        page: NonZeroU32,
+        media_id: NonZeroU64,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,7 +242,10 @@ impl fmt::Debug for Cursor {
     }
 }
 
+pub type ResourceIds = std::collections::HashMap<String, app_core::favorites::ResourceId>;
+
 pub struct Page {
+    pub resources: ResourceIds,
     pub account: NonZeroU64,
     pub items: Vec<Card>,
     pub next: Option<Cursor>,
@@ -178,6 +254,7 @@ pub struct Page {
 struct Account {
     uid: NonZeroU64,
     source: PlaybackAccount,
+    csrf: Option<String>,
 }
 
 fn sign_in() -> RequestError {
@@ -200,6 +277,7 @@ fn account(accounts: &dyn AccountReader, purpose: Purpose) -> Result<Account, Re
         .ok_or_else(sign_in)?;
     Ok(Account {
         uid,
+        csrf: session.csrf().map(str::to_owned),
         source: PlaybackAccount::from_session(Some(session), selected.buvid),
     })
 }
@@ -229,8 +307,15 @@ fn cursor_valid(cursor: &Cursor, query: &Query, account: NonZeroU64) -> bool {
         return false;
     }
     match (&cursor.position, query) {
-        (Position::Favorite(page), Query::Favorites { .. }) => {
-            page.get() >= 2 && page.get() <= u32::from(MAX_PAGES)
+        (Position::Category(page), Query::Category(_)) => page.get() == u32::from(cursor.pages) + 1,
+        (Position::Favorite { page, media_id }, Query::Collection(c)) => {
+            let (SubscriptionId::Folder(id) | SubscriptionId::Season(id)) = c.source();
+            *media_id == id && (c.reversed() || page.get() == u32::from(cursor.pages) + 1)
+        }
+        (Position::Favorite { page, media_id }, Query::Favorites { folder, .. }) => {
+            folder.is_none_or(|key| key.id == *media_id)
+                && page.get() >= 2
+                && page.get() <= u32::from(MAX_PAGES)
         }
         (Position::List(app_core::list::Cursor::Page(page)), Query::WatchLater { .. }) => {
             page.get() >= 2 && page.get() <= u32::from(MAX_PAGES)
@@ -247,14 +332,28 @@ fn cursor_valid(cursor: &Cursor, query: &Query, account: NonZeroU64) -> bool {
     }
 }
 
+pub fn directory(
+    app: &Application,
+) -> Result<(NonZeroU64, Vec<app_core::favorites::Folder>), RequestError> {
+    let account = capture(app, Purpose::Main)?;
+    let cookie = account.source.cookie.as_ref().ok_or_else(sign_in)?;
+    let folders = app
+        .favorites()
+        .owned_favorite_folders(account.uid, cookie)?;
+    check(app, Purpose::Main, &account)?;
+    Ok((account.uid, folders))
+}
+
 pub fn folders(app: &Application) -> Result<Vec<Folder>, RequestError> {
     let account = capture(app, Purpose::Main)?;
     let cookie = account.source.cookie.as_ref().ok_or_else(sign_in)?;
     let result = app.favorites().favorite_folders(account.uid, cookie)?;
     check(app, Purpose::Main, &account)?;
+    let default = default_folder(&result).map(|folder| folder.id);
     Ok(result
         .into_iter()
         .map(|folder| Folder {
+            is_default: Some(folder.id) == default,
             key: FolderKey {
                 account: account.uid,
                 id: folder.id,
@@ -272,6 +371,11 @@ fn validate(
     account: NonZeroU64,
 ) -> Result<(), RequestError> {
     if cursor.is_some_and(|cursor| !cursor_valid(cursor, query, account)) {
+        return Err(changed());
+    }
+    if let Query::Collection(c) = query
+        && (c.account != account || c.search_all.is_some() && c.keyword.is_empty())
+    {
         return Err(changed());
     }
     if let Query::Favorites {
@@ -292,6 +396,123 @@ fn validate(
     Ok(())
 }
 
+pub fn subscriptions(
+    app: &Application,
+    uid: NonZeroU64,
+    page: NonZeroU32,
+) -> Result<SubscriptionPage, RequestError> {
+    let account = capture(app, Purpose::Main)?;
+    if account.uid != uid {
+        return Err(changed());
+    }
+    let data = app.favorites().favorite_subscriptions(
+        uid,
+        u64::from(page.get()),
+        account.source.cookie.as_ref().ok_or_else(sign_in)?,
+    )?;
+    check(app, Purpose::Main, &account)?;
+    Ok(data)
+}
+
+fn resources(
+    collection: &Collection,
+    before: Option<NonZeroU32>,
+    ids: &mut ResourceIds,
+    fetch: impl Fn(u64) -> Result<FavoritePage, RequestError>,
+) -> Result<(Vec<Card>, Option<Position>), RequestError> {
+    let reverse = collection.reversed();
+    let (number, mut raw) = if before.is_none() && reverse {
+        FavoritePage::fetch_end(
+            !collection.season() && !collection.keyword.is_empty(),
+            fetch,
+        )?
+    } else {
+        let page = u64::from(before.unwrap_or(NonZeroU32::MIN).get());
+        (page, fetch(page)?)
+    };
+    let (SubscriptionId::Folder(media_id) | SubscriptionId::Season(media_id)) = collection.source();
+    let next = if raw.complete() || raw.items.is_empty() {
+        None
+    } else if reverse {
+        number.checked_sub(1).filter(|n| *n > 0)
+    } else {
+        number.checked_add(1).filter(|_| raw.has_more)
+    }
+    .map(|n| {
+        let page = u32::try_from(n)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .ok_or_else(|| RequestError::Retryable("无效的收藏页码".into()))?;
+        Ok::<_, RequestError>(Position::Favorite { page, media_id })
+    })
+    .transpose()?;
+    if reverse {
+        raw.items.reverse();
+    }
+    if matches!(collection.source(), SubscriptionId::Season(_)) && !collection.keyword.is_empty() {
+        let term = collection.keyword.to_lowercase();
+        raw.items
+            .retain(|item| item.title.to_lowercase().contains(&term));
+    }
+    let items = raw
+        .items
+        .into_iter()
+        .filter_map(|item| {
+            let target = Target::from_link(item.target?)?;
+            if let Some(id) = item.id
+                && !collection.season()
+                && collection.search_all.is_none()
+            {
+                ids.entry(target.key()).or_insert(id);
+            }
+            Some(Card {
+                target,
+                title: item.title,
+                owner: item.subtitle,
+                cover: item.cover,
+                duration: item.duration,
+                views: item.views,
+                document: None,
+                post: None,
+                published: None,
+                owner_id: item.owner_id,
+                danmaku: None,
+                history_key: None,
+                progress: None,
+                badge: None,
+            })
+        })
+        .collect();
+    Ok((items, next))
+}
+
+fn entry_card(item: app_core::favorites::FavoriteEntry) -> Option<Card> {
+    let target = item
+        .link
+        .and_then(Target::from_link)
+        .or_else(|| match item.action? {
+            app_core::favorites::FavoriteEntryTarget::Course(id) => Some(Target::Course(id)),
+            app_core::favorites::FavoriteEntryTarget::Note { id, .. } => Some(Target::Note(id)),
+            _ => None,
+        })?;
+    Some(Card {
+        target,
+        title: item.title,
+        owner: item.subtitle,
+        cover: item.cover,
+        duration: None,
+        views: None,
+        document: None,
+        post: None,
+        published: None,
+        owner_id: None,
+        danmaku: None,
+        history_key: None,
+        progress: None,
+        badge: None,
+    })
+}
+
 pub fn page(
     app: &Application,
     query: &Query,
@@ -300,6 +521,7 @@ pub fn page(
     let account = capture(app, query.purpose())?;
     validate(query, cursor, account.uid)?;
     let cookie = account.source.cookie.as_ref().ok_or_else(sign_in)?;
+    let mut ids = ResourceIds::new();
     let (items, position) = if let Some(list) = query.list() {
         let before = cursor.and_then(|cursor| match &cursor.position {
             Position::List(position) => Some(position),
@@ -314,57 +536,84 @@ pub fn page(
             .map(Position::List);
         let items = raw.items.into_iter().filter_map(list_card).collect();
         (items, next)
-    } else if let Query::Favorites { folder, order, .. } = query {
-        let number = cursor
-            .and_then(|cursor| match cursor.position {
-                Position::Favorite(page) => Some(page),
-                _ => None,
-            })
-            .unwrap_or(NonZeroU32::MIN);
-        let scope = folder.map_or(FavoriteScope::All(account.uid), |folder| {
-            FavoriteScope::Folder(folder.id)
-        });
-        let raw = app
-            .favorites()
-            .favorite_page(
-                scope,
-                query.keyword(),
-                order.core(),
-                u64::from(number.get()),
-                Some(cookie),
-            )?
-            .page(u64::from(number.get()));
+    } else if let Query::Category(category) = query {
+        let number = match cursor.map(|c| &c.position) {
+            None => NonZeroU32::MIN,
+            Some(Position::Category(page)) => *page,
+            _ => return Err(changed()),
+        };
+        let raw = app.favorite_categories().favorite_entries(
+            *category,
+            u64::from(number.get()),
+            account.uid,
+            cookie,
+            account.csrf.as_deref(),
+        )?;
         let next = number
             .checked_add(1)
-            .filter(|_| raw.has_more)
-            .map(Position::Favorite);
-        let items = raw
-            .items
-            .into_iter()
-            .filter_map(|item| {
-                Some(Card {
-                    target: Target::from_link(item.target?)?,
-                    title: item.title,
-                    owner: item.subtitle,
-                    cover: item.cover,
-                    duration: item.duration,
-                    views: item.views,
-                    document: None,
-                    owner_id: None,
-                    danmaku: None,
-                    history_key: None,
-                    progress: None,
-                    badge: None,
-                })
-            })
-            .collect();
-        (items, next)
+            .filter(|_| raw.has_more && !raw.items.is_empty())
+            .map(Position::Category);
+        (raw.items.into_iter().filter_map(entry_card).collect(), next)
     } else {
-        return Err(changed());
+        let before = cursor.and_then(|c| match c.position {
+            Position::Favorite { page, media_id } => Some((page, media_id)),
+            _ => None,
+        });
+        let collection = match query {
+            Query::Collection(c) => c.clone(),
+            Query::Favorites {
+                folder,
+                order,
+                keyword,
+            } => {
+                let id = match (before, folder) {
+                    (Some((_, id)), _) => id,
+                    (None, Some(key)) => key.id,
+                    (None, None) => {
+                        let folders = app.favorites().favorite_folders(account.uid, cookie)?;
+                        check(app, query.purpose(), &account)?;
+                        let Some(default) = default_folder(&folders) else {
+                            return Ok(Page {
+                                resources: ids,
+                                account: account.uid,
+                                items: Vec::new(),
+                                next: None,
+                            });
+                        };
+                        default.id
+                    }
+                };
+                Collection::from_folder(account.uid, *folder, id, keyword, *order)
+            }
+            _ => return Err(changed()),
+        };
+        resources(
+            &collection,
+            before.map(|(page, _)| page),
+            &mut ids,
+            |page| match collection.source() {
+                SubscriptionId::Season(id) => {
+                    app.favorites()
+                        .subscribed_season_page(id, page, Some(cookie))
+                }
+                SubscriptionId::Folder(id) => app.favorites().favorite_page(
+                    if collection.search_all.is_some() {
+                        FavoriteScope::All(id)
+                    } else {
+                        FavoriteScope::Folder(id)
+                    },
+                    &collection.keyword,
+                    collection.order,
+                    page,
+                    Some(cookie),
+                ),
+            },
+        )?
     };
     check(app, query.purpose(), &account)?;
     let pages = cursor.map_or(1, |cursor| cursor.pages + 1);
     Ok(Page {
+        resources: ids,
         account: account.uid,
         items,
         next: position
@@ -387,11 +636,19 @@ fn list_card(item: app_core::list::ListItem) -> Option<Card> {
         duration: item.duration,
         views: None,
         document: None,
+        post: None,
+        published: None,
         owner_id: None,
         danmaku: None,
         history_key: None,
         progress: item.progress,
-        badge: None,
+        badge: item.viewed_at.map(|at| {
+            ui_model::format::history_viewed(
+                at.with_timezone(&chrono::Local),
+                chrono::Local::now().date_naive(),
+                true,
+            )
+        }),
     })
 }
 
@@ -470,6 +727,106 @@ mod tests {
         cursor.position = Position::List(app_core::list::Cursor::Local(NonZeroU64::MIN));
         assert!(!cursor_valid(&cursor, &query, NonZeroU64::MIN));
         assert_eq!(format!("{cursor:?}"), "LibraryCursor");
+    }
+
+    #[test]
+    fn only_a_nonempty_search_can_span_folders() {
+        let account = NonZeroU64::MIN;
+        let id = NonZeroU64::new(88).unwrap();
+        let scope = |folder, term| {
+            Collection::from_folder(account, folder, id, term, Sort::Added).search_all
+        };
+        assert_eq!(scope(None, ""), None);
+        assert_eq!(scope(None, "rust"), Some(id));
+        assert_eq!(scope(Some(FolderKey { account, id }), "rust"), None);
+    }
+
+    #[test]
+    fn collection_search_all_uses_the_default_then_restores_the_season() {
+        let uid = NonZeroU64::MIN;
+        let season = SubscriptionId::Season(4.try_into().unwrap());
+        let mut c = Collection::new(uid, season);
+        let default = NonZeroU64::new(5).unwrap();
+        c.keyword = "rust".into();
+        c.search_all = Some(default);
+        assert_eq!(c.source(), SubscriptionId::Folder(default));
+        assert!(!c.reversed());
+        let query = Query::Collection(c);
+        assert!(validate(&query, None, default).is_err());
+        let Query::Collection(c) = query.with_keyword(" ") else {
+            unreachable!()
+        };
+        assert_eq!(c.source(), season);
+        assert!(c.reversed());
+    }
+
+    #[test]
+    fn descending_favorites_start_at_the_tail_and_include_page_one() {
+        let uid = NonZeroU64::MIN;
+        let mut c = Collection::new(uid, SubscriptionId::Folder(uid));
+        c.reverse = true;
+        let fetch = |page: u64| {
+            let range = (page - 1) * 20 + 1..=(page * 20).min(43);
+            Ok(FavoritePage {
+                complete: false,
+                total: Some(43),
+                has_more: page < 3,
+                info: None,
+                items: range
+                    .map(|id| app_core::favorites::FavoriteResource {
+                        owner_id: Some(uid),
+                        id: Some(app_core::favorites::ResourceId::video(
+                            NonZeroU64::new(id).unwrap(),
+                        )),
+                        title: id.to_string(),
+                        subtitle: "作者".into(),
+                        cover: None,
+                        target: Some(app_core::links::LinkTarget::Video(
+                            app_core::links::VideoLink {
+                                id: app_core::links::VideoId::Av(NonZeroU64::new(id).unwrap()),
+                                part: None,
+                                start: None,
+                            },
+                        )),
+                        duration: None,
+                        added_at: None,
+                        views: None,
+                    })
+                    .collect(),
+            })
+        };
+        let mut before = None;
+        let mut titles = vec![];
+        let mut ids = ResourceIds::new();
+        for i in 1..=3 {
+            let (items, next) = resources(&c, before, &mut ids, fetch).unwrap();
+            assert!(
+                items
+                    .iter()
+                    .all(|card| ids[&card.target.key()].id.to_string() == card.title)
+            );
+            assert!(items.iter().all(|item| item.owner_id == Some(uid)));
+            titles.extend(items.into_iter().map(|item| item.title));
+            before = next.map(|position| {
+                let Position::Favorite { page, .. } = position else {
+                    unreachable!()
+                };
+                let query = Query::Collection(c.clone());
+                let cursor = Cursor {
+                    account: uid,
+                    query: query.clone(),
+                    position,
+                    pages: i,
+                };
+                assert!(validate(&query, Some(&cursor), uid).is_ok());
+                page
+            });
+        }
+        assert!(before.is_none());
+        assert_eq!(
+            titles,
+            (1..=43).rev().map(|n| n.to_string()).collect::<Vec<_>>()
+        );
     }
 
     #[test]

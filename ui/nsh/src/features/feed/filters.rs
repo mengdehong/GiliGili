@@ -1,23 +1,26 @@
 use super::*;
+use crate::tokens::TypeScale;
 use crate::{
-    kit::{
-        focus::shows_focus,
-        tabs::{ScrollableTabs, TabItem},
-    },
+    kit::tabs::{ScrollableTabs, TabItem},
     picker::{Choice, Picker},
-    tokens::{self, ControlScale, TypeScale},
+    tokens,
 };
 use app_core::search::{
     ArticleRegion, Category, ContentSort, UserKind, UserSort, VideoDuration, VideoRegion,
 };
 use mobile_client::search::Query;
 
-const CATEGORIES: [Category; 6] = Category::ALL;
+type ResultTab = ui_nsh_widgets::search::ResultTab<Category>;
+pub(super) const CATEGORIES: [ResultTab; 7] = ResultTab::items(Category::ALL);
 
-pub(super) fn index(category: Category) -> usize {
+pub(super) fn tab(q: &Query) -> ResultTab {
+    ResultTab::selected(q.category, Category::All, q.filters.order.is_some())
+}
+
+pub(super) fn index(query: &Query) -> usize {
     CATEGORIES
         .iter()
-        .position(|item| *item == category)
+        .position(|item| *item == tab(query))
         .unwrap_or_default()
 }
 
@@ -25,21 +28,58 @@ fn configurable(category: Category) -> bool {
     matches!(category, Category::All | Category::User | Category::Article)
 }
 
-pub(super) fn last(category: Category) -> usize {
-    CATEGORIES.len() - 1 + usize::from(configurable(category))
+fn quick(ctx: UiContext) -> bool {
+    ctx.family() == UiFamily::LargeScreen
+}
+pub(super) fn last(ctx: UiContext, category: Category) -> usize {
+    CATEGORIES.len() - 1
+        + if quick(ctx) {
+            Group::all(category).len()
+        } else {
+            usize::from(configurable(category))
+        }
 }
 
 pub(super) fn select(b: Browser, query: Query, index: usize) {
-    if let Some(category) = CATEGORIES.get(index) {
-        b.go(Browse::Search(query.category(*category)));
+    if let Some(&target) = CATEGORIES.get(index) {
+        if target == tab(&query) {
+            return;
+        }
+        if b.shell.family == UiFamily::LargeScreen
+            && let Some(route) = b.previous.with(|pages| {
+                pages
+                    .iter()
+                    .map_while(|p| match &p.grid.route {
+                        Browse::Search(q) if q.term == query.term => Some(q),
+                        _ => None,
+                    })
+                    .find(|q| tab(q) == target)
+                    .cloned()
+                    .map(Browse::Search)
+            })
+        {
+            return b.go(route);
+        }
+        let category = match target {
+            ResultTab::Video => {
+                let mut videos = query.category(Category::All);
+                videos.filters.order = Some(ContentSort::Views);
+                return b.go(Browse::Search(videos));
+            }
+            ResultTab::Category(Category::All) if query.category == Category::All => {
+                let mut all = query;
+                all.reset_filters();
+                return b.go(Browse::Search(all));
+            }
+            ResultTab::Category(category) => category,
+        };
+        b.go(Browse::Search(query.category(category)));
     } else if configurable(query.category) {
-        b.sheet.set(Some(Sheet::Filters));
+        let direct = quick(b.shell.policy_untracked()).then(|| index - CATEGORIES.len());
+        b.sheet.set(Some(Sheet::Filters(direct)));
     }
 }
 
-/// Single compact Search Results header row combining Back, clickable inline
-/// query pill, scrollable category tabs, Filter trigger, and optional Refresh.
-/// Replaces the double-stacked Search top chrome to reclaim vertical grid space.
 pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
     let ctx = b.shell.ui_ctx;
     let category = move || {
@@ -61,139 +101,60 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
         }
     };
 
-    let query_focused = move || b.focused(Focus::Tool(SEARCH_TOOL));
-    let query_pill = view()
-        .test_id("search-open")
-        .h(move || {
-            px(ControlScale::for_distance(ctx.get().distance)
-                .pill_height
-                .min(ctx.get().top_bar_height() - 8.))
-        })
-        .min_w(move || {
-            let p = ctx.get();
-            px(if p.is_tv() {
-                180.
-            } else if p.is_tablet() {
-                160.
-            } else {
-                108.
-            })
-        })
-        .max_w(move || {
-            let p = ctx.get();
-            px(if p.is_tv() {
-                260.
-            } else if p.is_tablet() {
-                240.
-            } else {
-                148.
-            })
-        })
-        .flex_shrink(1.)
-        .flex_row()
-        .items_center()
-        .gap(px(tokens::space::XS))
-        .px(px(tokens::space::MD))
-        .rounded(px(tokens::radius::PILL))
-        .border(move || px(crate::kit::focus::focus_border_width(ctx.get())))
-        .border_color(move || {
-            if shows_focus(ctx.get(), query_focused()) {
-                rgb(tokens::FOCUS_RING)
-            } else {
-                tokens::hairline()
-            }
-        })
-        .bg(move || {
-            if shows_focus(ctx.get(), query_focused()) {
-                rgb(tokens::FOCUS_SURFACE)
-            } else {
-                rgb(tokens::SURFACE)
-            }
-        })
-        .hover(|s| s.bg(rgb(tokens::RAISED)))
-        .active(|s| s.opacity(0.76))
-        .role(AccessibilityRole::Button)
-        .label(move || format!("编辑搜索关键词 {}", term()))
-        .accessibility_state(move || selection(shows_focus(ctx.get(), query_focused())))
-        .on_press(move || {
-            b.shell.note_touch_input();
-            b.select_tool(SEARCH_TOOL);
-        })
-        .child(dynamic(move || {
-            let size = ControlScale::for_distance(ctx.get().distance).icon * 0.8;
-            icon(SEARCH, size, move || {
-                rgb(if shows_focus(ctx.get(), query_focused()) {
-                    tokens::ACCENT
-                } else {
-                    tokens::MUTED
-                })
-            })
-        }))
-        .child(
-            text(term)
-                .test_id("search-heading")
-                .flex_1()
-                .min_w_0()
-                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                .text_color(rgb(tokens::INK))
-                .font_weight(FontWeight::MEDIUM)
-                .number_of_lines(1),
-        );
-
-    let tab_items = || {
+    let query_pill = move || {
+        crate::kit::search::query_button(
+            ctx,
+            term,
+            move || b.focused(Focus::Tool(SEARCH_TOOL)),
+            move || {
+                b.shell.note_touch_input();
+                b.select_tool(SEARCH_TOOL);
+            },
+        )
+    };
+    if b.shell.family == UiFamily::LargeScreen {
+        return large_toolbar(b);
+    }
+    let tab_items = move || {
         CATEGORIES
             .into_iter()
             .enumerate()
-            .map(|(i, tab)| {
-                let title = match tab {
-                    Category::Live => "直播",
-                    Category::User => "用户",
-                    _ => tab.label(),
-                };
-                TabItem::new(title).with_test_id(format!("category-{i}"))
-            })
+            .map(|(i, tab)| TabItem::new(tab.label(Category::label)).with_test_id(ResultTab::id(i)))
             .collect()
     };
-    let selected_tab = move || index(category());
+    let selected_tab = move || {
+        b.route.with(|r| match r {
+            Browse::Search(q) => index(q),
+            _ => 0,
+        })
+    };
     let focused_tab = move || match b.focus.get() {
         Focus::Filter(i) if b.shell.keys.get() && i < CATEGORIES.len() => Some(i),
         _ => None,
     };
 
-    view()
-        .test_id("search-categories")
+    let tools = view()
         .flex_row()
-        .flex_1()
-        .min_w_0()
         .items_center()
-        .gap(move || {
-            px(if ctx.get().is_phone() {
-                tokens::space::XS
-            } else {
-                tokens::space::SM
-            })
-        })
-        .child(when(
-            move || !ctx.get().is_tv(),
+        .gap(px(tokens::space::XS))
+        .h(move || px(ctx.get().top_bar_height()))
+        .child(crate::kit::navigation::toolbar_button(
+            b.shell.ui_ctx,
+            BACK,
+            "返回",
+            move || b.focused(Focus::Tool(BACK_TOOL)),
+            || false,
             move || {
-                b.toolbar_button(
-                    BACK,
-                    "返回",
-                    move || b.focused(Focus::Tool(BACK_TOOL)),
-                    || false,
-                    move || {
-                        b.shell.note_touch_input();
-                        b.back();
-                    },
-                )
+                b.shell.note_touch_input();
+                b.back();
             },
         ))
-        .child(query_pill)
-        .child(tabs_ctl.view(ctx, tab_items, selected_tab, focused_tab, press_filter))
+        .child(query_pill())
         .child(when(
             move || configurable(category()),
             move || {
-                b.toolbar_button(
+                crate::kit::navigation::toolbar_button(
+                    b.shell.ui_ctx,
                     FILTER,
                     "筛选搜索结果",
                     move || b.focused(Focus::Filter(CATEGORIES.len())),
@@ -205,23 +166,126 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
                 )
                 .test_id("search-filters")
             },
-        ))
-        .child(when(
-            move || ctx.get().shows_top_bar_refresh(),
-            move || {
-                b.toolbar_button(
-                    REFRESH,
-                    "刷新",
-                    move || b.focused(Focus::Tool(REFRESH_TOOL)),
-                    || false,
-                    move || {
-                        b.shell.note_touch_input();
-                        b.fetch(Load::Refresh);
-                    },
+        ));
+    view()
+        .test_id("search-categories")
+        .w_full()
+        .child(tools)
+        .child(
+            view().flex_row().items_center().h(px(42.)).child(
+                when(
+                    move || ctx.get().safe_width() < 300.,
+                    move || tabs_ctl.view(ctx, tab_items, selected_tab, focused_tab, press_filter),
                 )
-                .test_id("refresh")
-            },
-        ))
+                .otherwise(move || {
+                    view().flex_row().flex_1().h_full().children(
+                        CATEGORIES.into_iter().enumerate().map(move |(i, tab)| {
+                            crate::kit::tabs::fixed_tab(
+                                b.shell,
+                                tab.label(Category::label),
+                                move || selected_tab() == i,
+                                move || focused_tab() == Some(i),
+                                move || press_filter(i),
+                            )
+                            .test_id(&ResultTab::id(i))
+                        }),
+                    )
+                }),
+            ),
+        )
+}
+
+fn large_toolbar(b: Browser) -> View {
+    use crate::kit::navigation::SectionBar;
+    let ctx = b.shell.ui_ctx;
+    let bar = SectionBar::new(b.shell);
+    let press_tab = b.grid_tab_press(
+        move || {
+            b.route.with_untracked(|r| match r {
+                Browse::Search(q) => index(q),
+                _ => usize::MAX,
+            })
+        },
+        move |i| {
+            if let Browse::Search(q) = b.route.get_untracked() {
+                select(b, q, i);
+            }
+        },
+    );
+    bar.view(
+        move || b.geometry.get().margin + TileMetrics::INSET,
+        dynamic(move || {
+            let Browse::Search(query) = b.route.get() else {
+                return view();
+            };
+            let press = move |i| {
+                b.shell.note_touch_input();
+                if let Browse::Search(q) = b.route.get_untracked() {
+                    select(b, q, i);
+                }
+            };
+            let mut line = bar.line();
+            for (i, category) in CATEGORIES.iter().copied().enumerate() {
+                line = line.child(ui_nsh_widgets::browse::tab(
+                    ctx,
+                    &ResultTab::id(i),
+                    category.label(Category::label),
+                    tab(&query) == category,
+                    move || b.focused(Focus::Filter(i)),
+                    move || press_tab(i),
+                ));
+            }
+            let groups = Group::direct(query.category);
+            if !groups.is_empty() {
+                line = line.child(bar.divider());
+            }
+            for (i, group) in groups.iter().copied().enumerate() {
+                let current = group.current_label(&query);
+                let compact = ctx.get().content_width() < 1050.;
+                let label = match (group, current) {
+                    (Group::Duration, "不限") if compact => "时长",
+                    (Group::Published, "不限") if compact => "日期",
+                    (Group::Region | Group::ArticleRegion, "全部") if compact => "分区",
+                    (Group::Duration, "10 分钟以内") => "10 分内",
+                    (Group::Duration, "10 至 30 分钟") => "10–30 分",
+                    (Group::Duration, "30 至 60 分钟") => "30–60 分",
+                    (Group::Duration, "60 分钟以上") => "60 分以上",
+                    (Group::Duration, "不限") => "全部时长",
+                    (Group::Published, "不限") => "全部日期",
+                    (Group::Region | Group::ArticleRegion, "全部") => "全部分区",
+                    (Group::UserKind, "全部") => "全部类型",
+                    (_, "综合排序") => "默认排序",
+                    _ => current,
+                };
+                let idx = CATEGORIES.len() + i;
+                let focused = move || b.focused(Focus::Filter(idx));
+                let anchor = b.filter_anchors[i];
+                effect(move || {
+                    if focused() {
+                        anchor.reveal(
+                            RevealOptions::default()
+                                .horizontal(ScrollAlignment::Nearest)
+                                .vertical(ScrollAlignment::Nearest)
+                                .animated(false),
+                        );
+                    }
+                });
+                let sort = i + 1 == groups.len();
+                if sort {
+                    line = line.child(view().flex_1());
+                }
+                let chosen = group.selected(&query) != group.values()[0].1;
+                let control = ui_nsh_widgets::browse::Filter::new(label, chosen, sort)
+                    .view(ctx, focused, move || press(idx))
+                    .element_ref(&anchor)
+                    .test_id(&format!("search-filter-{i}"))
+                    .px(px(if compact { 3. } else { 6. }));
+                line = line.child(control);
+            }
+            line
+        }),
+    )
+    .test_id("search-categories")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -252,6 +316,15 @@ impl Group {
             Category::All => &[Self::Order, Self::Duration, Self::Region, Self::Published],
             Category::User => &[Self::UserOrder, Self::UserKind],
             Category::Article => &[Self::ArticleOrder, Self::ArticleRegion],
+            _ => &[],
+        }
+    }
+
+    fn direct(category: Category) -> &'static [Self] {
+        match category {
+            Category::All => &[Self::Duration, Self::Region, Self::Published, Self::Order],
+            Category::User => &[Self::UserKind, Self::UserOrder],
+            Category::Article => &[Self::ArticleRegion, Self::ArticleOrder],
             _ => &[],
         }
     }
@@ -422,7 +495,7 @@ impl Panel {
             .map(|g| Choice::new(g.label(), g.current_label(&query), false))
             .collect();
         items.push(Choice::new("重置筛选", "", false));
-        items.push(Choice::new("查看结果", "应用所选条件", true));
+        items.push(Choice::new("查看结果", "", true));
         self.picker.set("筛选", items, focus);
     }
     fn back(self) {
@@ -462,10 +535,15 @@ impl Panel {
     }
 }
 
-pub(super) fn page(browser: Browser) -> View {
+pub(super) fn page(browser: Browser, direct: Option<usize>) -> View {
     let Browse::Search(query) = browser.route.get_untracked() else {
         return view();
     };
+    if let Some(index) = direct
+        && let Some(&group) = Group::direct(query.category).get(index)
+    {
+        return quick_options(browser, query, index, group);
+    }
     let panel = Panel {
         browser,
         picker: Picker::for_shell(browser.shell),
@@ -485,4 +563,177 @@ pub(super) fn page(browser: Browser) -> View {
         }
     });
     panel.picker.view(back, choose)
+}
+
+fn quick_options(browser: Browser, query: Query, index: usize, group: Group) -> View {
+    use crate::kit::sheet::{Popover, option_row, sheet_key};
+    let ctx = browser.shell.ui_ctx;
+    let values = group.values();
+    let selected = values
+        .iter()
+        .position(|(_, v)| *v == group.selected(&query))
+        .unwrap_or_default();
+    let focus = signal(selected);
+    let close = move || browser.sheet.set(None);
+    let viewport = ctx.get_untracked().viewport;
+    effect(move || {
+        if ctx.get().viewport != viewport {
+            close();
+            browser.focus.set(Focus::Filter(CATEGORIES.len() + index));
+        }
+    });
+    let draft = stored(query);
+    let choose = move |at: usize| {
+        close();
+        if at != selected
+            && let Some((_, v)) = values.get(at)
+        {
+            let mut query = draft.get();
+            v.apply(&mut query);
+            browser.go(Browse::Search(query));
+            browser.focus.set(Focus::Filter(CATEGORIES.len() + index));
+        }
+    };
+    on_back_press(move || {
+        close();
+        true
+    });
+    on_host_event("giligili.key", move |event| {
+        if let Some(key) = event.as_str() {
+            browser.shell.note_key_event(key);
+            sheet_key(key, focus, values.len(), close, choose);
+        }
+    });
+    let rows =
+        scroll()
+            .flex_1()
+            .child(view().w_full().children(values.iter().enumerate().map(
+                move |(i, (title, _))| {
+                    let focused = move || browser.shell.keys.get() && focus.get() == i;
+                    option_row(
+                        ctx,
+                        None,
+                        *title,
+                        "",
+                        focused,
+                        move || i == selected,
+                        false,
+                        || true,
+                        move || {
+                            browser.shell.note_touch_input();
+                            choose(i)
+                        },
+                    )
+                    .element_ref(&crate::kit::focus::reveal_focused(ctx, focused))
+                    .test_id(&format!("search-option-{i}"))
+                },
+            )));
+    Popover {
+        id: "search-options",
+        anchor: browser.filter_anchors[index],
+        title: group.label().into(),
+        back: false,
+        width: 228.,
+        rows: values.len() + 1,
+    }
+    .view(ctx, rows, |_| {}, close)
+}
+
+pub(super) fn open_related(b: Browser, more: bool) {
+    b.focus.set(Focus::Related(more));
+    if more {
+        if let Browse::Search(q) = b.route.get_untracked() {
+            b.go(Browse::Search(q.category(Category::User)));
+        }
+    } else if let Some(target) = b
+        .rows
+        .with(|r| r.related.as_ref().map(|user| user.target.clone()))
+    {
+        b.open(target);
+    }
+}
+
+pub(super) fn users(route: &Browse) -> bool {
+    matches!(route,Browse::Search(q) if q.category==Category::User)
+}
+
+pub(super) fn user_card(
+    b: Browser,
+    user: Rc<Card>,
+    focused: impl Fn() -> bool + Copy + 'static,
+    open: impl Fn() + 'static,
+) -> View {
+    let ctx = b.shell.ui_ctx;
+    let scale = TypeScale::for_distance(ctx.get_untracked().distance);
+    let bio = user
+        .owner_id
+        .and_then(|uid| b.rows.with(|r| r.bios.get(&uid).cloned()));
+    let row = ui_nsh_widgets::search::user(
+        46.,
+        scale.body,
+        scale.meta,
+        rich::avatar(user.cover.as_deref(), 46.),
+        user.title.clone(),
+        user.owner.clone(),
+        bio,
+    )
+    .flex_1()
+    .accessibility_state(move || selection(focused()))
+    .on_press(move || {
+        b.shell.note_touch_input();
+        open()
+    });
+    let card = view()
+        .flex_row()
+        .w_full()
+        .items_center()
+        .gap(px(6.))
+        .p(px(10.))
+        .bg(tokens::SURFACE)
+        .child(row)
+        .child(
+            user.owner_id
+                .filter(|_| ctx.get_untracked().is_tablet())
+                .map(|uid| b.follows.button(b, uid)),
+        );
+    crate::kit::focus::focus_chrome(card, ctx, focused, || false, 6.)
+}
+
+pub(super) fn related(b: Browser, user: Rc<Card>) -> View {
+    let ctx = b.shell.ui_ctx;
+    let scale = TypeScale::for_distance(ctx.get_untracked().distance);
+    let row = user_card(
+        b,
+        user,
+        move || b.focused(Focus::Related(false)),
+        move || open_related(b, false),
+    )
+    .test_id("search-related-user");
+    view()
+        .w_full()
+        .gap(px(8.))
+        .pb(px(8.))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .child(label("相关用户", scale.label, tokens::MUTED))
+                .child(view().flex_1())
+                .child(
+                    crate::kit::controls::pill_button(
+                        ctx,
+                        None,
+                        "查看更多",
+                        move || b.focused(Focus::Related(true)),
+                        || false,
+                        move || {
+                            b.shell.note_touch_input();
+                            open_related(b, true);
+                        },
+                    )
+                    .test_id("search-more-users"),
+                ),
+        )
+        .child(row)
+        .child(label("相关视频", scale.label, tokens::MUTED))
 }

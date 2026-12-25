@@ -1,26 +1,34 @@
 mod filter;
+mod large_screen;
+use crate::policy::UiFamily;
+use large_screen::Section;
 mod menu;
 mod rows;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use ui_nsh_widgets::downloads::{Filter, filters};
 
 use app_core::offline::Key;
 use mobile_client::downloads::{Downloads, Row, Snapshot, State};
 
+use super::feed::{Browser, PageRail};
 use super::*;
 use crate::{
     kit::{
-        controls::icon_button,
-        focus::{focus_chrome, shows_focus},
+        controls::{ButtonVariant, button},
+        navigation::{actions, toolbar, toolbar_button},
+        sheet::{confirmation_dialog, confirmation_key},
+        status::Notice,
     },
     picker::Picker,
-    tokens::{self, ControlScale, TypeScale},
+    tokens::{self, TypeScale},
 };
 use menu::Menu;
 use mobile_client::catalog::Target;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Focus {
+    Section,
     Back,
     Search,
     Empty,
@@ -34,6 +42,7 @@ enum Confirmation {
     Remove(Key),
     Resume,
     ClearPositions,
+    ClearCompleted(Vec<Key>),
 }
 
 enum Operation {
@@ -42,6 +51,7 @@ enum Operation {
     Resume(Key),
     SetPaused(bool),
     ClearPositions,
+    ClearCompleted(Vec<Key>),
 }
 
 #[derive(Clone, Copy)]
@@ -50,9 +60,16 @@ struct Manager {
     menu: Stored<Option<Menu>>,
     picking: Signal<bool>,
     picker: Picker,
+    rail: PageRail,
     shell: Shell,
     service: Stored<Option<Downloads>>,
     rows: Signal<Vec<Row>>,
+    phase: Signal<Filter>,
+    sample: Stored<Option<(Key, u64, Instant)>>,
+    speed: Signal<Option<(Key, u64)>>,
+    section: Signal<Option<Section>>,
+    other_rows: Stored<Vec<Row>>,
+    counts: Signal<(usize, usize)>,
     hidden_complete: Stored<Vec<Row>>,
     filter: filter::Search,
     focus: Signal<Focus>,
@@ -73,18 +90,27 @@ struct Manager {
 
 pub(super) fn page(
     shell: Shell,
+    browser: Browser,
     covered: impl Fn() -> bool + Copy + 'static,
     nav: detail::Navigation,
     close: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
+    let busy = signal(false);
     let manager = Manager {
+        rail: PageRail::new(Some(browser), Primary::Mine, move || busy.get()),
         shell,
         nav,
         menu: stored(None),
         picking: signal(false),
         picker: Picker::for_shell(shell),
         service: stored(shell.client.get().downloads()),
+        phase: signal(Filter::All),
+        sample: stored(None),
+        speed: signal(None),
         rows: signal_with(Vec::new(), SignalEquals::Never),
+        other_rows: stored(Vec::new()),
+        section: signal((shell.family == UiFamily::LargeScreen).then_some(Section::Cached)),
+        counts: signal((0, 0)),
         hidden_complete: stored(Vec::new()),
         filter: filter::Search::new(),
         focus: signal(Focus::Back),
@@ -93,7 +119,7 @@ pub(super) fn page(
         updating: stored(false),
         update: Task::new(),
         loading: signal(true),
-        busy: signal(false),
+        busy,
         confirmation: signal(None),
         confirm_action: signal(false),
         list: element_ref(),
@@ -130,9 +156,14 @@ pub(super) fn page(
         true
     });
     let ctx = shell.ui_ctx;
+    let inline = move || {
+        shell.family == UiFamily::LargeScreen
+            && ctx.get().safe_width() >= 540.
+            && !manager.filtered()
+    };
     view()
         .size_full()
-        .bg(rgb(tokens::BG))
+        .bg(tokens::BG)
         .accessibility_elements_hidden(covered)
         .style_when(covered, |s| s.invisible())
         .child(
@@ -140,121 +171,147 @@ pub(super) fn page(
                 .flex_1()
                 .flex_col()
                 .accessibility_elements_hidden(move || manager.modal())
-                .child(
-                    view()
-                        .flex_none()
-                        .w_full()
-                        .bg(rgb(tokens::CHROME))
-                        .border_b_1()
-                        .border_color(tokens::hairline())
-                        .pt(move || px(ctx.get().overscan_padding().top))
-                        .pl(move || px(ctx.get().overscan_padding().left + tokens::space::SM))
-                        .pr(move || px(ctx.get().overscan_padding().right + tokens::space::SM))
+                .child(toolbar(
+                    ctx,
+                    toolbar_button(
+                        ctx,
+                        BACK,
+                        "返回",
+                        move || manager.focused(&Focus::Back),
+                        || false,
+                        move || {
+                            shell.note_touch_input();
+                            manager.back(close);
+                        },
+                    ),
+                    when(inline, move || manager.sections()).otherwise(move || {
+                        text(move || manager.title())
+                            .text_size(move || {
+                                px(TypeScale::for_distance(ctx.get().distance).section)
+                            })
+                            .text_color(tokens::INK)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .number_of_lines(1)
+                    }),
+                    actions()
                         .child(
-                            view()
-                                .h(move || px(ctx.get().top_bar_height()))
-                                .flex_row()
-                                .items_center()
-                                .gap(px(tokens::space::SM))
-                                .child(icon_button(
-                                    ctx,
-                                    BACK,
-                                    "返回",
-                                    move || manager.focused(&Focus::Back),
-                                    || false,
-                                    move || {
-                                        shell.note_touch_input();
-                                        manager.back(close);
-                                    },
-                                ))
-                                .child(
-                                    text(move || manager.title())
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(move || {
-                                            px(TypeScale::for_distance(ctx.get().distance).section)
-                                        })
-                                        .text_color(rgb(tokens::INK))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .number_of_lines(1),
-                                )
-                                .child(
-                                    icon_button(
-                                        ctx,
-                                        SEARCH,
-                                        "搜索离线下载",
-                                        move || manager.focused(&Focus::Search),
-                                        move || manager.filtered(),
-                                        move || {
-                                            shell.note_touch_input();
-                                            manager.start_search();
-                                        },
-                                    )
-                                    .test_id("downloads-search"),
-                                )
-                                .child(
-                                    icon_button(
-                                        ctx,
-                                        LIST,
-                                        "连播与下载管理",
-                                        move || manager.focused(&Focus::Actions),
-                                        || false,
-                                        move || {
-                                            shell.note_touch_input();
-                                            manager.offer(None);
-                                        },
-                                    )
-                                    .test_id("downloads-actions"),
-                                )
-                                .child(icon_button(
-                                    ctx,
-                                    REFRESH,
-                                    "刷新下载",
-                                    move || manager.focused(&Focus::Refresh),
-                                    || false,
-                                    move || {
-                                        shell.note_touch_input();
-                                        manager.refresh();
-                                    },
-                                )),
-                        ),
-                )
-                .child(when(move || !empty.get(), move || manager.summary()))
+                            toolbar_button(
+                                ctx,
+                                SEARCH,
+                                "搜索离线下载",
+                                move || manager.focused(&Focus::Search),
+                                move || manager.filtered(),
+                                move || {
+                                    shell.note_touch_input();
+                                    manager.start_search();
+                                },
+                            )
+                            .test_id("downloads-search"),
+                        )
+                        .child(
+                            toolbar_button(
+                                ctx,
+                                LIST,
+                                "连播与下载管理",
+                                move || manager.focused(&Focus::Actions),
+                                || false,
+                                move || {
+                                    shell.note_touch_input();
+                                    manager.offer(None);
+                                },
+                            )
+                            .test_id("downloads-actions"),
+                        )
+                        .child(toolbar_button(
+                            ctx,
+                            REFRESH,
+                            "刷新下载",
+                            move || manager.focused(&Focus::Refresh),
+                            || false,
+                            move || {
+                                shell.note_touch_input();
+                                manager.refresh();
+                            },
+                        )),
+                ))
                 .child(
-                    view()
-                        .flex_1()
-                        .min_h_0()
-                        .pl(move || px(ctx.get().overscan_padding().left))
-                        .pr(move || px(ctx.get().overscan_padding().right))
-                        .pb(move || px(ctx.get().overscan_padding().bottom))
-                        .child(dynamic(move || {
-                            if manager.loading.get() && empty.get() {
-                                return waiting("正在读取离线任务").into_element();
-                            }
-                            if empty.get() {
-                                return manager.empty_view().into_element();
-                            }
-                            manager.list().into_element()
-                        })),
-                )
-                .child(when(
-                    move || manager.message().is_some() && !empty.get(),
-                    move || {
+                    manager.rail.body(
+                        ctx,
                         view()
-                            .pl(move || px(ctx.get().overscan_padding().left + tokens::space::LG))
-                            .pr(move || px(ctx.get().overscan_padding().right + tokens::space::LG))
-                            .pb(move || px(ctx.get().overscan_padding().bottom + tokens::space::SM))
-                            .pt(px(tokens::space::SM))
-                            .bg(rgb(tokens::CHROME))
-                            .border_t_1()
-                            .border_color(tokens::hairline())
-                            .child(label(
-                                move || manager.message().unwrap_or_default(),
-                                14.,
-                                tokens::MUTED,
+                            .flex_1()
+                            .min_h_0()
+                            .child(when(
+                                move || shell.family == UiFamily::LargeScreen && !inline(),
+                                move || {
+                                    view()
+                                        .pl(px(tokens::space::SM))
+                                        .pr(move || {
+                                            px(ctx.get().overscan_padding().right
+                                                + tokens::space::SM)
+                                        })
+                                        .child(manager.sections())
+                                },
                             ))
-                    },
-                )),
+                            .child((shell.family == UiFamily::Phone).then(|| {
+                                filters(ctx, manager.phase, move |phase| {
+                                    if manager.busy.get_untracked()
+                                        || manager.phase.get_untracked() == phase
+                                    {
+                                        return;
+                                    }
+                                    shell.note_touch_input();
+                                    manager.phase.set(phase);
+                                    manager.list.scroll_to_offset(px(0.), false);
+                                    manager.refresh();
+                                })
+                            }))
+                            .child(when(move || !empty.get(), move || manager.summary()))
+                            .child(
+                                manager
+                                    .content()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .pr(move || px(ctx.get().overscan_padding().right))
+                                    .pb(move || px(ctx.get().overscan_padding().bottom))
+                                    .child(dynamic(move || {
+                                        if manager.loading.get() && empty.get() {
+                                            return Notice::Loading
+                                                .panel(ctx, "正在读取离线任务", None)
+                                                .into_element();
+                                        }
+                                        if empty.get() {
+                                            return manager.empty_view().into_element();
+                                        }
+                                        manager.list().into_element()
+                                    })),
+                            )
+                            .child(when(
+                                move || manager.message().is_some() && !empty.get(),
+                                move || {
+                                    view()
+                                        .pl(px(tokens::space::LG))
+                                        .pr(move || {
+                                            px(ctx.get().overscan_padding().right
+                                                + tokens::space::LG)
+                                        })
+                                        .pb(move || {
+                                            px(ctx.get().overscan_padding().bottom
+                                                + tokens::space::SM)
+                                        })
+                                        .pt(px(tokens::space::SM))
+                                        .bg(tokens::CHROME)
+                                        .border_t_1()
+                                        .border_color(tokens::hairline)
+                                        .child(label(
+                                            move || manager.message().unwrap_or_default(),
+                                            14.,
+                                            tokens::MUTED,
+                                        ))
+                                },
+                            )),
+                        covered,
+                    ),
+                ),
         )
         .child(when(manager.filter.editing, move || {
             manager.search_dialog()
@@ -289,28 +346,34 @@ impl Manager {
     fn empty_view(self) -> View {
         let ctx = self.shell.ui_ctx;
         let no_matches = move || self.filtered() && self.message().is_none();
-        view()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .gap(px(18.))
-            .p(px(20.))
-            .child(
-                text(move || {
+        let notice = if self.error.get().is_some() {
+            Notice::Error
+        } else {
+            Notice::Empty
+        };
+        notice
+            .panel(
+                ctx,
+                move || {
                     self.message().unwrap_or_else(|| {
                         if self.filtered() {
                             "没有匹配的离线任务".into()
                         } else {
-                            "还没有离线任务，可在视频详情中选择分集".into()
+                            match self.section.get() {
+                                Some(Section::Cached) => "暂无已缓存媒体",
+                                Some(Section::Queue) => "暂无下载任务",
+                                None => "暂无下载，可在视频详情页添加",
+                            }
+                            .into()
                         }
                     })
-                })
-                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
-                .text_color(rgb(tokens::MUTED))
-                .number_of_lines(2),
+                },
+                None,
             )
             .child(
-                self.button(
+                button(
+                    ctx,
+                    None,
                     move || {
                         if no_matches() {
                             "清除搜索"
@@ -318,7 +381,10 @@ impl Manager {
                             "刷新"
                         }
                     },
+                    ButtonVariant::Outlined,
                     move || self.focused(&Focus::Empty),
+                    || false,
+                    move || !self.busy.get(),
                     move || self.activate_empty(),
                 )
                 .test_id("downloads-empty-action"),
@@ -334,7 +400,7 @@ impl Manager {
     }
 
     fn focused(self, focus: &Focus) -> bool {
-        self.shell.keys.get() && !self.modal() && self.focus.get() == *focus
+        self.shell.keys.get() && !self.rail.focused() && !self.modal() && self.focus.get() == *focus
     }
 
     fn stop_poll(self) {
@@ -376,7 +442,7 @@ impl Manager {
         );
     }
 
-    fn apply(self, snapshot: Snapshot) {
+    fn apply(self, mut snapshot: Snapshot) {
         let previous = self.focus.get_untracked();
         let old_index = match &previous {
             Focus::Row(key, _) => self
@@ -386,6 +452,33 @@ impl Manager {
             _ => 0,
         };
         let running = poll_needed(&snapshot.rows);
+        let now = Instant::now();
+        let sample = snapshot
+            .rows
+            .iter()
+            .find(|row| row.state == State::Downloading)
+            .map(|row| (row.key.clone(), row.progress.bytes, now));
+        let prior_sample = self.sample.replace(sample.clone());
+        self.speed.set(sample.zip(prior_sample).and_then(
+            |((key, bytes, _), (last, before, time))| {
+                let seconds = now.duration_since(time).as_secs_f64();
+                (key == last && seconds >= 0.25)
+                    .then(|| (key, (bytes.saturating_sub(before) as f64 / seconds) as u64))
+            },
+        ));
+        let phase = self.phase.get_untracked();
+        snapshot
+            .rows
+            .retain(|row| phase.includes(rows::phase(&row.state)));
+        if let Some(section) = self.section.get_untracked() {
+            let (visible, other) = section.split(snapshot.rows);
+            self.counts.set(match section {
+                Section::Cached => (visible.len(), other.len()),
+                Section::Queue => (other.len(), visible.len()),
+            });
+            snapshot.rows = visible;
+            self.other_rows.replace(other);
+        }
         self.hidden_complete.replace(snapshot.hidden_complete);
         if previous == Focus::Empty
             && let Some(first) = snapshot.rows.first()
@@ -482,6 +575,9 @@ impl Manager {
         self.write.start(async move {
             let result = client
                 .write(move |_| match operation {
+                    Operation::ClearCompleted(keys) => {
+                        keys.iter().try_for_each(|key| service.remove(key))
+                    }
                     Operation::Remove(key) => service.remove(&key),
                     Operation::Pause(key) => service.pause(&key),
                     Operation::Resume(key) => service.resume(&key),
@@ -529,6 +625,9 @@ impl Manager {
 
     fn accept(self) {
         match self.confirmation.get_untracked() {
+            Some(Confirmation::ClearCompleted(keys)) => {
+                self.operate(Operation::ClearCompleted(keys))
+            }
             Some(Confirmation::Remove(key)) => self.operate(Operation::Remove(key)),
             Some(Confirmation::Resume) => self.operate(Operation::SetPaused(false)),
             Some(Confirmation::ClearPositions) => self.operate(Operation::ClearPositions),
@@ -537,6 +636,9 @@ impl Manager {
     }
 
     fn back(self, close: impl Fn()) {
+        if self.rail.key("back", false) {
+            return;
+        }
         if self.filter.editing.get_untracked() {
             self.cancel_search();
         } else if self.picking.get_untracked() {
@@ -571,16 +673,18 @@ impl Manager {
             return;
         }
         if self.confirmation.get_untracked().is_some() {
-            match key {
-                "left" => self.confirm_action.set(false),
-                "right" => self.confirm_action.set(true),
-                "ok" if self.confirm_action.get_untracked() => self.accept(),
-                "ok" => self.confirmation.set(None),
-                _ => {}
-            }
+            confirmation_key(key, self.confirm_action, move |yes| {
+                self.finish_confirmation(yes)
+            });
             return;
         }
         let focus = self.focus.get_untracked();
+        if self.rail.key(key, focus == Focus::Back) {
+            return;
+        }
+        if self.section_key(&focus, key) {
+            return;
+        }
         let next = match (focus, key) {
             (Focus::Back, "ok") => {
                 self.back(close);
@@ -635,36 +739,21 @@ impl Manager {
         self.focus.set(next);
     }
 
-    fn button(
-        self,
-        caption: impl Fn() -> &'static str + Copy + 'static,
-        focused: impl Fn() -> bool + Copy + 'static,
-        press: impl Fn() + 'static,
-    ) -> View {
-        let ctx = self.shell.ui_ctx;
-        let base = view()
-            .h(move || px(ControlScale::for_distance(ctx.get().distance).button))
-            .min_w(px(96.))
-            .px(px(18.))
-            .justify_center()
-            .items_center()
-            .role(AccessibilityRole::Button)
-            .label(caption)
-            .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
-            .opacity(move || if self.busy.get() { 0.5_f32 } else { 1.0_f32 })
-            .on_press(press)
-            .child(
-                text(caption)
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                    .text_color(rgb(tokens::INK))
-                    .number_of_lines(1),
-            );
-        focus_chrome(base, ctx, focused, || true, tokens::radius::MD)
+    fn finish_confirmation(self, yes: bool) {
+        if yes {
+            self.accept()
+        } else {
+            self.confirmation.set(None)
+        }
     }
 
     fn dialog(self) -> impl IntoElement {
-        let ctx = self.shell.ui_ctx;
         let (title, message, action) = match self.confirmation.get_untracked() {
+            Some(Confirmation::ClearCompleted(_)) => (
+                "清除已完成的下载？",
+                "将删除已完成的媒体文件和对应离线进度。此操作无法撤销。",
+                "清除",
+            ),
             Some(Confirmation::Resume) => (
                 "继续全部已暂停任务？",
                 "应用在前台时会依次继续下载，可能消耗流量。失败的任务需单独重试。",
@@ -686,54 +775,20 @@ impl Manager {
                 "删除",
             ),
         };
-        view()
-            .absolute()
-            .inset_0()
-            .bg(rgb(tokens::player::SCRIM).opacity(0.76))
-            .items_center()
-            .justify_center()
-            .p(px(24.))
-            .child(
-                view()
-                    .w_full()
-                    .max_w(px(480.))
-                    .p(px(24.))
-                    .gap(px(18.))
-                    .rounded(px(tokens::radius::XL))
-                    .bg(rgb(tokens::POPOVER))
-                    .border_1()
-                    .border_color(tokens::hairline())
-                    .child(
-                        text(title)
-                            .text_size(move || {
-                                px(TypeScale::for_distance(ctx.get().distance).section)
-                            })
-                            .text_color(rgb(tokens::INK))
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(
-                        text(message)
-                            .text_color(rgb(tokens::MUTED))
-                            .text_size(
-                                move || px(TypeScale::for_distance(ctx.get().distance).body),
-                            ),
-                    )
-                    .child(
-                        view()
-                            .flex_row()
-                            .gap(px(14.))
-                            .child(self.button(
-                                || "取消",
-                                move || self.shell.keys.get() && !self.confirm_action.get(),
-                                move || self.confirmation.set(None),
-                            ))
-                            .child(self.button(
-                                move || action,
-                                move || self.shell.keys.get() && self.confirm_action.get(),
-                                move || self.accept(),
-                            )),
-                    ),
-            )
+        let destructive = !matches!(
+            self.confirmation.get_untracked(),
+            Some(Confirmation::Resume)
+        );
+        confirmation_dialog(
+            self.shell,
+            title,
+            Some(message.into()),
+            action,
+            destructive,
+            self.confirm_action,
+            move || !self.busy.get(),
+            move |yes| self.finish_confirmation(yes),
+        )
     }
 }
 
@@ -805,6 +860,25 @@ mod tests {
             duration_ms: 0,
             position_ms: 0,
         }
+    }
+
+    #[test]
+    fn large_screen_splits_complete_media_and_active_tasks_without_losing_counts() {
+        let items = vec![
+            row(State::Complete),
+            row(State::Failed("error".into())),
+            row(State::Downloading),
+        ];
+        let (items, queue) = Section::Cached.split(items);
+        assert_eq!((items.len(), queue.len()), (1, 2));
+        assert_eq!(items.len(), 1);
+        assert!(items[0].state == State::Complete);
+        let (active, completed) =
+            Section::Queue.split(items.iter().chain(&queue).cloned().collect());
+        assert!(active == queue);
+        assert!(completed == items);
+        assert!(matches!(queue[0].state, State::Failed(_)));
+        assert!(poll_needed(&queue));
     }
 
     #[test]

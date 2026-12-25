@@ -377,6 +377,8 @@ impl Trail {
             if behavior == RepeatList {
                 return Finish::Replay;
             }
+        } else if let Some(next) = detail.collection_neighbor(part, true, behavior == RepeatList) {
+            return Finish::Queue(Target::Online(next.playback_link(true)));
         } else if let Some(next) = detail.after_part(part, behavior == RepeatList) {
             return match next {
                 Destination::Part(id) if id == part => Finish::Replay,
@@ -431,6 +433,8 @@ mod tests {
             views: None,
             duration: None,
             document: None,
+            post: None,
+            published: None,
             owner_id: None,
             danmaku: None,
             history_key: None,

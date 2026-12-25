@@ -1,0 +1,418 @@
+use super::*;
+use crate::{
+    kit::sheet::{confirmation_dialog, confirmation_key},
+    picker::{Choice, Picker},
+};
+use app_core::messages::{
+    MessageAudienceSetting as Audience, MessagePreference, MessageToggle as Toggle,
+};
+use mobile_client::account::notifications::{self, Edit, Options, Section, Snapshot};
+use std::sync::Arc;
+use ui_model::messages as labels;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Item {
+    Refresh,
+    RefreshWords,
+    Toggle(Toggle),
+    Audience(Audience),
+    Add,
+    Words,
+}
+
+use Setting::Message;
+pub(super) const INBOX: &[Group] = &[
+    ("主账号", &[Message(Item::Refresh)]),
+    (
+        labels::INTERACTION_REMINDERS,
+        &[
+            Message(Item::Toggle(Toggle::PrivateAlerts)),
+            Message(Item::Audience(Audience::Reply)),
+            Message(Item::Audience(Audience::Mention)),
+            Message(Item::Toggle(Toggle::LikeAlerts)),
+        ],
+    ),
+    (
+        labels::DIRECT_MESSAGES,
+        &[
+            Message(Item::Toggle(Toggle::InterceptSuspicious)),
+            Message(Item::Toggle(Toggle::ReceiveGroup)),
+            Message(Item::Toggle(Toggle::FoldGroup)),
+            Message(Item::Toggle(Toggle::ReceiveUnfollowed)),
+            Message(Item::Toggle(Toggle::FoldUnfollowed)),
+        ],
+    ),
+];
+pub(super) const WORDS: &[Group] = &[
+    ("主账号", &[Message(Item::RefreshWords)]),
+    ("屏蔽词", &[Message(Item::Add), Message(Item::Words)]),
+];
+
+impl Item {
+    pub(super) fn info(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Refresh => ("settings-inbox-refresh", "刷新消息设置"),
+            Self::RefreshWords => ("settings-words-refresh", "刷新消息屏蔽词"),
+            Self::Add => ("settings-inbox-add", "添加消息屏蔽词"),
+            Self::Words => ("settings-inbox-words", "查看与删除屏蔽词"),
+            Self::Audience(key) => (
+                match key {
+                    Audience::Reply => "settings-inbox-reply",
+                    Audience::Mention => "settings-inbox-mention",
+                },
+                labels::AUDIENCE_REMINDERS
+                    .iter()
+                    .find(|v| v.0 == key)
+                    .map_or("", |v| v.2),
+            ),
+            Self::Toggle(key) => (
+                match key {
+                    Toggle::PrivateAlerts => "settings-inbox-alerts",
+                    Toggle::LikeAlerts => "settings-inbox-likes",
+                    Toggle::InterceptSuspicious => "settings-inbox-intercept",
+                    Toggle::ReceiveGroup => "settings-inbox-groups",
+                    Toggle::FoldGroup => "settings-inbox-fold-groups",
+                    Toggle::ReceiveUnfollowed => "settings-inbox-unfollowed",
+                    Toggle::FoldUnfollowed => "settings-inbox-fold-unfollowed",
+                },
+                Self::label(key).0,
+            ),
+        }
+    }
+
+    fn label(key: Toggle) -> (&'static str, &'static str) {
+        [labels::PRIVATE_ALERTS, labels::LIKE_ALERTS]
+            .into_iter()
+            .chain(labels::INBOX_TOGGLES)
+            .find(|item| item.0 == key)
+            .map_or(("", ""), |(_, title, hint)| (title, hint))
+    }
+
+    pub(super) fn help(self) -> &'static str {
+        match self {
+            Self::Toggle(key) => Self::label(key).1,
+            Self::Refresh => "设置保存在哔哩哔哩主账号，其他设备也会生效。",
+            Self::RefreshWords => "屏蔽词保存在哔哩哔哩主账号，与本机评论和动态过滤相互独立。",
+            _ => "",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Panel {
+    data: Signal<Option<Result<Arc<Snapshot>, RequestError>>>,
+    load: Task,
+    pub(super) picker: Picker,
+    pub(super) open: Signal<Option<Item>>,
+    remove: Signal<Option<String>>,
+    yes: Signal<bool>,
+}
+
+impl Panel {
+    pub(super) fn new(shell: Shell) -> Self {
+        Self {
+            data: signal_with(None, SignalEquals::Never),
+            load: Task::new(),
+            picker: Picker::for_shell(shell),
+            open: signal(None),
+            remove: signal(None),
+            yes: signal(false),
+        }
+    }
+
+    fn current(self) -> Option<Arc<Snapshot>> {
+        self.data.with(|s| s.as_ref()?.as_ref().ok().cloned())
+    }
+
+    pub(super) fn available(self, item: Item) -> bool {
+        match item {
+            Item::Refresh | Item::RefreshWords => true,
+            Item::Toggle(key) => self.current().is_some_and(|s| s.toggle(key).is_some()),
+            Item::Audience(key) => self.current().is_some_and(|s| s.audience(key).is_some()),
+            Item::Words | Item::Add => self.current().is_some_and(|s| s.keywords().is_some()),
+        }
+    }
+
+    pub(super) fn checked(self, key: Toggle) -> bool {
+        self.current().and_then(|s| s.toggle(key)).unwrap_or(false)
+    }
+
+    pub(super) fn summary(self, item: Item) -> String {
+        self.data.with(|data| match data {
+            None => "正在读取".into(),
+            Some(Err(e)) if e.needs_sign_in() => "登录主账号".into(),
+            Some(Err(_)) => "读取失败，点击重试".into(),
+            Some(Ok(snapshot)) => match item {
+                Item::Refresh => match &snapshot.options {
+                    Options::Inbox(items) if items.is_empty() => "暂无可修改的设置".into(),
+                    Options::Inbox(items) => labels::inbox_summary(items),
+                    _ => String::new(),
+                },
+                Item::Audience(key) => labels::AUDIENCES
+                    .into_iter()
+                    .find(|(value, _)| snapshot.audience(key) == Some(*value))
+                    .map_or("", |(_, label)| label)
+                    .into(),
+                Item::RefreshWords | Item::Words => {
+                    snapshot.keywords().map_or_else(String::new, |words| {
+                        labels::keyword_summary(words.words.len())
+                    })
+                }
+                _ => String::new(),
+            },
+        })
+    }
+
+    pub(super) fn limit(self) -> u32 {
+        self.current()
+            .and_then(|s| s.keywords()?.max_length.try_into().ok())
+            .unwrap_or(0)
+    }
+
+    fn close(self) {
+        if self.open.get_untracked().is_some() {
+            self.open.set(None);
+            self.remove.set(None);
+            self.picker.set("", Vec::new(), None);
+        }
+    }
+}
+
+impl Editor {
+    pub(super) fn observe_messages(self) {
+        effect(move || {
+            let category = self.category.get();
+            self.shell.identity_epoch.get();
+            untracked(|| self.load_messages(category));
+        });
+    }
+
+    fn load_messages(self, category: Category) {
+        let panel = self.messages;
+        panel.load.cancel();
+        panel.close();
+        if self.text.setting.get_untracked() == Some(Message(Item::Add)) {
+            self.close_text();
+        }
+        panel.data.set(None);
+        let (section, fallback) = match category {
+            Category::Detail(Detail::Inbox) => (Section::Inbox, Item::Refresh),
+            Category::Detail(Detail::Keywords) => (Section::Keywords, Item::RefreshWords),
+            _ => return,
+        };
+        let epoch = self.shell.identity_epoch.get_untracked();
+        self.shell.load(
+            panel.load,
+            Priority::Interactive,
+            move |app| notifications::read(app, section).map(Arc::new),
+            move |result| {
+                if epoch != self.shell.identity_epoch.get_untracked()
+                    || self.category.get_untracked() != category
+                {
+                    return;
+                }
+                panel.data.set(Some(result));
+                if let FocusArea::Item(Message(item)) = self.focus.get_untracked() {
+                    let target = Message(if panel.available(item) {
+                        item
+                    } else {
+                        fallback
+                    });
+                    self.focus_item(target);
+                    self.highlight.set(Some(target));
+                }
+            },
+        );
+    }
+
+    pub(super) fn message_item(self, item: Item) {
+        let panel = self.messages;
+        if matches!(item, Item::Refresh | Item::RefreshWords) {
+            if panel
+                .data
+                .with_untracked(|data| matches!(data, Some(Err(e)) if e.needs_sign_in()))
+            {
+                self.account_open.set(true);
+            } else {
+                self.message.set(String::new());
+                self.load_messages(self.category.get_untracked());
+            }
+            return;
+        }
+        let Some(state) = panel.current() else { return };
+        match item {
+            Item::Toggle(key) => {
+                if let Some(enabled) = state.toggle(key) {
+                    self.write_message(state, Edit::Set(MessagePreference::Toggle(key, !enabled)));
+                }
+            }
+            Item::Audience(key) => {
+                let Some(chosen) = state.audience(key) else {
+                    return;
+                };
+                let entries = labels::AUDIENCES
+                    .into_iter()
+                    .map(|(value, label)| Choice::new(label, "", chosen == value))
+                    .collect();
+                panel.picker.set(item.info().1, entries, None);
+                panel.open.set(Some(item));
+            }
+            Item::Words => {
+                let Some(words) = state.keywords() else {
+                    return;
+                };
+                if words.words.is_empty() {
+                    self.message.set("暂无消息屏蔽词".into());
+                    return;
+                }
+                panel.picker.set(
+                    item.info().1,
+                    words
+                        .words
+                        .iter()
+                        .map(|text| Choice::new(text.clone(), "删除", false))
+                        .collect(),
+                    None,
+                );
+                panel.open.set(Some(item));
+            }
+            Item::Add => self.edit_text(Message(item)),
+            _ => {}
+        }
+    }
+
+    pub(super) fn add_word(self, text: &str) {
+        let Some(snapshot) = self.messages.current() else {
+            return;
+        };
+        match snapshot.add(text) {
+            Ok(edit) => self.write_message(snapshot, edit),
+            Err(error) => self.text.error.set(error),
+        }
+    }
+
+    fn write_message(self, snapshot: Arc<Snapshot>, edit: Edit) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        let panel = self.messages;
+        panel.close();
+        self.busy.set(true);
+        self.message.set(String::new());
+        self.text.error.set(String::new());
+        let client = self.shell.client.get();
+        let epoch = self.shell.identity_epoch.get_untracked();
+        let page = self.category.get_untracked();
+        self.save.start(async move {
+            let result = client.write(move |app| snapshot.apply(app, edit)).await;
+            self.busy.set(false);
+            if epoch != self.shell.identity_epoch.get_untracked()
+                || page != self.category.get_untracked()
+            {
+                self.close_text();
+                return;
+            }
+            match result {
+                Ok(()) => {
+                    self.message.set("已保存".into());
+                    self.load_messages(page);
+                }
+                Err(error) => {
+                    let reason = if error.needs_sign_in() {
+                        "请重新登录主账号"
+                    } else {
+                        "保存失败，请刷新后重试"
+                    };
+                    if self.text.setting.get_untracked().is_some() {
+                        self.text.error.set(reason.into());
+                    } else {
+                        self.message.set(reason.into());
+                    }
+                }
+            }
+        });
+    }
+
+    fn choose_message(self, index: usize) {
+        let panel = self.messages;
+        let Some(snapshot) = panel.current() else {
+            return;
+        };
+        match panel.open.get_untracked() {
+            Some(Item::Audience(key)) => {
+                let Some(&(value, _)) = labels::AUDIENCES.get(index) else {
+                    return;
+                };
+                if snapshot.audience(key) == Some(value) {
+                    panel.close();
+                } else {
+                    self.write_message(
+                        snapshot,
+                        Edit::Set(MessagePreference::Audience(key, value)),
+                    );
+                }
+            }
+            Some(Item::Words) => {
+                if let Some(text) = snapshot.keywords().and_then(|w| w.words.get(index)) {
+                    panel.yes.set(false);
+                    panel.remove.set(Some(text.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn remove_word(self, yes: bool) {
+        let word = self.messages.remove.get_untracked();
+        self.messages.remove.set(None);
+        if yes
+            && let Some(word) = word
+            && let Some(state) = self.messages.current()
+        {
+            self.write_message(state, Edit::Delete(word));
+        }
+    }
+
+    pub(super) fn message_back(self) {
+        if self.messages.remove.get_untracked().is_some() {
+            self.remove_word(false);
+        } else {
+            self.messages.close();
+        }
+    }
+
+    pub(super) fn message_key(self, key: &str) {
+        if self.messages.remove.get_untracked().is_some() {
+            confirmation_key(key, self.messages.yes, |yes| self.remove_word(yes));
+        } else {
+            self.messages.picker.key(
+                key,
+                || self.message_back(),
+                |index| self.choose_message(index),
+            );
+        }
+    }
+
+    pub(super) fn message_picker(self) -> View {
+        let panel = self.messages;
+        view().absolute().inset_0().child(dynamic(move || {
+            if let Some(word) = panel.remove.get() {
+                confirmation_dialog(
+                    self.shell,
+                    "删除消息屏蔽词？",
+                    Some(format!("从哔哩哔哩主账号中删除“{word}”。").into()),
+                    "删除",
+                    true,
+                    panel.yes,
+                    move || !self.busy.get(),
+                    move |yes| self.remove_word(yes),
+                )
+            } else {
+                panel.picker.view(
+                    move || self.message_back(),
+                    move |index| self.choose_message(index),
+                )
+            }
+        }))
+    }
+}

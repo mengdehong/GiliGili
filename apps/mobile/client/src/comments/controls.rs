@@ -20,10 +20,44 @@ pub enum Control {
     Top,
     Bottom,
     Colored,
+    WindowSize,
+    FullscreenSize,
+    FontWeight,
+    Outline,
+    LineHeight,
+}
+
+impl Comments {
+    pub fn apply_defaults(&mut self, before: &Self, mut after: Self) {
+        for c in [
+            Control::Enabled,
+            Control::Opacity,
+            Control::WindowSize,
+            Control::FullscreenSize,
+            Control::Duration,
+            Control::Area,
+            Control::Scroll,
+            Control::Top,
+            Control::Bottom,
+            Control::Colored,
+            Control::Weight,
+            Control::Subjects,
+            Control::Merge,
+        ] {
+            if c.numeric().is_some() {
+                if c.slider_value(before) == c.slider_value(&after) {
+                    c.set_slider(&mut after, c.slider_value(self));
+                }
+            } else if c.selected(before) == c.selected(&after) {
+                c.apply(&mut after, c.selected(self));
+            }
+        }
+        *self = after;
+    }
 }
 
 impl Control {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 21] = [
         Self::Enabled,
         Self::Style,
         Self::Opacity,
@@ -40,12 +74,22 @@ impl Control {
         Self::Top,
         Self::Bottom,
         Self::Colored,
+        Self::WindowSize,
+        Self::FullscreenSize,
+        Self::FontWeight,
+        Self::Outline,
+        Self::LineHeight,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Enabled => "显示弹幕",
-            Self::Style => "弹幕字体",
+            Self::Style => "弹幕样式预设",
+            Self::WindowSize => "窗口弹幕字号",
+            Self::FullscreenSize => "全屏弹幕字号",
+            Self::FontWeight => "弹幕字重",
+            Self::Outline => "弹幕描边",
+            Self::LineHeight => "弹幕行高",
             Self::Opacity => "弹幕不透明度",
             Self::Area => "弹幕显示区域",
             Self::Subjects => "避开画面主体",
@@ -63,8 +107,53 @@ impl Control {
         }
     }
 
+    pub fn slider_range(self) -> (u16, u16) {
+        match self {
+            Self::Duration => (40, 120),
+            _ => self.numeric().map_or((0, 0), |(kind, _)| {
+                let s = kind.setting();
+                (s.minimum, s.maximum)
+            }),
+        }
+    }
+
+    pub fn slider_value(self, config: &Comments) -> u16 {
+        self.numeric()
+            .map_or(0, |(kind, _)| kind.setting().value(config.prefs()))
+    }
+
+    pub fn set_slider(self, config: &mut Comments, value: u16) {
+        if let Some((kind, _)) = self.numeric() {
+            let (min, max) = self.slider_range();
+            kind.setting()
+                .set(Arc::make_mut(&mut config.prefs), value.clamp(min, max));
+        }
+    }
+
     fn numeric(self) -> Option<(Numeric, &'static [u16])> {
         Some(match self {
+            Self::WindowSize => (
+                Numeric::WindowSize,
+                &[13, 15, 17, 18, 19, 20, 21, 22, 23, 25, 27, 30, 33, 37],
+            ),
+            Self::FullscreenSize => (
+                Numeric::FullscreenSize,
+                &[16, 18, 20, 22, 24, 25, 26, 27, 28, 30, 32, 36, 40, 46],
+            ),
+            Self::FontWeight => (
+                Numeric::Weight,
+                &[100, 200, 300, 400, 500, 600, 700, 800, 900],
+            ),
+            Self::Outline => (
+                Numeric::Outline,
+                &[0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50],
+            ),
+            Self::LineHeight => (
+                Numeric::LineHeight,
+                &[
+                    10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 24, 26, 28, 30,
+                ],
+            ),
             Self::Opacity => (Numeric::Opacity, &[25, 40, 55, 70, 85, 100]),
             Self::Area => (Numeric::Area, &AREA_PRESETS),
             Self::Duration => (Numeric::ScrollDuration, &[40, 50, 60, 70, 80, 100, 120]),
@@ -88,16 +177,31 @@ impl Control {
         self != Self::Style && self.numeric().is_none()
     }
 
-    pub fn labels(self) -> Vec<String> {
+    fn format(self, kind: Numeric, value: u16) -> String {
+        if matches!(self, Self::WindowSize | Self::FullscreenSize) {
+            let base = kind.setting().value(&Prefs::default());
+            format!("{}%", value * 100 / base)
+        } else {
+            (kind.setting().format)(value)
+        }
+    }
+
+    pub fn labels(self, config: &Comments) -> Vec<String> {
         if let Some((kind, values)) = self.numeric() {
-            let fmt = kind.setting().format;
-            return values.iter().map(|&value| fmt(value)).collect();
+            return values
+                .iter()
+                .map(|&value| self.format(kind, value))
+                .collect();
         }
         if self == Self::Style {
-            return Style::PRESETS
+            let mut labels: Vec<_> = Style::PRESETS
                 .iter()
                 .map(|(_, name)| (*name).to_owned())
                 .collect();
+            if self.selected(config) == labels.len() {
+                labels.push("自定义".into());
+            }
+            return labels;
         }
         vec!["关闭".into(), "开启".into()]
     }
@@ -120,7 +224,7 @@ impl Control {
                 return Style::PRESETS
                     .iter()
                     .position(|(s, _)| *s == p.style())
-                    .unwrap_or(1);
+                    .unwrap_or(Style::PRESETS.len());
             }
             Self::Enabled => p.enabled,
             Self::Subjects => p.avoid_subjects,
@@ -136,9 +240,9 @@ impl Control {
         let p = config.prefs();
         if let Some((kind, _)) = self.numeric() {
             let setting = kind.setting();
-            return (setting.format)(setting.value(p));
+            return self.format(kind, setting.value(p));
         }
-        self.labels()
+        self.labels(config)
             .get(self.selected(config))
             .cloned()
             .unwrap_or_default()
@@ -187,13 +291,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn defaults_preserve_unrelated_session_edits_and_refresh_rules() {
+        let before = Comments::default();
+        let mut session = before.clone();
+        Control::Opacity.set_slider(&mut session, 83);
+        let mut after = before.clone();
+        Control::Merge.apply(&mut after, 1);
+        after
+            .edit_rule(None, Some(super::super::Rule::Keyword("测试".into())))
+            .unwrap();
+        session.apply_defaults(&before, after.clone());
+        assert_eq!(Control::Opacity.slider_value(&session), 83);
+        assert_eq!(Control::Merge.selected(&session), 1);
+        assert!(Arc::ptr_eq(&after.filter, &session.filter));
+        Control::Opacity.set_slider(&mut after, 64);
+        session.apply_defaults(&before, after);
+        assert_eq!(Control::Opacity.slider_value(&session), 64);
+    }
+
+    #[test]
     fn all_settings_round_trip_without_changing_the_rules() {
         let mut source = Comments::default();
         source
             .edit_rule(None, Some(super::super::Rule::Keyword("样例".into())))
             .unwrap();
         for control in Control::ALL {
-            for (index, label) in control.labels().into_iter().enumerate() {
+            for (index, label) in control.labels(&source).into_iter().enumerate() {
                 let mut config = source.clone();
                 control.apply(&mut config, index);
                 assert_eq!(control.selected(&config), index);

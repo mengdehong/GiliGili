@@ -60,7 +60,14 @@ fn change_seek_cancel_and_leave() -> Result<(), &'static str> {
     let later = wait_window(&mut ui, first)?;
     position(&mut ui, id, 45_000)?;
     key(&mut ui, "ok")?;
-    expect(&mut ui, "text:避开画面主体  ·  关闭")?;
+    expect(&mut ui, "text:避开画面主体")?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:player-choice-4")
+            .map_err(|_| "subject switch")?
+            .checked,
+        Some(nsh_core::Checked::False)
+    );
     assert_eq!(window(ui.screen()), Some(0));
     key(&mut ui, "ok")?;
     wait_window(&mut ui, later)?;

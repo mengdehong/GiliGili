@@ -1,4 +1,6 @@
-use crate::policy::{self, UiContext};
+use ui_model::design::{self, ActionLeading, VideoActionLayout};
+
+use crate::policy::{self, UiContext, UiFamily};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Layout {
@@ -8,46 +10,40 @@ pub(crate) struct Layout {
     pub(crate) h: f32,
     pub(crate) player_h: f32,
     pub(crate) player_w: f32,
-    pub(crate) left_info_h: f32,
-    pub(crate) header: f32,
+    pub(crate) summary_h: f32,
     pub(crate) two_pane: bool,
-    pub(crate) shows_top_header: bool,
 }
 
 impl Layout {
     // Questions can be part of the last decoded frame. Reserve space for
     // that whole frame, including in fullscreen and narrow split windows.
     pub(crate) fn story(mut self, tv: bool) -> Self {
-        let room = self.h - self.header;
+        let room = self.h;
         if self.two_pane || (self.w >= 500. && self.w > room) {
             if self.player_w >= self.w {
                 let panel = if tv { self.w * 0.38 } else { self.w * 0.36 };
                 self.player_w = self.w - panel.clamp(260., 490.).min(self.w * 0.55);
             }
             self.player_h = room;
-            self.left_info_h = 0.;
+            self.summary_h = 0.;
         } else {
             self.player_h = (self.w * 9. / 16.).min(room * 0.48);
-            self.left_info_h = 0.;
+            self.summary_h = 0.;
         }
         self
     }
 
-    pub(crate) fn story_panel(self) -> (f32, f32, f32, f32) {
+    pub(crate) fn panel(self) -> (f32, f32, f32, f32) {
         if self.player_w < self.w {
             (
                 self.x + self.player_w,
-                self.y + self.header,
+                self.y,
                 self.w - self.player_w,
-                self.h - self.header,
+                self.h,
             )
         } else {
-            (
-                self.x,
-                self.y + self.header + self.player_h,
-                self.w,
-                self.h - self.header - self.player_h,
-            )
+            let top = self.player_h + self.summary_h;
+            (self.x, self.y + top, self.w, (self.h - top).max(0.))
         }
     }
 
@@ -71,47 +67,75 @@ impl Layout {
         let y = pad.top;
         let w = (ctx.viewport.width.0 - pad.horizontal()).max(1.);
         let h = (ctx.viewport.height.0 - pad.vertical()).max(1.);
-        let two_pane = !full && ctx.detail_two_pane();
-        let shows_top_header = !full && ctx.detail_shows_top_header();
-        let header = if !shows_top_header {
-            0.
-        } else if ctx.is_tv() {
-            60.
-        } else {
-            52.
-        };
-        let avail_h = (h - header).max(1.);
-        let player_w = if two_pane {
-            (w - ctx.detail_right_pane_width(w)).max(240.)
-        } else {
-            w
-        };
-        let (player_h, left_info_h) = if full {
-            (h, 0.)
-        } else if two_pane {
-            let ideal_16_9 = player_w * 9. / 16.;
-            // Place Video Title, Author, Stats, and Actions below the 16:9 canvas
-            // whenever vertical room permits, eliminating the 20-22% black letterbox void.
-            if avail_h >= ideal_16_9 + 96. {
-                let stage_h = ideal_16_9.min(avail_h * 0.72);
-                (stage_h, (avail_h - stage_h).max(0.))
-            } else {
-                (avail_h, 0.)
-            }
-        } else {
-            (Self::inline_height(w, avail_h, aspect), 0.)
-        };
-        Self {
+        let mut frame = Self {
             x,
             y,
             w,
             h,
-            player_h,
-            player_w,
-            left_info_h,
-            header,
-            two_pane,
-            shows_top_header,
+            player_w: w,
+            player_h: h,
+            summary_h: 0.,
+            two_pane: false,
+        };
+        if !full {
+            match ctx.family() {
+                UiFamily::Phone => frame.player_h = Self::inline_height(w, h, aspect),
+                UiFamily::LargeScreen => frame.workspace(ctx),
+            }
+        }
+        frame
+    }
+
+    pub(crate) fn tablet_upload(mut self) -> Self {
+        if !self.two_pane {
+            self.summary_h = 0.;
+            self.player_h = Self::inline_height(self.w, self.h, media_core::playback::ASPECT_RATIO);
+        } else {
+            self.player_h = self.h;
+            self.summary_h = 0.;
+        }
+        self
+    }
+
+    pub(crate) fn stacked_actions(self) -> bool {
+        !self.two_pane && self.w >= 304. && self.h >= 396.
+    }
+
+    fn workspace(&mut self, ctx: UiContext) {
+        self.two_pane = ctx.detail_two_pane();
+        let (w, h) = (self.w, self.h);
+        if self.two_pane {
+            let header = ctx.top_bar_height() + 1.;
+            let inset = ctx.detail_inset();
+            self.x += inset + ctx.rail_width();
+            self.y += header + ctx.detail_vertical_inset();
+            self.w = ctx.detail_content_width();
+            self.h = ctx.detail_content_height();
+            self.player_w = self.w - ctx.detail_right_pane_width(self.w) - ctx.detail_gap();
+            self.player_h = (self.player_w / media_core::playback::ASPECT_RATIO)
+                .min(ctx.inline_stage_height_limit());
+            self.summary_h = self.h - self.player_h;
+        } else {
+            self.summary_h = if ctx.is_tablet()
+                && self.stacked_actions()
+                && !VideoActionLayout::new(w - 2. * design::ITEM_GAP, Some(ActionLeading::Owner))
+                    .inline
+            {
+                156.
+            } else if h >= 560. || ctx.is_tablet() && self.stacked_actions() {
+                112.
+            } else if h >= 400. {
+                84.
+            } else {
+                48_f32.min(h * 0.24)
+            };
+            let remaining = h - self.summary_h;
+            let limit = if ctx.is_tablet() && h < 680. {
+                (remaining * 0.59).min((remaining - 190.).max(remaining * 0.40))
+            } else {
+                remaining * 0.59
+            };
+            self.player_h = (w * 9. / 16.).min(limit);
         }
     }
 }

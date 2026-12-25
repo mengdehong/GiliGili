@@ -210,10 +210,10 @@ impl Player {
                                 .aspect_ratio(16. / 9.)
                                 .rounded(px(10.))
                                 .overflow_hidden()
-                                .bg(rgb(ACTIVE))
+                                .bg(ACTIVE)
                                 .items_center()
                                 .justify_center()
-                                .child(icon(SOUND, if tv { 56. } else { 36. }, || rgb(ACCENT)))
+                                .child(icon(SOUND, if tv { 56. } else { 36. }, || ACCENT.rgba()))
                                 .child(poster.clone().map(|src| {
                                     image(src)
                                         .absolute()
@@ -228,7 +228,7 @@ impl Player {
                             .flex_row()
                             .gap(px(8.))
                             .items_center()
-                            .child(icon(SOUND, if tv { 22. } else { 17. }, || rgb(ACCENT)))
+                            .child(icon(SOUND, if tv { 22. } else { 17. }, || ACCENT.rgba()))
                             .child(label(title, if tv { 20. } else { 15. }, PRIMARY)),
                     )
             }))

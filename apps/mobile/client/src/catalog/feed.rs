@@ -8,7 +8,7 @@ pub(crate) fn home_page(
     cursor: Option<&Cursor>,
     prefs: &FeedPrefs,
     refresh: Option<u32>,
-) -> Result<Page, RequestError> {
+) -> Result<Loaded, RequestError> {
     if let Home::Anime | Home::Film = home {
         let kind = if home == Home::Anime {
             BrowseKind::Anime
@@ -16,22 +16,26 @@ pub(crate) fn home_page(
             BrowseKind::Film
         };
         let page = series::recommendations(app, kind, page_number(cursor)?)?;
-        return Ok(channels::seasons(page));
+        return Ok(channels::seasons(page).into());
     }
     let request = request(home, cursor, refresh)?;
     let reader = Reader::selected(app, Purpose::Recommendations)?;
+    let mut weekly_issues = Vec::new();
     let listing = match home {
-        Home::Recommended => {
-            Listing::Recommended(prefs.source_for(reader.session.as_ref().map(|s| s.account())))
-        }
+        Home::Recommended => Listing::Recommended(crate::preferences::feed::source(
+            prefs,
+            reader.session.as_ref(),
+        )),
         Home::Popular => Listing::Popular,
         Home::Ranking => Listing::Ranking(RankCategory::All),
         Home::Weekly => {
-            let Some(issue) = channels::issues_for(app, &reader)?.into_iter().next() else {
+            weekly_issues = channels::issues_for(app, &reader)?;
+            let Some(issue) = weekly_issues.first() else {
                 return Ok(Page {
                     items: vec![],
                     next: None,
-                });
+                }
+                .into());
             };
             Listing::Weekly {
                 number: issue.number,
@@ -41,7 +45,12 @@ pub(crate) fn home_page(
         Home::Classics => Listing::Classics,
         Home::Anime | Home::Film => return Err(invalid()),
     };
-    list(app, listing, &reader, request, &prefs.filters)
+    let page = list(app, listing, &reader, request, &prefs.filters)?;
+    Ok(Loaded {
+        issue: weekly_issues.first().cloned(),
+        weekly_issues,
+        ..page.into()
+    })
 }
 
 fn invalid() -> RequestError {

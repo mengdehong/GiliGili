@@ -17,9 +17,36 @@ fn remote_reading_and_return() -> Result<(), &'static str> {
     expect(&mut ui, "id:video-card-0")?;
     ui.press("id:category-5")
         .map_err(|_| "select article category")?;
+    wait_selected(&mut ui, "id:category-5").map_err(|_| "article category")?;
     expect(&mut ui, "id:video-card-2")?;
-    ui.press("id:video-card-2").map_err(|_| "article")?;
-    expect(&mut ui, "id:article-body")?;
+    for card in ["id:video-card-2", "id:video-card-1", "id:video-card-0"] {
+        ui.press(card).map_err(|_| "article")?;
+        expect(&mut ui, "id:article")?;
+        ui.wait_until(
+            "article response",
+            std::time::Duration::from_secs(15),
+            |s| {
+                s.id("id:article-body").is_ok()
+                    || s.texts().iter().any(|t| {
+                        matches!(
+                            *t,
+                            "重试"
+                                | "此内容需要登录后查看"
+                                | "没有权限查看此内容"
+                                | "暂时无法查看此内容"
+                                | "暂时无法读取内容，请稍后重试"
+                        )
+                    })
+            },
+        )
+        .map_err(|_| "article response")?;
+        if ui.screen().id("id:article-body").is_ok() {
+            break;
+        }
+        key(&mut ui, "back")?;
+        expect(&mut ui, "id:video-card-2")?;
+    }
+    assert!(ui.screen().id("id:article-body").is_ok());
     for step in ["pageDown", "tab", "ok"] {
         key(&mut ui, step)?;
     }

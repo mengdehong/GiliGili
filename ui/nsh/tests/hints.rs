@@ -3,10 +3,10 @@ mod common;
 use common::*;
 use nsh_core::{
     platform::Os,
-    prelude::{Size, px},
+    prelude::{Size, point, px},
 };
 use nsh_engine::EngineConfig;
-use nsh_testing::{Headless, windowed_root};
+use nsh_testing::{DragOptions, Headless, windowed_root};
 use serde_json::{Value, json};
 
 fn selected(ui: &Headless, id: &str) -> bool {
@@ -60,15 +60,23 @@ fn apple_tv_home_chrome_and_immediate_search_tab_switching() -> Result<(), Strin
     ui.first_render().map_err(|e| e.to_string())?;
 
     ui.wait_for("id:side-rail")?;
-    assert!(ui.screen().id("id:rail-brand").is_ok());
+    assert!(ui.screen().id("id:rail-brand").is_err());
+    assert!(!ui.shows("GiliGili"));
     assert!(ui.screen().id("id:rail-home").is_ok());
-    assert!(ui.screen().id("id:rail-search").is_ok());
+    assert!(ui.screen().id("id:rail-search").is_err());
     assert!(ui.screen().id("id:rail-settings").is_ok());
     assert!(!ui.shows("首页"));
     assert!(!ui.shows("搜索"));
     assert!(!ui.shows("设置"));
-    assert!(ui.screen().id("id:search-open").is_err());
-    assert!(ui.screen().id("id:feed-filter-open").is_ok());
+    assert!(ui.screen().id("id:search-open").is_ok());
+    assert!(ui.screen().id("id:recording-mode").is_ok());
+
+    ui.drag(
+        "id:videos",
+        point(px(-160.), px(0.)),
+        DragOptions::default(),
+    )?;
+    assert!(selected(&ui, "id:home-tab-0"));
 
     // Open Search on Apple TV: modal shows History/Hot Search without hijacking fullscreen input,
     // and pressing down -> right switches to Hot Search tab immediately without requiring OK.
@@ -80,9 +88,9 @@ fn apple_tv_home_chrome_and_immediate_search_tab_switching() -> Result<(), Strin
     assert!(selected(&ui, "id:search-hot"));
     ui.send_host_event("giligili.key", json!("back"))?;
 
-    ui.press("id:rail-history")?;
-    ui.wait_for("id:library-section-1")?;
-    ui.press("id:library-section-1")?;
+    ui.press("id:rail-account")?;
+    ui.press("id:mine-history")?;
+    ui.wait_for("id:library-section-0")?;
     ui.wait_for("id:grid-empty")?;
     ui.send_host_event("giligili.key", json!("search"))?;
     ui.wait_for("id:search-input")?;
@@ -93,13 +101,13 @@ fn apple_tv_home_chrome_and_immediate_search_tab_switching() -> Result<(), Strin
     ui.wait_for("text:没有符合条件的条目")?;
     assert!(ui.screen().id("id:search-box").is_err());
     ui.send_host_event("giligili.key", json!("back"))?;
-    ui.wait_for("text:在视频卡片的更多菜单或详情页加入本机片单")?;
+    ui.wait_for("text:还没有观看记录")?;
 
     // Open Settings on Apple TV: 2-pane categorized Settings with Siri Remote-accurate copy.
     ui.press("id:rail-settings")?;
     ui.wait_for("id:settings-cat-0")?;
     assert!(ui.shows("播放与画质"));
-    assert!(ui.shows("外观与导航"));
+    assert!(ui.shows("外观") && ui.shows("观看") && ui.shows("字幕"));
     assert!(
         !ui.screen().texts().iter().any(|t| t.contains("按上键")),
         "Apple TV settings should not mention Android D-pad up-key shortcut"

@@ -53,6 +53,23 @@ impl Detail {
         }
     }
 
+    pub fn collection_neighbor(
+        &self,
+        part: NonZeroU32,
+        forward: bool,
+        repeat: bool,
+    ) -> Option<&app_core::Episode> {
+        if !self.is_upload() || self.video.interactive || self.video.parts.len() != 1 {
+            return None;
+        }
+        let episodes = &self.video.collection.as_ref()?.episodes;
+        if episodes.len() < 2 {
+            return None;
+        }
+        let index = self.collection_index(part)?;
+        episodes.get(step(index, episodes.len(), forward, repeat)?)
+    }
+
     pub fn collection_index(&self, part: NonZeroU32) -> Option<usize> {
         let group = self.video.collection.as_ref()?;
         let cid = self.video.part(Some(part)).ok()?.cid;

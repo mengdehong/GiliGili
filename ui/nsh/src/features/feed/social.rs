@@ -1,36 +1,113 @@
 //! Topics work without a saved account. Personal feeds and the followed
 //! author list are offered only on a host with protected account storage.
+mod large_screen;
 use std::num::NonZeroU64;
+use ui_model::navigation::FeedTab;
 
 use mobile_client::social::{self, Filter, Heading, Link, Order, Query, Stream};
 use nsh_core::ResizeMode;
 
 use super::*;
 use crate::{
-    kit::focus::{focus_card_chrome, focus_chrome, shows_focus},
+    kit::focus::{focus_card_chrome, shows_focus},
     picker::{Choice, Picker},
     policy::UiContext,
-    tokens::{self, ControlScale, TypeScale},
+    tokens::{self, TypeScale},
 };
 
-pub(super) fn reset_account(route: &Browse) -> Option<Browse> {
+pub(super) fn large_geometry(geo: &mut Geometry, ctx: UiContext, timeline: bool) {
+    use ui_model::grid::DynamicsGrid;
+    let width = geo.width;
+    if ctx.is_tablet() {
+        geo.columns = 1;
+        geo.width = width.min(748.);
+        geo.margin = (width - geo.width) * 0.5;
+        geo.spacing = 0.;
+        return;
+    }
+    let scale = if ctx.is_tv() { 1.15 } else { 1. };
+    let max = if timeline {
+        DynamicsGrid::default_width(width, scale)
+    } else {
+        720. * scale
+    };
+    let grid = DynamicsGrid::fit(width, max.min(width), scale);
+    geo.columns = usize::from(grid.columns);
+    geo.margin = (width - grid.inner) * 0.5;
+    geo.spacing = grid.gap;
+    geo.width = (grid.inner - (geo.columns - 1) as f32 * geo.spacing) / geo.columns as f32;
+}
+
+pub(super) const PHONE_FILTERS: [Filter; 5] = [
+    Filter::All,
+    Filter::Video,
+    Filter::Pictures,
+    Filter::Forward,
+    Filter::Series,
+];
+
+pub(super) fn timeline(route: &Browse) -> bool {
+    matches!(
+        route,
+        Browse::Social(Query {
+            stream: Stream::Timeline(_) | Stream::Following(_),
+            ..
+        })
+    )
+}
+
+pub(super) fn topic(route: &Browse) -> bool {
+    matches!(
+        route,
+        Browse::Social(Query {
+            stream: Stream::Topic { .. },
+            ..
+        })
+    )
+}
+
+pub(super) fn start(personal: bool, filter: Filter) -> Browse {
+    Browse::Social(if personal {
+        Stream::Timeline(filter).into()
+    } else {
+        Query::topics("")
+    })
+}
+
+pub(super) fn reset_account(route: &Browse, personal: bool) -> Option<Browse> {
     if let Browse::Social(q) = route
         && matches!(
             q.stream,
             Stream::Authors | Stream::Following(_) | Stream::Timeline(_)
         )
     {
-        return Some(Browse::Social(Query::topics("")));
+        return Some(start(personal, Filter::All));
     }
     None
+}
+
+pub(super) fn phone_index(route: &Browse) -> Option<usize> {
+    match route {
+        Browse::Social(Query {
+            stream: Stream::Timeline(filter),
+            ..
+        }) => PHONE_FILTERS.iter().position(|f| f == filter),
+        _ => None,
+    }
 }
 
 pub(super) fn filtered(route: &Browse) -> bool {
     matches!(route, Browse::Social(Query{stream: Stream::Topics(term),..}) if !term.is_empty())
 }
 
+pub(super) fn posts(route: &Browse) -> bool {
+    matches!(route, Browse::Social(q) if !q.stream.directory())
+        || matches!(route, Browse::Creator(q) if q.at.shelf.posts())
+}
+
 pub(super) fn directory(route: &Browse) -> bool {
     matches!(route, Browse::Social(q) if q.stream.directory())
+        || matches!(route, Browse::Creator(q) if q.at.shelf.directory())
 }
 
 pub(super) fn directory_height(ctx: UiContext) -> f32 {
@@ -44,8 +121,14 @@ pub(super) fn tile(
     focused: impl Fn() -> bool + Copy + 'static,
 ) -> View {
     let ctx = b.shell.ui_ctx;
-    let person =
-        move || read().is_some_and(|c| matches!(c.target, Target::Social(Link::Following(_))));
+    let person = move || {
+        read().is_some_and(|c| {
+            matches!(
+                c.target,
+                Target::Social(Link::Following(_)) | Target::Creator(_)
+            )
+        })
+    };
     let title = move || read().map_or_else(String::new, |c| c.title.clone());
     let base = view()
         .w_full()
@@ -82,11 +165,11 @@ pub(super) fn tile(
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .bg(rgb(tokens::CHROME))
+                    .bg(tokens::CHROME)
                     .rounded_full()
                     .child(dynamic(move || {
                         let icon_size = if ctx.get().is_tv() { 30. } else { 24. };
-                        icon(SOCIAL, icon_size, || rgb(tokens::ACCENT))
+                        icon(SOCIAL, icon_size, || tokens::ACCENT.rgba())
                     }))
             }),
         )
@@ -97,7 +180,7 @@ pub(super) fn tile(
                 .gap(px(3.))
                 .child(
                     text(title)
-                        .text_color(rgb(tokens::INK))
+                        .text_color(tokens::INK)
                         .font_weight(FontWeight::MEDIUM)
                         .text_size(move || {
                             px(TypeScale::for_distance(ctx.get().distance).card_title)
@@ -107,7 +190,7 @@ pub(super) fn tile(
                 .child(when(person, move || {
                     text(move || read().map_or_else(String::new, |c| c.owner.clone()))
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                        .text_color(rgb(tokens::MUTED))
+                        .text_color(tokens::MUTED)
                         .number_of_lines(1)
                 })),
         );
@@ -173,7 +256,7 @@ impl Header {
         }
     }
 
-    pub(super) fn view(self, b: Browser) -> View {
+    pub(super) fn view(self, b: Browser, inline: bool) -> View {
         let ctx = b.shell.ui_ctx;
         let subtitle = move || {
             self.data.get().map_or_else(String::new, |data| {
@@ -181,24 +264,24 @@ impl Header {
                 if data.description.is_empty() {
                     likes
                 } else {
-                    format!("{likes}   ·   {}", data.description)
+                    format!("{likes} · {}", data.description)
                 }
             })
         };
         view()
-            .bg(rgb(tokens::CHROME))
+            .bg(tokens::CHROME)
             .flex_none()
             .test_id("social-header")
-            .border_b_1()
-            .border_color(tokens::hairline())
+            .when(!inline, |v| v.border_b_1())
+            .border_color(tokens::hairline)
             .child(when(
                 move || self.data.with(Option::is_some),
                 move || {
                     text(subtitle)
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                        .text_color(rgb(tokens::MUTED))
+                        .text_color(tokens::MUTED)
                         .number_of_lines(1)
-                        .pl(move || px(ctx.get().overscan_padding().left + tokens::space::LG))
+                        .pl(move || px(b.left_inset() + tokens::space::LG))
                         .pr(move || px(ctx.get().overscan_padding().right + tokens::space::LG))
                         .mt(px(5.))
                         .mb(px(6.))
@@ -222,10 +305,16 @@ impl Header {
                                 .flex_row()
                                 .justify_center()
                                 .items_center()
-                                .h(move || px(if ctx.get().is_tv() { 58. } else { 48. }))
-                                .pl(move || {
-                                    px(ctx.get().overscan_padding().left + tokens::space::SM)
+                                .h(move || {
+                                    px(if inline {
+                                        ctx.get().top_bar_height() - 2.
+                                    } else if ctx.get().is_tv() {
+                                        56.
+                                    } else {
+                                        46.
+                                    })
                                 })
+                                .pl(move || px(b.left_inset() + tokens::space::SM))
                                 .pr(move || {
                                     px(ctx.get().overscan_padding().right + tokens::space::SM)
                                 })
@@ -233,50 +322,16 @@ impl Header {
                                 .child(tabs.into_iter().enumerate().map(move |(i, tab)| {
                                     let active = i == current;
                                     let focus = move || b.focused(Focus::Filter(i));
-                                    let base = view()
-                                        .flex_1()
-                                        .max_w(move || {
-                                            px(if ctx.get().is_tv() { 158. } else { 124. })
-                                        })
-                                        .h(move || {
-                                            px(ControlScale::for_distance(ctx.get().distance)
-                                                .pill_height)
-                                        })
-                                        .items_center()
-                                        .justify_center()
-                                        .role(AccessibilityRole::Tab)
-                                        .label(tab.label.clone())
-                                        .test_id(&format!("social-tab-{i}"))
-                                        .accessibility_state(move || {
-                                            selection(active || shows_focus(ctx.get(), focus()))
-                                        })
-                                        .on_press(move || {
+                                    ui_nsh_widgets::dynamics::category_tab(
+                                        ctx,
+                                        i,
+                                        tab.label,
+                                        active,
+                                        focus,
+                                        move || {
                                             b.shell.note_touch_input();
                                             activate(b, i);
-                                        })
-                                        .child(
-                                            text(tab.label)
-                                                .text_size(move || {
-                                                    px(TypeScale::for_distance(ctx.get().distance)
-                                                        .label)
-                                                })
-                                                .text_color(move || {
-                                                    let is_focused =
-                                                        shows_focus(ctx.get(), focus());
-                                                    rgb(if is_focused || active {
-                                                        tokens::ACCENT
-                                                    } else {
-                                                        tokens::INK
-                                                    })
-                                                })
-                                                .number_of_lines(1),
-                                        );
-                                    focus_chrome(
-                                        base,
-                                        ctx,
-                                        focus,
-                                        move || active,
-                                        tokens::radius::MD,
+                                        },
                                     )
                                 })),
                         )
@@ -286,7 +341,7 @@ impl Header {
                                     .text_size(move || {
                                         px(TypeScale::for_distance(ctx.get().distance).meta)
                                     })
-                                    .text_color(rgb(tokens::MUTED))
+                                    .text_color(tokens::MUTED)
                                     .number_of_lines(1)
                                     .px(px(tokens::space::MD))
                                     .mb(px(5.)),
@@ -335,13 +390,14 @@ fn range(query: &Query, order: &Order, personal: bool) -> (usize, usize) {
         return (0, 1);
     }
     let index = match query.stream {
-        Stream::Topics(_) => 0,
-        Stream::Timeline(Filter::All) => 1,
-        Stream::Timeline(Filter::Video) => 2,
-        Stream::Timeline(Filter::Pictures) => 3,
-        _ => 4,
+        Stream::Timeline(filter) => FeedTab::TABS
+            .iter()
+            .position(|(tab, _)| Filter::from(*tab) == filter)
+            .unwrap_or_default(),
+        Stream::Following(_) | Stream::Authors => 0,
+        _ => FeedTab::TABS.len(),
     };
-    (index, 4)
+    (index, FeedTab::TABS.len())
 }
 
 fn tabs(query: &Query, order: &Order, personal: bool) -> (Vec<Button>, usize) {
@@ -359,23 +415,42 @@ fn tabs(query: &Query, order: &Order, personal: bool) -> (Vec<Button>, usize) {
             buttons.push(Button::new("更多排序", Action::More));
         }
         buttons.push(Button::new("话题广场", Action::Topics));
+    } else if personal {
+        buttons
+            .extend(FeedTab::TABS.map(|(tab, title)| Button::new(title, Action::Feed(tab.into()))));
+        buttons.push(Button::new("话题广场", Action::Topics));
     } else {
-        buttons.push(Button::new("话题", Action::Topics));
-        if personal {
-            buttons.extend([
-                Button::new("关注", Action::Feed(Filter::All)),
-                Button::new("视频", Action::Feed(Filter::Video)),
-                Button::new("图文", Action::Feed(Filter::Pictures)),
-                Button::new("更多", Action::More),
-            ]);
-        } else {
-            buttons.push(Button::new("搜索话题", Action::Search));
-        }
+        buttons.push(Button::new("话题广场", Action::Topics));
+        buttons.push(Button::new("搜索话题", Action::Search));
     }
     (buttons, index)
 }
 
 pub(super) fn controls(b: Browser, query: &Query) -> (usize, usize) {
+    if b.shell.family == UiFamily::LargeScreen {
+        if let Stream::Topic { sort, .. } = query.stream {
+            return b.rows.with(|r| {
+                r.order.as_ref().map_or((0, 0), |o| {
+                    (
+                        o.sorts
+                            .iter()
+                            .position(|item| Some(item.id) == sort.or(o.selected))
+                            .unwrap_or_default(),
+                        o.sorts.len().saturating_sub(1),
+                    )
+                })
+            });
+        }
+        if matches!(query.stream, Stream::Topics(_)) {
+            return (0, 0);
+        }
+        if timeline(&Browse::Social(query.clone())) {
+            return (
+                range(query, &Order::default(), true).0,
+                FeedTab::TABS.len() - 1,
+            );
+        }
+    }
     b.rows.with(|rows| {
         range(
             query,
@@ -385,11 +460,45 @@ pub(super) fn controls(b: Browser, query: &Query) -> (usize, usize) {
     })
 }
 
+pub(super) fn swipe(b: Browser, query: &Query, swipe: Swipe) {
+    if b.shell.family == crate::policy::UiFamily::Phone {
+        if let Some(current) = b.route.with_untracked(phone_index)
+            && let Some(index) = swipe.adjacent(current, PHONE_FILTERS.len())
+        {
+            activate(b, index);
+        }
+        return;
+    }
+    if !b.shell.secure_storage || matches!(query.stream, Stream::Topic { .. }) {
+        return;
+    }
+    let (current, more) = controls(b, query);
+    if let Some(index) = swipe.adjacent(current, more + 1) {
+        activate(b, index);
+    }
+}
+
 pub(super) fn activate(b: Browser, index: usize) {
     let Browse::Social(q) = b.route.get_untracked() else {
         return;
     };
+    if b.shell.family == crate::policy::UiFamily::Phone && !matches!(q.stream, Stream::Topic { .. })
+    {
+        if let Some(&filter) = PHONE_FILTERS.get(index)
+            && b.shell.secure_storage
+            && q.stream != Stream::Timeline(filter)
+        {
+            b.go(start(true, filter));
+        }
+        return;
+    }
     let order = b.rows.with(|rows| rows.order.clone()).unwrap_or_default();
+    if b.shell.family == UiFamily::LargeScreen && matches!(q.stream, Stream::Topic { .. }) {
+        if let Some(sort) = order.sorts.get(index) {
+            b.sort_topic(q, sort.id, index);
+        }
+        return;
+    }
     let (buttons, _) = tabs(&q, &order, b.shell.secure_storage);
     let Some(button) = buttons.get(index) else {
         return;
@@ -406,7 +515,18 @@ pub(super) fn activate(b: Browser, index: usize) {
                 b.back();
                 return;
             }
-            b.view_social(Query::topics(""), Focus::Filter(0));
+            b.view_social(
+                Query::topics(""),
+                Focus::Filter(
+                    if b.shell.secure_storage
+                        && b.shell.family == crate::policy::UiFamily::LargeScreen
+                    {
+                        FeedTab::TABS.len()
+                    } else {
+                        0
+                    },
+                ),
+            );
         }
         Action::Search => b.sheet.set(Some(Sheet::Find)),
         Action::Feed(filter) => {
@@ -417,7 +537,7 @@ pub(super) fn activate(b: Browser, index: usize) {
     }
 }
 
-fn topics(route: &Browse) -> bool {
+pub(super) fn topics(route: &Browse) -> bool {
     matches!(
         route,
         Browse::Social(Query {
@@ -434,6 +554,11 @@ impl Browser {
             self.focus.set(focus);
             self.anchor.replace(0);
             self.list.scroll_to_offset(px(0.), true);
+            return;
+        }
+        if self.shell.family == crate::policy::UiFamily::LargeScreen {
+            self.go(route);
+            self.focus.set(focus);
             return;
         }
         self.reset_grid();
@@ -459,11 +584,52 @@ impl Browser {
         *requested = Some(sort);
         order.selected = Some(sort);
         order.folded = false;
+        if self.shell.family == crate::policy::UiFamily::LargeScreen {
+            self.go(Browse::Social(query));
+            self.rows.with(|r| r.order = Some(order));
+            self.focus.set(Focus::Filter(index));
+            return;
+        }
         self.reset_grid();
         self.rows.with(|r| r.order = Some(order));
         self.route.set(Browse::Social(query));
         self.focus.set(Focus::Filter(index));
         self.fetch(Load::Open);
+    }
+
+    pub(super) fn social_page(self) {
+        if self.shell.family == crate::policy::UiFamily::Phone {
+            if self
+                .route
+                .with_untracked(|r| timeline(r) || (!self.shell.secure_storage && topics(r)))
+            {
+                return;
+            }
+            let last = self.tabs.with(|tabs| tabs.social.unwrap_or(Filter::All));
+            self.go(start(self.shell.secure_storage, last));
+        } else {
+            let filter = if self.shell.policy_untracked().is_tablet() {
+                self.shell
+                    .preferences
+                    .with_untracked(|p| p.navigation.dynamics_start)
+                    .map(Filter::from)
+                    .or_else(|| {
+                        self.previous.with(|stack| {
+                            stack.iter().find_map(|page| match &page.grid.route {
+                                Browse::Social(Query {
+                                    stream: Stream::Timeline(filter),
+                                    ..
+                                }) => Some(*filter),
+                                _ => None,
+                            })
+                        })
+                    })
+                    .unwrap_or(Filter::All)
+            } else {
+                Filter::All
+            };
+            self.go(start(self.shell.secure_storage, filter));
+        }
     }
 
     pub(super) fn search_topics(self, term: &str) {
@@ -532,6 +698,47 @@ pub(super) fn more(b: Browser) -> View {
             }
         });
     };
+    menu(picker, close, choose)
+}
+
+pub(super) fn post_menu(b: Browser, index: usize) -> View {
+    let close = move || b.sheet.set(None);
+    let Some(post) = b
+        .rows
+        .with(|r| r.items.get(index).and_then(|c| c.post.clone()))
+    else {
+        return view();
+    };
+    let picker = Picker::for_shell(b.shell);
+    let mut choices = vec![Choice::new("查看动态", "", false)];
+    let author = post.author.as_ref().map(|p| p.id);
+    if author.is_some() {
+        choices.push(Choice::new("作者主页", "", false));
+    }
+    if b.shell.clipboard {
+        choices.push(Choice::new("复制链接", "", false));
+    }
+    picker.set("动态", choices, None);
+    let source = post.source;
+    menu(picker, close, move |i| {
+        close();
+        if i == 0 {
+            b.show(index);
+        } else if i == 1
+            && let Some(uid) = author
+        {
+            b.open(Target::Creator(uid.into()));
+        } else if b.shell.clipboard {
+            mine::space::copy(b, source.url().to_string());
+        }
+    })
+}
+
+fn menu(
+    picker: Picker,
+    close: impl Fn() + Copy + 'static,
+    choose: impl Fn(usize) + Copy + 'static,
+) -> View {
     on_back_press(move || {
         close();
         true
@@ -561,8 +768,15 @@ mod tests {
         let (member, index) = tabs(&q, &order, true);
         assert_eq!(member[index].action, Action::Feed(Filter::Pictures));
         assert_eq!(member.len(), range(&q, &order, true).1 + 1);
+        assert_eq!(phone_index(&Browse::Social(q.clone())), Some(2));
+        assert_eq!(
+            reset_account(&Browse::Social(q.clone()), true)
+                .as_ref()
+                .and_then(phone_index),
+            Some(0)
+        );
         assert!(
-            matches!(reset_account(&Browse::Social(q)),Some(Browse::Social(q)) if q.stream.directory())
+            matches!(reset_account(&Browse::Social(q.clone()),false),Some(Browse::Social(q)) if q.stream.directory())
         );
     }
 

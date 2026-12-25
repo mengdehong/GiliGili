@@ -3,10 +3,11 @@ use crate::{
     kit::{
         controls::icon_button,
         focus::{focus_chrome, shows_focus},
-        sheet::SheetPresentation,
+        sheet::ListSheetMetrics,
     },
-    tokens::{self, ControlScale, TypeScale},
+    tokens::{self, TypeScale},
 };
+use ui_nsh_widgets::sheet::{sheet_backdrop, sheet_surface};
 
 impl Editor {
     pub(super) fn order_view(self, group: Group) -> View {
@@ -19,8 +20,8 @@ impl Editor {
         };
         let hint = move || match (ctx.get().is_remote(), group) {
             (true, _) => "左右键移位，确认键切换显示",
-            (false, Group::Tabs) => "点栏目切换显示，用箭头调整顺序",
-            (false, Group::Rail) => "首页和设置固定在两端，搜索始终显示",
+            (false, Group::Tabs) => "至少保留一个栏目",
+            (false, Group::Rail) => "首页固定在顶部，设置和我的固定在底部",
         };
 
         let header = view()
@@ -30,7 +31,7 @@ impl Editor {
             .min_h(move || px(if ctx.get().is_tv() { 76. } else { 68. }))
             .px(px(tokens::space::MD))
             .border_b_1()
-            .border_color(tokens::hairline())
+            .border_color(tokens::hairline)
             .child(icon_button(ctx, BACK, "返回", || false, || false, back))
             .child(
                 view()
@@ -42,80 +43,28 @@ impl Editor {
                             .text_size(move || {
                                 px(TypeScale::for_distance(ctx.get().distance).section)
                             })
-                            .text_color(rgb(tokens::INK))
+                            .text_color(tokens::INK)
                             .font_weight(FontWeight::SEMIBOLD)
                             .number_of_lines(1),
                     )
                     .child(
                         text(hint)
                             .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                            .text_color(rgb(tokens::MUTED))
+                            .text_color(tokens::MUTED)
                             .number_of_lines(1),
                     ),
             );
 
-        let panel_view = view()
-            .flex_col()
-            .bg(rgb(tokens::CHROME))
-            .overflow_hidden()
-            .w(move || {
-                let p = ctx.get();
-                match SheetPresentation::from_context(p) {
-                    SheetPresentation::BottomSheet => px(p.viewport.width.0),
-                    SheetPresentation::RightDrawer => {
-                        let pad = p.overscan_padding();
-                        let max_w = (p.viewport.width.0 - pad.left).max(280.);
-                        px((p.sheet_drawer_width() + 40. + pad.right).min(max_w))
-                    }
-                }
-            })
-            .h(move || {
-                let p = ctx.get();
-                match SheetPresentation::from_context(p) {
-                    SheetPresentation::BottomSheet => {
-                        let row_h = p.sheet_row_height();
-                        let max_h = (p.viewport.height.0 * p.sheet_max_height_ratio()).max(220.);
-                        let wanted =
-                            row_h * count().clamp(1, 9) as f32 + 96. + p.overscan_padding().bottom;
-                        px(wanted.min(max_h))
-                    }
-                    SheetPresentation::RightDrawer => px(p.viewport.height.0),
-                }
-            })
-            .rounded_t(move || {
-                px(match SheetPresentation::from_context(ctx.get()) {
-                    SheetPresentation::BottomSheet => tokens::radius::SHEET,
-                    SheetPresentation::RightDrawer => 0.,
-                })
-            })
-            .rounded_l(move || {
-                px(match SheetPresentation::from_context(ctx.get()) {
-                    SheetPresentation::BottomSheet => 0.,
-                    SheetPresentation::RightDrawer => tokens::radius::XL,
-                })
-            })
-            .pt(move || {
-                let p = ctx.get();
-                match SheetPresentation::from_context(p) {
-                    SheetPresentation::BottomSheet => px(tokens::space::SM),
-                    SheetPresentation::RightDrawer => px(p.overscan_padding().top),
-                }
-            })
-            .pb(move || px(ctx.get().overscan_padding().bottom))
-            .pr(move || {
-                let p = ctx.get();
-                match SheetPresentation::from_context(p) {
-                    SheetPresentation::BottomSheet => px(p.safe_area.right),
-                    SheetPresentation::RightDrawer => px(p.overscan_padding().right),
-                }
-            })
-            .pl(move || {
-                let p = ctx.get();
-                match SheetPresentation::from_context(p) {
-                    SheetPresentation::BottomSheet => px(p.safe_area.left),
-                    SheetPresentation::RightDrawer => px(0.),
-                }
-            })
+        let layout = ListSheetMetrics {
+            max_rows: 9,
+            header: 96.,
+            min_height: 220.,
+            extra_width: 40.,
+            min_width: 280.,
+        }
+        .layout(ctx, count);
+        let panel_view = sheet_surface(view(), layout, tokens::radius::XL)
+            .bg(tokens::CHROME)
             .child(header)
             .child(
                 list(count, move |at| self.order_row(group, at))
@@ -127,15 +76,7 @@ impl Editor {
                     .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input()),
             );
 
-        view()
-            .test_id("navigation-order")
-            .absolute()
-            .inset_0()
-            .bg(rgb(tokens::player::SCRIM).opacity(tokens::player::BACKDROP_ALPHA))
-            .justify_end()
-            .items_end()
-            .child(view().absolute().inset_0().on_press(back))
-            .child(panel_view)
+        sheet_backdrop("navigation-order", layout, back, panel_view)
     }
 
     fn order_row(self, group: Group, at: Position) -> View {
@@ -157,13 +98,13 @@ impl Editor {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .role(AccessibilityRole::Button)
-                    .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
                     .on_press(toggle)
-                    .hover(|v| v.bg(rgb(tokens::HOVER)));
+                    .hover(|v| v.bg(tokens::HOVER));
                 match list_item(panel.rows, at) {
                     Some(entry) => self.order_entry(group, index, entry, button),
                     None => button
+                        .role(AccessibilityRole::Button)
+                        .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
                         .justify_center()
                         .label("恢复默认")
                         .test_id("nav-reset")
@@ -172,7 +113,7 @@ impl Editor {
                                 .text_size(move || {
                                     px(TypeScale::for_distance(ctx.get().distance).label)
                                 })
-                                .text_color(rgb(tokens::ACCENT))
+                                .text_color(tokens::ACCENT)
                                 .number_of_lines(1),
                         ),
                 }
@@ -186,77 +127,27 @@ impl Editor {
         let name = entry.item.label();
         let detail = entry.detail();
         let id = entry.item.id();
-        let status = if !detail.is_empty() { detail } else { "显示" };
-        let title = button
-            .flex_row()
-            .items_center()
-            .gap(px(tokens::space::SM))
-            .label(format!("{name}，{status}"))
-            .test_id(&id)
-            .child(dynamic(move || {
-                let size = ControlScale::for_distance(ctx.get().distance).icon * 0.9;
-                icon(if visible { EYE } else { HIDDEN }, size, move || {
-                    rgb(if visible {
-                        tokens::ACCENT
-                    } else {
-                        tokens::MUTED
-                    })
-                })
-            }))
-            .child(
-                text(name)
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
-                    .text_color(rgb(if visible { tokens::INK } else { tokens::MUTED }))
-                    .number_of_lines(1),
-            )
-            .child(
-                text(detail)
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                    .text_color(rgb(if entry.startup {
-                        tokens::ACCENT
-                    } else {
-                        tokens::MUTED
-                    }))
-                    .number_of_lines(1),
-            );
-        let is_remote = ctx.get_untracked().is_remote();
-        view()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex_row()
-            .items_center()
-            .child(title)
-            .when(!is_remote, |v| {
-                let move_button = |up: bool, enabled: bool| {
-                    if !enabled {
-                        return view().w(px(42.));
-                    }
-                    let (delta, glyph, caption, suffix) = if up {
-                        (-1, MOVE_UP, "上移", "up")
-                    } else {
-                        (1, MOVE_DOWN, "下移", "down")
-                    };
-                    icon_button(
-                        ctx,
-                        glyph,
-                        caption,
-                        || false,
-                        || false,
-                        move || {
-                            self.shell.note_touch_input();
-                            self.edit_navigation(group, index, delta);
-                        },
-                    )
-                    .label(format!("{caption}{name}"))
-                    .test_id(&format!("{id}-{suffix}"))
-                };
-                v.child(move_button(true, index > 0)).child(move_button(
-                    false,
-                    index + 1 < self.navigation.rows.with(Vec::len),
-                ))
-            })
+        let enabled = move || entry.can_toggle && !self.busy.get();
+        let focused = move || self.shell.keys.get() && self.navigation.focus.get() == index;
+        settings::order_entry(
+            ctx,
+            button,
+            settings::OrderEntry {
+                visible,
+                name,
+                detail,
+                id,
+                startup: entry.startup,
+                index,
+                len: self.navigation.rows.with(Vec::len),
+                remote: ctx.get_untracked().is_remote(),
+            },
+            enabled,
+            focused,
+            move |delta| {
+                self.shell.note_touch_input();
+                self.edit_navigation(group, index, delta);
+            },
+        )
     }
 }

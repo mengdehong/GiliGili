@@ -150,40 +150,8 @@ impl Levels {
             };
             format!("{name}   {}%", self.value(channel))
         };
-        Some(
-            view()
-                .absolute()
-                .inset_0()
-                .items_center()
-                .justify_center()
-                .pointer_events(PointerEvents::None)
-                .child(
-                    view()
-                        .test_id("player-level")
-                        .w(px(224.))
-                        .max_w(relative(0.9))
-                        .rounded(px(tokens::radius::LG))
-                        .gap(px(tokens::space::SM + 2.))
-                        .p(px(tokens::space::LG))
-                        .bg(rgb(tokens::player::SCRIM).opacity(tokens::player::TV_DRAWER_ALPHA))
-                        .border_1()
-                        .border_color(tokens::hairline())
-                        .child(label(title, 16., tokens::player::INK))
-                        .child(
-                            view()
-                                .h(px(4.))
-                                .w_full()
-                                .rounded_full()
-                                .bg(rgb(tokens::player::TRACK))
-                                .child(
-                                    view()
-                                        .h_full()
-                                        .rounded_full()
-                                        .bg(rgb(tokens::ACCENT))
-                                        .w(move || relative(f32::from(self.value(channel)) / 100.)),
-                                ),
-                        ),
-                ),
-        )
+        Some(ui_nsh_widgets::player::level_indicator(title, move || {
+            self.value(channel)
+        }))
     }
 }

@@ -3,8 +3,9 @@ use std::{collections::VecDeque, num::NonZeroU64, sync::Arc, time::SystemTime};
 
 use app_core::{
     Application, RequestError,
+    accounts::Purpose,
     live_events::{Events, LiveDanmaku, LiveEvent, SuperChat},
-    live_interaction::Shields,
+    live_interaction::{OutgoingDanmaku, Shields},
 };
 use async_channel::Receiver;
 
@@ -16,6 +17,8 @@ const BATCH: usize = 64;
 #[derive(Clone, PartialEq, Eq)]
 pub struct Row {
     pub key: u64,
+    pub medal: Option<String>,
+    pub parts: Vec<app_core::danmaku::Part>,
     pub author: String,
     pub text: String,
 }
@@ -74,6 +77,29 @@ pub struct Subscription {
     status: Status,
     diagnostic: Option<&'static str>,
     key: u64,
+}
+
+pub fn actor(app: &Application) -> Result<Option<NonZeroU64>, RequestError> {
+    Ok(app.live_client(Purpose::Main)?.uid())
+}
+
+pub fn send(
+    app: &Application,
+    room: NonZeroU64,
+    actor: NonZeroU64,
+    draft: &str,
+) -> Result<(), RequestError> {
+    let live = app.live_client(Purpose::Main)?;
+    if live.uid() != Some(actor) {
+        return Err(RequestError::SignIn("账号已变更".into()));
+    }
+    live.send(
+        room,
+        OutgoingDanmaku::Text {
+            message: draft.trim(),
+            reply: None,
+        },
+    )
 }
 
 pub fn subscribe(app: &Application, room: NonZeroU64) -> Result<Subscription, RequestError> {
@@ -215,12 +241,16 @@ impl Subscription {
         }
     }
 
-    fn message(&mut self, message: LiveDanmaku) {
+    fn message(&mut self, mut message: LiveDanmaku) {
         let sender = message.sender.as_ref().map(|sender| sender.uid);
         if message.text.trim().is_empty() || blocked(&message.text, sender, &self.shields) {
             return;
         }
-        if let Some(id) = message.id.filter(|id| !id.is_empty() && id.len() <= 256) {
+        if let Some(id) = message
+            .id
+            .take()
+            .filter(|id| !id.is_empty() && id.len() <= 256)
+        {
             if self.ids.contains(&id) {
                 return;
             }
@@ -230,12 +260,17 @@ impl Subscription {
             self.ids.push_back(id);
         }
         self.key = self.key.wrapping_add(1);
+        message.text = limited(&message.text, 240);
         let row = Row {
+            parts: message.parts().take(48).collect(),
+            medal: message
+                .medal
+                .map(|m| format!("{} {}", limited(&m.name, 12), m.level)),
             key: self.key,
             author: message
                 .sender
                 .map_or_else(String::new, |sender| limited(&sender.name, 80)),
-            text: limited(&message.text, 240),
+            text: message.text,
         };
         if self.rows.len() == ROWS {
             self.rows.pop_front();
@@ -318,6 +353,32 @@ mod tests {
             reply_to: None,
             report: None,
         })))
+    }
+
+    #[test]
+    fn chat_keeps_medal_and_inline_emotes_in_reading_order() {
+        let (_tx, rx) = async_channel::bounded(1);
+        let mut sub = Subscription::new(rx);
+        let Ok(LiveEvent::Danmaku(mut item)) = message("前[笑]后", None) else {
+            unreachable!()
+        };
+        item.medal = Some(app_core::live_events::DanmakuMedal {
+            name: "测试".into(),
+            level: 4,
+            lit: true,
+        });
+        item.emotes.push((
+            "[笑]".into(),
+            url::Url::parse("https://a.invalid/emote.png").unwrap(),
+        ));
+        sub.message(*item);
+        let snapshot = sub.snapshot(1);
+        let row = &snapshot.rows[0];
+        assert_eq!(row.medal.as_deref(), Some("测试 4"));
+        use app_core::danmaku::Part;
+        assert!(
+            matches!(row.parts.as_slice(),[Part::Text(a),Part::Emote{label,..},Part::Text(b)] if a=="前" && label=="[笑]" && b=="后")
+        );
     }
 
     #[test]

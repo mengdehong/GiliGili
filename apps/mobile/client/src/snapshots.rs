@@ -3,10 +3,10 @@ use std::{
     time::Duration,
 };
 
-use crate::catalog::{self, Cursor, Home, Page, Target};
+use crate::catalog::{self, Cursor, Home, Loaded, Page, Target};
 use app_core::{
     Application, RequestError,
-    accounts::{Account, Accounts, Identity, Purpose},
+    accounts::{Identity, Purpose},
     feed::{Source, preferences::FeedPrefs},
     snapshots::{
         SnapshotLoad, SnapshotLookup, SnapshotPolicy, SnapshotScope, SnapshotStore, SnapshotWrite,
@@ -34,6 +34,8 @@ pub struct Ticket {
 // filter text into cache keys, diagnostics, or the public page payload.
 #[derive(Serialize, Deserialize)]
 struct StoredPage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issue: Option<app_core::feed::WeeklyIssue>,
     filters: [u8; 32],
     page: Page,
 }
@@ -48,7 +50,7 @@ fn filters(home: Home, prefs: &FeedPrefs) -> Result<[u8; 32], RequestError> {
 
 pub struct Opening {
     pub ticket: Ticket,
-    pub cached: Option<Page>,
+    pub cached: Option<Loaded>,
     pub refresh: bool,
     pub stale: bool,
 }
@@ -59,25 +61,6 @@ pub fn invalidate() {
 
 fn changed() -> RequestError {
     RequestError::Unavailable("首页账号或缓存已变更，请重新打开页面。".into())
-}
-
-fn identity(accounts: &dyn Accounts) -> Result<(Identity, Option<Account>), RequestError> {
-    let failed = |_| RequestError::Retryable("无法读取首页账号。".into());
-    let identity = accounts
-        .selected(Purpose::Recommendations)
-        .map_err(failed)?;
-    let account = match identity {
-        Identity::Guest => None,
-        Identity::Saved(uid) => Some(
-            accounts
-                .accounts()
-                .map_err(failed)?
-                .into_iter()
-                .find(|a| a.mid == uid)
-                .ok_or_else(changed)?,
-        ),
-    };
-    Ok((identity, account))
 }
 
 impl Ticket {
@@ -133,7 +116,11 @@ impl Ticket {
         {
             return Err(changed());
         }
-        let (current, _) = identity(app.accounts().map_err(|_| changed())?.as_ref())?;
+        let current = app
+            .accounts()
+            .map_err(|_| changed())?
+            .selected(Purpose::Recommendations)
+            .map_err(|_| changed())?;
         if self.matches(
             current,
             app.snapshots().revision(),
@@ -153,11 +140,23 @@ pub fn open(
     prefs: &FeedPrefs,
 ) -> Result<Opening, RequestError> {
     let epoch = EPOCH.load(Ordering::Acquire);
-    let (identity, account) = identity(app.accounts().map_err(|_| changed())?.as_ref())?;
+    let accounts = app.accounts().map_err(|_| changed())?;
+    let identity = accounts
+        .selected(Purpose::Recommendations)
+        .map_err(|_| changed())?;
+    let session = match identity {
+        Identity::Guest => None,
+        Identity::Saved(uid) => Some(
+            accounts
+                .session(uid)
+                .map_err(|_| changed())?
+                .ok_or_else(changed)?,
+        ),
+    };
     let ticket = Ticket {
         home,
         identity,
-        source: prefs.source_for(account.as_ref()),
+        source: crate::preferences::feed::source(prefs, session.as_ref()),
         filters: filters(home, prefs)?,
         revision: app.snapshots().revision(),
         epoch,
@@ -165,7 +164,7 @@ pub fn open(
     ticket.check(app)?;
     let mut opening = read(app.snapshots(), ticket, mode);
     if let Some(page) = &mut opening.cached {
-        page.hide_blocked(app)?;
+        page.page.hide_blocked(app)?;
     }
     ticket.check(app)?;
     Ok(opening)
@@ -190,8 +189,22 @@ fn read(store: &dyn SnapshotStore, ticket: Ticket, mode: SnapshotLoad) -> Openin
             if ticket.filters != stored.filters {
                 return None;
             }
-            safe_page(ticket.home, &stored.page)
+            let page = safe_page(ticket.home, &stored.page)?;
+            Some(Loaded {
+                issue: stored.issue,
+                ..page.into()
+            })
         });
+    let lookup = match lookup {
+        SnapshotLookup::Fresh(page)
+            if ticket.home == Home::Weekly
+                && !page.page.items.is_empty()
+                && page.issue.is_none() =>
+        {
+            SnapshotLookup::Stale(page)
+        }
+        lookup => lookup,
+    };
     let stale = matches!(lookup, SnapshotLookup::Stale(_));
     let (cached, refresh) = SnapshotLoad::Open.plan(|| lookup);
     Opening {
@@ -207,21 +220,26 @@ pub fn fetch(
     ticket: Ticket,
     mut prefs: FeedPrefs,
     refresh: Option<u32>,
-) -> Result<Page, RequestError> {
+) -> Result<Loaded, RequestError> {
     ticket.check(app)?;
     if ticket.filters != filters(ticket.home, &prefs)? {
         return Err(changed());
     }
     prefs.source = Some(ticket.source);
-    let mut page = catalog::home_page(app, ticket.home, None, &prefs, refresh)?;
+    let mut loaded = catalog::home_page(app, ticket.home, None, &prefs, refresh)?;
     ticket.check(app)?;
-    commit(app.snapshots(), ticket, &page);
-    page.hide_blocked(app)?;
+    commit(app.snapshots(), ticket, &loaded.page, loaded.issue.clone());
+    loaded.page.hide_blocked(app)?;
     ticket.check(app)?;
-    Ok(page)
+    Ok(loaded)
 }
 
-fn commit(store: &dyn SnapshotStore, ticket: Ticket, page: &Page) -> SnapshotWrite {
+fn commit(
+    store: &dyn SnapshotStore,
+    ticket: Ticket,
+    page: &Page,
+    issue: Option<app_core::feed::WeeklyIssue>,
+) -> SnapshotWrite {
     if store.revision() != ticket.revision || ticket.epoch != EPOCH.load(Ordering::Acquire) {
         return SnapshotWrite::Skipped;
     }
@@ -230,6 +248,7 @@ fn commit(store: &dyn SnapshotStore, ticket: Ticket, page: &Page) -> SnapshotWri
     };
     let Ok(bytes) = serde_json::to_vec(&StoredPage {
         filters: ticket.filters,
+        issue,
         page,
     }) else {
         return SnapshotWrite::Skipped;
@@ -413,6 +432,8 @@ mod tests {
                 duration: None,
                 views: Some(10),
                 document: None,
+                post: None,
+                published: None,
                 owner_id: None,
                 danmaku: None,
                 history_key: None,
@@ -424,11 +445,34 @@ mod tests {
     }
 
     #[test]
+    fn weekly_metadata_and_cards_share_a_snapshot() {
+        let cache = Cache::default();
+        let mut ticket = ticket(Identity::Guest);
+        ticket.home = Home::Weekly;
+        let issue = app_core::feed::WeeklyIssue {
+            number: 83,
+            name: String::new(),
+            subject: String::new(),
+            dates: None,
+        };
+        commit(&cache, ticket, &page(), None);
+        let old = read(&cache, ticket, SnapshotLoad::Open);
+        assert!(old.refresh && old.stale && old.cached.is_some());
+        commit(&cache, ticket, &page(), Some(issue.clone()));
+        let loaded = read(&cache, ticket, SnapshotLoad::Open).cached.unwrap();
+        assert_eq!(loaded.issue, Some(issue));
+        assert_eq!(loaded.page.items.len(), 1);
+    }
+
+    #[test]
     fn fresh_stale_refresh_and_expiry_use_the_existing_snapshot_policy() {
         let cache = Cache::default();
         let ticket = ticket(Identity::Guest);
         assert!(read(&cache, ticket, SnapshotLoad::Open).refresh);
-        assert_eq!(commit(&cache, ticket, &page()), SnapshotWrite::Updated);
+        assert_eq!(
+            commit(&cache, ticket, &page(), None),
+            SnapshotWrite::Updated
+        );
         let fresh = read(&cache, ticket, SnapshotLoad::Open);
         assert!(fresh.cached.is_some());
         assert!(!fresh.refresh);
@@ -447,10 +491,13 @@ mod tests {
         assert_eq!(cache.reads.load(Ordering::Relaxed), reads);
         let mut updated = page();
         updated.items[0].views = Some(11);
-        assert_eq!(commit(&cache, ticket, &updated), SnapshotWrite::Updated);
+        assert_eq!(
+            commit(&cache, ticket, &updated, None),
+            SnapshotWrite::Updated
+        );
         let refreshed = read(&cache, ticket, SnapshotLoad::Open);
         assert!(!refreshed.refresh);
-        assert_eq!(refreshed.cached.unwrap().items[0].views, Some(11));
+        assert_eq!(refreshed.cached.unwrap().page.items[0].views, Some(11));
         cache.now.store(
             ticket.policy().fresh_for.as_secs() + ticket.policy().max_stale.as_secs(),
             Ordering::Relaxed,
@@ -465,7 +512,7 @@ mod tests {
             home: Home::Recommended,
             ..ticket(Identity::Guest)
         };
-        assert_eq!(commit(&cache, web, &page()), SnapshotWrite::Updated);
+        assert_eq!(commit(&cache, web, &page(), None), SnapshotWrite::Updated);
         for source in [Source::App, Source::Desktop] {
             let different = Ticket { source, ..web };
             assert!(read(&cache, different, SnapshotLoad::Open).cached.is_none());
@@ -477,7 +524,10 @@ mod tests {
             ..web
         };
         assert!(read(&cache, filtered, SnapshotLoad::Open).cached.is_none());
-        assert_eq!(commit(&cache, filtered, &page()), SnapshotWrite::Updated);
+        assert_eq!(
+            commit(&cache, filtered, &page(), None),
+            SnapshotWrite::Updated
+        );
         assert!(read(&cache, web, SnapshotLoad::Open).cached.is_none());
         assert!(read(&cache, filtered, SnapshotLoad::Open).cached.is_some());
         let entries = cache.entries.lock().unwrap();
@@ -495,7 +545,7 @@ mod tests {
         let cache = Cache::default();
         let account = Identity::Saved(NonZeroU64::MIN);
         let saved = ticket(account);
-        commit(&cache, saved, &page());
+        commit(&cache, saved, &page(), None);
         assert!(
             read(&cache, ticket(Identity::Guest), SnapshotLoad::Open)
                 .cached
@@ -505,7 +555,7 @@ mod tests {
         assert!(!saved.matches(Identity::Guest, 0, 0));
         assert!(!saved.matches(account, 0, saved.epoch.wrapping_add(1)));
         cache.remove_account(NonZeroU64::MIN);
-        assert_eq!(commit(&cache, saved, &page()), SnapshotWrite::Skipped);
+        assert_eq!(commit(&cache, saved, &page(), None), SnapshotWrite::Skipped);
         assert!(read(&cache, saved, SnapshotLoad::Open).cached.is_none());
     }
 
@@ -536,17 +586,24 @@ mod tests {
         let cache = Cache::default();
         let ticket = ticket(Identity::Guest);
         let original = page();
-        commit(&cache, ticket, &original);
+        commit(&cache, ticket, &original, None);
         let mut invalid = original.clone();
         invalid.next = Some(Cursor::History(NonZeroU64::MIN));
-        assert_eq!(commit(&cache, ticket, &invalid), SnapshotWrite::Skipped);
+        assert_eq!(
+            commit(&cache, ticket, &invalid, None),
+            SnapshotWrite::Skipped
+        );
         invalid = original.clone();
         invalid.items[0].title = "x".repeat(MAX_BYTES + 1);
-        assert_eq!(commit(&cache, ticket, &invalid), SnapshotWrite::Skipped);
+        assert_eq!(
+            commit(&cache, ticket, &invalid, None),
+            SnapshotWrite::Skipped
+        );
         assert_eq!(
             read(&cache, ticket, SnapshotLoad::Open)
                 .cached
                 .unwrap()
+                .page
                 .items[0]
                 .title,
             "Title"

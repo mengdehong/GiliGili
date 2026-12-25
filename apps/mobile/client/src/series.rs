@@ -2,10 +2,16 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 use app_core::{
     Application, RequestError, VideoDetail,
-    accounts::PlaybackAccount,
-    pgc::{Season, SeasonEpisode, SeasonKind, SeasonLink},
-    pgc_browse::{AirDay, BrowseKind, CardPage, IndexCategory, IndexFilters, PgcCard},
+    accounts::{Identity, PlaybackAccount, Purpose},
+    feed::Reader,
+    network::ReadContext,
+    pgc::{FollowStatus, Season, SeasonEpisode, SeasonKind, SeasonLink},
+    pgc_browse::{
+        AirDay, BrowseKind, CardPage, FollowFilter, FollowLibrary, FollowResume, IndexCategory,
+        IndexFilters, PgcCard,
+    },
     streams::{CatalogRequest, StreamCatalog},
+    video::VideoIdentity,
 };
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -42,6 +48,95 @@ pub fn recommendations(
             .pgc_recommendations(kind, number, cookie.as_ref())?,
         number,
     )
+}
+
+#[derive(PartialEq, Eq)]
+pub struct RecentAnime {
+    pub id: NonZeroU64,
+    pub title: String,
+    pub cover: Option<String>,
+    pub badge: Option<String>,
+    pub progress: String,
+    pub resume: FollowResume,
+}
+
+pub fn recent_anime(app: &Application) -> Result<Vec<RecentAnime>, RequestError> {
+    let Some(identity) = VideoIdentity::selected(app)? else {
+        return Ok(vec![]);
+    };
+    let context = ReadContext::current();
+    let directory = app.season_directory();
+    let account = identity.account();
+    let Some(mut library) = FollowLibrary::load(
+        directory,
+        BrowseKind::Anime,
+        &account,
+        FollowFilter::Watching,
+        || context.cancelled(),
+    )?
+    else {
+        return Ok(vec![]);
+    };
+    let seasons = library.items.iter().map(|item| item.id).collect();
+    library.merge_history(FollowLibrary::watch_history(
+        directory,
+        account.cookie,
+        seasons,
+        || context.cancelled(),
+    ));
+    app.verify_reader(Purpose::Main, Identity::Saved(account.mid))?;
+    if let Some(error) = library.history_error {
+        return Err(error);
+    }
+    Ok(library
+        .continue_watching()
+        .into_iter()
+        .map(|item| RecentAnime {
+            id: item.id,
+            title: item.card.title.clone(),
+            cover: item.card.cover.clone(),
+            badge: item.card.badge.clone(),
+            progress: ui_model::format::compact_follow_details(item, BrowseKind::Anime),
+            resume: item.resume(account.mid),
+        })
+        .collect())
+}
+
+pub(crate) fn following(
+    app: &Application,
+    kind: BrowseKind,
+    status: Option<FollowStatus>,
+    number: NonZeroU32,
+) -> Result<(Page, Identity), RequestError> {
+    let reader = Reader::selected(app, Purpose::Main)?;
+    let (Some(uid), Some(cookie)) = (reader.uid(), reader.cookie()) else {
+        return Err(RequestError::SignIn("请登录并选择主账号".into()));
+    };
+    let result =
+        app.season_directory()
+            .pgc_follows(kind, u64::from(number.get()), uid, &cookie, status)?;
+    let identity = Identity::Saved(uid);
+    app.verify_reader(Purpose::Main, identity)?;
+    let cards = result
+        .items
+        .into_iter()
+        .map(|item| {
+            let update = item.has_update();
+            let mut card = item.card;
+            if update {
+                card.details.insert(0, "有更新".into());
+            }
+            card
+        })
+        .collect();
+    let loaded = page(
+        CardPage {
+            cards,
+            has_next: result.has_next,
+        },
+        number,
+    )?;
+    Ok((loaded, identity))
 }
 
 pub fn index_filters(
@@ -106,6 +201,74 @@ pub fn episode(season: &Season, id: NonZeroU64) -> Result<&SeasonEpisode, Reques
         .flat_map(|section| &section.episodes)
         .find(|episode| episode.id == id)
         .ok_or_else(|| RequestError::Unavailable("此作品中没有所选分集，请刷新后重试。".into()))
+}
+
+pub fn reviews(
+    app: &Application,
+    media_id: NonZeroU64,
+    kind: app_core::pgc_reviews::ReviewKind,
+    sort: app_core::pgc_reviews::ReviewSort,
+    cursor: Option<app_core::pgc_reviews::ReviewCursor>,
+) -> Result<app_core::pgc_reviews::ReviewPage, RequestError> {
+    let viewer = VideoIdentity::selected(app)?;
+    let page = app.reviews().pgc_reviews(
+        media_id,
+        kind,
+        sort,
+        cursor.as_ref(),
+        viewer.as_ref().map(|v| v.account().cookie),
+    )?;
+    app.verify_reader(
+        Purpose::Main,
+        viewer
+            .as_ref()
+            .map_or(Identity::Guest, |v| Identity::Saved(v.mid())),
+    )?;
+    Ok(page)
+}
+
+pub fn related(
+    app: &Application,
+    season: NonZeroU64,
+) -> Result<crate::catalog::Page, RequestError> {
+    use crate::catalog::{Card, Target};
+    let account = app.playback_account()?;
+    let cards = app
+        .seasons()
+        .related_seasons(season, account.cookie.as_ref())?;
+    app.verify_reader(
+        Purpose::Playback,
+        account.uid.map_or(Identity::Guest, Identity::Saved),
+    )?;
+    Ok(crate::catalog::Page {
+        items: cards
+            .into_iter()
+            .filter(|item| item.season_id != season)
+            .map(|item| Card {
+                target: Target::Series(SeasonLink::Season(item.season_id)),
+                title: item.title,
+                cover: item.cover,
+                owner: item.subtitle.unwrap_or_default(),
+                badge: item
+                    .rating_score
+                    .map(|score| format!("{score:.1} 分"))
+                    .or(item.badge),
+                views: match item.stat {
+                    Some(app_core::pgc::RelatedSeasonStat::Views(n)) => Some(n),
+                    _ => None,
+                },
+                document: None,
+                post: None,
+                published: None,
+                owner_id: None,
+                danmaku: None,
+                history_key: None,
+                progress: None,
+                duration: None,
+            })
+            .collect(),
+        next: None,
+    })
 }
 
 pub fn episode_detail(season: &Season, id: NonZeroU64) -> Result<VideoDetail, RequestError> {
@@ -228,6 +391,35 @@ mod tests {
             .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn continuing_anime_uses_the_followers_progress_when_playback_uses_another_account() {
+        use app_core::{list::Progress, pgc::SeasonResume, pgc_browse::FollowPosition};
+        use std::time::Duration;
+
+        let mut info = season();
+        let mut second = season().sections.remove(0).episodes.remove(0);
+        second.id = NonZeroU64::MIN.saturating_add(1);
+        info.sections[0].episodes.push(second);
+        let main = NonZeroU64::MIN;
+        let playback = main.saturating_add(1);
+        info.resume = Some(SeasonResume {
+            account: Some(playback),
+            episode: NonZeroU64::MIN,
+            progress: Some(Progress::Elapsed(Duration::from_secs(30))),
+        });
+        let elapsed = Some(Duration::from_secs(70));
+        let resume = FollowResume {
+            account: main,
+            watch: None,
+            position: Some(FollowPosition {
+                episode: NonZeroU32::MIN.saturating_add(1),
+                elapsed,
+            }),
+        };
+        assert_eq!(resume.select(&mut info, Some(playback)), elapsed);
+        assert_eq!(info.selected, Some((0, 1)));
     }
 
     #[test]

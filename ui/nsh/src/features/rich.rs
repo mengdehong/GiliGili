@@ -14,11 +14,13 @@ use nsh_core::element::ImageSrc;
 use std::sync::Arc;
 
 type Select = Rc<dyn Fn(Action)>;
+type CommentAction = (&'static str, Rc<dyn Fn()>);
 
 #[derive(Clone)]
 enum Item {
     Action(Action),
     Pictures(Vec<Picture>),
+    Comment(Rc<dyn Fn()>),
 }
 
 #[derive(Clone, Copy)]
@@ -35,7 +37,7 @@ pub(super) struct Links {
 impl Links {
     pub fn new(shell: Shell, follow: bool, before_gallery: impl Fn() + 'static) -> Self {
         Self {
-            picker: Picker::new(shell.tv),
+            picker: Picker::for_shell(shell),
             entries: stored(vec![]),
             opened: signal(false),
             handler: stored(None),
@@ -66,11 +68,27 @@ impl Links {
         author: Option<(NonZeroU64, &str)>,
         pictures: &[Picture],
     ) -> bool {
+        self.content_menu(&body.choices, author, pictures, None)
+    }
+
+    pub fn content_menu(
+        self,
+        choices: &[rich::Choice],
+        author: Option<(NonZeroU64, &str)>,
+        pictures: &[Picture],
+        comment: Option<CommentAction>,
+    ) -> bool {
         let mut entries = Vec::new();
         let mut labels = Vec::new();
         let mut add = |item, label: String, hint: &str| {
             entries.push(item);
             labels.push(Choice::new(label, hint, false));
+        };
+        let title = if let Some((label, open)) = comment {
+            add(Item::Comment(open), label.into(), "");
+            "评论操作"
+        } else {
+            "相关内容"
         };
         if !pictures.is_empty() {
             add(
@@ -86,7 +104,7 @@ impl Links {
                 "作者主页",
             );
         }
-        for item in &body.choices {
+        for item in choices {
             let hint = match &item.action {
                 Action::Jump(_) => "跳到视频位置",
                 Action::Open(Target::Creator(_)) => "主页",
@@ -102,7 +120,7 @@ impl Links {
             return false;
         }
         self.entries.replace(entries);
-        self.picker.set("相关内容", labels, None);
+        self.picker.set(title, labels, None);
         self.opened.set(true);
         true
     }
@@ -116,6 +134,7 @@ impl Links {
         let item = self.entries.with(|options| options.get(index).cloned());
         self.close();
         match item {
+            Some(Item::Comment(open)) => open(),
             Some(Item::Action(action)) => self.activate(action),
             Some(Item::Pictures(images)) => self.pictures(images, 0),
             None => {}
@@ -154,90 +173,156 @@ impl Links {
     }
 
     pub fn prose(self, body: &Prose, font: f32) -> Text {
-        text("")
-            .text_size(px(font))
-            .line_height(px(font * 1.56))
-            .text_color(rgb(PRIMARY))
-            .children(body.runs.iter().map(|run| {
-                match run {
-                    Run::Text(s) => text(s.clone()).into_element(),
-                    Run::Link(label, index) => {
-                        let action = body.choices[*index].action.clone();
-                        text(label.clone())
-                            .text_color(rgb(ACCENT))
-                            .underline()
-                            .on_press(move || self.activate(action.clone()))
-                            .into_element()
-                    }
-                    Run::Emote {
-                        source,
-                        large,
-                        label,
-                    } => image(ImageSrc::from(source.clone()))
-                        .label(label.clone())
-                        .object_fit(ResizeMode::Contain)
-                        .size(px(font * if *large { 1.45 } else { 1.15 }))
-                        .into_element(),
+        use ui_nsh_widgets::rich_text::{self, Run as Span};
+        let mut runs = Vec::with_capacity(body.runs.len());
+        for run in &body.runs {
+            match run {
+                Run::Text(s) if self.follow && s.contains("cv") => {
+                    runs.extend(rich_text::references(s, |label| {
+                        let id = label.strip_prefix("cv")?.parse().ok()?;
+                        Some(Action::Open(Target::Reading(
+                            app_core::article::ArticleSource::Read(id).into(),
+                        )))
+                    }))
                 }
-            }))
+                Run::Text(s) => runs.push(Span::Plain(s.clone())),
+                Run::Link(label, index) => runs.push(body.choices.get(*index).map_or_else(
+                    || Span::Plain(label.clone()),
+                    |item| Span::link(label, item.action.clone()),
+                )),
+                Run::Emote {
+                    source,
+                    large,
+                    label,
+                } => runs.push(Span::Emote {
+                    source: source.clone(),
+                    large: *large,
+                    label: label.clone(),
+                }),
+            }
+        }
+        rich_text::paragraph(runs, font, false, move |action| self.activate(action))
+            .text_color(PRIMARY)
     }
 
     pub fn gallery_grid(self, sources: &[Picture], size: f32) -> View {
-        let pictures = Arc::new(sources.to_vec());
-        view()
-            .w_full()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(6.))
-            .children(sources.iter().enumerate().map(move |(index, picture)| {
-                let pictures = pictures.clone();
-                let thumb =
-                    rich::thumbnail(&picture.url, 256).unwrap_or_else(|| picture.url.clone());
-                let failure = signal(false);
-                view()
-                    .size(px(size))
-                    .rounded(px(5.))
-                    .bg(rgb(RAISED))
-                    .overflow_hidden()
-                    .role(AccessibilityRole::Button)
-                    .label(format!("查看第 {} 张图片", index + 1))
-                    .test_id(&format!("reply-picture-{index}"))
-                    .items_center()
-                    .justify_center()
-                    .on_press(move || self.pictures((*pictures).clone(), index))
-                    .child(
-                        image(ImageSrc::from(thumb))
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .object_fit(ResizeMode::Cover)
-                            .on_error(move |_: &str| failure.set(true)),
-                    )
-                    .child(when(failure, || label("查看原图", 14., ACCENT)))
-            }))
+        use ui_nsh_widgets::comments::{pictures, thumbnail_size};
+        let originals = Arc::new(sources.to_vec());
+        pictures(
+            sources.iter().map(|picture| {
+                let (w, h) = thumbnail_size(sources.len() == 1, picture.size, size);
+                let thumb = rich::thumbnail_size(
+                    &picture.url,
+                    (w * 3.).ceil() as u16,
+                    (h * 3.).ceil() as u16,
+                )
+                .unwrap_or_else(|| picture.url.clone());
+                (thumb, (w, h))
+            }),
+            move |index| self.pictures((*originals).clone(), index),
+        )
     }
 }
 
-pub(super) fn avatar(raw: Option<&str>, size: f32) -> impl IntoElement {
-    let source = raw.and_then(|s| rich::thumbnail(s, 96));
-    let show_icon = signal(true);
+pub(super) use crate::kit::media::avatar;
+
+pub(super) fn preview_image(url: String, single: bool) -> impl IntoElement {
+    let failed = signal(false);
     view()
-        .size(px(size))
-        .flex_none()
-        .overflow_hidden()
-        .rounded(px(size * 0.5))
-        .bg(rgb(RAISED))
+        .absolute()
+        .inset_0()
+        .bg(tokens::RAISED)
         .items_center()
         .justify_center()
-        .child(when(show_icon, move || {
-            icon(PROFILE, size * 0.76, || rgb(MUTED))
-        }))
-        .child(source.map(|s| {
-            image(ImageSrc::from(s))
-                .on_load(move |_: &Size<DevicePixels>| show_icon.set(false))
-                .absolute()
-                .inset_0()
+        .child(
+            image(ImageSrc::from(url))
                 .size_full()
-                .object_fit(ResizeMode::Cover)
+                .object_fit(if single {
+                    ResizeMode::Contain
+                } else {
+                    ResizeMode::Cover
+                })
+                .on_error(move |_: &str| failed.set(true)),
+        )
+        .child(when(failed, || {
+            view()
+                .absolute()
+                .child(icon(MEDIA_IMAGE, 24., || tokens::MUTED.rgba()))
         }))
+}
+
+pub(super) fn post_grid(
+    id: &str,
+    sources: &[Picture],
+    limit: usize,
+    activate: impl Fn(usize) + Copy + 'static,
+) -> View {
+    let columns = match sources.len() {
+        1 => 1,
+        2 | 4 => 2,
+        _ => 3,
+    };
+    let gap = px(7.);
+    let mut grid = view().w_full().max_w(px(520.)).flex_col().gap(gap);
+    for (row_index, chunk) in sources[..sources.len().min(limit)]
+        .chunks(columns)
+        .enumerate()
+    {
+        let mut row = view().w_full().flex_row().gap(gap);
+        for (col, picture) in chunk.iter().enumerate() {
+            let index = row_index * columns + col;
+
+            let ratio = if columns == 1 {
+                picture
+                    .size
+                    .filter(|&(w, h)| w > 0 && h > 0)
+                    .map_or(1., |(w, h)| w as f32 / h as f32)
+            } else {
+                1.
+            };
+            if columns == 1 {
+                grid = grid.max_w(px((ratio * 420.).min(480.)));
+            }
+            let source = if columns > 1 {
+                mobile_client::rich::thumbnail(&picture.url, 320)
+            } else {
+                rich::thumbnail_size(
+                    &picture.url,
+                    (ratio * 960.).clamp(1., 960.) as u16,
+                    (960. / ratio).clamp(1., 960.) as u16,
+                )
+            };
+            row = row.child(
+                view()
+                    .test_id(&format!("social-picture-{id}-{index}"))
+                    .flex_1()
+                    .min_w_0()
+                    .aspect_ratio(ratio)
+                    .overflow_hidden()
+                    .rounded(px(8.))
+                    .role(AccessibilityRole::Button)
+                    .label(format!("查看第 {} 张图片", index + 1))
+                    .on_press(move || activate(index))
+                    .child(preview_image(
+                        source.unwrap_or_else(|| picture.url.clone()),
+                        columns == 1,
+                    ))
+                    .children((index + 1 == limit && sources.len() > limit).then(|| {
+                        view()
+                            .absolute()
+                            .inset_0()
+                            .items_center()
+                            .justify_center()
+                            .bg(move || tokens::BG.rgba().opacity(0.56))
+                            .child(label(
+                                format!("+{}", sources.len() - limit),
+                                18.,
+                                tokens::INK,
+                            ))
+                    })),
+            );
+        }
+        grid = grid.child(row.children((chunk.len()..columns).map(|_| view().flex_1())));
+    }
+    grid
 }

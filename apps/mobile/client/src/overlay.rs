@@ -13,6 +13,7 @@ use serde::Serialize;
 use crate::{
     captions::{Captions, Subtitle},
     comments::Comments,
+    preferences::subtitles::CaptionStyle,
 };
 
 // Bound both the unfiltered search space and the much smaller display list.
@@ -29,7 +30,9 @@ struct Chunk {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Comment {
+pub struct Comment {
+    #[serde(skip)]
+    pub id: NonZeroU64,
     pub time_ms: u64,
     pub mode: &'static str,
     pub text: String,
@@ -37,15 +40,15 @@ struct Comment {
     own: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Style {
-    scale: u16,
-    weight: u16,
-    line_height: u16,
-    outline: u16,
-    opacity: u16,
-    area: u16,
+pub struct Style {
+    pub scale: u16,
+    pub weight: u16,
+    pub line_height: u16,
+    pub outline: u16,
+    pub opacity: u16,
+    pub area: u16,
     scroll_ms: u16,
     fixed_ms: u16,
     fixed_speed: bool,
@@ -53,7 +56,7 @@ struct Style {
 }
 
 impl Style {
-    fn new(settings: &Comments, fullscreen: bool) -> Self {
+    pub fn new(settings: &Comments, fullscreen: bool) -> Self {
         let p = settings.prefs();
         let standard = danmaku_core::preferences::Prefs::default();
         let (size, default) = if fullscreen {
@@ -80,7 +83,7 @@ pub struct Window {
     start_ms: u64,
     end_ms: u64,
     chunks: Vec<Chunk>,
-    owner: Option<UserHash>,
+    owner: Option<NonZeroU64>,
 }
 
 #[derive(Serialize)]
@@ -92,20 +95,23 @@ struct Timeline<'a> {
     danmaku: &'a [Comment],
     style: Style,
     caption_scale: u16,
+    caption_style: CaptionStyle,
     subtitles: Vec<Subtitle>,
 }
 
 #[derive(Clone)]
 pub struct Display {
     pub settings: Comments,
+    pub cloud: Option<Arc<crate::comments::cloud::CloudRules>>,
     pub fullscreen: bool,
     pub offset_ms: i32,
     pub caption_scale: u16,
+    pub caption_style: CaptionStyle,
 }
 
 pub struct Frame {
     pub json: String,
-    pub comments: usize,
+    pub comments: Arc<[Comment]>,
     pub captions: usize,
     pub refresh_ms: u64,
 }
@@ -134,8 +140,10 @@ impl Window {
         let Display {
             offset_ms,
             settings,
+            cloud,
             fullscreen,
             caption_scale,
+            caption_style,
         } = display;
         let start_ms = position.saturating_sub(10_000);
         let end_ms = position.saturating_add(60_000);
@@ -160,7 +168,7 @@ impl Window {
             );
         }
         let danmaku = if self.covers(position) {
-            self.display_comments(&settings)
+            self.display_comments(&settings, cloud.as_deref())
         } else {
             Vec::new()
         };
@@ -171,6 +179,7 @@ impl Window {
             danmaku: &danmaku,
             style: Style::new(&settings, fullscreen),
             caption_scale,
+            caption_style,
             subtitles,
         };
         let encode = |timeline: &Timeline<'_>| {
@@ -192,8 +201,8 @@ impl Window {
         }
         Ok(Frame {
             json,
-            comments: danmaku.len(),
             captions: timeline.subtitles.len(),
+            comments: danmaku.into(),
             refresh_ms,
         })
     }
@@ -242,7 +251,7 @@ impl OverlayLoader {
             .ok()
             .and_then(|accounts| accounts.selected(Purpose::Main).ok())
         {
-            timeline.owner = Some(UserHash::from_uid(id));
+            timeline.owner = Some(id);
         }
         let (bvid, cid) = match &mut self.origin {
             Origin::Offline {
@@ -335,13 +344,24 @@ fn extend_window(window: &mut Window, items: &Arc<[Danmaku]>) {
 }
 
 impl Window {
-    fn display_comments(&self, settings: &Comments) -> Vec<Comment> {
+    fn display_comments(
+        &self,
+        settings: &Comments,
+        cloud: Option<&crate::comments::cloud::CloudRules>,
+    ) -> Vec<Comment> {
         let prefs = settings.prefs();
         let rows = self
             .chunks
             .iter()
             .flat_map(|chunk| &chunk.data[chunk.range.clone()]);
-        let cues = settings.filter().select(rows, prefs, self.owner);
+        let cloud =
+            cloud.filter(|rules| settings.sync_rules() && Some(rules.data.owner) == self.owner);
+        let cues = settings.filter().select_with_cloud(
+            rows,
+            prefs,
+            self.owner.map(UserHash::from_uid),
+            cloud,
+        );
         let mut second = u64::MAX;
         let mut count = 0;
         cues.into_iter()
@@ -372,6 +392,7 @@ impl Window {
                     text.push_str(&format!("  ×{}", group.count));
                 }
                 Some(Comment {
+                    id: row.id,
                     time_ms,
                     mode,
                     text,
@@ -432,33 +453,82 @@ mod tests {
         extend_window(&mut window, &before);
         extend_window(&mut window, &after);
         let mut config = Comments::default();
-        assert_eq!(window.display_comments(&config).len(), 3);
+        assert_eq!(window.display_comments(&config, None).len(), 3);
         Control::Merge.apply(&mut config, 1);
-        let selected = window.display_comments(&config);
+        let selected = window.display_comments(&config, None);
         assert_eq!(selected.len(), 2);
         assert_eq!(selected[0].text, "same  ×2");
         assert_eq!(selected[1].time_ms, 365000);
         config
             .edit_rule(None, Some(Rule::Keyword("same".into())))
             .unwrap();
-        assert!(window.display_comments(&config).is_empty());
+        assert!(window.display_comments(&config, None).is_empty());
         config.edit_rule(Some(0), None).unwrap();
-        assert_eq!(window.display_comments(&config).len(), 2);
+        assert_eq!(window.display_comments(&config, None).len(), 2);
         assert_eq!(Arc::strong_count(&before), 2);
+    }
+
+    #[test]
+    fn cloud_rules_are_applied_before_merge_and_never_cross_account_boundaries() {
+        use crate::comments::cloud::CloudRules;
+        use app_core::danmaku::{AccountRule, BlockRule, BlockRules};
+        let uid = NonZeroU64::MIN;
+        let hidden = UserHash::new(100);
+        let mut user = row(4, 4, "by user");
+        user.user_hash = Some(hidden);
+        let mut window = Window::at(0);
+        window.owner = Some(uid);
+        extend_window(
+            &mut window,
+            &rows(
+                vec![
+                    row(1, 1, "LOCAL"),
+                    row(2, 2, "Spoiler"),
+                    row(3, 3, "kept"),
+                    user,
+                ],
+                1,
+            ),
+        );
+        let mut settings = Comments::default();
+        settings
+            .edit_rule(None, Some(Rule::Keyword("LOCAL".into())))
+            .unwrap();
+        let rules = CloudRules::compile(BlockRules {
+            owner: uid,
+            rules: [
+                BlockRule::Regex("/spoiler/i".into()),
+                BlockRule::User(hidden),
+            ]
+            .map(|value| AccountRule { id: None, value })
+            .into(),
+            synced_at: std::time::SystemTime::now(),
+            valid_for: std::time::Duration::from_secs(30),
+        });
+        assert_eq!(window.display_comments(&settings, Some(&rules)).len(), 3);
+        settings.set_sync_rules(true);
+        let result = window.display_comments(&settings, Some(&rules));
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].text, "kept");
+        window.owner = NonZeroU64::new(2);
+        assert_eq!(window.display_comments(&settings, Some(&rules)).len(), 3);
+        window.owner = None;
+        assert_eq!(window.display_comments(&settings, Some(&rules)).len(), 3);
     }
 
     #[test]
     fn filtering_before_admission_and_conversion_do_not_leak_private_fields() {
         let mut items: Vec<_> = (1..=20).map(|n| row(n, n, "hidden")).collect();
         let mut own = row(21, 25, "visible");
-        own.user_hash = Some(UserHash::new(123456789));
+        let uid = NonZeroU64::new(123456789).unwrap();
+        own.user_hash = Some(UserHash::from_uid(uid));
         own.mode = Mode::Top;
         items.push(own);
         let mut window = Window::at(0);
-        window.owner = Some(UserHash::new(123456789));
+        window.owner = Some(uid);
         extend_window(&mut window, &rows(items, 1));
         let mut settings = Comments::default();
-        assert_eq!(window.display_comments(&settings).len(), 8);
+        assert_eq!(window.display_comments(&settings, None).len(), 8);
         settings
             .edit_rule(None, Some(Rule::Regex("^hid".into())))
             .unwrap();
@@ -471,13 +541,18 @@ mod tests {
                 None,
                 Display {
                     settings: settings.clone(),
+                    cloud: None,
                     fullscreen: false,
                     offset_ms: 0,
                     caption_scale: 100,
+                    caption_style: Default::default(),
                 },
             )
             .unwrap();
-        assert_eq!(frame.comments, 1);
+        assert_eq!(frame.comments.len(), 1);
+        assert_eq!(frame.comments[0].time_ms, 25);
+        assert_eq!(frame.comments[0].text, "visible");
+        assert_eq!(frame.comments[0].mode, "scroll");
         assert!(!frame.json.contains("123456789") && !frame.json.contains("hid"));
         let data: serde_json::Value = serde_json::from_str(&frame.json).unwrap();
         assert_eq!(data["style"]["opacity"], 40);
@@ -485,6 +560,6 @@ mod tests {
         assert_eq!(data["danmaku"][0]["mode"], "scroll");
         assert_eq!(data["danmaku"][0]["own"], true);
         Control::Top.apply(&mut settings, 1);
-        assert!(window.display_comments(&settings).is_empty());
+        assert!(window.display_comments(&settings, None).is_empty());
     }
 }

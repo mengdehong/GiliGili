@@ -4,22 +4,28 @@ use mobile_client::search::hints;
 
 use super::*;
 use crate::{
-    kit::{
-        controls::icon_button,
-        focus::{focus_chrome, shows_focus},
-    },
+    kit::controls::icon_button,
     tokens::{self, ControlScale, TypeScale},
 };
 
+#[derive(Clone, PartialEq, Eq, Default)]
+pub(super) enum DirectoryState {
+    #[default]
+    Idle,
+    Loading,
+    Message(String),
+}
 #[derive(Clone, Copy)]
 pub(super) struct Words {
     pub(super) tab: Signal<Tab>,
     suggestions: Signal<Vec<String>>,
     hot: Signal<Vec<String>>,
     discovery: Signal<Vec<String>>,
-    prompt: Signal<String>,
-    loading: Signal<bool>,
+    pub(super) prompt: Signal<String>,
+    pub(super) loading: Signal<bool>,
     pub(super) request: Task,
+    pub(super) directory: [Task; 2],
+    pub(super) states: [Signal<DirectoryState>; 2],
 }
 
 impl Words {
@@ -32,6 +38,8 @@ impl Words {
             prompt: signal(String::new()),
             loading: signal(false),
             request: Task::new(),
+            directory: [Task::new(), Task::new()],
+            states: [signal(DirectoryState::Idle), signal(DirectoryState::Idle)],
         }
     }
 }
@@ -63,7 +71,11 @@ impl Search {
     /// the tab strip even when switching onto Suggestions with an empty term so
     /// horizontal traversal never gets yanked back to the text field.
     pub(super) fn change_tab(self, tab: Tab, explicit: bool) {
-        if !self.is_global() || self.pending.get_untracked() || self.confirm.get_untracked() {
+        if !self.is_global()
+            || !self.visible(tab)
+            || self.pending.get_untracked()
+            || self.confirm.get_untracked()
+        {
             return;
         }
         let already = self.words.tab.get_untracked() == tab;
@@ -80,16 +92,22 @@ impl Search {
         if !(already && self.words.loading.get_untracked()) {
             self.request_words(tab);
         }
-        if self.rows(tab).with_untracked(|r| !r.is_empty()) {
+        if !self.is_large() && self.rows(tab).with_untracked(|r| !r.is_empty()) {
             self.list.scroll_to_index(0, Percentage(0.), px(0.), false);
         }
     }
 
-    fn request_words(self, tab: Tab) {
+    pub(super) fn request_words(self, tab: Tab) {
         let words = self.words;
         words.request.cancel();
         words.loading.set(false);
         words.prompt.set(String::new());
+        if self.is_large() && matches!(tab, Tab::Hot | Tab::Discovery) {
+            if self.rows(tab).with_untracked(Vec::is_empty) && !self.loading_directory(tab) {
+                self.load_directory(tab);
+            }
+            return;
+        }
         let Some(source) = tab.source() else { return };
         let rows = self.rows(tab);
         let mut term = String::new();
@@ -97,7 +115,9 @@ impl Search {
             rows.set(vec![]);
             term = self.term.get_untracked();
             if !hints::suggestible(&term) {
-                words.prompt.set("仅在此页将输入的关键词发送给哔哩哔哩。请输入 2 至 64 个字，链接和编号不参与联想。".into());
+                words.prompt.set(
+                    "输入 2 至 64 个字获取联想。关键词会发给哔哩哔哩，链接和编号除外。".into(),
+                );
                 return;
             }
         } else if rows.with_untracked(|r| !r.is_empty()) {
@@ -140,7 +160,16 @@ impl Search {
     }
 
     pub(super) fn stop_words(self) {
+        self.default_request.cancel();
         self.words.request.cancel();
+        for task in self.words.directory {
+            task.cancel();
+        }
+        for state in self.words.states {
+            if state.get_untracked() == DirectoryState::Loading {
+                state.set(DirectoryState::Message("点击重新加载".into()));
+            }
+        }
         if self.words.loading.get_untracked() {
             self.words.loading.set(false);
             self.words.prompt.set("选择上方栏目重新加载。".into());
@@ -156,16 +185,18 @@ impl Search {
             .child(
                 text(move || {
                     if !self.is_global() {
-                        if matches!(self.scope, Scope::Within(Area::Topics, _)) {
-                            "输入话题关键词，留空浏览话题广场。本机不保留话题搜索记录。".into()
+                        if matches!(self.scope, Scope::Within(Area::Live, _)) {
+                            "打开直播间".into()
+                        } else if matches!(self.scope, Scope::Within(Area::Topics, _)) {
+                            "留空返回话题广场。本机不保存搜索记录。".into()
                         } else {
-                            "留空查看全部条目。列表内搜索不写入搜索记录。".into()
+                            "留空查看全部。列表内搜索不保存记录。".into()
                         }
                     } else if self.words.tab.get() == Tab::History {
                         if self.shell.preferences.with(|p| p.remember()) {
-                            "暂无搜索记录。支持 BV、av、cv、图文、直播和 UP 主空间链接。".into()
+                            "暂无搜索记录".into()
                         } else {
-                            "当前不记录本机搜索。提交关键词或选择联想仍会发送网络请求。".into()
+                            "本机不保存记录，搜索和联想仍会联网。".into()
                         }
                     } else if self.words.loading.get() {
                         "正在加载…".into()
@@ -175,7 +206,7 @@ impl Search {
                 })
                 .number_of_lines(3)
                 .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                .text_color(rgb(tokens::MUTED)),
+                .text_color(tokens::MUTED),
             )
     }
 
@@ -188,80 +219,29 @@ impl Search {
             .flex_none()
             .gap(px(tokens::space::XS))
             .h(move || px(ControlScale::for_distance(ctx.get().distance).tab_height))
-            .children(Tab::ALL.into_iter().map(move |tab| {
+            .children(self.tabs.get().into_iter().map(move |tab| {
                 let focus = move || self.active(Item::Switch(tab));
                 let selected = move || current.get() == tab;
-                view()
-                    .flex_1()
-                    .relative()
-                    .h_full()
-                    .max_w(px(120.))
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(tokens::radius::SM))
-                    .border(move || px(crate::kit::focus::focus_border_width(ctx.get())))
-                    .border_color(move || {
-                        if shows_focus(ctx.get(), focus()) {
-                            rgb(tokens::FOCUS_RING)
-                        } else {
-                            tokens::transparent()
-                        }
-                    })
-                    .bg(move || {
-                        if shows_focus(ctx.get(), focus()) {
-                            rgb(tokens::FOCUS_SURFACE)
-                        } else {
-                            tokens::transparent()
-                        }
-                    })
-                    .hover(|s| s.bg(rgb(tokens::HOVER).opacity(0.65)))
-                    .active(|s| s.opacity(0.75))
-                    .role(AccessibilityRole::Tab)
-                    .test_id(tab.id())
-                    .label(if tab == Tab::Suggestions {
-                        "在线搜索联想"
-                    } else {
-                        tab.title()
-                    })
-                    .accessibility_state(move || {
-                        selection(selected() || shows_focus(ctx.get(), focus()))
-                    })
-                    .on_press(move || {
-                        self.shell.note_touch_input();
-                        self.change_tab(tab, true);
-                    })
-                    .child(dynamic(move || {
-                        let weight = if selected() {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        };
-                        text(tab.title())
-                            .text_size(
-                                move || px(TypeScale::for_distance(ctx.get().distance).label),
-                            )
-                            .text_color(move || {
-                                let is_focused = shows_focus(ctx.get(), focus());
-                                rgb(if selected() || is_focused {
-                                    tokens::INK
-                                } else {
-                                    tokens::MUTED
-                                })
-                            })
-                            .font_weight(weight)
-                            .number_of_lines(1)
-                    }))
-                    .child(when(selected, move || {
-                        view()
-                            .absolute()
-                            .left(px(tokens::space::MD))
-                            .right(px(tokens::space::MD))
-                            .bottom(px(2.))
-                            .h(px(2.))
-                            .rounded(px(1.))
-                            .bg(rgb(tokens::ACCENT))
-                            .pointer_events(PointerEvents::None)
-                    }))
+                crate::kit::tabs::fixed_tab(self.shell, tab.title(), selected, focus, move || {
+                    self.change_tab(tab, true)
+                })
+                .max_w(px(120.))
+                .test_id(tab.id())
+                .label(if tab == Tab::Suggestions {
+                    "在线搜索联想"
+                } else {
+                    tab.title()
+                })
+            }))
+            .child((self.shell.family == UiFamily::Phone).then(|| {
+                crate::kit::tabs::fixed_tab(
+                    self.shell,
+                    "话题",
+                    || false,
+                    move || self.active(Item::Topics),
+                    move || self.activate(Item::Topics),
+                )
+                .test_id("search-topics")
             }))
             .child(when(
                 move || current.get() == Tab::History && self.history.with(|v| !v.is_empty()),
@@ -287,95 +267,29 @@ impl Search {
     pub(super) fn word_list(self) -> impl IntoElement {
         let ctx = self.shell.ui_ctx;
         let current = self.words.tab;
-        let recent = move || current.get() == Tab::History;
-        list(
+        ui_nsh_widgets::search::word_list(
+            ctx,
+            self.list,
+            move || current.get().group(),
             move || self.rows(current.get()).with(Vec::len),
-            move |at| {
-                let term = move || list_item(self.rows(current.get()), at).unwrap_or_default();
-                let focused = move || self.active(Item::Row(at.index()));
-                let row_btn = focus_chrome(
-                    view()
-                        .flex_row()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .items_center()
-                        .gap(px(tokens::space::MD))
-                        .px(px(tokens::space::MD))
-                        .role(AccessibilityRole::Button)
-                        .bind_test_id(move || format!("search-word-{}", at.index()))
-                        .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
-                        .label(term)
-                        .on_press(move || {
-                            self.shell.note_touch_input();
-                            self.activate(Item::Row(at.index()));
-                        })
-                        .child(
-                            when(
-                                move || current.get() == Tab::Hot,
-                                move || {
-                                    text(move || format!("{:02}", at.index() + 1))
-                                        .text_size(move || {
-                                            px(TypeScale::for_distance(ctx.get().distance).label)
-                                        })
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(move || {
-                                            rgb(if at.index() < 3 {
-                                                tokens::ACCENT
-                                            } else {
-                                                tokens::MUTED
-                                            })
-                                        })
-                                        .number_of_lines(1)
-                                },
-                            )
-                            .otherwise(move || {
-                                when(recent, || icon(HISTORY, 19., || rgb(tokens::MUTED)))
-                                    .otherwise(|| icon(SEARCH, 19., || rgb(tokens::MUTED)))
-                            }),
-                        )
-                        .child(
-                            text(term)
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(move || {
-                                    px(TypeScale::for_distance(ctx.get().distance).body)
-                                })
-                                .text_color(rgb(tokens::INK))
-                                .number_of_lines(1),
-                        ),
-                    ctx,
-                    focused,
-                    || false,
-                    tokens::radius::MD,
-                );
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(tokens::space::XS))
-                    .h(move || px(ControlScale::for_distance(ctx.get().distance).button))
-                    .child(row_btn)
-                    .child(when(recent, move || {
-                        icon_button(
-                            ctx,
-                            CLOSE,
-                            "移除搜索记录",
-                            move || self.active(Item::Delete(at.index())),
-                            || false,
-                            move || {
-                                self.shell.note_touch_input();
-                                self.activate(Item::Delete(at.index()));
-                            },
-                        )
-                    }))
+            |at| view().bind_test_id(move || format!("search-word-{}", at.index())),
+            move |at| list_item(self.rows(current.get()), at).unwrap_or_default(),
+            move |i, delete| {
+                self.active(if delete {
+                    Item::Delete(i)
+                } else {
+                    Item::Row(i)
+                })
             },
+            move |i, delete| {
+                self.shell.note_touch_input();
+                self.activate(if delete {
+                    Item::Delete(i)
+                } else {
+                    Item::Row(i)
+                });
+            },
+            move || self.shell.note_touch_input(),
         )
-        .test_id("search-words")
-        .keyboard_taps(KeyboardTaps::Handled)
-        .element_ref(&self.list)
-        .flex_1()
-        .content_padding_y(px(tokens::space::XS))
-        .estimated_item_size(move || px(ControlScale::for_distance(ctx.get().distance).button))
-        .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
     }
 }

@@ -4,6 +4,7 @@
 //! a single reactive [`UiContext`] derived from device kind, active input mode,
 //! safe viewport dimensions, and host `smallest_width_dp`.
 
+use mobile_client::preferences::SidebarWidths;
 use nsh_core::prelude::*;
 use ui_model::{grid::CardDensity, navigation::NavigationLayout};
 
@@ -167,7 +168,12 @@ impl WindowClass {
     }
 }
 
-/// High-level product experience shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UiFamily {
+    Phone,
+    LargeScreen,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Experience {
     Tv,
@@ -246,6 +252,39 @@ pub struct UiContext {
     pub viewport: Size<Points>,
     pub safe_area: Inset,
     pub smallest_width_dp: Option<f32>,
+    pub sidebars: SidebarWidths,
+}
+
+impl ui_nsh_widgets::tokens::ControlContext for UiContext {
+    fn controls(self) -> ui_nsh_widgets::tokens::ControlStyle {
+        use ui_nsh_widgets::tokens::{ControlLayout, ControlStyle};
+        let layout = match self.experience {
+            Experience::Phone => ControlLayout::Phone,
+            Experience::Tablet => ControlLayout::Desktop,
+            Experience::Tv => ControlLayout::Tv,
+        };
+        ControlStyle {
+            layout,
+            radii: Default::default(),
+            typography: crate::tokens::TypeScale::for_distance(self.distance),
+            scale: crate::tokens::ControlScale::for_distance(self.distance),
+            focus_visible: self.shows_focus_ring(),
+            safe_width: self.safe_width(),
+            sheet_row_height: self.sheet_row_height(),
+        }
+    }
+
+    fn tabs(self) -> ui_nsh_widgets::tabs::TabStyle {
+        use ui_nsh_widgets::tabs::TabStyle;
+        TabStyle {
+            fit_touch_tabs: self.detail_two_pane(),
+            ..TabStyle::new(self.controls())
+        }
+    }
+
+    fn tab_min_width(self, label: &str) -> f32 {
+        ui_model::design::toolbar_tab_width(label) * self.rail_scale()
+    }
 }
 
 impl UiContext {
@@ -263,11 +302,13 @@ impl UiContext {
         let window = WindowClass::classify(safe_w, safe_h, sw);
         let experience = if device.is_tv() {
             Experience::Tv
+        } else if sw.map_or(
+            matches!(window, WindowClass::Expanded | WindowClass::Medium),
+            |v| v >= 600.,
+        ) {
+            Experience::Tablet
         } else {
-            match window {
-                WindowClass::Expanded | WindowClass::Medium => Experience::Tablet,
-                WindowClass::Compact | WindowClass::ShortWide => Experience::Phone,
-            }
+            Experience::Phone
         };
         let distance = match experience {
             Experience::Tv => ViewingDistance::TenFoot,
@@ -283,6 +324,7 @@ impl UiContext {
             viewport,
             safe_area,
             smallest_width_dp: sw,
+            sidebars: Default::default(),
         }
     }
 
@@ -302,6 +344,13 @@ impl UiContext {
 
     pub const fn is_tablet(&self) -> bool {
         matches!(self.experience, Experience::Tablet)
+    }
+
+    pub const fn family(&self) -> UiFamily {
+        match self.experience {
+            Experience::Phone => UiFamily::Phone,
+            Experience::Tablet | Experience::Tv => UiFamily::LargeScreen,
+        }
     }
 
     pub const fn is_phone(&self) -> bool {
@@ -361,6 +410,20 @@ impl UiContext {
         }
     }
 
+    pub fn playback_hud_insets(&self) -> Inset {
+        if self.is_tv() {
+            return self.fullscreen_hud_insets();
+        }
+        let safe = self.safe_area;
+        let vertical = if self.is_tablet() { 16. } else { 10. };
+        Inset::new(
+            safe.top + vertical,
+            safe.right + 18.,
+            safe.bottom + vertical,
+            safe.left + 18.,
+        )
+    }
+
     pub fn content_width(&self) -> f32 {
         let pad = self.overscan_padding();
         (self.viewport.width.0 - pad.horizontal()).max(1.)
@@ -378,10 +441,27 @@ impl UiContext {
         !self.uses_side_rail(pref, primary_count)
     }
 
-    /// Width of the left navigation rail (in dp) when [`Self::uses_side_rail`] is true.
-    /// Sleek icon-only rail matching Bilibili HD / PiliPlus HD ergonomics.
-    pub const fn rail_width(&self) -> f32 {
-        self.metrics().rail_width
+    pub(crate) fn rail_scale(&self) -> f32 {
+        if self.is_tv() { 1.2 } else { 1. }
+    }
+
+    pub(crate) fn rail_limit(&self) -> f32 {
+        (self.content_width() * 0.2 / self.rail_scale())
+            .floor()
+            .min(f32::from(SidebarWidths::RAIL_MAX))
+    }
+
+    pub fn rail_width(&self) -> f32 {
+        let base = self.metrics().rail_width;
+        if !self.is_phone()
+            && let Some(width) = self.sidebars.navigation
+            && self.rail_limit() >= f32::from(SidebarWidths::RAIL_MIN)
+        {
+            return (f32::from(width).min(self.rail_limit()) * self.rail_scale())
+                .round()
+                .max(base);
+        }
+        base
     }
 
     /// Height of the bottom navigation bar (in dp) when [`Self::uses_bottom_nav`] is true.
@@ -389,53 +469,23 @@ impl UiContext {
         58.
     }
 
-    /// Whether rail items render labels beneath their icons.
-    /// Always `false` across all platforms — slim icon-only left rail maximizes canvas.
-    pub const fn shows_rail_labels(&self) -> bool {
-        false
-    }
-
-    /// Whether the top bar renders the sleek Bilibili HD / PiliPlus HD Search Pill.
-    /// `true` on Tablet (Landscape, Portrait, Split-Screen) and Phone Portrait;
-    /// `false` on TV and ShortWide Phone (where Search lives in the left rail).
-    pub const fn uses_top_search_pill(&self) -> bool {
-        !self.is_tv() && !matches!(self.window, WindowClass::ShortWide)
-    }
-
-    /// Whether the left navigation rail includes the Search destination.
-    /// `true` on TV and ShortWide Phone; `false` on Tablet HD so Search lives once
-    /// in the top-right Search Pill with zero duplication.
-    pub const fn rail_includes_search(&self) -> bool {
-        self.is_tv() || matches!(self.window, WindowClass::ShortWide)
-    }
-
-    /// Maximum visible primary slots in the bottom bar before spilling into `"更多"`.
-    /// Capped at 5 (`4 direct + 更多`) across ALL bottom-nav form factors (Phone AND
-    /// Medium / Split-Screen Tablet) to keep the bar airy and uncrowded.
-    pub const fn max_bottom_nav_slots(&self) -> usize {
-        5
-    }
-
-    /// Whether the bottom navigation bar includes the Search destination.
-    /// Excluded whenever bottom navigation is used so Search lives cleanly once
-    /// in the top-right header (`🔍`), freeing a slot for real content tabs.
-    pub const fn bottom_nav_includes_search(&self) -> bool {
-        false
-    }
-
-    /// Whether the bottom bar needs a `"更多"` overflow trigger (`4 primary + 更多`).
-    pub const fn bottom_nav_overflows(&self, primary_count: usize) -> bool {
-        primary_count > self.max_bottom_nav_slots()
-    }
-
-    /// Number of directly visible primary items when the bottom bar overflows.
-    pub const fn bottom_nav_direct_slots(&self, primary_count: usize) -> usize {
-        let max = self.max_bottom_nav_slots();
-        if primary_count > max {
-            max.saturating_sub(1)
+    pub(crate) fn rail_label_reveal(&self) -> f32 {
+        if self.is_tablet() {
+            let base = self.metrics().rail_width;
+            ((self.rail_width() - base) / (f32::from(SidebarWidths::RAIL_MIN) - base)).clamp(0., 1.)
+        } else if self.shows_rail_labels() {
+            1.
         } else {
-            primary_count
+            0.
         }
+    }
+
+    pub fn shows_rail_labels(&self) -> bool {
+        self.rail_width() > self.metrics().rail_width
+            && self
+                .sidebars
+                .navigation
+                .is_some_and(|width| width >= SidebarWidths::RAIL_MIN)
     }
 
     /// Height of the browse top tab bar (in dp).
@@ -443,16 +493,8 @@ impl UiContext {
         self.metrics().bar_height
     }
 
-    /// Top chrome stays spotless without a redundant Refresh icon across all platforms;
-    /// pull-to-refresh and remote refresh remain available.
     pub const fn shows_top_bar_refresh(&self) -> bool {
-        false
-    }
-
-    /// Search lives in the top-right bar whenever it is not in the left rail
-    /// (Tablet HD Search Pill & Phone Portrait header), ensuring zero duplication.
-    pub const fn shows_top_bar_search(&self, search_in_rail: bool) -> bool {
-        !search_in_rail
+        matches!(self.family(), UiFamily::LargeScreen)
     }
 
     // ---- Browse grid & card queries ----
@@ -477,7 +519,7 @@ impl UiContext {
         let scale = f32::from(density.width_percent()) / 100.;
         let grid = self.grid(portrait_cover, usable);
         let preferred = grid.card_width * scale;
-        let raw = ((usable + spacing) / (preferred + spacing)).floor() as usize;
+        let raw = usize::from(ui_model::design::grid_columns(usable, preferred, spacing));
         raw.clamp(grid.min_columns, grid.max_columns)
     }
 
@@ -496,42 +538,108 @@ impl UiContext {
 
     /// Two-pane Detail layout requires [`WindowClass::Expanded`] (`width >= 840 && height >= 480`),
     /// preventing cramped two-pane layouts in portrait tablet split-screen (e.g. 800x600).
-    pub const fn detail_two_pane(&self) -> bool {
-        matches!(self.window, WindowClass::Expanded)
+    pub(crate) fn workspace_width(&self) -> f32 {
+        (self.content_width() - self.rail_width()).max(1.)
     }
 
-    /// Stacked Detail layouts (Phone Portrait, ShortWide, Split-Screen, and Portrait Tablet)
-    /// embed video info inside the `简介` tab directly below the player (`简介 | 选集 | 评论 | 笔记`),
-    /// matching Official Bilibili App & PiliPlus so `评论` gets 100% vertical height below the player.
-    pub const fn detail_embeds_info_in_overview(&self) -> bool {
-        !self.detail_two_pane()
+    pub(crate) fn comment_width(&self) -> f32 {
+        ui_model::design::COMMENT_WIDTH * self.rail_scale()
     }
 
-    /// Detail omits the redundant top header across TV, Tablet, and Phone so video
-    /// titles never print twice (TV uses physical Back + left column; Tablet & Phone
-    /// use the floating Back pill on the video scrim).
-    pub const fn detail_shows_top_header(&self) -> bool {
-        false
+    pub fn detail_two_pane(&self) -> bool {
+        self.expanded()
+            && self.detail_content_width()
+                >= self.stage_minimum() + self.sidebar_minimum() + self.detail_gap()
     }
 
-    /// Width share of the left player/info column in two-pane Detail.
-    /// TV gives 42% to the right pane (`0.58` left) so right-pane tabs never clip.
-    pub const fn detail_left_pane_ratio(&self) -> f32 {
-        if self.is_tv() { 0.58 } else { 0.62 }
+    pub(crate) fn expanded(&self) -> bool {
+        !self.is_phone() && self.window == WindowClass::Expanded
     }
 
-    /// Right tab pane width in two-pane Detail, clamped to a comfortable reading width.
-    pub fn detail_right_pane_width(&self, total_width: f32) -> f32 {
-        let ideal = total_width * (1. - self.detail_left_pane_ratio());
-        ideal.clamp(340., 440.).min(total_width * 0.48)
-    }
-
-    /// Portrait/split-screen tablet renders Related videos in 2 columns when width >= 640dp.
-    pub fn detail_related_columns(&self, pane_width: f32) -> usize {
-        if !self.detail_two_pane() && pane_width >= 640. {
-            2
+    fn stage_minimum(&self) -> f32 {
+        if self.is_tv() {
+            400.
         } else {
-            1
+            ui_model::design::VIDEO_STAGE_MIN
+        }
+    }
+
+    fn sidebar_minimum(&self) -> f32 {
+        if self.is_tv() {
+            312.
+        } else {
+            ui_model::design::PLAYER_SIDEBAR_MIN
+        }
+    }
+
+    pub(crate) fn detail_inset(&self) -> f32 {
+        use ui_model::design;
+        if self.is_tv() {
+            return 0.;
+        }
+        let room = self.workspace_width()
+            - self.stage_minimum()
+            - self.sidebar_minimum()
+            - self.detail_gap();
+        (room * 0.5).clamp(design::ITEM_GAP, design::PAGE_INSET)
+    }
+
+    pub(crate) fn detail_content_width(&self) -> f32 {
+        self.content_width() - self.rail_width() - 2. * self.detail_inset()
+    }
+
+    pub(crate) fn detail_vertical_inset(&self) -> f32 {
+        self.detail_inset().min(ui_model::design::ITEM_GAP)
+    }
+
+    pub(crate) fn detail_content_height(&self) -> f32 {
+        self.content_height() - self.top_bar_height() - 1. - 2. * self.detail_vertical_inset()
+    }
+
+    pub(crate) fn detail_limits(&self, content: f32) -> (f32, f32) {
+        use ui_model::design;
+        let min = self.sidebar_minimum();
+        let max = design::player_sidebar_limit(content, self.detail_gap(), self.stage_minimum());
+        let max = if self.is_tv() {
+            max.min(content * 0.48)
+        } else {
+            max
+        };
+        (min, max.max(min).floor())
+    }
+
+    pub(crate) fn inline_stage_height_limit(&self) -> f32 {
+        let room = self.detail_content_height();
+        if self.is_tv() {
+            return (room - 138.).max(room * 0.45);
+        }
+        let height = room + 2. * self.detail_vertical_inset();
+        let toolbar_limit = (room - 160.).max(room * 0.45);
+        toolbar_limit.min(height * ui_model::design::INLINE_STAGE_HEIGHT_SHARE)
+    }
+
+    pub fn detail_right_pane_width(&self, content: f32) -> f32 {
+        let (min, max) = self.detail_limits(content);
+        let width = self.sidebars.detail.map(f32::from).unwrap_or_else(|| {
+            if self.is_tv() {
+                ((content + self.rail_width()) * 0.35).min(464.)
+            } else {
+                (content * 0.30)
+                    .clamp(300., 380.)
+                    .max(ui_model::design::player_sidebar_width(
+                        content,
+                        self.inline_stage_height_limit() * media_core::playback::ASPECT_RATIO,
+                    ))
+            }
+        });
+        width.clamp(min, max)
+    }
+
+    pub const fn detail_gap(&self) -> f32 {
+        if self.is_tv() {
+            ui_model::design::ITEM_GAP
+        } else {
+            ui_model::design::PAGE_INSET
         }
     }
 
@@ -548,17 +656,41 @@ impl UiContext {
 
     /// Whether the inline/fullscreen HUD has room for +/-15s skip buttons.
     pub fn player_shows_skip_buttons(&self, stage_width: f32) -> bool {
-        !self.is_phone() && stage_width >= 560.
+        !self.is_phone() && stage_width >= 680.
+    }
+
+    pub(crate) fn playback_panel_insets(&self) -> Inset {
+        if self.is_phone() {
+            return Inset::ZERO;
+        }
+        let w = self.viewport.width.0;
+        let h = self.viewport.height.0;
+        if self.is_tablet() && !self.expanded() {
+            let video = (w * 9. / 16.).clamp(h * (1. - self.sheet_max_height_ratio()), h * 0.52);
+            Inset::new(0., 0., h - video, 0.)
+        } else {
+            let preferred = self
+                .sidebars
+                .fullscreen
+                .map(f32::from)
+                .unwrap_or_else(|| self.sheet_drawer_width());
+            let width = (preferred + self.overscan_padding().right).min(w * 0.48);
+            Inset::new(0., width, 0., 0.)
+        }
+    }
+
+    pub(crate) fn drawer_related_columns(&self) -> usize {
+        if self.is_tablet() && self.playback_panel_insets().bottom - self.safe_area.bottom >= 400. {
+            if self.safe_width() >= 640. { 2 } else { 1 }
+        } else {
+            1
+        }
     }
 
     // ---- Sheet, Search & Settings queries ----
 
-    /// Bottom Sheet on portrait Phone & Medium Tablet; Right Drawer on TV, Expanded Tablet & Landscape Phone.
     pub const fn prefers_bottom_sheet(&self) -> bool {
-        matches!(
-            (self.experience, self.window),
-            (Experience::Phone, WindowClass::Compact) | (Experience::Tablet, WindowClass::Medium)
-        )
+        matches!(self.family(), UiFamily::Phone) && !matches!(self.window, WindowClass::ShortWide)
     }
 
     /// Preferred width of a Right Drawer sheet (in dp).
@@ -578,15 +710,6 @@ impl UiContext {
         self.metrics().sheet_row_height
     }
 
-    /// Categorized two-pane Settings on TV and Expanded Tablet; grouped list on Phone & Medium Tablet.
-    pub const fn settings_two_pane(&self) -> bool {
-        self.is_tv()
-            || matches!(
-                (self.experience, self.window),
-                (Experience::Tablet, WindowClass::Expanded)
-            )
-    }
-
     /// Never auto-focus the search input on full-screen native keyboard hosts (Apple TV),
     /// keeping Search History and Hot Search visible until the user explicitly activates input.
     pub const fn search_auto_focus(&self, fullscreen_input: bool) -> bool {
@@ -601,6 +724,17 @@ pub fn reactive_context(
     keyboard_active: Signal<bool>,
     smallest_width_dp: Option<f32>,
 ) -> Memo<UiContext> {
+    let smallest_width_dp = smallest_width_dp
+        .filter(|s| s.is_finite() && *s > 0.)
+        .or_else(|| {
+            let initial = untracked(window);
+            match WindowClass::classify(initial.width.0, initial.height.0, None) {
+                WindowClass::Expanded | WindowClass::Medium => Some(initial.width.0),
+                WindowClass::ShortWide | WindowClass::Compact => {
+                    Some(initial.width.0.min(initial.height.0))
+                }
+            }
+        });
     computed(move || {
         let input = device.input_mode(keyboard_active.get());
         let viewport = window();
@@ -659,23 +793,14 @@ mod tests {
         assert!(!c.uses_bottom_nav(NavigationLayout::Bottom, 8));
         assert_eq!(c.rail_width(), 68.);
         assert!(!c.shows_rail_labels());
-        assert!(!c.uses_top_search_pill());
-        assert!(c.rail_includes_search());
         assert!(!c.card_shows_overflow_button());
         assert!(c.detail_two_pane());
-        assert!(!c.detail_embeds_info_in_overview());
-        assert!(!c.detail_shows_top_header());
-        assert_eq!(c.detail_left_pane_ratio(), 0.58);
+        assert!((c.detail_right_pane_width(844.) - 319.2).abs() < 0.01);
         assert!(c.player_starts_fullscreen());
         assert!(!c.prefers_bottom_sheet());
         assert_eq!(c.sheet_drawer_width(), 380.);
-        assert!(c.settings_two_pane());
-        assert!(!c.shows_top_bar_search(true));
-        assert!(c.shows_top_bar_search(false));
-        assert!(!c.shows_top_bar_refresh());
+        assert!(c.shows_top_bar_refresh());
         assert!(!c.card_shows_views_badge(320.));
-        assert!(!c.bottom_nav_includes_search());
-        assert_eq!(c.max_bottom_nav_slots(), 5);
     }
 
     #[test]
@@ -707,15 +832,9 @@ mod tests {
         assert!(!c.card_shows_views_badge(400.));
         assert_eq!(c.rail_width(), 68.);
         assert!(!c.shows_rail_labels());
-        assert!(!c.uses_top_search_pill());
-        assert!(c.rail_includes_search());
         assert!(c.detail_two_pane());
-        assert!(!c.detail_embeds_info_in_overview());
-        assert!(!c.detail_shows_top_header());
-        assert_eq!(c.detail_left_pane_ratio(), 0.58);
-        assert!(!c.shows_top_bar_refresh());
-        assert!(!c.shows_top_bar_search(true));
-        assert!(c.settings_two_pane());
+        assert!((c.detail_right_pane_width(844.) - 319.2).abs() < 0.01);
+        assert!(c.shows_top_bar_refresh());
     }
 
     #[test]
@@ -729,31 +848,23 @@ mod tests {
             Some(800.),
         );
         assert_eq!(c.experience, Experience::Tablet);
+        assert_eq!(c.playback_hud_insets(), Inset::new(40., 18., 40., 18.));
         assert_eq!(c.window, WindowClass::Expanded);
         assert_eq!(c.distance, ViewingDistance::ArmsLength);
         assert!(c.is_tablet());
         assert!(!c.shows_focus_ring());
         assert!(c.touch_gestures_enabled());
         assert!(c.uses_side_rail(NavigationLayout::Sidebar, 7));
-        assert!(c.uses_bottom_nav(NavigationLayout::Bottom, 7));
+        assert!(!c.uses_bottom_nav(NavigationLayout::Bottom, 7));
         assert_eq!(c.rail_width(), 56.);
         assert!(!c.shows_rail_labels());
-        assert!(c.uses_top_search_pill());
-        assert!(!c.rail_includes_search());
         assert!(c.detail_two_pane());
-        assert!(!c.detail_embeds_info_in_overview());
-        assert!(!c.detail_shows_top_header());
-        assert_eq!(c.detail_left_pane_ratio(), 0.62);
+        assert_eq!(c.detail_right_pane_width(1176.).round(), 353.);
         assert!(!c.prefers_bottom_sheet());
         assert_eq!(c.sheet_drawer_width(), 340.);
-        assert!(c.settings_two_pane());
         assert!(c.card_shows_overflow_button());
         assert!(!c.card_shows_views_badge(282.));
-        assert!(!c.shows_top_bar_refresh());
-        assert!(!c.shows_top_bar_search(true));
-        assert!(c.shows_top_bar_search(false));
-        assert_eq!(c.max_bottom_nav_slots(), 5);
-        assert!(!c.bottom_nav_includes_search());
+        assert!(c.shows_top_bar_refresh());
         assert!(!c.player_starts_fullscreen());
         assert!(!c.auto_landscape_fullscreen(true, 16. / 9.));
         // Editorial 4-column grid on Landscape Tablet (~282dp cards on 1172dp usable width).
@@ -775,17 +886,12 @@ mod tests {
         assert_eq!(c.window, WindowClass::Medium);
         assert_eq!(c.distance, ViewingDistance::ArmsLength);
         assert!(!c.detail_two_pane());
-        assert!(c.detail_embeds_info_in_overview());
         assert_eq!(c.rail_width(), 56.);
         assert!(!c.shows_rail_labels());
-        assert!(c.uses_top_search_pill());
-        assert!(!c.rail_includes_search());
-        assert_eq!(c.detail_related_columns(800.), 2);
-        assert!(c.prefers_bottom_sheet());
-        assert!(!c.settings_two_pane());
+        assert!(!c.prefers_bottom_sheet());
         // Sidebar preference honored on portrait tablet when width >= 680dp.
         assert!(c.uses_side_rail(NavigationLayout::Sidebar, 7));
-        assert!(c.uses_bottom_nav(NavigationLayout::Bottom, 7));
+        assert!(!c.uses_bottom_nav(NavigationLayout::Bottom, 7));
         assert_eq!(c.grid_columns(768., false, CardDensity::Standard), 3);
     }
 
@@ -803,15 +909,9 @@ mod tests {
         assert_eq!(split_a.experience, Experience::Tablet);
         assert_eq!(split_a.window, WindowClass::Medium);
         assert!(!split_a.detail_two_pane());
-        assert!(split_a.detail_embeds_info_in_overview());
         assert!(!split_a.shows_rail_labels());
-        assert!(split_a.uses_top_search_pill());
-        assert!(!split_a.rail_includes_search());
-        assert!(split_a.prefers_bottom_sheet());
-        assert_eq!(split_a.detail_related_columns(800.), 2);
+        assert!(!split_a.prefers_bottom_sheet());
 
-        // 640x744 landscape split-screen stays Medium Tablet, uses 5-slot bottom nav (< 680dp),
-        // excludes Search from bottom bar (shows it in top bar), and keeps covers universally clean.
         let split_b = ctx(
             DeviceKind::Handheld,
             InputMode::Touch,
@@ -823,17 +923,8 @@ mod tests {
         assert_eq!(split_b.experience, Experience::Tablet);
         assert_eq!(split_b.window, WindowClass::Medium);
         assert!(!split_b.detail_two_pane());
-        assert!(split_b.detail_embeds_info_in_overview());
-        assert!(split_b.uses_top_search_pill());
-        assert!(!split_b.rail_includes_search());
-        assert!(!split_b.detail_shows_top_header());
-        assert!(split_b.uses_bottom_nav(NavigationLayout::Sidebar, 7));
-        assert_eq!(split_b.max_bottom_nav_slots(), 5);
-        assert!(split_b.bottom_nav_overflows(7));
-        assert_eq!(split_b.bottom_nav_direct_slots(7), 4);
-        assert!(!split_b.bottom_nav_includes_search());
-        assert!(split_b.shows_top_bar_search(false));
-        assert!(!split_b.shows_top_bar_refresh());
+        assert!(split_b.uses_side_rail(NavigationLayout::Sidebar, 7));
+        assert!(split_b.shows_top_bar_refresh());
         assert!(!split_b.card_shows_views_badge(194.));
         assert!(!split_b.card_shows_views_badge(320.));
     }
@@ -853,7 +944,7 @@ mod tests {
         assert_eq!(ime.window, WindowClass::Medium);
         assert_eq!(ime.experience, Experience::Tablet);
         assert_eq!(ime.distance, ViewingDistance::ArmsLength);
-        assert!(ime.prefers_bottom_sheet());
+        assert!(!ime.prefers_bottom_sheet());
         assert!(!ime.detail_two_pane());
 
         // Even Landscape Tablet + IME (1280x420, sw=800) stays Tablet(Medium), never Phone!
@@ -867,6 +958,28 @@ mod tests {
         );
         assert_eq!(land_ime.window, WindowClass::Medium);
         assert_eq!(land_ime.experience, Experience::Tablet);
+    }
+
+    #[test]
+    fn same_window_keeps_distinct_device_families() {
+        for (w, h) in [(640., 360.), (412., 915.), (960., 540.)] {
+            let context = |sw| {
+                ctx(
+                    DeviceKind::Handheld,
+                    InputMode::Touch,
+                    w,
+                    h,
+                    Inset::ZERO,
+                    Some(sw),
+                )
+            };
+            assert_eq!(context(412.).family(), UiFamily::Phone);
+            assert!(!context(412.).detail_two_pane());
+            let tablet = context(800.);
+            assert_eq!(tablet.family(), UiFamily::LargeScreen);
+            assert_eq!(tablet.distance, ViewingDistance::ArmsLength);
+            assert!(tablet.uses_side_rail(NavigationLayout::Bottom, 7));
+        }
     }
 
     #[test]
@@ -886,20 +999,9 @@ mod tests {
         assert!(!c.shows_focus_ring());
         assert!(c.touch_gestures_enabled());
         assert!(c.uses_bottom_nav(NavigationLayout::Sidebar, 8));
-        assert_eq!(c.max_bottom_nav_slots(), 5);
-        assert!(c.bottom_nav_overflows(8));
-        assert_eq!(c.bottom_nav_direct_slots(8), 4);
-        assert!(!c.bottom_nav_overflows(5));
-        assert_eq!(c.bottom_nav_direct_slots(5), 5);
         assert!(!c.detail_two_pane());
-        assert!(c.detail_embeds_info_in_overview());
-        assert!(!c.detail_shows_top_header());
         assert!(c.prefers_bottom_sheet());
         assert!(!c.shows_top_bar_refresh());
-        assert!(c.uses_top_search_pill());
-        assert!(!c.rail_includes_search());
-        assert!(c.shows_top_bar_search(false));
-        assert!(!c.shows_top_bar_search(true));
         assert!(c.auto_landscape_fullscreen(true, 16. / 9.));
         assert!(!c.auto_landscape_fullscreen(true, 9. / 16.));
         assert!(!c.auto_landscape_fullscreen(false, 16. / 9.));
@@ -917,6 +1019,7 @@ mod tests {
             Some(412.),
         );
         assert_eq!(c.experience, Experience::Phone);
+        assert_eq!(c.playback_hud_insets(), Inset::new(10., 54., 26., 54.));
         assert_eq!(c.window, WindowClass::ShortWide);
         assert_eq!(c.distance, ViewingDistance::Handheld);
         assert!(c.is_phone());
@@ -924,17 +1027,11 @@ mod tests {
         assert!(c.uses_side_rail(NavigationLayout::Bottom, 8));
         assert_eq!(c.rail_width(), 52.);
         assert!(!c.shows_rail_labels());
-        assert!(!c.uses_top_search_pill());
-        assert!(c.rail_includes_search());
         assert_eq!(c.top_bar_height(), 44.);
-        assert!(!c.shows_top_bar_search(true));
-        assert!(c.shows_top_bar_search(false));
         // Landscape phone uses right drawer rather than tall bottom sheet.
         assert!(!c.prefers_bottom_sheet());
         assert_eq!(c.sheet_drawer_width(), 320.);
         assert!(!c.detail_two_pane());
-        assert!(c.detail_embeds_info_in_overview());
-        assert!(!c.detail_shows_top_header());
         assert!(!c.shows_top_bar_refresh());
         assert!(!c.card_shows_views_badge(400.));
         assert_eq!(c.grid_columns(767., false, CardDensity::Standard), 3);
@@ -1009,6 +1106,36 @@ mod tests {
             DeviceKind::from_platform(None, false, false, false),
             DeviceKind::Handheld
         );
+    }
+
+    #[test]
+    fn fullscreen_browsing_reserves_video_space_on_large_screens() {
+        for device in [DeviceKind::AndroidTv, DeviceKind::AppleTv] {
+            let tv = ctx(
+                device,
+                device.default_input(),
+                960.,
+                540.,
+                Inset::ZERO,
+                None,
+            );
+            assert_eq!(tv.playback_panel_insets(), Inset::new(0., 404., 0., 0.));
+        }
+        let tablet = |width, height| {
+            ctx(
+                DeviceKind::Handheld,
+                InputMode::Touch,
+                width,
+                height,
+                Inset::ZERO,
+                Some(800.),
+            )
+            .playback_panel_insets()
+        };
+        assert_eq!(tablet(1280., 800.), Inset::new(0., 340., 0., 0.));
+        assert_eq!(tablet(800., 1280.), Inset::new(0., 0., 830., 0.));
+        assert_eq!(tablet(800., 600.).bottom, 288.);
+        assert!(tablet(412., 915.).bottom > 0.);
     }
 
     #[test]

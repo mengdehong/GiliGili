@@ -1,10 +1,16 @@
-use std::num::{NonZeroU32, NonZeroU64};
+use std::{
+    collections::HashSet,
+    num::{NonZeroU32, NonZeroU64},
+    sync::Arc,
+};
+use ui_model::comments::{DEFAULT_FOLD_DEPTH, ReplyRow, ThreadMode, reply_rows};
 
 use app_core::{
     Application, RequestError, VideoDetail,
     accounts::{Identity, Purpose},
     comments::{Comment, Replies, ReplyWindow, Sort, Subject, SubjectKind},
-    links::CommentAnchor,
+    history::{SentComment, sent_comment_anchors},
+    links::{CommentAnchor, VideoId, VideoLink},
 };
 
 /// Topic owns both the subject and the account purpose. A page opened
@@ -14,6 +20,116 @@ pub struct Topic {
     subject: Subject,
     purpose: Purpose,
     expected: Option<Identity>,
+    owner: Option<NonZeroU64>,
+}
+
+#[derive(Clone)]
+pub enum Cursor {
+    Feed { sort: Sort, offset: Option<String> },
+    Mine { roots: Arc<[NonZeroU64]>, at: usize },
+}
+
+pub struct DiscussionPage {
+    pub items: Vec<Comment>,
+    pub next: Option<Cursor>,
+    pub total: Option<u64>,
+    pub located: Option<bool>,
+    pub sent: Vec<CommentAnchor>,
+    pub unavailable: bool,
+}
+
+#[derive(Clone)]
+pub struct Display {
+    pub prefs: app_core::comments::Preferences,
+    pub description: Option<Arc<str>>,
+}
+
+impl Display {
+    fn allowed(&self, row: &Comment, blocked: &app_core::history::BlockedCreators) -> bool {
+        self.prefs.allows(row, self.description.as_deref(), |id| {
+            blocked.contains_key(&id)
+        })
+    }
+
+    fn prepare(&self, row: &mut Comment) {
+        if !self.prefs.show_ip_location {
+            row.ip_location = None
+        }
+        if !self.prefs.show_level {
+            row.author.level = None
+        }
+        row.author.vip &= self.prefs.show_vip;
+        row.author_liked &= self.prefs.show_author_liked;
+    }
+
+    fn filter(&self, rows: &mut Vec<Comment>, blocked: &app_core::history::BlockedCreators) {
+        rows.retain_mut(|row| {
+            if !self.allowed(row, blocked) {
+                return false;
+            }
+            self.prepare(row);
+            true
+        })
+    }
+
+    pub fn discussion(
+        &self,
+        app: &Application,
+        topic: Topic,
+        cursor: Cursor,
+        anchor: Option<CommentAnchor>,
+    ) -> Result<DiscussionPage, RequestError> {
+        let blocked = crate::creator::blocked(app)?;
+        let mut page = topic.discussion(app, cursor, anchor)?;
+        if page.located == Some(true)
+            && page
+                .items
+                .first()
+                .is_some_and(|row| !self.allowed(row, &blocked))
+        {
+            page.located = Some(false);
+        }
+        self.filter(&mut page.items, &blocked);
+        for _ in 0..2 {
+            if !page.items.is_empty() {
+                break;
+            }
+            let Some(cursor) = page.next.take() else {
+                break;
+            };
+            let mut more = topic.discussion(app, cursor, None)?;
+            self.filter(&mut more.items, &blocked);
+            page.items = more.items;
+            page.next = more.next;
+            page.unavailable |= more.unavailable;
+        }
+        Ok(page)
+    }
+
+    pub fn replies(
+        &self,
+        app: &Application,
+        topic: Topic,
+        root: NonZeroU64,
+        page: NonZeroU32,
+        target: Option<NonZeroU64>,
+    ) -> Result<Batch, RequestError> {
+        let blocked = crate::creator::blocked(app)?;
+        let mut batch = topic.replies(app, root, page, target)?;
+        for (_, data) in &mut batch.pages {
+            self.prepare(&mut data.root);
+            self.filter(&mut data.items, &blocked);
+        }
+        if let Location::Found(id) = batch.location
+            && !batch
+                .pages
+                .iter()
+                .any(|(_, r)| r.items.iter().any(|item| item.id == id))
+        {
+            batch.location = Location::Missing;
+        }
+        Ok(batch)
+    }
 }
 
 fn changed() -> RequestError {
@@ -29,7 +145,48 @@ impl Topic {
             },
             purpose: Purpose::Playback,
             expected: None,
+            owner: video.owner_id,
         })
+    }
+
+    pub fn phone_video(video: &VideoDetail) -> Option<Self> {
+        Some(Self {
+            purpose: Purpose::Main,
+            ..Self::video(video)?
+        })
+    }
+
+    pub fn owner(self) -> Option<NonZeroU64> {
+        self.owner
+    }
+
+    pub fn is_video(self) -> bool {
+        self.subject.kind == SubjectKind::Video
+    }
+
+    pub fn phone_interactions(self) -> bool {
+        self.purpose == Purpose::Main && self.is_video() && self.expected.is_none()
+    }
+
+    pub fn bind(self, app: &Application, identity: Option<Identity>) -> Result<Self, RequestError> {
+        if !self.is_video() || self.expected.is_some() {
+            return Ok(self);
+        }
+        let reader = match identity {
+            Some(id) => id,
+            None => app
+                .playback_account_for(self.purpose)?
+                .uid
+                .map_or(Identity::Guest, Identity::Saved),
+        };
+        Ok(Self {
+            expected: Some(reader),
+            ..self
+        })
+    }
+
+    pub fn expected(self) -> Option<Identity> {
+        self.expected
     }
 
     pub(crate) fn main(subject: Subject, identity: Identity) -> Self {
@@ -37,6 +194,7 @@ impl Topic {
             subject,
             purpose: Purpose::Main,
             expected: Some(identity),
+            owner: None,
         }
     }
 
@@ -53,6 +211,78 @@ impl Topic {
         let data = fetch(&account)?;
         app.verify_reader(self.purpose, identity)?;
         Ok(data)
+    }
+
+    fn video_url(self) -> url::Url {
+        VideoLink {
+            id: VideoId::Av(self.subject.oid),
+            part: None,
+            start: None,
+        }
+        .to_url()
+    }
+
+    fn sent(self, app: &Application) -> Vec<CommentAnchor> {
+        let Some(Identity::Saved(uid)) = self.expected else {
+            return Vec::new();
+        };
+        if !self.is_video() {
+            return Vec::new();
+        }
+        match app
+            .history()
+            .and_then(|store| store.sent_comment_links(uid).map_err(|e| e.to_string()))
+        {
+            Ok(links) => sent_comment_anchors(&links, self.subject, &self.video_url()),
+            Err(_) => {
+                log::warn!("cannot read sent comment links");
+                Vec::new()
+            }
+        }
+    }
+
+    pub fn discussion(
+        self,
+        app: &Application,
+        cursor: Cursor,
+        anchor: Option<CommentAnchor>,
+    ) -> Result<DiscussionPage, RequestError> {
+        match cursor {
+            Cursor::Feed { sort, offset } => {
+                let (page, located) = self.anchored(app, sort, offset.as_deref(), anchor)?;
+                let sent = if offset.is_none() {
+                    self.sent(app)
+                } else {
+                    Vec::new()
+                };
+                let next = page
+                    .next
+                    .filter(|s| !s.is_empty() && s.len() <= 8192 && Some(s) != offset.as_ref())
+                    .map(|s| Cursor::Feed {
+                        sort,
+                        offset: Some(s),
+                    });
+                Ok(DiscussionPage {
+                    items: page.items,
+                    next,
+                    total: page.total,
+                    located,
+                    sent,
+                    unavailable: false,
+                })
+            }
+            Cursor::Mine { roots, at } => {
+                if !self.is_video() || !matches!(self.expected, Some(Identity::Saved(_))) {
+                    return Err(RequestError::PermissionDenied);
+                }
+                self.read(app, |account| {
+                    sent_page(roots, at, |id| {
+                        app.comments()
+                            .comment_at(self.subject, id, account.cookie.as_ref())
+                    })
+                })
+            }
+        }
     }
 
     pub fn page(
@@ -108,7 +338,7 @@ impl Topic {
     }
 
     pub fn supports_timestamps(self) -> bool {
-        self.subject.kind == SubjectKind::Video
+        self.is_video()
     }
 
     pub fn replies(
@@ -126,6 +356,9 @@ impl Topic {
         })
     }
 }
+
+mod interaction;
+pub use interaction::{Change, Edit};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Location {
@@ -184,6 +417,39 @@ fn collect(
     }
 }
 
+fn sent_page(
+    roots: Arc<[NonZeroU64]>,
+    at: usize,
+    mut fetch: impl FnMut(NonZeroU64) -> Result<Comment, RequestError>,
+) -> Result<DiscussionPage, RequestError> {
+    let batch = roots
+        .get(at..)
+        .ok_or_else(|| RequestError::Unavailable("评论位置已失效".into()))?;
+    let mut items = Vec::new();
+    let mut end = at;
+    for &id in batch.iter().take(10) {
+        end += 1;
+        match fetch(id) {
+            Ok(row) => {
+                validate_anchor(CommentAnchor { id, root: Some(id) }, &row)?;
+                items.push(row);
+            }
+            Err(RequestError::Unavailable(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let unavailable = items.len() < end - at;
+    let next = (end < roots.len()).then_some(Cursor::Mine { roots, at: end });
+    Ok(DiscussionPage {
+        items,
+        next,
+        total: None,
+        located: None,
+        sent: Vec::new(),
+        unavailable,
+    })
+}
+
 fn validate_anchor(anchor: CommentAnchor, row: &Comment) -> Result<(), RequestError> {
     if row.id != anchor.id
         || anchor
@@ -213,6 +479,8 @@ fn validate(root: NonZeroU64, replies: &Replies) -> Result<(), RequestError> {
 
 pub struct Thread {
     window: ReplyWindow,
+    open: HashSet<NonZeroU64>,
+    ordered: bool,
 }
 
 impl Thread {
@@ -220,6 +488,8 @@ impl Thread {
         validate(replies.root.id, &replies)?;
         Ok(Self {
             window: ReplyWindow::new(page, replies),
+            open: HashSet::new(),
+            ordered: false,
         })
     }
 
@@ -229,7 +499,10 @@ impl Thread {
             return Err(RequestError::Unavailable("回复分页已变更，请重试。".into()));
         }
         let root = incoming.root.clone();
-        self.window.extend(page, incoming, false);
+        self.window.extend(page, incoming, self.ordered);
+        if !self.ordered {
+            self.open.retain(|id| self.window.contains(*id));
+        }
         self.window.replies.root = root;
         Ok(())
     }
@@ -243,10 +516,44 @@ impl Thread {
     pub fn next(&self) -> Option<NonZeroU32> {
         self.window.replies.next
     }
-    pub fn rows(&self, sort: Sort) -> Vec<Comment> {
-        let mut rows = self.window.replies.items.clone();
-        sort.sort_replies(&mut rows);
-        rows
+    pub fn items(&self) -> &[Comment] {
+        &self.window.replies.items
+    }
+    pub fn ordered(&mut self, ordered: bool) {
+        self.ordered = ordered;
+        if !ordered {
+            self.window.limit_to_first_window();
+            self.open.retain(|id| self.window.contains(*id));
+        }
+    }
+
+    pub fn is_open(&self, id: NonZeroU64) -> bool {
+        self.open.contains(&id)
+    }
+
+    pub fn toggle(&mut self, id: NonZeroU64) {
+        if !self.open.remove(&id) && self.window.contains(id) {
+            self.open.insert(id);
+        }
+    }
+
+    pub fn reveal(&mut self, id: NonZeroU64) {
+        let depth = usize::from(DEFAULT_FOLD_DEPTH);
+        let path = self.rows(Sort::New, ThreadMode::Context(id));
+        if depth > 0 && path.len() > depth {
+            self.open.insert(path[depth - 1].id);
+        }
+    }
+
+    pub fn rows(&self, sort: Sort, mode: ThreadMode) -> Vec<ReplyRow> {
+        reply_rows(
+            &self.window.replies,
+            sort,
+            mode,
+            usize::from(DEFAULT_FOLD_DEPTH),
+            &self.open,
+            |_| true,
+        )
     }
 }
 
@@ -256,10 +563,38 @@ mod tests {
     use app_core::comments::{Author, Vote};
     use std::collections::BTreeMap;
 
-    fn id(value: u64) -> NonZeroU64 {
+    #[test]
+    fn display_filters_comments_and_metadata_without_losing_the_remaining_rows() {
+        let display = Display {
+            prefs: app_core::comments::Preferences {
+                keywords: vec!["spam".to_owned()],
+                hide_commercial: true,
+                hide_description: true,
+                show_ip_location: false,
+                show_level: false,
+                show_vip: false,
+                show_author_liked: false,
+                ..Default::default()
+            },
+            description: Some("video".into()),
+        };
+        let mut rows = (1..=5).map(comment).collect::<Vec<_>>();
+        rows[0].commercial = true;
+        rows[1].message = "SPAM".into();
+        rows[2].message = " video ".into();
+        rows[3].author.id = Some(id(100));
+        rows[4].ip_location = Some("location".into());
+        rows[4].author.vip = true;
+        rows[4].author.level = Some(4);
+        rows[4].author_liked = true;
+        display.filter(&mut rows, &[(id(100), String::new())].into_iter().collect());
+        assert_eq!(rows, [comment(5)]);
+    }
+
+    pub(super) fn id(value: u64) -> NonZeroU64 {
         NonZeroU64::new(value).unwrap()
     }
-    fn comment(value: u64) -> Comment {
+    pub(super) fn comment(value: u64) -> Comment {
         Comment {
             id: id(value),
             root: (value != 1).then(|| id(1)),
@@ -285,6 +620,36 @@ mod tests {
             commercial: false,
         }
     }
+    #[test]
+    fn sent_pages_advance_past_unavailable_comments_and_reject_wrong_roots() {
+        let ids = (1..=11).map(id).collect::<Vec<_>>();
+        let fetch = |id: NonZeroU64| {
+            let mut row = comment(id.get());
+            row.root = None;
+            Ok(row)
+        };
+        let page = sent_page(ids.into(), 0, |root| {
+            if root == id(2) {
+                return Err(RequestError::Unavailable("不可见".into()));
+            }
+            fetch(root)
+        })
+        .unwrap();
+        assert!(page.unavailable);
+        assert_eq!(page.items.len(), 9);
+        let Some(Cursor::Mine { roots, at }) = page.next else {
+            panic!()
+        };
+        assert!(sent_page(roots.clone(), at, |_| Ok(comment(1))).is_err());
+        assert!(matches!(
+            sent_page(roots.clone(), at, |_| Err(RequestError::PermissionDenied)),
+            Err(RequestError::PermissionDenied)
+        ));
+        let last = sent_page(roots, at, fetch).unwrap();
+        assert_eq!(last.items[0].id, id(11));
+        assert!(!last.unavailable && last.next.is_none());
+    }
+
     #[test]
     fn anchor_must_match_requested_row_and_parent() {
         let child = CommentAnchor {
@@ -368,6 +733,60 @@ mod tests {
     }
 
     #[test]
+    fn time_order_keeps_older_replies_before_new_pages() {
+        let mut thread = Thread::new(NonZeroU32::MIN, page(1)).unwrap();
+        thread
+            .receive(NonZeroU32::new(2).unwrap(), page(2))
+            .unwrap();
+        let rows = thread.rows(Sort::New, ThreadMode::List);
+        assert_eq!(rows.first().unwrap().id, id(120));
+        assert_eq!(rows.last().unwrap().id, id(159));
+    }
+
+    #[test]
+    fn tree_folds_deep_replies_until_their_branch_is_opened() {
+        let mut data = page(1);
+        data.items.truncate(5);
+        for (i, item) in data.items.iter_mut().enumerate() {
+            item.parent = Some(if i == 0 { id(1) } else { id(item.id.get() - 1) });
+        }
+        let mut thread = Thread::new(NonZeroU32::MIN, data).unwrap();
+        let rows = thread.rows(Sort::New, ThreadMode::Tree);
+        assert_eq!(rows.len(), 3);
+        assert!(rows[2].branch);
+        thread.toggle(id(122));
+        assert_eq!(thread.rows(Sort::New, ThreadMode::Tree).len(), 5);
+        thread.toggle(id(122));
+        assert_eq!(thread.rows(Sort::New, ThreadMode::Tree).len(), 3);
+        thread.reveal(id(124));
+        assert!(thread.is_open(id(122)));
+        assert_eq!(thread.rows(Sort::New, ThreadMode::Tree)[4].id, id(124));
+    }
+
+    #[test]
+    fn ordered_replies_keep_ancestors_and_top_votes_across_window_edges() {
+        let mut thread = Thread::new(NonZeroU32::MIN, page(1)).unwrap();
+        for number in 2..=13 {
+            thread
+                .receive(NonZeroU32::new(number).unwrap(), page(number))
+                .unwrap();
+        }
+        thread.ordered(true);
+        let mut first = page(1);
+        first.items[0].likes = 10_000;
+        thread.receive(NonZeroU32::MIN, first).unwrap();
+        let mut last = page(14);
+        last.items[0].parent = Some(id(120));
+        thread.receive(NonZeroU32::new(14).unwrap(), last).unwrap();
+        assert_eq!(thread.rows(Sort::New, ThreadMode::Tree)[1].id, id(380));
+        assert_eq!(thread.rows(Sort::Hot, ThreadMode::List)[0].id, id(120));
+        assert_eq!(thread.items().len(), 280);
+        thread.ordered(false);
+        assert_eq!(thread.items().len(), 240);
+        assert_eq!(thread.next(), NonZeroU32::new(13));
+    }
+
+    #[test]
     fn replies_share_the_bounded_window_and_restore_preceding_pages() {
         let mut thread = Thread::new(NonZeroU32::MIN, page(1)).unwrap();
         for number in 2..=14 {
@@ -375,7 +794,7 @@ mod tests {
                 .receive(NonZeroU32::new(number).unwrap(), page(number))
                 .unwrap();
         }
-        assert_eq!(thread.rows(Sort::New).len(), 240);
+        assert_eq!(thread.rows(Sort::New, ThreadMode::List).len(), 240);
         assert_eq!(thread.previous().unwrap().get(), 2);
         thread
             .receive(NonZeroU32::new(2).unwrap(), page(2))
@@ -395,11 +814,12 @@ mod tests {
         let mut incoming = page(1);
         incoming.items.push(incoming.items[0].clone());
         let mut thread = Thread::new(NonZeroU32::MIN, incoming).unwrap();
-        assert_eq!(thread.rows(Sort::New).len(), 20);
-        let hot = thread.rows(Sort::Hot);
+        assert_eq!(thread.rows(Sort::New, ThreadMode::List).len(), 20);
+        let hot = thread.rows(Sort::Hot, ThreadMode::List);
         assert!(
             hot.windows(2)
-                .all(|pair| Sort::Hot.reply_order(&pair[0]) <= Sort::Hot.reply_order(&pair[1]))
+                .all(|pair| Sort::Hot.reply_order(&thread.items()[pair[0].index])
+                    <= Sort::Hot.reply_order(&thread.items()[pair[1].index]))
         );
         let mut wrong = page(2);
         wrong.root.id = id(2);
@@ -407,6 +827,6 @@ mod tests {
         let mut wrong = page(2);
         wrong.items[0].root = Some(id(2));
         assert!(thread.receive(NonZeroU32::new(2).unwrap(), wrong).is_err());
-        assert_eq!(thread.rows(Sort::New).len(), 20);
+        assert_eq!(thread.rows(Sort::New, ThreadMode::List).len(), 20);
     }
 }

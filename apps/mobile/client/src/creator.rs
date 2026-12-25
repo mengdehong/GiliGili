@@ -16,7 +16,41 @@ use url::Url;
 pub use app_core::space::content::{CollectionId, Profile};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Section {
+    Profile,
+    Privacy,
+    Security,
+    Coins,
+    Experience,
+}
+
+impl Section {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Profile => "账号资料",
+            Self::Privacy => "空间隐私",
+            Self::Security => "登录与安全",
+            Self::Coins => "硬币记录",
+            Self::Experience => "经验记录",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Shelf {
+    Start,
+    Overview,
+    Courses,
+    Uploads,
+    Charging,
+    Audio,
+    Comics,
+    PostVideos,
+    PostPictures,
+    Following,
+    Fans,
+    Medals,
+    Account(Section),
     Videos,
     Collections,
     Articles,
@@ -26,6 +60,8 @@ pub enum Shelf {
     Subscriptions,
     Series,
     List(CollectionId),
+    RecentCoins,
+    RecentLikes,
 }
 
 impl Shelf {
@@ -39,7 +75,21 @@ impl Shelf {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Start | Self::Overview => "主页",
+            Self::Courses => "课堂",
+            Self::Uploads => "全部",
+            Self::Charging => "充电专属",
+            Self::Audio => "音频",
+            Self::Comics => "漫画",
+            Self::PostVideos => "视频",
+            Self::PostPictures => "图文",
+            Self::Following => "关注",
+            Self::Fans => "粉丝",
+            Self::Medals => "粉丝勋章",
+            Self::Account(section) => section.label(),
             Self::Videos => "视频",
+            Self::RecentCoins => "最近投币",
+            Self::RecentLikes => "最近点赞",
             Self::Collections => "合集",
             Self::Articles => "图文",
             Self::Posts => "动态",
@@ -71,8 +121,16 @@ impl Shelf {
             .unwrap_or(Self::MAIN.len())
     }
 
+    pub fn posts(self) -> bool {
+        matches!(self, Self::Posts | Self::PostVideos | Self::PostPictures)
+    }
+
+    pub fn directory(self) -> bool {
+        matches!(self, Self::Following | Self::Fans | Self::Medals)
+    }
+
     pub fn searchable(self) -> bool {
-        matches!(self, Self::Videos | Self::Articles | Self::Posts)
+        self.posts() || matches!(self, Self::Videos | Self::Articles | Self::Uploads)
     }
 
     pub fn playable(self) -> bool {
@@ -98,7 +156,7 @@ impl From<NonZeroU64> for Location {
     fn from(uid: NonZeroU64) -> Self {
         Self {
             uid,
-            shelf: Shelf::Videos,
+            shelf: Shelf::Start,
         }
     }
 }
@@ -106,6 +164,7 @@ impl From<NonZeroU64> for Location {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Query {
     pub at: Location,
+    pub mine: bool,
     pub caption: String,
     pub keyword: String,
 }
@@ -114,6 +173,7 @@ impl From<Location> for Query {
     fn from(at: Location) -> Self {
         Self {
             at,
+            mine: false,
             caption: String::new(),
             keyword: String::new(),
         }
@@ -121,11 +181,21 @@ impl From<Location> for Query {
 }
 
 impl Query {
+    pub fn mine(uid: NonZeroU64, shelf: Shelf) -> Self {
+        Self {
+            mine: true,
+            ..Location { uid, shelf }.into()
+        }
+    }
+
     pub fn title(&self) -> String {
         if !self.keyword.is_empty() {
             return format!("{}内搜索  ·  {}", self.at.shelf.label(), self.keyword);
         }
-        if matches!(self.at.shelf, Shelf::List(_)) {
+        if matches!(
+            self.at.shelf,
+            Shelf::List(_) | Shelf::RecentCoins | Shelf::RecentLikes
+        ) {
             if !self.caption.is_empty() {
                 self.caption.clone()
             } else {
@@ -199,13 +269,14 @@ pub fn direct(input: &str) -> Option<Location> {
     }
     let link = SpaceLink::from_url(&url)?;
     let shelf = match link.section {
-        SpaceSection::Videos | SpaceSection::Home => Shelf::Videos,
+        SpaceSection::Home => Shelf::Start,
+        SpaceSection::Videos => Shelf::Videos,
         SpaceSection::Collections => Shelf::Collections,
         SpaceSection::Articles => Shelf::Articles,
         SpaceSection::Dynamics => Shelf::Posts,
         SpaceSection::Favorites => Shelf::Favorites,
         SpaceSection::Bangumi => Shelf::Series,
-        SpaceSection::Courses => return None,
+        SpaceSection::Courses => Shelf::Courses,
     };
     Some(Location {
         uid: link.uid,
@@ -282,7 +353,7 @@ fn validate_cursor(cursor: Option<&Cursor>) -> Result<(), RequestError> {
     Ok(())
 }
 
-fn card(owner: Location, item: ContentItem) -> Option<Card> {
+pub(crate) fn card(owner: Location, item: ContentItem) -> Option<Card> {
     let target = match item.target {
         ItemTarget::Link(link) => Target::from_link(link),
         ItemTarget::Collection(id) => Some(Target::Creator(Location {
@@ -330,6 +401,8 @@ fn card(owner: Location, item: ContentItem) -> Option<Card> {
         views: metadata.as_ref().and_then(|v| v.views),
         duration: metadata.as_ref().and_then(|v| v.duration),
         document: None,
+        post: None,
+        published: None,
         owner_id: None,
         danmaku: None,
         history_key: None,
@@ -338,10 +411,38 @@ fn card(owner: Location, item: ContentItem) -> Option<Card> {
     })
 }
 
+pub fn overview(profile: Profile) -> Page {
+    let at = Location {
+        uid: profile.uid,
+        shelf: Shelf::Overview,
+    };
+    let items = profile
+        .previews
+        .into_iter()
+        .flat_map(|(kind, page)| {
+            page.items.into_iter().filter_map(move |item| {
+                let mut card = card(at, item)?;
+                card.badge.get_or_insert_with(|| kind.label().into());
+                Some(card)
+            })
+        })
+        .collect();
+    Page { items, next: None }
+}
+
 pub fn page(
     app: &Application,
     query: &Query,
     cursor: Option<&Position>,
+) -> Result<Page, RequestError> {
+    filtered_page(app, query, cursor, &Default::default())
+}
+
+pub(crate) fn filtered_page(
+    app: &Application,
+    query: &Query,
+    cursor: Option<&Position>,
+    filters: &app_core::dynamics::Filters,
 ) -> Result<Page, RequestError> {
     let space = app.space_client()?;
     let reader = space.uid();
@@ -349,12 +450,97 @@ pub fn page(
         .map(|position| position.validate(query, reader))
         .transpose()?;
     let Location { uid, shelf } = query.at;
+    if (query.mine || matches!(shelf, Shelf::Following | Shelf::Fans)) && reader != Some(uid) {
+        return Err(RequestError::Unavailable("主账号已变更".into()));
+    }
     let get = |kind| space.content(uid, kind, &query.keyword, cursor);
     let result = match shelf {
-        Shelf::Videos => get(ContentKind::Videos),
+        Shelf::RecentCoins | Shelf::RecentLikes if reader != Some(uid) => {
+            return Err(RequestError::Unavailable("主账号已变更".into()));
+        }
+        Shelf::RecentCoins => get(ContentKind::RecentCoins),
+        Shelf::RecentLikes => get(ContentKind::RecentLikes),
+        Shelf::Start | Shelf::Videos => get(ContentKind::Videos),
+        Shelf::Overview => return Ok(overview(profile(app, uid)?)),
+        Shelf::Courses => get(ContentKind::Courses),
         Shelf::Collections => get(ContentKind::Collections),
         Shelf::Articles => get(ContentKind::Articles),
-        Shelf::Posts => {
+        Shelf::Uploads => get(ContentKind::AllUploads),
+        Shelf::Charging => get(ContentKind::ChargingVideos),
+        Shelf::Audio => get(ContentKind::Audio),
+        Shelf::Comics => get(ContentKind::Comics),
+        Shelf::Account(_) => return Err(RequestError::Unavailable("账号资料没有投稿列表".into())),
+        Shelf::Fans | Shelf::Following | Shelf::Medals => {
+            use app_core::space::relations::RelationList;
+            let person =
+                |id: NonZeroU64, name: String, avatar: Option<String>, description: String| Card {
+                    target: Target::Creator(id.into()),
+                    title: name,
+                    owner: description,
+                    cover: avatar,
+                    owner_id: Some(id),
+                    duration: None,
+                    views: None,
+                    document: None,
+                    post: None,
+                    published: None,
+                    danmaku: None,
+                    history_key: None,
+                    progress: None,
+                    badge: None,
+                };
+            let (items, next) = if shelf == Shelf::Medals {
+                let items = space
+                    .medals(uid)?
+                    .into_iter()
+                    .filter_map(|m| {
+                        Some(person(
+                            m.user?,
+                            m.creator.unwrap_or_else(|| m.name.clone()),
+                            m.avatar,
+                            format!("{} · Lv.{}", m.name, m.level),
+                        ))
+                    })
+                    .collect();
+                (items, None)
+            } else {
+                let target = if shelf == Shelf::Following {
+                    RelationList::Following {
+                        uid,
+                        order: Default::default(),
+                    }
+                } else {
+                    RelationList::Fans(uid)
+                };
+                let number = cursor
+                    .and_then(|c| NonZeroU64::new(c.page))
+                    .unwrap_or(NonZeroU64::MIN);
+                let result = space.relation_list(&target, number)?;
+                let items = result
+                    .users
+                    .into_iter()
+                    .map(|user| {
+                        person(
+                            user.uid,
+                            user.name,
+                            user.avatar,
+                            user.signature.unwrap_or_default(),
+                        )
+                    })
+                    .collect();
+                let next = result.has_more.then(|| Cursor::next(number.get(), None));
+                (items, next)
+            };
+            app.verify_reader(
+                Purpose::Main,
+                reader.map_or(Identity::Guest, Identity::Saved),
+            )?;
+            return Ok(Page {
+                items,
+                next: next_position(query, reader, cursor, next),
+            });
+        }
+        Shelf::Posts | Shelf::PostVideos | Shelf::PostPictures => {
             use app_core::dynamics::{FeedItem, Source};
             let page = cursor.map_or(1, |c| c.page);
             let dynamic = space.dynamic_posts(
@@ -362,15 +548,26 @@ pub fn page(
                 &query.keyword,
                 page,
                 cursor.and_then(|c| c.offset.as_deref()),
-                Source::User(uid),
+                match shelf {
+                    Shelf::PostVideos => Source::Video,
+                    Shelf::PostPictures => Source::TextAndImage,
+                    _ => Source::User(uid),
+                },
             )?;
             let identity = reader.map_or(Identity::Guest, Identity::Saved);
             app.verify_reader(Purpose::Main, identity)?;
+            let blocked = blocked(app)?;
             let items = dynamic
                 .items
                 .into_iter()
                 .filter_map(|item| match item {
-                    FeedItem::Post(post) => Some(crate::article::post_card(*post, identity, false)),
+                    FeedItem::Post(mut post) => {
+                        if !filters.allows(&post, &|id| blocked.contains_key(&id)) {
+                            return None;
+                        }
+                        crate::social::apply_cards(filters, &mut post);
+                        Some(crate::article::social_card(*post, identity))
+                    }
                     FeedItem::Folded(_) => None,
                 })
                 .collect();
@@ -429,7 +626,34 @@ mod tests {
     use app_core::accounts::{Buvid, Session};
 
     #[test]
+    fn own_space_switches_streams_without_leaking_a_search_to_another_filter() {
+        let owner = NonZeroU64::MIN;
+        let posts = Query::mine(owner, Shelf::Posts).search(" rust ");
+        let position = Position {
+            reader: Some(owner),
+            at: posts.at,
+            keyword: posts.keyword.clone(),
+            cursor: Cursor::next(1, None),
+        };
+        assert!(position.validate(&posts, Some(owner)).is_ok());
+        for section in [Shelf::PostVideos, Shelf::PostPictures, Shelf::Uploads] {
+            let query = Query::mine(owner, section).search("rust");
+            assert_eq!(query.keyword, "rust");
+            assert!(position.validate(&query, Some(owner)).is_err());
+        }
+        assert!(!Query::from(Location::from(owner)).mine);
+    }
+
+    #[test]
     fn space_links_keep_the_creator_id_without_capturing_plain_numeric_searches() {
+        for (path, shelf) in [("", Shelf::Start), ("/video", Shelf::Videos)] {
+            assert_eq!(
+                direct(&format!("https://space.bilibili.com/42{path}"))
+                    .unwrap()
+                    .shelf,
+                shelf
+            );
+        }
         for link in [
             "https://space.bilibili.com/42",
             "https://space.bilibili.com/42/video?from=share",
@@ -468,7 +692,11 @@ mod tests {
     #[test]
     fn scoped_positions_cannot_cross_a_creator_tab_query_or_reader() {
         let owner = NonZeroU64::MIN;
-        let query = Query::from(Location::from(owner)).search(" abc ");
+        let query = Query::from(Location {
+            uid: owner,
+            shelf: Shelf::Videos,
+        })
+        .search(" abc ");
         let cursor = Position {
             reader: None,
             at: query.at,
@@ -509,7 +737,10 @@ mod tests {
             direct("space.bilibili.com/42/favlist").unwrap().shelf,
             Shelf::Favorites
         );
-        assert!(direct("https://space.bilibili.com/42/cheese").is_none());
+        assert_eq!(
+            direct("space.bilibili.com/42/cheese").unwrap().shelf,
+            Shelf::Courses
+        );
     }
 
     struct Reader(Identity);

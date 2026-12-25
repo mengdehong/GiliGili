@@ -38,7 +38,8 @@ pub(super) struct State {
     pub(super) content: Signal<Option<Captions>>,
     pub(super) delay: Signal<i32>,
     pub(super) position: Signal<CaptionPosition>,
-    pub(super) scale: Stored<u16>,
+    pub(super) scales: Stored<CaptionScales>,
+    fullscreen: Signal<bool>,
     actions: Stored<Vec<Action>>,
     catalog: Signal<Option<Result<Arc<Catalog>, ()>>>,
     lookup: Task,
@@ -50,7 +51,8 @@ impl State {
         choice: Selection,
         delay: i32,
         position: CaptionPosition,
-        scale: u16,
+        scales: CaptionScales,
+        fullscreen: Signal<bool>,
     ) -> Self {
         Self {
             choice: stored(choice),
@@ -59,12 +61,17 @@ impl State {
             content: signal_with(None, SignalEquals::Never),
             delay: signal(delay),
             position: signal(position),
-            scale: stored(scale),
+            scales: stored(scales),
+            fullscreen,
             actions: stored(Vec::new()),
             catalog: signal_with(None, SignalEquals::Never),
             lookup: Task::new(),
             load: Task::new(),
         }
+    }
+
+    pub(super) fn scale(self) -> u16 {
+        self.scales.get().current(self.fullscreen.get_untracked())
     }
 
     pub(super) fn reset(self) {
@@ -114,7 +121,7 @@ impl State {
                     Action::Open(Panel::Position),
                 ));
                 choices.push((
-                    format!("字幕大小  ·  {}%", self.scale.get()),
+                    format!("字幕大小  ·  {}%", self.scale()),
                     Action::Open(Panel::Size),
                 ));
             }
@@ -135,13 +142,25 @@ impl State {
                         .map(|ms| (offset_label(ms), Action::Delay(ms))),
                 );
             }
-            Panel::Position => choices
-                .extend(CaptionPosition::ALL.map(|p| (p.label().into(), Action::Position(p)))),
+            Panel::Position => choices.extend(
+                self.position
+                    .get_untracked()
+                    .choices()
+                    .map(|p| (p.label().into(), Action::Position(p))),
+            ),
             Panel::Size => {
                 choices.extend(CAPTION_SCALES.map(|s| (format!("{s}%"), Action::Size(s))))
             }
         }
         choices
+    }
+
+    pub(super) fn entry(self, index: usize) -> (bool, bool) {
+        self.actions.with(|a| match a.get(index) {
+            Some(Action::Reader) => (true, true),
+            Some(Action::Open(_) | Action::SecondMenu) => (false, true),
+            _ => (false, false),
+        })
     }
 
     pub(super) fn labels(self, panel: Panel) -> Vec<String> {
@@ -157,7 +176,7 @@ impl State {
             Panel::Delay => Action::Delay(self.delay.get_untracked()),
             Panel::Second => Action::Second(self.active.get_untracked().and_then(|c| c.secondary)),
             Panel::Position => Action::Position(self.position.get_untracked()),
-            Panel::Size => Action::Size(self.scale.get()),
+            Panel::Size => Action::Size(self.scale()),
             Panel::Tracks => match self.choice.get().primary {
                 Choice::Default => Action::Default,
                 Choice::Off => Action::Off,
@@ -207,7 +226,7 @@ impl Player {
             move |app| Catalog::open(app, &detail, clip).map(Arc::new),
             move |result| {
                 state.catalog.set(Some(result.map_err(|_| ())));
-                self.sync_captions(state.choice.get(), false);
+                self.sync_captions(state.choice.get());
             },
         );
     }
@@ -220,13 +239,10 @@ impl Player {
         };
         if state.active.get_untracked().is_some() {
             state.previous.replace(Some(state.choice.get()));
-            self.sync_captions(
-                Selection {
-                    primary: Choice::Off,
-                    secondary: None,
-                },
-                false,
-            );
+            self.sync_captions(Selection {
+                primary: Choice::Off,
+                secondary: None,
+            });
             self.message("字幕已关闭");
         } else {
             let prefs = self.shell.preferences.get_untracked();
@@ -244,7 +260,7 @@ impl Player {
                     secondary: None,
                 };
             }
-            self.sync_captions(choice, false);
+            self.sync_captions(choice);
         }
     }
 
@@ -259,6 +275,26 @@ impl Player {
                 })
             }
             _ => self.show_menu(Menu::Caption(Panel::Tracks)),
+        }
+    }
+
+    pub(in crate::features) fn show_transcript(self) {
+        let state = self.captions;
+        if let Some(doc) = state
+            .content
+            .with_untracked(|c| c.as_ref().map(|c| c.primary.clone()))
+        {
+            self.open_reader(doc);
+        } else if let Some(catalog) = state.ready().filter(|c| !c.tracks().is_empty()) {
+            self.shell.load(
+                self.reader.load,
+                Priority::Interactive,
+                move |app| catalog.fetch(app, 0),
+                move |result| match result {
+                    Ok(doc) => self.open_reader(doc),
+                    Err(_) => self.message("字幕未加载，请重试或更换轨道"),
+                },
+            );
         }
     }
 
@@ -310,7 +346,9 @@ impl Player {
                 return;
             }
             Action::Size(scale) => {
-                state.scale.replace(scale);
+                state
+                    .scales
+                    .with(|scales| scales.set(self.full.get_untracked(), scale));
                 self.draw_layers(self.position());
                 return;
             }
@@ -320,29 +358,18 @@ impl Player {
                 self.message(offset_label(ms));
                 return;
             }
-            Action::Reader => {
-                if state.active.get_untracked().is_some() {
-                    self.open_reader();
-                    return;
-                }
-                let Some(first) = state.ready().and_then(|c| c.tracks().first().cloned()) else {
-                    return;
-                };
-                choice.primary = Choice::Named(first);
-                self.sync_captions(choice, true);
-                return;
-            }
+            Action::Reader => return self.show_transcript(),
         }
-        self.sync_captions(choice, false);
+        self.sync_captions(choice);
     }
 
     pub(super) fn mute_changed(self) {
         if self.captions.choice.with(|c| c.primary == Choice::Default) {
-            self.sync_captions(self.captions.choice.get(), false);
+            self.sync_captions(self.captions.choice.get());
         }
     }
 
-    fn sync_captions(self, choice: Selection, read: bool) {
+    fn sync_captions(self, choice: Selection) {
         let state = self.captions;
         let Some(catalog) = state.ready() else { return };
         let prefs = self.shell.preferences.get_untracked();
@@ -354,16 +381,12 @@ impl Player {
         state.load.cancel();
         if selected == state.active.get_untracked() {
             state.choice.replace(choice);
-            if read && selected.is_some() {
-                self.open_reader();
-            }
             return;
         }
         let Some(selected) = selected else {
             state.choice.replace(choice);
             state.active.set(None);
             state.content.set(None);
-            self.close_reader();
             self.draw_layers(self.position());
             return;
         };
@@ -400,9 +423,6 @@ impl Player {
                 state.active.set(Some(actual));
                 state.content.set(Some(Captions { primary, secondary }));
                 self.draw_layers(self.position());
-                if read {
-                    self.open_reader();
-                }
             },
         );
     }

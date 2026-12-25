@@ -1,10 +1,9 @@
 pub(crate) mod detail;
 pub(crate) mod feed;
+mod large_screen;
 mod phone;
-mod tablet;
-mod tv;
 
-use crate::policy::{Experience, UiContext, WindowClass};
+use crate::policy::{UiContext, UiFamily, WindowClass};
 use ui_model::navigation::NavigationLayout;
 
 pub(crate) struct Metrics {
@@ -26,26 +25,23 @@ pub(crate) struct Grid {
 
 impl UiContext {
     pub(crate) const fn metrics(self) -> Metrics {
-        match self.experience {
-            Experience::Phone => phone::metrics(self.window),
-            Experience::Tablet => tablet::metrics(self.window),
-            Experience::Tv => tv::METRICS,
+        match self.family() {
+            UiFamily::Phone => phone::metrics(self.window),
+            UiFamily::LargeScreen => large_screen::metrics(self),
         }
     }
 
     pub(crate) fn grid(self, portrait: bool, usable: f32) -> Grid {
-        match self.experience {
-            Experience::Phone => phone::grid(self.window, portrait, usable),
-            Experience::Tablet => tablet::grid(portrait),
-            Experience::Tv => tv::grid(portrait),
+        match self.family() {
+            UiFamily::Phone => phone::grid(self.window, portrait, usable),
+            UiFamily::LargeScreen => large_screen::grid(portrait),
         }
     }
 
-    pub fn uses_side_rail(&self, pref: NavigationLayout, primary_count: usize) -> bool {
-        match self.experience {
-            Experience::Tv => true,
-            Experience::Phone => self.window == WindowClass::ShortWide,
-            Experience::Tablet => tablet::uses_side_rail(*self, pref, primary_count),
+    pub fn uses_side_rail(&self, _pref: NavigationLayout, _primary_count: usize) -> bool {
+        match self.family() {
+            crate::policy::UiFamily::LargeScreen => true,
+            crate::policy::UiFamily::Phone => self.window == WindowClass::ShortWide,
         }
     }
 }
