@@ -16,8 +16,8 @@ GiliGili is a Bilibili client built with Rust. Desktop uses GPUI. Android, Andro
 
 * Keep application rules in `app-core`, playback rules in `media-core`, danmaku rules in `danmaku-core`, and shared presentation logic in `ui-model`. Keep all four independent of GPUI and NSH. Let playback, downloads, and accounts own their state transitions.
 * On desktop, wire concrete services, storage, playback backends, and UI in `giligili`. Compose features and app-wide navigation in `app-ui`. Keep feature views and GPUI tasks in their owning UI crates. Put shared UI state and services in `ui-core` and reusable controls in `ui-kit`. Keep both independent of feature crates and `app-ui`.
-* On mobile, compose services and background work in `apps/mobile/client` and NSH views in `ui/nsh`. Let the Android and Apple hosts handle platform input, lifecycle, media playback, and presentation.
-* Both workspaces use the same source in `shared/`. Keep their dependency resolution independent. Desktop builds should not require NSH or mobile SDKs. Keep GPUI out of mobile builds. Share the `media-mpv` engine between `apps/desktop/media-mpv` and the separate `apps/mobile/mpv` library. Keep native video output in the platform hosts.
+* On mobile, compose services and background work in `apps/mobile/client`, native overlay routines in `apps/mobile/overlay`, and NSH views in `ui/nsh`. Let the Android host (`apps/android`) and the shared Apple host for iOS and tvOS (`apps/tvos`) handle platform input, lifecycle, media playback, and presentation.
+* Keep workspace dependency resolution independent across the root desktop workspace, `apps/mobile`, `apps/mobile/mpv`, and `ui/nsh/widgets` while sharing source in `shared/`. Desktop builds should not require NSH or mobile SDKs. Keep GPUI out of mobile builds and keep `libmpv` out of `apps/mobile`; share the `media-mpv` engine between `apps/desktop/media-mpv` and the separate `apps/mobile/mpv` workspace. Keep native video output in the platform hosts.
 * All UI crates call application interfaces for business operations. Keep network requests and SQL out of views. Map external API DTOs in `adapter` and keep them out of application and domain models. Put persistence in `storage`.
 * Check the pinned NSH implementation, tests, and examples before working around framework behavior. Prefer public extension points. Reproduce framework defects independently and keep any necessary patches small and testable.
 
@@ -30,9 +30,9 @@ GiliGili is a Bilibili client built with Rust. Desktop uses GPUI. Android, Andro
 
 ## UI Design
 
-* Prioritize video and artwork. Use the shared theme, Iconoir icons, small radii, subtle surfaces, and thin dividers. Reserve solid accent fills for primary actions. Use soft selection tints and distinct hover and keyboard focus states.
+* Prioritize video and artwork. Use the shared design tokens and themes from `ui-model`, Iconoir icons, small radii, subtle surfaces, and thin dividers. Reserve solid accent fills for primary actions. Use soft selection tints and distinct hover and keyboard focus states.
 * Build a compact desktop UI inspired by macOS and Zed. Use the sidebar for app-wide navigation and the unified toolbar for view tabs, global search, and page actions. Keep filters with their content. Let grids reflow and constrain reading and settings widths.
-* On mobile, use `UiContext` from `ui/nsh/src/policy.rs` to adapt navigation, layout, and controls to the available window, viewing distance, and active input. Reuse the tokens and controls in `ui/nsh/widgets` across mobile and TV.
+* On mobile, use `UiContext` from `ui/nsh/src/policy.rs` to adapt navigation, layout, and controls to the available window, viewing distance, and active input. Reuse the NSH tokens and controls in `ui/nsh/widgets` across mobile and TV.
 * On phones, keep frequent actions within thumb reach and leave room for video in landscape. On tablets, let users browse related content or read comments alongside playback. Preserve the current item, position, and selection through rotation and split-screen changes.
 * On TV, make text legible at a distance and focus easy to follow. Keep every action reachable with the platform's remote. Back closes the innermost surface first and restores focus and scroll position by content identity.
 * Reuse GPUI Kit controls by function. Keep frequent actions visible, group secondary actions in menus, and give icon-only actions tooltips where a pointer is available. Remove copy that repeats labels. Explain consequences, scope, and timing when they affect decisions.
@@ -51,11 +51,10 @@ GiliGili is a Bilibili client built with Rust. Desktop uses GPUI. Android, Andro
 * Cover representative states, transitions, and failure modes. For regressions, verify that the test fails before the fix and passes afterward under the same conditions whenever possible.
 * Trace affected settings and account options through persistence and application decisions to the actual request, playback operation, or rendered result. Check default values and any existing user overrides.
 * For complex visual or interaction changes, run the application where possible. Exercise the affected input methods and inspect screenshots of representative states. Check relevant edge cases such as long text, empty results, narrow windows, and focus restoration.
-* Check affected callers in both workspaces when changing shared behavior. For playback lifecycle changes, exercise the relevant transitions, including focus loss, backgrounding, surface recreation, and exit.
+* Check affected callers across all relevant workspaces (desktop, `apps/mobile`, `apps/mobile/mpv`, and `ui/nsh/widgets`) when changing shared behavior. For playback lifecycle changes, exercise the relevant transitions, including focus loss, backgrounding, surface recreation, and exit.
 * Identify the bottleneck before optimizing. Compare measurements under the same conditions. Distinguish builds, simulator observations, and physical device results. Verify zero-copy claims across decoding, buffer sharing, and composition on hardware.
 
 ## Local Development
 
-* Work in this checkout. Use only Git objects or source from specified revisions of `../GiliGili` for reference. Do not modify its worktree, build or run there, or access its accounts, data, or runtime directories.
-* Use `scripts/mobile/dev` and `scripts/mobile/tvos` with the isolated `.mobile/` toolchain, app IDs, and data directories. The OnePlus Ace 3 is available for device testing without further approval.
-* Commit source and relevant lockfiles. Exclude secrets, signed URLs, response bodies, user data, and build artifacts. Do not push or publish.
+* Use `scripts/mobile/dev` (Linux x86_64 host, covering Android and mobile host checks) and `scripts/mobile/tvos` (Apple Silicon macOS host, covering tvOS and iOS via `GILIGILI_APPLE_PLATFORM=ios|tvos`) with the isolated `.mobile/` toolchain, app IDs, and data directories.
+* Commit source and all affected lockfiles (`Cargo.lock`, `apps/mobile/Cargo.lock`, `apps/mobile/mpv/Cargo.lock`). Exclude secrets, signed URLs, response bodies, user data, and build artifacts. Do not push or publish.
