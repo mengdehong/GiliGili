@@ -38,6 +38,7 @@ use app_core::{CoverSize, RequestError};
 
 mod auth_gate;
 pub mod browse;
+pub use browse::nsh_host;
 pub mod cdn;
 pub mod emote;
 mod feed_cover;

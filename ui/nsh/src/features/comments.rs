@@ -81,17 +81,9 @@ impl Links {
                     .text_color(rgb(0xd2d6dc)),
             )
     }
-
-    fn comment_text(self, row: &Comment, font: f32) -> Text {
-        if row.folded || row.emotes.is_empty() {
-            text(comment_label(row).to_owned())
-        } else {
-            self.prose(&prose::Prose::preview(&row.message, &row.emotes), font)
-        }
-        .text_size(px(font))
-        .text_color(PRIMARY)
-    }
 }
+
+use ui_nsh_widgets::comments::{Action as CardAction, Card, Status, status as comment_status};
 
 #[derive(Clone, Copy)]
 pub(super) struct Discussion {
@@ -182,6 +174,88 @@ impl Discussion {
         let text = video.description.as_str();
         self.display.with(|d| d.description = Some(Arc::from(text)));
         self
+    }
+
+    fn item(
+        self,
+        row: &Comment,
+        key: impl ToString,
+        child: bool,
+        pinned: bool,
+        body: impl IntoElement,
+    ) -> Card {
+        let mut card = Card::new(key, &row.author.name, body);
+        card.accessible_label = Some(format!("{}，{}", row.author.name, comment_label(row)));
+        card.reply = child;
+        card.avatar = row
+            .author
+            .avatar
+            .as_deref()
+            .and_then(|url| prose::thumbnail(url, 96));
+        card.badges = [
+            (row.author.id.is_some() && row.author.id == self.topic.and_then(Topic::owner))
+                .then_some("UP"),
+            pinned.then_some(if child {
+                "指定回复"
+            } else {
+                "指定评论"
+            }),
+            row.pin.is_some().then_some("置顶"),
+            row.author_liked.then_some("UP 主觉得很赞"),
+            row.commercial.then_some("推广"),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::to_owned)
+        .collect();
+        if let Some(level) = row.author.level {
+            card.badges.push(format!("Lv{level}"));
+        }
+        if row.author.vip {
+            card.badges.push("大会员".to_owned());
+        }
+        if !row.folded && !row.pictures.is_empty() {
+            card.media = Some(self.links.gallery_grid(&prose::pictures(row), 76.));
+        }
+        card
+    }
+
+    fn comment_body(self, row: &Comment, font: f32) -> Text {
+        if row.folded {
+            return label(comment_label(row).to_owned(), font, MUTED);
+        }
+        self.links.prose(
+            &prose::Prose::comment(
+                row,
+                self.topic.is_some_and(Topic::supports_timestamps),
+                self.links.follow,
+            ),
+            font,
+        )
+    }
+    fn list_status(self, focused: impl Fn(usize) -> bool + Copy + 'static) -> impl IntoElement {
+        dynamic(move || {
+            let state = if self.loading.get() {
+                Status::Loading
+            } else if self.failed.get() {
+                let message = self.error.get();
+                Status::Error(if message.is_empty() {
+                    "评论暂时不可用".to_owned()
+                } else {
+                    message
+                })
+            } else if !self.paused.get() && self.rows.with(Vec::is_empty) {
+                Status::Empty
+            } else {
+                return None;
+            };
+            Some(comment_status(
+                self.shell.ui_ctx,
+                state,
+                move || focused(0),
+                move || self.retry(),
+            ))
+        })
     }
 
     fn lines(self) -> u32 {

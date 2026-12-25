@@ -9278,13 +9278,17 @@ name = "ui-comments"
 version = "0.1.24"
 dependencies = [
  "app-core",
+ "async-channel",
  "dirs 5.0.1",
  "gpui-kit",
  "http",
  "image",
+ "nsh-core",
+ "nsh-platform-gpui",
  "ui-core",
  "ui-kit",
  "ui-model",
+ "ui-nsh-widgets",
  "url",
 ]
 

@@ -173,84 +173,54 @@ impl Links {
     }
 
     pub fn prose(self, body: &Prose, font: f32) -> Text {
-        text("")
-            .text_size(px(font))
-            .line_height(px(font * 1.56))
-            .text_color(PRIMARY)
-            .children(body.runs.iter().map(|run| {
-                match run {
-                    Run::Text(s) => text(s.clone()).into_element(),
-                    Run::Link(label, index) => {
-                        let action = body.choices[*index].action.clone();
-                        text(label.clone())
-                            .text_color(ACCENT)
-                            .underline()
-                            .on_press(move || self.activate(action.clone()))
-                            .into_element()
-                    }
-                    Run::Emote {
-                        source,
-                        large,
-                        label,
-                    } => image(ImageSrc::from(source.clone()))
-                        .label(label.clone())
-                        .object_fit(ResizeMode::Contain)
-                        .size(px(font * if *large { 1.45 } else { 1.15 }))
-                        .into_element(),
+        use ui_nsh_widgets::rich_text::{self, Run as Span};
+        let mut runs = Vec::with_capacity(body.runs.len());
+        for run in &body.runs {
+            match run {
+                Run::Text(s) if self.follow && s.contains("cv") => {
+                    runs.extend(rich_text::references(s, |label| {
+                        let id = label.strip_prefix("cv")?.parse().ok()?;
+                        Some(Action::Open(Target::Reading(
+                            app_core::article::ArticleSource::Read(id).into(),
+                        )))
+                    }))
                 }
-            }))
+                Run::Text(s) => runs.push(Span::Plain(s.clone())),
+                Run::Link(label, index) => runs.push(body.choices.get(*index).map_or_else(
+                    || Span::Plain(label.clone()),
+                    |item| Span::link(label, item.action.clone()),
+                )),
+                Run::Emote {
+                    source,
+                    large,
+                    label,
+                } => runs.push(Span::Emote {
+                    source: source.clone(),
+                    large: *large,
+                    label: label.clone(),
+                }),
+            }
+        }
+        rich_text::paragraph(runs, font, false, move |action| self.activate(action))
+            .text_color(PRIMARY)
     }
 
     pub fn gallery_grid(self, sources: &[Picture], size: f32) -> View {
-        let pictures = Arc::new(sources.to_vec());
-        view()
-            .w_full()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(6.))
-            .children(sources.iter().enumerate().map(move |(index, picture)| {
-                let pictures = pictures.clone();
-                let single = pictures.len() == 1;
-                let (w, h) = if single {
-                    let ratio = picture
-                        .size
-                        .map_or(1., |(w, h)| w as f32 / h as f32)
-                        .clamp(0.72, 1.8);
-                    let width = (156. * ratio).min(192.);
-                    (width, width / ratio)
-                } else {
-                    (size, size)
-                };
+        use ui_nsh_widgets::comments::{pictures, thumbnail_size};
+        let originals = Arc::new(sources.to_vec());
+        pictures(
+            sources.iter().map(|picture| {
+                let (w, h) = thumbnail_size(sources.len() == 1, picture.size, size);
                 let thumb = rich::thumbnail_size(
                     &picture.url,
                     (w * 3.).ceil() as u16,
                     (h * 3.).ceil() as u16,
                 )
                 .unwrap_or_else(|| picture.url.clone());
-                let failure = signal(false);
-                view()
-                    .w(px(w))
-                    .h(px(h))
-                    .max_w_full()
-                    .rounded(px(8.))
-                    .bg(RAISED)
-                    .overflow_hidden()
-                    .role(AccessibilityRole::Button)
-                    .label(format!("查看第 {} 张图片", index + 1))
-                    .test_id(&format!("reply-picture-{index}"))
-                    .items_center()
-                    .justify_center()
-                    .on_press(move || self.pictures((*pictures).clone(), index))
-                    .child(
-                        image(ImageSrc::from(thumb))
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .object_fit(ResizeMode::Cover)
-                            .on_error(move |_: &str| failure.set(true)),
-                    )
-                    .child(when(failure, || label("查看原图", 14., ACCENT)))
-            }))
+                (thumb, (w, h))
+            }),
+            move |index| self.pictures((*originals).clone(), index),
+        )
     }
 }
 
