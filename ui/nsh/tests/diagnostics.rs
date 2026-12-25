@@ -32,9 +32,15 @@ fn system_tabs_remember_their_selection_and_diagnostics_copy_environment_only() 
     ui.press("id:settings-diagnostics")?;
     ui.wait_for("id:diagnostic-settings")?;
     ui.press("id:settings-copy-info")?;
-    ui.wait_until("diagnostic clipboard", std::time::Duration::from_secs(3), |screen| {
-        screen.clipboard().is_some_and(|text| text.contains("GiliGili"))
-    })?;
+    ui.wait_until(
+        "diagnostic clipboard",
+        std::time::Duration::from_secs(3),
+        |screen| {
+            screen
+                .clipboard()
+                .is_some_and(|text| text.contains("GiliGili"))
+        },
+    )?;
     let text = ui.screen().clipboard().ok_or("no clipboard data")?;
     assert!(text.contains("GiliGili") && text.contains("840 × 700"));
     assert!(text.contains("候选视频编码"));

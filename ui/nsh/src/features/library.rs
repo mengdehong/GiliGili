@@ -79,7 +79,9 @@ impl Shell {
                     && self.identity_epoch.try_get() != Some(epoch)
                 {
                     if owner.is_live() {
-                        done(Err(RequestError::Unavailable("主账号已变化，请重新打开名单。".into())));
+                        done(Err(RequestError::Unavailable(
+                            "主账号已变化，请重新打开名单。".into(),
+                        )));
                     }
                     return;
                 }

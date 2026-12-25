@@ -178,7 +178,10 @@ mod tests {
     #[test]
     fn non_editable_keys_have_no_binding_to_display() {
         assert_eq!(title(Shortcut::PlayPause), "快捷键");
-        assert_eq!(value(&Preferences::default(), Shortcut::PlayPause), "不可用");
+        assert_eq!(
+            value(&Preferences::default(), Shortcut::PlayPause),
+            "不可用"
+        );
     }
 
     #[test]
