@@ -4,6 +4,7 @@ use app_core::{
     Application, RequestError,
     accounts::{Identity, Purpose},
     links::Bvid,
+    pgc::FollowStatus,
     space::relations::{RelationEdit, RelationshipChange},
     video::{CoinAmount, VideoIdentity, VideoTarget, Vote, VoteAction},
 };
@@ -12,22 +13,135 @@ use app_core::{
 pub struct Status {
     pub actor: NonZeroU64,
     pub liked: bool,
+    pub disliked: bool,
     pub coins: u8,
     pub favorited: bool,
 }
 
 pub fn status(app: &Application, target: &VideoTarget) -> Result<Status, RequestError> {
+    relation(app, target, None)
+}
+
+pub fn relation(
+    app: &Application,
+    target: &VideoTarget,
+    episode: Option<NonZeroU64>,
+) -> Result<Status, RequestError> {
     let user = VideoIdentity::required(app)?;
-    let relation = app
-        .video_actions()
-        .video_relation(target, &user.account())?;
+    let relation = match episode {
+        Some(id) => app.seasons().season_episode_relation(id, &user.account())?,
+        None => app
+            .video_actions()
+            .video_relation(target, &user.account())?,
+    };
     app.verify_reader(Purpose::Main, Identity::Saved(user.mid()))?;
     Ok(Status {
         actor: user.mid(),
         liked: relation.vote == Vote::Like,
+        disliked: relation.vote == Vote::Dislike,
         coins: relation.coins,
         favorited: relation.favorited,
     })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Subscription {
+    pub actor: NonZeroU64,
+    pub season: NonZeroU64,
+    pub status: FollowStatus,
+}
+
+pub fn subscription(app: &Application, season: NonZeroU64) -> Result<Subscription, RequestError> {
+    let user = VideoIdentity::required(app)?;
+    let status = app.seasons().season_follow(season, &user.account())?;
+    app.verify_reader(Purpose::Main, Identity::Saved(user.mid()))?;
+    Ok(Subscription {
+        actor: user.mid(),
+        season,
+        status,
+    })
+}
+
+pub fn subscribe(
+    app: &Application,
+    old: Subscription,
+    status: FollowStatus,
+) -> Result<Subscription, RequestError> {
+    let user = actor(app, old.actor)?;
+    app.seasons()
+        .set_season_follow(old.season, old.status, status, &user.account())?;
+    app.verify_reader(Purpose::Main, Identity::Saved(old.actor))?;
+    Ok(Subscription { status, ..old })
+}
+
+pub fn triple(
+    app: &Application,
+    target: &VideoTarget,
+    episode: Option<NonZeroU64>,
+    mut current: Status,
+) -> Result<(Status, bool), RequestError> {
+    let user = actor(app, current.actor)?;
+    let result = match episode {
+        Some(id) => app.seasons().triple_season_episode(id, &user.account())?,
+        None => app.video_actions().triple_video(target, &user.account())?,
+    };
+    if result.liked {
+        current.liked = true;
+        current.disliked = false;
+    }
+    current.favorited |= result.favorited;
+    let mut confirmed = true;
+    if result.coined {
+        if let Some(added) = result.coins_added {
+            current.coins = current.coins.saturating_add(added);
+        } else if let Ok(updated) = relation(app, target, episode)
+            && updated.actor == current.actor
+        {
+            current.coins = updated.coins;
+        } else {
+            confirmed = false;
+        }
+    }
+    app.verify_reader(Purpose::Main, Identity::Saved(current.actor))?;
+    Ok((current, confirmed))
+}
+
+pub fn react_to_danmaku(
+    app: &Application,
+    bvid: &Bvid,
+    cid: NonZeroU64,
+    id: NonZeroU64,
+    action: app_core::danmaku::Action,
+    expected: NonZeroU64,
+) -> Result<app_core::danmaku::ActionResult, RequestError> {
+    let (session, buvid) = app.selected_session(Purpose::Main)?;
+    let session = session
+        .filter(|s| s.account().mid == expected && s.csrf().is_some())
+        .ok_or_else(|| RequestError::SignIn("请重新登录主账号".into()))?;
+    let result = app
+        .danmaku()
+        .danmaku_action(bvid, cid, id, action, &session, buvid.as_ref())?;
+    app.verify_reader(Purpose::Main, Identity::Saved(expected))?;
+    Ok(result)
+}
+
+pub fn send(
+    app: &Application,
+    bvid: &Bvid,
+    cid: NonZeroU64,
+    draft: &app_core::danmaku::Draft,
+    expected: NonZeroU64,
+) -> Result<(), RequestError> {
+    if draft.text.trim().is_empty() || draft.text.chars().count() > 100 {
+        return Err(RequestError::Unavailable("请输入 1 至 100 个字符".into()));
+    }
+    let (session, buvid) = app.selected_session(Purpose::Main)?;
+    let session = session
+        .filter(|s| s.account().mid == expected && s.csrf().is_some())
+        .ok_or_else(|| RequestError::SignIn("请重新登录主账号".into()))?;
+    app.danmaku()
+        .send_danmaku(bvid, cid, draft, &session, buvid.as_ref())?;
+    app.verify_reader(Purpose::Main, Identity::Saved(expected))
 }
 
 pub fn tags(app: &Application, bvid: &Bvid) -> Result<Vec<String>, RequestError> {
@@ -79,6 +193,23 @@ pub fn follow_status(app: &Application, owner: NonZeroU64) -> Result<Follow, Req
         following: relation.follows(),
         blocked: relation.blocked(),
     })
+}
+
+pub fn set_follow(
+    app: &Application,
+    actor: NonZeroU64,
+    owner: NonZeroU64,
+    following: bool,
+) -> Result<Follow, RequestError> {
+    let status = follow_status(app, owner)?;
+    if status.actor != actor || status.blocked || actor == owner {
+        return Err(RequestError::PermissionDenied);
+    }
+    if status.following == following {
+        Ok(status)
+    } else {
+        toggle_follow(app, status)
+    }
 }
 
 pub fn toggle_follow(app: &Application, current: Follow) -> Result<Follow, RequestError> {
@@ -151,7 +282,9 @@ pub fn folders(
 #[derive(Clone, Copy)]
 pub enum Edit {
     Like,
+    Dislike,
     Coin(CoinAmount),
+    CoinLike(CoinAmount),
     Folder {
         id: NonZeroU64,
         selected: bool,
@@ -163,6 +296,7 @@ pub fn change(
     app: &Application,
     target: &VideoTarget,
     mut current: Status,
+    episode: Option<NonZeroU64>,
     edit: Edit,
 ) -> Result<Status, RequestError> {
     let user = actor(app, current.actor)?;
@@ -177,12 +311,35 @@ pub fn change(
             };
             api.set_video_vote(target, &account, action)?;
             current.liked = !current.liked;
+            current.disliked = false;
         }
-        Edit::Coin(amount) => {
+        Edit::Dislike => {
+            let action = if current.disliked {
+                VoteAction::Undislike
+            } else {
+                VoteAction::Dislike
+            };
+            api.set_video_vote(target, &account, action)?;
+            current.disliked = !current.disliked;
+            current.liked = false;
+        }
+        Edit::Coin(amount) | Edit::CoinLike(amount) => {
             if !amount.fits(current.coins) {
                 return Err(RequestError::Unavailable("已达投币上限".into()));
             }
-            api.coin_video(target, &account, amount, false)?;
+            let also_like = matches!(edit, Edit::CoinLike(_));
+            let liked = api.coin_video(target, &account, amount, also_like)?;
+            if also_like {
+                if liked == Some(true) {
+                    current.liked = true;
+                    current.disliked = false;
+                } else if let Ok(updated) = relation(app, target, episode)
+                    && updated.actor == current.actor
+                {
+                    current.liked = updated.liked;
+                    current.disliked = updated.disliked;
+                }
+            }
             current.coins += amount.count();
         }
         Edit::Folder {
@@ -204,6 +361,17 @@ pub fn change(
 
 pub fn interaction_account(app: &Application) -> Result<NonZeroU64, RequestError> {
     Ok(VideoIdentity::required(app)?.mid())
+}
+
+pub fn toggle_watch_later(
+    app: &Application,
+    target: &VideoTarget,
+    expected: NonZeroU64,
+) -> Result<bool, RequestError> {
+    let user = actor(app, expected)?;
+    let outcome = app.toggle_watch_later(target, &user.account())?;
+    app.verify_reader(Purpose::Main, Identity::Saved(expected))?;
+    Ok(matches!(outcome, app_core::list::WatchLaterChange::Added))
 }
 
 pub fn add_watch_later(

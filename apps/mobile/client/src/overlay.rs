@@ -31,6 +31,8 @@ struct Chunk {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Comment {
+    #[serde(skip)]
+    pub id: NonZeroU64,
     pub time_ms: u64,
     pub mode: &'static str,
     pub text: String,
@@ -390,6 +392,7 @@ impl Window {
                     text.push_str(&format!("  ×{}", group.count));
                 }
                 Some(Comment {
+                    id: row.id,
                     time_ms,
                     mode,
                     text,
