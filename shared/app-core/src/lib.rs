@@ -44,6 +44,8 @@ pub use network::{NetworkPrefs, ProxyUrl};
 pub use sessions::Sessions;
 
 pub const SITE: &str = "https://www.bilibili.com/";
+pub const REPOSITORY_URL: &str = "https://github.com/mengdehong/GiliGili";
+pub const APP_NAME: &str = "GiliGili";
 
 use std::sync::{Arc, Mutex};
 

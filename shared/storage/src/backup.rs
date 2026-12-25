@@ -24,7 +24,7 @@ use crate::{
     reset, settings,
 };
 
-pub use webdav::WebDav;
+pub use webdav::{MobileWebDav, WebDav};
 
 const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
 const APPLICATION: &str = "giligili";

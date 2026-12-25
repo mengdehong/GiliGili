@@ -153,6 +153,39 @@ impl Article {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArticleUpdate {
+    Like(bool, DynamicId),
+    Favorite(bool, ArticleSource),
+}
+
+impl ArticleUpdate {
+    pub fn submit(
+        self,
+        app: &crate::Application,
+        session: &crate::accounts::Session,
+        cookie: &HeaderValue,
+    ) -> Result<(), RequestError> {
+        match self {
+            Self::Like(active, id) => app.dynamic_write().dynamic_action(
+                session,
+                cookie,
+                id,
+                crate::dynamics::DynamicAction::Like(active),
+            ),
+            Self::Favorite(active, source) => {
+                let account = VideoAccount {
+                    cookie,
+                    mid: session.account().mid,
+                    csrf: session.csrf(),
+                    access_key: None,
+                };
+                app.articles().set_article_favorite(source, active, &account)
+            }
+        }
+    }
+}
+
 pub trait Articles {
     fn article(
         &self,

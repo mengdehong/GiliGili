@@ -77,13 +77,10 @@ fn invalid(message: &str) -> RequestError {
     RequestError::Unavailable(message.into())
 }
 
-fn avatar_image(path: &Path) -> Result<Vec<u8>, RequestError> {
-    const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+fn avatar_image(bytes: &[u8]) -> Result<Vec<u8>, RequestError> {
     const AVATAR_SIZE: u32 = 512;
-    let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|_| invalid("无法读取所选图片。"))?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(invalid("头像图片须小于 16 MB。"));
     }
@@ -269,8 +266,16 @@ impl OwnSpaceSession for OwnSpace {
     }
 
     fn upload_avatar(&self, path: &Path) -> Result<(), RequestError> {
+        let mut bytes = Vec::new();
+        File::open(path)
+            .and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|_| invalid("无法读取所选图片。"))?;
+        self.upload_avatar_bytes(&bytes)
+    }
+
+    fn upload_avatar_bytes(&self, bytes: &[u8]) -> Result<(), RequestError> {
         let (cookie, csrf) = self.0.write_credentials()?;
-        let avatar = avatar_image(path)?;
+        let avatar = avatar_image(bytes)?;
         let part = Part::bytes(avatar)
             .file_name("avatar.png")
             .mime_str("image/png")
@@ -500,6 +505,24 @@ impl From<WireBalanceRecord> for BalanceRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn avatar_upload_crops_the_center_and_caps_the_resolution() {
+        let mut bytes = Cursor::new(Vec::new());
+        let image = image::RgbImage::from_fn(1200, 600, |x, _| {
+            if (300..900).contains(&x) {
+                image::Rgb([0_u8, 255, 0])
+            } else {
+                image::Rgb([255_u8, 0, 0])
+            }
+        });
+        image.write_to(&mut bytes, ImageFormat::Png).unwrap();
+        let avatar = avatar_image(bytes.get_ref()).unwrap();
+        let decoded = image::load_from_memory(&avatar).unwrap().into_rgb8();
+        assert_eq!(decoded.dimensions(), (512, 512));
+        assert!(decoded.pixels().all(|p| p.0 == [0, 255, 0]));
+        assert!(avatar_image(b"bad image").is_err());
+    }
 
     #[test]
     fn nav_membership_preserves_known_tiers_without_inventing_dates_or_status() {

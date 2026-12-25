@@ -9,6 +9,14 @@ use serde::{Deserialize, Serialize};
 
 pub use auth::{AuthError, QrChallenge, QrPoll};
 
+pub fn numeric_uid(term: &str) -> Option<NonZeroU64> {
+    if term.bytes().all(|byte| byte.is_ascii_digit()) {
+        term.parse().ok()
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LoginMethod {

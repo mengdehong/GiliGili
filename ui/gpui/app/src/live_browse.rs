@@ -920,6 +920,7 @@ mod tests {
         let room = |room, snapshot: &str| LiveRoomCard {
             room: NonZeroU64::new(room).unwrap(),
             title: String::new(),
+            streamer_id: None,
             streamer: None,
             area: None,
             cover: None,

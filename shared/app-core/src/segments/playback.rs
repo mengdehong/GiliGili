@@ -102,6 +102,12 @@ impl Clips {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Effect {
+    Skip(f64),
+    Mute(bool),
+}
+
 #[derive(Default)]
 pub struct SegmentRun {
     consumed: Vec<ClipKey>,
@@ -112,6 +118,21 @@ pub struct SegmentRun {
 }
 
 impl SegmentRun {
+    pub fn effect_at(
+        &mut self,
+        clips: &Clips,
+        prefs: &Preferences,
+        position: f64,
+        duration: f64,
+        seek_revision: u64,
+        playing: bool,
+    ) -> Effect {
+        if playing && let Some(end) = self.skip_target(clips, prefs, position, duration, seek_revision) {
+            return Effect::Skip(end);
+        }
+        Effect::Mute(self.mute_at(clips, prefs, position, duration, playing))
+    }
+
     /// A different server may reuse community IDs. Official episode markers
     /// and their once-only state are independent of the community source.
     pub fn forget_community(&mut self) {
@@ -228,6 +249,37 @@ impl SegmentRun {
 mod tests {
     use super::*;
     use crate::segments::{Action, Category, PgcKind};
+
+    #[test]
+    fn paused_or_short_clips_do_not_consume_effects_and_a_skip_takes_priority() {
+        let community = [
+            (Category::Sponsor, Action::Skip, 4.),
+            (Category::Jumpscare, Action::Mute, 6.),
+        ]
+        .into_iter()
+        .map(|(category, action, end)| CommunitySegment {
+            spec: SegmentSpec::new(category, action, [2., end]).unwrap(),
+            uuid: None,
+            description: None,
+        })
+        .collect();
+        let clips = Clips { community, ..Default::default() };
+        let mut run = SegmentRun::default();
+        let mut prefs = Preferences {
+            enabled: true,
+            min_duration: 5.,
+            ..Default::default()
+        };
+        assert_eq!(run.effect_at(&clips, &prefs, 3., 10., 0, true), Effect::Mute(false));
+        prefs.min_duration = 0.;
+        assert_eq!(run.effect_at(&clips, &prefs, 3., 10., 0, false), Effect::Mute(false));
+        assert_eq!(run.effect_at(&clips, &prefs, 3., 10., 0, true), Effect::Skip(4.));
+        run.did_skip(4., 0);
+        assert_eq!(run.effect_at(&clips, &prefs, 4., 10., 0, true), Effect::Mute(true));
+        assert_eq!(run.effect_at(&clips, &prefs, 6., 10., 0, true), Effect::Mute(false));
+        run.seek_started();
+        assert_eq!(run.effect_at(&clips, &prefs, 3., 10., 1, true), Effect::Mute(false));
+    }
 
     #[test]
     fn official_markers_are_clamped_and_only_manual_markers_offer_actions() {

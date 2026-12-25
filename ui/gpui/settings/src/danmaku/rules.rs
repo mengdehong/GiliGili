@@ -63,7 +63,7 @@ impl Source {
 
     fn parts(&self, index: usize) -> (RuleKind, Cow<'_, str>) {
         match self {
-            Self::Local(rules) => super::rule_parts(&rules[index]),
+            Self::Local(rules) => rules[index].parts(),
             Self::Cloud(source) => match &source.data.rules[index].value {
                 BlockRule::Keyword(text) => (RuleKind::Keyword, text.into()),
                 BlockRule::Regex(text) => (RuleKind::Regex, text.into()),
@@ -130,14 +130,7 @@ impl Source {
 }
 
 fn matching(rules: &Source, kind: Option<RuleKind>, query: &str) -> Vec<usize> {
-    let query = query.trim().to_lowercase();
-    (0..rules.len())
-        .filter(|&index| {
-            let (category, text) = rules.parts(index);
-            kind.is_none_or(|selected| selected == category)
-                && (query.is_empty() || text.to_lowercase().contains(&query))
-        })
-        .collect()
+    crate::preferences::danmaku::matching_rules((0..rules.len()).map(|i| rules.parts(i)), kind, query)
 }
 
 const ROW_HEIGHT: f32 = 31.;

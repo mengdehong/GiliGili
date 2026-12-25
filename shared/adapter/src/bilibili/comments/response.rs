@@ -4,7 +4,7 @@ use std::{
 };
 
 use app_core::{
-    comments::{CommentLink, CommentLinkKind},
+    comments::{CommentLink, CommentLinkKind, ReplyPreview},
     links::{LinkTarget, PageLink, SHOP_SHORT_LINK_PREFIX, VideoLink},
 };
 use serde::Deserialize;
@@ -32,6 +32,9 @@ pub(super) fn page(value: &Value, prior_offset: Option<&str>) -> Page {
             && seen.insert(comment.id)
         {
             comment.pin = comment.pin.or(pin);
+            if !comment.folded && comment.reply_count > 0 {
+                comment.previews = previews(value, comment.id);
+            }
             items.push(comment);
         }
     }
@@ -40,6 +43,42 @@ pub(super) fn page(value: &Value, prior_offset: Option<&str>) -> Page {
         .filter(|offset| cursor["is_end"] != true && Some(*offset) != prior_offset)
         .map(str::to_owned);
     Page { items, next, total: number(&cursor["all_count"]) }
+}
+
+fn previews(value: &Value, root: NonZeroU64) -> Vec<ReplyPreview> {
+    let mut seen = BTreeSet::new();
+    list(&value["replies"])
+        .iter()
+        .take(20)
+        .filter_map(|child| {
+            let id = field_id(child, "rpid", "rpid_str")?;
+            if id == root
+                || field_id(child, "root", "root_str").is_some_and(|parent| parent != root)
+                || child["folder"]["is_folded"] == true
+                || child["reply_control"]["is_folded_reply"] == true
+                || child["invisible"] == true
+                || !seen.insert(id)
+            {
+                return None;
+            }
+            let body = text(&child["content"]["message"])?;
+            let message = decode_message(body).split_whitespace().collect::<Vec<_>>().join(" ");
+            if message.is_empty() {
+                return None;
+            }
+            Some(ReplyPreview {
+                id,
+                author: text(&child["member"]["uname"])
+                    .unwrap_or("用户")
+                    .chars()
+                    .take(64)
+                    .collect(),
+                message: message.chars().take(160).collect(),
+                emotes: content_emotes(&child["content"]),
+            })
+        })
+        .take(2)
+        .collect()
 }
 
 pub(super) fn reply(value: &Value) -> Option<Comment> {
@@ -96,9 +135,6 @@ pub(super) fn reply(value: &Value) -> Option<Comment> {
                         || !detail["goods_prefetched_cache"].is_null()
                 })
         });
-    let emotes = object_entries(&content["emote"])
-        .filter_map(|(token, entry)| Some((token.to_owned(), emote(entry, token)?)))
-        .collect();
     Some(Comment {
         id,
         root: field_id(value, "root", "root_str"),
@@ -130,6 +166,7 @@ pub(super) fn reply(value: &Value) -> Option<Comment> {
             Some(2) => Vote::Dislike,
             _ => Vote::None,
         },
+        previews: Vec::new(),
         reply_count: number(&value["rcount"])
             .or_else(|| number(&value["count"]))
             .unwrap_or_default(),
@@ -137,7 +174,7 @@ pub(super) fn reply(value: &Value) -> Option<Comment> {
             .iter()
             .filter_map(|value| picture(value, "img"))
             .collect(),
-        emotes,
+        emotes: content_emotes(content),
         mentions,
         links,
         folded: value["folder"]["is_folded"] == true
@@ -318,6 +355,12 @@ pub(super) fn picture(value: &Value, prefix: &str) -> Option<Picture> {
     })
 }
 
+fn content_emotes(content: &Value) -> BTreeMap<String, Emote> {
+    object_entries(&content["emote"])
+        .filter_map(|(token, entry)| Some((token.to_owned(), emote(entry, token)?)))
+        .collect()
+}
+
 fn emote(value: &Value, token: &str) -> Option<Emote> {
     if token.trim().is_empty() {
         return None;
@@ -486,6 +529,27 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn previews_keep_two_visible_replies_for_the_same_root() {
+        let data = json!({"replies":[{"rpid":10,"rcount":6,"replies":[
+            {"rpid":11,"root":99,"content":{"message":"wrong root"}},
+            {"rpid":12,"folder":{"is_folded":true},"content":{"message":"folded"}},
+            {"rpid":13,"root":10,"member":{"uname":"甲"},"content":{"message":"首条&#33;"}},
+            {"rpid":13,"content":{"message":"duplicate"}},
+            {"rpid":14,"content":{"message":"第二条[赞]","emote":{
+                "[赞]":{"url":"//i0.hdslb.com/bfs/emote/test.png","meta":{"size":2}}
+            }}},
+            {"rpid":15,"content":{"message":"第三条"}}
+        ]}]});
+        let page = page(&data, None);
+        let previews = &page.items[0].previews;
+        assert_eq!(previews.len(), 2);
+        assert_eq!(previews[0].author, "甲");
+        assert_eq!(previews[0].message, "首条!");
+        assert_eq!(previews[1].id.get(), 14);
+        assert_eq!(previews[1].emotes["[赞]"].size, EmoteSize::Large);
+    }
 
     #[test]
     fn decodes_numeric_quotes_once_and_keeps_literal_markup() {

@@ -133,7 +133,7 @@ pub struct PgcWatch {
     pub duration: Option<Duration>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct FollowResume {
     pub account: NonZeroU64,
     pub watch: Option<PgcWatch>,
@@ -172,6 +172,14 @@ impl FollowResume {
 }
 
 impl FollowedSeason {
+    pub fn resume(&self, account: NonZeroU64) -> FollowResume {
+        FollowResume {
+            account,
+            watch: self.watch,
+            position: self.position(),
+        }
+    }
+
     pub fn position(&self) -> Option<FollowPosition> {
         self.watch
             .and_then(|watch| {
@@ -375,6 +383,16 @@ impl FollowWatchHistory {
 }
 
 impl FollowLibrary {
+    pub const CONTINUE_LIMIT: usize = 8;
+
+    pub fn continue_watching(&self) -> Vec<&FollowedSeason> {
+        self.select(FollowFilter::Watching, false, FollowSort::LastWatched)
+            .into_iter()
+            .filter(|item| item.watch.is_some() || item.position().is_some())
+            .take(Self::CONTINUE_LIMIT)
+            .collect()
+    }
+
     pub fn select(
         &self,
         filter: FollowFilter,
@@ -400,6 +418,7 @@ impl FollowLibrary {
         directory: &dyn SeasonDirectory,
         kind: BrowseKind,
         account: &VideoAccount<'_>,
+        filter: FollowFilter,
         cancelled: impl Fn() -> bool,
     ) -> Result<Option<Self>, RequestError> {
         let mut items = Vec::new();
@@ -409,8 +428,13 @@ impl FollowLibrary {
             if cancelled() {
                 return Ok(None);
             }
-            let result =
-                directory.pgc_follows(kind, page.get().into(), account.mid, account.cookie, None)?;
+            let result = directory.pgc_follows(
+                kind,
+                page.get().into(),
+                account.mid,
+                account.cookie,
+                filter.status(),
+            )?;
             let before = seen.len();
             items.extend(result.items.into_iter().filter(|item| seen.insert(item.id)));
             if !result.has_next {

@@ -163,6 +163,22 @@ pub struct Draft {
     pub color: SendColor,
 }
 
+pub const REPORT_REASONS: [(i32, &str); 13] = [
+    (1, "违法违禁"),
+    (2, "色情低俗"),
+    (3, "赌博诈骗"),
+    (4, "人身攻击"),
+    (5, "侵犯隐私"),
+    (6, "垃圾广告"),
+    (7, "引战"),
+    (8, "剧透"),
+    (9, "恶意刷屏"),
+    (10, "视频无关"),
+    (12, "青少年不良信息"),
+    (13, "违法信息外链"),
+    (11, "其他"),
+];
+
 pub enum Action {
     Like(bool),
     Report { reason: i32, detail: String },

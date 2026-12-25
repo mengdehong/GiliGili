@@ -224,29 +224,9 @@ impl Change {
                 Some(Feedback::Triple(feedback))
             }
             Self::QuickFavorite(default) => {
-                let folders = api.video_actions().video_folders(target, account)?;
-                let folder = folders
-                    .iter()
-                    .find(|folder| folder.id == default)
-                    .ok_or_else(|| RequestError::Unavailable("默认收藏夹已移除，请重新选择。".into()))?;
-                let message = if folder.contains_video {
-                    api.set_video_folders(target, account, &[], &[default])?;
-                    relation.favorited = folders
-                        .iter()
-                        .any(|folder| folder.id != default && folder.contains_video);
-                    format!("已从 {} 取消收藏", folder.title)
-                } else {
-                    if folder.is_full() {
-                        return Err(RequestError::Unavailable(format!(
-                            "收藏夹「{}」已满。",
-                            folder.title
-                        )));
-                    }
-                    api.set_video_folders(target, account, &[default], &[])?;
-                    relation.favorited = true;
-                    format!("已收藏到 {}", folder.title)
-                };
-                Some(Feedback::Favorite(message))
+                let change = api.toggle_favorite(target, account, default)?;
+                relation.favorited = change.favorited;
+                Some(Feedback::Favorite(change.message))
             }
             Self::SeasonSubscription(season) => {
                 let id = SubscriptionId::Season(season);
@@ -862,7 +842,7 @@ impl DetailView {
         if self.video_prefs.quick_favorite {
             match VideoIdentity::required(&self.api) {
                 Ok(identity) => {
-                    if let Some(&folder) = self.video_prefs.default_folders.get(&identity.mid()) {
+                    if let Some(folder) = self.video_prefs.target(identity.mid()) {
                         self.run_video_change(Change::QuickFavorite(folder), window, cx);
                         return;
                     }

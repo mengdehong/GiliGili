@@ -1,4 +1,6 @@
-use std::{collections::BTreeSet, num::NonZeroU64, ops::RangeInclusive, path::Path, time::Duration};
+use std::{
+    borrow::Cow, collections::BTreeSet, num::NonZeroU64, ops::RangeInclusive, path::Path, time::Duration,
+};
 
 use chrono::Utc;
 use http::HeaderValue;
@@ -212,11 +214,43 @@ pub enum AttachmentKind {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Filters {
+    pub keywords: Vec<String>,
     pub hide_commercial: bool,
     pub hidden_cards: BTreeSet<AttachmentKind>,
 }
 
+pub fn plain_text(post: &Post) -> String {
+    post.body.iter().map(segment_text).collect()
+}
+
+pub fn segment_text(segment: &Segment) -> Cow<'_, str> {
+    match segment {
+        Segment::Mention(person) => Cow::Owned(format!("@{}", person.name)),
+        Segment::Topic(topic) => Cow::Owned(format!("#{}#", topic.name)),
+        other => Cow::Borrowed(other.text()),
+    }
+}
+
 impl Filters {
+    pub fn allows(&self, post: &Post, blocked: &impl Fn(NonZeroU64) -> bool) -> bool {
+        use crate::feed::preferences::contains_keyword;
+        if post.author.as_ref().is_some_and(|a| blocked(a.id))
+            || (self.hide_commercial && post.commercial)
+        {
+            return false;
+        }
+        let words = &self.keywords;
+        if !words.is_empty()
+            && (contains_keyword(words, &post.title)
+                || contains_keyword(words, &plain_text(post))
+                || post.caption.as_ref().is_some_and(|s| contains_keyword(words, s))
+                || post.media.as_ref().is_some_and(|m| contains_keyword(words, &m.label)))
+        {
+            return false;
+        }
+        post.original.as_deref().is_none_or(|p| self.allows(p, blocked))
+    }
+
     pub fn visible_media<'a>(&self, post: &'a Post) -> Option<&'a Media> {
         post.media.as_ref().filter(|media| {
             !matches!(media.kind, MediaKind::Attachment(kind) if self.hidden_cards.contains(&kind))

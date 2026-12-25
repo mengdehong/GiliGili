@@ -37,7 +37,7 @@ impl Category {
             Self::All => "综合",
             Self::Bangumi => "番剧",
             Self::Film => "影视",
-            Self::Live => "直播间",
+            Self::Live => "直播",
             Self::User => "用户",
             Self::Article => "专栏",
         }

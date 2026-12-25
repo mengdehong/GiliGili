@@ -263,41 +263,51 @@ impl WatchSession {
     }
 
     pub fn observe(&mut self, now: Instant, status: &Status) -> Option<WatchProgress> {
+        self.observe_position(
+            now,
+            &status.phase,
+            status.confirmed_position,
+            status.seek_revision,
+            status.speed,
+        )
+    }
+
+    pub fn observe_position(
+        &mut self,
+        now: Instant,
+        phase: &Phase,
+        confirmed: Option<Duration>,
+        seek_revision: u64,
+        speed: f64,
+    ) -> Option<WatchProgress> {
         let previous = self.playing.take();
-        let position = status.confirmed_position?;
+        let position = confirmed?;
         if let Some(ended_at_revision) = self.ended_at_revision {
-            if status.seek_revision <= ended_at_revision
-                || !matches!(status.phase, Phase::Playing | Phase::Paused)
-            {
+            if seek_revision <= ended_at_revision || !matches!(*phase, Phase::Playing | Phase::Paused) {
                 return None;
             }
             *self = Self::default();
         }
 
-        if status.speed.is_finite()
-            && status.speed > 0.
-            && matches!(status.phase, Phase::Playing | Phase::Paused | Phase::Buffering | Phase::Ended)
+        if speed.is_finite()
+            && speed > 0.
+            && matches!(*phase, Phase::Playing | Phase::Paused | Phase::Buffering | Phase::Ended)
         {
-            if status.phase == Phase::Playing {
+            if *phase == Phase::Playing {
                 self.started
                     .get_or_insert_with(|| (chrono::Utc::now().timestamp(), uuid::Uuid::new_v4()));
             }
             self.furthest = self.furthest.max(position);
-            let sample = PlaybackSample {
-                at: now,
-                position,
-                revision: status.seek_revision,
-                speed: status.speed,
-            };
+            let sample = PlaybackSample { at: now, position, revision: seek_revision, speed };
             if let Some(played) = previous.and_then(|previous| previous.advance_to(&sample)) {
                 self.played = self.played.saturating_add(played);
             }
-            if status.phase == Phase::Playing {
+            if *phase == Phase::Playing {
                 self.playing = Some(sample);
             }
         }
 
-        match status.phase {
+        match *phase {
             Phase::Playing => {
                 self.staged = Some(position);
                 if self
@@ -316,7 +326,7 @@ impl WatchSession {
             }
             Phase::Ended => {
                 self.staged = None;
-                self.ended_at_revision = Some(status.seek_revision);
+                self.ended_at_revision = Some(seek_revision);
                 (self.played >= MINIMUM_PLAYBACK).then_some(WatchProgress::Completed)
             }
             Phase::Loading | Phase::Buffering | Phase::Failed(_) => None,

@@ -136,7 +136,7 @@ impl Source {
         fetch: impl Fn(u64) -> Result<FavoritePage, RequestError>,
     ) -> Result<(Resources, Option<Folder>), RequestError> {
         let (number, data) = match page {
-            None if reverse => self.fetch_end(fetch)?,
+            None if reverse => FavoritePage::fetch_end(self.has_filtered_count(), fetch)?,
             _ => {
                 let number = page.unwrap_or(NonZeroU64::MIN).get();
                 (number, fetch(number)?)

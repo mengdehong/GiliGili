@@ -9,7 +9,7 @@ mod connection;
 mod playback;
 
 pub use connection::{Attempt, Connection, ConnectionError, LOOKUP_TIMEOUT};
-pub use playback::{Clip, Clips, SegmentRun};
+pub use playback::{Clip, Clips, Effect, SegmentRun};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,6 +61,35 @@ impl Category {
         }
     }
 
+    pub fn policy(self, policies: &BTreeMap<Self, Policy>) -> Policy {
+        policies.get(&self).copied().unwrap_or_else(|| match self {
+            Self::PoiHighlight => Policy::ShowOnly,
+            _ => Policy::default(),
+        })
+    }
+
+    pub fn policies(self) -> &'static [Policy] {
+        match self.actions() {
+            [Action::Full] | [Action::Poi] => &[Policy::ShowOnly, Policy::Disabled],
+            _ => &Policy::ALL,
+        }
+    }
+
+    pub fn visible_policy(self, policy: Policy) -> Policy {
+        if self.policies().contains(&policy) {
+            policy
+        } else {
+            Policy::ShowOnly
+        }
+    }
+
+    pub fn policy_label(self, policy: Policy) -> &'static str {
+        match self.actions() {
+            [action] => policy.action_label(*action),
+            _ => policy.community_label(),
+        }
+    }
+
     pub fn actions(self) -> &'static [Action] {
         use Action::{Full, Mute, Poi, Skip};
         match self {
@@ -108,6 +137,25 @@ pub enum Policy {
 }
 
 impl Policy {
+    pub fn action_label(self, action: Action) -> &'static str {
+        match (action, self) {
+            (_, Self::Disabled) => "关闭",
+            (Action::Poi | Action::Full, _) => "仅标记",
+            (Action::Mute, Self::AlwaysSkip) => "总是静音",
+            (Action::Mute, Self::SkipOnce) => "静音一次",
+            (Action::Mute, Self::Manual) => "手动静音",
+            _ => self.community_label(),
+        }
+    }
+
+    fn community_label(self) -> &'static str {
+        match self {
+            Self::ShowOnly => "仅标记",
+            Self::Disabled => "关闭",
+            _ => self.label(),
+        }
+    }
+
     pub const ALL: [Self; 5] = [
         Self::AlwaysSkip,
         Self::SkipOnce,
@@ -169,13 +217,7 @@ impl Preferences {
     }
 
     pub fn for_category(&self, category: Category) -> Policy {
-        self.categories
-            .get(&category)
-            .copied()
-            .unwrap_or_else(|| match category {
-                Category::PoiHighlight => Policy::ShowOnly,
-                _ => Policy::default(),
-            })
+        category.policy(&self.categories)
     }
 
     pub fn for_pgc(&self, kind: PgcKind) -> Policy {
@@ -324,7 +366,7 @@ pub fn server_url(server: &str) -> Result<Url, &'static str> {
     Ok(server)
 }
 
-fn deserialize_server<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+pub fn deserialize_server<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     let server = String::deserialize(deserializer)?;
     if server_url(&server).is_ok_and(|url| {
         matches!(url.host_str(), Some("bsbsb.top" | "www.bsbsb.top"))
@@ -470,6 +512,17 @@ mod tests {
     #[test]
     fn poi_highlights_default_to_show_only() {
         assert_eq!(Preferences::default().for_category(Category::PoiHighlight), Policy::ShowOnly,);
+    }
+
+    #[test]
+    fn marker_only_categories_preserve_existing_preferences_without_offering_skips() {
+        for category in [Category::ExclusiveAccess, Category::PoiHighlight] {
+            assert_eq!(category.policies(), &[Policy::ShowOnly, Policy::Disabled]);
+            assert_eq!(category.visible_policy(Policy::Manual), Policy::ShowOnly);
+            assert_eq!(category.visible_policy(Policy::Disabled), Policy::Disabled);
+        }
+        assert_eq!(Category::Jumpscare.policy_label(Policy::Manual), "手动静音");
+        assert_eq!(Category::Sponsor.policies(), Policy::ALL);
     }
 
     #[test]

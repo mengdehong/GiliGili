@@ -513,6 +513,7 @@ mod tests {
             likes: 0,
             vote: Default::default(),
             reply_count: 0,
+            previews: Vec::new(),
             pictures: Vec::new(),
             emotes: Default::default(),
             mentions: Default::default(),

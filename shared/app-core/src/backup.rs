@@ -53,6 +53,9 @@ impl WebDavPrefs {
     }
 }
 
+pub const MAX_MOBILE_SETTINGS_BYTES: usize = 1024 * 1024;
+pub const MOBILE_SETTINGS_FILE: &str = "giligili-mobile-settings.json";
+
 pub trait BackupTransfer: Send + Sync {
     fn check(&self, prefs: &WebDavPrefs) -> Result<(), String>;
     fn upload(&self, prefs: &WebDavPrefs, bytes: &[u8]) -> Result<(), String>;
@@ -227,6 +230,10 @@ impl<S> ApplyReport<S> {
 }
 
 impl Application {
+    pub fn settings_transfer(&self) -> &dyn BackupTransfer {
+        self.backup.as_ref()
+    }
+
     pub fn check_webdav(&self, prefs: &WebDavPrefs) -> Result<(), String> {
         self.backup.check(prefs)
     }

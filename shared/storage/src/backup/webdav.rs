@@ -39,22 +39,50 @@ impl BackupTransfer for WebDav {
     }
 
     fn upload(&self, prefs: &WebDavPrefs, bytes: &[u8]) -> Result<(), String> {
-        let destination = backup_url(prefs)?;
-        request(prefs, Method::PUT, &destination, Some("application/json"), bytes)?;
-        Ok(())
+        upload(prefs, Format::Settings.filename(), bytes)
     }
 
     fn download(&self, prefs: &WebDavPrefs) -> Result<Vec<u8>, String> {
-        let destination = backup_url(prefs)?;
-        let response = request(prefs, Method::GET, &destination, None, &[])?;
-        read_bounded(response, MAX_JSON_BYTES)
+        download(prefs, Format::Settings.filename(), MAX_JSON_BYTES)
     }
 }
 
-fn backup_url(prefs: &WebDavPrefs) -> Result<Url, String> {
+pub struct MobileWebDav;
+
+impl BackupTransfer for MobileWebDav {
+    fn check(&self, prefs: &WebDavPrefs) -> Result<(), String> {
+        WebDav.check(prefs)
+    }
+
+    fn upload(&self, prefs: &WebDavPrefs, bytes: &[u8]) -> Result<(), String> {
+        upload(prefs, app_core::backup::MOBILE_SETTINGS_FILE, bytes)
+    }
+
+    fn download(&self, prefs: &WebDavPrefs) -> Result<Vec<u8>, String> {
+        download(
+            prefs,
+            app_core::backup::MOBILE_SETTINGS_FILE,
+            app_core::backup::MAX_MOBILE_SETTINGS_BYTES,
+        )
+    }
+}
+
+fn upload(prefs: &WebDavPrefs, file: &str, bytes: &[u8]) -> Result<(), String> {
+    let destination = backup_url(prefs, file)?;
+    request(prefs, Method::PUT, &destination, Some("application/json"), bytes)?;
+    Ok(())
+}
+
+fn download(prefs: &WebDavPrefs, file: &str, limit: usize) -> Result<Vec<u8>, String> {
+    let destination = backup_url(prefs, file)?;
+    let response = request(prefs, Method::GET, &destination, None, &[])?;
+    read_bounded(response, limit)
+}
+
+fn backup_url(prefs: &WebDavPrefs, file: &str) -> Result<Url, String> {
     prefs
         .directory_url()?
-        .join(Format::Settings.filename())
+        .join(file)
         .map_err(|_| INVALID_ADDRESS.to_owned())
 }
 
@@ -168,11 +196,15 @@ mod tests {
         let server = thread::spawn(move || {
             let collection = r#"<d:multistatus xmlns:d="DAV:"><d:response><d:propstat><d:status>HTTP/1.1 200 OK</d:status><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response></d:multistatus>"#;
             let backup = r#"{"fixture":true}"#;
-            for (method, status, extra_header, output) in [
-                ("PROPFIND", "207 Multi-Status", "", collection),
-                ("PUT", "204 No Content", "", ""),
-                ("GET", "200 OK", "", backup),
-                ("GET", "302 Found", "Location: /not-the-backup\r\n", ""),
+            let desktop = Format::Settings.filename();
+            let mobile = "giligili-mobile-settings.json";
+            for (method, file, status, extra_header, output) in [
+                ("PROPFIND", "", "207 Multi-Status", "", collection),
+                ("PUT", desktop, "204 No Content", "", ""),
+                ("GET", desktop, "200 OK", "", backup),
+                ("GET", desktop, "302 Found", "Location: /not-the-backup\r\n", ""),
+                ("PUT", mobile, "204 No Content", "", ""),
+                ("GET", mobile, "200 OK", "", backup),
             ] {
                 let (mut socket, _) = listener.accept().unwrap();
                 socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -198,15 +230,11 @@ mod tests {
                 let mut input = vec![0; length];
                 reader.read_exact(&mut input).unwrap();
                 let path = "/dav/my%20files/";
+                assert_eq!(start, format!("{method} {path}{file} HTTP/1.1\r\n"));
                 if method == "PROPFIND" {
-                    assert_eq!(start, format!("{method} {path} HTTP/1.1\r\n"));
                     assert_eq!(headers["depth"], "0");
                     assert_eq!(input, PROPFIND_BODY.as_bytes());
                 } else {
-                    assert_eq!(
-                        start,
-                        format!("{method} {path}{} HTTP/1.1\r\n", Format::Settings.filename())
-                    );
                     assert_eq!(input, if method == "PUT" { backup.as_bytes() } else { b"" });
                 }
                 write!(
@@ -224,6 +252,8 @@ mod tests {
             WebDav.download(&prefs).unwrap_err(),
             "WebDAV 地址发生重定向，请输入服务器的最终地址。"
         );
+        MobileWebDav.upload(&prefs, br#"{"fixture":true}"#).unwrap();
+        assert_eq!(MobileWebDav.download(&prefs).unwrap(), br#"{"fixture":true}"#);
         server.join().unwrap();
     }
 }

@@ -17,8 +17,7 @@ use app_core::{
     accounts::{Identity, Purpose},
     pgc::{FollowStatus, SeasonLink},
     pgc_browse::{
-        FollowChange, FollowFilter, FollowLibrary, FollowResume, FollowSort, FollowWatchHistory,
-        FollowedSeason,
+        FollowChange, FollowFilter, FollowLibrary, FollowSort, FollowWatchHistory, FollowedSeason,
     },
     snapshots::{self, FOLLOW_POLICY, SnapshotStore},
 };
@@ -52,7 +51,6 @@ use crate::{
 };
 
 const UNDO_WINDOW: Duration = Duration::from_secs(5);
-const CONTINUE_FOLLOWING_LIMIT: u16 = 8;
 
 #[derive(PartialEq, Eq)]
 struct RailPoster {
@@ -182,12 +180,7 @@ impl FollowList {
     fn continue_watching_state(&self, loading: bool, logged_in: bool) -> ContinueWatching<'_> {
         match &self.snapshot {
             Some(FollowSnapshot::HistoryReady(library)) => {
-                let items: Vec<_> = library
-                    .select(FollowFilter::Watching, false, FollowSort::LastWatched)
-                    .into_iter()
-                    .filter(|item| item.watch.is_some() || item.position().is_some())
-                    .take(usize::from(CONTINUE_FOLLOWING_LIMIT))
-                    .collect();
+                let items = library.continue_watching();
                 if items.is_empty() {
                     ContinueWatching::Hidden
                 } else {
@@ -198,16 +191,14 @@ impl FollowList {
                 let count = library
                     .select(FollowFilter::Watching, false, FollowSort::LastWatched)
                     .len()
-                    .min(usize::from(CONTINUE_FOLLOWING_LIMIT));
+                    .min(FollowLibrary::CONTINUE_LIMIT);
                 if count == 0 {
                     ContinueWatching::Hidden
                 } else {
                     ContinueWatching::Loading(count)
                 }
             }
-            None if loading && logged_in => {
-                ContinueWatching::Loading(usize::from(CONTINUE_FOLLOWING_LIMIT))
-            }
+            None if loading && logged_in => ContinueWatching::Loading(FollowLibrary::CONTINUE_LIMIT),
             _ => ContinueWatching::Hidden,
         }
     }
@@ -509,9 +500,13 @@ impl MainView {
             let result = cx
                 .background_executor()
                 .spawn_read(Priority::Interactive, async move {
-                    FollowLibrary::load(request.season_directory(), kind, &identity.account(), || {
-                        cancel.load(Ordering::Relaxed)
-                    })
+                    FollowLibrary::load(
+                        request.season_directory(),
+                        kind,
+                        &identity.account(),
+                        FollowFilter::All,
+                        || cancel.load(Ordering::Relaxed),
+                    )
                     .map(|library| library.map(|library| (identity, library)))
                 })
                 .await;
@@ -596,11 +591,7 @@ impl MainView {
         let account = library.account;
         match action {
             FollowAction::Resume => {
-                let resume = FollowResume {
-                    account,
-                    watch: item.watch,
-                    position: item.position(),
-                };
+                let resume = item.resume(account);
                 list.revalidate = true;
                 self.load_season(SeasonLink::Season(id), None, SeasonOpen::Resume(resume), window, cx);
             }
@@ -1430,6 +1421,18 @@ mod tests {
             ContinueWatching::Ready(items) => items.iter().map(|item| item.id.get()).collect(),
             ContinueWatching::Loading(_) | ContinueWatching::Hidden => Vec::new(),
         }
+    }
+
+    #[test]
+    fn continue_rail_limits_the_list_after_filtering_and_ordering() {
+        let ids = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        let mut library = library(&ids);
+        library.items[0].status = FollowStatus::Plan;
+        library.items[1].status = FollowStatus::Finished;
+        library.items[2].position = None;
+        library.merge_history(history(Ok(&[(1, 30), (2, 40), (11, 10), (12, 20)]), &ids));
+        let recent: Vec<_> = library.continue_watching().iter().map(|item| item.id.get()).collect();
+        assert_eq!(recent, [12, 11, 4, 5, 6, 7, 8, 9]);
     }
 
     #[test]

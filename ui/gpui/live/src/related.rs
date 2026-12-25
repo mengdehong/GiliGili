@@ -425,6 +425,7 @@ mod tests {
         let room = |id, live| LiveRoomCard {
             room: NonZeroU64::new(id).unwrap(),
             title: id.to_string(),
+            streamer_id: None,
             streamer: None,
             area: None,
             cover: None,

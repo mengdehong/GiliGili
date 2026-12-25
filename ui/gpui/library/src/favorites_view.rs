@@ -21,7 +21,7 @@ use app_core::{
     favorites::{
         FavoriteCategory, FavoriteOrder, FavoritePage, FavoriteResource, FavoriteScope, Folder,
         FolderChange, FolderDraft, MANUAL_SORT_LIMIT, NoteKind, PAGE_SIZE, ResourceId, SubscriptionId,
-        Transfer,
+        Transfer, default_folder,
     },
     links::{LinkTarget, VideoLink},
     list::ListAction,
@@ -197,53 +197,6 @@ impl Source {
         {
             items.retain(|item| item.title.to_lowercase().contains(term));
         }
-    }
-
-    fn fetch_end(
-        &self,
-        fetch: impl Fn(u64) -> Result<FavoritePage, RequestError>,
-    ) -> Result<(u64, FavoritePage), RequestError> {
-        let first = fetch(1)?;
-        if !first.has_more {
-            return Ok((1, first));
-        }
-        if first.complete() {
-            return Ok(((first.items.len() as u64).div_ceil(PAGE_SIZE), first));
-        }
-        let mut low = 1;
-        let mut high = if self.has_filtered_count() {
-            2
-        } else {
-            first.total.unwrap_or(0).div_ceil(PAGE_SIZE).max(2)
-        };
-        let mut end = fetch(high)?;
-        while end.has_more {
-            low = high;
-            high = high
-                .checked_mul(2)
-                .ok_or_else(|| RequestError::Retryable("收藏页数超出范围。".into()))?;
-            end = fetch(high)?;
-        }
-        while end.items.is_empty() && high - low > 1 {
-            let middle = low + (high - low) / 2;
-            let result = fetch(middle)?;
-            if result.has_more {
-                low = middle;
-            } else {
-                high = middle;
-                end = result;
-            }
-        }
-        if !end.items.is_empty() {
-            return Ok((high, end));
-        }
-        for page in (2..=low).rev() {
-            let result = fetch(page)?;
-            if !result.items.is_empty() {
-                return Ok((page, result));
-            }
-        }
-        Ok((1, first))
     }
 
     fn all(
@@ -1555,7 +1508,7 @@ fn source(
     order: FavoriteOrder,
 ) -> Option<Source> {
     if scope == SearchScope::All && !keyword.is_empty() {
-        let default = directory::default_folder(folders)?;
+        let default = default_folder(folders)?;
         return Some(Source::Favorites(FavoriteScope::All(default.id), keyword.into(), order));
     }
     match location {
@@ -1599,9 +1552,9 @@ mod tests {
     fn directory_prefers_default_and_keeps_folder_and_season_sources_distinct() {
         let uid = NonZeroU64::MIN;
         let folders = [folder(uid, 9, "custom"), folder(uid, 1, "default")];
-        assert_eq!(directory::default_folder(&folders), Some(&folders[1]));
-        assert_eq!(directory::default_folder(&folders[..1]), Some(&folders[0]));
-        assert!(directory::default_folder(&[]).is_none());
+        assert_eq!(default_folder(&folders), Some(&folders[1]));
+        assert_eq!(default_folder(&folders[..1]), Some(&folders[0]));
+        assert!(default_folder(&[]).is_none());
         let subscription = |id| Location::Detail {
             id,
             title: String::new(),

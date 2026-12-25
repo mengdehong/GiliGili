@@ -437,8 +437,8 @@ fn stream_rows(stream: &StreamPrefs, cx: &Context<SettingsView>) -> [Row; 3] {
                             .iter()
                             .map(|quality| AudioQualityPreference::Fixed(quality.code())),
                     )
-                    .map(|value| (value, audio_label(value))),
-                (stream.audio, audio_label(stream.audio)),
+                    .map(|value| (value, value.label())),
+                (stream.audio, stream.audio.label()),
                 |view, value, window, cx| {
                     view.edit_settings(window, cx, |settings| {
                         settings.media.stream.audio = value;
@@ -449,19 +449,6 @@ fn stream_rows(stream: &StreamPrefs, cx: &Context<SettingsView>) -> [Row; 3] {
             .into_any_element(),
         ),
     ]
-}
-
-fn audio_label(preference: AudioQualityPreference) -> String {
-    let AudioQualityPreference::Fixed(code) = preference else {
-        return "自动".to_owned();
-    };
-    match AudioQuality::from_code(code) {
-        Some(quality @ (AudioQuality::Dolby | AudioQuality::Dolby30255)) => {
-            format!("{} ({code})", quality.label())
-        }
-        Some(quality) => quality.label().to_owned(),
-        None => code.to_string(),
-    }
 }
 
 #[derive(Default)]

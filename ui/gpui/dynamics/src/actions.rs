@@ -1,11 +1,11 @@
-use std::{borrow::Cow, collections::BTreeSet, num::NonZeroU64, time::Duration};
+use std::{collections::BTreeSet, num::NonZeroU64, time::Duration};
 
 use app_core::{
     Application, RequestError,
     comments::Content,
     dynamics::{
         Access, DetailTarget, DynamicAction, DynamicId, OTHER_REPORT_REASON, Person, Post, Reservation,
-        Segment, Topic, TopicAction, Vote,
+        Topic, TopicAction, Vote, plain_text,
     },
     messages::{ShareCard, ShareSource},
 };
@@ -760,18 +760,6 @@ enum PostUpdate {
     Pin(bool),
     Access(Access),
     Report,
-}
-
-pub(super) fn plain_text(post: &Post) -> String {
-    post.body.iter().map(segment_text).collect()
-}
-
-pub(super) fn segment_text(segment: &Segment) -> Cow<'_, str> {
-    match segment {
-        Segment::Mention(person) => Cow::Owned(format!("@{}", person.name)),
-        Segment::Topic(topic) => Cow::Owned(format!("#{}#", topic.name)),
-        other => Cow::Borrowed(other.text()),
-    }
 }
 
 pub(super) fn vote_ended(vote: &Vote) -> bool {

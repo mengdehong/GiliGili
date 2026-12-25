@@ -305,6 +305,7 @@ mod tests {
         let mut card = LiveRoomCard {
             room: NonZeroU64::MIN,
             title: String::new(),
+            streamer_id: None,
             streamer: None,
             area: None,
             cover: Some("cover".into()),

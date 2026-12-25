@@ -1,4 +1,4 @@
-use std::{num::NonZeroU64, path::Path, time::Duration};
+use std::{collections::BTreeMap, num::NonZeroU64, path::Path, time::Duration};
 
 use chrono::{DateTime, Utc};
 use http::HeaderValue;
@@ -10,8 +10,60 @@ use crate::{
     links::{FavoriteFolderLink, LinkTarget},
     pgc::FollowStatus,
     pgc_browse::BrowseKind,
-    video::VideoAccount,
+    video::{VideoAccount, VideoTarget},
 };
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Preferences {
+    pub quick_favorite: bool,
+    pub default_folders: BTreeMap<NonZeroU64, NonZeroU64>,
+}
+
+impl Preferences {
+    pub fn target(&self, account: NonZeroU64) -> Option<NonZeroU64> {
+        self.default_folders
+            .get(&account)
+            .copied()
+            .filter(|_| self.quick_favorite)
+    }
+}
+
+pub struct FavoriteChange {
+    pub favorited: bool,
+    pub message: String,
+}
+
+impl crate::Application {
+    pub fn toggle_favorite(
+        &self,
+        target: &VideoTarget,
+        account: &VideoAccount<'_>,
+        id: NonZeroU64,
+    ) -> Result<FavoriteChange, RequestError> {
+        let folders = self.video_actions().video_folders(target, account)?;
+        let folder = folders
+            .iter()
+            .find(|f| f.id == id)
+            .ok_or_else(|| RequestError::Unavailable("默认收藏夹已移除，请重新选择。".into()))?;
+        if folder.contains_video {
+            self.set_video_folders(target, account, &[], &[id])?;
+            Ok(FavoriteChange {
+                favorited: folders.iter().any(|f| f.id != id && f.contains_video),
+                message: format!("已从 {} 取消收藏", folder.title),
+            })
+        } else {
+            if folder.is_full() {
+                return Err(RequestError::Unavailable(format!("收藏夹「{}」已满。", folder.title)));
+            }
+            self.set_video_folders(target, account, &[id], &[])?;
+            Ok(FavoriteChange {
+                favorited: true,
+                message: format!("已收藏到 {}", folder.title),
+            })
+        }
+    }
+}
 
 pub const PAGE_SIZE: u64 = 20;
 pub const MANUAL_SORT_LIMIT: u64 = 1_000;
@@ -22,7 +74,7 @@ pub enum FavoriteScope {
     Folder(NonZeroU64),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FavoriteOrder {
     #[default]
     Added,
@@ -42,7 +94,7 @@ impl FavoriteOrder {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SubscriptionId {
     Folder(NonZeroU64),
     Season(NonZeroU64),
@@ -87,6 +139,13 @@ pub struct Folder {
     pub subscribed: Option<bool>,
     pub default_folder: bool,
     pub public: bool,
+}
+
+pub fn default_folder(folders: &[Folder]) -> Option<&Folder> {
+    folders
+        .iter()
+        .find(|folder| folder.is_default())
+        .or_else(|| folders.first())
 }
 
 impl Folder {
@@ -184,6 +243,53 @@ pub struct FavoritePage {
 }
 
 impl FavoritePage {
+    pub fn fetch_end(
+        filtered: bool,
+        fetch: impl Fn(u64) -> Result<FavoritePage, RequestError>,
+    ) -> Result<(u64, FavoritePage), RequestError> {
+        let first = fetch(1)?;
+        if !first.has_more {
+            return Ok((1, first));
+        }
+        if first.complete() {
+            return Ok(((first.items.len() as u64).div_ceil(PAGE_SIZE), first));
+        }
+        let mut low = 1;
+        let mut high = if filtered {
+            2
+        } else {
+            first.total.unwrap_or(0).div_ceil(PAGE_SIZE).max(2)
+        };
+        let mut end = fetch(high)?;
+        while end.has_more {
+            low = high;
+            high = high
+                .checked_mul(2)
+                .ok_or_else(|| RequestError::Retryable("收藏页数超出范围。".into()))?;
+            end = fetch(high)?;
+        }
+        while end.items.is_empty() && high - low > 1 {
+            let middle = low + (high - low) / 2;
+            let result = fetch(middle)?;
+            if result.has_more {
+                low = middle;
+            } else {
+                high = middle;
+                end = result;
+            }
+        }
+        if !end.items.is_empty() {
+            return Ok((high, end));
+        }
+        for page in (2..=low).rev() {
+            let result = fetch(page)?;
+            if !result.items.is_empty() {
+                return Ok((page, result));
+            }
+        }
+        Ok((1, first))
+    }
+
     pub fn complete(&self) -> bool {
         self.complete
     }
@@ -215,7 +321,7 @@ pub enum Transfer {
     Move,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FavoriteCategory {
     Pgc(BrowseKind, FollowStatus),
     Articles,
@@ -224,7 +330,7 @@ pub enum FavoriteCategory {
     Courses,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NoteKind {
     Private,
     Published,

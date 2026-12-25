@@ -330,7 +330,7 @@ impl SettingsView {
                 cx,
             ),
             dynamic_keywords: PreferenceKeywords::new(
-                |settings| &mut settings.dynamics.keywords,
+                |settings| &mut settings.dynamics.filters.keywords,
                 window,
                 cx,
             ),

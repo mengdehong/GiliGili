@@ -1,3 +1,6 @@
+#[cfg(feature = "native-login")]
+mod native;
+
 use std::{
     num::NonZeroU64,
     time::{Duration, Instant},
@@ -22,6 +25,11 @@ const LOGOUT: &str = "https://passport.bilibili.com/login/exit/v2";
 const QR_VALIDITY: Duration = Duration::from_secs(180);
 
 impl Authentication for Api {
+    #[cfg(feature = "native-login")]
+    fn native_login(&self) -> Option<&dyn app_core::accounts::auth::native::NativeLogin> {
+        Some(self)
+    }
+
     fn begin_qr(&self) -> Result<QrChallenge, AuthError> {
         let started_at = Instant::now();
         let mut response = self.qr_request(
@@ -217,8 +225,22 @@ struct QrLogin {
 
 #[derive(Deserialize)]
 struct AppToken {
+    #[serde(deserialize_with = "app_mid")]
     mid: NonZeroU64,
     access_token: String,
+}
+
+fn app_mid<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<NonZeroU64, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Mid {
+        Number(NonZeroU64),
+        Text(String),
+    }
+    match Mid::deserialize(deserializer)? {
+        Mid::Number(id) => Ok(id),
+        Mid::Text(text) => text.parse().map_err(serde::de::Error::custom),
+    }
 }
 
 #[derive(Deserialize)]
@@ -314,6 +336,10 @@ fn http_error(error: HttpError) -> AuthError {
 fn platform_error(code: i32) -> AuthError {
     match code {
         -101 => AuthError::Expired,
+        1002 => AuthError::InvalidPhone,
+        1003 | 86203 => AuthError::SmsLimit,
+        1006 => AuthError::IncorrectCode,
+        1007 => AuthError::SmsExpired,
         -352 | -401 | -412 | -429 | -509 => AuthError::RiskControl,
         _ => AuthError::Rejected(code),
     }
