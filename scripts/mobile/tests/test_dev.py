@@ -68,6 +68,44 @@ class GiliGiliEmulator(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.options(**{key: "bad-argument"})
 
+    def test_gpui_backend_runs_filtered_tests_against_the_desktop_sources(self):
+        root = self.script.parents[2]
+        upstream = root / ".mobile/build/sources/nsh"
+        packages = {"nsh-core": "crates/nsh-core", "nsh-platform-gpui": "crates/gpui/nsh-platform-gpui"}
+        for directory in ("", *packages.values()):
+            (upstream / directory).mkdir(parents=True, exist_ok=True)
+            (upstream / directory / "Cargo.toml").write_text("original\n")
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(root)}
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=upstream, env=env, text=True).strip()
+
+        git("init", "-q")
+        git("add", ".")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "source")
+        revision = git("rev-parse", "HEAD")
+        self.script.with_name("nsh.rev").write_text(revision)
+        for name in packages:
+            vendor = root / "vendor" / name
+            (vendor / "src").mkdir(parents=True)
+            (vendor / "Cargo.toml").write_text(f'[package.metadata.upstream]\nrev = "{revision}"\n')
+        (root / "vendor/nsh-platform-gpui/tests").mkdir()
+        patch = root / "patches/nsh/gpui.patch"
+        patch.parent.mkdir(parents=True)
+        patch.write_text("--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -1 +1 @@\n-original\n+patched\n")
+        cargo = root / ".mobile/toolchains/sdk/emulator/cargo"
+        cargo.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        cargo.chmod(0o700)
+        args = [self.script, "nsh-gpui", "tests::windows", "--exact"]
+        command = subprocess.check_output(args, env=env, text=True).splitlines()
+        self.assertEqual(command[-4:], ["--lib", "--", "tests::windows", "--exact"])
+        source = Path(command[command.index("--manifest-path") + 1]).parents[2]
+        for name, directory in packages.items():
+            self.assertTrue((source / directory / "src").samefile(root / "vendor" / name / "src"))
+        self.assertTrue((source / packages["nsh-platform-gpui"] / "tests").samefile(
+            root / "vendor/nsh-platform-gpui/tests"
+        ))
+
     def test_related_comparison_requires_an_explicit_account_and_isolated_display(self):
         mobile = self.script.parents[2] / ".mobile"
         account = mobile / "accounts.sqlite3"
@@ -86,12 +124,13 @@ class GiliGiliEmulator(unittest.TestCase):
         result = subprocess.run(args, capture_output=True, text=True, check=True, env=env)
         lines = result.stdout.splitlines()
         self.assertTrue(Path(lines[0]).is_relative_to(mobile / "build"))
-        self.assertIn("playback-test,nsh", lines)
+        self.assertEqual(lines[lines.index("--features") + 1], "playback-test")
         self.assertEqual(lines[-2:], ["--related", "BV1GJ411x7h7"])
         args = [self.script, "nsh-library", "x11"]
         result = subprocess.run(args, capture_output=True, text=True, check=True, env=env)
         lines = result.stdout.splitlines()
         self.assertEqual(Path(lines[0]), mobile / "build/nsh-desktop-test/library/x11")
+        self.assertEqual(lines[lines.index("--features") + 1], "playback-test,nsh")
         self.assertEqual(lines[-1], "--library")
         self.assertNotEqual(subprocess.run([*args, "extra"], capture_output=True, env=env).returncode, 0)
         args = [self.script, "nsh-cached", "x11"]

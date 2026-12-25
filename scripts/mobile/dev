@@ -61,21 +61,39 @@ desktop_cargo() {
 
 test_gpui_backend() {
     verify_nsh
-    local patch="$ROOT/patches/nsh/gpui.patch" key source staged
-    key=$({ echo "$NSH"; cat "$patch"; } | sha256sum | cut -d' ' -f1)
+    local patch="$ROOT/patches/nsh/gpui.patch" key source staged revision
+    revision=$(sed -n 's/^rev = "\([0-9a-f]\{40\}\)"$/\1/p' vendor/nsh-platform-gpui/Cargo.toml)
+    [[ -n $revision ]] && grep -Fxq "rev = \"$revision\"" vendor/nsh-core/Cargo.toml ||
+        fail 'The desktop NSH core and GPUI backend must use the same revision'
+    key=$({ echo "$revision"; cat "$patch"; } | sha256sum | cut -d' ' -f1)
     source="$MOBILE/build/sources/gpui-$key"
     exec 9>"$MOBILE/build/gpui.lock"
     flock 9
     if [[ ! -d "$source" ]]; then
+        if ! git -C "$NSH_DIR" cat-file -e "$revision^{commit}" 2>/dev/null; then
+            git -C "$NSH_DIR" fetch --depth=1 origin "$revision"
+        fi
         staged=$(mktemp -d "$MOBILE/tmp/gpui.XXXXXX")
-        git -C "$NSH_DIR" archive "$NSH" | tar -xf - -C "$staged"
+        git -C "$NSH_DIR" archive "$revision" -- . ':(exclude)crates/nsh-core/src' \
+            ':(exclude)crates/gpui/nsh-platform-gpui/src' ':(exclude)crates/gpui/nsh-platform-gpui/tests' |
+            tar -xf - -C "$staged"
         (cd "$staged" && GIT_CEILING_DIRECTORIES="$MOBILE" git apply --no-index "$patch")
+        ln -s "$ROOT/vendor/nsh-core/src" "$staged/crates/nsh-core/src"
+        ln -s "$ROOT/vendor/nsh-platform-gpui/src" "$staged/crates/gpui/nsh-platform-gpui/src"
+        ln -s "$ROOT/vendor/nsh-platform-gpui/tests" "$staged/crates/gpui/nsh-platform-gpui/tests"
         mkdir -p "$staged/vendor"
         ln -s "$ROOT/vendor/khronos-egl" "$staged/vendor/khronos-egl"
         ln -s "$ROOT/vendor/gpui_renderer_wgpu" "$staged/vendor/gpui_renderer_wgpu"
         mv "$staged" "$source"
     fi
     export CARGO_TARGET_DIR="$MOBILE/build/nsh-desktop-test/target" CARGO_PROFILE_DEV_DEBUG=0
+    local -a backend=(cargo test --locked --manifest-path "$source/crates/gpui/Cargo.toml"
+        -p nsh-platform-gpui --no-default-features --features shot,svg,js,net --lib)
+    if (( $# )); then
+        "${backend[@]}" -- "$@"
+        return
+    fi
+    cargo test --locked -p ui-detail --lib -- embedded_region_
     if [[ $(uname -s) == Linux ]]; then
         EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=true cargo test --locked -p ui-kit --test atlas_shutdown -- --ignored
     fi
@@ -83,8 +101,7 @@ test_gpui_backend() {
     mkdir -p "$NSH_RENDER_OUTPUT_DIR"
     local start="$NSH_RENDER_OUTPUT_DIR/start" sample
     touch "$start"
-    cargo test --locked --manifest-path "$source/crates/gpui/Cargo.toml" -p nsh-platform-gpui \
-        --no-default-features --features shot,svg,js,net --lib --test render --no-fail-fast
+    "${backend[@]}" --test render --no-fail-fast
     for sample in embedding-light embedding-dark embedding-related embedding-season embedding-finished embedding-home embedding-rail embedding-rail-compact turned-text dashed-ends; do
         [[ "$NSH_RENDER_OUTPUT_DIR/$sample.png" -nt "$start" ]] || fail "Missing render result for $sample"
     done
@@ -106,8 +123,10 @@ test_cards() (
     [[ ${GILIGILI_TEST_ACCOUNTS:-} == /* && -f $GILIGILI_TEST_ACCOUNTS ]] ||
         fail 'Set GILIGILI_TEST_ACCOUNTS to the absolute path of accounts.sqlite3'
     local out="$MOBILE/build/nsh-desktop-test" compositor
+    local features=playback-test
+    [[ $mode == related ]] || features+=,nsh
     local -a playback=(env CARGO_TARGET_DIR="$out/target" CARGO_PROFILE_DEV_DEBUG=0
-        cargo test --locked -p giligili --features 'playback-test,nsh' --test playback -- "--$mode" "$@")
+        cargo test --locked -p giligili --features "$features" --test playback -- "--$mode" "$@")
     unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
     export GILIGILI_PLAYBACK_OUTPUT="$out/$mode/$platform"
     mkdir -p "$GILIGILI_PLAYBACK_OUTPUT"
@@ -421,7 +440,7 @@ case "${1:-help}" in
         ;;
     cargo) shift; mobile_cargo "$@";;
     desktop) shift; desktop_cargo "$@";;
-    nsh-gpui) test_gpui_backend;;
+    nsh-gpui) shift; test_gpui_backend "$@";;
     nsh-home|nsh-search|nsh-space|nsh-mine|nsh-library|nsh-cached|nsh-related|nsh-finished) mode=${1#nsh-}; shift; test_cards "$mode" "$@";;
     run)
         shift
@@ -430,6 +449,6 @@ case "${1:-help}" in
     *)
         printf '%s\n' 'scripts/mobile/dev host-setup | host-test | setup | perfetto | test | build [debug|release] [x86_64|arm64-v8a|universal]' \
             'scripts/mobile/dev avd [tablet|tv|phone] | install SERIAL [APK] | instrument SERIAL... | run COMMAND [ARGS...]' \
-            'scripts/mobile/dev cargo CARGO_ARGS... | desktop CARGO_ARGS... | nsh-gpui | nsh-home x11|wayland [BV...] | nsh-search x11|wayland | nsh-space x11|wayland BV... | nsh-mine x11|wayland | nsh-library x11|wayland | nsh-cached x11|wayland BV... | nsh-related x11|wayland BV...|ep...|ss... | nsh-finished x11|wayland BV...'
+            'scripts/mobile/dev cargo CARGO_ARGS... | desktop CARGO_ARGS... | nsh-gpui [TEST_FILTER...] | nsh-home x11|wayland [BV...] | nsh-search x11|wayland | nsh-space x11|wayland BV... | nsh-mine x11|wayland | nsh-library x11|wayland | nsh-cached x11|wayland BV... | nsh-related x11|wayland BV...|ep...|ss... | nsh-finished x11|wayland BV...'
         ;;
 esac
