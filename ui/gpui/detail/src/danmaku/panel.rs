@@ -37,21 +37,7 @@ use ui_kit::ui::{
     scroll_latch::ScrollFrame,
 };
 
-const REPORT_REASONS: [(i32, &str); 13] = [
-    (1, "违法违禁"),
-    (2, "色情低俗"),
-    (3, "赌博诈骗"),
-    (4, "人身攻击"),
-    (5, "侵犯隐私"),
-    (6, "垃圾广告"),
-    (7, "引战"),
-    (8, "剧透"),
-    (9, "恶意刷屏"),
-    (10, "视频无关"),
-    (12, "青少年不良信息"),
-    (13, "违法信息外链"),
-    (11, "其他"),
-];
+use app_core::danmaku::REPORT_REASONS;
 
 const HOVER_BUTTON_HEIGHT: Pixels = px(24.);
 const INACTIVE_OPACITY: f32 = 0.74;
