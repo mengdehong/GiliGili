@@ -8,6 +8,8 @@ use super::*;
 
 mod content;
 mod title;
+mod virtual_list;
+use virtual_list::{Live, Pool};
 pub use title::TileTitle;
 use title::{Caption, Labels, RailMetrics};
 
@@ -46,6 +48,7 @@ pub struct Region {
     id: ElementId,
     labels: Rc<RefCell<Labels>>,
     fixed_rows: bool,
+    live: Option<Live>,
     #[cfg(feature = "playback-test")]
     reference: bool,
 }
@@ -56,6 +59,7 @@ impl Region {
             id: id.into(),
             labels: Rc::default(),
             fixed_rows: false,
+            live: None,
             #[cfg(feature = "playback-test")]
             reference: crate::gallery::probe::reference(_cx),
         }
@@ -77,7 +81,7 @@ impl Region {
 
     pub fn title(&self, index: usize) -> TileTitle {
         TileTitle {
-            index,
+            index: self.live.as_ref().map_or(index, |live| live.index(index)),
             labels: (!self.is_reference()).then(|| self.labels.clone()),
             ..Default::default()
         }
@@ -107,12 +111,14 @@ impl Region {
             layout,
             cards,
             titles: self.labels.take(),
+            live: self.live,
         }
     }
 }
 
 #[derive(Clone, PartialEq)]
 enum Layout {
+    Viewport,
     Grid {
         columns: u16,
         gap: f32,
@@ -285,10 +291,12 @@ struct Host {
     layout: Layout,
     cards: Vec<AnyElement>,
     titles: Labels,
+    live: Option<Live>,
 }
 
 #[derive(PartialEq)]
 struct Scene {
+    viewport: bool,
     horizontal: bool,
     measure_width: Option<Pixels>,
     rail: RailMetrics,
@@ -304,6 +312,7 @@ struct Mounted {
     model: content::Model,
     cards: Cards,
     app: Entity<AppView>,
+    pool: Option<Pool>,
 }
 
 impl Mounted {
@@ -317,17 +326,26 @@ impl Mounted {
         let cards = Cards::default();
         let horizontal = scene.horizontal;
         let model = content::Model::new(frame);
+        let pool = scene.viewport.then(Pool::default);
         let app = cx.new(|cx| {
+            let mut context = EngineContext::default().with(model.clone()).with(scene.rail);
+            if let Some(pool) = pool.as_ref() {
+                context = context.with(pool.clone());
+            }
             let options = AppOptions {
-                context: EngineContext::default().with(model.clone()).with(scene.rail),
+                context,
                 cache: CacheOptions::off(),
                 transparent: true,
                 ..Default::default()
             };
-            let host = AppView::new(options, window, cx)
-                .fit_content_height(window)
-                .label_ellipsis(if horizontal { "…" } else { "..." })
-                .overflow_visible();
+            let host = AppView::new(options, window, cx);
+            let host = if scene.viewport {
+                host.hosted(window)
+            } else {
+                host.fit_content_height(window)
+            }
+            .label_ellipsis(if horizontal { "…" } else { "..." })
+            .overflow_visible();
             if let Some(width) = scene.measure_width {
                 host.measure_components_at(width);
             }
@@ -350,7 +368,7 @@ impl Mounted {
             host.load(nsh_platform_gpui::App::Rust(Root::of::<content::Media>()));
             host
         });
-        Self { scene, model, cards, app }
+        Self { scene, model, cards, app, pool }
     }
 }
 
@@ -364,13 +382,14 @@ impl RenderOnce for Host {
             }
         }
         let scene = Scene {
+            viewport: matches!(self.layout, Layout::Viewport),
             horizontal: matches!(self.layout, Layout::Rail { .. }),
             measure_width: match self.layout {
                 Layout::Grid { measure_width, .. } => measure_width,
                 Layout::Rail { left, width, height: None, gap, count } => {
                     Some(px(left + (width + gap) * count as f32 - gap))
                 }
-                Layout::Rail { .. } => None,
+                Layout::Rail { .. } | Layout::Viewport => None,
             },
             rail: RailMetrics::new(window),
             density: window.scale_factor(),
@@ -387,6 +406,9 @@ impl RenderOnce for Host {
                         state.scene == scene && state.model.update(&frame, state.app.read(cx))
                     })
                     .unwrap_or_else(|| Mounted::new(scene, frame, self.id, window, cx));
+                if let (Some(live), Some(pool)) = (self.live, host.pool.as_ref()) {
+                    live.bind(&host.app, pool);
+                }
                 for slot in slots {
                     host.app.read(cx).bind_slot(&slot);
                 }

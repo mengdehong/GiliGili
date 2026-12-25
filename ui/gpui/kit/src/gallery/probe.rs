@@ -181,6 +181,21 @@ impl<T: Clone + 'static> Grid<T> {
         cx.global::<Self>().regions.as_ref().map_or(0, Vec::len)
     }
 
+    pub fn painted_title_count(cx: &App) -> usize {
+        let Some(regions) = cx.try_global::<Regions>() else {
+            return 0;
+        };
+        cx.global::<Self>()
+            .regions
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|(_, id)| regions.painted.get(id))
+            .filter(|p| !p.failed)
+            .map(|p| p.titles.len())
+            .sum()
+    }
+
     pub fn take(cx: &mut App) -> Option<(Vec<Item<T>>, bool)> {
         let bad_title = cx.try_global::<Regions>().is_some_and(|regions| {
             regions.require_titles

@@ -820,3 +820,143 @@ fn constrained_media_rows_keep_their_minimum_height_when_text_is_taller() {
         }
     }
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn one_region_projects_the_virtual_list_visible_rows_before_layout() {
+    use crate::ui::page::MediaLayout;
+    use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Render, component::Root};
+
+    struct Page {
+        list: ListState,
+        changes: usize,
+        seen: RefCell<Vec<usize>>,
+        mounted: Rc<Cell<Option<gpui::EntityId>>>,
+    }
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mounted = self.mounted.clone();
+            let list = Region::new("entries", cx).virtual_list(
+                "entries",
+                &self.list,
+                cx,
+                move |view, i, region, cx| {
+                    view.seen.borrow_mut().push(i);
+                    let title = format!("entry-{i:05}-{}", "A".repeat(i % 4 + 1 + view.changes));
+                    let accessible = title.clone();
+                    let (label, status) =
+                        region
+                            .title(i)
+                            .row_labels(&title, "V", Palette::DARK, MediaLayout::List);
+                    let mounted = mounted.clone();
+                    let title = div()
+                        .text_sm()
+                        .font_weight(Palette::DARK.title_weight())
+                        .line_clamp(2)
+                        .child(label)
+                        .on_children_prepainted(move |_, window, _| {
+                            mounted.set(Some(window.current_view()));
+                        });
+                    Some(
+                        Grid::track_region(div(), &i, None, false, false, cx)
+                            .id(("entry", i))
+                            .role(gpui::accesskit::Role::Link)
+                            .aria_label(accessible)
+                            .h(px(if i % 3 == 0 { 68. } else { 51. }))
+                            .w_full()
+                            .child(title)
+                            .child(div().text_xs().truncate().child(status))
+                            .into_any_element(),
+                    )
+                },
+            );
+            div().w(px(370.)).h(px(230.)).flex().flex_col().child(list)
+        }
+    }
+    let mut original = Vec::new();
+    for reference in [true, false] {
+        #[cfg(target_os = "linux")]
+        let system = gpui_renderer_wgpu::CosmicTextSystem::new("sans-serif");
+        #[cfg(target_os = "macos")]
+        let system = gpui_platform_macos::AppleTextSystem::new();
+        let mut app =
+            TestAppContext::build_with_text_system(TestDispatcher::new(0), None, Arc::new(system));
+        app.update(gpui_kit::init);
+        let mounted = Rc::new(Cell::new(None));
+        let page = app.update(|cx| {
+            Grid::<usize>::begin_titles(reference, cx);
+            cx.new(|_| Page {
+                list: ListState::new(10000, ListAlignment::Top, px(60.)),
+                changes: 0,
+                seen: RefCell::default(),
+                mounted: mounted.clone(),
+            })
+        });
+        let (_, cx) = app.add_window_view(|window, cx| Root::new(page.clone(), window, cx));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let host = mounted.get().unwrap();
+        cx.update(|window, cx| window.blur(cx));
+        cx.simulate_click(point(px(150.), px(48.)), Default::default());
+        cx.run_until_parked();
+        let focus = cx.update(|window, cx| window.focused(cx).is_some());
+        assert!(!focus, "click below the caption, reference={reference}");
+        for (step, (start, changes)) in [(0, 0), (7700, 1), (7701, 1), (7701, 2), (9999, 0), (0, 3)]
+            .into_iter()
+            .enumerate()
+        {
+            page.update(cx, |v, cx| {
+                v.changes = changes;
+                v.seen.get_mut().clear();
+                v.list.scroll_to(ListOffset { item_ix: start, offset_in_item: px(0.) });
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let sample = cx.update(|window, cx| {
+                let view = page.read(cx);
+                let seen = view.seen.borrow();
+                assert!(
+                    seen.contains(&start) && seen.iter().all(|i| i.abs_diff(start) < 18),
+                    "{start} {seen:?}"
+                );
+                drop(seen);
+                let (items, wrong) = Grid::<usize>::take(cx).unwrap();
+                assert!(!wrong, "step={step}");
+                assert_eq!(Grid::<usize>::region_count(cx), usize::from(!reference));
+                assert_eq!(mounted.get(), Some(host));
+                assert!(reference || Grid::<usize>::painted_title_count(cx) > 0);
+                let tree = window.debug_a11y_tree_json().unwrap();
+                let mut names = tree
+                    .split("entry-")
+                    .skip(1)
+                    .map(|s| s.split('"').next().unwrap().to_owned())
+                    .collect::<Vec<_>>();
+                names.sort();
+                assert!(!names.is_empty());
+                let scene = window.rendered_scene();
+                let glyphs = scene
+                    .monochrome_sprites
+                    .iter()
+                    .map(|s| s.bounds)
+                    .chain(scene.subpixel_sprites.iter().map(|s| s.bounds))
+                    .collect::<Vec<_>>();
+                assert!(!glyphs.is_empty());
+                (
+                    items
+                        .into_iter()
+                        .map(|item| (item.target, item.bounds))
+                        .collect::<Vec<_>>(),
+                    names,
+                    glyphs,
+                )
+            });
+            if reference {
+                original.push(sample);
+            } else {
+                assert_eq!(sample.0, original[step].0, "row bounds at {step}");
+                assert_eq!(sample.1, original[step].1, "accessibility labels at {step}");
+                assert_eq!(sample.2, original[step].2, "glyphs at {step}");
+            }
+        }
+    }
+}

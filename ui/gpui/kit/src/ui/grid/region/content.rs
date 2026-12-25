@@ -59,6 +59,9 @@ pub(super) fn Media() -> impl IntoElement {
     let Some(model) = engine_context::<Model>() else {
         return view();
     };
+    if let Some(pool) = engine_context::<super::Pool>() {
+        return super::virtual_list::layout(pool);
+    }
     let frame = signal(model.read());
     on_host_event(UPDATE, move |_| frame.set(model.read()));
     view().w_full().flex_none().child(dynamic(move || layout(&frame.get())))
@@ -68,6 +71,7 @@ fn layout(frame: &Frame) -> View {
     let Frame { layout, titles } = frame;
     let root = view().w_full().flex_none();
     match layout {
+        Layout::Viewport => root,
         Layout::Grid {
             columns,
             gap,
