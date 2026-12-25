@@ -235,35 +235,20 @@ pub(super) fn track_related(
     id: RelatedTarget,
     cx: &gpui_kit::App,
 ) -> Stateful<Div> {
-    let finished = matches!(id, RelatedTarget::Finished(_));
     if !cx
         .try_global::<RelatedRows>()
-        .is_some_and(|sample| sample.expected_cards.is_some() == finished)
+        .is_some_and(|sample| sample.expected_cards.is_none())
     {
         return tile;
     }
     tile.child(
         canvas(
-            move |bounds, window, cx| {
-                let region = if finished {
-                    ui_kit::gallery::probe::current_region(window, cx)
-                } else {
-                    None
-                };
+            move |bounds, _, cx| {
                 let sample = cx.global_mut::<RelatedRows>();
                 if index == 0 {
                     sample.rows.clear();
-                    sample.wrong_renderer = false;
-                    if finished {
-                        sample.app_views.clear();
-                    }
+                    sample.wrong_renderer = !sample.reference;
                 }
-                if let Some(host) = region
-                    && !sample.app_views.contains(&host)
-                {
-                    sample.app_views.push(host);
-                }
-                sample.wrong_renderer |= sample.reference == region.is_some();
                 sample.rows.push((id, bounds));
             },
             |_, _, _, _| {},

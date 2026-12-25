@@ -645,6 +645,11 @@ pub mod tile {
     include!(concat!(env!("ROOT"), "/ui/nsh/widgets/src/tile.rs"));
 }
 
+#[expect(missing_docs)]
+pub mod finished {
+    include!(concat!(env!("ROOT"), "/ui/nsh/widgets/src/finished.rs"));
+}
+
 struct Sample(&'static str);
 
 struct LaidOut(Mutex<Option<futures_channel::oneshot::Sender<()>>>);
@@ -723,19 +728,27 @@ fn EmbeddedTheme() -> impl nsh_core::element::IntoElement {
             )
             .child(card.tile(cover(), "短标题", "", colors, None::<View>).w(px(168.)))
     } else if sample.0 == "finished" {
-        let card = tile::FinishedStyle {
-            max_width: 206.,
+        let panel = finished::FinishedPanel::desktop(finished::FinishedMetrics {
+            sidebar_inset: 0.,
+            card_width: 206.,
+            cover_height: 110.,
+            gap: 12.,
+            padding: [7., 3.5],
+            menu: 20.,
+            header_size: 12.25,
+            title_size: 12.25,
+            title_height: 34.,
             title_line: 17.,
-            metadata_line: 16.,
-        };
-        view().size_full().child(
-            card.tile(
-                view().w_full().h(px(110.)).bg(rgb(0x335577)),
-                "播放结束，片尾推荐与两行标题的换行测试",
-                "作者 · 5.6万",
-            )
-            .w(px(card.max_width)),
-        )
+            meta_size: 10.5,
+            meta_line: 16.,
+        });
+        view().size_full().child(panel.card(
+            0,
+            "播放结束，片尾推荐与两行标题的换行测试",
+            "作者 · 5.6万",
+            view().bg(rgb(0x335577)),
+            None::<View>,
+        ))
     } else {
         view()
             .size_full()

@@ -21,11 +21,6 @@ pub(super) enum Caption {
         line: f32,
         single: bool,
     },
-    Finished {
-        title: String,
-        metadata: String,
-        lines: [f32; 2],
-    },
     Pair {
         layout: PairLayout,
         title: String,
@@ -70,16 +65,6 @@ fn name(index: usize, secondary: bool) -> String {
 }
 
 impl Caption {
-    pub(super) fn snap_lines(&mut self, window: &Window) {
-        if let Self::Finished { lines, .. } = self {
-            *lines = lines.map(|height| {
-                window
-                    .pixel_snap(crate::ui::rem(height).to_pixels(window.rem_size()))
-                    .into()
-            });
-        }
-    }
-
     pub(super) fn content(&self, index: usize) -> nsh_core::element::View {
         use nsh_core::prelude::*;
         let frame = || {
@@ -134,17 +119,6 @@ impl Caption {
                     .line_height(px(18. * scale));
                 let secondary = frame().native_id(&name(index, true));
                 frame().child(primary).child(secondary.child(nameplate))
-            }
-            Self::Finished { title, metadata, lines } => {
-                let metrics = engine_context::<RailMetrics>().unwrap_or_default();
-                let (title, metadata) = ui_nsh_widgets::FinishedStyle::labels(
-                    title.clone(),
-                    metadata.clone(),
-                    metrics.sizes,
-                    *lines,
-                );
-                let secondary = frame().native_id(&name(index, true));
-                frame().child(primary.child(title)).child(secondary.child(metadata))
             }
             Self::Pair { title, subtitle, weight, wallpaper, layout } => {
                 let metrics = engine_context::<RailMetrics>().unwrap_or_default();
@@ -273,23 +247,6 @@ impl TileTitle {
         layout: MediaLayout,
     ) -> (AnyElement, AnyElement) {
         self.pair(title.to_owned(), subtitle.to_owned(), PairLayout::Row(layout), palette)
-    }
-
-    pub fn finished_labels(
-        &self,
-        title: &str,
-        metadata: String,
-        lines: [f32; 2],
-    ) -> (AnyElement, AnyElement) {
-        let Some(labels) = &self.labels else {
-            return (title.to_owned().into_any_element(), metadata.into_any_element());
-        };
-        let mut labels = labels.borrow_mut();
-        let empty = metadata.is_empty();
-        labels
-            .captions
-            .insert(self.index, Caption::Finished { title: title.to_owned(), metadata, lines });
-        labels.measured_pair(self.index, empty)
     }
 
     fn pair(

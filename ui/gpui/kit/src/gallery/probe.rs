@@ -78,32 +78,10 @@ struct Regions {
 
 impl gpui::Global for Regions {}
 
-pub fn begin_surfaces(reference: bool, cx: &mut App) {
-    cx.set_global(Reference(reference));
-    cx.set_global(Regions::default());
-}
-
 fn current_host<'a>(window: &gpui::Window, cx: &'a App) -> Option<&'a (ElementId, gpui::EntityId)> {
     cx.try_global::<Regions>()
         .filter(|regions| regions.frame == Some(window.frame_time()))
         .and_then(|regions| regions.hosts.iter().find(|(_, id)| *id == window.current_view()))
-}
-
-pub fn current_region(window: &gpui::Window, cx: &App) -> Option<gpui::EntityId> {
-    current_host(window, cx).map(|(_, id)| *id)
-}
-
-pub fn painted_titles(views: &[gpui::EntityId], count: usize, cx: &App) -> bool {
-    let [host] = views else {
-        return false;
-    };
-    cx.try_global::<Regions>()
-        .and_then(|regions| regions.painted.get(host))
-        .is_some_and(|painted| {
-            !painted.failed
-                && painted.titles.len() == count
-                && (0..count).all(|i| painted.titles.contains(&i))
-        })
 }
 
 pub(crate) fn enter_region(region: &(ElementId, gpui::EntityId), window: &gpui::Window, cx: &mut App) {

@@ -375,12 +375,7 @@ impl Mounted {
 impl RenderOnce for Host {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let text = window.text_style();
-        let Labels { mut captions, slots } = self.titles;
-        if matches!(self.layout, Layout::Rail { .. }) {
-            for caption in captions.values_mut() {
-                caption.snap_lines(window);
-            }
-        }
+        let Labels { captions, slots } = self.titles;
         let scene = Scene {
             viewport: matches!(self.layout, Layout::Viewport),
             horizontal: matches!(self.layout, Layout::Rail { .. }),

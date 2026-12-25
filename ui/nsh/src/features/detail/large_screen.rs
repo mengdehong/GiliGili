@@ -4,93 +4,66 @@ use kit::focus::focus_chrome;
 use ui_model::design::{self, ActionLeading, VideoActionLayout};
 
 impl Details {
-    pub(super) fn finished_panel(self) -> View {
+    pub(super) fn finished_panel(self) -> impl IntoElement {
         use design::finished::{CARD_GAP, RecommendationRow};
-        let replay = move || {
-            crate::kit::controls::action_pill(
+        use ui_nsh_widgets::FinishedPanel;
+
+        dynamic(move || {
+            let frame = self.layout.get();
+            let size = [
+                frame.player_w.min(frame.player_h * 16. / 9.),
+                frame.player_h - 100.,
+            ];
+            let row =
+                RecommendationRow::fit(size, self.player.full.get(), self.related.with(Vec::len));
+            let panel = FinishedPanel::Mobile {
+                card_width: row.as_ref().map_or(0., |row| row.card_width),
+                gap: CARD_GAP,
+                hover: tokens::HOVER.rgba(),
+            };
+            let replay = crate::kit::controls::action_pill(
                 self.shell.ui_ctx,
                 REFRESH,
-                "重播",
+                FinishedPanel::REPLAY,
                 || false,
                 || false,
                 move || {
                     self.player.key("play");
                 },
             )
-            .bg(tokens::SURFACE)
-            .test_id("playback-replay")
-        };
-        view()
-            .absolute()
-            .inset_0()
-            .pointer_events(PointerEvents::BoxNone)
-            .bg(rgb(0x000000).opacity(0.68))
-            .items_center()
-            .justify_center()
-            .child(dynamic(move || {
-                let frame = self.layout.get();
-                let full = self.player.full.get();
-                let size = [
-                    frame.player_w.min(frame.player_h * 16. / 9.),
-                    frame.player_h - 100.,
-                ];
-                let Some(RecommendationRow { count, card_width }) =
-                    RecommendationRow::fit(size, full, self.related.with(Vec::len))
-                else {
-                    return replay();
-                };
-                view()
-                    .gap(px(CARD_GAP))
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(label("相关推荐", 14., 0xffffff))
-                            .child(replay()),
-                    )
-                    .child(view().flex_row().gap(px(CARD_GAP)).children((0..count).map(
-                        move |index| {
-                            let cover = self.related_cover(move || index, 480);
-                            let title = move || {
+            .bg(tokens::SURFACE);
+            let cards = (0..row.map_or(0, |row| row.count))
+                .map(move |index| {
+                    let cover = self.related_cover(move || index, 480);
+                    panel
+                        .card(
+                            index,
+                            move || {
                                 self.related.with(|items| {
                                     items
                                         .get(index)
                                         .map_or_else(String::new, |c| c.title.clone())
                                 })
-                            };
-                            view()
-                                .w(px(card_width))
-                                .gap(px(3.))
-                                .role(AccessibilityRole::Button)
-                                .label(title)
-                                .bind_test_id(move || format!("finished-related-{index}"))
-                                .hover(|v| v.bg(tokens::HOVER))
-                                .on_press(move || {
-                                    self.shell.note_touch_input();
-                                    self.focus.set(Focus::Recommendation(index));
-                                    self.choose_in(Tab::Related, index);
+                            },
+                            move || {
+                                self.related.with(|items| {
+                                    items
+                                        .get(index)
+                                        .map_or_else(String::new, |c| c.owner.clone())
                                 })
-                                .child(cover.thumbnail().w_full())
-                                .child(
-                                    text(title)
-                                        .number_of_lines(2)
-                                        .text_size(px(13.))
-                                        .text_color(rgb(0xffffff)),
-                                )
-                                .child(label(
-                                    move || {
-                                        self.related.with(|rows| {
-                                            rows.get(index)
-                                                .map_or_else(String::new, |c| c.owner.clone())
-                                        })
-                                    },
-                                    12.,
-                                    0xcccccc,
-                                ))
-                        },
-                    )))
-            }))
+                            },
+                            cover.thumbnail(),
+                            None::<View>,
+                        )
+                        .on_press(move || {
+                            self.shell.note_touch_input();
+                            self.focus.set(Focus::Recommendation(index));
+                            self.choose_in(Tab::Related, index);
+                        })
+                })
+                .collect();
+            panel.render(replay, cards)
+        })
     }
 
     pub(super) fn toggle_theater(self) {

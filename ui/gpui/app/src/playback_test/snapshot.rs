@@ -228,25 +228,9 @@ pub(super) async fn menu<T: PartialEq>(
             Some(focus) => window.focus(focus, cx),
             None => window.blur(cx),
         })?;
-        click_button(position, button, cx)?;
-        settle(cx).await?;
-        let menu = cx.update(|window, cx| window.focused(cx))?;
-        if menu.is_none()
-            || menu == focus
-            || !cx.update(|window, _| window.context_stack().iter().any(|c| c.contains("PopupMenu")))?
-        {
-            return Err(io::Error::other(format!("{name} 未打开菜单")).into());
-        }
-        let pixels = screenshot(layout.area, name, if reference { "gpui" } else { "nsh" }, cx).await?;
-        if cx.update(|window, cx| window.focused(cx))? != menu {
-            return Err(io::Error::other("截图期间菜单丢失焦点").into());
-        }
-        key("escape", cx)?;
-        settle(cx).await?;
-        let restored = cx.update(|window, cx| window.focused(cx))?;
-        if restored == menu || restored.is_none() {
-            return Err(io::Error::other("Escape 未关闭菜单并恢复焦点").into());
-        }
+        let kind = if reference { "gpui" } else { "nsh" };
+        let (pixels, restored) =
+            menu_snapshot(position, button, layout.area, name, kind, &focus, cx).await?;
         if reference {
             original = Some((layout, pixels, restored));
         } else if let Some((before, old, focus)) = original.take() {
@@ -258,6 +242,46 @@ pub(super) async fn menu<T: PartialEq>(
             }
             println!("已验证 {name} 的布局、菜单和 Escape 焦点恢复");
         }
+    }
+    Ok(())
+}
+
+pub(super) async fn menu_snapshot(
+    position: gpui::Point<Pixels>,
+    button: MouseButton,
+    area: Bounds<Pixels>,
+    name: &str,
+    kind: &str,
+    focus: &Option<gpui::FocusHandle>,
+    cx: &mut AsyncWindowContext,
+) -> Result<(Option<image::RgbaImage>, Option<gpui::FocusHandle>)> {
+    click_button(position, button, cx)?;
+    settle(cx).await?;
+    let menu = cx.update(|window, cx| window.focused(cx))?;
+    if menu.is_none()
+        || menu == *focus
+        || !cx.update(|window, _| window.context_stack().iter().any(|c| c.contains("PopupMenu")))?
+    {
+        return Err(io::Error::other(format!("{name} 未打开菜单")).into());
+    }
+    let pixels = screenshot(area, name, kind, cx).await?;
+    if cx.update(|window, cx| window.focused(cx))? != menu {
+        return Err(io::Error::other("截图期间菜单丢失焦点").into());
+    }
+    key("escape", cx)?;
+    settle(cx).await?;
+    let restored = cx.update(|window, cx| window.focused(cx))?;
+    if restored == menu || restored.is_none() {
+        return Err(io::Error::other("Escape 未关闭菜单并恢复焦点").into());
+    }
+    Ok((pixels, restored))
+}
+
+pub(super) async fn nsh(area: Bounds<Pixels>, name: &str, cx: &mut AsyncWindowContext) -> Result<()> {
+    if let Some(shot) = screenshot(area, name, "nsh", cx).await? {
+        println!("已验证 {name} 的 NSH 布局并截图 {} × {}", shot.width(), shot.height());
+    } else {
+        println!("已验证 {name} 的 NSH 布局，未截图");
     }
     Ok(())
 }

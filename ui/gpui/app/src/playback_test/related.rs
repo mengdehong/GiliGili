@@ -8,7 +8,11 @@ use app_core::pgc::SeasonLink;
 use gpui::{Bounds, MouseButton, Pixels, ScrollHandle, point, px, size};
 use gpui_kit::{AsyncWindowContext, Result, WeakEntity};
 use media_core::{playback::Phase, playlist::EndBehavior};
-use ui_core::{content_links::SeasonOpen, preferences::AppearanceMode};
+use ui_core::{
+    content_links::SeasonOpen,
+    design::finished::{CARD_GAP, HEADER_HEIGHT},
+    preferences::AppearanceMode,
+};
 use ui_detail::playback_test::{RelatedRows, RelatedState, RelatedTarget};
 
 use super::{
@@ -98,13 +102,30 @@ pub(super) async fn finished(
 ) -> Result<()> {
     let detail = open_video(&main, id, true, cx)?;
     finish(&detail, None, cx).await?;
-    cx.update(|_, cx| cx.set_global(RelatedRows { expected_cards: Some(3), ..Default::default() }))?;
-    let cards = compare(&detail, "finished", cx).await?;
-    let position = cards[0].1.center();
+    let panel = finished_panel(&detail, 3, "finished", cx).await?;
+    let position = panel.cards[0].1.center();
     hover(position, cx)?;
-    compare(&detail, "finished-hover", cx).await?;
-    context_menu(&detail, position, "finished-menu", cx).await?;
-    let restored = cx.update(|window, cx| window.focused(cx))?;
+    if finished_panel(&detail, 3, "finished-hover", cx).await? != panel {
+        return Err(io::Error::other("悬停后片尾卡片或布局改变").into());
+    }
+    let focus = cx.update(|window, cx| window.focused(cx))?;
+    let (_, restored) = snapshot::menu_snapshot(
+        position,
+        MouseButton::Right,
+        panel.area,
+        "finished-menu",
+        "nsh",
+        &focus,
+        cx,
+    )
+    .await?;
+    let trigger = detail.read_with(cx, |view, _| view.sampled_related_focus(&panel.cards[0].0))?;
+    if trigger.is_none()
+        || restored != trigger
+        || cx.update(|window, _| window.context_stack().iter().any(|c| c.contains("PopupMenu")))?
+    {
+        return Err(io::Error::other("片尾菜单关闭后焦点未落在触发卡片上").into());
+    }
     key("tab", cx)?;
     frame(cx).await?;
     if cx
@@ -118,32 +139,32 @@ pub(super) async fn finished(
     if cx.update(|window, cx| window.focused(cx))? != restored {
         return Err(io::Error::other("菜单关闭后 Shift-Tab 未恢复原焦点").into());
     }
-    finished_keyboard(&detail, cx).await?;
-    open_windows(&main, &detail, &cards[0], cx).await?;
+    if finished_panel(&detail, 3, "finished-card-focus", cx).await? != panel {
+        return Err(io::Error::other("片尾卡片聚焦后布局或宿主改变").into());
+    }
+    finished_keyboard(&detail, &panel, cx).await?;
+    open_windows(&main, &detail, &panel.cards[0], cx).await?;
     let initial = cx.update(|window, _| window.viewport_size())?;
     let narrow = size(px(560.), initial.height);
-    panel_size(&main, narrow, 200, 0, cx).await?;
-    compare(&detail, "finished-compact", cx).await?;
-    let replay = cx
-        .update(|_, cx| cx.global::<RelatedRows>().replay)?
-        .ok_or_else(|| io::Error::other("未找到重播按钮"))?;
+    panel_size(&main, narrow, 200, cx).await?;
+    let replay = finished_panel(&detail, 0, "finished-compact", cx).await?.replay;
     let previous = detail
         .read_with(cx, |view, _| view.sample_status().map(|s| s.seek_revision))?
         .ok_or_else(|| io::Error::other("重播前播放状态已丢失"))?;
     click(replay.center(), cx)?;
     finish(&detail, Some(previous), cx).await?;
-    panel_size(&main, initial, 100, 3, cx).await?;
-    compare(&detail, "finished-replay", cx).await?;
-    panel_size(&main, initial, 120, 3, cx).await?;
-    compare(&detail, "finished-120", cx).await?;
+    panel_size(&main, initial, 100, cx).await?;
+    finished_panel(&detail, 3, "finished-replay", cx).await?;
+    panel_size(&main, initial, 120, cx).await?;
+    finished_panel(&detail, 3, "finished-120", cx).await?;
     enter_theater(&detail, cx).await?;
-    panel_size(&main, narrow, 130, 2, cx).await?;
-    compare(&detail, "finished-two", cx).await?;
-    panel_size(&main, narrow, 200, 1, cx).await?;
-    compare(&detail, "finished-one", cx).await?;
-    panel_size(&main, initial, 100, 3, cx).await?;
-    let cards = compare(&detail, "finished-theater", cx).await?;
-    open(&main, &cards[1], true, cx).await?;
+    panel_size(&main, narrow, 130, cx).await?;
+    finished_panel(&detail, 2, "finished-two", cx).await?;
+    panel_size(&main, narrow, 200, cx).await?;
+    finished_panel(&detail, 1, "finished-one", cx).await?;
+    panel_size(&main, initial, 100, cx).await?;
+    let theater = finished_panel(&detail, 3, "finished-theater", cx).await?;
+    open(&main, &theater.cards[1], true, cx).await?;
     println!("已验证从头重播、再次播完、0 到 3 张片尾推荐和影院模式续播");
     Ok(())
 }
@@ -152,84 +173,162 @@ async fn panel_size(
     main: &WeakEntity<MainView>,
     size: gpui::Size<Pixels>,
     scale: u16,
-    count: usize,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
     main.update_in(cx, |main, window, cx| {
         window.resize(size);
         main.edit_settings(window, cx, |settings| settings.scale = scale);
-        cx.global_mut::<RelatedRows>().expected_cards = Some(count);
     })?;
     settle(cx).await
 }
 
-async fn finished_keyboard(detail: &Detail, cx: &mut AsyncWindowContext) -> Result<()> {
-    snapshot::compare("finished-keyboard", cx, async |reference, cx| {
-        let layout = layout(detail, reference, cx).await?;
-        let handles = detail
-            .read_with(cx, |view, _| {
-                layout
-                    .items
-                    .iter()
-                    .map(|(id, _)| view.sampled_related_focus(id))
-                    .collect::<Option<Vec<_>>>()
-            })?
-            .ok_or_else(|| io::Error::other("片尾卡片缺少焦点"))?;
-        let renderer = if reference { "GPUI" } else { "NSH" };
-        let first = &handles[0];
-        cx.update(|window, cx| first.focus(window, cx))?;
+#[derive(PartialEq)]
+struct FinishedPanel {
+    host: gpui::EntityId,
+    area: Bounds<Pixels>,
+    replay: Bounds<Pixels>,
+    cards: Rows,
+}
+
+impl FinishedPanel {
+    fn aligned(&self, scale: f32, density: f32) -> bool {
+        let near = |a: Pixels, b: Pixels| (a - b).abs() <= px(1. / density);
+        let gap = px(CARD_GAP * scale);
+        if self.area.is_empty()
+            || self.replay.is_empty()
+            || !near(self.replay.size.height, px(HEADER_HEIGHT * scale))
+            || !near(self.replay.top(), self.area.top())
+            || !near(self.replay.right(), self.area.right())
+        {
+            return false;
+        }
+        let Some((_, first)) = self.cards.first() else {
+            return self.area == self.replay;
+        };
+        let mut left = self.area.left();
+        for (_, card) in &self.cards {
+            if card.is_empty()
+                || !near(card.left(), left)
+                || !near(card.size.width, first.size.width)
+                || !near(card.top() - self.replay.bottom(), gap)
+                || !near(card.bottom(), self.area.bottom())
+            {
+                return false;
+            }
+            left = card.right() + gap;
+        }
+        near(left - gap, self.area.right())
+    }
+}
+
+async fn finished_panel(
+    detail: &Detail,
+    count: usize,
+    name: &str,
+    cx: &mut AsyncWindowContext,
+) -> Result<FinishedPanel> {
+    detail.update_in(cx, |_, window, cx| {
+        cx.set_global(RelatedRows { expected_cards: Some(count), ..Default::default() });
+        window.refresh();
+        cx.notify();
+    })?;
+    let start = Instant::now();
+    loop {
         frame(cx).await?;
-        let mut order = Vec::new();
-        let mut visited = vec![Some(first.clone())];
-        for _ in 0..handles.len() * 5 {
+        let (sample, ordered, scale, density) = detail.update_in(cx, |view, window, cx| {
+            let sample = cx.global::<RelatedRows>().clone();
+            let ordered = view
+                .sampled_related(cx)
+                .0
+                .iter()
+                .take(count)
+                .map(|card| RelatedTarget::Finished(card.bvid.clone()))
+                .eq(sample.rows.iter().map(|row| row.0.clone()));
+            let scale = cx.global::<ui_core::services::CurrentSettings>().0.scale();
+            (sample, ordered, scale, window.scale_factor())
+        })?;
+        if sample.reference || sample.wrong_renderer || sample.expected_cards != Some(count) {
+            return Err(io::Error::other(format!("{name} 未命中完整的 NSH 片尾组件")).into());
+        }
+        if sample.rows.len() == count
+            && let ([host], Some(area), Some(replay)) =
+                (sample.app_views.as_slice(), sample.overlay, sample.replay)
+        {
+            if !ordered {
+                return Err(io::Error::other("片尾推荐顺序与真实视频数据不同").into());
+            }
+            let panel = FinishedPanel { host: *host, area, replay, cards: sample.rows };
+            if !panel.aligned(scale, density) {
+                return Err(io::Error::other(format!(
+                    "{name} 片尾面板布局不符，区域 {area:?}，重播 {replay:?}，卡片 {:?}",
+                    panel.cards.iter().map(|row| row.1).collect::<Vec<_>>()
+                ))
+                .into());
+            }
+            snapshot::nsh(area, name, cx).await?;
+            return Ok(panel);
+        }
+        if start.elapsed() > Duration::from_secs(12) {
+            return Err(io::Error::other(format!(
+                "{name} 等待 NSH 片尾面板超时，AppView {}，预期 {count} 张，实际 {} 张",
+                sample.app_views.len(),
+                sample.rows.len()
+            ))
+            .into());
+        }
+    }
+}
+
+async fn finished_keyboard(
+    detail: &Detail,
+    panel: &FinishedPanel,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    let handles = detail
+        .read_with(cx, |view, _| {
+            panel
+                .cards
+                .iter()
+                .map(|(id, _)| view.sampled_related_focus(id))
+                .collect::<Option<Vec<_>>>()
+        })?
+        .ok_or_else(|| io::Error::other("片尾卡片缺少焦点"))?;
+    let first = &handles[0];
+    cx.update(|window, cx| first.focus(window, cx))?;
+    frame(cx).await?;
+    let mut visited = vec![first.clone()];
+    for pair in handles.windows(2) {
+        for (target, card) in [(&pair[0], false), (&pair[0], false), (&pair[1], true)] {
             key("tab", cx)?;
             frame(cx).await?;
-            let (current, index) = cx.update(|window, cx| {
-                let index = handles
-                    .iter()
-                    .position(|handle| handle.contains_focused(window, cx))
-                    .map(|i| (i, handles[i].is_focused(window)));
-                (window.focused(cx), index)
-            })?;
-            if index.is_none() || current.is_none() || visited.contains(&current) {
-                return Err(
-                    io::Error::other(format!("{renderer} 片尾 Tab 未前进，已经过 {order:?}")).into()
-                );
-            }
-            visited.push(current);
-            order.push(index);
-            if index == Some((handles.len() - 1, true)) {
-                break;
-            }
+            let focus = cx
+                .update(|window, cx| {
+                    window.focused(cx).filter(|focus| {
+                        target.contains_focused(window, cx)
+                            && target.is_focused(window) == card
+                            && !visited.contains(focus)
+                    })
+                })?
+                .ok_or_else(|| io::Error::other(format!("片尾 Tab 第 {} 步落点错误", visited.len())))?;
+            visited.push(focus);
         }
-        if order
-            .iter()
-            .flatten()
-            .filter_map(|&(i, card)| card.then_some(i))
-            .ne(1..handles.len())
-        {
-            return Err(io::Error::other(format!("{renderer} 片尾 Tab 顺序错误 {order:?}")).into());
-        }
-        for expected in visited.iter().rev().skip(1) {
-            key("shift-tab", cx)?;
-            frame(cx).await?;
-            if cx.update(|window, cx| window.focused(cx))? != *expected {
-                return Err(io::Error::other(format!("{renderer} 片尾 Shift-Tab 未原路返回")).into());
-            }
-        }
-        key("tab", cx)?;
+    }
+    for expected in visited.iter().rev().skip(1) {
+        key("shift-tab", cx)?;
         frame(cx).await?;
-        if cx.update(|window, cx| window.focused(cx))? != visited[1] {
-            return Err(io::Error::other("片尾再次 Tab 落点不一致").into());
+        if !cx.update(|window, _| expected.is_focused(window))? {
+            return Err(io::Error::other("片尾 Shift-Tab 未原路返回").into());
         }
-        println!("已验证 {renderer} 片尾正反向键盘焦点，共 {} 步", order.len());
-        Ok(snapshot::Layout {
-            area: layout.area,
-            action: layout.action,
-            items: order,
-        })
-    })
-    .await?;
+    }
+    key("tab", cx)?;
+    frame(cx).await?;
+    if !cx.update(|window, _| visited[1].is_focused(window))? {
+        return Err(io::Error::other("片尾再次 Tab 落点不一致").into());
+    }
+    if finished_panel(detail, panel.cards.len(), "finished-keyboard", cx).await? != *panel {
+        return Err(io::Error::other("键盘导航后片尾卡片或布局改变").into());
+    }
+    println!("已验证 NSH 片尾正反向键盘焦点，共 {} 步", visited.len() - 1);
     Ok(())
 }
 
@@ -839,11 +938,7 @@ async fn theater(
 
 async fn capture(detail: &Detail, reference: bool, cx: &mut AsyncWindowContext) -> Result<RelatedRows> {
     detail.update_in(cx, |_, _, cx| {
-        let expected_cards = cx.try_global::<RelatedRows>().and_then(|sample| sample.expected_cards);
-        if expected_cards.is_some() {
-            ui_kit::gallery::probe::begin_surfaces(reference, cx);
-        }
-        cx.set_global(RelatedRows { reference, expected_cards, ..Default::default() });
+        cx.set_global(RelatedRows { reference, ..Default::default() });
         cx.notify();
     })?;
     let start = Instant::now();
@@ -852,9 +947,8 @@ async fn capture(detail: &Detail, reference: bool, cx: &mut AsyncWindowContext) 
         let (count, sample) = detail.read_with(cx, |view, cx| {
             (view.sampled_recommendation_count(), cx.global::<RelatedRows>().clone())
         })?;
-        let count = sample.expected_cards.unwrap_or(count);
-        if (sample.expected_cards.is_some() || count >= 2) && sample.rows.len() == count {
-            let expect_surface = !reference && count > 0;
+        if count >= 2 && sample.rows.len() == count {
+            let expect_surface = !reference;
             if sample.app_views.len() != usize::from(expect_surface) {
                 return Err(io::Error::other(format!(
                     "相关推荐区域 AppView 数量错误，应为 {}，实测 {}",
@@ -863,13 +957,6 @@ async fn capture(detail: &Detail, reference: bool, cx: &mut AsyncWindowContext) 
                 ))
                 .into());
             }
-            if sample.expected_cards.is_some()
-                && cx.update(|_, cx| {
-                    ui_kit::gallery::probe::painted_titles(&sample.app_views, count, cx)
-                })? != expect_surface
-            {
-                return Err(io::Error::other("片尾推荐标题未使用预期的渲染器").into());
-            }
             if sample.wrong_renderer {
                 return Err(io::Error::other(if reference {
                     "未渲染旧版推荐行"
@@ -877,22 +964,6 @@ async fn capture(detail: &Detail, reference: bool, cx: &mut AsyncWindowContext) 
                     "未渲染 NSH 推荐行"
                 })
                 .into());
-            }
-            if sample.expected_cards.is_some()
-                && !detail.read_with(cx, |view, cx| {
-                    sample.overlay.is_some_and(|bounds| !bounds.is_empty())
-                        && sample.replay.is_some_and(|bounds| !bounds.is_empty())
-                        && (count > 0 || sample.replay == sample.overlay)
-                        && view
-                            .sampled_related(cx)
-                            .0
-                            .iter()
-                            .take(count)
-                            .map(|card| RelatedTarget::Finished(card.bvid.clone()))
-                            .eq(sample.rows.iter().map(|row| row.0.clone()))
-                })?
-            {
-                return Err(io::Error::other("片尾面板不完整或推荐顺序错误").into());
             }
             return Ok(sample);
         }
@@ -912,14 +983,13 @@ async fn layout(
     cx: &mut AsyncWindowContext,
 ) -> Result<snapshot::Layout<Row>> {
     let sample = capture(detail, reference, cx).await?;
-    let area = if let Some(overlay) = sample.overlay {
-        overlay
-    } else {
-        let scroll = scroll(detail, cx)?;
-        visible(&sample.rows, &scroll)?;
-        scroll.bounds()
-    };
-    Ok(snapshot::Layout { area, action: sample.replay, items: sample.rows })
+    let scroll = scroll(detail, cx)?;
+    visible(&sample.rows, &scroll)?;
+    Ok(snapshot::Layout {
+        area: scroll.bounds(),
+        action: None,
+        items: sample.rows,
+    })
 }
 
 async fn compare(detail: &Detail, name: &str, cx: &mut AsyncWindowContext) -> Result<Rows> {

@@ -181,10 +181,12 @@ fn scrolling_reuses_slots_and_keeps_changes_pending_until_consumed() {
             assert!(index < 16);
             captions.insert(
                 index,
-                Caption::Finished {
+                Caption::Pair {
+                    layout: super::title::PairLayout::Rail,
                     title: key.to_string(),
-                    metadata: String::new(),
-                    lines: [18., 14.],
+                    subtitle: String::new(),
+                    weight: 500,
+                    wallpaper: false,
                 },
             );
         }
