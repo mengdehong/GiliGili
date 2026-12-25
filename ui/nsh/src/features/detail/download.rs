@@ -17,7 +17,15 @@ enum PanelFocus {
 
 const COMMIT: PanelFocus = PanelFocus::Command(3);
 
-fn step(at: PanelFocus, key: &str, n: usize, find: bool, anchor: usize, audio: bool) -> PanelFocus {
+fn step(
+    at: PanelFocus,
+    key: &str,
+    n: usize,
+    find: bool,
+    anchor: usize,
+    audio: bool,
+    columns: usize,
+) -> PanelFocus {
     use PanelFocus::*;
     let last = if audio { 1 } else { 3 };
     let row = if n > 0 {
@@ -55,12 +63,17 @@ fn step(at: PanelFocus, key: &str, n: usize, find: bool, anchor: usize, audio: b
                 Command(0)
             }
         }
-        (Row(0), "up") | (Row(_), "left") => Setting(1),
+        (Row(i), "left") if !i.is_multiple_of(columns) => Row(i - 1),
+        (Row(i), "right") if !(i + 1).is_multiple_of(columns) && i + 1 < n => Row(i + 1),
+        (Row(i), "up") if i < columns => Setting(1),
+        (Row(_), "left") => Setting(1),
         (Row(0), "shiftTab") => Setting(last),
-        (Row(i), "up" | "shiftTab") => Row(i.saturating_sub(1)),
-        (Row(i), "pageUp") => Row(i.saturating_sub(6)),
-        (Row(i), "down" | "tab") if i + 1 < n => Row(i + 1),
-        (Row(i), "pageDown") if i + 1 < n => Row((i + 6).min(n - 1)),
+        (Row(i), "shiftTab") => Row(i.saturating_sub(1)),
+        (Row(i), "up") => Row(i - columns),
+        (Row(i), "pageUp") => Row(i.saturating_sub(6 * columns)),
+        (Row(i), "tab") if i + 1 < n => Row(i + 1),
+        (Row(i), "down") if i / columns + 1 < n.div_ceil(columns) => Row((i + columns).min(n - 1)),
+        (Row(i), "pageDown") if i + 1 < n => Row((i + 6 * columns).min(n - 1)),
         (Row(_), "tab") => Command(0),
         (Row(_), "down" | "right" | "pageDown") => COMMIT,
         (Command(_), "up") => {
@@ -299,6 +312,7 @@ impl Panel {
             find,
             self.anchor.get(),
             self.audio_only(),
+            self.columns(),
         );
         if next != focus {
             self.set_focus(next);
@@ -531,8 +545,28 @@ impl Panel {
         .unwrap_or_default()
     }
 
+    fn panel_width(self) -> f32 {
+        let ctx = self.detail.shell.policy();
+        ctx.content_width()
+            .min(if ctx.is_tv() { 820. } else { 780. })
+    }
+
+    fn columns(self) -> usize {
+        let ctx = self.detail.shell.policy();
+        if ctx.is_phone() {
+            return 1;
+        }
+        usize::from(ui_model::design::grid_columns(
+            self.panel_width() - 16.,
+            208. * ctx.rail_scale(),
+            8.,
+        ))
+        .min(ui_model::design::EPISODE_COLUMNS)
+    }
+
     fn view(self) -> View {
         let tv = self.detail.shell.tv;
+        let pad = move || self.detail.shell.policy().overscan_padding();
         let size = if tv { 54. } else { 44. };
         let font = if tv { 19. } else { 15. };
         view()
@@ -540,17 +574,17 @@ impl Panel {
             .inset_0()
             .bg(rgb(0).opacity(0.78))
             .test_id("download-panel")
-            .pt(move || safe_area().top)
-            .pb(move || safe_area().bottom)
-            .pl(move || safe_area().left)
-            .pr(move || safe_area().right)
+            .pt(move || px(pad().top))
+            .pb(move || px(pad().bottom))
+            .pl(move || px(pad().left))
+            .pr(move || px(pad().right))
             .items_center()
             .justify_center()
             .child(view().absolute().inset_0().on_press(move || self.back()))
             .child(
                 view()
                     .w_full()
-                    .max_w(px(if tv { 820. } else { 780. }))
+                    .max_w(move || px(self.panel_width()))
                     .h_full()
                     .max_h(px(820.))
                     .bg(BG)
@@ -744,6 +778,17 @@ impl Panel {
         let total = move || self.read(Selection::visible).unwrap_or_default();
         let tv = self.detail.shell.tv;
         let row_height = if tv { 66. } else { 59. };
+        let columns = computed(move || self.columns());
+        let previous = stored(columns.get_untracked());
+        effect(move || {
+            let count = columns.get();
+            if previous.replace(count) != count
+                && let PanelFocus::Row(i) = self.focus.get_untracked()
+            {
+                self.list
+                    .scroll_to_index(i as u32, Percentage(0.42), px(0.), false);
+            }
+        });
         view()
             .flex_1()
             .child(
@@ -795,6 +840,8 @@ impl Panel {
                     .child(
                         list(total, move |at| self.row(at, row_height, font))
                             .test_id("download-episodes")
+                            .columns(move || columns.get() as u32)
+                            .column_gap(px(8.))
                             .element_ref(&self.list)
                             .flex_1()
                             .estimated_item_size(px(row_height))
@@ -951,9 +998,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn grid_arrows_stay_in_the_column_and_keep_the_last_incomplete_row_reachable() {
+        use PanelFocus::*;
+        let key = |i, k| step(Row(i), k, 8, true, i, false, 3);
+        assert_eq!(key(1, "up"), Setting(1));
+        assert_eq!(key(1, "right"), Row(2));
+        assert_eq!(key(2, "left"), Row(1));
+        assert_eq!(key(2, "down"), Row(5));
+        assert_eq!(key(5, "down"), Row(7));
+        assert_eq!(key(7, "up"), Row(4));
+        assert_eq!(key(7, "down"), COMMIT);
+        assert_eq!(key(3, "left"), Setting(1));
+    }
+
+    #[test]
     fn long_list_shortcuts_keep_the_selection_anchor_and_reach_every_action() {
         use PanelFocus::*;
-        let key = |at, k| step(at, k, 110, true, 85, false);
+        let key = |at, k| step(at, k, 110, true, 85, false, 1);
         assert_eq!(key(Row(85), "right"), COMMIT);
         assert_eq!(key(COMMIT, "up"), Row(85));
         assert_eq!(key(Row(85), "left"), Setting(1));
@@ -961,7 +1022,7 @@ mod tests {
         assert_eq!(key(Row(105), "pageDown"), Row(109));
         assert_eq!(key(Row(109), "pageDown"), COMMIT);
         assert_eq!(key(Setting(2), "up"), Find);
-        assert_eq!(step(Setting(2), "up", 3, false, 0, false), Mode);
+        assert_eq!(step(Setting(2), "up", 3, false, 0, false, 1), Mode);
         assert_eq!(key(Row(0), "up"), Setting(1));
         assert_eq!(key(Setting(1), "up"), Mode);
         for audio in [true, false] {
@@ -969,8 +1030,8 @@ mod tests {
                 let mut focus = Back;
                 let mut steps = 0;
                 loop {
-                    let next = step(focus, "tab", n, find, 0, audio);
-                    assert_eq!(step(next, "shiftTab", n, find, 0, audio), focus);
+                    let next = step(focus, "tab", n, find, 0, audio, 3);
+                    assert_eq!(step(next, "shiftTab", n, find, 0, audio, 3), focus);
                     steps += 1;
                     if next == Back {
                         break;

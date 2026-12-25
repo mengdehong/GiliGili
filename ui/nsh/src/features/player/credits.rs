@@ -326,14 +326,14 @@ impl Player {
                     .absolute()
                     .right(move || {
                         px(if self.full.get() {
-                            ctx.get().fullscreen_hud_insets().right
+                            ctx.get().playback_hud_insets().right
                         } else {
                             tokens::space::LG
                         })
                     })
                     .bottom(move || {
                         let base = if self.full.get() {
-                            ctx.get().fullscreen_hud_insets().bottom
+                            ctx.get().playback_hud_insets().bottom
                         } else {
                             0.
                         };

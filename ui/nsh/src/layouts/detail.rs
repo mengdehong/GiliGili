@@ -1,3 +1,5 @@
+use ui_model::design::{self, ActionLeading, VideoActionLayout};
+
 use crate::policy::{self, UiContext, UiFamily};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -84,36 +86,62 @@ impl Layout {
         frame
     }
 
+    pub(crate) fn tablet_upload(mut self, ctx: UiContext) -> Self {
+        if !self.two_pane {
+            self.summary_h = 0.;
+            self.player_h = Self::inline_height(self.w, self.h, media_core::playback::ASPECT_RATIO);
+        } else if ctx.sidebars.detail.is_none() {
+            let (_, max_sidebar) = ctx.detail_limits(self.w);
+            let min_width = self.w - ctx.detail_gap() - max_sidebar;
+            let preferred = (self.h - 204.).max(self.h * 0.5) * media_core::playback::ASPECT_RATIO;
+            self.player_w = self.player_w.min(preferred.max(min_width));
+            self.player_h = self
+                .player_h
+                .min(self.player_w / media_core::playback::ASPECT_RATIO);
+            self.summary_h = self.h - self.player_h;
+        }
+        self
+    }
+
+    pub(crate) fn stacked_actions(self) -> bool {
+        !self.two_pane && self.w >= 304. && self.h >= 396.
+    }
+
     fn workspace(&mut self, ctx: UiContext) {
         self.two_pane = ctx.detail_two_pane();
         let (w, h) = (self.w, self.h);
         if self.two_pane {
             let header = ctx.top_bar_height() + 1.;
-            let inset = if ctx.is_tv() {
-                0.
-            } else {
-                ui_model::design::PAGE_INSET
-            };
+            let inset = ctx.detail_inset();
             self.x += inset + ctx.rail_width();
-            self.y += header + inset;
+            self.y += header + ctx.detail_vertical_inset();
             self.w = ctx.detail_content_width();
-            self.h -= header + inset;
+            self.h = ctx.detail_content_height();
             self.player_w = self.w - ctx.detail_right_pane_width(self.w) - ctx.detail_gap();
-            let min_summary = if ctx.is_tv() { 138. } else { 164. };
-            let ceiling = (self.h - min_summary).max(self.h * 0.45);
-            self.player_h = (self.player_w * 9. / 16.).min(ceiling);
+            self.player_h = (self.player_w / media_core::playback::ASPECT_RATIO)
+                .min(ctx.inline_stage_height_limit());
             self.summary_h = self.h - self.player_h;
         } else {
-            self.summary_h = if h >= 560. {
+            self.summary_h = if ctx.is_tablet()
+                && self.stacked_actions()
+                && !VideoActionLayout::new(w - 2. * design::ITEM_GAP, Some(ActionLeading::Owner))
+                    .inline
+            {
+                156.
+            } else if h >= 560. || ctx.is_tablet() && self.stacked_actions() {
                 112.
             } else if h >= 400. {
                 84.
             } else {
-                48.
+                48_f32.min(h * 0.24)
             };
-            self.summary_h = self.summary_h.min(h * 0.24);
             let remaining = h - self.summary_h;
-            self.player_h = (w * 9. / 16.).min(remaining * 0.59);
+            let limit = if ctx.is_tablet() && h < 680. {
+                (remaining * 0.59).min((remaining - 190.).max(remaining * 0.40))
+            } else {
+                remaining * 0.59
+            };
+            self.player_h = (w * 9. / 16.).min(limit);
         }
     }
 }

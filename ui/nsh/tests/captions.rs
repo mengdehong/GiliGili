@@ -37,7 +37,7 @@ fn press(ui: &mut Headless, id: &'static str) -> Result<(), &'static str> {
 #[ignore = "uses a public tutorial with one automatic Chinese subtitle track"]
 fn mute_policy_transcript_search_and_return() -> Result<(), &'static str> {
     let (_private, mut ui) = guest()?;
-    expect(&mut ui, "id:video-card-0")?;
+    expect(&mut ui, "id:rail-home")?;
     press(&mut ui, "id:rail-settings")?;
     open_setting(&mut ui, "id:settings-subtitles")?;
     expect(&mut ui, "text:默认字幕")?;
@@ -77,7 +77,7 @@ fn mute_policy_transcript_search_and_return() -> Result<(), &'static str> {
         key(&mut ui, step)?;
     }
     expect(&mut ui, "id:transcript")?;
-    assert!(selecting(ui.screen(), true));
+    assert!(selecting(ui.screen(), false));
     let filter = "id:caption-filter";
     ui.type_text(filter, "G2").map_err(|_| "filter")?;
     ui.submit(filter).map_err(|_| "submit")?;

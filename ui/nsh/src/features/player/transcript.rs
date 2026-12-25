@@ -24,6 +24,8 @@ pub(super) struct Reader {
     following: Signal<bool>,
     results: Signal<Option<Arc<[usize]>>>,
     pending: Signal<bool>,
+    pub(super) load: Task,
+    document: Signal<Option<Arc<Transcript>>>,
     search: Task,
     scroll: Task,
 }
@@ -40,6 +42,8 @@ impl Reader {
             following: signal(true),
             results: signal(None),
             pending: signal(false),
+            load: Task::new(),
+            document: signal_with(None, SignalEquals::Never),
             search: Task::new(),
             scroll: Task::new(),
         }
@@ -88,14 +92,16 @@ impl Reader {
 
 impl Player {
     fn transcript(self) -> Option<Arc<Transcript>> {
-        self.captions
-            .content
-            .with(|s| s.as_ref().map(|s| s.primary.clone()))
+        self.reader.document.get().or_else(|| {
+            self.captions
+                .content
+                .with(|s| s.as_ref().map(|s| s.primary.clone()))
+        })
     }
 
     pub(super) fn find_caption(self) {
-        if self.transcript().is_some() {
-            self.open_reader();
+        if let Some(doc) = self.transcript() {
+            self.open_reader(doc);
             let reader = self.reader;
             spawn(async move {
                 next_frame().await;
@@ -108,15 +114,17 @@ impl Player {
         }
     }
 
-    pub(super) fn open_reader(self) {
+    pub(super) fn open_reader(self, doc: Arc<Transcript>) {
         if self.shell.in_pip.get_untracked() || self.downloading.get_untracked() {
             return;
         }
-        let Some(doc) = self.transcript() else { return };
         let reader = self.reader;
+        reader.document.set(Some(doc.clone()));
         if !reader.open.get_untracked() {
-            reader.restore_full.replace(self.full.get_untracked());
-            if self.full.get_untracked() {
+            self.drawer.set(None);
+            let exit = self.full.get_untracked() && !self.shell.policy_untracked().is_tablet();
+            reader.restore_full.replace(exit);
+            if exit {
                 self.set_full(false);
             }
         }
@@ -128,7 +136,9 @@ impl Player {
         ));
     }
 
-    pub(super) fn close_reader(self) {
+    pub(in crate::features) fn close_reader(self) {
+        self.reader.load.cancel();
+        self.reader.document.set(None);
         if !self.reader.open.get_untracked() {
             return;
         }
@@ -357,6 +367,28 @@ impl Player {
                             .on_change(move |term: &str| self.filter_text(term, false))
                             .on_submit(move |term: &str| self.filter_text(term, true)),
                     )
+                    .child((self.shell.clipboard && !tv).then(|| {
+                        crate::kit::controls::sized_icon_button(
+                            ctx,
+                            COPY,
+                            "复制全部字幕",
+                            size,
+                            || false,
+                            || false,
+                            move || {
+                                if let Some(doc) = self.transcript() {
+                                    let body = doc
+                                        .lines()
+                                        .iter()
+                                        .map(|line| line.text.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join("\n");
+                                    self.copy_text(body, false, "已复制全部字幕");
+                                }
+                            },
+                        )
+                        .test_id("caption-copy-all")
+                    }))
                     .child(
                         crate::kit::controls::sized_icon_button(
                             self.shell.ui_ctx,
@@ -435,6 +467,13 @@ impl Player {
                                 } else {
                                     transparent()
                                 }
+                            })
+                            .when(self.shell.clipboard && !tv, |v| {
+                                v.on_long_press(move || {
+                                    if let Some(line) = value() {
+                                        self.copy_text(line, false, "已复制本行字幕");
+                                    }
+                                })
                             })
                             .hover(|v| v.bg(RAISED))
                             .active(|v| v.opacity(0.7))

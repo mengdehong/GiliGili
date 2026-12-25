@@ -1,7 +1,7 @@
 //! Adaptive modal lists and input dialogs for directory, filter and media choices.
 use crate::{
     Task, list_item,
-    style::{BACK, DONE, SEARCH},
+    style::{BACK, CHEVRON_RIGHT, DONE, SEARCH},
 };
 use crate::{
     kit::{
@@ -389,6 +389,7 @@ pub(crate) enum Prompt {
     Credential(&'static str, u32, ElementRef, bool),
     Episode(ElementRef),
     Seek(ElementRef),
+    Danmaku(ElementRef),
     Duration(ElementRef),
 }
 
@@ -417,6 +418,14 @@ pub(crate) fn filter_dialog(
             "查找",
             SEARCH,
             ReturnKeyType::Search,
+            field,
+        ),
+        Prompt::Danmaku(field) => (
+            "发一条弹幕",
+            100,
+            "预览",
+            CHEVRON_RIGHT,
+            ReturnKeyType::Done,
             field,
         ),
         Prompt::Seek(field) => ("如 01:23.5", 24, "跳转", DONE, ReturnKeyType::Done, field),

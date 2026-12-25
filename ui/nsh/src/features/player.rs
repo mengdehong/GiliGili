@@ -285,7 +285,9 @@ impl Toolbar {
             Tool::Expand => !self.tv || !self.full,
             Tool::Sound => !self.compact || self.audio_only,
             Tool::Rate => !self.compact || self.offline || self.audio_only || self.tv,
-            Tool::Rewind | Tool::Forward => !self.tv && !self.phone && !self.small,
+            Tool::Rewind | Tool::Forward => {
+                !self.tv && !self.phone && !self.small && (self.full || self.audio_only)
+            }
             Tool::Video => !self.offline,
             Tool::Danmaku => !self.audio_only,
             Tool::Subtitles => !self.audio_only && !self.compact,
@@ -356,6 +358,7 @@ impl Transfer {
 
 #[derive(Clone)]
 pub(super) struct Checkpoint {
+    theater: bool,
     clip: Clip,
     story: story::Bookmark,
     position: Duration,
@@ -433,6 +436,7 @@ pub(super) struct Player {
     video: ElementRef,
     pub part: Signal<NonZeroU32>,
     pub full: Signal<bool>,
+    pub(in crate::features) theater: Signal<bool>,
     width: Signal<f32>,
     pub downloading: Signal<bool>,
     tools: Signal<bool>,
@@ -465,6 +469,8 @@ pub(super) struct Player {
     pub(in crate::features) inline_focused: Signal<bool>,
     pub(in crate::features) drawer: Signal<Option<FullscreenDrawerTab>>,
     exit_detail: ExitCallback,
+    pub(in crate::features) compose: ExitCallback,
+    pub(in crate::features) reactions: ExitCallback,
     danmaku: Signal<Comments>,
     hint: Signal<Option<String>>,
     clear_hint: Task,
@@ -746,6 +752,8 @@ mod tests {
         assert_eq!(bar.step(Some(Tool::Episodes), true), Some(Tool::Danmaku));
         bar.phone = false;
         bar.full = false;
+        assert!(!bar.visible(Tool::Rewind));
+        assert!(!bar.visible(Tool::Forward));
         assert_eq!(bar.step(Some(Tool::Forward), true), Some(Tool::Danmaku));
     }
 

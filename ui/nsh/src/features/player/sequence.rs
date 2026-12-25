@@ -65,20 +65,15 @@ impl Intent {
 
 impl Player {
     fn collection_neighbor(self, forward: bool) -> Option<Target> {
-        if self.shell.family != UiFamily::LargeScreen || self.playlist.queued() {
+        if self.playlist.queued() {
             return None;
         }
         let data = self.detail.get();
-        if !data.is_upload() || data.video.interactive || data.video.parts.len() > 1 {
-            return None;
-        }
-        let at = data.collection_index(self.part.get_untracked())?;
-        let index = at.checked_add_signed(if forward { 1 } else { -1 })?;
-        let episode = data.video.collection.as_ref()?.episodes.get(index)?;
+        let episode = data.collection_neighbor(self.part.get_untracked(), forward, false)?;
         Some(Target::Online(episode.playback_link(false)))
     }
 
-    pub(super) fn can_step(self, forward: bool) -> bool {
+    pub(in crate::features) fn can_step(self, forward: bool) -> bool {
         self.has_neighbor(forward) || self.collection_neighbor(forward).is_some()
     }
 
@@ -132,7 +127,7 @@ impl Player {
         }
         self.order_changed.get();
         self.part.get();
-        !self.has_neighbor(true)
+        !self.can_step(true)
     }
 
     pub(super) fn finished(self) {

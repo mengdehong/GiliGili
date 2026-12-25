@@ -44,6 +44,10 @@ impl Triggers {
 
 impl Player {
     pub(super) fn use_popover(self) -> bool {
+        (self.shell.tv || !self.full.get()) && self.can_anchor()
+    }
+
+    fn can_anchor(self) -> bool {
         self.shell.family == UiFamily::LargeScreen
             && self.width.get() >= COMPACT_WIDTH
             && (!self.shell.tv || self.full.get())
@@ -61,7 +65,12 @@ impl Player {
             Menu::Comments(_) => Tool::Danmaku,
             _ => return None,
         };
-        if !self.use_popover() || !self.toolbar().visible(tool) {
+        let anchor = if matches!(menu, Menu::Speed | Menu::Sound) {
+            self.can_anchor()
+        } else {
+            self.use_popover()
+        };
+        if !anchor || !self.toolbar().visible(tool) {
             return None;
         }
         Some(tool)
@@ -133,7 +142,8 @@ impl Player {
         let tv = self.shell.tv;
         let width = match menu {
             Menu::Speed if tv => 194.,
-            Menu::Speed => 324.,
+            Menu::Speed => 312.,
+            Menu::Video | Menu::Audio if !tv => 220.,
             Menu::Sound => {
                 if tv {
                     300.
@@ -145,7 +155,7 @@ impl Player {
                 if tv {
                     352.
                 } else {
-                    284.
+                    304.
                 }
             }
         };
@@ -175,8 +185,9 @@ impl Player {
             width,
             rows: rows + 1,
         }
-        .view(
+        .view_with_row_height(
             self.shell.ui_ctx,
+            (!tv && !speed && !sound).then_some(40.),
             body,
             move |inside| self.hover_menu(tool, inside),
             move || self.menu_back(menu),

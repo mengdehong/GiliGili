@@ -24,6 +24,7 @@ impl Player {
         let dismiss = move || {
             self.menu_back(menu);
         };
+        let compact = tool.is_some() && !self.shell.tv;
         let body = list(options.with(|o| o.len()), move |at| {
             dynamic(move || {
                 let index = at.index();
@@ -77,31 +78,57 @@ impl Player {
                         press,
                     )
                 } else {
-                    let detail = control.map(|c| SharedString::from(c.value(&self.danmaku.get())));
+                    let (title, codec) = if menu == Menu::Video && !self.shell.tv {
+                        match title.rsplit_once(' ') {
+                            Some((quality, codec @ ("AVC" | "HEVC" | "AV1" | "Dolby"))) => (
+                                quality.trim_end().replace("  ·  ", " · "),
+                                Some(SharedString::from(codec.to_owned())),
+                            ),
+                            _ => (title, None),
+                        }
+                    } else {
+                        (title, None)
+                    };
+                    let detail = control
+                        .map(|c| SharedString::from(c.value(&self.danmaku.get())))
+                        .or(codec);
+                    let checked = move || {
+                        if menu == Menu::Speed && tool.is_some() {
+                            self.rates.with(|rates| {
+                                rates
+                                    .get(index)
+                                    .is_some_and(|&r| f64::from(r) / 100. == self.speed.get())
+                            })
+                        } else {
+                            !matches!(menu, Menu::Comments(None) | Menu::Time | Menu::Markers)
+                                && index == selected
+                        }
+                    };
                     sheet_row(
                         ctx,
                         None,
                         title,
                         detail,
                         focused,
-                        move || {
-                            if menu == Menu::Speed && tool.is_some() {
-                                self.rates.with(|rates| {
-                                    rates
-                                        .get(index)
-                                        .is_some_and(|&r| f64::from(r) / 100. == self.speed.get())
-                                })
-                            } else {
-                                !matches!(menu, Menu::Comments(None) | Menu::Time | Menu::Markers)
-                                    && index == selected
-                            }
-                        },
+                        checked,
                         control.is_some(),
                         true,
                         press,
                     )
+                    .bg(move || {
+                        if crate::kit::focus::shows_focus(ctx.get(), focused()) {
+                            tokens::FOCUS_SURFACE.rgba()
+                        } else if checked() {
+                            tokens::INK.rgba().opacity(0.07)
+                        } else {
+                            tokens::transparent()
+                        }
+                    })
                 };
-                row.test_id(&format!("player-choice-{index}"))
+                row.when(compact, |v| {
+                    v.min_h(|| px(40.)).h(px(40.)).px(px(8.)).gap(px(6.))
+                })
+                .test_id(&format!("player-choice-{index}"))
             })
         })
         .flex_1()
@@ -117,7 +144,11 @@ impl Player {
         } else {
             tokens::space::XS
         }))
-        .estimated_item_size(px(ctx.get_untracked().sheet_row_height()));
+        .estimated_item_size(px(if compact {
+            40.
+        } else {
+            ctx.get_untracked().sheet_row_height()
+        }));
 
         if let Some(tool) = tool {
             self.option_popover(menu, title, tool, body)

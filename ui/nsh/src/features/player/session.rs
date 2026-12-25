@@ -119,6 +119,7 @@ impl Player {
                     .map_or(NonZeroU32::MIN, |state| state.clip.number()),
             ),
             full,
+            theater: signal(options.is_some_and(|o| o.theater)),
             width: signal(640.),
             downloading: signal(false),
             tools: signal(!locked),
@@ -155,6 +156,8 @@ impl Player {
             inline_focused: signal(true),
             drawer: signal(None),
             exit_detail: stored(None),
+            compose: stored(None),
+            reactions: stored(None),
             danmaku: signal(options.map_or(prefs.danmaku, |s| s.danmaku.clone())),
             hint: signal(None),
             clear_hint: Task::new(),
@@ -294,7 +297,7 @@ impl Player {
         );
     }
 
-    pub(super) fn active_clip(self) -> Clip {
+    pub(in crate::features) fn active_clip(self) -> Clip {
         self.catalog
             .with(|playback| playback.as_ref().map(|p| p.clip().clone()))
             .or_else(|| self.story.resolving.get())
@@ -772,6 +775,9 @@ impl Player {
         if video.parts().len() > 1
             && let Ok(part) = video.part(Some(self.part.get()))
         {
+            if self.shell.policy_untracked().is_tablet() {
+                return ui_model::playlist::title_with_suffix(&video.title, Some(&part.title));
+            }
             let name = ui_model::playlist::title_with_suffix(&part.title, Some(&video.title));
             return format!("P{} · {name}", part.number);
         }
@@ -845,7 +851,7 @@ impl Player {
         });
     }
 
-    pub(super) fn position(self) -> u64 {
+    pub(in crate::features) fn position(self) -> u64 {
         let reported = self.status.with_untracked(|s| s.position_ms);
         self.pending_seek
             .get()
@@ -1015,8 +1021,19 @@ impl Player {
         self.reveal();
     }
 
+    pub(in crate::features) fn ended(self) -> bool {
+        !self.shell.in_pip.get()
+            && !self.audio_only()
+            && !self.showing_story()
+            && !self.access.get().is_limited()
+            && self.error.get().is_none()
+            && self
+                .status
+                .with(|s| s.phase == "ended" && !s.released && s.foreground)
+    }
+
     pub fn fills_window(self) -> bool {
-        self.full.get() || self.shell.in_pip.get()
+        self.full.get() || self.theater.get() || self.shell.in_pip.get()
     }
 
     pub(in crate::features) fn dismiss_drawer(self) {
@@ -1052,6 +1069,9 @@ impl Player {
             self.close_reader();
         } else if self.full.get_untracked() {
             self.set_full(false);
+        } else if self.theater.get_untracked() {
+            self.theater.set(false);
+            self.reveal();
         } else {
             return false;
         }
@@ -1073,6 +1093,7 @@ impl Player {
             self.position()
         };
         Checkpoint {
+            theater: self.theater.get_untracked(),
             clip: self.active_clip(),
             story: self.story.bookmark(),
             position: Duration::from_millis(position),
@@ -1157,7 +1178,7 @@ impl Player {
             has_next: self.shell.family == UiFamily::LargeScreen && self.can_step(true),
             wide: stage_w >= if policy.is_tv() { 920. } else { 740. },
             has_episodes: self.has_episodes(),
-            has_related: detail.local().is_none() && detail.series().is_none(),
+            has_related: detail.local().is_none(),
             has_comments: detail.local().is_none()
                 && self
                     .shell

@@ -222,25 +222,34 @@ impl Player {
             .right_0()
             .pt(move || {
                 px(if is_full.get() {
-                    ctx.get().fullscreen_hud_insets().top
+                    ctx.get().playback_hud_insets().top
                 } else {
                     tokens::space::XS
                 })
             })
             .pointer_events(PointerEvents::BoxNone)
-            .child(top_scrim(76.))
+            .child(dynamic(move || {
+                let height = if is_full.get() {
+                    108. + ctx.get().safe_area.top
+                } else {
+                    84.
+                };
+                top_scrim(height)
+                    .gradient_from(rgb(tokens::player::SCRIM).opacity(0.94))
+                    .gradient_via(rgb(tokens::player::SCRIM).opacity(0.68))
+            }))
             .child(
                 hud_bar_container(ctx, false)
                     .pl(move || {
                         px(if is_full.get() {
-                            ctx.get().fullscreen_hud_insets().left
+                            ctx.get().playback_hud_insets().left
                         } else {
                             tokens::space::SM
                         })
                     })
                     .pr(move || {
                         px(if is_full.get() {
-                            ctx.get().fullscreen_hud_insets().right
+                            ctx.get().playback_hud_insets().right
                         } else {
                             tokens::space::SM
                         })
@@ -253,6 +262,7 @@ impl Player {
                             .flex_row()
                             .items_center()
                             .gap(px(tokens::space::SM))
+                            .pr(px(16.))
                             .child(
                                 hud_icon_button(
                                     ctx,
@@ -292,6 +302,7 @@ impl Player {
                     .child(when(
                         move || {
                             !is_full.get()
+                                && !self.theater.get()
                                 && (self.shell.family == UiFamily::Phone
                                     || !ctx.get().detail_two_pane())
                         },
@@ -323,13 +334,42 @@ impl Player {
                         },
                     ))
                     .child(self.shell.sleep.badge(ctx))
+                    .child(when(
+                        move || {
+                            is_full.get()
+                                && self.shell.policy().is_tablet()
+                                && self.width.get() >= 660.
+                                && self.reactions.get().is_some()
+                        },
+                        move || {
+                            hud_icon_button(
+                                ctx,
+                                MORE_HORIZ,
+                                "视频互动",
+                                || false,
+                                || false,
+                                move || {
+                                    if let Some(open) = self.reactions.get() {
+                                        open();
+                                    }
+                                },
+                            )
+                            .test_id("player-reactions")
+                        },
+                    ))
                     .child(drawers)
                     .child(when(
                         move || self.shell.background_audio && self.audio_only(),
                         move || self.background_button(),
                     ))
                     .child(when(
-                        move || self.shell.pip && !self.audio_only(),
+                        move || {
+                            self.shell.pip
+                                && !self.audio_only()
+                                && (!self.shell.policy().is_tablet()
+                                    || self.full.get()
+                                    || self.width.get() < COMPACT_WIDTH)
+                        },
                         move || {
                             hud_icon_button(
                                 ctx,

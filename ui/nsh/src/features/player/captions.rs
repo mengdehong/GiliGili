@@ -218,7 +218,7 @@ impl Player {
             move |app| Catalog::open(app, &detail, clip).map(Arc::new),
             move |result| {
                 state.catalog.set(Some(result.map_err(|_| ())));
-                self.sync_captions(state.choice.get(), false);
+                self.sync_captions(state.choice.get());
             },
         );
     }
@@ -231,13 +231,10 @@ impl Player {
         };
         if state.active.get_untracked().is_some() {
             state.previous.replace(Some(state.choice.get()));
-            self.sync_captions(
-                Selection {
-                    primary: Choice::Off,
-                    secondary: None,
-                },
-                false,
-            );
+            self.sync_captions(Selection {
+                primary: Choice::Off,
+                secondary: None,
+            });
             self.message("字幕已关闭");
         } else {
             let prefs = self.shell.preferences.get_untracked();
@@ -255,7 +252,7 @@ impl Player {
                     secondary: None,
                 };
             }
-            self.sync_captions(choice, false);
+            self.sync_captions(choice);
         }
     }
 
@@ -270,6 +267,26 @@ impl Player {
                 })
             }
             _ => self.show_menu(Menu::Caption(Panel::Tracks)),
+        }
+    }
+
+    pub(in crate::features) fn show_transcript(self) {
+        let state = self.captions;
+        if let Some(doc) = state
+            .content
+            .with_untracked(|c| c.as_ref().map(|c| c.primary.clone()))
+        {
+            self.open_reader(doc);
+        } else if let Some(catalog) = state.ready().filter(|c| !c.tracks().is_empty()) {
+            self.shell.load(
+                self.reader.load,
+                Priority::Interactive,
+                move |app| catalog.fetch(app, 0),
+                move |result| match result {
+                    Ok(doc) => self.open_reader(doc),
+                    Err(_) => self.message("字幕未加载，请重试或更换轨道"),
+                },
+            );
         }
     }
 
@@ -333,29 +350,18 @@ impl Player {
                 self.message(offset_label(ms));
                 return;
             }
-            Action::Reader => {
-                if state.active.get_untracked().is_some() {
-                    self.open_reader();
-                    return;
-                }
-                let Some(first) = state.ready().and_then(|c| c.tracks().first().cloned()) else {
-                    return;
-                };
-                choice.primary = Choice::Named(first);
-                self.sync_captions(choice, true);
-                return;
-            }
+            Action::Reader => return self.show_transcript(),
         }
-        self.sync_captions(choice, false);
+        self.sync_captions(choice);
     }
 
     pub(super) fn mute_changed(self) {
         if self.captions.choice.with(|c| c.primary == Choice::Default) {
-            self.sync_captions(self.captions.choice.get(), false);
+            self.sync_captions(self.captions.choice.get());
         }
     }
 
-    fn sync_captions(self, choice: Selection, read: bool) {
+    fn sync_captions(self, choice: Selection) {
         let state = self.captions;
         let Some(catalog) = state.ready() else { return };
         let prefs = self.shell.preferences.get_untracked();
@@ -367,16 +373,12 @@ impl Player {
         state.load.cancel();
         if selected == state.active.get_untracked() {
             state.choice.replace(choice);
-            if read && selected.is_some() {
-                self.open_reader();
-            }
             return;
         }
         let Some(selected) = selected else {
             state.choice.replace(choice);
             state.active.set(None);
             state.content.set(None);
-            self.close_reader();
             self.draw_layers(self.position());
             return;
         };
@@ -413,9 +415,6 @@ impl Player {
                 state.active.set(Some(actual));
                 state.content.set(Some(Captions { primary, secondary }));
                 self.draw_layers(self.position());
-                if read {
-                    self.open_reader();
-                }
             },
         );
     }

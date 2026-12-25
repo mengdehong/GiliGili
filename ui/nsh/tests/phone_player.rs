@@ -42,6 +42,7 @@ fn portrait_timeline_spans_above_one_row_of_touch_targets() -> Result<(), String
             "id:player-play",
             "id:player-time",
             "id:player-danmaku",
+            "id:player-compose",
             "id:player-tracks",
             "id:player-fullscreen",
         ] {

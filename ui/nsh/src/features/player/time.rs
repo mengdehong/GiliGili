@@ -52,7 +52,7 @@ impl Tools {
 }
 
 impl Player {
-    fn confirmed(self) -> Option<u64> {
+    pub(in crate::features) fn confirmed(self) -> Option<u64> {
         let status = self.status.get_untracked();
         if !status.output_ready()
             || status.duration_ms == 0
@@ -66,7 +66,7 @@ impl Player {
         Some(status.position_ms.min(status.duration_ms))
     }
 
-    fn public_address(self, at: Option<u64>) -> Option<String> {
+    pub(in crate::features) fn public_address(self, at: Option<u64>) -> Option<String> {
         self.detail
             .get()
             .share_address(self.part.get_untracked(), at.map(Duration::from_millis))
@@ -194,7 +194,7 @@ impl Player {
         }
     }
 
-    pub(super) fn copy_position(self) {
+    pub(in crate::features) fn copy_position(self) {
         if let Some(address) = self
             .confirmed()
             .and_then(|at| self.public_address(Some(at)))
@@ -205,16 +205,20 @@ impl Player {
         }
     }
 
-    fn copy_address(self, address: String, panel: bool) {
+    pub(in crate::features) fn copy_address(self, address: String, panel: bool) {
+        self.copy_text(address, panel, "链接已复制");
+    }
+
+    pub(in crate::features) fn copy_text(self, value: String, panel: bool, success: &'static str) {
         if !self.shell.clipboard {
             return;
         }
-        let answer = set_clipboard_text(address);
+        let answer = set_clipboard_text(value);
         spawn(async move {
             let message = match answer.await {
-                ClipboardWrite::Written => "链接已复制",
-                ClipboardWrite::Requested => "已请求复制链接",
-                ClipboardWrite::Failed => "无法复制链接",
+                ClipboardWrite::Written => success,
+                ClipboardWrite::Requested => "已请求复制",
+                ClipboardWrite::Failed => "复制失败",
             };
             if panel {
                 self.time.hint.set(message);

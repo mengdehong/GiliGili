@@ -2,8 +2,12 @@ use super::*;
 use actions::Button;
 
 impl Details {
+    pub(super) fn tablet_upload(self) -> bool {
+        self.shell.policy().is_tablet() && self.data.get().is_upload()
+    }
+
     pub(super) fn split_recommendations(self) -> bool {
-        self.inline.get().two_pane && self.data.get().is_upload()
+        self.inline.get().two_pane && !self.tablet_upload() && self.data.get().local().is_none()
     }
 
     pub(super) fn observe_workspace(self) {
@@ -33,7 +37,7 @@ impl Details {
             let wide = self.inline.get().two_pane;
             let visible = !self.player.fills_window();
             untracked(|| {
-                if wide && visible && self.comments_enabled() {
+                if wide && visible && !self.tablet_upload() && self.comments_enabled() {
                     self.discussion.show();
                 }
                 let focus = self.focus.get_untracked();
@@ -42,6 +46,9 @@ impl Details {
                         browser.detail_nav_key("back");
                     }
                     self.focus.set(Focus::Player);
+                }
+                if self.tablet_upload() {
+                    return;
                 }
                 if wide && self.tab.get_untracked() == Tab::Comments {
                     self.focus.set(match focus {
@@ -107,7 +114,10 @@ impl Details {
             self.discussion
                 .activate(CommentTool::Refresh, self.main_comments);
         }
-        if self.data.get().is_upload() {
+        if let Some(panel) = self.workspace.actions() {
+            panel.refresh(self);
+        }
+        if self.data.get().local().is_none() {
             self.load_related();
         }
     }
@@ -182,6 +192,13 @@ impl Details {
         true
     }
 
+    pub(super) fn stacked_actions(self) -> bool {
+        self.shell.policy().is_tablet()
+            && !self.tablet_upload()
+            && self.inline.get().stacked_actions()
+            && self.data.get().local().is_none()
+    }
+
     pub(super) fn workspace_actions(self) -> Vec<Focus> {
         let mut actions = Vec::new();
         if self.author().is_some() {
@@ -194,25 +211,45 @@ impl Details {
                 actions.push(Focus::Action(Button::Follow));
             }
         }
-        if self.workspace.actions().is_some() {
+        if let Some(series) = self.data.get().series()
+            && self.workspace.actions().is_some()
+        {
+            actions.push(Focus::Action(Button::Subscribe));
+            if series.info.media_id.is_some() {
+                actions.push(Focus::Action(Button::Reviews));
+            }
+        }
+        if self.workspace.actions().is_some() && self.data.get().video.target().is_some() {
             actions.extend([Button::Like, Button::Coin, Button::Favorite].map(Focus::Action));
-            actions.push(Focus::Save);
+            if self.data.get().is_upload() {
+                actions.push(Focus::Save);
+            }
         }
         if self.can_download() {
             actions.push(Focus::Download);
         }
         if !self.shell.tv {
             actions.push(Focus::Action(Button::Share));
+            if self.data.get().is_upload() {
+                actions.push(Focus::Action(Button::More));
+            }
         }
-        if self.workspace.notes().is_some() {
-            actions.push(Focus::Notes);
+        if self.inline.get().two_pane {
+            if self.shell.tv && self.workspace.notes().is_some() {
+                actions.push(Focus::Notes);
+            }
+            actions.push(Focus::Description);
         }
-        actions.push(Focus::Description);
         actions
     }
     pub(super) fn submit_workspace(self, focus: Focus) {
         match focus {
             Focus::Author => self.open_author(),
+            Focus::Action(Button::Share) if self.shell.policy_untracked().is_tablet() => {
+                if let Some(panel) = self.workspace.actions() {
+                    panel.share(self);
+                }
+            }
             Focus::Action(Button::Share) => self.player.share_video(),
             Focus::Action(button) => {
                 if let Some(panel) = self.workspace.actions() {
@@ -254,12 +291,28 @@ impl Details {
             .unwrap_or(0);
         let side = Focus::Tab(active);
         let actions = self.workspace_actions();
-        let first = actions[0];
-        let bottom = if self.comments_enabled() {
+        let Some(&first) = actions.first() else {
+            return false;
+        };
+        if self.tablet_upload()
+            && matches!(focus, Focus::CommentTool(_) | Focus::Row(_) | Focus::Tab(_))
+        {
+            return false;
+        }
+        let bottom = if self.split_recommendations() && self.comments_enabled() {
             Focus::CommentTool(self.discussion.selected())
         } else {
             side
         };
+        let stacked = !self.inline.get_untracked().two_pane;
+        if stacked && !actions.contains(&focus) {
+            match (focus, key) {
+                (Focus::Player, "down") => self.focus.set(first),
+                (Focus::Tab(_), "up") => self.focus.set(*actions.last().unwrap_or(&first)),
+                _ => return false,
+            }
+            return true;
+        }
         let comments = self.discussion.len();
         let related = self.count_for(Tab::Related);
         let next = match (focus, key) {
@@ -374,7 +427,9 @@ impl Details {
             {
                 let offset = self.main_offset.get().max(0.);
                 let height = self.inline.get_untracked().summary_h;
-                let end = (self.byline_height.get() - height * 0.7).max(0.);
+                let end = (self.byline_height.get()
+                    - height * if self.tablet_upload() { 1. } else { 0.7 })
+                .max(0.);
                 let delta = height * if key.starts_with("page") { 0.8 } else { 0.4 };
                 let forward = matches!(key, "down" | "pageDown");
                 if forward && offset >= end - 1. {
@@ -397,6 +452,7 @@ impl Details {
                     "left" if i > 0 => actions[i - 1],
                     "left" | "up" => Focus::Player,
                     "right" => actions.get(i + 1).copied().unwrap_or(side),
+                    "down" if stacked => side,
                     "down" => bottom,
                     "menu" if focus == Focus::Action(Button::Favorite) => {
                         if let Some(panel) = self.workspace.actions() {

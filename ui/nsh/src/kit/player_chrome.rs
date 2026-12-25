@@ -143,7 +143,39 @@ pub fn floating_pill_button(
     focused: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> View {
-    hud_icon_button(ctx, glyph, name, focused, || false, on_press)
+    let size = move || {
+        px(ControlScale::for_distance(ctx.get().distance)
+            .button
+            .max(44.))
+    };
+    view()
+        .size(size)
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(100.))
+        .bg(tokens::player::floating_btn_bg())
+        .hover(|s| s.bg(tokens::player::floating_btn_hover()))
+        .active(|s| s.bg(rgb(tokens::player::PRESSED)))
+        .border_1()
+        .border_color(move || {
+            if shows_focus(ctx.get(), focused()) {
+                tokens::FOCUS_RING.rgba()
+            } else {
+                tokens::player::floating_btn_border()
+            }
+        })
+        .role(AccessibilityRole::Button)
+        .label(name)
+        .tooltip(icon_hint(name))
+        .on_press(on_press)
+        .child(dynamic(move || {
+            icon(
+                glyph,
+                ControlScale::for_distance(ctx.get().distance).icon,
+                || rgb(tokens::player::INK),
+            )
+        }))
 }
 
 pub fn floating_back_button(
@@ -807,7 +839,7 @@ pub(crate) fn tools_menu(
             width: if ctx.get_untracked().is_tv() {
                 330.
             } else {
-                272.
+                300.
             },
             rows: entries.with_untracked(Vec::len) + 1,
         }

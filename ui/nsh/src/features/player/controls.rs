@@ -113,6 +113,7 @@ impl Player {
         let available = signal(0.);
         view()
             .test_id("player-time")
+            .overflow_hidden()
             .role(AccessibilityRole::Button)
             .label(Menu::Time.title())
             .tooltip(crate::kit::controls::icon_hint(Menu::Time.title()))
@@ -150,12 +151,15 @@ impl Player {
                 }
                 self.show_menu(Menu::Time);
             })
-            .child(
-                text(move || clock(elapsed.get()))
-                    .text_size(size)
-                    .number_of_lines(1)
-                    .text_color(rgb(tokens::player::INK)),
-            )
+            .child(when(
+                move || available.get() >= size().0 * if elapsed.get() >= 3600 { 5. } else { 3.4 },
+                move || {
+                    text(move || clock(elapsed.get()))
+                        .text_size(size)
+                        .number_of_lines(1)
+                        .text_color(rgb(tokens::player::INK))
+                },
+            ))
             .child(when(
                 move || {
                     let count = if total.get() >= 3600 { 10. } else { 6.8 };
@@ -257,7 +261,7 @@ impl Player {
         let ctx = self.shell.ui_ctx;
         let tv = self.shell.tv;
         let inset = move |left| {
-            let insets = ctx.get().fullscreen_hud_insets();
+            let insets = ctx.get().playback_hud_insets();
             px(if !self.full.get() {
                 4.
             } else if left {
@@ -278,7 +282,7 @@ impl Player {
             .right_0()
             .pb(move || {
                 px(if self.full.get() {
-                    ctx.get().fullscreen_hud_insets().bottom
+                    ctx.get().playback_hud_insets().bottom
                 } else {
                     0.
                 })
@@ -289,14 +293,50 @@ impl Player {
             .on_layout(move |bounds: &Bounds<Points>| {
                 self.controls_height.set(bounds.size.height.0)
             })
-            .child(bottom_scrim(if tv { 152. } else { 108. }))
+            .child(dynamic(move || {
+                if tv {
+                    bottom_scrim(152.)
+                } else {
+                    let height = if self.full.get() {
+                        136. + ctx.get().safe_area.bottom
+                    } else if ctx.get().is_tablet() {
+                        132.
+                    } else {
+                        104.
+                    };
+                    bottom_scrim(height)
+                        .gradient_from(rgb(tokens::player::SCRIM).opacity(0.92))
+                        .gradient_via(rgb(tokens::player::SCRIM).opacity(0.62))
+                }
+            }))
             .child(view().w_full().px(px(7.)).child(self.progress_bar()))
             .child(row)
     }
     pub(super) fn playback_actions(self, row: View, bar: Memo<Toolbar>) -> View {
         let ctx = self.shell.ui_ctx;
         let tv = self.shell.tv;
+        let spacing = move || {
+            px(
+                if ctx.get().is_tablet() && !self.full.get() && self.width.get() >= 680. {
+                    4.
+                } else {
+                    0.
+                },
+            )
+        };
         row.child(when(
+            move || {
+                let bar = bar.get();
+                !bar.tv && !bar.phone && !bar.full && !bar.compact && bar.visible(Tool::Danmaku)
+            },
+            || {
+                view()
+                    .flex_1()
+                    .min_w_0()
+                    .pointer_events(PointerEvents::None)
+            },
+        ))
+        .child(when(
             move || bar.get().visible(Tool::Danmaku),
             move || {
                 let enabled = move || self.danmaku.get().enabled();
@@ -334,6 +374,31 @@ impl Player {
                     Tool::DanmakuSettings,
                     Menu::Comments(None),
                 )
+            },
+        ))
+        .child(when(
+            move || {
+                let bar = bar.get();
+                !bar.tv
+                    && (!bar.compact || bar.phone)
+                    && !bar.offline
+                    && !bar.audio_only
+                    && self.compose.get().is_some()
+            },
+            move || {
+                hud_icon_button(
+                    ctx,
+                    EDIT,
+                    "发送弹幕",
+                    || false,
+                    || false,
+                    move || {
+                        if let Some(open) = self.compose.get() {
+                            open();
+                        }
+                    },
+                )
+                .test_id("player-compose")
             },
         ))
         .child(when(
@@ -394,6 +459,13 @@ impl Player {
             },
         ))
         .child(when(
+            move || {
+                let b = bar.get();
+                b.visible(Tool::Picture) && !b.phone && !b.full && !b.compact
+            },
+            move || self.action_icon(Tool::Picture, PICTURE, "画中画", "player-pip"),
+        ))
+        .child(when(
             move || bar.get().visible(Tool::Subtitles),
             move || {
                 self.menu_trigger(
@@ -415,6 +487,7 @@ impl Player {
                         move || muted.get(),
                         move || self.hud_press(Tool::Sound),
                     )
+                    .ml(spacing)
                     .bind_test_id(move || {
                         if muted.get() {
                             "player-unmute".to_owned()
@@ -433,7 +506,7 @@ impl Player {
         ))
         .child(when(
             move || tv || !bar.get().compact,
-            move || self.more_button(),
+            move || self.more_button().ml(spacing),
         ))
         .child(when(
             move || bar.get().visible(Tool::Expand),
@@ -441,7 +514,10 @@ impl Player {
                 when(self.full, move || {
                     self.action_icon(Tool::Expand, SMALL, "退出全屏", "player-collapse")
                 })
-                .otherwise(move || self.action_icon(Tool::Expand, BIG, "全屏", "player-fullscreen"))
+                .otherwise(move || {
+                    self.action_icon(Tool::Expand, BIG, "全屏", "player-fullscreen")
+                        .ml(spacing)
+                })
             },
         ))
     }
@@ -483,6 +559,7 @@ impl Player {
     }
 
     fn progress_bar(self) -> View {
+        let inline = move || self.shell.policy().is_tablet() && !self.full.get();
         let bar = stored(1.0_f32);
         view()
             .w_full()
@@ -496,7 +573,7 @@ impl Player {
             .test_id("player-progress")
             .on_touch(move |event: &TouchEvent| self.scrub_input(event, Some(bar.get()), 0.))
             .child(when(
-                move || self.scrub.with(Option::is_some),
+                move || inline() || self.scrub.with(Option::is_some),
                 move || self.heat_strip(8.),
             ))
             .child(
@@ -509,7 +586,7 @@ impl Player {
                             .absolute()
                             .left(move || relative(self.played_fraction()))
                             .opacity(move || {
-                                if self.scrub.with(Option::is_some) {
+                                if inline() || self.scrub.with(Option::is_some) {
                                     1.
                                 } else {
                                     0_f32

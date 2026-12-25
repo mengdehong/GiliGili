@@ -8,15 +8,15 @@ use nsh_testing::DragOptions;
 
 #[test]
 #[ignore = "loads a public multi-part video and comments as a guest"]
-fn workspace_keeps_recommendations_while_reading_and_restores_video() -> Result<(), String> {
+fn workspace_keeps_player_size_while_reading_and_restores_video() -> Result<(), String> {
     let (_root, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
     ui.set_viewport(Size {
         width: px(1280.),
         height: px(800.),
     })?;
+    expect(&mut ui, "id:rail-home")?;
     let media = open_upload(&mut ui, "https://www.bilibili.com/video/BV1et411b73Z?p=2")?;
-    expect(&mut ui, "id:comment-input")?;
-    expect(&mut ui, "id:comment-0")?;
+    expect(&mut ui, "id:detail-related-0")?;
     let rect = |ui: &nsh_testing::Headless, id: &str| {
         ui.screen()
             .layout(id)
@@ -26,28 +26,35 @@ fn workspace_keeps_recommendations_while_reading_and_restores_video() -> Result<
             .bounds
     };
     let stage = rect(&ui, "id:player");
-    assert!((stage.size.width.0 - 832.).abs() < 4.);
-    assert!((stage.size.height.0 - 468.).abs() < 4.);
+    assert!((stage.size.width.0 / stage.size.height.0 - 16. / 9.).abs() < 0.01);
+    assert!(rect(&ui, "id:detail-left-info").size.height.0 >= 239.);
     ui.drag(
         "id:detail-divider",
         point(px(-60.), px(0.)),
         DragOptions::default(),
     )?;
-    assert!((rect(&ui, "id:player").size.width.0 - 772.).abs() < 4.);
+    assert!((rect(&ui, "id:player").size.width.0 - stage.size.width.0 + 60.).abs() < 4.);
     assert_eq!(media_id(ui.screen()), Some(media));
     ui.drag(
         "id:detail-divider",
         point(px(60.), px(0.)),
         DragOptions::default(),
     )?;
-    assert_eq!(rect(&ui, "id:player").size, stage.size);
+    assert!((rect(&ui, "id:player").size.width.0 - stage.size.width.0).abs() < 1.);
+    let stage = rect(&ui, "id:player");
     let rail = rect(&ui, "id:rail-home");
     assert!(rail.origin.x.0 + rail.size.width.0 < stage.origin.x.0);
-    ui.press("id:detail-description")?;
+    ui.send_host_event("giligili.shortcut", serde_json::json!("t"))?;
+    assert!(rect(&ui, "id:player").size.width.0 > stage.size.width.0);
+    expect(&mut ui, "id:detail-theater")?;
+    key(&mut ui, "back")?;
+    assert_eq!(rect(&ui, "id:player").size, stage.size);
+    assert_eq!(media_id(ui.screen()), Some(media));
+    ui.press("id:detail-intro-toggle")?;
     expect(&mut ui, "id:detail-inline-description")?;
-    assert!(ui.shows("相关推荐"));
+    assert!(!ui.shows("简介"));
     let compact = rect(&ui, "id:player");
-    assert!(compact.size.height.0 < 300.);
+    assert_eq!(compact.size, stage.size);
     assert!((compact.size.width.0 / compact.size.height.0 - 16. / 9.).abs() < 0.04);
     assert!(
         (compact.origin.x.0 * 2. + compact.size.width.0
@@ -56,6 +63,19 @@ fn workspace_keeps_recommendations_while_reading_and_restores_video() -> Result<
             < 2.
     );
     ui.native_event("id:native-player","status",serde_json::json!({"id":media, "positionMs": 8100, "durationMs": 330000, "phase":"ready", "playing":false, "foreground":true, "firstFrame":true}))?;
+    ui.press("id:detail-share")?;
+    expect(&mut ui, "text:复制当前时间点链接")?;
+    ui.press("text:复制当前时间点链接")?;
+    assert_eq!(
+        ui.screen().clipboard(),
+        Some("https://www.bilibili.com/video/BV1et411b73Z?p=2&t=8.1")
+    );
+    ui.press("id:detail-share")?;
+    ui.press("text:二维码分享")?;
+    expect(&mut ui, "id:share-qr")?;
+    key(&mut ui, "back")?;
+    assert!(ui.screen().id("id:share-qr").is_err());
+    expect(&mut ui, "id:detail-inline-description")?;
     ui.clear_commands();
     ui.drag(
         "id:player-progress",
@@ -79,23 +99,41 @@ fn workspace_keeps_recommendations_while_reading_and_restores_video() -> Result<
     assert!(ui.screen().id("id:detail-inline-description").is_err());
     ui.press("text:弹幕列表")?;
     expect(&mut ui, "id:detail-timeline")?;
-    assert!(ui.shows("相关推荐"));
-    ui.press("text:选集")?;
-    expect(&mut ui, "id:find-episode")?;
-    ui.press("id:detail-main-comments")?;
-    assert!(rect(&ui, "id:detail-left-info").size.height.0 > 420.);
-    ui.set_environment("show keyboard", |env| env.keyboard_height = px(320.))?;
-    for id in ["id:comment-input", "id:comment-send"] {
-        let field = rect(&ui, id);
-        assert!(field.origin.y.0 + field.size.height.0 <= 480.);
+    assert!(!ui.shows("简介"));
+    for (width, height) in [(800., 1280.), (1280., 800.)] {
+        ui.set_viewport(Size {
+            width: px(width),
+            height: px(height),
+        })?;
+        expect(&mut ui, "id:detail-timeline")?;
+        assert_eq!(media_id(ui.screen()), Some(media));
     }
+    ui.press("id:detail-parts")?;
+    expect(&mut ui, "id:find-episode")?;
+    let comments = ui
+        .screen()
+        .texts()
+        .into_iter()
+        .find(|s| s.starts_with("评论"))
+        .ok_or("comments")?
+        .to_string();
+    ui.press(&format!("text:{comments}"))?;
+    expect(&mut ui, "id:comment-input")?;
+    expect(&mut ui, "id:comment-1")?;
+    assert!(rect(&ui, "id:comment-input").origin.x.0 >= rect(&ui, "id:detail-browser").origin.x.0);
+    ui.set_environment("show keyboard", |env| env.keyboard_height = px(320.))?;
+    assert!(ui.screen().id("id:comment-send").is_err());
+    let field = rect(&ui, "id:comment-input");
+    assert!(field.origin.y.0 + field.size.height.0 <= 480.);
     ui.set_environment("hide keyboard", |env| env.keyboard_height = px(0.))?;
-    ui.press("id:comment-0")?;
+    for step in ["down", "down", "down", "ok"] {
+        key(&mut ui, step)?;
+    }
     expect(&mut ui, "id:comment-replies")?;
-    assert!(ui.shows("相关推荐"));
+    assert!(!ui.shows("简介"));
     key(&mut ui, "back")?;
     assert!(ui.screen().id("id:comment-replies").is_err());
-    key(&mut ui, "back")?;
+    ui.press("id:detail-parts")?;
     assert_eq!(media_id(ui.screen()), Some(media));
     assert_eq!(rect(&ui, "id:player").size, stage.size);
     ui.set_viewport(Size {
@@ -103,8 +141,8 @@ fn workspace_keeps_recommendations_while_reading_and_restores_video() -> Result<
         height: px(490.),
     })?;
     assert!(rect(&ui, "id:player").size.height.0 > 120.);
-    ui.press("id:detail-main-comments")?;
-    assert!(rect(&ui, "id:detail-left-info").size.height.0 > 200.);
+    ui.press("id:detail-intro-toggle")?;
+    expect(&mut ui, "id:detail-inline-description")?;
     key(&mut ui, "back")?;
     assert_eq!(media_id(ui.screen()), Some(media));
     ui.press("id:detail-refresh")?;
@@ -113,7 +151,7 @@ fn workspace_keeps_recommendations_while_reading_and_restores_video() -> Result<
     ui.press("id:detail-search")?;
     expect(&mut ui, "id:search-input")?;
     key(&mut ui, "back")?;
-    expect(&mut ui, "id:detail-description")?;
+    expect(&mut ui, "id:detail-intro-toggle")?;
     expect(&mut ui, "id:find-episode")?;
     Ok(())
 }

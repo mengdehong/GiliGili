@@ -184,23 +184,28 @@ impl Details {
                 let data = stored(page);
                 view()
                     .flex_1()
-                    .child(
-                        view().flex_none().px(px(12.)).py(px(6.)).child(
-                            text(move || match panel.fetch.get() {
-                                Fetch::Loading(n) => format!("正在加载第 {n} 页…"),
-                                Fetch::Failed(_, msg) => format!("翻页失败，可重新选择  ·  {msg}"),
-                                Fetch::Idle if empty => format!("第 {number} 页  ·  暂无笔记"),
-                                Fetch::Idle => format!("公开笔记  ·  第 {number} 页"),
-                            })
-                            .text_color(MUTED)
-                            .number_of_lines(2)
-                            .text_size(px(if self.shell.tv { 16. } else { 14. })),
-                        ),
-                    )
+                    .child(when(
+                        move || empty || !matches!(panel.fetch.get(), Fetch::Idle),
+                        move || {
+                            view().flex_none().px(px(12.)).py(px(6.)).child(
+                                text(move || match panel.fetch.get() {
+                                    Fetch::Loading(_) => "正在加载笔记…".to_owned(),
+                                    Fetch::Failed(_, msg) => {
+                                        format!("翻页失败，可重新选择  ·  {msg}")
+                                    }
+                                    Fetch::Idle => "暂无笔记".to_owned(),
+                                })
+                                .text_color(MUTED)
+                                .number_of_lines(2)
+                                .text_size(px(if self.shell.tv { 16. } else { 14. })),
+                            )
+                        },
+                    ))
                     .child(
                         list(total, move |at| self.note_row(at, data))
                             // Each page owns a scroll position. A replaced list with
                             // the same key would inherit the previous page's offset.
+                            .test_id(&format!("notes-list-{number}"))
                             .key(format!("notes-{number}"))
                             .initial_scroll_index(initial)
                             .element_ref(&self.panel)

@@ -51,7 +51,7 @@ fn phone_overview_keeps_two_tabs_and_restores_the_player() -> Result<(), String>
     expect(&mut ui, "id:detail-overview-feed")?;
     ui.press("id:detail-tab-1")?;
     ui.press("id:detail-tab-1")?;
-    assert!(ui.screen().texts().iter().any(|t| t.starts_with("评论")));
+    assert!(ui.screen().texts().contains(&"评论"));
     assert!(ui.screen().id("id:detail-tab-2").is_err());
     ui.press("id:detail-tab-0")?;
     ui.press("id:detail-share")?;

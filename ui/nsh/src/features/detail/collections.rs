@@ -26,12 +26,48 @@ impl Details {
         }
     }
 
+    pub(super) fn collection_style(self) -> impl IntoElement {
+        dynamic(move || {
+            let plain = self.nav.plain_collection.get();
+            crate::kit::controls::sized_icon_button(
+                self.shell.ui_ctx,
+                if plain { MEDIA_IMAGE } else { LIST },
+                if plain {
+                    "切换为图文列表"
+                } else {
+                    "切换为纯文字列表"
+                },
+                32.,
+                || false,
+                move || plain,
+                move || {
+                    self.nav.plain_collection.set(!plain);
+                    if let Some(index) = self.active_row(Tab::Collection) {
+                        spawn(async move {
+                            next_frame().await;
+                            self.panel.scroll_to_index(
+                                index as u32,
+                                Percentage(0.5),
+                                px(0.),
+                                false,
+                            );
+                        });
+                    }
+                },
+            )
+            .test_id("collection-style")
+        })
+    }
+
     pub(super) fn collection_list(self) -> impl IntoElement {
         let selected = computed(move || self.data.get().collection_index(self.player.part.get()));
         let data = self.data.get();
         let tv = self.shell.tv;
         let large = self.shell.family == UiFamily::LargeScreen;
-        let height = if large {
+        let plain = self.nav.plain_collection.get();
+        let height = if plain {
+            PART_HEIGHT
+        } else if large {
             if tv { 62. } else { 50. }
         } else {
             78.
@@ -121,6 +157,37 @@ impl Details {
                         },
                     )
                     .otherwise(move || {
+                        if plain {
+                            return view()
+                                .flex_1()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.))
+                                .bind_test_id(move || format!("collection-text-{}", at.index()))
+                                .child(label(move || format!("{:02}", at.index()), 13., MUTED))
+                                .child(
+                                    text(move || episode().map_or_else(String::new, |v| v.title))
+                                        .text_color(move || {
+                                            if active() {
+                                                ACCENT.rgba()
+                                            } else {
+                                                PRIMARY.rgba()
+                                            }
+                                        })
+                                        .flex_1()
+                                        .number_of_lines(1)
+                                        .text_size(px(14.)),
+                                )
+                                .child(label(
+                                    move || {
+                                        episode()
+                                            .and_then(|v| v.duration)
+                                            .map_or_else(String::new, |d| clock(d.as_secs()))
+                                    },
+                                    12.,
+                                    MUTED,
+                                ));
+                        }
                         if large {
                             let cover = VideoCover::new(self.shell.ui_ctx, move || {
                                 episode().map_or_else(Default::default, |v| kit::media::Video {

@@ -26,6 +26,7 @@ pub(super) struct Bookmark {
     pub main_offset: f32,
     pub reading: bool,
     pub expanded: bool,
+    pub timeline_open: bool,
     pub anchor: Option<app_core::links::CommentAnchor>,
 }
 
@@ -59,6 +60,7 @@ pub(crate) struct Navigation {
     pub current: Signal<Option<Target>>,
     path: Stored<ReturnPath>,
     restoring: Stored<Option<Previous>>,
+    pub(super) plain_collection: Signal<bool>,
     pub(super) playlist: player::Playlist,
 }
 
@@ -69,6 +71,7 @@ impl Navigation {
             departure: stored(None),
             path: stored(ReturnPath::default()),
             restoring: stored(None),
+            plain_collection: signal(false),
             playlist: player::Playlist::new(),
         }
     }
@@ -285,9 +288,7 @@ impl Details {
     fn bookmark(self, focus: Focus) -> Option<Bookmark> {
         let target = self.nav.current.get_untracked()?;
         let data = self.data.get();
-        // Only UGC can open an author or a related video. Offline routes
-        // include private file sources and never enter this path.
-        if !data.is_upload() {
+        if data.local().is_some() {
             return None;
         }
         let drawer = self.player.drawer_bookmark(|tab| {
@@ -321,6 +322,7 @@ impl Details {
             main_offset: self.main_offset.get(),
             reading: self.read_comments.get_untracked(),
             expanded: self.about_expanded.get_untracked(),
+            timeline_open: self.timeline_open.get_untracked(),
             anchor: self.discussion.current_anchor().or_else(|| {
                 if !self.inline.get_untracked().two_pane {
                     return None;

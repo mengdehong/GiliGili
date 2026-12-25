@@ -155,7 +155,13 @@ impl Button {
         kit::controls::action_pill(
             ctx,
             SAVE,
-            move || SharedString::from(if saved() { "已收藏" } else { "收藏" }),
+            move || {
+                SharedString::from(if saved() {
+                    "已在本机片单"
+                } else {
+                    "本机片单"
+                })
+            },
             saved,
             focused,
             move || {
@@ -179,16 +185,26 @@ impl Button {
 impl Button {
     pub(super) fn compact(self, d: Details) -> View {
         let saved = move || self.state.get().is_some_and(|s| s.present);
-        icon_button(
-            d.shell.ui_ctx,
+        let ctx = d.shell.ui_ctx;
+        let button = kit::controls::icon_button_base(
+            ctx,
             SAVE,
             "本机片单",
-            move || d.focus.get() == Focus::Save,
+            None,
+            || false,
             saved,
+            || true,
             move || {
                 d.shell.note_touch_input();
                 self.activate(d)
             },
+        );
+        kit::focus::focus_chrome(
+            button,
+            ctx,
+            move || d.focus.get() == Focus::Save,
+            || false,
+            tokens::radius::MD,
         )
         .test_id("save-video")
         .accessibility_state(move || selection(saved()))

@@ -319,7 +319,13 @@ impl Details {
 
     pub(super) fn locator_button(self, compact: bool) -> View {
         let tv = self.shell.tv;
-        let size = if tv { 48. } else { 44. };
+        let size = if tv {
+            48.
+        } else if compact && self.shell.policy_untracked().is_tablet() {
+            ui_model::design::TOOLBAR_BUTTON
+        } else {
+            44.
+        };
         let press = move || {
             self.shell.keys.set(false);
             self.open_locator(false);
@@ -340,7 +346,16 @@ impl Details {
         let count = self
             .count()
             .saturating_sub(usize::from(tab == Tab::Collection));
-        let title = format!("查找{}", tab.label());
+        let name = if tab == Tab::Parts && self.shell.policy_untracked().is_tablet() {
+            if self.data.get().series().is_some() {
+                "分集"
+            } else {
+                "分 P"
+            }
+        } else {
+            tab.label()
+        };
+        let title = format!("查找{name}");
         let font = if tv { 16. } else { 14. };
         view()
             .test_id("find-episode")

@@ -21,6 +21,19 @@ fn second_page_returns_to_the_note_and_a_paused_player() -> Result<(), &'static 
         .map_err(|_| "confirm")?;
     let first = wait_media(&mut ui, 0)?;
     ui.native_event("id:native-player","status",json!({"id":first,"positionMs":59231,"durationMs":565799,"firstFrame":true,"phase":"ready","playing":true,"foreground":true})).map_err(|_|"status")?;
+    let initial_title = ui
+        .screen()
+        .native_component("id:native-player")
+        .ok()
+        .flatten()
+        .ok_or("initial player")?
+        .props["source"]["title"]
+        .clone();
+    assert!(
+        initial_title
+            .as_str()
+            .is_some_and(|title| title.contains("HelloWorld"))
+    );
     ui.press("label:笔记").map_err(|_| "tab")?;
     expect(&mut ui, "id:video-note-0")?;
     for k in ["down", "pageDown", "pageDown"] {
@@ -33,7 +46,7 @@ fn second_page_returns_to_the_note_and_a_paused_player() -> Result<(), &'static 
             .is_ok_and(|s| s.selected)
     );
     key(&mut ui, "ok")?;
-    expect(&mut ui, "text:公开笔记  ·  第 2 页")?;
+    expect(&mut ui, "id:notes-list-2")?;
     let note = "id:video-note-0";
     expect(&mut ui, note)?;
     let title = ui
@@ -49,7 +62,7 @@ fn second_page_returns_to_the_note_and_a_paused_player() -> Result<(), &'static 
     key(&mut ui, "back")?;
     let second = wait_media(&mut ui, first)?;
     assert!(second > first);
-    expect(&mut ui, "text:公开笔记  ·  第 2 页")?;
+    expect(&mut ui, "id:notes-list-2")?;
     let row = ui
         .screen()
         .accessibility(Some(note))
@@ -70,13 +83,9 @@ fn second_page_returns_to_the_note_and_a_paused_player() -> Result<(), &'static 
         .ok_or("player")?;
     let source = &player.props["source"];
     assert_eq!(source["positionMs"].as_u64(), Some(59231));
-    assert!(
-        source["title"]
-            .as_str()
-            .is_some_and(|s| s.starts_with("P2 · "))
-    );
+    assert_eq!(source["title"], initial_title);
     assert_eq!(source["playing"].as_bool(), Some(false));
-    key(&mut ui, "back")?;
+    ui.press("id:detail-parts").map_err(|_| "parts")?;
     expect(&mut ui, "id:find-episode")?;
     assert_eq!(media_id(ui.screen()), Some(second));
     key(&mut ui, "back")?;

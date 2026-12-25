@@ -48,9 +48,11 @@ fn validated_seek_and_canonical_confirmed_time_on_remote_and_keyboard() -> Resul
     copy(&mut ui)?;
     assert_eq!(ui.screen().clipboard(), Some("unmodified"));
     ready(&mut ui, id, 52451)?;
-    for k in [
-        "down", "right", "right", "right", "right", "right", "up", "down", "ok",
-    ] {
+    key(&mut ui, "ok")?;
+    key(&mut ui, "menu")?;
+    expect(&mut ui, "id:more-time")?;
+    ui.press("id:more-time").map_err(|_| "time tools")?;
+    for k in ["down", "ok"] {
         key(&mut ui, k)?;
     }
     expect(&mut ui, "id:share-qr")?;

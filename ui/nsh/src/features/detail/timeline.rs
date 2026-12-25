@@ -53,6 +53,19 @@ impl Details {
                         .text_color(tokens::INK)
                         .text_size(px(scale.body)),
                     );
+                let item = if let Some(panel) = self
+                    .workspace
+                    .actions()
+                    .filter(|_| self.shell.policy_untracked().is_tablet())
+                {
+                    let more = move || panel.row_menu(self, at.index());
+                    item.on_long_press(more).child(
+                        icon_button(ctx, MORE_HORIZ, "弹幕操作", || false, || false, more)
+                            .bind_test_id(move || format!("danmaku-more-{}", at.index())),
+                    )
+                } else {
+                    item
+                };
                 focus_ring_only(item, ctx, focused, tokens::radius::SM)
             },
         )

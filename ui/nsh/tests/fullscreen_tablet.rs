@@ -31,6 +31,10 @@ fn fullscreen_browsing_on_tablet() -> Result<(), &'static str> {
     .map_err(|_| "restore drawer")?;
     assert_eq!(media_id(ui.screen()), Some(first));
     ui.press("id:comment-0").map_err(|_| "comment")?;
+    expect(&mut ui, "id:full-comment")?;
+    key(&mut ui, "back")?;
+    expect(&mut ui, "id:comment-1")?;
+    ui.press("id:comment-1").map_err(|_| "thread")?;
     expect(&mut ui, "id:comment-replies")?;
     let right = point(px(128.), px(5.));
     ui.drag("id:comment-replies", right, DragOptions::default())

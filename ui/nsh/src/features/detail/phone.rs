@@ -12,34 +12,62 @@ const ACTIONS: [Button; 5] = [
     Button::Share,
 ];
 
-fn stats(values: Option<&app_core::video::VideoStats>, published: Option<u64>) -> String {
+fn stats(
+    values: Option<&app_core::video::VideoStats>,
+    published: Option<u64>,
+) -> [Option<String>; 3] {
     [
-        values
-            .and_then(|s| s.views)
-            .map(|n| format!("{} 播放", number(n))),
-        values
-            .and_then(|s| s.danmaku)
-            .map(|n| format!("{} 弹幕", number(n))),
+        values.and_then(|s| s.views).map(number),
+        values.and_then(|s| s.danmaku).map(number),
         published
             .map(mobile_client::rich::posted)
             .filter(|s| !s.is_empty()),
     ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(" · ")
+}
+
+fn statistics(line: [Option<String>; 3], warning: Option<String>) -> View {
+    view()
+        .test_id("detail-stats-line")
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.))
+        .children(
+            line.into_iter()
+                .zip([Some(PLAY), Some(CHAT), None])
+                .filter_map(|(value, glyph)| {
+                    let value = value?;
+                    Some(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(3.))
+                            .child(glyph.map(|g| icon(g, 13., || tokens::MUTED.rgba())))
+                            .child(label(value, 12., tokens::MUTED)),
+                    )
+                }),
+        )
+        .child(warning.filter(|s| !s.trim().is_empty()).map(|message| {
+            view()
+                .rounded(px(8.))
+                .px(px(6.))
+                .py(px(2.))
+                .bg(tokens::ACCENT.rgba().opacity(0.09))
+                .child(label(message, 11., tokens::ACCENT).test_id("detail-warning"))
+        }))
 }
 
 fn hairline() -> View {
     view()
         .w_full()
         .flex_none()
-        .h(px(1.))
-        .bg(rgb(0xffffff).opacity(0.06))
+        .h(move || px(1. / pixel_ratio().max(1.)))
+        .bg(tokens::BORDER)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Item {
+    Save,
     Author,
     Button(Button),
     Title,
@@ -96,13 +124,7 @@ impl Details {
             .flex_none()
             .px(px(8.))
             .children(TABS.into_iter().enumerate().map(move |(i, tab)| {
-                let title = move || {
-                    if tab == Tab::Comments {
-                        self.comment_title()
-                    } else {
-                        tab.label().to_owned()
-                    }
-                };
+                let title = tab.label();
                 let selected = move || (self.tab.get() == Tab::Comments) == (tab == Tab::Comments);
                 let focused = move || self.focus.get() == Focus::Tab(i);
                 let base = view()
@@ -165,17 +187,17 @@ impl Details {
     }
 
     fn overview_items(self, panel: Panel) -> Vec<Item> {
-        let mut items = Vec::with_capacity(12);
+        let mut items = Vec::new();
         if self.author().is_some() {
             items.push(Item::Author);
             if panel.following().is_some() {
                 items.push(Item::Button(Button::Follow));
             }
         }
-        items.push(Item::Title);
-        if self.about_expanded.get() && !self.data.get().description.choices.is_empty() {
-            items.push(Item::Links)
+        if self.tablet_upload() {
+            items.extend([Item::Save, Item::Button(Button::More)]);
         }
+        items.push(Item::Title);
         items.extend(
             ACTIONS
                 .into_iter()
@@ -184,17 +206,36 @@ impl Details {
                 })
                 .map(Item::Button),
         );
-        items.extend(self.sections().into_iter().map(Item::Section));
+        if self.about_expanded.get() && !self.data.get().description.choices.is_empty() {
+            items.push(Item::Links)
+        }
+        if !self.tablet_upload() {
+            items.extend(self.sections().into_iter().map(Item::Section));
+        }
         items
     }
 
     fn phone_focused(self, item: Item) -> bool {
-        self.shell.keys.get() && self.focus.get() == Focus::Phone(item)
+        self.shell.keys.get()
+            && self.focus.get()
+                == if self.inline.get().two_pane {
+                    match item {
+                        Item::Author => Focus::Author,
+                        Item::Save => Focus::Save,
+                        Item::Button(Button::Download) => Focus::Download,
+                        Item::Button(b) => Focus::Action(b),
+                        _ => Focus::Description,
+                    }
+                } else {
+                    Focus::Phone(item)
+                }
     }
 
     fn activate_phone(self, panel: Panel, item: Item) {
         match item {
+            Item::Save => self.saved.activate(self),
             Item::Author => self.open_author(),
+            Item::Button(Button::Share) if self.tablet_upload() => panel.share(self),
             Item::Button(button) => panel.tap(self, button),
             Item::Title => self.about_expanded.update(|v| *v = !*v),
             Item::Links => self.about_links(),
@@ -268,8 +309,12 @@ impl Details {
     pub(super) fn phone_overview(self, panel: Panel) -> impl IntoElement {
         list(
             move || self.related.with(Vec::len),
-            move |at| self.phone_related(panel, at),
+            move |at| {
+                self.phone_related(panel, at)
+                    .bind_test_id(move || format!("detail-related-{}", at.index()))
+            },
         )
+        .columns(self.related_columns(false) as u32)
         .test_id("detail-overview-feed")
         .element_ref(&self.panel)
         .flex_1()
@@ -279,7 +324,7 @@ impl Details {
         })
         .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
         .header(
-            self.phone_info(panel)
+            self.video_info(panel)
                 .on_layout(move |bounds: &Bounds<Points>| {
                     panel.header_height.replace(bounds.size.height.0);
                 }),
@@ -290,7 +335,7 @@ impl Details {
         ))
     }
 
-    fn phone_info(self, panel: Panel) -> View {
+    pub(super) fn video_info(self, panel: Panel) -> View {
         let data = self.data.get();
         let v = &data.video;
         let ctx = self.shell.ui_ctx;
@@ -327,10 +372,63 @@ impl Details {
                             .map(|n| label(format!("{} 粉丝", number(n)), 12., tokens::MUTED))
                     })),
             );
-        let title = title_row(&v.title, self.about_expanded, move || {
-            self.shell.note_touch_input();
-            self.activate_phone(panel, Item::Title)
+        let tablet = self.tablet_upload();
+        let compact = tablet && self.inline.get_untracked().two_pane;
+        let summary = line.clone();
+        let warning = v.warning.clone();
+        let title = dynamic(move || {
+            if compact {
+                return view()
+                    .test_id("detail-intro-toggle")
+                    .min_h(px(36.))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .role(AccessibilityRole::Button)
+                    .label("视频简介")
+                    .accessibility_state(move || AccessibilityState {
+                        expanded: Some(self.about_expanded.get()),
+                        ..Default::default()
+                    })
+                    .on_press(move || {
+                        self.shell.note_touch_input();
+                        self.activate_phone(panel, Item::Title)
+                    })
+                    .child(
+                        statistics(summary.clone(), warning.clone())
+                            .min_w_0()
+                            .flex_1(),
+                    )
+                    .child(label(
+                        if self.about_expanded.get() {
+                            "收起"
+                        } else {
+                            "简介"
+                        },
+                        12.,
+                        tokens::MUTED,
+                    ))
+                    .child(icon(
+                        if self.about_expanded.get() {
+                            CHEVRON_UP
+                        } else {
+                            CHEVRON_DOWN
+                        },
+                        15.,
+                        || tokens::MUTED.rgba(),
+                    ));
+            }
+            let title = if tablet {
+                self.player.display_title()
+            } else {
+                self.data.get().video.title.clone()
+            };
+            title_row(&title, self.about_expanded, move || {
+                self.shell.note_touch_input();
+                self.activate_phone(panel, Item::Title)
+            })
         });
+        let preview = intro_preview(&v.description);
         let expanded = move || {
             let data = self.data.get();
             let v = &data.video;
@@ -338,7 +436,14 @@ impl Details {
                 .w_full()
                 .flex_col()
                 .gap(px(8.))
+                .test_id("detail-inline-description")
                 .py(px(6.))
+                .child(
+                    v.stats
+                        .as_ref()
+                        .and_then(|v| v.shares)
+                        .map(|n| label(format!("分享 {}", number(n)), 12., tokens::MUTED)),
+                )
                 .child(label(v.bvid.to_string(), 12., tokens::MUTED))
                 .children(
                     (!v.description.trim().is_empty())
@@ -377,8 +482,8 @@ impl Details {
                     .w_full()
                     .flex_col()
                     .px(px(14.))
-                    .pt(px(8.))
-                    .gap(px(4.))
+                    .pt(px(if tablet { 4. } else { 8. }))
+                    .gap(px(if tablet { 2. } else { 4. }))
                     .children((has_owner || !v.owner.trim().is_empty()).then(|| {
                         view()
                             .flex_row()
@@ -442,18 +547,35 @@ impl Details {
                                     })
                                 })
                             }))
+                            .child(tablet.then(|| self.saved.compact(self)))
+                            .child(tablet.then(|| {
+                                icon_button(
+                                    ctx,
+                                    MORE_HORIZ,
+                                    "更多操作",
+                                    move || self.phone_focused(Item::Button(Button::More)),
+                                    || false,
+                                    move || {
+                                        self.shell.note_touch_input();
+                                        panel.tap(self, Button::More)
+                                    },
+                                )
+                                .test_id("detail-more")
+                            }))
                     }))
-                    .child(focus_ring_only(
-                        title,
-                        ctx,
-                        move || self.phone_focused(Item::Title),
-                        tokens::radius::SM,
-                    ))
-                    .children(
-                        (!line.is_empty())
-                            .then(|| label(line, 12., tokens::MUTED).test_id("detail-stats-line")),
+                    .child(
+                        view().flex_row().items_center().child(focus_ring_only(
+                            view()
+                                .test_id("detail-description")
+                                .flex_1()
+                                .min_w_0()
+                                .child(title),
+                            ctx,
+                            move || self.phone_focused(Item::Title),
+                            tokens::radius::SM,
+                        )),
                     )
-                    .child(when(self.about_expanded, expanded))
+                    .child((!compact).then(|| statistics(line, v.warning.clone())))
                     .child(
                         view()
                             .test_id("detail-action-bar")
@@ -469,7 +591,27 @@ impl Details {
                                     .map(|button| self.action_button(panel, button)),
                             ),
                     )
+                    .child(hairline().mb(px(8.)))
+                    .child(when(self.about_expanded, expanded).otherwise(move || {
+                        (!preview.is_empty()).then(|| {
+                            view()
+                                .role(AccessibilityRole::Button)
+                                .label("展开简介")
+                                .on_press(move || self.activate_phone(panel, Item::Title))
+                                .child(
+                                    text(preview.clone())
+                                        .test_id("detail-intro-preview")
+                                        .number_of_lines(2)
+                                        .text_size(px(13.))
+                                        .line_height(px(19.))
+                                        .text_color(tokens::MUTED),
+                                )
+                        })
+                    }))
                     .child(dynamic(move || {
+                        if tablet {
+                            return None;
+                        }
                         let sections = self.sections();
                         (!sections.is_empty()).then(|| {
                             view()
@@ -513,7 +655,12 @@ impl Details {
                         })
                     })),
             )
-            .child(hairline())
+            .pb(px(if tablet { 20. } else { 8. }))
+            .child((!self.inline.get().two_pane).then(|| hairline().mt(px(8.))))
+            .child(
+                (tablet && !self.inline.get().two_pane)
+                    .then(|| label("相关推荐", 14., tokens::INK).px(px(14.)).pt(px(10.))),
+            )
     }
 
     fn action_button(self, panel: Panel, button: Button) -> View {
@@ -527,7 +674,7 @@ impl Details {
             })
             .rgba()
         };
-        let caption = button.caption(self.data.get().video.stats.as_ref());
+        let caption = move || panel.adjusted_count(button, self.data.get().video.stats.as_ref());
         let base = view()
             .test_id(id)
             .flex_1()
@@ -535,18 +682,24 @@ impl Details {
             .h(px(60.))
             .items_center()
             .justify_center()
-            .gap(px(4.))
+            .gap(px(if self.tablet_upload() { 2. } else { 4. }))
             .role(AccessibilityRole::Button)
             .label(name)
             .accessibility_state(move || selection(selected()))
             .on_press(move || {
                 self.shell.note_touch_input();
-                panel.tap(self, button)
+                self.activate_phone(panel, Item::Button(button))
+            })
+            .when(button == Button::Like, |v| {
+                v.on_long_press(move || panel.triple(self))
+            })
+            .when(button == Button::Favorite, |v| {
+                v.on_long_press(move || panel.manage_folders(self))
             })
             .child(icon(glyph, 22., tint))
             .child(
                 text(caption)
-                    .text_size(px(11.))
+                    .text_size(px(if self.tablet_upload() { 13. } else { 11. }))
                     .text_color(tint)
                     .number_of_lines(1),
             );
@@ -624,7 +777,10 @@ impl Details {
             ),
             when(
                 move || !self.player.fills_window(),
-                move || self.discussion.phone_replies(move || self.action_login()),
+                move || {
+                    self.discussion
+                        .phone_replies(self.panel, move || self.action_login())
+                },
             ),
         )
         .test_id("phone-detail")
@@ -699,8 +855,11 @@ mod tests {
             favorites: Some(10),
             shares: None,
         };
-        assert_eq!(stats(None, None), "");
-        assert_eq!(stats(Some(&values), Some(0)), "1.1万 播放 · 52 弹幕");
+        assert_eq!(stats(None, None), [None, None, None]);
+        assert_eq!(
+            stats(Some(&values), Some(0)),
+            [Some("1.1万".into()), Some("52".into()), None]
+        );
         assert_eq!(Button::Coin.caption(Some(&values)), "投币");
         assert_eq!(Button::Like.caption(Some(&values)), "69");
         assert_eq!(Button::Favorite.caption(None), "收藏");
