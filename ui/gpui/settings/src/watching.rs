@@ -8,7 +8,7 @@ use ui_kit::ui::{
 
 use crate::{
     Card, Section, SettingsView, SettingsVisit, controls::disclosure_button, danmaku, media, playback,
-    segments,
+    screenshot, segments,
 };
 
 pub(super) type Row = (Card, &'static str, &'static str, AnyElement);
@@ -60,6 +60,7 @@ pub(super) fn matches_setting(card: Card, title: &str, query: &str) -> bool {
                     && any(&["默认倍速", "长按倍速", "自定义倍速", "恢复默认倍速列表"])
         }
         Card::AutoSkip => title == segments::SPONSOR_BLOCK_TITLE && segments::matches(query),
+        Card::Screenshot => screenshot::matches_setting(title, query),
         Card::PlaybackQuality => media::matches_quality(title, query),
         Card::Enhancement => media::matches_enhancement(title, query),
         Card::SystemMedia => {
@@ -155,6 +156,7 @@ impl<'a> WatchRows<'a> {
                 let sponsor = view.sponsor_entry(palette, cx);
                 self.push(Card::AutoSkip, sponsor);
             }
+            view.screenshot_rows(&mut self, palette, cx);
             view.system_media_rows(&mut self, view.settings.media.system_media, cx);
         }
         if self.shows(Section::Danmaku) {
@@ -264,6 +266,10 @@ mod tests {
             (Card::PlaybackBehavior, playback::SPEED, "长按倍速"),
             (Card::PlaybackBehavior, playback::SPEED, "恢复默认倍速列表"),
             (Card::AutoSkip, segments::SPONSOR_BLOCK_TITLE, "服务器地址"),
+            (Card::Screenshot, "保存目录", "截图目录"),
+            (Card::Screenshot, "图片格式", "webp"),
+            (Card::Screenshot, "图片质量", "画质"),
+            (Card::Screenshot, "文件命名", "命名模板"),
             (Card::SystemMedia, "接入系统媒体控制", "隐藏封面"),
             (Card::PlaybackQuality, media::ENGINE, "网络缓冲"),
             (Card::Enhancement, "通用", "fsrcnnx"),

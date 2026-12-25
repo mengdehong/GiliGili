@@ -1689,4 +1689,25 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn screenshot_preferences_omit_defaults_and_normalize_custom_values() {
+        let default_json = serde_json::to_value(Settings::default()).unwrap();
+        assert!(default_json["media"].get("screenshot").is_none());
+
+        let mut loaded: Settings = serde_json::from_value(serde_json::json!({
+            "media": {
+                "screenshot": {
+                    "format": "webp",
+                    "quality": 20,
+                    "template": "  {time}_{id}  "
+                }
+            }
+        }))
+        .unwrap();
+        loaded.normalize();
+        assert_eq!(loaded.media.screenshot.format, super::media::ScreenshotFormat::Webp);
+        assert_eq!(loaded.media.screenshot.quality, 60);
+        assert_eq!(loaded.media.screenshot.template, "{time}_{id}");
+    }
 }

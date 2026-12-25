@@ -22,6 +22,7 @@ mod navigation;
 mod network_data;
 mod playback;
 mod privacy;
+mod screenshot;
 mod search;
 mod sections;
 mod segments;

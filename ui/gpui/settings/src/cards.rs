@@ -11,6 +11,7 @@ pub(super) enum Card {
     Navigation,
     PlaybackBehavior,
     AutoSkip,
+    Screenshot,
     PlaybackQuality,
     Enhancement,
     Subtitles,
@@ -37,6 +38,7 @@ impl Card {
             Self::Theme | Self::Wallpaper | Self::Layout | Self::Navigation => Section::Appearance,
             Self::PlaybackBehavior
             | Self::AutoSkip
+            | Self::Screenshot
             | Self::PlaybackQuality
             | Self::Enhancement
             | Self::SystemMedia => Section::Playback,
@@ -78,6 +80,7 @@ impl Card {
             Self::Navigation => "导航",
             Self::PlaybackBehavior => "播放与交互",
             Self::AutoSkip => "自动跳过",
+            Self::Screenshot => "截图",
             Self::Subtitles => "策略",
             Self::SubtitleStyle => "样式与预览",
             Self::DanmakuDefaults => "显示与样式",
