@@ -122,44 +122,13 @@ struct OnlineViewers {
     _refresh: Task<()>,
 }
 
-#[cfg(feature = "nsh")]
-fn active_layout<'a, T>(layout: &'a Option<T>, _cx: &App) -> Option<&'a T> {
-    #[cfg(feature = "playback-test")]
-    if _cx
-        .try_global::<crate::playback_test::RelatedRows>()
-        .is_some_and(|sample| sample.reference)
-    {
-        return None;
-    }
-    layout.as_ref()
-}
-
 pub(super) struct RelatedVideos {
     pub(super) cards: Vec<VideoCard>,
-    #[cfg(feature = "nsh")]
-    finished: Option<ui::nsh::FinishedCards>,
 }
 
 impl RelatedVideos {
     fn new(cards: Vec<VideoCard>) -> Self {
-        Self {
-            #[cfg(feature = "nsh")]
-            finished: finished::mount(&cards),
-            cards,
-        }
-    }
-
-    pub(super) fn presentation_bytes(&self) -> usize {
-        #[cfg(feature = "nsh")]
-        {
-            self.finished
-                .as_ref()
-                .map_or(0, ui::nsh::FinishedCards::estimated_bytes)
-        }
-        #[cfg(not(feature = "nsh"))]
-        {
-            0
-        }
+        Self { cards }
     }
 }
 
@@ -260,9 +229,10 @@ impl DetailView {
         let id = match target {
             RelatedTarget::Video(id) => format!("related-{id}"),
             RelatedTarget::Season(id) => format!("related-season-{id}"),
-            RelatedTarget::Finished(_) => return None,
+            RelatedTarget::Finished(id) => format!("after-play-{id}"),
         };
-        self.tools.related_focus.borrow().get(&(false, id)).cloned()
+        let finished = matches!(target, RelatedTarget::Finished(_));
+        self.tools.related_focus.borrow().get(&(finished, id)).cloned()
     }
 
     #[cfg(feature = "playback-test")]
@@ -1144,7 +1114,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn related_history_keeps_the_mounted_snapshot_when_a_creator_is_hidden() {
+    fn related_history_keeps_original_cards_when_a_creator_is_hidden() {
         let cards = ["BV1GJ411x7h7", "BV1et411b73Z"].map(|id| VideoCard {
             bvid: Bvid::parse(id).unwrap(),
             title: "同名视频".to_owned(),
@@ -1166,8 +1136,13 @@ mod tests {
         assert_eq!(original.cards.len(), 2);
         assert_eq!(original.cards[0].bvid, cards[0].bvid);
         assert!(!tools.hide_related_creator(NonZeroU64::MIN));
-        #[cfg(feature = "nsh")]
-        assert!(original.finished.is_some() && visible.finished.is_some());
+        let RelatedVideos { cards: restored } = restored.as_ref();
+        assert!(
+            restored
+                .iter()
+                .map(|card| &card.bvid)
+                .eq(cards.iter().map(|card| &card.bvid))
+        );
     }
 
     #[test]

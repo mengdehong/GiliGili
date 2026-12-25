@@ -11,7 +11,7 @@ workspace = true
 [features]
 nsh = ["ui-kit/nsh"]
 memory-soak = []
-playback-test = []
+playback-test = ["ui-kit/playback-test"]
 
 [dependencies]
 app-core.workspace = true

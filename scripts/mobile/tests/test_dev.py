@@ -144,5 +144,4 @@ class GiliGiliEmulator(unittest.TestCase):
             if mode in ("space", "cached", "finished"):
                 args.append("BV1et411b73Z")
             lines = subprocess.check_output(args, env=env, text=True).splitlines()
-            expected = "playback-test,nsh" if mode == "finished" else "playback-test"
-            self.assertEqual(lines[lines.index("--features") + 1], expected)
+            self.assertEqual(lines[lines.index("--features") + 1], "playback-test")

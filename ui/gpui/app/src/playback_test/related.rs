@@ -104,12 +104,21 @@ pub(super) async fn finished(
     hover(position, cx)?;
     compare(&detail, "finished-hover", cx).await?;
     context_menu(&detail, position, "finished-menu", cx).await?;
-    let focus = cx.update(|window, cx| window.focused(cx))?;
+    let restored = cx.update(|window, cx| window.focused(cx))?;
     key("tab", cx)?;
-    compare(&detail, "finished-keyboard", cx).await?;
-    if cx.update(|window, cx| window.focused(cx))? == focus {
-        return Err(io::Error::other("Tab 未移动片尾推荐焦点").into());
+    frame(cx).await?;
+    if cx
+        .update(|window, cx| window.focused(cx))?
+        .is_none_or(|focus| Some(focus) == restored)
+    {
+        return Err(io::Error::other("菜单关闭后 Tab 未移动片尾焦点").into());
     }
+    key("shift-tab", cx)?;
+    frame(cx).await?;
+    if cx.update(|window, cx| window.focused(cx))? != restored {
+        return Err(io::Error::other("菜单关闭后 Shift-Tab 未恢复原焦点").into());
+    }
+    finished_keyboard(&detail, cx).await?;
     open_windows(&main, &detail, &cards[0], cx).await?;
     let initial = cx.update(|window, _| window.viewport_size())?;
     let narrow = size(px(560.), initial.height);
@@ -152,6 +161,76 @@ async fn panel_size(
         cx.global_mut::<RelatedRows>().expected_cards = Some(count);
     })?;
     settle(cx).await
+}
+
+async fn finished_keyboard(detail: &Detail, cx: &mut AsyncWindowContext) -> Result<()> {
+    snapshot::compare("finished-keyboard", cx, async |reference, cx| {
+        let layout = layout(detail, reference, cx).await?;
+        let handles = detail
+            .read_with(cx, |view, _| {
+                layout
+                    .items
+                    .iter()
+                    .map(|(id, _)| view.sampled_related_focus(id))
+                    .collect::<Option<Vec<_>>>()
+            })?
+            .ok_or_else(|| io::Error::other("片尾卡片缺少焦点"))?;
+        let renderer = if reference { "GPUI" } else { "NSH" };
+        let first = &handles[0];
+        cx.update(|window, cx| first.focus(window, cx))?;
+        frame(cx).await?;
+        let mut order = Vec::new();
+        let mut visited = vec![Some(first.clone())];
+        for _ in 0..handles.len() * 5 {
+            key("tab", cx)?;
+            frame(cx).await?;
+            let (current, index) = cx.update(|window, cx| {
+                let index = handles
+                    .iter()
+                    .position(|handle| handle.contains_focused(window, cx))
+                    .map(|i| (i, handles[i].is_focused(window)));
+                (window.focused(cx), index)
+            })?;
+            if index.is_none() || current.is_none() || visited.contains(&current) {
+                return Err(
+                    io::Error::other(format!("{renderer} 片尾 Tab 未前进，已经过 {order:?}")).into()
+                );
+            }
+            visited.push(current);
+            order.push(index);
+            if index == Some((handles.len() - 1, true)) {
+                break;
+            }
+        }
+        if order
+            .iter()
+            .flatten()
+            .filter_map(|&(i, card)| card.then_some(i))
+            .ne(1..handles.len())
+        {
+            return Err(io::Error::other(format!("{renderer} 片尾 Tab 顺序错误 {order:?}")).into());
+        }
+        for expected in visited.iter().rev().skip(1) {
+            key("shift-tab", cx)?;
+            frame(cx).await?;
+            if cx.update(|window, cx| window.focused(cx))? != *expected {
+                return Err(io::Error::other(format!("{renderer} 片尾 Shift-Tab 未原路返回")).into());
+            }
+        }
+        key("tab", cx)?;
+        frame(cx).await?;
+        if cx.update(|window, cx| window.focused(cx))? != visited[1] {
+            return Err(io::Error::other("片尾再次 Tab 落点不一致").into());
+        }
+        println!("已验证 {renderer} 片尾正反向键盘焦点，共 {} 步", order.len());
+        Ok(snapshot::Layout {
+            area: layout.area,
+            action: layout.action,
+            items: order,
+        })
+    })
+    .await?;
+    Ok(())
 }
 
 async fn finish(detail: &Detail, replay: Option<u64>, cx: &mut AsyncWindowContext) -> Result<()> {
@@ -761,6 +840,9 @@ async fn theater(
 async fn capture(detail: &Detail, reference: bool, cx: &mut AsyncWindowContext) -> Result<RelatedRows> {
     detail.update_in(cx, |_, _, cx| {
         let expected_cards = cx.try_global::<RelatedRows>().and_then(|sample| sample.expected_cards);
+        if expected_cards.is_some() {
+            ui_kit::gallery::probe::begin_surfaces(reference, cx);
+        }
         cx.set_global(RelatedRows { reference, expected_cards, ..Default::default() });
         cx.notify();
     })?;
@@ -772,13 +854,21 @@ async fn capture(detail: &Detail, reference: bool, cx: &mut AsyncWindowContext) 
         })?;
         let count = sample.expected_cards.unwrap_or(count);
         if (sample.expected_cards.is_some() || count >= 2) && sample.rows.len() == count {
-            if sample.expected_cards.is_none() && sample.app_views.len() != usize::from(!reference) {
+            let expect_surface = !reference && count > 0;
+            if sample.app_views.len() != usize::from(expect_surface) {
                 return Err(io::Error::other(format!(
                     "相关推荐区域 AppView 数量错误，应为 {}，实测 {}",
-                    usize::from(!reference),
+                    usize::from(expect_surface),
                     sample.app_views.len()
                 ))
                 .into());
+            }
+            if sample.expected_cards.is_some()
+                && cx.update(|_, cx| {
+                    ui_kit::gallery::probe::painted_titles(&sample.app_views, count, cx)
+                })? != expect_surface
+            {
+                return Err(io::Error::other("片尾推荐标题未使用预期的渲染器").into());
             }
             if sample.wrong_renderer {
                 return Err(io::Error::other(if reference {
@@ -790,8 +880,9 @@ async fn capture(detail: &Detail, reference: bool, cx: &mut AsyncWindowContext) 
             }
             if sample.expected_cards.is_some()
                 && !detail.read_with(cx, |view, cx| {
-                    sample.overlay.is_some()
-                        && sample.replay.is_some()
+                    sample.overlay.is_some_and(|bounds| !bounds.is_empty())
+                        && sample.replay.is_some_and(|bounds| !bounds.is_empty())
+                        && (count > 0 || sample.replay == sample.overlay)
                         && view
                             .sampled_related(cx)
                             .0

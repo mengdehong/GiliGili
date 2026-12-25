@@ -14,7 +14,7 @@ use gpui_kit::{
 
 use super::{DetailView, OpenRelated};
 use crate::{RelatedAction, overlay::PlayerLayout};
-use ui_kit::ui::{self, Palette};
+use ui_kit::ui::{self, grid::Region};
 
 pub(super) const MAX_FINISHED_RECOMMENDATIONS: usize = 3;
 const CARD_GAP: f32 = 12.;
@@ -58,10 +58,6 @@ impl DetailView {
     pub(crate) fn playback_finished(&self, layout: PlayerLayout, cx: &Context<Self>) -> Div {
         let scale = cx.global::<ui_core::services::CurrentSettings>().0.scale();
         let cards = self.related_cards();
-        #[cfg(feature = "nsh")]
-        let prepared = self
-            .related_videos()
-            .and_then(|related| super::active_layout(&related.finished, cx));
         let [width, height] = layout.stage();
         let fullscreen = layout.fullscreen();
         let sidebar_inset = layout.overlay_inset();
@@ -126,41 +122,47 @@ impl DetailView {
                 cx.global_mut::<crate::playback_test::RelatedRows>().replay = bounds.get(1).copied();
             }
         });
+        let region = Region::new("finished-recommendations", cx);
+        let width = card_width * scale;
+        let cards = cards
+            .iter()
+            .take(count)
+            .enumerate()
+            .map(|(index, card)| self.finished_card(index, &region, card, width, scale, cx))
+            .collect();
         overlay.child(
-            div().flex().flex_col().gap(ui::rem(CARD_GAP)).child(header).child(
-                div()
-                    .flex()
-                    .gap(ui::rem(CARD_GAP))
-                    .children(cards.iter().take(count).enumerate().map(|(index, card)| {
-                        finished_card(
-                            index,
-                            #[cfg(feature = "nsh")]
-                            prepared,
-                            card,
-                            card_width * scale,
-                            scale,
-                            self.palette,
-                            cx,
-                        )
-                    })),
-            ),
+            div()
+                .flex()
+                .flex_col()
+                .gap(ui::rem(CARD_GAP))
+                .child(header)
+                .child(FinishedRow { region, width, gap: CARD_GAP * scale, cards }),
         )
     }
 }
 
-#[cfg(feature = "nsh")]
-pub(super) fn mount(cards: &[VideoCard]) -> Option<ui::nsh::FinishedCards> {
-    ui::nsh::FinishedCards::mount(
-        ui::nsh::FinishedStyle {
-            max_width: WINDOWED_MAX_CARD_WIDTH,
-            title_line: TITLE_LINE_HEIGHT,
-            metadata_line: META_LINE_HEIGHT,
-        },
-        cards
-            .iter()
-            .take(MAX_FINISHED_RECOMMENDATIONS)
-            .map(|card| (card.title.clone(), metadata(card))),
-    )
+#[derive(IntoElement)]
+struct FinishedRow {
+    region: Region,
+    width: f32,
+    gap: f32,
+    cards: Vec<AnyElement>,
+}
+
+impl gpui_kit::RenderOnce for FinishedRow {
+    fn render(self, window: &mut gpui_kit::Window, _: &mut gpui_kit::App) -> impl IntoElement {
+        #[cfg(feature = "playback-test")]
+        if self.region.is_reference() {
+            return div().flex().gap(ui::rem(CARD_GAP)).children(self.cards);
+        }
+        let width = window.pixel_snap(px(self.width));
+        let gap = window.pixel_snap(px(self.gap));
+        let count = self.cards.len() as f32;
+        div()
+            .w(width * count + gap * (count - 1.))
+            .flex_none()
+            .child(self.region.rail(px(0.), width.into(), None, gap.into(), self.cards))
+    }
 }
 
 fn metadata(card: &VideoCard) -> String {
@@ -172,7 +174,7 @@ fn metadata(card: &VideoCard) -> String {
     }
 }
 
-fn caption(card: &VideoCard) -> Div {
+fn caption(title: AnyElement, metadata: AnyElement) -> Div {
     div()
         .px_2()
         .py_1()
@@ -182,7 +184,7 @@ fn caption(card: &VideoCard) -> Div {
                 .text_sm()
                 .line_height(ui::rem(TITLE_LINE_HEIGHT))
                 .line_clamp(2)
-                .child(card.title.clone()),
+                .child(title),
         )
         .child(
             div()
@@ -192,85 +194,95 @@ fn caption(card: &VideoCard) -> Div {
                 .line_height(ui::rem(META_LINE_HEIGHT))
                 .text_color(white().opacity(0.66))
                 .truncate()
-                .child(metadata(card)),
+                .child(metadata),
         )
 }
 
-fn finished_card(
-    _index: usize,
-    #[cfg(feature = "nsh")] prepared: Option<&ui::nsh::FinishedCards>,
-    card: &VideoCard,
-    card_width: f32,
-    scale: f32,
-    palette: Palette,
-    cx: &Context<DetailView>,
-) -> AnyElement {
-    let target = card.clone();
-    let play = card.clone();
-    let video = VideoCardMenu::new(
-        VideoLink {
-            id: VideoId::Bv(card.bvid.clone()),
-            part: None,
-            start: None,
-        },
-        &card.title,
-        card.cover.as_deref(),
-        VideoCreator::known(card.owner_id, &card.owner),
-    )
-    .metrics(card.duration, card.views, None)
-    .on_play(cx.listener(move |_, _, _, cx| {
-        cx.emit(OpenRelated {
-            card: play.clone(),
-            action: RelatedAction::ContinueInPlayer,
-        });
-    }));
-    let opener = video.window_opener();
-    #[cfg(feature = "nsh")]
-    let copy = prepared.map_or_else(|| caption(card), |items| items.caption(_index));
-    #[cfg(not(feature = "nsh"))]
-    let copy = caption(card);
-    let element = div()
-        .id(format!("after-play-{}", card.bvid))
-        .w(px(card_width))
-        .flex_none()
-        .rounded(px(6.))
-        .border_1()
-        .border_color(white().opacity(0.08))
-        .bg(rgb(0x121418).opacity(0.78))
-        .overflow_hidden()
-        .cursor_pointer()
-        .focusable()
-        .tab_stop(true)
-        .role(gpui_kit::accesskit::Role::Button)
-        .aria_label(format!("播放 {}", card.title))
-        .hover(|card| card.bg(rgb(0x1e2128).opacity(0.88)).border_color(white().opacity(0.22)))
-        .focus_visible(|card| card.border_color(white().opacity(0.7)))
-        .child(
-            div()
-                .w_full()
-                .h(px((card_width - 2.) / ui::player::ASPECT_RATIO))
-                .child(ui::finished_recommendation_cover(card.cover.as_ref(), card.duration, palette)),
+impl DetailView {
+    fn finished_card(
+        &self,
+        index: usize,
+        region: &Region,
+        card: &VideoCard,
+        card_width: f32,
+        scale: f32,
+        cx: &Context<DetailView>,
+    ) -> AnyElement {
+        let target = card.clone();
+        let play = card.clone();
+        let video = VideoCardMenu::new(
+            VideoLink {
+                id: VideoId::Bv(card.bvid.clone()),
+                part: None,
+                start: None,
+            },
+            &card.title,
+            card.cover.as_deref(),
+            VideoCreator::known(card.owner_id, &card.owner),
         )
-        .child(copy)
-        .on_click(cx.listener(move |_, event, window, cx| {
-            if opener.handle_click(event, window, cx) {
-                return;
-            }
+        .metrics(card.duration, card.views, None)
+        .on_play(cx.listener(move |_, _, _, cx| {
             cx.emit(OpenRelated {
-                card: target.clone(),
+                card: play.clone(),
                 action: RelatedAction::ContinueInPlayer,
             });
         }));
-    #[cfg(feature = "playback-test")]
-    let element = crate::playback_test::track_related(
-        element,
-        _index,
-        crate::playback_test::RelatedTarget::Finished(card.bvid.clone()),
-        #[cfg(feature = "nsh")]
-        prepared.is_some(),
-        cx,
-    );
-    video.attach(element, scale, cx)
+        let opener = video.window_opener();
+        let (title, detail) = region.title(index).finished_labels(
+            &card.title,
+            metadata(card),
+            [TITLE_LINE_HEIGHT, META_LINE_HEIGHT],
+        );
+        let id = format!("after-play-{}", card.bvid);
+        let mut handles = self.tools.related_focus.borrow_mut();
+        let focus = handles
+            .entry((true, id.clone()))
+            .or_insert_with(|| cx.focus_handle().tab_stop(true));
+        let element = div()
+            .id(id)
+            .w(px(card_width))
+            .flex_none()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(white().opacity(0.08))
+            .bg(rgb(0x121418).opacity(0.78))
+            .overflow_hidden()
+            .cursor_pointer()
+            .track_focus(focus)
+            .tab_stop(true)
+            .role(gpui_kit::accesskit::Role::Button)
+            .aria_label(format!("播放 {}", card.title))
+            .hover(|card| card.bg(rgb(0x1e2128).opacity(0.88)).border_color(white().opacity(0.22)))
+            .focus_visible(|card| card.border_color(white().opacity(0.7)))
+            .child(
+                div()
+                    .w_full()
+                    .h(px((card_width - 2.) / ui::player::ASPECT_RATIO))
+                    .child(ui::finished_recommendation_cover(
+                        card.cover.as_ref(),
+                        card.duration,
+                        self.palette,
+                    )),
+            )
+            .child(caption(title, detail))
+            .on_click(cx.listener(move |_, event, window, cx| {
+                if opener.handle_click(event, window, cx) {
+                    return;
+                }
+                cx.emit(OpenRelated {
+                    card: target.clone(),
+                    action: RelatedAction::ContinueInPlayer,
+                });
+            }));
+        #[cfg(feature = "playback-test")]
+        let element = crate::playback_test::track_related(
+            element,
+            index,
+            crate::playback_test::RelatedTarget::Finished(card.bvid.clone()),
+            cx,
+        );
+        video.attach(element, scale, cx)
+    }
 }
 
 #[cfg(test)]

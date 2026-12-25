@@ -153,7 +153,6 @@ impl DetailSnapshot {
             + self.related.as_ref().map_or(0, |(filters, _, related)| {
                 std::mem::size_of::<RelatedVideos>()
                     + related.cards.iter().map(card_bytes).sum::<usize>()
-                    + related.presentation_bytes()
                     + filters
                         .titles
                         .iter()

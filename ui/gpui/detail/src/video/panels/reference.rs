@@ -194,8 +194,6 @@ impl DetailView {
                         row,
                         _index,
                         crate::playback_test::RelatedTarget::Season(id),
-                        #[cfg(feature = "nsh")]
-                        false,
                         cx,
                     );
                     row.on_click(cx.listener(move |_, _, _, cx| {
@@ -236,8 +234,6 @@ impl DetailView {
                 element,
                 _index,
                 crate::playback_test::RelatedTarget::Video(card.bvid.clone()),
-                #[cfg(feature = "nsh")]
-                false,
                 cx,
             );
             self.related_actions(element, card, site, selected == Some(_index), cx)

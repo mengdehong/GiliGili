@@ -123,10 +123,8 @@ test_cards() (
     [[ ${GILIGILI_TEST_ACCOUNTS:-} == /* && -f $GILIGILI_TEST_ACCOUNTS ]] ||
         fail 'Set GILIGILI_TEST_ACCOUNTS to the absolute path of accounts.sqlite3'
     local out="$MOBILE/build/nsh-desktop-test" compositor
-    local features=playback-test
-    [[ $mode != finished ]] || features+=,nsh
     local -a playback=(env CARGO_TARGET_DIR="$out/target" CARGO_PROFILE_DEV_DEBUG=0
-        cargo test --locked -p giligili --features "$features" --test playback -- "--$mode" "$@")
+        cargo test --locked -p giligili --features playback-test --test playback -- "--$mode" "$@")
     unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
     export GILIGILI_PLAYBACK_OUTPUT="$out/$mode/$platform"
     mkdir -p "$GILIGILI_PLAYBACK_OUTPUT"
