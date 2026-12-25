@@ -925,3 +925,145 @@ fn over_budget_probe_downgrades_before_presenting_any_enhanced_frame() {
     assert_eq!(renderer.enhancement().requested, ArtCnnC4F16);
     assert_eq!(renderer.enhancement().selected, Fsrcnnx);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires Vulkan DMA-BUF and VA-API"]
+fn linux_vaapi_decoded_exports_dmabuf_with_sync_fd_and_switches_to_processed() {
+    use media_output::{SharedFrame, Target};
+    use video_frame::linux::DecodedSourceKind;
+    let render_node = std::env::var_os("GILIGILI_TEST_RENDER_NODE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "/dev/dri/renderD128".into());
+    let target = Target::DmaBuf(video_frame::linux::Target {
+        render_node,
+        device_uuid: [0; 16],
+        vendor_id: 0,
+        hdr: false,
+        direct_yuv: true,
+        ten_bit_yuv: true,
+        opaque_fd: true,
+        rgba16f: true,
+        export_sync_fd: true,
+    });
+    let mut video = tempfile::Builder::new().suffix(".mp4").tempfile().unwrap();
+    video.write_all(include_bytes!("bt709.mp4")).unwrap();
+    let mpv = player();
+    let mut renderer =
+        Renderer::new(&mpv, HardwareDecode::Auto, SuperResolution::Off, Some(&target)).unwrap();
+    load(&mpv, video.path());
+    for mode in [SuperResolution::Off, SuperResolution::Fsr, SuperResolution::Off] {
+        renderer.set_super_resolution(mode);
+        renderer.redraw();
+        let start = Instant::now();
+        let frame = loop {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            if let Some(Frame::Shared(frame)) =
+                renderer.frame(Some([640, 360]), 0, [1280, 720], false).unwrap()
+            {
+                break frame;
+            }
+            thread::sleep(Duration::from_millis(1));
+        };
+        match &frame {
+            SharedFrame::Decoded(f) => {
+                assert_eq!(mode, SuperResolution::Off);
+                assert_eq!(mpv.get_property::<String>("hwdec-current").unwrap(), "vaapi");
+                let Some(DecodedSourceKind::DmaBuf(surface)) = f.source.source() else {
+                    panic!("expected VA-API DMA-BUF decoded frame");
+                };
+                assert!(surface.surface_id > 0);
+                assert!(!surface.objects.is_empty());
+                assert!(surface.planes.len() >= 2);
+                assert!(f.ready.is_some());
+            }
+            SharedFrame::DmaBuf(f) => {
+                assert_eq!(mode, SuperResolution::Fsr);
+                assert!(f.ready.is_some());
+                assert!(f.buffer.slot_id > 0);
+            }
+        }
+        let image = renderer.capture(&frame).unwrap().into_bgra();
+        assert!(image.width() > 0 && image.height() > 0);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires Vulkan DMA-BUF"]
+fn linux_software_yuv_switches_between_decoded_and_processed_without_changing_levels() {
+    use media_output::{SharedFrame, Target};
+    use video_frame::{linux::DecodedSourceKind, yuv::Planes};
+    for (format, depth) in [("420jpeg", Planes::Yuv420p), ("420p10", Planes::Yuv420p10)] {
+        let mut file = tempfile::Builder::new().suffix(".y4m").tempfile().unwrap();
+        writeln!(file, "YUV4MPEG2 W128 H64 F24:1 Ip A1:1 C{format}").unwrap();
+        for _ in 0..2 {
+            file.write_all(b"FRAME\n").unwrap();
+            for row in 0..96 {
+                for x in 0..128 {
+                    let code = if row >= 64 {
+                        128u8
+                    } else if x < 64 {
+                        48
+                    } else {
+                        192
+                    };
+                    if depth == Planes::Yuv420p {
+                        file.write_all(&[code]).unwrap();
+                    } else {
+                        file.write_all(&(u16::from(code) << 2).to_le_bytes()).unwrap();
+                    }
+                }
+            }
+        }
+        let render_node = std::env::var_os("GILIGILI_TEST_RENDER_NODE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| "/dev/dri/renderD128".into());
+        let target = Target::DmaBuf(video_frame::linux::Target {
+            render_node,
+            device_uuid: [0; 16],
+            vendor_id: 0,
+            hdr: false,
+            direct_yuv: true,
+            ten_bit_yuv: true,
+            opaque_fd: true,
+            rgba16f: true,
+            export_sync_fd: true,
+        });
+        let mpv = player();
+        let mut renderer =
+            Renderer::new(&mpv, HardwareDecode::Off, SuperResolution::Off, Some(&target)).unwrap();
+        load(&mpv, file.path());
+        let mut levels = None;
+        for mode in [SuperResolution::Off, SuperResolution::Fsr, SuperResolution::Off] {
+            renderer.set_super_resolution(mode);
+            renderer.redraw();
+            let start = Instant::now();
+            let frame = loop {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                if let Some(Frame::Shared(frame)) =
+                    renderer.frame(Some([128, 64]), 0, [256, 128], false).unwrap()
+                {
+                    break frame;
+                }
+                thread::sleep(Duration::from_millis(1));
+            };
+            match &frame {
+                SharedFrame::Decoded(f) => {
+                    assert_eq!(mode, SuperResolution::Off);
+                    assert_eq!(f.yuv.planes, depth);
+                    assert!(matches!(f.source.source(), Some(DecodedSourceKind::Software3Plane(_))));
+                }
+                SharedFrame::DmaBuf(_) => assert_eq!(mode, SuperResolution::Fsr),
+            }
+            let image = renderer.capture(&frame).unwrap().into_bgra();
+            let samples = [image[(12, 12)][1], image[(image.width() - 12, 12)][1]];
+            assert!(samples[0] < 60 && samples[1] > 180, "{samples:?}");
+            let expected = *levels.get_or_insert(samples);
+            assert!(
+                samples.into_iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 3),
+                "{samples:?} vs {expected:?}"
+            );
+        }
+    }
+}

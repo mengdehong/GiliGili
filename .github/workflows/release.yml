@@ -199,7 +199,7 @@ jobs:
             libfontconfig-dev libgbm-dev libglib2.0-dev libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
             libxpresent-dev libxrandr-dev libxss-dev \
             libasound2 libpulse0 libva-drm2 libva-x11-2 libvdpau1 libzimg2 liblcms2-2 \
-            libegl1 libgl1 libfribidi0 libharfbuzz0b libgnutls30
+            libegl1 libgl1 libvulkan1 libfribidi0 libharfbuzz0b libgnutls30
           python3 -m pip install --timeout 90 --no-deps meson==1.11.0
 
       - *install-rustup
@@ -328,7 +328,7 @@ jobs:
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: target/flatpak/state
-          key: flatpak-state-x64-${{ hashFiles('scripts/desktop/linux/*.yml', 'scripts/desktop/build-libmpv', 'scripts/desktop/fetch-source') }}
+          key: flatpak-state-x64-${{ hashFiles('scripts/desktop/linux/*.yml', 'scripts/desktop/linux/libmpv-vulkan.c', 'scripts/desktop/linux/libmpv-vulkan.patch', 'scripts/desktop/build-libmpv', 'scripts/desktop/fetch-source') }}
           restore-keys: flatpak-state-x64-
 
       - name: Build Flatpak
@@ -570,7 +570,7 @@ jobs:
         shell: bash
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends libegl1 libgl1 libgbm1 libglib2.0-0 libfontconfig1 libx11-xcb1 libwayland-client0
+          apt-get install -y --no-install-recommends libegl1 libgl1 libgbm1 libvulkan1 libglib2.0-0 libfontconfig1 libx11-xcb1 libwayland-client0
           images=(package/*)
           test "${#images[@]}" -eq 1
           chmod +x "${images[0]}"

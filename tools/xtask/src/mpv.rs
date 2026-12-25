@@ -13,6 +13,14 @@ pub fn patch() -> PathBuf {
     Path::new(crate::SCRIPTS).join("macos/libmpv-videotoolbox.patch")
 }
 
+#[cfg(target_os = "linux")]
+pub fn linux_sources() -> [PathBuf; 2] {
+    [
+        Path::new(crate::SCRIPTS).join("linux/libmpv-vulkan.c"),
+        Path::new(crate::SCRIPTS).join("linux/libmpv-vulkan.patch"),
+    ]
+}
+
 pub const LIBRARY: &str = if cfg!(windows) {
     "libmpv-2.dll"
 } else if cfg!(target_os = "linux") {
@@ -26,6 +34,28 @@ pub fn build_script() -> PathBuf {
 }
 
 pub fn verify_mpv(path: &Path) -> Result<()> {
+    if cfg!(target_os = "linux") {
+        let deps = read(Command::new("readelf").arg("-d").arg(path))?;
+        ensure!(
+            !deps.contains("[libpipewire")
+                && deps.contains("[libasound.so.2]")
+                && deps.contains("[libpulse.so.0]")
+                && deps.contains("[libvulkan.so.1]")
+                && !deps.contains("[libGL")
+                && !deps.contains("[libEGL"),
+            "Expected Vulkan, PulseAudio and ALSA without PipeWire, OpenGL or EGL in {}",
+            path.display()
+        );
+        let symbols = read(Command::new("nm").args(["-D", "--defined-only"]).arg(path))?;
+        ensure!(
+            symbols
+                .lines()
+                .any(|line| line.split_whitespace().next_back() == Some("mpv_giligili_vulkan_abi_v1")),
+            "Missing Vulkan ABI symbol in {}",
+            path.display()
+        );
+        return Ok(());
+    }
     let arch = match env::consts::ARCH {
         "aarch64" => "arm64",
         other => other,
@@ -88,6 +118,8 @@ fn verify_output(library: &Path) -> Result<()> {
     if cfg!(target_os = "macos") {
         verify_mpv(library)?;
     } else if cfg!(target_os = "linux") {
+        verify_mpv(library)?;
+        ensure!(library.with_file_name("glslang.LICENSE").is_file(), "Missing glslang license");
         ensure!(library.with_file_name("libass.LICENSE").is_file(), "Missing libass license");
     }
     Ok(())
@@ -119,6 +151,11 @@ pub fn cached_library() -> Result<PathBuf> {
         digest.update(fs::read(patch())?);
         digest.update(include_bytes!("../../../scripts/desktop/macos/Info.plist"));
         digest.update(env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_default());
+    } else if cfg!(target_os = "linux") {
+        #[cfg(target_os = "linux")]
+        for source in linux_sources() {
+            digest.update(fs::read(source)?);
+        }
     }
     let key = format!("{}-{}-{:x}", env::consts::OS, env::consts::ARCH, digest.finalize());
     let parent = root.join("GiliGili/libmpv");
