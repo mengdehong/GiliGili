@@ -2,7 +2,11 @@
 //! real and the ready status is injected. Android covers line deltas.
 mod common;
 use common::*;
-use nsh_core::{Command, geometry::point, prelude::px};
+use nsh_core::{
+    Command,
+    geometry::point,
+    prelude::{Size, px},
+};
 use nsh_testing::{DialogAnswer, Headless};
 use serde_json::json;
 use std::time::Duration;
@@ -37,6 +41,12 @@ fn wheel_routes_both_axes_without_changing_mute_or_brightness() -> Result<(), &'
         }),
     )
     .map_err(|_| "status")?;
+    ui.set_viewport(Size {
+        width: px(1280.),
+        height: px(800.),
+    })
+    .map_err(|_| "wide layout")?;
+    assert_eq!(media_id(ui.screen()), Some(id));
     ui.press("id:player-mute").map_err(|_| "mute")?;
     ui.clear_commands();
     let stage = "id:player-stage";

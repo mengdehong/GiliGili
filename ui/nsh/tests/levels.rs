@@ -2,7 +2,11 @@
 //! and focus loss are injected; window ownership is checked on Android.
 mod common;
 use common::*;
-use nsh_core::{Command, geometry::point, prelude::px};
+use nsh_core::{
+    Command,
+    geometry::point,
+    prelude::{Size, px},
+};
 use nsh_testing::{DialogAnswer, Headless, TouchAction, TouchPointer};
 use serde_json::json;
 use std::time::Duration;
@@ -63,6 +67,24 @@ fn vertical_adjustments_cancel_restore_and_never_clear_mute_or_seek() -> Result<
         }),
     )
     .map_err(|_| "status")?;
+    ui.set_viewport(Size {
+        width: px(480.),
+        height: px(800.),
+    })
+    .map_err(|_| "narrow layout")?;
+    assert!(ui.screen().id("id:player-mute").is_err());
+    ui.press("id:player-more").map_err(|_| "compact controls")?;
+    ui.press("id:more-sound").map_err(|_| "compact volume")?;
+    expect(&mut ui, "id:player-options")?;
+    key(&mut ui, "back")?;
+    expect(&mut ui, "id:more-sound")?;
+    key(&mut ui, "back")?;
+    ui.set_viewport(Size {
+        width: px(1280.),
+        height: px(800.),
+    })
+    .map_err(|_| "wide layout")?;
+    assert_eq!(media_id(ui.screen()), Some(id));
     ui.press("id:player-mute").map_err(|_| "mute")?;
     ui.clear_commands();
     drag(&mut ui, 0.22, -80., TouchAction::Cancel)?;
