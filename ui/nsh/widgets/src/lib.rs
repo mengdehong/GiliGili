@@ -8,11 +8,16 @@ pub mod composer;
 pub mod controls;
 pub mod downloads;
 pub mod emote_picker;
+pub mod favorites;
 pub mod focus;
 pub mod icons;
 pub mod library_list;
 pub mod login;
+pub mod mine;
+#[cfg(test)]
+mod mine_tests;
 mod palette;
+pub mod relations;
 pub mod rich_text;
 pub mod sheet;
 pub mod shortcuts;

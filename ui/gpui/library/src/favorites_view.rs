@@ -1,6 +1,6 @@
 mod directory;
 mod paging;
-mod render;
+mod workspace;
 mod reorder;
 
 use ui_core::network::{Priority, ReadExecutor};
@@ -58,7 +58,7 @@ pub enum Location {
     },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum DetailOrigin {
     Folder,
     Subscription,
@@ -271,6 +271,7 @@ enum ResourceKey {
 }
 
 pub struct FavoritesView {
+    events: async_channel::Sender<workspace::Action>,
     directory: Option<Directory>,
     reset_input: bool,
     location: Location,
@@ -419,6 +420,7 @@ impl FavoritesView {
             .detach();
         }
         let mut view = Self {
+            events: crate::relations_view::host::events(window, cx, Self::dispatch),
             directory: options
                 .directory
                 .map(|collapsed| Directory { collapsed, ..Default::default() }),

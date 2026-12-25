@@ -207,111 +207,8 @@ impl Browser {
     fn account_strip(self) -> View {
         let user = self.mine_state.user;
         let ctx = self.shell.ui_ctx;
-        let scale = TypeScale::for_distance(ctx.get_untracked().distance);
-        let row = view()
-            .w_full()
-            .flex_row()
-            .items_center()
-            .gap(px(10.))
-            .p(px(10.))
-            .child(dynamic(move || {
-                rich::avatar(
-                    user.get().avatar.as_deref(),
-                    if ctx.get().is_tv() { 48. } else { 40. },
-                )
-                .into_element()
-            }))
-            .child(dynamic(move || {
-                let profile = user.get();
-                if profile.id.is_none() {
-                    return view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.))
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(4.))
-                                .child(label(
-                                    if profile.name == "登录" {
-                                        "登录哔哩哔哩".to_string()
-                                    } else if profile.name.is_empty() {
-                                        "正在读取主账号…".into()
-                                    } else {
-                                        profile.name
-                                    },
-                                    scale.section,
-                                    tokens::INK,
-                                ))
-                                .child(when(
-                                    move || ctx.get().safe_width() >= 520.,
-                                    move || {
-                                        label(
-                                            "同步观看进度、稍后再看和收藏。",
-                                            scale.meta,
-                                            tokens::MUTED,
-                                        )
-                                    },
-                                )),
-                        )
-                        .child(
-                            label("登录主账号", scale.label, tokens::player::INK)
-                                .px(px(10.))
-                                .py(px(7.))
-                                .rounded(px(5.))
-                                .bg(tokens::ACCENT),
-                        );
-                }
-                let details = [
-                    profile.following.map(|v| format!("{} 关注", number(v))),
-                    profile.followers.map(|v| format!("{} 粉丝", number(v))),
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join("   ");
-                view()
-                    .flex_1()
-                    .min_w_0()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        text(profile.name)
-                            .flex_shrink(1.)
-                            .min_w_0()
-                            .text_size(px(scale.section))
-                            .text_color(tokens::INK)
-                            .font_weight(FontWeight::MEDIUM)
-                            .number_of_lines(1),
-                    )
-                    .child(icon(CHEVRON_DOWN, 14., || tokens::MUTED.rgba()))
-                    .child(
-                        profile
-                            .level
-                            .map(|v| label(format!("LV{v}"), scale.meta, tokens::ACCENT)),
-                    )
-                    .child(
-                        profile
-                            .vip
-                            .then(|| label("大会员", scale.meta, tokens::ACCENT)),
-                    )
-                    .child(profile.coins.map(|coin| {
-                        when(
-                            move || ctx.get().safe_width() >= 600.,
-                            move || label(format!("硬币 {coin}"), scale.meta, tokens::MUTED),
-                        )
-                    }))
-                    .child(view().flex_1())
-                    .child(when(
-                        move || ctx.get().safe_width() >= 690.,
-                        move || label(details.clone(), scale.label, tokens::MUTED),
-                    ))
-                    .child(icon(MORE_HORIZ, 16., || tokens::MUTED.rgba()))
-            }));
+        let row =
+            ui_nsh_widgets::mine::account_strip(ctx, user, move || ctx.get().safe_width(), number);
         view()
             .w_full()
             .rounded(px(tokens::radius::SM))
@@ -328,21 +225,13 @@ impl Browser {
         if self.shell.secure_storage {
             lines.push(vec![Account]);
         }
-        for rail in [
-            Rail::History,
-            Rail::Later,
-            state.reaction.get_untracked(),
-            Rail::Downloads,
-        ] {
+        for rail in ui_nsh_widgets::mine::strips(
+            self.shell.secure_storage && (signed || !self.shell.policy_untracked().is_tv()),
+            Some(state.reaction.get_untracked()),
+            self.shell.offline,
+        ) {
             let count = state.rows[rail as usize].with_untracked(|v| v.len());
             let mut heading = match rail {
-                Rail::Later
-                    if !self.shell.secure_storage
-                        || (!signed && self.shell.policy_untracked().is_tv()) =>
-                {
-                    continue;
-                }
-                Rail::Downloads if !self.shell.offline => continue,
                 Rail::History if signed => vec![Cloud],
                 Rail::Later if state.playable() => vec![PlayLater],
                 Rail::Coins | Rail::Likes if count == 0 => continue,
@@ -363,6 +252,7 @@ impl Browser {
                 lines.push((0..count).map(|i| Video(rail, i)).collect());
             }
         }
+        lines.extend(state.preview.with_untracked(|p| p.lines()));
         lines
     }
 }

@@ -25,11 +25,7 @@ pub(in crate::features::feed) fn active(ctx: UiContext, route: &Browse) -> bool 
 
 pub(in crate::features::feed) fn width(ctx: UiContext) -> f32 {
     let available = ctx.content_width() - ctx.rail_width();
-    if available < 640. {
-        0.
-    } else {
-        (available * 0.2).clamp(168., 228.)
-    }
+    ui_nsh_widgets::favorites::sidebar_width(available, 1.)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -436,58 +432,18 @@ impl Directory {
                             };
                             let active = b.route.with(|r| entry.selected(r));
                             let focused = move || b.focused(Focus::Directory(index));
-                            let ink = if active {
-                                tokens::ACCENT
-                            } else if group.is_some() || entry.row == Row::Status {
-                                tokens::MUTED
-                            } else {
-                                tokens::INK
-                            };
-                            let row = view()
-                                .bind_test_id(move || format!("favorites-entry-{index}"))
-                                .h(px(38.))
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.))
-                                .pl(px(if group.is_some() { 4. } else { 22. }))
-                                .pr(px(7.))
-                                .role(AccessibilityRole::Button)
-                                .label(entry.name.clone())
-                                .tooltip(crate::kit::controls::icon_hint(entry.name.clone()))
-                                .accessibility_state(move || selection(active))
-                                .on_press(move || {
-                                    b.shell.note_touch_input();
-                                    self.choose(b, index);
-                                })
-                                .child(group.map(|open| {
-                                    icon(
-                                        if open { CHEVRON_DOWN } else { CHEVRON_RIGHT },
-                                        13.,
-                                        || tokens::MUTED.rgba(),
-                                    )
-                                }))
-                                .child(
-                                    label(entry.name, if group.is_some() { 12. } else { 14. }, ink)
-                                        .font_weight(if group.is_some() {
-                                            FontWeight::MEDIUM
-                                        } else {
-                                            FontWeight::NORMAL
-                                        })
-                                        .flex_1()
-                                        .min_w_0(),
-                                )
-                                .child(
-                                    entry
-                                        .count
-                                        .map(|n| label(n.to_string(), 12., tokens::MUTED)),
-                                );
-                            let row = crate::kit::focus::focus_chrome(
-                                row,
-                                ctx,
-                                focused,
-                                move || active,
-                                tokens::radius::SM,
-                            );
+                            let row = ui_nsh_widgets::favorites::DirectoryRow {
+                                title: entry.name,
+                                count: entry.count,
+                                expanded: group,
+                                selected: active,
+                                enabled: entry.row != Row::Status,
+                            }
+                            .render(ctx, 38., focused, move || {
+                                b.shell.note_touch_input();
+                                self.choose(b, index);
+                            })
+                            .bind_test_id(move || format!("favorites-entry-{index}"));
                             if entry.row == Row::Group(0) && self.data.with(|d| d.account.is_some())
                             {
                                 Some(
@@ -752,16 +708,12 @@ impl Directory {
                         }
                         line = line
                             .child(
-                                label(title.clone(), 16., tokens::INK)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .test_id("favorites-heading")
-                                    .max_w(px(((available - 530.) * 0.7).clamp(104., 300.)))
-                                    .min_w_0(),
-                            )
-                            .child(
-                                count
-                                    .filter(|_| available >= 640.)
-                                    .map(|n| label(format!("{n} 个视频"), 12., tokens::MUTED)),
+                                ui_nsh_widgets::favorites::heading(
+                                    title.clone(),
+                                    count.filter(|_| available >= 640.),
+                                    1.,
+                                )
+                                .max_w(px(((available - 530.) * 0.7).clamp(104., 300.))),
                             )
                             .child(view().flex_1());
                     }

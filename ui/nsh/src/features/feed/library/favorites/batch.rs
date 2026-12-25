@@ -198,21 +198,21 @@ impl Menu {
         let mut rows = vec![];
         self.directory.data.with(|d| {
             let owned = d.folders.iter().any(|f| f.id == self.source);
-            if d.folders.iter().any(|f| f.id != self.source) {
-                rows.push((
-                    Choice::new("复制到", "", false),
-                    Action::Destinations(false),
-                ));
-                if owned {
-                    rows.push((Choice::new("移动到", "", false), Action::Destinations(true)));
-                }
-            }
-            if owned {
-                rows.push((
-                    Choice::new("移出收藏夹", "", false),
-                    Action::Confirm(Batch::Remove),
-                ));
-            }
+            use ui_nsh_widgets::favorites::{BatchAction, batch_actions};
+            rows.extend(
+                batch_actions(owned, d.folders.iter().any(|f| f.id != self.source))
+                    .into_iter()
+                    .map(|event| {
+                        (
+                            Choice::new(event.label(), "", false),
+                            match event {
+                                BatchAction::Copy => Action::Destinations(false),
+                                BatchAction::Move => Action::Destinations(true),
+                                BatchAction::Remove => Action::Confirm(Batch::Remove),
+                            },
+                        )
+                    }),
+            );
         });
         self.show(
             Stage::Actions,

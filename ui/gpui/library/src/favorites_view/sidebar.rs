@@ -1,15 +1,16 @@
+use nsh_core::element::Interactive as _;
 use super::*;
 use crate::favorites_view::directory::Group;
-use gpui_kit::component::Icon;
+
 use ui_core::snapshot::AppendPage;
 
 impl FavoritesView {
     fn sidebar_width(&self, cx: &Context<Self>) -> f32 {
         let scale = cx.global::<CurrentSettings>().0.scale();
-        if self.directory.is_none() || self.width < 640. * scale {
+        if self.directory.is_none() {
             return 0.;
         }
-        (self.width * 0.2).clamp(168. * scale, 228. * scale)
+        widgets::sidebar_width(self.width, scale)
     }
 
     pub(super) fn detail_width(&self, cx: &Context<Self>) -> f32 {
@@ -24,26 +25,26 @@ impl FavoritesView {
         let narrow = width == 0.;
         let expanded = narrow && directory.expanded && self.panel.is_none();
         let frame = div().flex().flex_1().min_w_0().min_h_0().when(narrow, |frame| {
-            frame.flex_col().child(
-                div().px_3().pt_2().child(
-                    Button::new("toggle-directory")
-                        .ghost()
-                        .small()
-                        .label(if expanded { "返回内容" } else { "收藏目录" })
-                        .icon(if expanded {
-                            IconName::ArrowLeft
-                        } else {
-                            IconName::FolderOpen
-                        })
-                        .disabled(self.panel.is_some())
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            if let Some(directory) = &mut view.directory {
-                                directory.expanded = !expanded;
-                                cx.notify();
-                            }
-                        })),
-                ),
-            )
+            frame.flex_col().child(div().px_3().pt_2().child(host::panel(
+                "toggle-directory",
+                self.palette,
+                (expanded, self.panel.is_none()),
+                &self.events,
+                vec![],
+                |&(expanded, enabled), ctx, _, tx| {
+                    use ui_nsh_widgets::controls::*;
+                    button(
+                        ctx,
+                        None,
+                        if expanded { "返回内容" } else { "收藏目录" },
+                        ButtonVariant::Ghost,
+                        || false,
+                        || false,
+                        move || enabled,
+                        move || tx.send(Action::Toggle),
+                    )
+                },
+            )))
         });
         if narrow && !expanded {
             return frame.child(detail);
@@ -110,36 +111,25 @@ impl FavoritesView {
                 )
             });
         let open = |group| directory.collapsed.is_open(group);
-        let heading = |group: Group, label: String| {
-            let expanded = open(group);
-            Button::new(("favorites-group", group as usize))
-                .ghost()
-                .small()
-                .compact()
-                .min_w_0()
-                .px_1()
-                .accessibility_label(label.clone())
-                .aria_expanded(expanded)
-                .child(
-                    Icon::new(if expanded {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    })
-                    .size(px(13. * scale)),
-                )
-                .child(
-                    self.caption(label)
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate(),
-                )
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    if let Some(directory) = &mut view.directory {
-                        directory.collapsed.toggle(group);
-                        cx.notify();
-                    }
-                }))
+        let heading = |group: Group, title: String| {
+            let data = widgets::DirectoryRow {
+                title,
+                count: None,
+                expanded: Some(open(group)),
+                selected: false,
+                enabled: true,
+            };
+            div().flex_1().min_w_0().child(host::panel(
+                ("favorites-group", group as usize),
+                self.palette,
+                (data, group),
+                &self.events,
+                vec![],
+                |(row, group), ctx, s, tx| {
+                    let group = *group;
+                    row.render(ctx, 32. * s, || false, move || tx.send(Action::Group(group)))
+                },
+            ))
         };
         let count = directory.subscriptions.len();
         let subscription_count = match directory.next {
@@ -156,13 +146,29 @@ impl FavoritesView {
                 div()
                     .flex()
                     .items_center()
-                    .child(
-                        icon_button("new-folder", IconName::Plus, "新建收藏夹")
-                            .disabled(self.busy() || self.panel.is_some() || self.uid.is_none())
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.edit_folder(None, window, cx)),
-                            ),
-                    )
+                    .child(div().w(ui::rem(30.)).child(host::panel(
+                        "new-folder",
+                        self.palette,
+                        !self.busy() && self.panel.is_none() && self.uid.is_some(),
+                        &self.events,
+                        vec![],
+                        |&enabled, ctx, s, tx| {
+                            ui_nsh_widgets::controls::sized_icon_button(
+                                ctx,
+                                ui_nsh_widgets::icons::PLUS,
+                                "新建收藏夹",
+                                28. * s,
+                                || false,
+                                || false,
+                                move || {
+                                    if enabled {
+                                        tx.send(Action::New)
+                                    }
+                                },
+                            )
+                            .disabled(!enabled)
+                        },
+                    )))
                     .child(self.favorite_menu(cx)),
             );
         let content = div()
@@ -237,52 +243,29 @@ impl FavoritesView {
         count: Option<u64>,
         location: Location,
         tab: FavoritesTab,
-        cx: &Context<Self>,
-    ) -> Button {
-        let title = match &location {
-            Location::Detail { title, .. } => title.as_str(),
-            Location::Favorites => tab.label(),
+        _: &Context<Self>,
+    ) -> AnyElement {
+        let (title, item) = match &location {
+            Location::Detail { id, origin, title } => (title.clone(), Some((*id, *origin))),
+            Location::Favorites => (tab.label().into(), None),
         };
-        let selected = self.tab == tab
-            && match (&self.location, &location) {
-                (Location::Detail { id: a, .. }, Location::Detail { id: b, .. }) => a == b,
-                (Location::Favorites, Location::Favorites) => true,
-                _ => false,
-            };
-        let scale = cx.global::<CurrentSettings>().0.scale();
-        let palette = self.palette;
-        Button::new(id)
-            .ghost()
-            .small()
-            .w_full()
-            .min_w_0()
-            .pl_5()
-            .pr_2()
-            .h(px(32. * scale))
-            .accessibility_label(title.to_owned())
-            .tooltip(title.to_owned())
-            .disabled(self.work.is_some() || self.panel.is_some())
-            .when(selected, |row| {
-                row.bg(palette.selection_fill())
-                    .text_color(rgb(palette.selection_ink()))
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .w_full()
-                    .min_w_0()
-                    .child(div().min_w_0().flex_1().truncate().child(title.to_owned()))
-                    .children(count.map(|count| self.caption(count.to_string()).text_xs().flex_none())),
-            )
-            .on_click(cx.listener(move |view, _, _, cx| {
-                if !selected {
-                    view.select_directory_item(location.clone(), tab, cx);
-                } else if let Some(directory) = &mut view.directory {
-                    directory.expanded = false;
-                    cx.notify();
-                }
-            }))
+        let data = widgets::DirectoryRow {
+            title,
+            count,
+            selected: self.tab == tab && self.same_location(&location),
+            expanded: None,
+            enabled: self.work.is_none() && self.panel.is_none(),
+        };
+        host::panel(
+            id,
+            self.palette,
+            (data, Action::Select(item, tab)),
+            &self.events,
+            vec![],
+            |(row, event), ctx, s, tx| {
+                let event = *event;
+                row.render(ctx, 32. * s, || false, move || tx.send(event))
+            },
+        )
     }
 }

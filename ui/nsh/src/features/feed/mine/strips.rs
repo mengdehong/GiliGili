@@ -25,6 +25,20 @@ impl Browser {
                 available.then(|| untracked(|| self.shelf(current)))
             }))
             .child(self.shell.offline.then(|| self.shelf(Rail::Downloads)))
+            .child(dynamic(move || {
+                let preview = state.preview.get();
+                (!preview.folders.is_empty() || !preview.following.is_empty()).then(|| {
+                    preview
+                        .render(self.shell.ui_ctx, move |entry, base, title| {
+                            self.mine_button(entry, base, title, || false)
+                        })
+                        .px(px(if self.shell.family == UiFamily::Phone {
+                            14.
+                        } else {
+                            0.
+                        }))
+                })
+            }))
     }
     fn shelf(self, rail: Rail) -> View {
         let state = self.mine_state;
@@ -171,25 +185,8 @@ impl Browser {
                         }
                     };
                     if !ctx.get().is_tv() {
-                        let glyph = match rail {
-                            Rail::History => HISTORY,
-                            Rail::Downloads => DOWNLOAD,
-                            _ => CLOCK,
-                        };
-                        return view()
-                            .test_id(&format!("mine-empty-{}", rail.name()))
+                        return ui_nsh_widgets::mine::strip_empty(rail, title, scale.label)
                             .mx(px(if phone { 14. } else { 0. }))
-                            .h(px(64.))
-                            .flex_row()
-                            .items_center()
-                            .px(px(16.))
-                            .gap(px(12.))
-                            .bg(tokens::SURFACE)
-                            .border_1()
-                            .border_color(tokens::hairline)
-                            .rounded(px(6.))
-                            .child(icon(glyph, 22., || tokens::MUTED.rgba()))
-                            .child(label(title, scale.label, tokens::INK))
                             .into_element();
                     }
                     return view()
