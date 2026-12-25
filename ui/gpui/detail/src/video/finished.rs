@@ -403,7 +403,7 @@ fn observe(frame: Div, detail: WeakEntity<DetailView>, app: Entity<AppView>) -> 
         if !sample.app_views.contains(&app.entity_id()) {
             sample.app_views.push(app.entity_id());
         }
-        sample.wrong_renderer |= wrong || sample.reference;
+        sample.wrong_renderer |= wrong;
         sample.rows = rows;
         sample.overlay = Some(overlay);
         sample.replay = bounds.get("playback-replay").copied();

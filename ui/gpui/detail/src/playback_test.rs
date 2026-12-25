@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 use app_core::pgc::{SeasonKind, SeasonLink};
-use gpui_kit::{Bounds, Context, Div, Pixels, Stateful, Window, canvas, prelude::*};
+use gpui_kit::{Bounds, Context, Div, Pixels, Window};
 use media_core::playback::Phase;
 use media_output::Update;
 use super::{DetailView, Playback};
@@ -205,9 +205,17 @@ pub enum RelatedState {
     Failed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelatedSite {
+    PageSidebar,
+    PageContent,
+    PlayerSidebar,
+}
+
 #[derive(Clone, Default)]
 pub struct RelatedRows {
-    pub reference: bool,
+    pub site: Option<RelatedSite>,
+    pub frame: Option<Instant>,
     pub wrong_renderer: bool,
     pub app_views: Vec<gpui_kit::EntityId>,
     pub status: Option<Bounds<Pixels>>,
@@ -227,35 +235,6 @@ pub(super) fn track_related_tab(strip: Div, index: Option<usize>, cx: &gpui_kit:
     strip.on_children_prepainted(move |bounds, _, cx| {
         cx.global_mut::<RelatedRows>().player_tab = index.and_then(|i| bounds.get(i).copied());
     })
-}
-
-pub(super) fn track_related(
-    tile: Stateful<Div>,
-    index: usize,
-    id: RelatedTarget,
-    cx: &gpui_kit::App,
-) -> Stateful<Div> {
-    if !cx
-        .try_global::<RelatedRows>()
-        .is_some_and(|sample| sample.expected_cards.is_none())
-    {
-        return tile;
-    }
-    tile.child(
-        canvas(
-            move |bounds, _, cx| {
-                let sample = cx.global_mut::<RelatedRows>();
-                if index == 0 {
-                    sample.rows.clear();
-                    sample.wrong_renderer = !sample.reference;
-                }
-                sample.rows.push((id, bounds));
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0(),
-    )
 }
 
 impl DetailView {
@@ -283,13 +262,19 @@ impl DetailView {
             .then_some(season.work.kind)
     }
 
-    pub fn sampled_recommendation_count(&self) -> usize {
+    pub fn sampled_related_targets(&self) -> Vec<RelatedTarget> {
         match self.mode.season() {
             Some(season) => match &season.recommendations {
-                super::pgc::SeasonRecommendations::Ready { cards, .. } => cards.len(),
-                _ => 0,
+                super::pgc::SeasonRecommendations::Ready { cards, .. } => {
+                    cards.iter().map(|card| RelatedTarget::Season(card.season_id)).collect()
+                }
+                _ => Vec::new(),
             },
-            None => self.related_cards().len(),
+            None => self
+                .related_cards()
+                .iter()
+                .map(|card| RelatedTarget::Video(card.bvid.clone()))
+                .collect(),
         }
     }
 
@@ -328,16 +313,24 @@ impl DetailView {
         cx.notify();
     }
 
+    pub fn sampled_related_site(&self, cx: &gpui_kit::App) -> RelatedSite {
+        if self.player_sidebar_related_visible() {
+            RelatedSite::PlayerSidebar
+        } else if self.has_sidebar_column(cx) {
+            RelatedSite::PageSidebar
+        } else {
+            RelatedSite::PageContent
+        }
+    }
+
     pub fn sampled_related(
         &self,
         cx: &gpui_kit::App,
     ) -> (&[app_core::VideoCard], gpui_kit::ScrollHandle) {
-        let scroll = if self.player_sidebar_related_visible() {
-            &self.player_related_scroll
-        } else if self.has_sidebar_column(cx) {
-            &self.sidebar_scroll
-        } else {
-            &self.scroll
+        let scroll = match self.sampled_related_site(cx) {
+            RelatedSite::PlayerSidebar => &self.player_related_scroll,
+            RelatedSite::PageSidebar => &self.sidebar_scroll,
+            RelatedSite::PageContent => &self.scroll,
         };
         (self.related_cards(), scroll.clone())
     }

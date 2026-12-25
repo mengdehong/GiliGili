@@ -1,21 +1,44 @@
-use nsh_core::JsonValue;
-use nsh_core::prelude::*;
-use ui_nsh_widgets::RelatedStyle;
+use nsh_core::{JsonValue, prelude::*};
+use ui_nsh_widgets::{RelatedCard, RelatedMeta, RelatedPanel, RelatedStatus, RelatedStyle};
 
-use super::{Data, Scene, Source, RelatedCardSite, PLACEHOLDER_WIDTHS};
+use super::{Data, RelatedCardSite, Scene, Source, season_meta};
 
 pub(super) const STATUS: &str = "related-status";
-pub(super) const PLACEHOLDER: &str = "giligili.loading";
-pub(super) const NOTICE: &str = "giligili.notice";
 pub(super) const HINT: &str = "giligili.shortcut";
-
 pub(super) const COVER: &str = "giligili.cover";
 pub(super) const ACTIONS: &str = "giligili.actions";
-pub(super) const BACKGROUND: &str = "giligili.row-fill";
-pub(super) const DETAILS: &str = "giligili.season-details";
+pub(super) const ICON: &str = "giligili.status-icon";
+pub(super) const RETRY: &str = "giligili.retry";
+pub(super) const SELECTION: &str = "giligili.related-selection";
 
-fn part(name: &str, index: usize) -> NativeView {
-    native(name).prop("index", JsonValue::from(index))
+pub(super) fn rgba(c: gpui::Rgba) -> Rgba {
+    Rgba { r: c.r, g: c.g, b: c.b, a: c.a }
+}
+
+impl Scene {
+    pub(super) fn panel(&self) -> RelatedPanel {
+        let p = self.palette;
+        let scale = self.scale;
+        RelatedPanel {
+            style: RelatedStyle::desktop(p.ink, p.meta, scale),
+            heading: [16., 24.].map(|value| {
+                ui_kit::ui::rem(value)
+                    .to_pixels(ui_kit::ui::BASE_REM_SIZE * scale)
+                    .into()
+            }),
+            columns: self.site.columns(),
+            title_weight: FontWeight(p.title_weight().0 as u16),
+            hover: rgba(p.hover_fill()),
+            accent: rgb(p.accent),
+            metadata: RelatedMeta {
+                scale,
+                badge_fill: rgb(p.surface).opacity(p.interface_alpha()),
+                badge_ink: rgb(p.muted),
+                meta: rgb(p.meta),
+                medium: p.has_wallpaper(),
+            },
+        }
+    }
 }
 
 #[component]
@@ -23,124 +46,72 @@ pub(super) fn Recommendations() -> impl IntoElement {
     let Some(scene) = engine_context::<Scene>() else {
         return view();
     };
-    let scale = scene.scale;
-    let gap = px(7. * scale);
-    let columns = scene.site.columns();
-    let style = RelatedStyle {
-        scale,
-        ink: rgb(scene.palette.ink),
-        meta: rgb(scene.palette.meta),
-        gap: 10.5 * scale,
-        inset: 3.5 * scale,
-        menu: 0.,
-        owner_size: 12.25,
+    let panel = scene.panel();
+    let status = RelatedStatus {
+        scale: scene.scale,
+        ink: panel.style.ink,
+        meta: panel.style.meta,
+        muted: rgb(scene.palette.muted),
+        wallpaper: panel.metadata.medium,
     };
-    let card = |index: usize| {
-        let (title, subtitle, width, height, details) = match &scene.data {
-            Data::Videos(related) => {
-                let item = &related.cards[index];
-                (item.title.clone(), Some(item.owner.clone()), 96., 54., None)
-            }
-            Data::Seasons(cards) => {
-                let item = &cards[index];
-                (
-                    item.title.clone(),
-                    item.subtitle.clone(),
-                    48.,
-                    64.,
-                    if item.rating_score.is_some() || item.stat.is_some() {
-                        Some(22.)
-                    } else {
-                        item.badge.as_ref().map(|_| 18.)
-                    },
-                )
-            }
-            Data::Loading(source) => {
-                let height = match source {
-                    Source::Videos => 54.,
-                    Source::Seasons => 64.,
-                };
-                return view()
-                    .w_full()
-                    .flex_none()
-                    .p(px(style.inset))
-                    .child(part(PLACEHOLDER, index).w_full().h(px(height * scale)));
-            }
-            _ => unreachable!(),
-        };
-        let cover = part(COVER, index)
-            .w(px(width * scale))
-            .h(px(height * scale))
-            .flex_none();
-        let info = details.map(|height| part(DETAILS, index).w_full().h(px(height * scale)));
-        let title = text(title).font_weight(FontWeight(scene.palette.title_weight().0 as u16));
-        let subtitle = subtitle.map(|label| {
-            text(label)
-                .tabular_nums()
-                .when(scene.palette.has_wallpaper(), |text| text.font_weight(FontWeight::MEDIUM))
-        });
-        let row = style
-            .row_with_labels(cover, title, subtitle, info)
-            .overflow_hidden()
-            .test_id(&format!("related-{index}"))
-            .when(matches!(scene.data, Data::Videos(_)), |row| row.pr(px(38. * scale)))
-            .pointer_events(PointerEvents::None);
-        view()
-            .w_full()
-            .flex_none()
-            .p(px(1.))
-            .child(part(BACKGROUND, index).absolute().inset_0())
-            .child(row)
-            .child(part(ACTIONS, index).absolute().inset_0())
-    };
-    let region = view().w_full().flex_none().gap(gap).children(scene.heading.then(|| {
-        let rem = ui_kit::ui::BASE_REM_SIZE * scale;
-        view()
-            .w_full()
-            .flex_none()
-            .child(
-                text(super::DetailView::RELATED_TITLE)
-                    .text_size(px(ui_kit::ui::rem(16.).to_pixels(rem).into()))
-                    .line_height(px(ui_kit::ui::rem(24.).to_pixels(rem).into()))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(scene.palette.ink)),
+    let selected = signal(scene.selected);
+    on_host_event(SELECTION, move |value| {
+        selected.set(value.as_u64().and_then(|n| usize::try_from(n).ok()))
+    });
+    let body = match &scene.data {
+        Data::Videos(_) | Data::Seasons(_) => panel.items(scene.data.len(), |index| {
+            let item = match &scene.data {
+                Data::Videos(videos) => {
+                    let card = &videos.cards[index];
+                    RelatedCard::Video {
+                        title: card.title.clone(),
+                        owner: card.owner.clone(),
+                    }
+                }
+                Data::Seasons(items) => {
+                    let card = &items[index];
+                    RelatedCard::Season {
+                        title: card.title.clone(),
+                        subtitle: card.subtitle.clone(),
+                        badge: card.badge.clone(),
+                        metadata: season_meta(card),
+                    }
+                }
+                _ => unreachable!(),
+            };
+            let part = |name| native(name).prop("index", JsonValue::from(index));
+            let active = move || selected.get() == Some(index);
+            panel.card(
+                index,
+                item,
+                active,
+                part(COVER),
+                part(ACTIONS).prop("selected", move || JsonValue::Bool(active())),
             )
-            .children(
-                matches!(scene.site, RelatedCardSite::PageSidebar)
-                    .then(|| native(HINT).absolute().inset_0()),
-            )
-    }));
-    let body = view().w_full().flex_none().gap(gap);
-    let count = match scene.data {
-        Data::Notice | Data::Failed(..) => {
-            return region.child(
-                body.test_id(STATUS)
-                    .child(part(NOTICE, 0).w_full().min_h(px(192.)).flex_none()),
-            );
+        }),
+        Data::Loading(source) => panel.items(RelatedStatus::PLACEHOLDER_WIDTHS.len(), |index| {
+            status.loading(index, matches!(source, Source::Seasons), scene.skeleton, scene.outline)
+        }),
+        Data::Empty => status.empty(),
+        Data::Notice => status.panel(native(ICON).size_full(), RelatedStatus::EMPTY, None, None::<View>),
+        Data::Failed(_, error) => {
+            let message = error.to_string();
+            let (title, detail) = if error.can_retry() {
+                (RelatedStatus::FAILED.to_owned(), Some(message))
+            } else {
+                (message.trim_end_matches('。').to_owned(), None)
+            };
+            let retry = error
+                .can_retry()
+                .then(|| native(RETRY).w(px(scene.retry[0])).h(px(scene.retry[1])).flex_none());
+            status.panel(native(ICON).size_full(), title, detail, retry)
         }
-        Data::Empty => {
-            return region.child(
-                body.test_id(STATUS).child(
-                    text("暂无相关推荐")
-                        .text_size(px(style.owner_size * scale))
-                        .tabular_nums()
-                        .when(scene.palette.has_wallpaper(), |text| text.font_weight(FontWeight::MEDIUM))
-                        .text_color(style.meta),
-                ),
-            );
-        }
-        Data::Loading(_) => PLACEHOLDER_WIDTHS.len(),
-        _ => scene.data.len(),
     };
-    let body = body.when(scene.data.len() == 0, |body| body.test_id(STATUS));
-    region.child(if columns == 1 {
-        body.children((0..count).map(card))
-    } else {
-        body.children((0..count).step_by(columns).map(|start| {
-            view().flex_row().w_full().flex_none().gap(gap).children(
-                (start..start + columns)
-                    .map(|i| view().flex_1().min_w_0().children((i < count).then(|| card(i)))),
-            )
-        }))
-    })
+    let hint =
+        matches!(scene.site, RelatedCardSite::PageSidebar).then(|| native(HINT).absolute().inset_0());
+    panel.render(
+        scene.heading,
+        hint,
+        body.when(scene.data.len() == 0, |view| view.test_id(STATUS)),
+    )
 }

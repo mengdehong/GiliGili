@@ -260,3 +260,103 @@ fn embedded_region_keeps_the_original_host_palette_alpha() {
         assert!(quads.iter().any(|q| q.border_color.a == 0.08));
     });
 }
+
+#[test]
+fn recommendations_draw_series_details_and_status_without_native_cards() {
+    use super::{
+        Data, Scene, Source, RelatedCardSite, RelatedSeason, RelatedSeasonStat, Palette, RequestError,
+        content,
+    };
+    use std::{sync::Arc, num::NonZeroU64};
+
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(gpui_kit::init);
+    let cx = app.add_empty_window();
+    let series = RelatedSeason {
+        season_id: NonZeroU64::MIN,
+        title: "测试作品".into(),
+        subtitle: Some("全 6 话".into()),
+        cover: None,
+        badge: Some("独家".into()),
+        rating_score: Some(8.5),
+        stat: Some(RelatedSeasonStat::Followers(32)),
+    };
+    let cases = [
+        Data::Seasons(Arc::new([series])),
+        Data::Loading(Source::Videos),
+        Data::Loading(Source::Seasons),
+        Data::Empty,
+        Data::Failed(Source::Seasons, RequestError::PermissionDenied),
+        Data::Failed(Source::Videos, RequestError::Retryable("网络错误".into())),
+    ];
+    for data in cases {
+        let view = cx.update(|window, cx| {
+            cx.new(|cx| {
+                let scene = Scene {
+                    data: data.clone(),
+                    site: RelatedCardSite::PageSidebar,
+                    heading: true,
+                    palette: Palette::DARK,
+                    selected: None,
+                    skeleton: nsh_core::color::rgb(0x333333),
+                    outline: nsh_core::color::rgb(0xffffff).opacity(0.06),
+                    retry: [64., 32.],
+                    scale: 1.,
+                    density: window.scale_factor(),
+                    font: window.text_style().font(),
+                };
+                let options = AppOptions {
+                    context: EngineContext::default().with(scene),
+                    cache: CacheOptions::off(),
+                    transparent: true,
+                    ..Default::default()
+                };
+                let view = AppView::new(options, window, cx).fit_content_height(window);
+                view.load(App::Rust(Root::of::<content::Recommendations>()));
+                view
+            })
+        });
+        cx.draw(point(px(10.), px(10.)), size(px(270.), px(600.)), |_, _| {
+            div().w(px(270.)).child(view.clone())
+        });
+        view.read_with(cx, |host, _| {
+            let mut text = std::collections::HashMap::new();
+            let mut bounds = std::collections::HashMap::new();
+            host.visit_visible_text(|key, value| {
+                assert!(text.insert(key.to_owned(), value.to_owned()).is_none());
+            });
+            host.visit_element_bounds(|key, value| {
+                assert!(bounds.insert(key.to_owned(), value).is_none());
+            });
+            let label = |key: &str| text.get(key).map(String::as_str);
+            assert_eq!(label("related-heading"), Some("相关推荐"));
+            match data {
+                Data::Seasons(_) => {
+                    assert_eq!(label("related-title-0"), Some("测试作品"));
+                    assert_eq!(label("related-subtitle-0"), Some("全 6 话"));
+                    assert_eq!(label("related-badge-0"), Some("独家"));
+                    assert!(
+                        label("related-meta-0")
+                            .is_some_and(|m| m.contains("8.5 分") && m.contains("32 追看"))
+                    );
+                }
+                Data::Loading(_) => {
+                    assert_eq!(
+                        bounds.keys().filter(|key| key.starts_with("related-skeleton-")).count(),
+                        4
+                    );
+                }
+                Data::Failed(_, ref error) => {
+                    assert!(label("related-status-title").is_some_and(|s| !s.is_empty()));
+                    assert_eq!(
+                        label("related-status-message"),
+                        error.can_retry().then(|| error.to_string()).as_deref()
+                    );
+                    assert_eq!(bounds.contains_key("related-retry"), error.can_retry());
+                }
+                Data::Empty => assert_eq!(label("related-status-title"), Some("暂无相关推荐")),
+                _ => unreachable!(),
+            }
+        });
+    }
+}

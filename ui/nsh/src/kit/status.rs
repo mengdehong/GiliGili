@@ -33,40 +33,24 @@ impl Notice {
         title: impl IntoReactive<SharedString>,
         detail: Option<String>,
     ) -> View {
-        let roomy = signal(false);
-        let scale = move || TypeScale::for_distance(ctx.get().distance);
         let (glyph, color) = match self {
             Self::Loading => (CLOCK, tokens::MUTED),
             Self::Empty => (LIST, tokens::MUTED),
             Self::Error => (REFRESH, tokens::status::DANGER),
             Self::SignIn => (PROFILE, tokens::ACCENT),
         };
-        view()
-            .flex_1()
-            .on_layout(move |bounds: &Bounds<Points>| roomy.set(bounds.size.height.0 >= 128.))
-            .min_w_0()
-            .items_center()
-            .justify_center()
-            .gap(px(8.))
-            .px(px(16.))
-            .child(when(
-                move || roomy.get(),
-                move || icon(glyph, 24., move || color.rgba()),
-            ))
-            .child(
-                text(title)
-                    .text_size(move || px(scale().body))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(tokens::INK)
-                    .number_of_lines(3),
-            )
-            .child(detail.map(|message| {
-                text(message)
-                    .max_w(px(400.))
-                    .text_size(move || px(scale().label))
-                    .text_color(tokens::MUTED)
-            }))
+        ui_nsh_widgets::notice_panel(
+            move || icon(glyph, 24., move || color.rgba()),
+            title,
+            detail,
+            [tokens::INK, tokens::MUTED],
+            move || {
+                let scale = TypeScale::for_distance(ctx.get().distance);
+                [scale.body, scale.label]
+            },
+        )
     }
+
     pub fn action(
         self,
         ctx: Memo<UiContext>,

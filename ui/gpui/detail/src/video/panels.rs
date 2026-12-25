@@ -1,5 +1,3 @@
-#[cfg(feature = "playback-test")]
-mod reference;
 mod region;
 
 use ui_core::network::{Priority, ReadExecutor};
@@ -152,8 +150,6 @@ impl RelatedCardSite {
     }
 }
 
-const PLACEHOLDER_WIDTHS: [f32; 4] = [0.88, 0.72, 0.8, 0.65];
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     Videos,
@@ -161,13 +157,19 @@ enum Source {
 }
 
 impl DetailView {
-    fn related_input(&self, id: String, site: RelatedCardSite, cx: &Context<Self>) -> Stateful<Div> {
+    fn related_trigger(
+        &self,
+        id: String,
+        site: RelatedCardSite,
+        title: &str,
+        cx: &Context<Self>,
+    ) -> (Stateful<Div>, gpui::FocusHandle) {
         let palette = site.palette(self.palette);
         let mut handles = self.tools.related_focus.borrow_mut();
         let handle = handles
             .entry((matches!(site, RelatedCardSite::PlayerSidebar), id.clone()))
             .or_insert_with(|| cx.focus_handle().tab_stop(true));
-        div()
+        let row = div()
             .id(id)
             .rounded_md()
             .border_1()
@@ -175,22 +177,10 @@ impl DetailView {
             .cursor_pointer()
             .track_focus(handle)
             .tab_stop(true)
+            .role(gpui_kit::accesskit::Role::Button)
+            .aria_label(title.to_owned());
+        (row, handle.clone())
     }
-
-    fn related_control(&self, id: String, site: RelatedCardSite, cx: &Context<Self>) -> Stateful<Div> {
-        self.related_input(id, site, cx)
-            .flex()
-            .items_center()
-            .gap_3()
-            .min_w_0()
-            .p_1()
-    }
-}
-
-fn related_fill(row: Stateful<Div>, palette: Palette, selected: bool) -> Stateful<Div> {
-    let accent = rgb(palette.accent);
-    row.hover(move |row| row.bg(palette.hover_fill()))
-        .when(selected, |row| row.border_color(accent).bg(accent.opacity(0.12)))
 }
 
 impl Share {
@@ -625,7 +615,7 @@ impl DetailView {
         }
     }
 
-    pub(crate) const RELATED_TITLE: &'static str = "相关推荐";
+    pub(crate) const RELATED_TITLE: &'static str = ui_nsh_widgets::RelatedPanel::HEADING;
 
     pub(crate) fn has_page_related(&self) -> bool {
         self.playback_kind().supports_related_videos()
@@ -643,33 +633,6 @@ impl DetailView {
                     .cap(FixedAction::Pane(MovePlayerPane::Recommendations), cx)
             })
             .map(|cap| cap.absolute().right_1().top_1())
-    }
-
-    fn related_error(
-        &self,
-        source: Source,
-        palette: Palette,
-        error: &RequestError,
-        cx: &Context<Self>,
-    ) -> Div {
-        let retry = match source {
-            Source::Videos => ui::button("retry-page-recommendations", "重试", false)
-                .on_click(cx.listener(|view, _, _, cx| view.load_related_videos(cx))),
-            Source::Seasons => ui::button("retry-season-recommendations", "重试", false)
-                .on_click(cx.listener(|view, _, _, cx| view.load_season_recommendations(cx))),
-        };
-        let notice = ui::request_notice(palette, "相关推荐加载失败", error, retry);
-        #[cfg(feature = "playback-test")]
-        let notice = notice.when(
-            error.can_retry() && cx.has_global::<crate::playback_test::RelatedRows>(),
-            |notice| {
-                notice.on_children_prepainted(|children, _, cx| {
-                    cx.global_mut::<crate::playback_test::RelatedRows>().retry =
-                        children.last().copied();
-                })
-            },
-        );
-        notice
     }
 
     pub(crate) fn sidebar_related(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
@@ -769,7 +732,6 @@ impl DetailView {
         selected: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let accent = rgb(site.palette(self.palette).accent);
         let data = card.clone();
         let target = VideoLink {
             id: VideoId::Bv(card.bvid.clone()),
@@ -784,9 +746,6 @@ impl DetailView {
         );
         let opener = video.window_opener();
         let element = element
-            .when(matches!(site, RelatedCardSite::PageContent(_)), |row| {
-                row.focus_visible(move |row| row.border_color(accent))
-            })
             .when(selected, |row| {
                 row.relative().children(
                     self.list_hints

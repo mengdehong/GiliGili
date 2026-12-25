@@ -661,7 +661,7 @@ fn EmbeddedTheme() -> impl nsh_core::element::IntoElement {
 
     let ready = nsh_core::element::engine_context::<LaidOut>().unwrap();
     let sample = engine_context::<Sample>().unwrap();
-    let style = giligili::RelatedStyle::desktop(0xedf2f7, 0x99aabb);
+    let style = giligili::RelatedStyle::desktop(0xedf2f7, 0x99aabb, 1.);
     let content = if sample.0 == "related" {
         let cover = || view().w(px(96.)).h(px(54.)).flex_none().bg(rgb(0x335577));
         view()

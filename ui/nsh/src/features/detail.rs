@@ -2306,27 +2306,20 @@ impl Details {
                     .map_or_else(String::new, |item| item.owner.clone())
             })
         };
-        let base = view()
-            .w_full()
-            .flex_1()
-            .min_w_0()
-            .flex_col()
-            .role(AccessibilityRole::Button)
-            .label(title)
-            .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
-            .p(px(tokens::space::SM - 2.))
-            .gap(px(tokens::space::SM))
-            .bg(tokens::SURFACE)
-            .hover(|s| s.bg(tokens::HOVER))
-            .on_press(open)
-            .child(cover.thumbnail().w_full())
-            .child(
-                text(title)
-                    .text_color(tokens::INK)
-                    .text_size(px(TypeScale::ARMS_LENGTH.card_title))
-                    .number_of_lines(2),
-            )
-            .child(label(owner, TypeScale::ARMS_LENGTH.meta, tokens::MUTED));
+        let sizes = TypeScale::ARMS_LENGTH;
+        let base = ui_nsh_widgets::RelatedStyle::tile(
+            cover.thumbnail().w_full(),
+            text(title),
+            text(owner),
+            [tokens::INK, tokens::MUTED],
+            tokens::space::SM,
+            [sizes.card_title, sizes.meta],
+        )
+        .label(title)
+        .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
+        .bg(tokens::SURFACE)
+        .hover(|s| s.bg(tokens::HOVER))
+        .on_press(open);
         focus_ring_only(base, ctx, focused, tokens::radius::MD)
     }
     fn related_status(self) -> View {

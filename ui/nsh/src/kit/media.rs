@@ -514,75 +514,53 @@ impl VideoRow {
         } else {
             Format::Row
         };
-        let base = view()
-            .w_full()
-            .flex_row()
-            .items_center()
-            .gap(px(if compact { 10. } else { tokens::space::MD }))
-            .px(px(if compact { 12. } else { 6. }))
-            .py(px(6.))
-            .role(AccessibilityRole::Button)
-            .label(move || data.get().summary())
-            .accessibility_state(move || selection(active() || shows_focus(ctx.get(), focused())))
-            .hover(|s| s.bg(tokens::HOVER))
-            .active(|s| s.opacity(0.80))
-            .bg(move || {
-                if active() {
-                    tokens::SELECTION.rgba()
-                } else {
-                    tokens::transparent()
-                }
-            })
-            .on_press(press)
-            .child(
-                self.cover
-                    .render(
-                        format,
-                        move || if compact { 11. } else { scale().badge },
-                        || false,
-                    )
-                    .w(move || px(self.width.get()))
-                    .flex_none(),
+        let cover = self
+            .cover
+            .render(
+                format,
+                move || if compact { 11. } else { scale().badge },
+                || false,
             )
-            .child(
-                view()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(if compact { 3. } else { 6. }))
-                    .child(
-                        text(move || data.get().title.clone())
-                            .text_size(move || px(if compact { 14. } else { scale().card_title }))
-                            .text_color(tokens::INK)
-                            .number_of_lines(2)
-                            .when(compact, |v| v.line_height(px(19.)))
-                            .when(!compact, |v| v.font_weight(FontWeight::MEDIUM)),
-                    )
-                    .child(
-                        text(move || {
-                            let v = data.get();
-                            if compact {
-                                return v.owner.clone();
-                            }
-                            v.metadata()
-                        })
-                        .number_of_lines(1)
-                        .text_color(tokens::MUTED)
-                        .text_size(move || px(if compact { 12. } else { scale().meta }))
-                        .when(compact, |v| v.mr(px(24.))),
-                    )
-                    .child(compact.then(|| {
-                        label(
-                            move || {
-                                data.get()
-                                    .views
-                                    .map_or_else(String::new, |n| format!("{} 播放", number(n)))
-                            },
-                            12.,
-                            tokens::MUTED,
-                        )
-                        .mr(px(24.))
-                    })),
-            );
+            .w(move || px(self.width.get()))
+            .flex_none();
+        let stats = compact.then(|| {
+            text(move || {
+                data.get()
+                    .views
+                    .map_or_else(String::new, |n| format!("{} 播放", number(n)))
+            })
+        });
+        let base = ui_nsh_widgets::RelatedStyle::mobile_row(
+            cover,
+            text(move || data.get().title.clone()),
+            text(move || {
+                let video = data.get();
+                if compact {
+                    video.owner.clone()
+                } else {
+                    video.metadata()
+                }
+            }),
+            stats,
+            [tokens::INK, tokens::MUTED],
+            tokens::space::MD,
+            move || {
+                let sizes = scale();
+                [sizes.card_title, sizes.meta]
+            },
+        )
+        .label(move || data.get().summary())
+        .accessibility_state(move || selection(active() || shows_focus(ctx.get(), focused())))
+        .hover(|s| s.bg(tokens::HOVER))
+        .active(|s| s.opacity(0.80))
+        .bg(move || {
+            if active() {
+                tokens::SELECTION.rgba()
+            } else {
+                tokens::transparent()
+            }
+        })
+        .on_press(press);
         focus_ring_only(base, ctx, focused, tokens::radius::SM)
     }
 }

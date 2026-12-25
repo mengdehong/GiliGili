@@ -188,14 +188,30 @@ impl DetailView {
         &self,
         target: &crate::playback_test::RelatedTarget,
     ) -> Option<FocusHandle> {
+        self.sampled_focus_at(target, matches!(target, crate::playback_test::RelatedTarget::Finished(_)))
+    }
+
+    #[cfg(feature = "playback-test")]
+    pub fn sampled_player_related_focus(
+        &self,
+        target: &crate::playback_test::RelatedTarget,
+    ) -> Option<FocusHandle> {
+        self.sampled_focus_at(target, true)
+    }
+
+    #[cfg(feature = "playback-test")]
+    fn sampled_focus_at(
+        &self,
+        target: &crate::playback_test::RelatedTarget,
+        player: bool,
+    ) -> Option<FocusHandle> {
         use crate::playback_test::RelatedTarget;
         let id = match target {
             RelatedTarget::Video(id) => format!("related-{id}"),
             RelatedTarget::Season(id) => format!("related-season-{id}"),
             RelatedTarget::Finished(id) => format!("after-play-{id}"),
         };
-        let finished = matches!(target, RelatedTarget::Finished(_));
-        self.tools.related_focus.borrow().get(&(finished, id)).cloned()
+        self.tools.related_focus.borrow().get(&(player, id)).cloned()
     }
 
     #[cfg(feature = "playback-test")]
