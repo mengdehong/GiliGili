@@ -58,7 +58,7 @@ pub(super) async fn run(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext)
     snapshot::hover(center, cx)?;
     compare(&main, "cached-hover", cx).await?;
     snapshot::context_menu(center, "cached-menu", cx, async |reference, cx| {
-        capture(&main, reference, cx).await
+        capture(&main, reference, Grid::begin_titles, cx).await
     })
     .await?;
     click(center, cx)?;
@@ -124,7 +124,7 @@ pub(super) async fn run(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext)
     let height = rail.bounds().size.height;
     cx.update(|window, _| window.resize(wide))?;
     snapshot::settle(cx).await?;
-    let compact = compare(&main, "cached-two-wide", cx).await?;
+    let compact = compare_compact(&main, "cached-two-wide", cx).await?;
     if compact.len() != 2
         || rail.bounds().size.height >= height
         || compact
@@ -141,7 +141,7 @@ pub(super) async fn run(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext)
         .center();
     snapshot::hover(center, cx)?;
     snapshot::context_menu(center, "cached-two-menu", cx, async |reference, cx| {
-        capture(&main, reference, cx).await
+        capture(&main, reference, Grid::begin_regions, cx).await
     })
     .await?;
     snapshot::hover(point(px(4.), px(4.)), cx)?;
@@ -152,7 +152,7 @@ pub(super) async fn run(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext)
         });
     })?;
     snapshot::settle(cx).await?;
-    if compare(&main, "cached-two-plain", cx)
+    if compare_compact(&main, "cached-two-plain", cx)
         .await?
         .iter()
         .any(|item| item.wallpaper)
@@ -160,7 +160,7 @@ pub(super) async fn run(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext)
         return Err(io::Error::other("紧凑卡片仍在使用壁纸配色").into());
     }
     keep_first(1, cx)?;
-    let single = compare(&main, "cached-one", cx).await?;
+    let single = compare_compact(&main, "cached-one", cx).await?;
     if single.len() != 1 || single[0].target != compact[0].target {
         return Err(io::Error::other("缓存列表缩减后显示的不是保留的分集").into());
     }
@@ -198,17 +198,32 @@ async fn compare(
     name: &str,
     cx: &mut AsyncWindowContext,
 ) -> Result<Vec<Item>> {
-    snapshot::compare(name, cx, async |reference, cx| capture(main, reference, cx).await).await
+    snapshot::compare(name, cx, async |reference, cx| {
+        capture(main, reference, Grid::begin_titles, cx).await
+    })
+    .await
+}
+
+async fn compare_compact(
+    main: &WeakEntity<MainView>,
+    name: &str,
+    cx: &mut AsyncWindowContext,
+) -> Result<Vec<Item>> {
+    snapshot::compare(name, cx, async |reference, cx| {
+        capture(main, reference, Grid::begin_regions, cx).await
+    })
+    .await
 }
 
 async fn capture(
     main: &WeakEntity<MainView>,
     reference: bool,
+    begin: fn(bool, &mut gpui_kit::App),
     cx: &mut AsyncWindowContext,
 ) -> Result<snapshot::Layout<Item>> {
     library::wait_for_previews(main, cx).await?;
     main.update_in(cx, |_, window, cx| {
-        Grid::begin_regions(reference, cx);
+        begin(reference, cx);
         window.refresh();
         cx.notify();
     })?;

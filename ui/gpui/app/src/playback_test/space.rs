@@ -247,8 +247,12 @@ async fn capture(
     reference: bool,
     cx: &mut AsyncWindowContext,
 ) -> Result<snapshot::Layout<Item>> {
-    space.update_in(cx, |_, _, cx| {
-        Grid::begin_regions(reference, cx);
+    space.update_in(cx, |view, _, cx| {
+        if view.has_plain_video_titles() {
+            Grid::begin_titles(reference, cx);
+        } else {
+            Grid::begin_regions(reference, cx);
+        }
         cx.set_global(Pager::default());
         cx.notify();
     })?;

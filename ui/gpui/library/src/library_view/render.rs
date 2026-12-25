@@ -465,7 +465,7 @@ impl LibraryView {
             ));
         }
         let region = Region::new(("library-preview", cx.entity_id()), cx);
-        section.child(rail.region_items(region, cx, move |view, index, width, cx| {
+        section.child(rail.region_items(region, cx, move |view, index, width, slot, cx| {
             let item = view.entries()?.items.get(index)?;
             let cover = thumbnail(
                 ui::cover(item.cover.as_ref(), ObjectFit::Cover),
@@ -483,7 +483,8 @@ impl LibraryView {
                 cx,
             );
             let (title, subtitle) = preview_labels(item);
-            let content = media_card(("preview", index), title, subtitle, cover, width, view.palette);
+            let content =
+                slot.media_card(("preview", index), title, subtitle, cover, width, view.palette);
             let content = view.entry_link(content, item, cx);
             let (menu, actions) = view.entry_controls(item, cx);
             let content = content.when_some(actions, |card, actions| actions.attach(card, view.palette));

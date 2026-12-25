@@ -142,7 +142,7 @@ async fn capture(
 ) -> Result<snapshot::Layout<Item>> {
     super::library::wait_for_previews(main, cx).await?;
     main.update_in(cx, |_, _, cx| {
-        Grid::begin_regions(reference, cx);
+        Grid::begin_titles(reference, cx);
         cx.set_global(Probe::default());
         cx.notify();
     })?;

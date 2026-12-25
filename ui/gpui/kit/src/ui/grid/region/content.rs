@@ -14,7 +14,7 @@ fn card(index: usize, height: Option<f32>, titles: &Captions) -> View {
             Some(height) => control.h(px(height)),
             None => control.min_h(px(1.)).flex_grow(1.),
         })
-        .children(titles.get(&index).map(|title| title.content()))
+        .children(titles.get(&index).map(|title| title.content(index)))
 }
 
 #[component]

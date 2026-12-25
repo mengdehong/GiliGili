@@ -198,7 +198,7 @@ impl CardGrid {
         cx: &gpui_kit::Context<V>,
         item: impl Fn(&V, usize, &gpui_kit::Context<V>) -> Option<AnyElement> + 'static,
     ) -> Div {
-        self.horizontal_region_items(None, count, height, cx, item)
+        self.horizontal_region_items(None, count, height, cx, move |view, i, _, cx| item(view, i, cx))
     }
 
     pub(super) fn horizontal_region_items<V: 'static>(
@@ -207,7 +207,7 @@ impl CardGrid {
         count: usize,
         height: Pixels,
         cx: &gpui_kit::Context<V>,
-        item: impl Fn(&V, usize, &gpui_kit::Context<V>) -> Option<AnyElement> + 'static,
+        item: impl Fn(&V, usize, &mut TileTitle, &gpui_kit::Context<V>) -> Option<AnyElement> + 'static,
     ) -> Div {
         let owner = cx.weak_entity();
         let stride = self.width + self.gap;
@@ -231,7 +231,11 @@ impl CardGrid {
             owner
                 .update(cx, |view, cx| {
                     let cards = (start..end).map(|index| {
-                        item(view, index, cx)
+                        let mut slot = region
+                            .as_ref()
+                            .map(|host| host.title(index - start))
+                            .unwrap_or_default();
+                        item(view, index, &mut slot, cx)
                             .unwrap_or_else(|| div().w(px(self.width)).flex_none().into_any_element())
                     });
                     let left = px(start as f32 * stride);

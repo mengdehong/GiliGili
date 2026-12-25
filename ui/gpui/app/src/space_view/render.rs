@@ -32,7 +32,7 @@ use ui_kit::{
         grid::Region,
         page::{
             MediaRail, banner_button_colors, banner_metric, icon_button, library_search,
-            list_playback_button, media_card, more_button, segmented_filter, thumbnail, underline_tab,
+            list_playback_button, more_button, segmented_filter, thumbnail, underline_tab,
             underline_tabs,
         },
     },
@@ -49,6 +49,12 @@ const MEDIA_AVATAR_SIZE: f32 = 36.;
 const HEADER_PADDING: f32 = 16.;
 const IDENTITY_GAP: f32 = 12.;
 const NARROW_HEADER_WIDTH: f32 = 620.;
+
+fn rich_upload_title(tab: SpaceTab, title: &str) -> bool {
+    tab == SpaceTab::Uploads
+        && (ui_dynamics::has_emote_token(title)
+            || (title.contains('#') && ui_dynamics::topic_ranges(title).next().is_some()))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Header {
@@ -702,7 +708,7 @@ impl SpaceView {
             return (header, Some(div().child(section.child(self.muted("暂无内容")))));
         }
         let region = Region::new(("space-reactions", kind as usize), cx);
-        let section = section.child(rail.region_items(region, cx, move |view, index, width, cx| {
+        let cards = rail.region_items(region, cx, move |view, index, width, slot, cx| {
             let Load::Ready(profile) = &view.profile else {
                 return None;
             };
@@ -730,7 +736,7 @@ impl SpaceView {
                 _ => cover,
             };
             let (title, subtitle) = grid::rail_labels(item);
-            let card = media_card(("recent", index), title, subtitle, cover, width, view.palette);
+            let card = slot.media_card(("recent", index), title, subtitle, cover, width, view.palette);
             let ItemTarget::Link(link) = &item.target else {
                 return Some(card.into_any_element());
             };
@@ -756,8 +762,8 @@ impl SpaceView {
                     None => card.into_any_element(),
                 },
             })
-        }));
-        (header, Some(div().child(section)))
+        });
+        (header, Some(div().child(section.child(cards))))
     }
 
     fn home(&self, profile: &Profile, own: bool, window: &Window, cx: &Context<Self>) -> Div {
@@ -1121,6 +1127,21 @@ impl SpaceView {
             })
     }
 
+    #[cfg(feature = "playback-test")]
+    pub(crate) fn has_plain_video_titles(&self) -> bool {
+        let Panel::Content(content) = &self.panel else {
+            return false;
+        };
+        let Read::Ready(page) = &content.data else {
+            return false;
+        };
+        let recent = self.mode == Mode::Mine && super::REACTIONS.contains(&content.kind);
+        page.items.iter().any(|item| {
+            grid::video_labels(content.tab, content.kind, recent, item).is_some()
+                && !rich_upload_title(content.tab, &item.title)
+        })
+    }
+
     fn items(
         &self,
         tab: SpaceTab,
@@ -1157,9 +1178,11 @@ impl SpaceView {
         } else {
             px(grid.gap)
         };
+        let id = ("space-items", kind as usize);
         let region = items
             .iter()
-            .any(|item| grid::video_labels(tab, kind, recent, item).is_some());
+            .any(|item| grid::video_labels(tab, kind, recent, item).is_some())
+            .then(|| Region::new(id, cx));
         let cards = items.iter().enumerate().map(|(index, item)| {
             let target = item.target.clone();
             let labels = grid::video_labels(tab, kind, recent, item);
@@ -1196,10 +1219,20 @@ impl SpaceView {
                 }
                 _ => None,
             };
-            let label = if tab == SpaceTab::Uploads {
-                ui_dynamics::upload_title(&title, emotes, self.palette)
+            let original = || {
+                if tab == SpaceTab::Uploads {
+                    ui_dynamics::upload_title(&title, emotes, self.palette)
+                } else {
+                    title.clone().into_any_element()
+                }
+            };
+            let label = if let (Some(host), Some((text, _))) = (&region, labels)
+                && !rich_upload_title(tab, text)
+            {
+                host.title(index)
+                    .render(tile, text, tile.title_line * tile.title_lines as f32, original)
             } else {
-                title.clone().into_any_element()
+                original()
             };
             let content = div();
             #[cfg(feature = "playback-test")]
@@ -1221,10 +1254,10 @@ impl SpaceView {
                 .text_color(rgb(self.palette.ink))
                 .when(clickable, |card| {
                     let card = match &target {
-                        ItemTarget::Link(link) if region => card.track_focus(
+                        ItemTarget::Link(link) if region.is_some() => card.track_focus(
                             &self.card_focus.handle((kind, CardKey::Link(link.clone())), cx),
                         ),
-                        ItemTarget::Collection(id) if region => card
+                        ItemTarget::Collection(id) if region.is_some() => card
                             .track_focus(&self.card_focus.handle((kind, CardKey::Collection(*id)), cx)),
                         _ => card.focusable().tab_stop(true),
                     };
@@ -1328,9 +1361,9 @@ impl SpaceView {
                 .child(content)
                 .into_any_element()
         });
-        let id = ("space-items", kind as usize);
-        if region {
-            div().child(grid.region(Region::new(id, cx), row_gap, cards))
+        let cards = cards.collect::<Vec<_>>();
+        if let Some(region) = region {
+            div().child(grid.region(region, row_gap, cards))
         } else {
             div().child(grid.container().id(id).gap_y(row_gap).children(cards))
         }

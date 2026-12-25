@@ -151,7 +151,7 @@ async fn capture(
 ) -> Result<snapshot::Layout<Item>> {
     wait_for_previews(main, cx).await?;
     main.update_in(cx, |_, window, cx| {
-        Grid::begin_regions(reference, cx);
+        Grid::begin_titles(reference, cx);
         window.refresh();
         cx.notify();
     })?;

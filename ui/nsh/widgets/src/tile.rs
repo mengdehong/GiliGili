@@ -76,6 +76,32 @@ pub struct RailStyle {
 }
 
 impl RailStyle {
+    pub fn title(
+        self,
+        title: impl IntoReactive<SharedString>,
+        ink: impl IntoReactive<AdaptiveColor>,
+    ) -> Text {
+        let title = text(title)
+            .text_size(px(self.title_size))
+            .text_color(ink)
+            .number_of_lines(self.title_lines);
+        match self.title_weight {
+            Some(weight) => title.font_weight(FontWeight(weight)),
+            None => title,
+        }
+    }
+
+    pub fn subtitle(
+        self,
+        subtitle: impl IntoReactive<SharedString>,
+        muted: impl IntoReactive<AdaptiveColor>,
+    ) -> Text {
+        text(subtitle)
+            .text_size(px(self.subtitle_size))
+            .text_color(muted)
+            .number_of_lines(1)
+    }
+
     pub fn tile<T: IntoReactive<AdaptiveColor>>(
         self,
         cover: impl IntoElement,
@@ -84,14 +110,7 @@ impl RailStyle {
         [ink, muted]: [T; 2],
         details: Option<impl IntoElement>,
     ) -> View {
-        let title = text(title)
-            .text_size(px(self.title_size))
-            .text_color(ink)
-            .number_of_lines(self.title_lines);
-        let title = match self.title_weight {
-            Some(weight) => title.font_weight(FontWeight(weight)),
-            None => title,
-        };
+        let title = self.title(title, ink);
         view()
             .role(AccessibilityRole::Button)
             .flex_none()
@@ -103,14 +122,7 @@ impl RailStyle {
                     .flex_row()
                     .gap(px(4.))
                     .items_center()
-                    .child(
-                        text(subtitle)
-                            .text_size(px(self.subtitle_size))
-                            .text_color(muted)
-                            .number_of_lines(1)
-                            .flex_1()
-                            .min_w_0(),
-                    )
+                    .child(self.subtitle(subtitle, muted).flex_1().min_w_0())
                     .children(details),
             )
     }

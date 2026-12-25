@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::Arc};
 
 use gpui_kit::{Entity, RenderOnce};
 use nsh_core::{JsonValue, element::EngineContext};
@@ -9,9 +9,7 @@ use super::*;
 mod content;
 mod title;
 pub use title::TileTitle;
-use title::Caption;
-use nsh_platform_gpui::ContentSlot;
-use std::sync::Arc;
+use title::{Caption, Labels, RailMetrics};
 
 type Captions = Arc<std::collections::BTreeMap<usize, Caption>>;
 #[cfg(all(test, feature = "playback-test"))]
@@ -46,6 +44,7 @@ impl<K: Eq> CardFocus<K> {
 #[derive(Clone)]
 pub struct Region {
     id: ElementId,
+    labels: Rc<RefCell<Labels>>,
     #[cfg(feature = "playback-test")]
     reference: bool,
 }
@@ -54,6 +53,7 @@ impl Region {
     pub fn new(id: impl Into<ElementId>, _cx: &App) -> Self {
         Self {
             id: id.into(),
+            labels: Rc::default(),
             #[cfg(feature = "playback-test")]
             reference: crate::gallery::probe::reference(_cx),
         }
@@ -64,6 +64,14 @@ impl Region {
         return self.reference;
         #[cfg(not(feature = "playback-test"))]
         false
+    }
+
+    pub fn title(&self, index: usize) -> TileTitle {
+        TileTitle {
+            index,
+            labels: (!self.is_reference()).then(|| self.labels.clone()),
+            ..Default::default()
+        }
     }
 
     pub fn rail(
@@ -85,7 +93,12 @@ impl Region {
     }
 
     fn host(self, layout: Layout, cards: Vec<AnyElement>) -> Host {
-        Host { id: self.id, layout, cards, titles: Vec::new() }
+        Host {
+            id: self.id,
+            layout,
+            cards,
+            titles: self.labels.take(),
+        }
     }
 }
 
@@ -160,18 +173,11 @@ impl VisibleRows<'_> {
         } else {
             px(0.)
         };
-        let mut titles = Vec::new();
         let cards = self
             .card_range()
             .enumerate()
             .map(|(position, index)| {
-                let mut slot = TileTitle::default();
-                slot.index = Some(position);
-                let element = card(index, self.layout.row(index / columns).height, &mut slot);
-                if let Some((title, content)) = slot.label {
-                    titles.push((position, title, content));
-                }
-                element
+                card(index, self.layout.row(index / columns).height, &mut region.title(position))
             })
             .collect::<Vec<_>>();
         let layout = Layout::Grid {
@@ -185,8 +191,7 @@ impl VisibleRows<'_> {
         let top = self.layout.row(first).offset;
         let last = self.layout.row(self.rows.end - 1);
         let height = last.offset - top + last.height;
-        let mut host = region.host(layout, cards);
-        host.titles = titles;
+        let host = region.host(layout, cards);
         vec![div().w_full().h(height).flex_none().child(host).into_any_element()]
     }
 }
@@ -251,12 +256,13 @@ struct Host {
     id: ElementId,
     layout: Layout,
     cards: Vec<AnyElement>,
-    titles: Vec<(usize, Caption, ContentSlot)>,
+    titles: Labels,
 }
 
 #[derive(PartialEq)]
 struct Scene {
     titles: Captions,
+    rail: RailMetrics,
     layout: Layout,
     density: f32,
     rem: Pixels,
@@ -279,14 +285,15 @@ impl Mounted {
             let options = AppOptions {
                 context: EngineContext::default()
                     .with(scene.layout.clone())
-                    .with(scene.titles.clone()),
+                    .with(scene.titles.clone())
+                    .with(scene.rail),
                 cache: CacheOptions::off(),
                 transparent: true,
                 ..Default::default()
             };
             let host = AppView::new(options, window, cx)
                 .fit_content_height(window)
-                .label_ellipsis("...")
+                .label_ellipsis(if horizontal { "…" } else { "..." })
                 .overflow_visible();
             let width = match scene.layout {
                 Layout::Grid { measure_width, .. } => measure_width,
@@ -324,13 +331,10 @@ impl Mounted {
 impl RenderOnce for Host {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let text = window.text_style();
-        let (titles, slots): (std::collections::BTreeMap<_, _>, Vec<_>) = self
-            .titles
-            .into_iter()
-            .map(|(i, title, slot)| ((i, title), slot))
-            .unzip();
+        let Labels { captions, slots } = self.titles;
         let scene = Scene {
-            titles: Arc::new(titles),
+            titles: Arc::new(captions),
+            rail: RailMetrics::new(window),
             layout: self.layout,
             density: window.scale_factor(),
             rem: window.rem_size(),

@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use ui_core::preferences::Settings;
 use super::{CardGrid, icon_button};
-use crate::ui::grid::Region;
+use crate::ui::grid::{Region, TileTitle};
 
 pub struct MediaRail<'a> {
     grid: CardGrid,
@@ -102,14 +102,14 @@ impl<'a> MediaRail<'a> {
         cx: &Context<V>,
         item: impl Fn(&V, usize, f32, &Context<V>) -> Option<AnyElement> + 'static,
     ) -> Stateful<Div> {
-        self.region_items(None, cx, item)
+        self.region_items(None, cx, move |view, i, width, _, cx| item(view, i, width, cx))
     }
 
     pub fn region_items<V: 'static>(
         &self,
         region: impl Into<Option<Region>>,
         cx: &Context<V>,
-        item: impl Fn(&V, usize, f32, &Context<V>) -> Option<AnyElement> + 'static,
+        item: impl Fn(&V, usize, f32, &mut TileTitle, &Context<V>) -> Option<AnyElement> + 'static,
     ) -> Stateful<Div> {
         let width = self.width();
         let grid = CardGrid { width, ..self.grid };
@@ -118,7 +118,7 @@ impl<'a> MediaRail<'a> {
             self.count,
             self.height(),
             cx,
-            move |view, index, cx| item(view, index, width, cx),
+            move |view, index, slot, cx| item(view, index, width, slot, cx),
         )])
     }
 
@@ -206,22 +206,37 @@ pub fn media_card(
     width: f32,
     palette: super::Palette,
 ) -> Stateful<Div> {
-    media_frame(id, cover, width)
-        .gap_1()
-        .child(
-            div()
-                .text_sm()
-                .font_weight(palette.title_weight())
-                .truncate()
-                .child(title.into()),
-        )
-        .child(
-            crate::ui::caption(palette)
-                .text_xs()
-                .pr(crate::ui::rem(22.))
-                .truncate()
-                .child(subtitle),
-        )
+    TileTitle::default().media_card(id, title, subtitle, cover, width, palette)
+}
+
+impl TileTitle {
+    pub fn media_card(
+        &self,
+        id: impl Into<gpui_kit::ElementId>,
+        title: impl Into<String>,
+        subtitle: String,
+        cover: Div,
+        width: f32,
+        palette: super::Palette,
+    ) -> Stateful<Div> {
+        let (title, subtitle) = self.rail_labels(title.into(), subtitle, palette);
+        media_frame(id, cover, width)
+            .gap_1()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(palette.title_weight())
+                    .truncate()
+                    .child(title),
+            )
+            .child(
+                crate::ui::caption(palette)
+                    .text_xs()
+                    .pr(crate::ui::rem(22.))
+                    .truncate()
+                    .child(subtitle),
+            )
+    }
 }
 
 impl<T> crate::gallery::GridItem<T> {
@@ -333,7 +348,7 @@ mod tests {
                 let region = Region::new("previews", cx);
                 div()
                     .w(px(650.))
-                    .child(rail.region_items(region, cx, |_, index, width, _| {
+                    .child(rail.region_items(region, cx, |_, index, width, _, _| {
                         let row = VideoRow::new(
                             ("preview", index),
                             MediaLayout::List,

@@ -403,3 +403,66 @@ fn hosted_grid_draws_nsh_content_in_the_native_control_in_the_first_frame() {
     });
     assert!(painted.get());
 }
+
+#[test]
+fn hosted_grid_rail_paints_real_nsh_labels_without_moving_the_cover_at_two_sizes() {
+    use crate::ui::page::MediaRail;
+    use gpui_kit::{Context, Render, component::Root};
+
+    struct Rail(ScrollHandle, f32);
+    impl Render for Rail {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let grid = CardGrid::fit(652., 16. * self.1, 3);
+            let rail = MediaRail::from_grid(grid, self.1, &self.0, 3);
+            div().w(px(652.)).child(rail.region_items(
+                Region::new("titles", cx),
+                cx,
+                |_, index, width, slot, cx| {
+                    let cover = Grid::track_region(div(), &index, None, false, false, cx)
+                        .child(div().size_full());
+                    let subtitle = if index == 0 {
+                        String::new()
+                    } else {
+                        "创作者".to_string()
+                    };
+                    Some(
+                        slot.media_card(
+                            ("rail", index),
+                            "视频标题",
+                            subtitle,
+                            cover,
+                            width,
+                            Palette::DARK,
+                        )
+                        .into_any_element(),
+                    )
+                },
+            ))
+        }
+    }
+
+    for scale in [1., 1.2] {
+        let mut expected = None;
+        for reference in [true, false] {
+            let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+            app.update(gpui_kit::init);
+            let (_, cx) = app.add_window_view(|window, cx| {
+                Grid::<usize>::begin_titles(reference, cx);
+                let rail = cx.new(|_| Rail(ScrollHandle::new(), scale));
+                Root::new(rail, window, cx)
+            });
+            cx.run_until_parked();
+            let items = cx.update(|_, cx| {
+                let (items, wrong) = Grid::<usize>::take(cx).unwrap();
+                assert!(!wrong);
+                assert_eq!(items.len(), 3);
+                items
+            });
+            if reference {
+                expected = Some(items);
+            } else {
+                assert!(expected.as_ref() == Some(&items));
+            }
+        }
+    }
+}

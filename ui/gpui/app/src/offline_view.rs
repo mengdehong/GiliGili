@@ -35,7 +35,7 @@ use crate::{
     navigation::{Library, MineTab, Page, Subpage},
     ui::{
         self, ConfirmAction, Palette,
-        grid::{CardFocus, CardGrid, Region},
+        grid::{CardFocus, CardGrid, Region, TileTitle},
         page::{self, MediaLayout},
     },
 };
@@ -348,7 +348,7 @@ impl MainView {
         let scale = self.settings.scale();
         let compact = count <= 2 && width / scale >= 640.;
         let card_focus = preview.card_focus.clone();
-        let render = move |view: &Self, index: usize, width: f32, cx: &Context<Self>| {
+        let render = move |view: &Self, index: usize, width, slot: &mut TileTitle, cx: &Context<_>| {
             let queue = downloads.read(cx);
             let entry = queue.entries().ok()?.get(*indices.get(index)?)?;
             let key = entry.key();
@@ -409,7 +409,7 @@ impl MainView {
                             .child(ui::caption(palette).text_xs().truncate().child(subtitle)),
                     )
             } else {
-                page::media_card(("offline", index), title, subtitle, cover, width, palette)
+                slot.media_card(("offline", index), title, subtitle, cover, width, palette)
             };
             let (menu, actions) = view.cached_controls(entry, media, None, queue.refreshing(), cx);
             let card = actions.attach(card, palette);
@@ -444,7 +444,8 @@ impl MainView {
         let region = Region::new(("offline-preview", cx.entity_id()), cx);
         if compact {
             let grid = CardGrid::fit(width, rail.gap(), 2);
-            let cards = (0..count).filter_map(|index| render(self, index, grid.width, cx));
+            let cards = (0..count)
+                .filter_map(|index| render(self, index, grid.width, &mut region.title(index), cx));
             if region.is_reference() {
                 return section.child(rail.row(cards));
             }
