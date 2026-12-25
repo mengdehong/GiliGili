@@ -251,7 +251,10 @@ setup() {
 }
 
 host_test() {
+    cargo fmt --manifest-path ui/nsh/widgets/Cargo.toml --check
     mobile_cargo fmt --check -p mobile-client -p ui-nsh -p giligili-android -p giligili-tvos -p native-overlay
+    mobile_cargo test --locked -p ui-nsh-widgets --lib
+    mobile_cargo clippy --locked -p ui-nsh-widgets --all-targets --no-deps -- -D warnings
     mobile_cargo test --workspace --locked --no-fail-fast
     mobile_cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
     python3 -m unittest discover -s scripts/mobile/tests

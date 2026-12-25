@@ -39,7 +39,13 @@ fn hosts_share_the_root_model_without_pulling_in_desktop_renderers() {
                 "storage",
             ],
             "native-overlay" => &["app-core", "danmaku-core", "media-core"],
-            "ui-nsh" => &["app-core", "mobile-client", "media-core", "ui-model"],
+            "ui-nsh" => &[
+                "app-core",
+                "mobile-client",
+                "media-core",
+                "ui-model",
+                "ui-nsh-widgets",
+            ],
             _ => panic!("Declare the workspace dependency boundary for {name}"),
         };
         for dependency in package["dependencies"].as_array().unwrap() {
@@ -53,6 +59,7 @@ fn hosts_share_the_root_model_without_pulling_in_desktop_renderers() {
                 assert!(allowed.contains(&dep), "{name} must not depend on {dep}");
                 let expected = match dep {
                     "ui-nsh" => project.join("ui/nsh"),
+                    "ui-nsh-widgets" => project.join("ui/nsh/widgets"),
                     "mobile-client" => root.join("client"),
                     "native-overlay" => root.join("overlay"),
                     _ => project.join("shared").join(dep),
