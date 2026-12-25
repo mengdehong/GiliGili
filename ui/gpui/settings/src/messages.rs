@@ -2,8 +2,8 @@ use app_core::{
     RequestError,
     accounts::{LoginTarget, Purpose},
     messages::{
-        KeywordInputError, MessageAudienceSetting, MessageKeywords, MessagePreference,
-        MessageToggle, MessagesClient,
+        KeywordInputError, MessageAudienceSetting, MessageKeywords, MessagePreference, MessageToggle,
+        MessagesClient,
     },
 };
 use gpui_kit::{

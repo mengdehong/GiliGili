@@ -142,7 +142,10 @@ impl CloudRules {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{num::NonZeroU64, time::{Duration, SystemTime}};
+    use std::{
+        num::NonZeroU64,
+        time::{Duration, SystemTime},
+    };
 
     fn entries(rules: Vec<BlockRule>) -> Vec<app_core::danmaku::AccountRule> {
         rules

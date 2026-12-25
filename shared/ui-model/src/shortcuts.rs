@@ -201,9 +201,12 @@ pub fn keys<'a>(
     let custom = bindings.get(&action);
     let defaults = if custom.is_some() { &[] } else { defaults };
     let custom = custom.and_then(|key| key.as_deref());
-    custom.into_iter().chain(defaults.iter().copied().filter(move |key| {
-        !bindings.values().flatten().any(|custom| same(custom, key))
-    }))
+    custom.into_iter().chain(
+        defaults
+            .iter()
+            .copied()
+            .filter(move |key| !bindings.values().flatten().any(|custom| same(custom, key))),
+    )
 }
 
 pub fn default_player(key: &str) -> Option<Shortcut> {

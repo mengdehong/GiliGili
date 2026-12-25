@@ -252,17 +252,24 @@ mod tests {
 
     #[test]
     fn paused_or_short_clips_do_not_consume_effects_and_a_skip_takes_priority() {
-        let community = [(Category::Sponsor, Action::Skip, 4.), (Category::Jumpscare, Action::Mute, 6.)]
-            .into_iter()
-            .map(|(category, action, end)| CommunitySegment {
-                spec: SegmentSpec::new(category, action, [2., end]).unwrap(),
-                uuid: None,
-                description: None,
-            })
-            .collect();
+        let community = [
+            (Category::Sponsor, Action::Skip, 4.),
+            (Category::Jumpscare, Action::Mute, 6.),
+        ]
+        .into_iter()
+        .map(|(category, action, end)| CommunitySegment {
+            spec: SegmentSpec::new(category, action, [2., end]).unwrap(),
+            uuid: None,
+            description: None,
+        })
+        .collect();
         let clips = Clips { community, ..Default::default() };
         let mut run = SegmentRun::default();
-        let mut prefs = Preferences { enabled: true, min_duration: 5., ..Default::default() };
+        let mut prefs = Preferences {
+            enabled: true,
+            min_duration: 5.,
+            ..Default::default()
+        };
         assert_eq!(run.effect_at(&clips, &prefs, 3., 10., 0, true), Effect::Mute(false));
         prefs.min_duration = 0.;
         assert_eq!(run.effect_at(&clips, &prefs, 3., 10., 0, false), Effect::Mute(false));

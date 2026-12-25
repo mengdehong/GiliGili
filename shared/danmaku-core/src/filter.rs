@@ -106,7 +106,8 @@ impl Filter {
             |row| {
                 allows_style(row, prefs.cloud_level, |kind| prefs.blocked.contains(&kind))
                     && !self.blocks(row.display_text(), row.user_hash)
-                    && !cloud.is_some_and(|rules| rules.matcher.blocks(row.display_text(), row.user_hash))
+                    && !cloud
+                        .is_some_and(|rules| rules.matcher.blocks(row.display_text(), row.user_hash))
             },
             |row, own| Group { row, own, count: 1 },
             |group, _, _| group.count += 1,

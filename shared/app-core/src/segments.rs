@@ -76,7 +76,11 @@ impl Category {
     }
 
     pub fn visible_policy(self, policy: Policy) -> Policy {
-        if self.policies().contains(&policy) { policy } else { Policy::ShowOnly }
+        if self.policies().contains(&policy) {
+            policy
+        } else {
+            Policy::ShowOnly
+        }
     }
 
     pub fn policy_label(self, policy: Policy) -> &'static str {
