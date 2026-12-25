@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, feat/nsh-mobile]
+    branches: [main]
     paths-ignore: &docs
       - '*.md'
       - 'docs/**'
@@ -26,15 +26,12 @@ concurrency:
 
 jobs:
   scope:
-    if: >-
-      github.event.action != 'synchronize' || !github.event.pull_request.draft ||
-      github.head_ref != 'feat/nsh-mobile' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     outputs:
       desktop: ${{ steps.select.outputs.desktop }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: github.event_name == 'push' && github.ref_name == 'feat/nsh-mobile'
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -42,12 +39,21 @@ jobs:
         env:
           SCOPE: ${{ inputs.scope }}
           BEFORE: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           desktop=true
           if [[ "$SCOPE" == mobile ]]; then
             desktop=false
-          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" == feat/nsh-mobile ]] &&
+          elif [[ "$SCOPE" == desktop ]]; then
+            desktop=true
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$BEFORE" != 0000000000000000000000000000000000000000 ]] &&
                git diff --quiet "$BEFORE" "$GITHUB_SHA" -- . \
+                 ':(exclude)apps/android' ':(exclude)apps/mobile' ':(exclude)apps/tvos' \
+                 ':(exclude)ui/nsh' \
+                 ':(exclude)scripts/mobile' ':(exclude)patches/nsh' ':(exclude)assets/brand/mobile'; then
+            desktop=false
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request && -n "$BASE_SHA" ]] &&
+               git diff --quiet "$BASE_SHA" "$GITHUB_SHA" -- . \
                  ':(exclude)apps/android' ':(exclude)apps/mobile' ':(exclude)apps/tvos' \
                  ':(exclude)ui/nsh' \
                  ':(exclude)scripts/mobile' ':(exclude)patches/nsh' ':(exclude)assets/brand/mobile'; then

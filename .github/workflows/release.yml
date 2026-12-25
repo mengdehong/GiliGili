@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: Build target (auto builds mobile on feat/nsh-mobile, desktop elsewhere)
+        description: Build target
         type: choice
-        options: [auto, mobile, android, ios, tvos, desktop, linux, windows, macos, all]
-        default: auto
+        options: [desktop, mobile, android, ios, tvos, linux, windows, macos, all]
+        default: desktop
       android_abi:
         description: Android APK architecture
         type: choice
@@ -20,9 +20,7 @@ permissions:
 jobs:
   android:
     name: Android / ${{ inputs.android_abi }}
-    if: >-
-      inputs.target == 'android' || inputs.target == 'mobile' || inputs.target == 'all' ||
-      (inputs.target == 'auto' && github.ref_name == 'feat/nsh-mobile')
+    if: inputs.target == 'android' || inputs.target == 'mobile' || inputs.target == 'all'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -58,9 +56,7 @@ jobs:
 
   apple:
     name: ${{ matrix.platform }} / arm64 (unsigned)
-    if: >-
-      inputs.target == 'ios' || inputs.target == 'tvos' || inputs.target == 'mobile' || inputs.target == 'all' ||
-      (inputs.target == 'auto' && github.ref_name == 'feat/nsh-mobile')
+    if: inputs.target == 'ios' || inputs.target == 'tvos' || inputs.target == 'mobile' || inputs.target == 'all'
     runs-on: macos-26
     timeout-minutes: 90
     strategy:
@@ -79,9 +75,7 @@ jobs:
       - *upload-installer
 
   linux_rife:
-    if: &linux >-
-      inputs.target == 'linux' || inputs.target == 'desktop' || inputs.target == 'all' ||
-      (inputs.target == 'auto' && github.ref_name != 'feat/nsh-mobile')
+    if: &linux inputs.target == 'linux' || inputs.target == 'desktop' || inputs.target == 'all'
     name: Linux RIFE
     runs-on: ubuntu-24.04
     container: ubuntu:22.04
@@ -359,9 +353,7 @@ jobs:
       - *upload-installer
 
   windows:
-    if: >-
-      inputs.target == 'windows' || inputs.target == 'desktop' || inputs.target == 'all' ||
-      (inputs.target == 'auto' && github.ref_name != 'feat/nsh-mobile')
+    if: inputs.target == 'windows' || inputs.target == 'desktop' || inputs.target == 'all'
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
@@ -460,9 +452,7 @@ jobs:
           if-no-files-found: error
 
   macos:
-    if: >-
-      inputs.target == 'macos' || inputs.target == 'desktop' || inputs.target == 'all' ||
-      (inputs.target == 'auto' && github.ref_name != 'feat/nsh-mobile')
+    if: inputs.target == 'macos' || inputs.target == 'desktop' || inputs.target == 'all'
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
