@@ -131,7 +131,6 @@ use media::{MediaState, ResolvedPlayback};
 use mode::{LayoutChoice, PlaybackKind, PlaybackMode};
 use offline::LocalInfo;
 pub use pgc::{SeasonEvent, SeasonPlayback};
-use screenshot::Screenshot;
 use seek::SeekInput;
 use segments::Segments;
 use startup::{PrefetchedCatalog, fetch_catalog, resolve_catalog, traced};
@@ -506,7 +505,6 @@ pub struct DetailView {
     hint: ui::player::Hint,
     layout: LayoutChoice,
     player_window: PlayerWindow<Self>,
-    screenshot: screenshot::Screenshot,
     cast: cast::Cast,
     paused_while_hidden: bool,
     control_menu: player::menu::ControlMenu<chrome::ControlPanel>,
@@ -820,7 +818,6 @@ impl DetailView {
             hint: ui::player::Hint::default(),
             layout,
             player_window: PlayerWindow::default(),
-            screenshot: screenshot::Screenshot::default(),
             cast: cast::Cast::default(),
             paused_while_hidden: false,
             shortcut_hints: Default::default(),
@@ -1913,7 +1910,6 @@ impl DetailView {
         self.player_sidebar.close();
         self.overlay.reset(cx);
         self.hint.clear();
-        self.clear_screenshot(cx);
         self.close_control_panel();
     }
 
@@ -2455,6 +2451,7 @@ impl DetailView {
             #[cfg(target_os = "macos")]
             video: video.then(|| media_session::VideoMenuControls {
                 screenshot: frame_ready,
+                rotate: true,
                 stats: self.surface == PlaybackSurface::Page && !in_pip && !self.controls_locked(window),
             }),
         }
@@ -3191,7 +3188,6 @@ impl DetailView {
         let foreground = [
             self.interaction_controls(cx),
             self.cast_panel(cx),
-            self.screenshot_overlay(cx),
         ];
         let foreground_clear = foreground.iter().all(Option::is_none);
         let content = card

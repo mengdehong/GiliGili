@@ -7,9 +7,9 @@ use std::{
 use chrono::{NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 
-const MAX_TITLE_CHARS: usize = 16;
+const MAX_TITLE_CHARS: usize = 24;
 const MAX_ID_CHARS: usize = 20;
-const MAX_AUTHOR_CHARS: usize = 10;
+const MAX_AUTHOR_CHARS: usize = 12;
 const MAX_LABEL_CHARS: usize = 24;
 const MAX_STEM_CHARS: usize = 64;
 
@@ -46,6 +46,24 @@ impl ScreenshotFormat {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScreenshotKind {
+    #[default]
+    Video,
+    Bangumi,
+    Live,
+}
+
+impl ScreenshotKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Video => "视频",
+            Self::Bangumi => "番剧",
+            Self::Live => "直播",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ScreenshotPrefs {
@@ -59,12 +77,14 @@ pub struct ScreenshotPrefs {
 impl ScreenshotPrefs {
     pub const QUALITY_RANGE: RangeInclusive<u8> = 60..=100;
     pub const DEFAULT_QUALITY: u8 = 90;
-    pub const DEFAULT_TEMPLATE: &'static str = "{time}_{title}";
-    pub const PLACEHOLDERS: [(&'static str, &'static str); 4] = [
-        ("{time}", "时间"),
+    pub const DEFAULT_TEMPLATE: &'static str = "{title}_{pos}";
+    pub const PLACEHOLDERS: [(&'static str, &'static str); 6] = [
         ("{title}", "标题"),
-        ("{id}", "编号"),
+        ("{author}", "作者"),
         ("{pos}", "进度"),
+        ("{type}", "类型"),
+        ("{id}", "编号"),
+        ("{time}", "时间"),
     ];
 
     pub fn normalize(&mut self) {
@@ -114,9 +134,18 @@ impl Default for ScreenshotPrefs {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ScreenshotContext<'a> {
     pub title: Option<&'a str>,
+    pub author: Option<&'a str>,
     pub id: Option<&'a str>,
     pub position: Option<Duration>,
-    pub live: bool,
+    pub kind: ScreenshotKind,
+}
+
+pub fn now() -> NaiveDateTime {
+    chrono::Local::now().naive_local()
+}
+
+pub fn format_month_folder(time: NaiveDateTime) -> String {
+    time.format("%Y-%m").to_string()
 }
 
 pub fn format_timestamp(time: NaiveDateTime) -> String {
@@ -173,18 +202,24 @@ fn parse_template<'a>(
     context: &ScreenshotContext<'_>,
     time: &str,
 ) -> Vec<Part<'a>> {
+    let has_type_token = template.contains("{type}");
     let title = context
         .title
         .map(|value| sanitize_segment(value, MAX_TITLE_CHARS))
+        .filter(|value| !value.is_empty());
+    let author = context
+        .author
+        .map(|value| sanitize_segment(value, MAX_AUTHOR_CHARS))
         .filter(|value| !value.is_empty());
     let id = context
         .id
         .map(|value| sanitize_segment(value, MAX_ID_CHARS))
         .filter(|value| !value.is_empty());
-    let pos = (!context.live)
-        .then_some(context.position)
-        .flatten()
-        .map(format_position);
+    let kind = context.kind.label().to_owned();
+    let pos = match context.kind {
+        ScreenshotKind::Live => (!has_type_token).then(|| kind.clone()),
+        ScreenshotKind::Video | ScreenshotKind::Bangumi => context.position.map(format_position),
+    };
 
     let mut parts = Vec::new();
     let mut cursor = 0;
@@ -204,6 +239,8 @@ fn parse_template<'a>(
         match token {
             "{time}" => parts.push(Part::Token(Some(time.to_owned()))),
             "{title}" => parts.push(Part::Token(title.clone())),
+            "{author}" => parts.push(Part::Token(author.clone())),
+            "{type}" => parts.push(Part::Token(Some(kind.clone()))),
             "{id}" => parts.push(Part::Token(id.clone())),
             "{pos}" => parts.push(Part::Token(pos.clone())),
             _ => parts.push(Part::Literal(token)),
@@ -342,60 +379,74 @@ pub fn screenshot_preview(prefs: &ScreenshotPrefs) -> String {
         .unwrap_or_default();
     let context = ScreenshotContext {
         title: Some("视频标题"),
+        author: Some("UP主"),
         id: Some("BV1xx411c7mD"),
         position: Some(Duration::from_secs(83)),
-        live: false,
+        kind: ScreenshotKind::Video,
     };
-    screenshot_filename(prefs, &context, sample_time)
+    format!(
+        "{}/{}",
+        format_month_folder(sample_time),
+        screenshot_filename(prefs, &context, sample_time)
+    )
 }
 
-pub fn cover_filename(id: &str, extension: &str) -> String {
-    let id = sanitize_segment(id, MAX_ID_CHARS);
-    if id.is_empty() {
+pub fn cover_filename(title: Option<&str>, id: &str, extension: &str) -> String {
+    let subject = title
+        .map(|value| sanitize_segment(value, MAX_TITLE_CHARS))
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| sanitize_segment(id, MAX_ID_CHARS));
+    if subject.is_empty() {
         format!("封面.{extension}")
     } else {
-        format!("{id}_封面.{extension}")
+        format!("{subject}_封面.{extension}")
     }
 }
 
-pub fn comment_filename(author: &str, id: u64, time: NaiveDateTime) -> String {
-    let stamp = format_timestamp(time);
+pub fn comment_filename(author: &str, id: u64) -> String {
     let author = sanitize_segment(author, MAX_AUTHOR_CHARS);
     if author.is_empty() {
-        format!("{stamp}_评论_{id}.png")
+        format!("评论_{id}.png")
     } else {
-        format!("{stamp}_评论_{author}.png")
+        format!("{author}_评论.png")
     }
 }
 
-pub fn dynamic_filename(author: &str, id: &str, time: NaiveDateTime) -> String {
-    let stamp = format_timestamp(time);
+pub fn dynamic_filename(author: &str, id: &str) -> String {
     let author = sanitize_segment(author, MAX_AUTHOR_CHARS);
     if author.is_empty() {
         let id = sanitize_segment(id, MAX_ID_CHARS);
-        format!("{stamp}_动态_{id}.png")
+        format!("动态_{id}.png")
     } else {
-        format!("{stamp}_动态_{author}.png")
+        format!("{author}_动态.png")
     }
 }
 
-pub fn super_chat_filename(room: u64, author: &str, time: NaiveDateTime) -> String {
-    let stamp = format_timestamp(time);
+pub fn super_chat_filename(author: &str, room: u64) -> String {
     let author = sanitize_segment(author, MAX_AUTHOR_CHARS);
     if author.is_empty() {
-        format!("{stamp}_SC_{room}.png")
+        format!("直播{room}_醒目留言.png")
     } else {
-        format!("{stamp}_SC_{room}_{author}.png")
+        format!("{author}_醒目留言.png")
     }
 }
 
-pub fn subtitle_filename(bvid: &str, label: &str, automatic: bool, extension: &str) -> String {
-    let bvid = sanitize_segment(bvid, MAX_ID_CHARS);
+pub fn subtitle_filename(
+    title: Option<&str>,
+    bvid: &str,
+    label: &str,
+    automatic: bool,
+    extension: &str,
+) -> String {
+    let subject = title
+        .map(|value| sanitize_segment(value, MAX_TITLE_CHARS))
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| sanitize_segment(bvid, MAX_ID_CHARS));
     let label = sanitize_segment(label, MAX_LABEL_CHARS);
     let suffix = if automatic { "_AI" } else { "" };
-    let stem = match (bvid.is_empty(), label.is_empty()) {
-        (false, false) => format!("{bvid}_{label}{suffix}"),
-        (false, true) => format!("{bvid}{suffix}"),
+    let stem = match (subject.is_empty(), label.is_empty()) {
+        (false, false) => format!("{subject}_{label}{suffix}"),
+        (false, true) => format!("{subject}{suffix}"),
         (true, false) => format!("{label}{suffix}"),
         (true, true) => format!("字幕{suffix}"),
     };
@@ -427,39 +478,58 @@ mod tests {
     }
 
     #[test]
-    fn default_screenshot_name_is_time_first_and_compact() {
+    fn default_screenshot_name_is_content_first_with_monthly_folder() {
         let prefs = ScreenshotPrefs::default();
         let vod = ScreenshotContext {
             title: Some("这是一个非常非常非常长而且带非法字符: / 的视频标题示例"),
+            author: Some("某UP主"),
             id: Some("BV1xx411c7mD"),
             position: Some(Duration::from_secs(95)),
-            live: false,
+            kind: ScreenshotKind::Video,
         };
+        assert_eq!(format_month_folder(sample_time()), "2026-12");
         assert_eq!(
             screenshot_filename(&prefs, &vod, sample_time()),
-            "20261226-021530_这是一个非常非常非常长而且带非法.png"
+            "这是一个非常非常非常长而且带非法字符 的视频标题_01-35.png"
         );
+        assert_eq!(screenshot_preview(&prefs), "2026-12/视频标题_01-23.png");
     }
 
     #[test]
-    fn custom_template_collapses_empty_tokens_and_sanitizes_paths() {
+    fn custom_template_supports_type_token_and_live_suffix_without_duplication() {
         let live = ScreenshotContext {
             title: Some("晚间杂谈"),
+            author: Some("某主播"),
             id: Some("直播123456"),
             position: Some(Duration::from_secs(120)),
-            live: true,
+            kind: ScreenshotKind::Live,
+        };
+        let bangumi = ScreenshotContext {
+            title: Some("葬送的芙莉莲"),
+            author: None,
+            id: Some("BV1xx411c7mD"),
+            position: Some(Duration::from_secs(495)),
+            kind: ScreenshotKind::Bangumi,
         };
         assert_eq!(
-            render_screenshot_stem("{time}_{title}_{pos}", &live, sample_time()),
-            "20261226-021530_晚间杂谈"
+            render_screenshot_stem("{title}_{pos}", &live, sample_time()),
+            "晚间杂谈_直播"
         );
         assert_eq!(
-            render_screenshot_stem("../{time}/{id}_{pos}", &live, sample_time()),
-            "20261226-021530直播123456"
+            render_screenshot_stem("{type}_{title}_{pos}", &live, sample_time()),
+            "直播_晚间杂谈"
         );
         assert_eq!(
-            render_screenshot_stem("{pos}", &live, sample_time()),
-            "20261226-021530"
+            render_screenshot_stem("{author}_{title}", &live, sample_time()),
+            "某主播_晚间杂谈"
+        );
+        assert_eq!(
+            render_screenshot_stem("{type}_{title}_{pos}", &bangumi, sample_time()),
+            "番剧_葬送的芙莉莲_08-15"
+        );
+        assert_eq!(
+            render_screenshot_stem("../{time}/{id}_{type}", &live, sample_time()),
+            "20261226-021530直播123456_直播"
         );
     }
 
@@ -477,23 +547,21 @@ mod tests {
     }
 
     #[test]
-    fn export_helpers_keep_names_short_and_consistent() {
-        assert_eq!(cover_filename("BV1xx411c7mD", "png"), "BV1xx411c7mD_封面.png");
+    fn export_helpers_follow_subject_then_qualifier_grammar() {
         assert_eq!(
-            comment_filename("一个很长的评论作者名字超长", 42, sample_time()),
-            "20261226-021530_评论_一个很长的评论作者名.png"
+            cover_filename(Some("黑神话悟空全剧情解析"), "BV1xx411c7mD", "png"),
+            "黑神话悟空全剧情解析_封面.png"
         );
+        assert_eq!(cover_filename(None, "BV1xx411c7mD", "jpg"), "BV1xx411c7mD_封面.jpg");
         assert_eq!(
-            dynamic_filename("某UP主", "998", sample_time()),
-            "20261226-021530_动态_某UP主.png"
+            comment_filename("一个很长的评论作者名字超长", 42),
+            "一个很长的评论作者名字超_评论.png"
         );
+        assert_eq!(dynamic_filename("某UP主", "998"), "某UP主_动态.png");
+        assert_eq!(super_chat_filename("观众A", 12345), "观众A_醒目留言.png");
         assert_eq!(
-            super_chat_filename(12345, "观众A", sample_time()),
-            "20261226-021530_SC_12345_观众A.png"
-        );
-        assert_eq!(
-            subtitle_filename("BV1xx411c7mD", "中文（自动）", true, "srt"),
-            "BV1xx411c7mD_中文（自动）_AI.srt"
+            subtitle_filename(Some("黑神话悟空全剧情解析"), "BV1xx411c7mD", "中文（自动）", true, "srt"),
+            "黑神话悟空全剧情解析_中文（自动）_AI.srt"
         );
     }
 

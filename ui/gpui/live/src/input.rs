@@ -1,10 +1,14 @@
 use ui_kit::ui::player::overlay::PlayerControls;
 use gpui_kit::{Context, ScrollEvent, Window, component::WindowExt};
 
-use ui_core::shortcuts::{Shortcut, ShortcutBindings};
+use ui_core::{
+    export::ScreenshotKind,
+    services::CurrentSettings,
+    shortcuts::{Shortcut, ShortcutBindings},
+};
 use ui_kit::ui::player::{
     danmaku_hint,
-    frame::save_png,
+    frame::{ScreenshotCapture, save_screenshot},
     input::{FullscreenMode, ScrollAction, editing_input, playback_character, scroll_action},
     volume::{STEP, VolumeAction},
 };
@@ -301,28 +305,39 @@ impl LiveView {
         false
     }
 
-    fn take_screenshot(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.screenshot.is_some() {
-            return;
-        }
+    pub(super) fn take_screenshot(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(frame) = self.frame.read(cx).current.clone() else {
             self.player_hint("截图失败，当前画面尚未就绪。", window, cx);
             return;
         };
         let player = self.active().map(|active| active.player.as_ref());
-        let saving = save_png(frame, player, cx.background_executor());
-        self.screenshot = Some(cx.spawn_in(window, async move |view, cx| {
-            let result = saving.await;
-            let _ = view.update_in(cx, |view, window, cx| {
-                view.screenshot = None;
-                match result {
+        let prefs = cx.global::<CurrentSettings>().0.media.screenshot.clone();
+        let author = self
+            .anchor
+            .as_ref()
+            .and_then(|anchor| anchor.profile.as_ref())
+            .map(|profile| profile.name.clone())
+            .filter(|name| !name.trim().is_empty());
+        let capture = ScreenshotCapture {
+            title: Some(self.title()),
+            author,
+            id: Some(format!("直播{}", self.room)),
+            position: None,
+            kind: ScreenshotKind::Live,
+        };
+        let saving = save_screenshot(frame, player, prefs, capture, cx.background_executor());
+        window
+            .spawn(cx, async move |cx| {
+                let result = saving.await;
+                let _ = cx.update(|window, cx| match result {
                     Ok(path) => {
                         window.push_notification(format!("截图已保存到 {}", path.display()), cx);
                     }
-                    Err(error) => window.push_notification(format!("截图失败。{error}"), cx),
-                }
-                cx.notify();
-            });
-        }));
+                    Err(error) => {
+                        window.push_notification(format!("保存截图失败。{error}"), cx);
+                    }
+                });
+            })
+            .detach();
     }
 }

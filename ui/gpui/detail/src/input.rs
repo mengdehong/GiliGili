@@ -18,7 +18,7 @@ use ui_kit::ui::player::{
 };
 
 use super::{
-    DanmakuPreferences, DetailView, FullscreenMode, Playback, Screenshot, chrome::ControlPanel,
+    DanmakuPreferences, DetailView, FullscreenMode, Playback, chrome::ControlPanel,
     fullscreen::HoldTrigger, overlay::ExpandedPlayerMode, timestamp,
 };
 
@@ -879,9 +879,7 @@ impl DetailView {
             cx.notify();
             return true;
         }
-        if matches!(self.screenshot, Screenshot::Preview(_)) {
-            self.clear_screenshot(cx);
-        } else if self.control_menu.active() == Some(super::chrome::ControlPanel::DanmakuStyle) {
+        if self.control_menu.active() == Some(super::chrome::ControlPanel::DanmakuStyle) {
             self.focus_danmaku_input(window, cx);
             return true;
         } else if self.control_menu.active().is_some() {

@@ -368,13 +368,24 @@ impl LiveView {
             });
         let view = cx.weak_entity();
         let detach = self.can_detach();
+        let can_capture = self.frame.read(cx).current.is_some();
         if self.audio_only || self.controls_locked {
             return stage.into_any_element();
         }
         stage
             .context_menu(move |menu, _, _| {
+                let screenshot = view.clone();
                 let view = view.clone();
                 menu.item(
+                    PopupMenuItem::new("截取当前画面")
+                        .icon(Icon::empty().path("iconoir/camera.svg"))
+                        .disabled(!can_capture)
+                        .on_click(move |_, window, cx| {
+                            let _ = screenshot.update(cx, |view, cx| view.take_screenshot(window, cx));
+                        }),
+                )
+                .separator()
+                .item(
                     PopupMenuItem::new("在独立窗口播放")
                         .icon(IconName::ExternalLink)
                         .disabled(!detach)
@@ -777,6 +788,14 @@ impl LiveView {
 
     fn live_tools(&self, fullscreen: bool, palette: Palette, cx: &Context<Self>) -> Div {
         let active = self.active().is_some();
+        let can_capture = !self.audio_only && self.frame.read(cx).current.is_some();
+        let show_screenshot = !fullscreen
+            || cx
+                .global::<ui_core::services::LocalHistory>()
+                .store()
+                .ok()
+                .and_then(|store| store.player_options().ok())
+                .is_none_or(|options| options.show_screenshot);
         let tools = div()
             .flex()
             .flex_col()
@@ -791,6 +810,17 @@ impl LiveView {
                             })),
                     )
                     .child(self.tool_page(ToolPage::Picture, "resize-corner", "画面比例", palette, cx))
+            })
+            .when(!self.audio_only && show_screenshot, |tools| {
+                tools.child(
+                    player::menu_row(Button::new("live-screenshot").label("截取当前画面"), "camera")
+                        .children(player::menu_shortcut(Shortcut::Screenshot, cx))
+                        .disabled(!can_capture)
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.dismiss_control_menu(window, cx);
+                            view.take_screenshot(window, cx);
+                        })),
+                )
             })
             .when(!self.audio_only, |tools| {
                 tools.child(

@@ -65,7 +65,7 @@ impl DetailView {
                     }
                 },
             )))
-            .item(row("截取当前帧", "camera", can_capture, DetailView::take_screenshot))
+            .item(row("截取当前画面", "camera", can_capture, DetailView::take_screenshot))
             .separator()
             .item(row("顺时针旋转 90°", "rotate-cw", video, |view, _, cx| view.rotate_clockwise(cx)))
             .item(row("单集循环", "repeat", active, |view, _, cx| view.toggle_repeat(cx)).checked(repeat))
@@ -389,7 +389,7 @@ impl DetailView {
             .when(video && (!fullscreen || self.options.show_screenshot), |panel| {
                 panel.child(row(
                     self.screenshot_button(cx)
-                        .label("截取当前帧")
+                        .label("截取当前画面")
                         .disabled(status.is_none()),
                     "camera",
                     Some(Shortcut::Screenshot),

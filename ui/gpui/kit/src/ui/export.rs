@@ -17,18 +17,6 @@ pub enum ExportKind {
     Subtitle,
 }
 
-impl ExportKind {
-    fn folder_name(self) -> &'static str {
-        match self {
-            Self::Screenshot => "截图",
-            Self::Cover => "封面",
-            Self::Card => "导出",
-            Self::Gallery => "图集",
-            Self::Subtitle => "字幕",
-        }
-    }
-}
-
 pub fn default_directory(kind: ExportKind) -> Result<PathBuf, String> {
     let base = match kind {
         ExportKind::Subtitle => dirs::download_dir()
@@ -38,7 +26,7 @@ pub fn default_directory(kind: ExportKind) -> Result<PathBuf, String> {
             .or_else(|| dirs::home_dir().map(|home| home.join("Pictures")))
             .ok_or("找不到图片目录。")?,
     };
-    Ok(base.join("GiliGili").join(kind.folder_name()))
+    Ok(base.join("GiliGili"))
 }
 
 pub fn screenshot_directory(custom: Option<&Path>) -> Result<PathBuf, String> {
@@ -57,10 +45,11 @@ pub fn prepare_directory(path: &Path) -> Result<PathBuf, String> {
 }
 
 pub fn prompt_directory(kind: ExportKind) -> PathBuf {
-    if let Ok(directory) = default_directory(kind)
-        && fs::create_dir_all(&directory).is_ok()
-    {
-        return directory;
+    if let Ok(root) = default_directory(kind) {
+        let directory = root.join(ui_core::export::format_month_folder(ui_core::export::now()));
+        if fs::create_dir_all(&directory).is_ok() {
+            return directory;
+        }
     }
     match kind {
         ExportKind::Subtitle => dirs::download_dir(),

@@ -18,8 +18,8 @@ use media_output::{BgraImage, Command, Frame, OutputGate, Player, SharedFrame};
 use smallvec::smallvec;
 use ui_core::{
     export::{
-        ScreenshotContext, ScreenshotFormat, ScreenshotPrefs, render_screenshot_stem,
-        unique_path_candidate,
+        ScreenshotContext, ScreenshotFormat, ScreenshotKind, ScreenshotPrefs, format_month_folder,
+        render_screenshot_stem, unique_path_candidate,
     },
     playback::FrameOutput,
 };
@@ -463,18 +463,20 @@ pub fn render_frame(
 #[derive(Clone, Debug, Default)]
 pub struct ScreenshotCapture {
     pub title: Option<String>,
+    pub author: Option<String>,
     pub id: Option<String>,
     pub position: Option<Duration>,
-    pub live: bool,
+    pub kind: ScreenshotKind,
 }
 
 impl ScreenshotCapture {
     fn as_context(&self) -> ScreenshotContext<'_> {
         ScreenshotContext {
             title: self.title.as_deref(),
+            author: self.author.as_deref(),
             id: self.id.as_deref(),
             position: self.position,
-            live: self.live,
+            kind: self.kind,
         }
     }
 }
@@ -498,27 +500,28 @@ fn write_screenshot(
     capture: &ScreenshotCapture,
     now: chrono::NaiveDateTime,
 ) -> Result<PathBuf, String> {
-    let directory = export::screenshot_directory(prefs.directory.as_deref())?;
-    write_screenshot_in(&directory, image, prefs, capture, now)
+    let root = export::screenshot_directory(prefs.directory.as_deref())?;
+    write_screenshot_in(&root, image, prefs, capture, now)
 }
 
 fn write_screenshot_in(
-    directory: &Path,
+    root: &Path,
     image: BgraImage,
     prefs: &ScreenshotPrefs,
     capture: &ScreenshotCapture,
     now: chrono::NaiveDateTime,
 ) -> Result<PathBuf, String> {
-    if directory.exists() && !directory.is_dir() {
+    if root.exists() && !root.is_dir() {
         return Err("截图保存路径不是文件夹。".into());
     }
-    fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    let directory = root.join(format_month_folder(now));
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     let stem = render_screenshot_stem(prefs.effective_template(), &capture.as_context(), now);
     let extension = prefs.format.extension();
-    let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
-    encode_screenshot(image.into_rgba(), prefs.format, prefs.quality, file.as_file_mut())?;
+    let mut file = tempfile::NamedTempFile::new_in(&directory).map_err(|error| error.to_string())?;
+    encode_screenshot(image, prefs.format, prefs.quality, file.as_file_mut())?;
     for index in 0..1000_u32 {
-        let path = unique_path_candidate(directory, &stem, extension, index);
+        let path = unique_path_candidate(&directory, &stem, extension, index);
         match file.persist_noclobber(&path) {
             Ok(_) => return Ok(path),
             Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
@@ -530,53 +533,102 @@ fn write_screenshot_in(
     Err("无法生成不重复的截图文件名。".into())
 }
 
+fn bgra_to_rgb(bgra: &[u8]) -> Vec<u8> {
+    let (chunks, _) = bgra.as_chunks::<4>();
+    let mut rgb = Vec::with_capacity(chunks.len() * 3);
+    for &[b, g, r, _] in chunks {
+        rgb.extend_from_slice(&[r, g, b]);
+    }
+    rgb
+}
+
 fn encode_screenshot(
-    rgba: image::RgbaImage,
+    image: BgraImage,
     format: ScreenshotFormat,
     quality: u8,
     writer: &mut fs::File,
 ) -> Result<(), String> {
+    use image::{
+        ExtendedColorType, ImageEncoder,
+        codecs::{
+            jpeg::JpegEncoder,
+            png::{CompressionType, FilterType, PngEncoder},
+        },
+    };
+    let bgra = image.into_bgra();
+    let (width, height) = bgra.dimensions();
     match format {
-        ScreenshotFormat::Png => rgba
-            .write_to(writer, image::ImageFormat::Png)
-            .map_err(|error| error.to_string()),
-        ScreenshotFormat::Jpeg => {
-            let rgb = image::DynamicImage::ImageRgba8(rgba).into_rgb8();
-            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(writer, quality);
-            encoder
-                .encode_image(&rgb)
-                .map_err(|error| error.to_string())
+        ScreenshotFormat::Png => {
+            let rgb = bgra_to_rgb(bgra.as_raw());
+            let mut buffered = io::BufWriter::with_capacity(256 * 1024, writer);
+            PngEncoder::new_with_quality(&mut buffered, CompressionType::Fast, FilterType::Sub)
+                .write_image(&rgb, width, height, ExtendedColorType::Rgb8)
+                .map_err(|error| error.to_string())?;
+            buffered.flush().map_err(|error| error.to_string())
         }
-        ScreenshotFormat::Webp => encode_webp(&rgba, quality, writer),
+        ScreenshotFormat::Jpeg => {
+            let rgb = bgra_to_rgb(bgra.as_raw());
+            let mut buffered = io::BufWriter::with_capacity(256 * 1024, writer);
+            JpegEncoder::new_with_quality(&mut buffered, quality)
+                .encode(&rgb, width, height, ExtendedColorType::Rgb8)
+                .map_err(|error| error.to_string())?;
+            buffered.flush().map_err(|error| error.to_string())
+        }
+        ScreenshotFormat::Webp => encode_webp(&bgra, quality, writer),
     }
 }
 
-fn encode_webp(rgba: &image::RgbaImage, quality: u8, writer: &mut fs::File) -> Result<(), String> {
-    use libwebp_sys::{WebPEncodeRGBA, WebPFree};
-    let width = i32::try_from(rgba.width()).map_err(|_| "截图尺寸超出 WebP 编码范围。")?;
-    let height = i32::try_from(rgba.height()).map_err(|_| "截图尺寸超出 WebP 编码范围。")?;
-    let stride = width.checked_mul(4).ok_or("截图尺寸超出 WebP 编码范围。")?;
-    let mut output: *mut u8 = std::ptr::null_mut();
-    let size = unsafe {
-        WebPEncodeRGBA(
-            rgba.as_raw().as_ptr(),
-            width,
-            height,
-            stride,
-            f32::from(quality),
-            &mut output,
-        )
+struct PictureGuard(libwebp_sys::WebPPicture);
+
+impl Drop for PictureGuard {
+    fn drop(&mut self) {
+        unsafe { libwebp_sys::WebPPictureFree(&mut self.0) };
+    }
+}
+
+struct WriterGuard(libwebp_sys::WebPMemoryWriter);
+
+impl Drop for WriterGuard {
+    fn drop(&mut self) {
+        unsafe { libwebp_sys::WebPMemoryWriterClear(&mut self.0) };
+    }
+}
+
+fn encode_webp(bgra: &image::RgbaImage, quality: u8, writer: &mut fs::File) -> Result<(), String> {
+    use libwebp_sys::{
+        WebPConfig, WebPEncode, WebPMemoryWrite, WebPMemoryWriter, WebPMemoryWriterInit,
+        WebPPicture, WebPPictureImportBGRX, WebPPreset,
     };
-    if size == 0 || output.is_null() {
+    let width = i32::try_from(bgra.width()).map_err(|_| "截图尺寸超出 WebP 编码范围。")?;
+    let height = i32::try_from(bgra.height()).map_err(|_| "截图尺寸超出 WebP 编码范围。")?;
+    let stride = width.checked_mul(4).ok_or("截图尺寸超出 WebP 编码范围。")?;
+    let mut config = WebPConfig::new_with_preset(WebPPreset::WEBP_PRESET_DEFAULT, f32::from(quality))
+        .map_err(|()| "无法初始化 WebP 编码配置。")?;
+    config.method = 2;
+    config.thread_level = 1;
+    let mut picture = PictureGuard(WebPPicture::new().map_err(|()| "无法初始化 WebP 图像。")?);
+    picture.0.width = width;
+    picture.0.height = height;
+    picture.0.use_argb = 0;
+    let imported = unsafe { WebPPictureImportBGRX(&mut picture.0, bgra.as_raw().as_ptr(), stride) };
+    if imported == 0 {
+        return Err("WebP 图像导入失败。".into());
+    }
+    let mut memory = WriterGuard(WebPMemoryWriter {
+        mem: std::ptr::null_mut(),
+        size: 0,
+        max_size: 0,
+        pad: [0; 1],
+    });
+    unsafe { WebPMemoryWriterInit(&mut memory.0) };
+    picture.0.writer = Some(WebPMemoryWrite);
+    picture.0.custom_ptr = (&mut memory.0 as *mut WebPMemoryWriter).cast();
+    let encoded = unsafe { WebPEncode(&config, &mut picture.0) };
+    if encoded == 0 || memory.0.mem.is_null() || memory.0.size == 0 {
         return Err("WebP 编码失败。".into());
     }
-    let write_result = unsafe {
-        let bytes = std::slice::from_raw_parts(output, size);
-        let result = writer.write_all(bytes).map_err(|error| error.to_string());
-        WebPFree(output.cast());
-        result
-    };
-    write_result
+    let bytes = unsafe { std::slice::from_raw_parts(memory.0.mem, memory.0.size) };
+    writer.write_all(bytes).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -719,5 +771,51 @@ mod tests {
             player.intervals.take(),
             [Some(Duration::from_secs(1) / 60), Some(interval), None]
         );
+    }
+
+    #[test]
+    fn screenshots_encode_png_jpeg_webp_in_monthly_folder_with_accurate_channels() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 26)
+            .unwrap()
+            .and_hms_opt(2, 15, 30)
+            .unwrap();
+        let capture = ScreenshotCapture {
+            title: Some("测试画面".into()),
+            author: Some("测试作者".into()),
+            id: Some("BV1xx411c7mD".into()),
+            position: Some(Duration::from_secs(83)),
+            kind: ScreenshotKind::Video,
+        };
+        let make_frame = || {
+            let mut img = image::RgbaImage::new(16, 12);
+            for pixel in img.pixels_mut() {
+                *pixel = image::Rgba([40, 120, 220, 255]);
+            }
+            BgraImage::from_bgra(img)
+        };
+        for format in ScreenshotFormat::ALL {
+            let prefs = ScreenshotPrefs {
+                directory: Some(dir.path().to_path_buf()),
+                format,
+                quality: 90,
+                template: "{title}_{pos}".into(),
+            };
+            let first = write_screenshot_in(dir.path(), make_frame(), &prefs, &capture, now).unwrap();
+            let second = write_screenshot_in(dir.path(), make_frame(), &prefs, &capture, now).unwrap();
+            assert_eq!(first.parent().unwrap().file_name().unwrap(), "2026-12");
+            assert_eq!(
+                first.file_name().unwrap(),
+                format!("测试画面_01-23.{}", format.extension()).as_str()
+            );
+            assert_eq!(
+                second.file_name().unwrap(),
+                format!("测试画面_01-23_2.{}", format.extension()).as_str()
+            );
+            let decoded = image::open(&first).unwrap().to_rgb8();
+            assert_eq!(decoded.dimensions(), (16, 12));
+            let sample = decoded.get_pixel(8, 6).0;
+            assert!(sample[0] > 180 && sample[2] < 80, "expected red-dominant RGB from BGRA, got {sample:?}");
+        }
     }
 }
