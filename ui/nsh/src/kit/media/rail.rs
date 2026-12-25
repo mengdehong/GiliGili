@@ -57,11 +57,7 @@ impl MediaRail {
         items: impl IntoIterator<Item = View>,
     ) -> Scroll {
         let large = self.large();
-        scroll()
-            .horizontal()
-            .element_ref(&self.scroller)
-            .scrollbar(false)
-            .w_full()
+        ui_nsh_widgets::MediaRail::scroll(&self.scroller, initial, track, drag)
             .on_layout(move |bounds: &Bounds<Points>| self.width.set(bounds.size.width.0))
             .h(move || {
                 let scale = TypeScale::for_distance(self.ctx.get().distance);
@@ -73,15 +69,12 @@ impl MediaRail {
                     })
             })
             .test_id(id)
-            .content_offset(point(px(initial.max(0.)), px(0.)))
-            .on_scroll(move |e: &ScrollEvent| track(e.offset.x.0.max(0.)))
-            .on_scroll_drag_start(move |_: &Point<Points>| drag())
             .child(
-                view()
-                    .flex_row()
-                    .gap(px(self.gap()))
-                    .px(px(if large { 0. } else { 12. }))
-                    .children(items),
+                ui_nsh_widgets::MediaRail::strip(self.gap(), items).px(px(if large {
+                    0.
+                } else {
+                    12.
+                })),
             )
     }
     pub fn item(
@@ -159,6 +152,7 @@ impl MediaRail {
             .w(move || px(self.item_width()));
         let base = if let Some(open) = more {
             base.on_long_press(open)
+                .on_context_menu(move |_: &ContextMenuEvent| open())
         } else {
             base
         };

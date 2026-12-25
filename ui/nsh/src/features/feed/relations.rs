@@ -98,26 +98,14 @@ impl Follows {
     }
 
     pub(super) fn button(self, b: Browser, uid: NonZeroU64) -> View {
-        use crate::kit::controls::{ButtonVariant, button};
         let following = move || self.values.with(|values| values.contains(&uid));
         view().flex_none().child(when(
             move || b.main_uid() != Some(uid) && b.shell.secure_storage,
             move || {
-                button(
+                ui_nsh_widgets::UserCard::follow_button(
                     b.shell.ui_ctx,
-                    None,
-                    move || {
-                        if self.busy.get() == Some(uid) {
-                            "处理中"
-                        } else if following() {
-                            "已关注"
-                        } else {
-                            "＋ 关注"
-                        }
-                    },
-                    ButtonVariant::Ghost,
-                    || false,
-                    move || !following(),
+                    following,
+                    move || self.busy.get() == Some(uid),
                     move || self.busy.get().is_none(),
                     move || {
                         b.shell.note_touch_input();

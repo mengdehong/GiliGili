@@ -56,6 +56,7 @@ impl Model {
 
 #[component]
 pub(super) fn Media() -> impl IntoElement {
+    crate::ui::browse::nsh_host::provide_desktop_theme();
     let Some(model) = engine_context::<Model>() else {
         return view();
     };
@@ -103,11 +104,12 @@ fn layout(frame: &Frame) -> View {
                 }))
         }
         Layout::Rail { left, width, height, gap, count } => {
-            let row = root
-                .flex_row()
-                .pl(px(*left))
-                .gap(px(*gap))
-                .children((0..*count).map(|index| card(index, *height, titles).w(px(*width))));
+            let row = ui_nsh_widgets::MediaRail::strip(
+                *gap,
+                (0..*count).map(|index| card(index, *height, titles).w(px(*width))),
+            )
+            .w_full()
+            .pl(px(*left));
             if let Some(height) = height {
                 row.h(px(*height))
             } else {

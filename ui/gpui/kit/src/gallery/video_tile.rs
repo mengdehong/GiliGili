@@ -11,81 +11,80 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rgb, rgba,
+    px, rgb,
 };
 
 use super::CardMenu;
-use crate::ui::{self, Palette};
+use crate::ui::{self, Palette, browse::nsh_host};
 
 use ui_core::{design, format::published_label};
 
-#[derive(Clone)]
-pub struct GridItem<T> {
-    pub card: T,
-    #[cfg(feature = "nsh")]
-    pub tile: Option<std::sync::Arc<ui::nsh::GridCard>>,
+#[derive(PartialEq)]
+struct Artwork {
+    height: f32,
+    scale: f32,
+    opacity: f32,
+    duration: Option<String>,
 }
 
-impl<T> std::ops::Deref for GridItem<T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        &self.card
+impl Artwork {
+    fn render(&self) -> nsh_core::element::View {
+        use nsh_core::prelude::*;
+        use ui_nsh_widgets::VideoCard;
+        let scale = self.scale;
+        VideoCard::cover(nsh_host::slot(0).size_full(), design::COVER_RADIUS)
+            .w_full()
+            .h(px(self.height))
+            .children(self.duration.as_ref().map(|label| {
+                VideoCard::duration(
+                    label.clone(),
+                    move || scale,
+                    nsh_core::color::rgba(design::COVER_TIME),
+                    rgb(design::player::INK),
+                )
+                .opacity(self.opacity)
+            }))
     }
+}
+
+#[derive(PartialEq)]
+struct Face {
+    cover: Artwork,
+    gap: f32,
+    title: f32,
+    metadata: Option<f32>,
+    label: String,
+}
+
+impl nsh_host::Widget for Face {
+    fn render(&self) -> nsh_core::element::View {
+        use nsh_core::prelude::*;
+        let cover = self.cover.render().flex_none();
+        let labels = view()
+            .w_full()
+            .mt(px(self.gap))
+            .child(nsh_host::slot(1).w_full().h(px(self.title)))
+            .children(self.metadata.map(|h| nsh_host::slot(2).w_full().h(px(h))));
+        ui_nsh_widgets::VideoCard::content(self.label.clone(), cover, labels)
+    }
+}
+
+pub struct GridItem<T> {
+    pub card: T,
+    duration: Option<Duration>,
+    opacity: f32,
 }
 
 impl<T> GridItem<T> {
     pub fn plain(card: T) -> Self {
-        Self {
-            card,
-            #[cfg(feature = "nsh")]
-            tile: None,
+        Self { card, duration: None, opacity: 1. }
+    }
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> GridItem<U> {
+        GridItem {
+            card: f(self.card),
+            duration: self.duration,
+            opacity: self.opacity,
         }
-    }
-
-    pub fn rail(cards: Vec<T>, _labels: impl Fn(&T) -> (String, String)) -> Vec<Self> {
-        #[cfg(feature = "nsh")]
-        let mut tiles = ui::nsh::media_rail(cards.iter().map(_labels)).into_iter().flatten();
-        cards
-            .into_iter()
-            .map(|card| Self {
-                #[cfg(feature = "nsh")]
-                tile: tiles.next().map(std::sync::Arc::new),
-                card,
-            })
-            .collect()
-    }
-
-    pub fn prepare(cards: Vec<T>, _labels: impl Fn(&T) -> Option<(&str, &str)>) -> Vec<Self> {
-        #[cfg(feature = "nsh")]
-        let mut tiles = ui::nsh::video_grid(cards.iter().filter_map(&_labels))
-            .into_iter()
-            .flatten();
-        cards
-            .into_iter()
-            .map(|card| Self {
-                #[cfg(feature = "nsh")]
-                tile: _labels(&card).and_then(|_| tiles.next()).map(std::sync::Arc::new),
-                card,
-            })
-            .collect()
-    }
-
-    #[cfg(feature = "playback-test")]
-    pub fn mounted(&self, _cx: &gpui_kit::App) -> bool {
-        #[cfg(feature = "nsh")]
-        return self.grid_card(_cx).is_some();
-        #[cfg(not(feature = "nsh"))]
-        false
-    }
-
-    #[cfg(feature = "nsh")]
-    pub fn grid_card(&self, _cx: &gpui_kit::App) -> Option<&ui::nsh::GridCard> {
-        #[cfg(feature = "playback-test")]
-        if super::probe::reference(_cx) {
-            return None;
-        }
-        self.tile.as_deref()
     }
 }
 
@@ -116,20 +115,6 @@ impl VideoTile {
 
     pub fn feed(width: f32, scale: f32, window: &Window) -> Self {
         Self::feed_metrics(width, scale, |value| window.pixel_snap(px(value)))
-    }
-
-    #[cfg(feature = "nsh")]
-    pub fn with_grid_style(mut self, tile: &ui::nsh::GridCard, scale: f32, window: &Window) -> Self {
-        let (_, title_scale) = Self::feed_scales(self.width, scale);
-        self.title_margin = window.pixel_snap(px(tile.title_gap * self.scale));
-        self.title_size = px(tile.title.size * title_scale);
-        self.title_line = window.pixel_snap(px(tile.title.line_height * title_scale));
-        self.title_weight = FontWeight(f32::from(tile.title.weight));
-        self.title_lines = tile.title.max_lines;
-        self.metadata_height = window.pixel_snap(px(tile.metadata_height * self.scale));
-        self.owner_size = px(tile.owner.size * self.scale);
-        self.owner_weight = FontWeight(f32::from(tile.owner.weight));
-        self
     }
 
     pub(crate) fn feed_scales(width: f32, scale: f32) -> (f32, f32) {
@@ -183,7 +168,7 @@ impl VideoTile {
         image: Option<&str>,
         preview: Option<AnyElement>,
         duration: Option<Duration>,
-    ) -> Div {
+    ) -> GridItem<Div> {
         self.cover_content(
             ui::reveal::CoverTile {
                 image: ui::feed_cover(image),
@@ -199,9 +184,8 @@ impl VideoTile {
         cover: ui::reveal::CoverTile,
         preview: Option<AnyElement>,
         duration: Option<Duration>,
-    ) -> Div {
-        let scale = self.scale;
-        div()
+    ) -> GridItem<Div> {
+        let art = div()
             .relative()
             .w_full()
             .h(self.cover_height)
@@ -209,23 +193,8 @@ impl VideoTile {
             .overflow_hidden()
             .child(cover.image)
             .children(preview.map(|frame| div().absolute().inset_0().child(frame)))
-            .child(ui::CoverOutline(ui::COVER_RADIUS))
-            .children(duration.map(|time| {
-                div()
-                    .absolute()
-                    .opacity(cover.visual.opacity)
-                    .bottom(px(6. * scale))
-                    .right(px(6. * scale))
-                    .max_w_full()
-                    .truncate()
-                    .px(px(4. * scale))
-                    .rounded(px(4.))
-                    .text_size(px(11. * scale))
-                    .line_height(px(14. * scale))
-                    .bg(rgba(ui::theme::COVER_TIME))
-                    .text_color(rgb(ui::theme::player::INK))
-                    .child(ui::page::duration_label(time))
-            }))
+            .child(ui::CoverOutline(ui::COVER_RADIUS));
+        GridItem { card: art, duration, opacity: cover.visual.opacity }
     }
 
     pub fn card(
@@ -233,8 +202,8 @@ impl VideoTile {
         card: Stateful<Div>,
         palette: Palette,
         background: Div,
-        cover: Div,
-        title: impl IntoElement,
+        cover: GridItem<Div>,
+        (summary, title): (&str, impl IntoElement),
         metadata: Div,
     ) -> Stateful<Div> {
         card.group(super::CardOverlay::GROUP)
@@ -242,10 +211,58 @@ impl VideoTile {
             .w_full()
             .min_w_0()
             .child(background)
-            .child(cover)
             .text_color(rgb(palette.panel_ink()))
-            .child(self.title_block(self.title_line * self.title_lines as f32).child(title))
-            .child(metadata)
+            .child(self.face(
+                cover,
+                summary,
+                title,
+                self.title_line * self.title_lines as f32,
+                palette,
+                1.,
+                Some(metadata),
+            ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn face(
+        self,
+        cover: GridItem<impl IntoElement>,
+        title: &str,
+        label: impl IntoElement,
+        height: Pixels,
+        palette: Palette,
+        opacity: f32,
+        metadata: Option<Div>,
+    ) -> Div {
+        let has_meta = metadata.is_some();
+        let model = Face {
+            cover: Artwork {
+                height: self.cover_height.into(),
+                scale: self.scale,
+                opacity: cover.opacity,
+                duration: cover.duration.map(ui::page::duration_label),
+            },
+            gap: self.title_margin.into(),
+            title: height.into(),
+            metadata: has_meta.then_some(self.metadata_height.into()),
+            label: title.to_owned(),
+        };
+        let title = self
+            .title_block(height)
+            .text_color(rgb(palette.panel_ink()))
+            .when(!has_meta, |t| {
+                t.whitespace_normal()
+                    .opacity(opacity)
+                    .group_hover("play-card", move |title| title.text_color(rgb(palette.panel_accent())))
+            })
+            .child(label);
+        let mut slots = vec![cover.card.into_any_element(), title.into_any_element()];
+        slots.extend(metadata.map(IntoElement::into_any_element));
+        div()
+            .w_full()
+            .min_w_0()
+            .when(!has_meta, |face| face.group("play-card"))
+            .child(nsh_host::Surface { id: "video-face".into(), model, palette, slots })
     }
 
     pub fn play_button(
@@ -257,12 +274,19 @@ impl VideoTile {
         opacity: f32,
     ) -> Button {
         let title = title.into();
-        self.play_button_with_title(cover, &title, title.clone(), height, palette, opacity)
+        self.play_button_with_title(
+            GridItem::plain(cover),
+            &title,
+            title.clone(),
+            height,
+            palette,
+            opacity,
+        )
     }
 
     pub fn play_button_with_title(
         self,
-        cover: impl IntoElement,
+        cover: GridItem<impl IntoElement>,
         title: &str,
         label: impl IntoElement,
         height: Pixels,
@@ -276,26 +300,17 @@ impl VideoTile {
             .h_auto()
             .cursor_pointer()
             .accessibility_label(format!("播放 {title}"))
-            .child(
-                div().group("play-card").w_full().min_w_0().child(cover).child(
-                    self.title_container(height, palette)
-                        .whitespace_normal()
-                        .opacity(opacity)
-                        .group_hover("play-card", move |title| {
-                            title.text_color(rgb(palette.panel_accent()))
-                        })
-                        .child(label),
-                ),
-            )
+            .child(self.face(cover, title, label, height, palette, opacity, None))
     }
 
     pub fn title_container(self, height: Pixels, palette: Palette) -> Div {
-        self.title_block(height).text_color(rgb(palette.panel_ink()))
+        self.title_block(height)
+            .mt(self.title_margin)
+            .text_color(rgb(palette.panel_ink()))
     }
 
     fn title_block(self, height: Pixels) -> Div {
         div()
-            .mt(self.title_margin)
             .w_full()
             .h(height)
             .overflow_hidden()
@@ -392,6 +407,42 @@ mod tests {
     use chrono::{TimeDelta, TimeZone};
 
     use super::*;
+
+    #[test]
+    fn native_art_stays_visible_behind_the_duration() {
+        use gpui_kit::{TestAppContext, TestDispatcher, Context};
+        struct Card;
+        impl Render for Card {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let tile = VideoTile::new(320., 1., window);
+                let cover = GridItem {
+                    card: div().size_full().bg(rgb(0x12ab34)),
+                    duration: Some(Duration::from_secs(30)),
+                    opacity: 1.,
+                };
+                div().w(px(320.)).child(tile.play_button_with_title(
+                    cover,
+                    "视频",
+                    "视频",
+                    tile.title_line,
+                    Palette::DARK,
+                    1.,
+                ))
+            }
+        }
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|_, _| Card);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let art: gpui::Background = rgb(0x12ab34).into();
+            let mut quads = window.painted_quads().into_iter();
+            let cover = quads.find(|q| q.background == art).unwrap();
+            assert!(!quads.any(|q| q.bounds == cover.bounds
+                && q.background.as_solid().is_some_and(|color| color.a == 1.)));
+        });
+    }
 
     #[test]
     fn feed_titles_and_metadata_grow_more_slowly_than_covers() {

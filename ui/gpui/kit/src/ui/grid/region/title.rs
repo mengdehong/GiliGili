@@ -170,6 +170,10 @@ pub struct TileTitle {
 }
 
 impl TileTitle {
+    pub(crate) fn projected(&self) -> bool {
+        self.labels.is_some()
+    }
+
     pub fn highlight(&mut self, ranges: Vec<Range<usize>>, accent: u32) -> &mut Self {
         self.highlights = ranges;
         self.accent = accent;

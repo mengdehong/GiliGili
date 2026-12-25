@@ -7,26 +7,32 @@ pub mod status;
 pub mod tabs;
 pub mod tokens;
 
+mod card;
 mod finished;
+mod media_rail;
+mod poster;
 mod related;
 mod related_meta;
 mod related_panel;
 mod related_status;
 mod tile;
+mod user_card;
+mod video_row;
 
-#[cfg(any(feature = "inline", test))]
-pub mod inline;
-
+pub use card::VideoCard;
 pub use finished::{FinishedMetrics, FinishedPanel};
+pub use media_rail::MediaRail;
+pub use poster::PosterCard;
 pub use related::RelatedStyle;
 pub use related_meta::RelatedMeta;
 pub use related_panel::{RelatedCard, RelatedPanel};
 pub use related_status::RelatedStatus;
 pub use status::notice_panel;
 pub use tile::{
-    GridStyle, RailStyle, TitleMetrics, tile_caption, tile_metadata, tile_owner, tile_title,
-    video_tile,
+    RailStyle, TitleMetrics, tile_caption, tile_metadata, tile_owner, tile_title, video_tile,
 };
+pub use user_card::UserCard;
+pub use video_row::VideoRow;
 
 #[cfg(test)]
 mod related_meta_tests;
@@ -37,3 +43,6 @@ mod related_tests;
 
 #[cfg(test)]
 mod kit_tests;
+
+#[cfg(test)]
+mod card_tests;

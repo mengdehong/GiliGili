@@ -615,20 +615,22 @@ impl MainView {
                 preview.map(IntoElement::into_any_element),
                 card.duration.map(Duration::from_secs),
             )
-            .children(cover_badge.map(|label| {
-                div()
-                    .absolute()
-                    .opacity(visual.opacity)
-                    .top(px(6. * scale))
-                    .left(px(6. * scale))
-                    .child(
-                        ui::badge(palette, label.to_owned(), None, false)
-                            .text_size(px(11. * scale))
-                            .line_height(px(16. * scale))
-                            .min_h(px(18. * scale))
-                            .px(px(4. * scale)),
-                    )
-            }));
+            .map(|cover| {
+                cover.children(cover_badge.map(|label| {
+                    div()
+                        .absolute()
+                        .opacity(visual.opacity)
+                        .top(px(6. * scale))
+                        .left(px(6. * scale))
+                        .child(
+                            ui::badge(palette, label.to_owned(), None, false)
+                                .text_size(px(11. * scale))
+                                .line_height(px(16. * scale))
+                                .min_h(px(18. * scale))
+                                .px(px(4. * scale)),
+                        )
+                }))
+            });
         let id = match &card.target {
             CardTarget::Video(VideoId::Av(id)) => gpui_kit::ElementId::from(("feed-card-av", id.get())),
             CardTarget::Video(VideoId::Bv(id)) => format!("feed-card-{id}").into(),
@@ -662,18 +664,20 @@ impl MainView {
         let cover_container = div();
         #[cfg(feature = "playback-test")]
         let cover_container = crate::playback_test::track_cover(cover_container, &card.target);
-        let cover = cover_container
-            .id("card-cover")
-            .relative()
-            .on_mouse_move(cx.listener(move |view, _, window, cx| {
-                view.hover_feed_cover(&hover_card, true, width, window, cx);
-            }))
-            .on_hover(cx.listener(move |view, hovered, window, cx| {
-                if !hovered {
-                    view.hover_feed_cover(&hover_end, false, width, window, cx);
-                }
-            }))
-            .child(cover);
+        let cover = cover.map(|cover| {
+            cover_container
+                .id("card-cover")
+                .relative()
+                .on_mouse_move(cx.listener(move |view, _, window, cx| {
+                    view.hover_feed_cover(&hover_card, true, width, window, cx);
+                }))
+                .on_hover(cx.listener(move |view, hovered, window, cx| {
+                    if !hovered {
+                        view.hover_feed_cover(&hover_end, false, width, window, cx);
+                    }
+                }))
+                .child(cover)
+        });
         let element = div();
         #[cfg(feature = "playback-test")]
         let element = ui_kit::gallery::probe::Grid::track_region(

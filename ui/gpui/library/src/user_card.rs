@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, num::NonZeroU64};
 
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, SharedString, Stateful, Window,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, SharedString, Stateful, Window,
     accesskit::Role,
     black,
     component::{ActiveTheme, Disableable, checkbox::Checkbox},
@@ -12,6 +12,7 @@ use gpui_kit::{
 
 use ui_kit::ui::{
     Palette,
+    browse::nsh_host,
     grid::{CardGrid, VisibleRows},
     page::{BatchBar, SelectionMark, batch_done, library_body_width},
     rem,
@@ -145,7 +146,7 @@ pub struct UserCard<'a> {
     name: SharedString,
     avatar: Option<&'a String>,
     subtitle: Option<SharedString>,
-    badges: Vec<AnyElement>,
+    badges: Vec<(&'static str, bool)>,
     live: bool,
     palette: Palette,
 }
@@ -177,8 +178,8 @@ impl<'a> UserCard<'a> {
         self
     }
 
-    pub fn badge(mut self, badge: impl IntoElement) -> Self {
-        self.badges.push(badge.into_any_element());
+    pub fn badge(mut self, label: &'static str, special: bool) -> Self {
+        self.badges.push((label, special));
         self
     }
 
@@ -255,66 +256,88 @@ impl<'a> UserCard<'a> {
     }
 
     fn identity(self, window: &Window) -> Div {
-        let diameter = rem(44.).to_pixels(window.rem_size());
-        div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(ui_account::avatar(self.avatar, diameter, self.palette))
-                    .when(self.live, |avatar| {
-                        avatar.child(
-                            div()
-                                .absolute()
-                                .right_0()
-                                .bottom_0()
-                                .size(rem(10.))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(rgb(self.palette.surface))
-                                .bg(rgb(self.palette.danger.ink))
-                                .id("user-card-live")
-                                .aria_label("直播中"),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .min_w_0()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(self.name),
-                            )
-                            .children(self.badges),
+        let scale = f32::from(window.rem_size()) / 14.;
+        let avatar = ui_account::avatar(self.avatar, px(44. * scale), self.palette);
+        div().flex_1().min_w_0().child(nsh_host::Surface {
+            id: "user-identity".into(),
+            palette: self.palette,
+            model: Identity {
+                name: self.name.to_string(),
+                subtitle: self.subtitle.map(|s| s.to_string()),
+                live: self.live,
+                badges: self.badges,
+                scale,
+                alpha: self.palette.interface_alpha(),
+                wallpaper: self.palette.has_wallpaper(),
+            },
+            slots: vec![avatar.into_any_element()],
+        })
+    }
+}
+
+#[derive(PartialEq)]
+struct Identity {
+    name: String,
+    subtitle: Option<String>,
+    badges: Vec<(&'static str, bool)>,
+    live: bool,
+    scale: f32,
+    alpha: f32,
+    wallpaper: bool,
+}
+
+impl nsh_host::Widget for Identity {
+    fn render(&self) -> nsh_host::nsh_core::element::View {
+        use nsh_host::{
+            nsh_core::prelude::*,
+            widgets::{UserCard, tokens},
+        };
+        let s = self.scale;
+        let avatar = view()
+            .size_full()
+            .child(nsh_host::slot(0).size_full())
+            .when(self.live, |v| {
+                v.child(
+                    view()
+                        .absolute()
+                        .right_0()
+                        .bottom_0()
+                        .size(px(10. * s))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(tokens::SURFACE)
+                        .bg(tokens::status::DANGER)
+                        .label("直播中"),
+                )
+            });
+        let badges = (!self.badges.is_empty()).then(|| {
+            view()
+                .flex_row()
+                .gap(px(3.5 * s))
+                .flex_none()
+                .children(self.badges.iter().map(|&(caption, special)| {
+                    UserCard::badge(
+                        caption,
+                        if special {
+                            tokens::status::WARNING
+                        } else {
+                            tokens::MUTED
+                        },
+                        s,
+                        self.alpha,
                     )
-                    .children(self.subtitle.map(|subtitle| {
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .text_color(rgb(self.palette.muted))
-                            .when(self.palette.has_wallpaper(), |text| {
-                                text.font_weight(FontWeight::MEDIUM)
-                            })
-                            .child(subtitle)
-                    })),
+                }))
+        });
+        UserCard::new(44. * s, 14. * s, 12.25 * s)
+            .identity(
+                avatar,
+                self.name.clone(),
+                self.subtitle.as_ref().map(|label| {
+                    text(label.clone()).when(self.wallpaper, |t| t.font_weight(FontWeight::MEDIUM))
+                }),
+                None,
+                badges,
             )
+            .w_full()
     }
 }

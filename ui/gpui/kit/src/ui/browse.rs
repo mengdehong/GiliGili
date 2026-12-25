@@ -1,3 +1,6 @@
+#[path = "nsh_host.rs"]
+pub mod nsh_host;
+
 use std::cell::Cell;
 
 use gpui_kit::{

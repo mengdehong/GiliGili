@@ -279,10 +279,8 @@ impl RelationsView {
                 .avatar(user.avatar.as_ref())
                 .live(user.live)
                 .subtitle(user.signature.as_deref().unwrap_or("暂无签名").to_owned())
-                .when(relation.state == FollowState::Quiet, |card| {
-                    card.badge(self.connection_badge("悄悄关注", false))
-                })
-                .when(relation.special(), |card| card.badge(self.connection_badge("★ 特别", true)))
+                .when(relation.state == FollowState::Quiet, |card| card.badge("悄悄关注", false))
+                .when(relation.special(), |card| card.badge("★ 特别", true))
         };
         if self.selection.is_active() {
             return card

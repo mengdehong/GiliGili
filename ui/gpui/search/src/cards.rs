@@ -563,6 +563,7 @@ impl SearchView {
             SearchKind::Live(live) => {
                 let cover = tile
                     .cover(item.cover.as_deref(), None, None)
+                    .card
                     .when(live.is_live == Some(true), |cover| cover.child(self.live_badge(cx)))
                     .when(live.is_live == Some(false), |cover| {
                         cover.child(div().absolute().top_2().left_2().child(ui::badge(
