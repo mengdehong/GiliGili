@@ -47,7 +47,7 @@ impl RoomStatus {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Live => "直播中",
             Self::Offline => "未开播",
@@ -333,7 +333,7 @@ impl LiveView {
     }
 
     pub(super) fn expanded_chat_drawer(
-        &self,
+        &mut self,
         layout: ExpandedSidebar,
         viewport: f32,
         fullscreen: bool,
@@ -371,7 +371,7 @@ impl LiveView {
                 .overflow_hidden()
                 .occlude()
                 .on_scroll(ui_kit::ui::stop_vertical_scroll_propagation)
-                .child(self.keyboard_chat_region())
+                .child(self.keyboard_chat_region(window, cx))
                 .children(resize.then(|| {
                     horizontal_split_handle(
                         "live-chat-drawer-width",
@@ -408,7 +408,7 @@ impl LiveView {
     }
 
     pub(super) fn control_overlay(
-        &self,
+        &mut self,
         available: [f32; 2],
         window: &mut Window,
         cx: &mut Context<Self>,

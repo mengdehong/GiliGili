@@ -1,7 +1,7 @@
 use std::num::NonZeroU64;
 
 use app_core::live_interaction::{FanMedal, MedalDisplayOption, RankPeriod, ShieldEdit, ShieldUser};
-use gpui_kit::{Context, Focusable, Window, component::WindowExt};
+use gpui_kit::{Context, Window, component::WindowExt};
 
 use super::{LiveView, Load, MedalList, Pane, Selection};
 
@@ -28,18 +28,7 @@ impl LiveView {
         if open {
             self.load_pane(pane, window, cx);
         }
-        if pane != Pane::Rank {
-            window.focus(
-                if open {
-                    &self.chat.pane_focus
-                } else if pane == Pane::Medals {
-                    &self.chat.medals_focus
-                } else {
-                    &self.focus
-                },
-                cx,
-            );
-        }
+        self.chat.session.notice = false;
         cx.notify();
     }
 
@@ -91,8 +80,14 @@ impl LiveView {
         };
     }
 
-    pub(crate) fn add_shield(&mut self, user: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let value = self.chat.shield_input.read(cx).value().trim().to_owned();
+    pub(crate) fn add_shield(
+        &mut self,
+        value: String,
+        user: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = value.trim().to_owned();
         if value.is_empty() {
             return;
         }
@@ -178,15 +173,8 @@ impl LiveView {
                             }
                         }
                         view.refresh_live_cues();
-                        if input.is_some_and(|submitted| {
-                            view.chat.shield_input.read(cx).value().trim() == submitted
-                        }) {
-                            view.chat
-                                .shield_input
-                                .update(cx, |state, cx| state.set_value("", window, cx));
-                            if view.chat.shield_input.read(cx).focus_handle(cx).is_focused(window) {
-                                window.focus(&view.focus, cx);
-                            }
+                        if let Some(value) = input {
+                            view.host.chat_event("shield", value.into(), cx);
                         }
                         if from_menu {
                             window.push_notification("已屏蔽发送者", cx);
@@ -203,14 +191,18 @@ impl LiveView {
         if self.chat.session.period == period && !self.chat.session.rank.needs_load() {
             return;
         }
-        let Some((client, room)) = self.main_client(false) else {
-            return;
+        self.chat.session.period = period;
+        let (client, room) = match self.chat.session.main_client(false) {
+            Ok((client, room)) => (client.clone(), room),
+            Err(e) => {
+                self.chat.session.rank = Load::Failed(e);
+                return;
+            }
         };
         let Some(anchor) = self.info.as_ref().and_then(|info| info.anchor) else {
             self.chat.session.rank = Load::Failed("平台未提供主播 UID。".into());
             return;
         };
-        self.chat.session.period = period;
         self.chat.session.rank = Load::Loading {
             _task: Self::chat_request(
                 window,

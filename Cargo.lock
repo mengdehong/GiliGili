@@ -9447,11 +9447,14 @@ dependencies = [
  "http",
  "media-core",
  "media-output",
+ "nsh-core",
+ "nsh-platform-gpui",
  "platform",
  "serde",
  "ui-account",
  "ui-core",
  "ui-kit",
+ "ui-nsh-widgets",
  "url",
 ]
 

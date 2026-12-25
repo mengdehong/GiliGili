@@ -19,6 +19,9 @@ pub mod favorites;
 pub mod focus;
 pub mod icons;
 pub mod library_list;
+pub mod live;
+#[cfg(test)]
+mod live_tests;
 pub mod login;
 pub mod messages;
 pub mod mine;
