@@ -634,9 +634,13 @@ impl Surface {
     pub(crate) fn control(&self, f: impl FnOnce(&EngineControl)) {
         if let Some(control) = &*self.control.borrow() {
             f(control);
-            if self.embedded.borrow().is_some() && !self.scheduled.replace(true) {
-                Self::wake(self.key, self.generation());
-            }
+            self.schedule_pump();
+        }
+    }
+
+    pub(crate) fn schedule_pump(&self) {
+        if self.embedded.borrow().is_some() && !self.scheduled.replace(true) {
+            Self::wake(self.key, self.generation());
         }
     }
 

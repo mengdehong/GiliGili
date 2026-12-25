@@ -11,7 +11,7 @@ mod title;
 pub use title::TileTitle;
 use title::{Caption, Labels, RailMetrics};
 
-type Captions = Arc<std::collections::BTreeMap<usize, Caption>>;
+type Captions = std::collections::BTreeMap<usize, Caption>;
 #[cfg(all(test, feature = "playback-test"))]
 mod tests;
 
@@ -261,9 +261,9 @@ struct Host {
 
 #[derive(PartialEq)]
 struct Scene {
-    titles: Captions,
+    horizontal: bool,
+    measure_width: Option<Pixels>,
     rail: RailMetrics,
-    layout: Layout,
     density: f32,
     rem: Pixels,
     font: gpui::Font,
@@ -273,20 +273,25 @@ struct Scene {
 
 struct Mounted {
     scene: Scene,
+    model: content::Model,
     cards: Cards,
     app: Entity<AppView>,
 }
 
 impl Mounted {
-    fn new(scene: Scene, _id: ElementId, window: &mut Window, cx: &mut App) -> Self {
+    fn new(
+        scene: Scene,
+        frame: Arc<content::Frame>,
+        _id: ElementId,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
         let cards = Cards::default();
-        let horizontal = matches!(scene.layout, Layout::Rail { .. });
+        let horizontal = scene.horizontal;
+        let model = content::Model::new(frame);
         let app = cx.new(|cx| {
             let options = AppOptions {
-                context: EngineContext::default()
-                    .with(scene.layout.clone())
-                    .with(scene.titles.clone())
-                    .with(scene.rail),
+                context: EngineContext::default().with(model.clone()).with(scene.rail),
                 cache: CacheOptions::off(),
                 transparent: true,
                 ..Default::default()
@@ -295,14 +300,7 @@ impl Mounted {
                 .fit_content_height(window)
                 .label_ellipsis(if horizontal { "…" } else { "..." })
                 .overflow_visible();
-            let width = match scene.layout {
-                Layout::Grid { measure_width, .. } => measure_width,
-                Layout::Rail { left, width, height: None, gap, count } => {
-                    Some(px(left + (width + gap) * count as f32 - gap))
-                }
-                Layout::Rail { .. } => None,
-            };
-            if let Some(width) = width {
+            if let Some(width) = scene.measure_width {
                 host.measure_components_at(width);
             }
             let cards = cards.clone();
@@ -324,7 +322,7 @@ impl Mounted {
             host.load(nsh_platform_gpui::App::Rust(Root::of::<content::Media>()));
             host
         });
-        Self { scene, cards, app }
+        Self { scene, model, cards, app }
     }
 }
 
@@ -333,9 +331,15 @@ impl RenderOnce for Host {
         let text = window.text_style();
         let Labels { captions, slots } = self.titles;
         let scene = Scene {
-            titles: Arc::new(captions),
+            horizontal: matches!(self.layout, Layout::Rail { .. }),
+            measure_width: match self.layout {
+                Layout::Grid { measure_width, .. } => measure_width,
+                Layout::Rail { left, width, height: None, gap, count } => {
+                    Some(px(left + (width + gap) * count as f32 - gap))
+                }
+                Layout::Rail { .. } => None,
+            },
             rail: RailMetrics::new(window),
-            layout: self.layout,
             density: window.scale_factor(),
             rem: window.rem_size(),
             font: text.font(),
@@ -344,9 +348,12 @@ impl RenderOnce for Host {
         };
         window.with_global_id(self.id.clone(), |key, window| {
             window.with_element_state(key, |previous: Option<Mounted>, window| {
+                let frame = Arc::new(content::Frame { layout: self.layout, titles: captions });
                 let host = previous
-                    .filter(|state| state.scene == scene)
-                    .unwrap_or_else(|| Mounted::new(scene, self.id, window, cx));
+                    .filter(|state| {
+                        state.scene == scene && state.model.update(&frame, state.app.read(cx))
+                    })
+                    .unwrap_or_else(|| Mounted::new(scene, frame, self.id, window, cx));
                 for slot in slots {
                     host.app.read(cx).bind_slot(&slot);
                 }

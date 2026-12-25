@@ -485,6 +485,13 @@ impl AppView {
     }
 
     #[expect(missing_docs)]
+    pub fn send_host_event(&self, name: &str, value: nsh_core::JsonValue) -> Result<(), String> {
+        self.host().send(name, value)?;
+        self.surface.schedule_pump();
+        Ok(())
+    }
+
+    #[expect(missing_docs)]
     pub fn bind_slot(&self, slot: &crate::ContentSlot) {
         slot.bind(&self.surface);
     }

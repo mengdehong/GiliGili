@@ -131,7 +131,7 @@ impl Caption {
 
 #[derive(Default)]
 pub(super) struct Labels {
-    pub(super) captions: std::collections::BTreeMap<usize, Caption>,
+    pub(super) captions: Captions,
     pub(super) slots: Vec<ContentSlot>,
 }
 

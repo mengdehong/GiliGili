@@ -466,3 +466,73 @@ fn hosted_grid_rail_paints_real_nsh_labels_without_moving_the_cover_at_two_sizes
         }
     }
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn hosted_grid_updates_titles_and_visible_rows_in_the_same_view_before_paint() {
+    use gpui_kit::{Context, Render};
+
+    struct Feed {
+        first: usize,
+        count: usize,
+        mounted: Rc<Cell<Option<gpui::EntityId>>>,
+    }
+    impl Render for Feed {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let grid = CardGrid::fit(512., 12., 2);
+            let tile = VideoTile::feed(grid.width, 1., window);
+            let first = self.first;
+            let mounted = self.mounted.clone();
+            let region = Region::new("feed", cx);
+            div().w(px(512.)).h(px(400.)).child(grid.uniform_rows(
+                self.count,
+                px(80.),
+                px(10.),
+                move |rows, _, cx| {
+                    rows.render_titles(region.clone(), |i, _, slot| {
+                        let mounted = mounted.clone();
+                        let label = "X".repeat(first + 1);
+                        let title = slot.render(tile, &label, tile.title_line, || label.clone());
+                        let cell = div().on_children_prepainted(move |_, window, _| {
+                            mounted.set(Some(window.current_view()))
+                        });
+                        Grid::track_region(div(), &(first + i), None, false, false, cx)
+                            .child(cell.h(tile.title_line).child(title))
+                            .into_any_element()
+                    })
+                },
+            ))
+        }
+    }
+    #[cfg(target_os = "linux")]
+    let system = gpui_renderer_wgpu::CosmicTextSystem::new("sans-serif");
+    #[cfg(target_os = "macos")]
+    let system = gpui_platform_macos::AppleTextSystem::new();
+    let mut app = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, Arc::new(system));
+    app.update(gpui_kit::init);
+    let mounted = Rc::new(Cell::new(None));
+    let (feed, cx) = app.add_window_view(|_, cx| {
+        Grid::<usize>::begin_titles(false, cx);
+        Feed { first: 0, count: 4, mounted: mounted.clone() }
+    });
+    let initial = mounted.get().unwrap();
+    for (first, count) in [(2, 4), (4, 6), (8, 3), (0, 4)] {
+        feed.update(cx, |feed, cx| {
+            feed.first = first;
+            feed.count = count;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let scene = window.rendered_scene();
+            assert_eq!(
+                scene.monochrome_sprites.len() + scene.subpixel_sprites.len(),
+                count * (first + 1)
+            );
+            let (items, wrong) = Grid::<usize>::take(cx).unwrap();
+            assert!(!wrong);
+            assert_eq!(mounted.get(), Some(initial));
+            assert!(items.iter().map(|item| item.target).eq(first..first + count));
+        });
+    }
+}

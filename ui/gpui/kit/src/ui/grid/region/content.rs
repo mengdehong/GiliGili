@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex};
+
 use nsh_core::{JsonValue, prelude::*};
 
 use super::{Layout, Captions};
@@ -17,14 +19,55 @@ fn card(index: usize, height: Option<f32>, titles: &Captions) -> View {
         .children(titles.get(&index).map(|title| title.content(index)))
 }
 
+#[derive(PartialEq)]
+pub(super) struct Frame {
+    pub(super) layout: Layout,
+    pub(super) titles: Captions,
+}
+
+#[derive(Clone)]
+pub(super) struct Model(Arc<Mutex<Arc<Frame>>>);
+
+const UPDATE: &str = "giligili.media-update";
+
+impl Model {
+    pub(super) fn new(frame: Arc<Frame>) -> Self {
+        Self(Arc::new(Mutex::new(frame)))
+    }
+
+    fn read(&self) -> Arc<Frame> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(super) fn update(&self, next: &Arc<Frame>, app: &nsh_platform_gpui::AppView) -> bool {
+        let mut frame = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if *frame == *next {
+            return true;
+        }
+        *frame = next.clone();
+        drop(frame);
+        if app.send_host_event(UPDATE, JsonValue::Null).is_err() {
+            eprintln!("NSH 媒体列表更新失败，重新挂载区域");
+            return false;
+        }
+        true
+    }
+}
+
 #[component]
 pub(super) fn Media() -> impl IntoElement {
-    let Some(layout) = engine_context::<Layout>() else {
+    let Some(model) = engine_context::<Model>() else {
         return view();
     };
-    let titles = engine_context::<Captions>().unwrap_or_default();
+    let frame = signal(model.read());
+    on_host_event(UPDATE, move |_| frame.set(model.read()));
+    view().w_full().flex_none().child(dynamic(move || layout(&frame.get())))
+}
+
+fn layout(frame: &Frame) -> View {
+    let Frame { layout, titles } = frame;
     let root = view().w_full().flex_none();
-    match &*layout {
+    match layout {
         Layout::Grid {
             columns,
             gap,
@@ -46,8 +89,7 @@ pub(super) fn Media() -> impl IntoElement {
                         .grid_cols(columns)
                         .gap(px(*gap))
                         .children(
-                            (first..(first + width).min(*count))
-                                .map(|index| card(index, fixed, &titles)),
+                            (first..(first + width).min(*count)).map(|index| card(index, fixed, titles)),
                         );
                     if let Some(height) = height {
                         grid.h(px(height))
@@ -61,7 +103,7 @@ pub(super) fn Media() -> impl IntoElement {
                 .flex_row()
                 .pl(px(*left))
                 .gap(px(*gap))
-                .children((0..*count).map(|index| card(index, *height, &titles).w(px(*width))));
+                .children((0..*count).map(|index| card(index, *height, titles).w(px(*width))));
             if let Some(height) = height {
                 row.h(px(*height))
             } else {
