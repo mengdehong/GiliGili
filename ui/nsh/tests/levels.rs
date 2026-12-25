@@ -86,7 +86,7 @@ fn vertical_adjustments_cancel_restore_and_never_clear_mute_or_seek() -> Result<
         matches!(cmd,Command::Native { name, .. } if matches!(name.as_ref(),"hold"|"seek"|"mute"|"toggle"))
     }));
     for pip in [true, false] {
-        ui.send_host_event("lab.pipMode", json!(pip))
+        ui.send_host_event("giligili.pipMode", json!(pip))
             .map_err(|_| "picture in picture")?;
         assert_eq!(
             read(&ui, "windowBrightness")?,
@@ -131,7 +131,7 @@ fn vertical_adjustments_cancel_restore_and_never_clear_mute_or_seek() -> Result<
     )])
     .map_err(|_| "move")?;
     assert!(read(&ui, "volume")? > 0.25);
-    ui.send_host_event("lab.keyUp", json!("cancel"))
+    ui.send_host_event("giligili.keyUp", json!("cancel"))
         .map_err(|_| "focus loss")?;
     assert_eq!(read(&ui, "volume")?, 0.25);
     ui.touch(&[TouchPointer::new(3, vec![TouchAction::Up])])

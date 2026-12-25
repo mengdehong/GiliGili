@@ -29,7 +29,7 @@ fn steps(ui: &mut Headless, keys: &[&'static str]) -> Result<(), &'static str> {
 }
 
 fn edit(ui: &mut Headless) -> Result<(), &'static str> {
-    ui.send_host_event("lab.shortcut", json!("secondary-,"))
+    ui.send_host_event("giligili.shortcut", json!("secondary-,"))
         .map_err(|_| "settings")?;
     open_setting(ui, "id:settings-navigation")?;
     expect(ui, "id:navigation-settings")
@@ -41,9 +41,9 @@ fn responsive_phone_overflow_sheet_shortwide_rail_tablet_two_pane_and_b12_hiding
     let private = tempfile::tempdir().map_err(|e| e.to_string())?;
     let dir = private.path();
     let root = windowed_root::<ui_nsh::App>()
-        .app_id("io.github.giligili.lab.test")
+        .app_id("io.github.giligili.test")
         .links(ui_nsh::incoming_links())
-        .capabilities_json(r#"{"clipboard":true,"host":["lab.environment","lab.getEnvironment","lab.key","lab.keyUp","lab.shortcut","lab.codecs","lab.fullscreen","lab.rotate","lab.canRotate","lab.finish","lab.canBack","lab.pip","lab.pipMode"],"network":{"hosts":[]}}"#);
+        .capabilities_json(r#"{"clipboard":true,"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.keyUp","giligili.shortcut","giligili.codecs","giligili.fullscreen","giligili.rotate","giligili.canRotate","giligili.finish","giligili.canBack","giligili.pip","giligili.pipMode"],"network":{"hosts":[]}}"#);
     let mut cfg = EngineConfig::new(root);
     cfg.environment.os = Os::Android;
     // Start in Portrait Phone (Compact, sw=412) with offline enabled (7 primary destinations -> 4 + 更多).
@@ -70,11 +70,11 @@ fn responsive_phone_overflow_sheet_shortwide_rail_tablet_two_pane_and_b12_hiding
         "cache": dir.join("cache")
     });
     cfg.host
-        .send("lab.environment", launch)
+        .send("giligili.environment", launch)
         .map_err(|e| e.to_string())?;
     cfg.host
-        .handle("lab.codecs", |call| call.resolve(json!(["video/avc"])));
-    for name in ["lab.canBack", "lab.fullscreen", "lab.finish"] {
+        .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
+    for name in ["giligili.canBack", "giligili.fullscreen", "giligili.finish"] {
         cfg.host.handle(name, |call| call.resolve(Value::Null));
     }
     let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
@@ -113,7 +113,7 @@ fn responsive_phone_overflow_sheet_shortwide_rail_tablet_two_pane_and_b12_hiding
     );
 
     // Back closes Settings cleanly.
-    ui.send_host_event("lab.key", json!("back"))?;
+    ui.send_host_event("giligili.key", json!("back"))?;
     ui.wait_until("settings closed", Duration::from_secs(2), |s| {
         s.id("id:settings").is_err()
     })?;
@@ -220,7 +220,7 @@ fn reordered_routes_keep_identity_and_hidden_tabs_leave_the_back_stack() -> Resu
     .map_err(|_| "reorder rail")?;
     steps(&mut ui, &["back", "back", "back"])?;
     assert!(selected(ui.screen(), "id:video-card-1"));
-    ui.send_host_event("lab.shortcut", json!("secondary-2"))
+    ui.send_host_event("giligili.shortcut", json!("secondary-2"))
         .map_err(|_| "shortcut")?;
     expect(&mut ui, "id:history-heading")?;
     key(&mut ui, "back")?;

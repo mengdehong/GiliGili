@@ -1,6 +1,6 @@
 pluginManagement {
     repositories {
-        if (System.getenv("LAB_MAVEN_MIRROR") == "aliyun") {
+        if (System.getenv("GILIGILI_MAVEN_MIRROR") == "aliyun") {
             maven { url = uri("https://maven.aliyun.com/repository/google") }
             maven { url = uri("https://maven.aliyun.com/repository/central") }
         }
@@ -12,7 +12,7 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        if (System.getenv("LAB_MAVEN_MIRROR") == "aliyun") {
+        if (System.getenv("GILIGILI_MAVEN_MIRROR") == "aliyun") {
             maven { url = uri("https://maven.aliyun.com/repository/google") }
             maven { url = uri("https://maven.aliyun.com/repository/central") }
         }
@@ -20,5 +20,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = 'GiliGiliNSHLab'
+rootProject.name = 'GiliGili'
 include ':app'

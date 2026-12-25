@@ -479,7 +479,7 @@ pub(super) fn page(browser: Browser) -> View {
         back();
         true
     });
-    on_host_event("lab.key", move |e| {
+    on_host_event("giligili.key", move |e| {
         if let Some(key) = e.as_str() {
             panel.picker.key(key, back, choose)
         }

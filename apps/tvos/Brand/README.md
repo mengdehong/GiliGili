@@ -1,9 +1,9 @@
 # tvOS 品牌资源
 
-在 macOS/Xcode 主机执行，使用 `scripts/mobile/tvos` 已设置的实验 `TMPDIR`。传入已链接且尚未签名的应用绝对路径。
+在 macOS/Xcode 主机执行，使用 `scripts/mobile/tvos` 已设置的 `TMPDIR`。传入已链接且尚未签名的应用绝对路径。
 
 ```sh
-apps/tvos/Brand/build appletvsimulator /absolute/path/GiliGiliLab-tvos-debug-simulator.app
+apps/tvos/Brand/build appletvsimulator /absolute/path/GiliGili-tvos-debug-simulator.app
 # 实体目标使用 appletvos。设备目标需要后续签名和描述文件。
 ```
 

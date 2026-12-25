@@ -1,0 +1,97 @@
+--- a/crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java
++++ b/crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java
+@@ -73,6 +73,8 @@
+     private float pull;
+     private boolean pulling;
+     private float startY;
++    private android.animation.ValueAnimator settling;
++    private boolean sideways, armed;
+     /** A touch is down on it (its dispatch saw the down and no up or cancel since): a pan gate around it blocks it. */
+     boolean touching;
+     /** The down time of the touch whose DOWN this view took (-1: none yet). */
+@@ -2253,6 +2255,7 @@
+             tapMode = tapMode(e);
+             // "never": the touch goes on as usual; a tap only dismisses the keyboard (Mounter.keyboardTap).
+             if (tapMode == 0) mounter.startTapOnly(this);
++            sideways = armed = false;
+             tapX = e.getRawX();
+             tapY = e.getRawY();
+             tapMoved = false;
+@@ -2505,7 +2508,10 @@
+         if (e.getActionMasked() == MotionEvent.ACTION_MOVE) {
+             float dy = e.getY() - startY;
+             float slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+-            if (dy > slop) {
++            float dx = Math.abs(e.getRawX() - tapX);
++            if (dx > slop && dx > Math.abs(dy)) sideways = true;
++            if (!sideways && dy > slop) {
++                if (settling != null) settling.cancel();
+                 pulling = true;
+                 startY = e.getY();
+                 return true;
+@@ -2523,14 +2529,26 @@
+             case MotionEvent.ACTION_MOVE:
+                 // Resistance like a rubber band.
+                 setPull(Math.max(0, (e.getY() - startY) * 0.5f));
+-                if (refreshIndicator) showSpinner(Math.min(1, pull / (refreshThreshold * d)));
++                if (refreshIndicator) {
++                    float progress = Math.min(1, pull / (refreshThreshold * d));
++                    if (!armed && progress >= 1 && getResources().getConfiguration().smallestScreenWidthDp >= 600) {
++                        armed = true;
++                        performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
++                    }
++                    if (android.animation.ValueAnimator.areAnimatorsEnabled() && getResources().getConfiguration().smallestScreenWidthDp >= 600) {
++                        spinner.setRotation(progress * 135);
++                        spinner.setScaleX(0.88f + progress * 0.12f);
++                        spinner.setScaleY(spinner.getScaleX());
++                    }
++                    showSpinner(progress);
++                }
+                 return true;
+             case MotionEvent.ACTION_UP:
+             case MotionEvent.ACTION_CANCEL:
+                 pulling = false;
+                 // The disc stops short of a long pull: let go, it heads back from where it is, not after a pause.
+                 if (refreshIndicator) setPull(Math.min(pull, discTravel()));
+-                if (pull >= refreshThreshold * d) {
++                if (e.getActionMasked() == MotionEvent.ACTION_UP && pull >= refreshThreshold * d) {
+                     setRefreshing(true);
+                     mounter.event(id, Native.REFRESH);
+                 } else {
+@@ -2546,7 +2564,11 @@
+         refreshing = on;
+         float d = mounter.density;
+         if (on) {
+-            if (refreshIndicator) showSpinner(1);
++            if (refreshIndicator) {
++                spinner.setScaleX(1);
++                spinner.setScaleY(1);
++                showSpinner(1);
++            }
+             animatePull(refreshInset * d, null);
+         } else {
+             animatePull(0, () -> spinner.setVisibility(GONE));
+@@ -2605,13 +2627,20 @@
+ 
+     private void animatePull(float to, Runnable end) {
+         android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(pull, to);
+-        a.setDuration(250);
+-        a.addUpdateListener(v -> setPull((float) v.getAnimatedValue()));
++        if (settling != null) settling.cancel();
++        settling = a;
++        a.setDuration(180);
++        a.setInterpolator(new android.view.animation.DecelerateInterpolator());
++        a.addUpdateListener(v -> {
++            float value = (float) v.getAnimatedValue();
++            setPull(value);
++            if (refreshIndicator && to == 0) spinner.setAlpha(Math.min(1, value / (refreshThreshold * mounter.density)));
++        });
+         if (end != null) {
+             a.addListener(new android.animation.AnimatorListenerAdapter() {
+                 @Override
+                 public void onAnimationEnd(android.animation.Animator animation) {
+-                    end.run();
++                    if (!refreshing && !pulling) end.run();
+                 }
+             });
+         }

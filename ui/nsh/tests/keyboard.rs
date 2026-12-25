@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 fn chord(ui: &mut Headless, key: &str) -> Result<(), &'static str> {
-    ui.send_host_event("lab.shortcut", json!(key))
+    ui.send_host_event("giligili.shortcut", json!(key))
         .map_err(|_| "shortcut")
 }
 
@@ -122,7 +122,7 @@ fn browser_player_and_modal_focus_use_shared_shortcuts() -> Result<(), &'static 
     );
     assert_eq!(commands(&ui, "mute"), vec![json!(true)]);
     assert!(ui.screen().id("id:rotate-screen").is_err());
-    ui.send_host_event("lab.canRotate", json!(true))
+    ui.send_host_event("giligili.canRotate", json!(true))
         .map_err(|_| "single window")?;
     expect(&mut ui, "id:rotate-screen")?;
     ui.press("id:rotate-screen")
@@ -133,7 +133,7 @@ fn browser_player_and_modal_focus_use_shared_shortcuts() -> Result<(), &'static 
     assert!(ui.screen().id("id:rotate-screen").is_err());
     key(&mut ui, "back")?;
     expect(&mut ui, "id:rotate-screen")?;
-    ui.send_host_event("lab.canRotate", json!(false))
+    ui.send_host_event("giligili.canRotate", json!(false))
         .map_err(|_| "multi window")?;
     ui.wait_until("split", Duration::from_secs(3), |s| {
         s.id("id:rotate-screen").is_err()

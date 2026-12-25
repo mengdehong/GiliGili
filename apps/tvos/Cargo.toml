@@ -18,8 +18,8 @@ ui-nsh.workspace = true
 native-overlay.workspace = true
 log.workspace = true
 nsh-core.workspace = true
-nsh-platform-ios = { path = "../../.lab/build/sources/nsh-runtime/crates/nsh-platform-ios", default-features = false, features = ["svg"] }
-nsh-engine = { path = "../../.lab/build/sources/nsh-runtime/crates/nsh-engine", default-features = false }
+nsh-platform-ios = { path = "../../.mobile/build/sources/nsh-runtime/crates/nsh-platform-ios", default-features = false, features = ["svg"] }
+nsh-engine = { path = "../../.mobile/build/sources/nsh-runtime/crates/nsh-engine", default-features = false }
 objc2 = "0.6.5"
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["UIView"] }
 serde_json.workspace = true

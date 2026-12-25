@@ -390,7 +390,7 @@ pub(crate) fn page(shell: Shell) -> View {
                 || b.away.get()
                 || !matches!(b.route.get(), Browse::Home(_))
         });
-        effect(move || host_post("lab.canBack", Value::Bool(can_back.get())));
+        effect(move || host_post("giligili.canBack", Value::Bool(can_back.get())));
     }
     effect(move || {
         if shell.identity_epoch.get() > 0 {
@@ -418,7 +418,7 @@ pub(crate) fn page(shell: Shell) -> View {
             untracked(|| b.saved_changed(id, state));
         }
     });
-    on_host_event("lab.key", move |event| {
+    on_host_event("giligili.key", move |event| {
         if b.detail.current.get_untracked().is_some()
             || b.sheet.get_untracked().is_some()
             || b.search.get_untracked()
@@ -1232,7 +1232,7 @@ impl Browser {
         self.shell.note_key_event(key);
         if key == "back" {
             if !self.back() {
-                host_post("lab.finish", Value::Null);
+                host_post("giligili.finish", Value::Null);
             }
             return;
         }
@@ -1941,7 +1941,7 @@ impl Browser {
                     && let Some(source) = self.shell.initial_page.replace(None)
                     && self.route.with_untracked(|r| matches!(r, Browse::Home(_)))
                 {
-                    host_post("lab.homeVisible", Value::String(source.into()));
+                    host_post("giligili.homeVisible", Value::String(source.into()));
                 }
             })
             .event_throttle(100.)

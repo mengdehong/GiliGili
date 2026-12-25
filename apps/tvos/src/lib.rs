@@ -1,7 +1,7 @@
 #![cfg(target_os = "tvos")]
 
 mod video;
-pub use native_overlay::{lab_plan_comments, picture::lab_picture_size};
+pub use native_overlay::{giligili_plan_comments, picture::giligili_picture_size};
 
 use nsh_core::element::{Appearance, Root};
 use nsh_platform_ios::{AppView, SurfaceOptions};
@@ -29,7 +29,7 @@ impl log::Log for Log {
     }
     fn log(&self, record: &log::Record<'_>) {
         if self.enabled(record.metadata()) {
-            eprintln!("[lab] {}", record.args());
+            eprintln!("[giligili] {}", record.args());
         }
     }
     fn flush(&self) {}
@@ -39,11 +39,14 @@ impl log::Log for Log {
 /// Called on the main thread. The parent is a live UIView and the UTF-8 path
 /// is owned by the Swift caller until the call returns.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lab_install(parent: *mut UIView, cache: *const c_char) -> *mut AppView {
+pub unsafe extern "C" fn giligili_install(
+    parent: *mut UIView,
+    cache: *const c_char,
+) -> *mut AppView {
     let Some(mtm) = MainThreadMarker::new() else {
         return ptr::null_mut();
     };
-    // SAFETY: LabController owns its view and lends the NUL-terminated cache path.
+    // SAFETY: GiliGiliController owns its view and lends the NUL-terminated cache path.
     let (parent, cache) = unsafe { (&*parent, CStr::from_ptr(cache)) };
     let Ok(cache) = cache.to_str() else {
         return ptr::null_mut();
@@ -80,48 +83,48 @@ pub unsafe extern "C" fn lab_install(parent: *mut UIView, cache: *const c_char) 
         "fullscreen_input": true,
     });
     let environment = params.clone();
-    if host.send("lab.environment", params).is_err() {
+    if host.send("giligili.environment", params).is_err() {
         return ptr::null_mut();
     }
-    host.handle("lab.getEnvironment", move |call| {
+    host.handle("giligili.getEnvironment", move |call| {
         call.resolve(environment.clone());
     });
-    host.handle("lab.codecs", |call| {
+    host.handle("giligili.codecs", |call| {
         call.resolve(json!(["video/hevc", "video/avc"]))
     });
-    host.handle("lab.canBack", |call| {
+    host.handle("giligili.canBack", |call| {
         unsafe extern "C" {
-            fn lab_back_state(active: bool);
+            fn giligili_back_state(active: bool);
         }
         // SAFETY: The Swift thunk accepts a value and posts to its main queue.
         unsafe {
-            lab_back_state(call.data().as_bool().unwrap_or(false));
+            giligili_back_state(call.data().as_bool().unwrap_or(false));
         }
         call.resolve(Value::Null);
     });
-    host.handle("lab.secure", |call| call.resolve(Value::Bool(false)));
-    for method in ["lab.fullscreen", "lab.finish"] {
+    host.handle("giligili.secure", |call| call.resolve(Value::Bool(false)));
+    for method in ["giligili.fullscreen", "giligili.finish"] {
         host.handle(method, |call| call.resolve(Value::Null));
     }
     view.set_ui_scale(TV_UI_SCALE as f32);
     view.set_font_scale(Some(1.0));
-    view.register_component("lab.video", Rc::new(video::make));
+    view.register_component("giligili.video", Rc::new(video::make));
     parent.addSubview(view.view());
     view.run(Root::of::<ui_nsh::App>()
-        .app_id("io.github.giligili.lab.tv")
+        .app_id("io.github.giligili.tv")
         .appearance(Appearance::Dark)
         .capabilities_json(r#"{
-          "host":["lab.environment","lab.getEnvironment","lab.key","lab.keyUp","lab.shortcut","lab.codecs","lab.fullscreen","lab.finish","lab.secure","lab.canBack"],
+          "host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.keyUp","giligili.shortcut","giligili.codecs","giligili.fullscreen","giligili.finish","giligili.secure","giligili.canBack"],
           "network":{"hosts":["hdslb.com","*.hdslb.com"]}
         }"#));
     Box::into_raw(Box::new(view))
 }
 
 /// # Safety
-/// The handle must come from lab_install and still be owned by LabController.
+/// The handle must come from giligili_install and still be owned by GiliGiliController.
 /// The key string remains valid during this synchronous call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lab_key(host: *mut AppView, key: *const c_char) {
+pub unsafe extern "C" fn giligili_key(host: *mut AppView, key: *const c_char) {
     if host.is_null() || key.is_null() {
         return;
     }
@@ -129,10 +132,10 @@ pub unsafe extern "C" fn lab_key(host: *mut AppView, key: *const c_char) {
     let (view, key) = unsafe { (&*host, CStr::from_ptr(key)) };
     if let Ok(key) = key.to_str() {
         let (event, value) = match key {
-            "okUp" => ("lab.keyUp", "ok"),
-            "rightUp" => ("lab.keyUp", "right"),
-            "cancelKeys" => ("lab.keyUp", "cancel"),
-            _ => ("lab.key", key),
+            "okUp" => ("giligili.keyUp", "ok"),
+            "rightUp" => ("giligili.keyUp", "right"),
+            "cancelKeys" => ("giligili.keyUp", "cancel"),
+            _ => ("giligili.key", key),
         };
         let _ = view.host().send(event, Value::String(value.to_owned()));
     }
@@ -141,9 +144,9 @@ pub unsafe extern "C" fn lab_key(host: *mut AppView, key: *const c_char) {
 /// # Safety
 /// Releases the controller's unique handle exactly once, on the main thread.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lab_close(host: *mut AppView) {
+pub unsafe extern "C" fn giligili_close(host: *mut AppView) {
     if !host.is_null() {
-        // SAFETY: Paired with the successful Box::into_raw in lab_install.
+        // SAFETY: Paired with the successful Box::into_raw in giligili_install.
         drop(unsafe { Box::from_raw(host) });
     }
 }

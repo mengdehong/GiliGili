@@ -2,12 +2,86 @@ name: Release builds
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: Build target (auto builds mobile on feat/nsh-mobile, desktop elsewhere)
+        type: choice
+        options: [auto, mobile, android, tvos, desktop, linux, windows, macos, all]
+        default: auto
+      android_abi:
+        description: Android APK architecture
+        type: choice
+        options: [universal, arm64-v8a, x86_64]
+        default: universal
 
 permissions:
   contents: read
 
 jobs:
+  android:
+    name: Android / ${{ inputs.android_abi }}
+    if: >-
+      inputs.target == 'android' || inputs.target == 'mobile' || inputs.target == 'all' ||
+      (inputs.target == 'auto' && github.ref_name == 'feat/nsh-mobile')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      ANDROID_ABI: ${{ inputs.android_abi }}
+      ARTIFACT_NAME: GiliGili-release-${{ inputs.android_abi }}.apk
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Prepare isolated Android SDK and JDK 21
+        run: |
+          mkdir -p .mobile/toolchains/sdk
+          cp -R "$ANDROID_HOME/licenses" .mobile/toolchains/sdk/
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$PWD/.mobile/toolchains/sdk" >> "$GITHUB_ENV"
+
+      - name: Install Android build tools and NSH
+        run: scripts/mobile/dev setup
+
+      - name: Build and verify APK
+        run: scripts/mobile/dev build release "$ANDROID_ABI"
+
+      - &upload-installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: dist/${{ env.ARTIFACT_NAME }}
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+
+  apple:
+    name: ${{ matrix.platform }} / arm64 (unsigned)
+    if: >-
+      inputs.target == 'tvos' || inputs.target == 'mobile' || inputs.target == 'all' ||
+      (inputs.target == 'auto' && github.ref_name == 'feat/nsh-mobile')
+    runs-on: macos-26
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [tvos]
+    env:
+      GILIGILI_APPLE_PLATFORM: ${{ matrix.platform }}
+      ARTIFACT_NAME: GiliGili-${{ matrix.platform }}-release-device.app.zip
+    steps:
+      - *checkout
+      - name: Prepare Apple toolchain and NSH
+        run: scripts/mobile/tvos setup
+      - name: Build device app
+        run: scripts/mobile/tvos build release device
+      - *upload-installer
+
   linux_rife:
+    if: &linux >-
+      inputs.target == 'linux' || inputs.target == 'desktop' || inputs.target == 'all' ||
+      (inputs.target == 'auto' && github.ref_name != 'feat/nsh-mobile')
     name: Linux RIFE
     runs-on: ubuntu-24.04
     container: ubuntu:22.04
@@ -34,10 +108,7 @@ jobs:
           curl --fail --silent --show-error https://sh.rustup.rs | sh -s -- -y --default-toolchain none --no-modify-path
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
+      - *checkout
 
       - &install-rust
         name: Install Rust toolchain
@@ -99,11 +170,13 @@ jobs:
           if-no-files-found: error
 
   libmpv_x64:
+    if: *linux
     uses: ./.github/workflows/linux-libmpv.yml
     with:
       runner: ubuntu-24.04
 
   libmpv_arm64:
+    if: *linux
     uses: ./.github/workflows/linux-libmpv.yml
     with:
       runner: ubuntu-24.04-arm
@@ -212,14 +285,7 @@ jobs:
           custom=$(LD_PRELOAD="$lib/libva.so.2" "$probe/AppRun" LD_PRELOAD)
           test "$custom" = "$lib/libva.so.2"
 
-      - &upload-installer
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ${{ env.ARTIFACT_NAME }}
-          path: dist/${{ env.ARTIFACT_NAME }}
-          archive: false
-          overwrite: true
-          if-no-files-found: error
+      - *upload-installer
 
   linux_arm64:
     needs: libmpv_arm64
@@ -292,7 +358,10 @@ jobs:
 
       - *upload-installer
 
-  build:
+  windows:
+    if: >-
+      inputs.target == 'windows' || inputs.target == 'desktop' || inputs.target == 'all' ||
+      (inputs.target == 'auto' && github.ref_name != 'feat/nsh-mobile')
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
@@ -300,9 +369,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
-            target: aarch64-apple-darwin
-            package: macos-arm64.dmg
           - runner: windows-2025
             target: x86_64-pc-windows-gnu
             package: windows-x64.exe
@@ -322,12 +388,7 @@ jobs:
     steps:
       - *checkout
 
-      - name: Install macOS build tools
-        if: runner.os == 'macOS'
-        run: brew install autoconf automake libtool pkgconf dylibbundler uv
-
       - name: Install MinGW and Vulkan loader
-        if: runner.os == 'Windows'
         id: msys2
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c
         with:
@@ -336,7 +397,6 @@ jobs:
           install: make diffutils tar xz curl
 
       - name: Install Windows playback dependencies
-        if: runner.os == 'Windows'
         shell: msys2 {0}
         run: |
           packages=(vulkan-loader vulkan-headers ninja pkgconf python-pip python-jinja libass lcms2 zimg libiconv zlib shaderc spirv-cross)
@@ -348,7 +408,6 @@ jobs:
           pacman -S --needed --noconfirm "${packages[@]/#/$MINGW_PACKAGE_PREFIX-}"
 
       - name: Configure MinGW
-        if: runner.os == 'Windows'
         shell: pwsh
         env:
           MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
@@ -369,17 +428,89 @@ jobs:
       - *upload-rife
       - *build-release
 
-      - &bundle-macos
-        name: Build macOS DMG
-        if: runner.os == 'macOS'
+      - name: Build Windows packages
+        shell: pwsh
+        env:
+          INNO_URL: https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe
+          INNO_SHA256: a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $inno = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
+          curl.exe --fail --location --retry 3 --output $inno $env:INNO_URL
+          if ((Get-FileHash $inno -Algorithm SHA256).Hash -ne $env:INNO_SHA256) {
+            throw 'Unexpected Inno Setup installer checksum'
+          }
+          $install = Start-Process $inno -ArgumentList '/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES', '/ALLUSERS' -Wait -PassThru
+          if ($install.ExitCode -ne 0) {
+            throw "Inno Setup installation exited with code $($install.ExitCode)."
+          }
+          $msix = @()
+          if ($env:WINDOWS_MSIX_NAME) { $msix += "dist/$env:WINDOWS_MSIX_NAME" }
+          cargo run --locked -p xtask -- bundle windows "$env:RELEASE_BINARY" "dist/$env:ARTIFACT_NAME" "$env:RELEASE_RESOURCES" "$env:MPV_DIR" "$env:MINGW_BIN" @msix
+
+      - *upload-installer
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: matrix.msix != ''
+        with:
+          name: ${{ env.WINDOWS_MSIX_NAME }}
+          path: dist/${{ env.WINDOWS_MSIX_NAME }}
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+
+  macos:
+    if: >-
+      inputs.target == 'macos' || inputs.target == 'desktop' || inputs.target == 'all' ||
+      (inputs.target == 'auto' && github.ref_name != 'feat/nsh-mobile')
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            package: macos-arm64.dmg
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            package: macos-x64.dmg
+    env:
+      BUILD_SYSTEM: ${{ matrix.runner }}
+      RUST_TARGET: ${{ matrix.target }}
+      ARTIFACT_NAME: giligili-${{ matrix.package }}
+      RELEASE_PROFILE: dist
+    steps:
+      - *checkout
+      - name: Install macOS build tools
+        if: runner.arch == 'ARM64'
+        run: brew install autoconf automake libtool pkgconf dylibbundler uv
+
+      - name: Install Intel macOS build tools
+        if: runner.arch == 'X64'
+        env:
+          MACPORTS_URL: https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg
+          MACPORTS_SHA256: 87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63
+        run: |
+          installer="$RUNNER_TEMP/macports.pkg"
+          curl --fail --location --retry 3 --output "$installer" "$MACPORTS_URL"
+          printf '%s  %s\n' "$MACPORTS_SHA256" "$installer" | shasum -a 256 --check
+          sudo installer -pkg "$installer" -target /
+          sudo /opt/local/bin/port -N sync
+          sudo /opt/local/bin/port -N install autoconf automake libtool pkgconfig nasm dylibbundler uv
+          echo /opt/local/bin >> "$GITHUB_PATH"
+      - *install-rust
+      - *cache-rust
+      - uses: ./.github/actions/build-libmpv
+      - *build-release
+      - name: Build macOS DMG
         shell: bash
         run: |
           mkdir -p dist
           cargo run --locked -p xtask -- bundle macos "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
 
-      - &verify-macos
-        name: Verify macOS DMG and bundled playback library
-        if: runner.os == 'macOS'
+      - name: Verify macOS DMG and bundled playback library
         run: |
           image="dist/$ARTIFACT_NAME"
           mount="$RUNNER_TEMP/macos-dmg"
@@ -426,67 +557,6 @@ jobs:
           EOF
           "$RUNNER_TEMP/probe/MacOS/check"
 
-      - name: Build Windows packages
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          INNO_URL: https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe
-          INNO_SHA256: a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $inno = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
-          curl.exe --fail --location --retry 3 --output $inno $env:INNO_URL
-          if ((Get-FileHash $inno -Algorithm SHA256).Hash -ne $env:INNO_SHA256) {
-            throw 'Unexpected Inno Setup installer checksum'
-          }
-          $install = Start-Process $inno -ArgumentList '/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES', '/ALLUSERS' -Wait -PassThru
-          if ($install.ExitCode -ne 0) {
-            throw "Inno Setup installation exited with code $($install.ExitCode)."
-          }
-          $msix = @()
-          if ($env:WINDOWS_MSIX_NAME) { $msix += "dist/$env:WINDOWS_MSIX_NAME" }
-          cargo run --locked -p xtask -- bundle windows "$env:RELEASE_BINARY" "dist/$env:ARTIFACT_NAME" "$env:RELEASE_RESOURCES" "$env:MPV_DIR" "$env:MINGW_BIN" @msix
-
-      - *upload-installer
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: matrix.msix != ''
-        with:
-          name: ${{ env.WINDOWS_MSIX_NAME }}
-          path: dist/${{ env.WINDOWS_MSIX_NAME }}
-          archive: false
-          overwrite: true
-          if-no-files-found: error
-
-  intel:
-    name: x86_64-apple-darwin
-    runs-on: macos-15-intel
-    timeout-minutes: 120
-    env:
-      BUILD_SYSTEM: macos-15-intel
-      RUST_TARGET: x86_64-apple-darwin
-      ARTIFACT_NAME: giligili-macos-x64.dmg
-      RELEASE_PROFILE: dist
-    steps:
-      - *checkout
-      - name: Install Intel macOS build tools
-        env:
-          MACPORTS_URL: https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg
-          MACPORTS_SHA256: 87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63
-        run: |
-          installer="$RUNNER_TEMP/macports.pkg"
-          curl --fail --location --retry 3 --output "$installer" "$MACPORTS_URL"
-          printf '%s  %s\n' "$MACPORTS_SHA256" "$installer" | shasum -a 256 --check
-          sudo installer -pkg "$installer" -target /
-          sudo /opt/local/bin/port -N sync
-          sudo /opt/local/bin/port -N install autoconf automake libtool pkgconfig nasm dylibbundler uv
-          echo /opt/local/bin >> "$GITHUB_PATH"
-      - *install-rust
-      - *cache-rust
-      - uses: ./.github/actions/build-libmpv
-      - *build-release
-      - *bundle-macos
-      - *verify-macos
       - *upload-installer
 
   verify_appimage:

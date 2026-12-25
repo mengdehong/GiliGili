@@ -16,13 +16,16 @@ fn selected(ui: &Headless) -> Option<String> {
 }
 
 fn begin(ui: &mut Headless) -> Result<(), &'static str> {
-    ui.send_host_event("lab.key", json!("ok"))
+    ui.send_host_event("giligili.key", json!("ok"))
         .map_err(|_| "select down")
 }
 
 fn release(ui: &mut Headless, cancel: bool) -> Result<(), &'static str> {
-    ui.send_host_event("lab.keyUp", json!(if cancel { "cancel" } else { "ok" }))
-        .map_err(|_| "select up")
+    ui.send_host_event(
+        "giligili.keyUp",
+        json!(if cancel { "cancel" } else { "ok" }),
+    )
+    .map_err(|_| "select up")
 }
 
 #[test]

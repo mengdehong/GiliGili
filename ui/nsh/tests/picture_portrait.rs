@@ -50,7 +50,7 @@ fn portrait_stage_preserves_the_media_and_the_detail_tabs() -> Result<(), &'stat
     status(&mut ui, 1920, 1080, 1.)?;
     let wide = stage(&ui)?;
     assert!((wide - 230.625).abs() < 1.);
-    ui.send_host_event("lab.shortcut", json!("shift-r"))
+    ui.send_host_event("giligili.shortcut", json!("shift-r"))
         .map_err(|_| "rotate")?;
     let tall = stage(&ui)?;
     assert!(tall > wide + 200.);

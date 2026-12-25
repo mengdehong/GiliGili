@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Private Lab AVD Perfetto capture and offline numeric aggregation."""
+"""Private GiliGili AVD Perfetto capture and offline numeric aggregation."""
 import argparse
 import csv
 import datetime as dt
@@ -64,9 +64,9 @@ expected AS (
  GROUP BY display_frame_token
 ), frames AS (
  SELECT a.upid, a.layer_name, a.surface_frame_token, a.ts, a.dur, a.on_time_finish, a.jank_type, a.present_type,
- CASE WHEN INSTR(a.layer_name, 'io.github.giligili.lab/com.longbridge.nsh.LabActivity') > 0
+ CASE WHEN INSTR(a.layer_name, 'io.github.giligili/com.longbridge.nsh.MainActivity') > 0
            AND INSTR(a.layer_name, 'SurfaceView') > 0 THEN 'video_surface_candidate'
-      WHEN INSTR(a.layer_name, 'io.github.giligili.lab/com.longbridge.nsh.LabActivity') > 0
+      WHEN INSTR(a.layer_name, 'io.github.giligili/com.longbridge.nsh.MainActivity') > 0
            AND INSTR(a.layer_name, 'SurfaceView') = 0 THEN 'main_window_candidate'
       ELSE 'other_app_surface' END AS class,
  CASE WHEN e.matches = 1 THEN e.deadline END AS deadline,
@@ -290,7 +290,7 @@ class Device(bench.Device):
         text_config = config(duration)
         self.verify()
         if self.pid() is None:
-            raise bench.BenchError("lab_not_running")
+            raise bench.BenchError("app_not_running")
         args = ["shell", "-T", "perfetto", "--txt", "-c", "-", "-o", "-"]
         if not self.allowed(args):
             raise bench.BenchError("command_rejected")
@@ -316,11 +316,11 @@ def allocate():
 def arguments(argv=None):
     parser = bench.Parser(description=__doc__)
     parser.add_argument("mode", choices=["capture", "analyze"])
-    parser.add_argument("--serial", metavar="LAB_EMULATOR")
+    parser.add_argument("--serial", metavar="GILIGILI_EMULATOR")
     parser.add_argument("--adb-port", type=int)
     parser.add_argument("--duration", type=float, default=10)
     parser.add_argument("--input", type=Path)
-    parser.add_argument("--processor", type=Path, default=ROOT / ".lab/toolchains/tools/trace_processor_shell")
+    parser.add_argument("--processor", type=Path, default=ROOT / ".mobile/toolchains/tools/trace_processor_shell")
     parser.add_argument("--offset", type=float, default=0)
     parser.add_argument("--window", type=float)
     parser.add_argument("--keep-raw", action="store_true")

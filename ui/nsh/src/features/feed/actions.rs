@@ -80,7 +80,7 @@ pub(super) fn page(b: Browser, index: usize) -> View {
         panel.back();
         true
     });
-    on_host_event("lab.key", move |e| {
+    on_host_event("giligili.key", move |e| {
         if let Some(key) = e.as_str() {
             b.shell.note_key_event(key);
             panel.picker.key(key, || panel.back(), |i| panel.select(i));

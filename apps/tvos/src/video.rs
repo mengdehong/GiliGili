@@ -10,9 +10,9 @@ use objc2_ui_kit::UIView;
 use serde_json::Value;
 
 unsafe extern "C" {
-    fn lab_video_new(id: u64) -> NonNull<c_void>;
-    fn lab_video_send(view: NonNull<c_void>, bytes: *const u8, count: usize);
-    fn lab_video_release(view: NonNull<c_void>);
+    fn giligili_video_new(id: u64) -> NonNull<c_void>;
+    fn giligili_video_send(view: NonNull<c_void>, bytes: *const u8, count: usize);
+    fn giligili_video_release(view: NonNull<c_void>);
 }
 
 thread_local! {
@@ -30,7 +30,7 @@ pub fn make(context: ComponentContext) -> Box<dyn NativeComponent> {
     NEXT.set(id.wrapping_add(1));
     EVENTS.with_borrow_mut(|contexts| contexts.insert(id, context));
     // SAFETY: NSH constructs and destroys UIKit components on the main thread.
-    let view = unsafe { lab_video_new(id) };
+    let view = unsafe { giligili_video_new(id) };
     Box::new(Video { id, view })
 }
 
@@ -39,7 +39,7 @@ impl Video {
         if let Ok(bytes) = serde_json::to_vec(&(command, name, value)) {
             // SAFETY: The live view borrows the bytes only for the duration of this call.
             unsafe {
-                lab_video_send(self.view, bytes.as_ptr(), bytes.len());
+                giligili_video_send(self.view, bytes.as_ptr(), bytes.len());
             }
         }
     }
@@ -47,7 +47,7 @@ impl Video {
 
 impl NativeComponent for Video {
     fn view(&self) -> &UIView {
-        // SAFETY: lab_video_new transfers one retain of a UIView subclass.
+        // SAFETY: giligili_video_new transfers one retain of a UIView subclass.
         unsafe { self.view.cast::<UIView>().as_ref() }
     }
 
@@ -64,7 +64,7 @@ impl Drop for Video {
     fn drop(&mut self) {
         EVENTS.with_borrow_mut(|contexts| contexts.remove(&self.id));
         // SAFETY: Remove the event path before balancing the single Swift retain.
-        unsafe { lab_video_release(self.view) };
+        unsafe { giligili_video_release(self.view) };
     }
 }
 
@@ -72,7 +72,7 @@ impl Drop for Video {
 /// Swift lends the NUL-terminated name and count bytes on the main actor.
 /// A late asynchronous callback can only look up a stale ID.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lab_video_event(
+pub unsafe extern "C" fn giligili_video_event(
     id: u64,
     name: *const c_char,
     json: *const u8,

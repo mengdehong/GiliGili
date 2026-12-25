@@ -4,7 +4,7 @@ use ui_model::shortcuts::{self, Shortcut, ShortcutSpec};
 
 impl Browser {
     pub(super) fn listen_for_shortcuts(self) {
-        on_host_event("lab.shortcut", move |e| {
+        on_host_event("giligili.shortcut", move |e| {
             if self.detail.current.get_untracked().is_some()
                 || self.search.get_untracked()
                 || self.history.editing.get_untracked()
@@ -107,7 +107,7 @@ pub(super) fn help(b: Browser) -> View {
     let picker = Picker::for_shell(b.shell);
     picker.set("键盘快捷键", rows, Some(0));
     let close = move || b.sheet.set(None);
-    on_host_event("lab.key", move |e| {
+    on_host_event("giligili.key", move |e| {
         if let Some(key) = e.as_str() {
             picker.key(key, close, |_| close());
         }

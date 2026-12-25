@@ -158,7 +158,7 @@ pub(super) fn page(
         nav.pop();
         true
     });
-    on_host_event("lab.key", move |e| {
+    on_host_event("giligili.key", move |e| {
         if !loading.with_untracked(|v| matches!(v, Some(Ok(_)))) {
             match e.as_str() {
                 Some("pageUp" | "previous") => {
@@ -217,7 +217,7 @@ impl Details {
     fn listen_for_shortcuts(self) {
         use ui_model::shortcuts::Shortcut;
 
-        on_host_event("lab.shortcut", move |e| {
+        on_host_event("giligili.shortcut", move |e| {
             let Some(key) = e.as_str() else { return };
             self.player.handle_shortcut(
                 key,
@@ -419,7 +419,7 @@ impl Details {
             true
         });
         this.listen_for_shortcuts();
-        on_host_event("lab.key", move |value| {
+        on_host_event("giligili.key", move |value| {
             if !this.player.downloading.get_untracked()
                 && let Some(key) = value.as_str()
             {

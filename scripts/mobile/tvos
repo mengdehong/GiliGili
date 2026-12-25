@@ -3,24 +3,24 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
-LAB=${LAB_APPLE_ROOT:-$ROOT/.lab}
+MOBILE=${GILIGILI_APPLE_ROOT:-$ROOT/.mobile}
 NSH=$(cat scripts/mobile/nsh.rev)
-NSH_DIR=${LAB_NSH_DIR:-$ROOT/.lab/build/sources/nsh}
+NSH_DIR=${GILIGILI_NSH_DIR:-$ROOT/.mobile/build/sources/nsh}
 RUST=1.100.0
-APP=io.github.giligili.lab.tv
-SIM=$LAB/runtime/Devices
-WORK=$LAB/build/tvos/project
+APP=io.github.giligili.tv
+SIM=$MOBILE/runtime/Devices
+WORK=$MOBILE/build/tvos/project
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 [[ $(uname -sm) == 'Darwin arm64' ]] || fail 'tvOS packaging requires an Apple Silicon Mac with Xcode'
-[[ "$LAB" = /* && "$LAB" != / && "$LAB" != "$HOME" ]] || fail 'Specify a dedicated absolute directory'
-export RUSTUP_HOME="$LAB/toolchains/rustup" CARGO_HOME="$LAB/toolchains/cargo" CARGO_TARGET_DIR="$LAB/build/tvos/target"
-export HOME="$LAB/runtime/home" TMPDIR="$LAB/tmp"
+[[ "$MOBILE" = /* && "$MOBILE" != / && "$MOBILE" != "$HOME" ]] || fail 'Specify a dedicated absolute directory'
+export RUSTUP_HOME="$MOBILE/toolchains/rustup" CARGO_HOME="$MOBILE/toolchains/cargo" CARGO_TARGET_DIR="$MOBILE/build/tvos/target"
+export HOME="$MOBILE/runtime/home" TMPDIR="$MOBILE/tmp"
 export RUSTUP_TOOLCHAIN=$RUST CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" TVOS_DEPLOYMENT_TARGET=18.0
 export GIT_TERMINAL_PROMPT=0 CARGO_PROFILE_DEV_STRIP=none
 BIN="$RUSTUP_HOME/toolchains/$RUST-aarch64-apple-darwin/bin"
 export PATH="$BIN:/opt/homebrew/bin:$PATH"
-mkdir -p "$HOME" "$TMPDIR" "$SIM" "$WORK/.lab/build/sources"
+mkdir -p "$HOME" "$TMPDIR" "$SIM" "$WORK/.mobile/build/sources"
 
 verify() {
     [[ -f "$NSH_DIR/Cargo.toml" ]] || fail 'Run scripts/mobile/tvos setup'
@@ -53,18 +53,18 @@ stage() {
     verify
     local staging stamp
     local -a patches=("$ROOT/patches/nsh/core-test-id.patch" "$ROOT"/patches/nsh/tvos*.patch)
-    stamp=$({ echo "$NSH"; cat "${patches[@]}"; } | shasum -a 256 | cut -d' ' -f1)
-    if [[ ! -f "$WORK/.lab/build/sources/nsh-runtime/.lab-rev" || $(cat "$WORK/.lab/build/sources/nsh-runtime/.lab-rev") != "$stamp" ]]; then
-        staging=$(mktemp -d "$LAB/tmp/nsh.XXXXXX")
+    stamp=$({ echo "isolated-$NSH"; cat "${patches[@]}"; } | shasum -a 256 | cut -d' ' -f1)
+    if [[ ! -f "$WORK/.mobile/build/sources/nsh-runtime/.mobile-rev" || $(cat "$WORK/.mobile/build/sources/nsh-runtime/.mobile-rev") != "$stamp" ]]; then
+        staging=$(mktemp -d "$MOBILE/tmp/nsh.XXXXXX")
         git -C "$NSH_DIR" archive "$NSH" | tar -xf - -C "$staging"
-        (cd "$staging" && git apply --no-index "${patches[@]}")
+        (cd "$staging" && GIT_CEILING_DIRECTORIES="$TMPDIR" git apply --no-index "${patches[@]}")
         # A removed patch may restore a file with the archive's old mtime.
         find "$staging/crates" -type f -exec touch {} +
-        echo "$stamp" >"$staging/.lab-rev"
-        if [[ -e "$WORK/.lab/build/sources/nsh-runtime" ]]; then
-            mv "$WORK/.lab/build/sources/nsh-runtime" "$staging.old"
+        echo "$stamp" >"$staging/.mobile-rev"
+        if [[ -e "$WORK/.mobile/build/sources/nsh-runtime" ]]; then
+            mv "$WORK/.mobile/build/sources/nsh-runtime" "$staging.old"
         fi
-        mv "$staging" "$WORK/.lab/build/sources/nsh-runtime"
+        mv "$staging" "$WORK/.mobile/build/sources/nsh-runtime"
     fi
     cp Cargo.toml Cargo.lock clippy.toml "$WORK/"
     # Replace the trees together. Deleted source files must not survive
@@ -105,7 +105,7 @@ PYTHON
 }
 
 bundle_path() {
-    printf '%s/dist/GiliGiliLab-tvos-%s-%s.app\n' "$ROOT" "$1" "$2"
+    printf '%s/dist/GiliGili-tvos-%s-%s.app\n' "$ROOT" "$1" "$2"
 }
 
 build() {
@@ -118,7 +118,7 @@ build() {
     esac
     case "$variant" in
         release) release=--release; opts=(-O);;
-        debug) opts=(-Onone -D LAB_TESTS);;
+        debug) opts=(-Onone -D GILIGILI_TESTS);;
         *) fail 'Use debug or release';;
     esac
     stage
@@ -132,7 +132,7 @@ build() {
         -import-objc-header apps/tvos/Bridge.h apps/tvos/Sources/*.swift "$CARGO_TARGET_DIR/$triple/$variant/libgili_tv.a" \
         -framework SystemConfiguration -framework Security -framework CoreFoundation -framework Network \
         -framework CoreText -framework ImageIO -framework IOSurface -framework UIKit -framework QuartzCore \
-        -framework CoreGraphics -framework Foundation -lobjc -liconv -Xlinker -dead_strip -o "$bundle/GiliGiliLab"
+        -framework CoreGraphics -framework Foundation -lobjc -liconv -Xlinker -dead_strip -o "$bundle/GiliGili"
     apps/tvos/Brand/build "$sdk" "$bundle"
     if [[ "$target" == simulator ]]; then
         codesign --force --sign - --timestamp=none "$bundle"
@@ -148,18 +148,18 @@ simctl() { xcrun simctl --set "$SIM" "$@"; }
 
 boot() {
     local runtime id
-    if [[ ! -s "$LAB/runtime/tv-id" ]]; then
+    if [[ ! -s "$MOBILE/runtime/tv-id" ]]; then
         runtime=$(simctl list runtimes -j | python3 -c 'import json,sys; print(next(r["identifier"] for r in reversed(json.load(sys.stdin)["runtimes"]) if r["isAvailable"] and "tvOS" in r["identifier"]))')
-        simctl create 'GiliGili Lab tvOS' "${LAB_TV_MODEL:-com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-4th-generation-1080p}" "$runtime" >"$LAB/runtime/tv-id"
+        simctl create 'GiliGili tvOS' "${GILIGILI_TV_MODEL:-com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-4th-generation-1080p}" "$runtime" >"$MOBILE/runtime/tv-id"
     fi
-    id=$(cat "$LAB/runtime/tv-id")
+    id=$(cat "$MOBILE/runtime/tv-id")
     simctl bootstatus "$id" -b
 }
 
 install() {
     boot
     local id
-    id=$(cat "$LAB/runtime/tv-id")
+    id=$(cat "$MOBILE/runtime/tv-id")
     simctl install "$id" "$(bundle_path "$1" simulator)"
     simctl launch --terminate-running-process "$id" "$APP"
 }
@@ -167,7 +167,7 @@ install() {
 output_test() (
     # An isolated, silent tvOS 26+ simulator control for host audio failures.
     command -v ffmpeg >/dev/null || fail 'Install ffmpeg with libx264 for output-test'
-    local out bundle id executable=OutputTest app=io.github.giligili.lab.output
+    local out bundle id executable=OutputTest app=io.github.giligili.output
     out=$(mktemp -d "$TMPDIR/output.XXXXXX")
     bundle="$out/$executable.app"
     mkdir "$bundle"
@@ -185,7 +185,7 @@ output_test() (
         -warnings-as-errors -parse-as-library apps/tvos/Tests/OutputTest.swift -o "$bundle/$executable"
     codesign --force --sign - --timestamp=none "$bundle"
     boot
-    id=$(cat "$LAB/runtime/tv-id")
+    id=$(cat "$MOBILE/runtime/tv-id")
     simctl install "$id" "$bundle"
     trap 'simctl uninstall "$id" "$app" >/dev/null 2>&1 || true' EXIT
     simctl launch --terminate-running-process --stderr="$out/results" "$id" "$app"
@@ -212,16 +212,16 @@ ui_tests() (
     local variant=$1 runtime id bundle
     [[ $variant == debug || $variant == release ]] || fail 'Use debug or release'
     bundle=$(bundle_path "$variant" simulator)
-    [[ -f "$bundle/GiliGiliLab" ]] || fail 'Build the simulator app first'
+    [[ -f "$bundle/GiliGili" ]] || fail 'Build the simulator app first'
     # xcodebuild does not discover the private simctl set. Only target
     # the disposable simulator returned by this invocation.
     runtime=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; print(next(r["identifier"] for r in reversed(json.load(sys.stdin)["runtimes"]) if r["isAvailable"] and "tvOS" in r["identifier"]))')
-    id=$(xcrun simctl create "GiliGili NSH UI $(uuidgen)" "${LAB_TV_MODEL:-com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-4th-generation-1080p}" "$runtime")
+    id=$(xcrun simctl create "GiliGili NSH UI $(uuidgen)" "${GILIGILI_TV_MODEL:-com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-4th-generation-1080p}" "$runtime")
     [[ $id =~ ^[A-Fa-f0-9-]{36}$ ]] || fail 'No simulator created'
     trap 'xcrun simctl shutdown "$id" >/dev/null 2>&1 || true; xcrun simctl delete "$id"' EXIT
     xcrun simctl bootstatus "$id" -b
     xcrun simctl install "$id" "$bundle"
-    apps/tvos/UITests/run "$id" "$LAB/build/tvos/UITestBuild"
+    apps/tvos/UITests/run "$id" "$MOBILE/build/tvos/UITestBuild"
 )
 
 case "${1:-help}" in
@@ -245,6 +245,6 @@ case "${1:-help}" in
         ;;
     boot) boot;;
     install) install "${2:-debug}";;
-    stop) simctl shutdown "$(cat "$LAB/runtime/tv-id")";;
+    stop) simctl shutdown "$(cat "$MOBILE/runtime/tv-id")";;
     *) echo 'scripts/mobile/tvos setup | build [debug|release] [simulator|device] | check | media-test | output-test | ui-test [debug|release] | boot | install [debug|release] | stop';;
 esac

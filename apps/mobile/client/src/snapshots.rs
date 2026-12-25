@@ -94,17 +94,17 @@ impl Ticket {
 
     fn key(self) -> &'static str {
         match self.home {
-            Home::Popular => "lab-home-popular",
+            Home::Popular => "giligili-home-popular",
             Home::Recommended => match self.source {
-                Source::App => "lab-home-app-recommended",
-                Source::Web => "lab-home-web-recommended",
-                Source::Desktop => "lab-home-desktop-recommended",
+                Source::App => "giligili-home-app-recommended",
+                Source::Web => "giligili-home-web-recommended",
+                Source::Desktop => "giligili-home-desktop-recommended",
             },
-            Home::Ranking => "lab-home-ranking",
-            Home::Weekly => "lab-home-weekly",
-            Home::Classics => "lab-home-classics",
-            Home::Anime => "lab-home-anime",
-            Home::Film => "lab-home-film",
+            Home::Ranking => "giligili-home-ranking",
+            Home::Weekly => "giligili-home-weekly",
+            Home::Classics => "giligili-home-classics",
+            Home::Anime => "giligili-home-anime",
+            Home::Film => "giligili-home-film",
         }
     }
 

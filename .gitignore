@@ -1,11 +1,11 @@
 /target/
 3rd/
-labs/
 .worktrees
 outputs
 
 /apps/mobile/target/
-/.lab/
+/.mobile/
+/ui/nsh/widgets/Cargo.lock
 /dist/
 .gradle/
 build/

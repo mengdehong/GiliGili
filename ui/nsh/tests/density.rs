@@ -19,7 +19,7 @@ fn selected(screen: &Screen) -> Option<(String, f32)> {
 }
 
 fn adjust(ui: &mut Headless, keys: &[&'static str]) -> Result<(), &'static str> {
-    ui.send_host_event("lab.shortcut", json!("secondary-,"))
+    ui.send_host_event("giligili.shortcut", json!("secondary-,"))
         .map_err(|_| "settings")?;
     open_setting(ui, "id:settings-density")?;
     expect(ui, "id:settings-picker")?;

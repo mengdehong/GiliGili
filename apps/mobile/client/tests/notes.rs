@@ -8,7 +8,7 @@ use ui_model::notes::Page;
 #[ignore = "public guest upload and notes"]
 fn guest_video_notes() -> Result<(), &'static str> {
     let (_private, app) = guest()?;
-    let query = std::env::var("LAB_NOTES_SAMPLE").unwrap_or_else(|_| "BV1et411b73Z".into());
+    let query = std::env::var("GILIGILI_NOTES_SAMPLE").unwrap_or_else(|_| "BV1et411b73Z".into());
     let link = catalog::direct(&query).ok_or("upload")?;
     let detail = public(catalog::detail(&app, link, false))?;
     let target = detail.video.target().ok_or("target")?;

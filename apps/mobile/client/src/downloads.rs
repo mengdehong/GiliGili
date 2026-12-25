@@ -210,7 +210,7 @@ impl Downloads {
         let worker = shared.clone();
         let remote = app.clone();
         thread::Builder::new()
-            .name("lab-download".into())
+            .name("giligili-download".into())
             .spawn(move || run(worker, remote))
             .map_err(|_| failure("无法启动离线工作线程。"))?;
         Ok(Self(Arc::new(Owner { shared, app, root })))
@@ -675,8 +675,8 @@ mod tests {
 
     #[test]
     fn private_mount_alias_is_mapped_without_accepting_other_files() {
-        let canonical = Path::new("/data/data/org.test/files/lab");
-        let host = Path::new("/data/user/0/org.test/files/lab");
+        let canonical = Path::new("/data/data/org.test/files/giligili");
+        let host = Path::new("/data/user/0/org.test/files/giligili");
         assert_eq!(
             host_path(&canonical.join("video/part"), canonical, host).unwrap(),
             host.join("video/part")
