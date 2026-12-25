@@ -150,17 +150,7 @@ impl DetailSnapshot {
             + video_bytes(video)
             + self.card.as_ref().map_or(0, card_bytes)
             + self.related.as_ref().map_or(0, |(filters, _, cards)| {
-                cards.iter().map(card_bytes).sum::<usize>()
-                    + filters
-                        .titles
-                        .iter()
-                        .chain(&filters.categories)
-                        .map(|name| std::mem::size_of_val(name) + name.len())
-                        .sum::<usize>()
-                    + filters
-                        .title_pattern
-                        .as_ref()
-                        .map_or(0, |pattern| pattern.as_str().len())
+                cards.iter().map(card_bytes).sum::<usize>() + filters.estimated_bytes()
             })
             + self.comments.as_ref().map_or(0, |comments| comments.estimated_bytes())
             + self.video.start.as_ref().err().map_or(0, String::len)

@@ -25,6 +25,7 @@ pub const MAX_INPUT: u32 = 240;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextField {
     Titles,
+    Owners,
     Categories,
     Rule(FilterField),
 }
@@ -33,6 +34,7 @@ impl TextField {
     pub fn label(self) -> &'static str {
         match self {
             Self::Titles => "标题关键词",
+            Self::Owners => "UP 主名关键词",
             Self::Categories => "分区关键词",
             Self::Rule(field) => field.label(),
         }
@@ -41,6 +43,7 @@ impl TextField {
     pub fn saved(self, prefs: &FeedPrefs) -> String {
         match self {
             Self::Titles => prefs.filters.titles.join(","),
+            Self::Owners => prefs.filters.owners.join(","),
             Self::Categories => prefs.filters.categories.join(","),
             Self::Rule(field) => field.saved(&prefs.filters),
         }
@@ -51,32 +54,34 @@ impl TextField {
             return Err("内容过长，请缩短后再试");
         }
         let filters = &mut prefs.filters;
-        match self {
-            Self::Titles | Self::Categories => {
-                let mut words = Vec::new();
-                for word in parse_keywords(text) {
-                    if !words.contains(&word) {
-                        words.push(word);
-                    }
-                }
-                if words.join(",").chars().count() > MAX_INPUT as usize {
-                    return Err("关键词过长，请缩短后再试");
-                }
-                if self == Self::Titles {
-                    filters.titles = words;
-                } else {
-                    filters.categories = words;
-                }
+        let target = match self {
+            Self::Titles => &mut filters.titles,
+            Self::Owners => &mut filters.owners,
+            Self::Categories => &mut filters.categories,
+            Self::Rule(field) => {
+                field
+                    .parse(text)
+                    .map_err(|_| match field {
+                        FilterField::Pattern | FilterField::OwnerPattern => {
+                            "正则表达式无效，请修改后再试"
+                        }
+                        FilterField::Likes => "请输入 0 到 100 的整数",
+                        _ => "请输入非负整数",
+                    })?
+                    .apply(filters);
+                return Ok(());
             }
-            Self::Rule(field) => field
-                .parse(text)
-                .map_err(|_| match field {
-                    FilterField::Pattern => "正则表达式无效，请修改后再试",
-                    FilterField::Likes => "请输入 0 到 100 的整数",
-                    _ => "请输入非负整数",
-                })?
-                .apply(filters),
+        };
+        let mut words = Vec::new();
+        for word in parse_keywords(text) {
+            if !words.contains(&word) {
+                words.push(word);
+            }
         }
+        if words.join(",").chars().count() > MAX_INPUT as usize {
+            return Err("关键词过长，请缩短后再试");
+        }
+        *target = words;
         Ok(())
     }
 }
@@ -172,17 +177,26 @@ mod tests {
             Change::Exempt(false),
             Change::Related(false),
             Change::Text(TextField::Titles, "GPUI，猜测, gpui".into()),
+            Change::Text(TextField::Owners, "说电影， 精选, 说电影".into()),
             Change::Text(TextField::Categories, "日常".into()),
             Change::Text(TextField::Rule(FilterField::Pattern), "^abc".into()),
+            Change::Text(TextField::Rule(FilterField::OwnerPattern), "Bot$".into()),
             Change::Text(TextField::Rule(FilterField::Likes), "6".into()),
         ] {
             change.apply(&mut prefs.feed).unwrap();
         }
         let before = prefs.clone();
         assert_eq!(prefs.feed.filters.titles, ["gpui", "猜测"]);
+        assert_eq!(prefs.feed.filters.owners, ["说电影", "精选"]);
+        assert_eq!(
+            prefs.feed.filters.owner_pattern.as_ref().map(|p| p.as_str()),
+            Some("Bot$")
+        );
         for (field, text) in [
             (TextField::Titles, "x".repeat(241)),
+            (TextField::Owners, "x".repeat(241)),
             (TextField::Rule(FilterField::Pattern), "[".into()),
+            (TextField::Rule(FilterField::OwnerPattern), "[".into()),
             (TextField::Rule(FilterField::Likes), "101".into()),
         ] {
             assert!(field.apply(&mut prefs.feed, &text).is_err());

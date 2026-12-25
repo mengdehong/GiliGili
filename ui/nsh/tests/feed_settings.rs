@@ -17,7 +17,7 @@ fn remote_filters_reject_invalid_input_and_continue_after_an_empty_page() -> Res
     }
     expect(&mut ui, "text:刷新时保留推荐")?;
     expect(&mut ui, "text:App 端")?;
-    for step in ["down", "down", "down", "down", "ok"] {
+    for step in ["down", "down", "down", "ok"] {
         key(&mut ui, step)?;
     }
     let field = "id:feed-input";

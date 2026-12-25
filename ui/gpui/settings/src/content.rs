@@ -32,7 +32,10 @@ impl Filter {
     fn summary(self, settings: &Settings) -> (String, Option<String>) {
         let mut parts = Vec::new();
         let count = match self {
-            Self::Video => settings.feed.filters.titles.len() + settings.feed.filters.categories.len(),
+            Self::Video => {
+                let f = &settings.feed.filters;
+                f.titles.len() + f.owners.len() + f.categories.len()
+            }
             Self::Comments => settings.comments.keywords.len(),
             Self::Dynamics => settings.dynamics.filters.keywords.len(),
         };
@@ -42,8 +45,11 @@ impl Filter {
         match self {
             Self::Video => {
                 let f = &settings.feed.filters;
-                if f.title_pattern.is_some() {
-                    parts.push("标题正则".into());
+                match (f.title_pattern.is_some(), f.owner_pattern.is_some()) {
+                    (true, true) => parts.push("2 条正则".into()),
+                    (true, false) => parts.push("标题正则".into()),
+                    (false, true) => parts.push("UP 主名正则".into()),
+                    (false, false) => {}
                 }
                 let limits = [f.min_seconds > 0, f.min_views > 0, f.min_like_percent > 0]
                     .into_iter()
@@ -397,13 +403,20 @@ mod tests {
         let mut settings = Settings::default();
         let video = &mut settings.feed.filters;
         video.titles.push("直播".into());
+        video.owners.push("营销号".into());
         video.categories.push("音乐".into());
+        video.owner_pattern = Some("说电影$".to_owned().try_into().unwrap());
         video.min_views = 100;
         video.apply_to_related = false;
         video.exempt_followed = true;
         let (summary, tooltip) = Filter::Video.summary(&settings);
-        assert_eq!(summary, "2 个关键词 · 1 项门槛");
-        assert_eq!(tooltip.as_deref(), Some("2 个关键词 · 1 项门槛 · 已豁免关注 UP 主"));
+        assert_eq!(summary, "3 个关键词 · UP 主名正则");
+        assert_eq!(
+            tooltip.as_deref(),
+            Some("3 个关键词 · UP 主名正则 · 1 项门槛 · 已豁免关注 UP 主")
+        );
+        settings.feed.filters.title_pattern = Some("^测试".to_owned().try_into().unwrap());
+        assert_eq!(Filter::Video.summary(&settings).0, "3 个关键词 · 2 条正则");
         assert_eq!(Filter::Comments.summary(&settings).0, "未开启屏蔽");
         settings.comments.hide_commercial = true;
         settings.comments.mention_limit = 3;
@@ -425,6 +438,8 @@ mod tests {
             (USERS, "uid"),
             (Filter::Video.title(), "点赞率"),
             (Filter::Video.title(), "分区屏蔽"),
+            (Filter::Video.title(), "用户名"),
+            (Filter::Video.title(), "up 主名正则"),
             (Filter::Comments.title(), "复制视频简介"),
             (Filter::Dynamics.title(), "游戏推广"),
         ] {

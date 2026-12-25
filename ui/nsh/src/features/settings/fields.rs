@@ -203,8 +203,10 @@ impl Setting {
             Self::Filter(field) => (
                 match field {
                     TextField::Titles => "settings-title-words",
+                    TextField::Owners => "settings-owner-words",
                     TextField::Categories => "settings-category-words",
                     TextField::Rule(FilterField::Pattern) => "settings-title-pattern",
+                    TextField::Rule(FilterField::OwnerPattern) => "settings-owner-pattern",
                     TextField::Rule(FilterField::Duration) => "settings-min-duration",
                     TextField::Rule(FilterField::Views) => "settings-min-views",
                     TextField::Rule(FilterField::Likes) => "settings-min-likes",

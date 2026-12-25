@@ -157,8 +157,10 @@ impl Detail {
                     "屏蔽与门槛",
                     &[
                         Filter(TextField::Titles),
-                        Filter(TextField::Categories),
                         Filter(TextField::Rule(FilterField::Pattern)),
+                        Filter(TextField::Owners),
+                        Filter(TextField::Rule(FilterField::OwnerPattern)),
+                        Filter(TextField::Categories),
                         Filter(TextField::Rule(FilterField::Duration)),
                         Filter(TextField::Rule(FilterField::Views)),
                         Filter(TextField::Rule(FilterField::Likes)),
@@ -260,8 +262,11 @@ impl Detail {
             ),
             Self::Video => {
                 let f = &p.feed.filters;
-                let count =
-                    f.titles.len() + f.categories.len() + usize::from(f.title_pattern.is_some());
+                let count = f.titles.len()
+                    + f.owners.len()
+                    + f.categories.len()
+                    + usize::from(f.title_pattern.is_some())
+                    + usize::from(f.owner_pattern.is_some());
                 let limits = [f.min_views > 0, f.min_seconds > 0, f.min_like_percent > 0]
                     .into_iter()
                     .filter(|v| *v)

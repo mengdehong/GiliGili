@@ -40,7 +40,11 @@ impl Hit {
             Setting::WatchSync => "历史 跨端 云端 续播 记录",
             Setting::More(Detail::Badges) | Setting::Badge(_) => "消息 未读 红点 标记 计数",
             Setting::ManageAccounts => "登录 用途 游客",
-            Setting::More(Detail::Video) => "视频过滤规则 屏蔽",
+            Setting::More(Detail::Video) => "视频过滤规则 屏蔽 用户名 UP主 作者 正则",
+            Setting::Filter(mobile_client::preferences::feed::TextField::Owners)
+            | Setting::Filter(mobile_client::preferences::feed::TextField::Rule(
+                app_core::feed::preferences::FilterField::OwnerPattern,
+            )) => "用户名 作者 UP主 UP 主 正则 关键词 屏蔽 过滤",
             Setting::Quality => "分辨率 HDR 4K 8K 杜比",
             Setting::AudioQualityChoice => "Hi-Res 杜比 声音 比特率 kbps",
             Setting::PreferredCodec => "解码 HEVC AVC AV1 H264 H265",

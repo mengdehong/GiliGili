@@ -19,12 +19,14 @@ enum Entry {
 }
 
 impl Entry {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 13] = [
         Self::Source,
         Self::Keep,
         Self::Text(TextField::Titles),
-        Self::Text(TextField::Categories),
         Self::Text(TextField::Rule(FilterField::Pattern)),
+        Self::Text(TextField::Owners),
+        Self::Text(TextField::Rule(FilterField::OwnerPattern)),
+        Self::Text(TextField::Categories),
         Self::Text(TextField::Rule(FilterField::Duration)),
         Self::Text(TextField::Rule(FilterField::Views)),
         Self::Text(TextField::Rule(FilterField::Likes)),
@@ -42,13 +44,11 @@ impl Entry {
                 let saved = field.saved(prefs);
                 let detail = match field {
                     TextField::Titles => format!("{} 个", f.titles.len()),
+                    TextField::Owners => format!("{} 个", f.owners.len()),
                     TextField::Categories => format!("{} 个", f.categories.len()),
-                    TextField::Rule(FilterField::Pattern) => if saved.is_empty() {
-                        "关闭"
-                    } else {
-                        "已设置"
+                    TextField::Rule(FilterField::Pattern | FilterField::OwnerPattern) => {
+                        if saved.is_empty() { "关闭" } else { "已设置" }.into()
                     }
-                    .into(),
                     _ if saved.is_empty() => "不限".into(),
                     TextField::Rule(FilterField::Duration) => format!("{saved} 秒"),
                     TextField::Rule(FilterField::Views) => format!("{saved} 次"),
@@ -70,8 +70,11 @@ pub(super) fn detail(field: TextField, prefs: &FeedPrefs) -> String {
 pub(super) fn hint(field: TextField) -> &'static str {
     match field {
         TextField::Titles => "逗号分隔，留空清除。",
+        TextField::Owners => "逗号分隔，忽略大小写。无 UP 主信息的卡片跳过，留空清除。",
         TextField::Categories => "仅 App 推荐、热门和榜单。逗号分隔，留空清除。",
-        TextField::Rule(FilterField::Pattern) => "忽略大小写，留空关闭。",
+        TextField::Rule(FilterField::Pattern | FilterField::OwnerPattern) => {
+            "忽略大小写，留空关闭。"
+        }
         TextField::Rule(FilterField::Duration) => "推荐和相关视频的最短时长，单位为秒。留空不限。",
         TextField::Rule(FilterField::Views) => "保留无播放数据的内容，留空不限。",
         TextField::Rule(FilterField::Likes) => "最低点赞率 0 到 100，App 推荐及相关视频不适用。",

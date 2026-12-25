@@ -1773,15 +1773,7 @@ impl DetailView {
     }
 
     pub fn set_related_filters(&mut self, filters: &Filters) {
-        let previous = &self.related_filters;
-        let changed = previous.apply_to_related != filters.apply_to_related
-            || (filters.apply_to_related
-                && (previous.titles != filters.titles
-                    || previous.title_pattern.as_ref().map(|pattern| pattern.as_str())
-                        != filters.title_pattern.as_ref().map(|pattern| pattern.as_str())
-                    || previous.categories != filters.categories
-                    || previous.min_seconds != filters.min_seconds
-                    || previous.min_views != filters.min_views));
+        let changed = !self.related_filters.related_eq(filters);
         self.related_filters = filters.clone();
         if changed {
             self.episode_queue.cancel_related();

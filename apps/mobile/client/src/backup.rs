@@ -111,6 +111,7 @@ pub fn restore(bytes: &[u8], current: &Preferences) -> Result<Preferences, Reque
     let limit = crate::preferences::feed::MAX_INPUT as usize;
     for words in [
         &filters.titles,
+        &filters.owners,
         &filters.categories,
         &result.comments.keywords,
         &result.dynamics.keywords,
@@ -122,12 +123,13 @@ pub fn restore(bytes: &[u8], current: &Preferences) -> Result<Preferences, Reque
             return Err(invalid());
         }
     }
-    if filters
-        .title_pattern
-        .as_ref()
-        .is_some_and(|r| r.as_str().chars().count() > limit)
-    {
-        return Err(invalid());
+    for pattern in [&filters.title_pattern, &filters.owner_pattern] {
+        if pattern
+            .as_ref()
+            .is_some_and(|r| r.as_str().chars().count() > limit)
+        {
+            return Err(invalid());
+        }
     }
     result.search = current.search;
     result.history_mode = current.history_mode;
@@ -321,6 +323,12 @@ mod tests {
         }
         let mut doc: Value = serde_json::from_str(&text).unwrap();
         doc["settings"]["comments"]["keywords"] = serde_json::json!(["a".repeat(241)]);
+        assert!(restore(doc.to_string().as_bytes(), &p).is_err());
+        let mut doc: Value = serde_json::from_str(&text).unwrap();
+        doc["settings"]["feed"]["filters"]["owners"] = serde_json::json!(["a".repeat(241)]);
+        assert!(restore(doc.to_string().as_bytes(), &p).is_err());
+        let mut doc: Value = serde_json::from_str(&text).unwrap();
+        doc["settings"]["feed"]["filters"]["owner_pattern"] = serde_json::json!("a".repeat(241));
         assert!(restore(doc.to_string().as_bytes(), &p).is_err());
         doc["settings"]["comments"] = false.into();
         assert!(restore(doc.to_string().as_bytes(), &p).is_err());

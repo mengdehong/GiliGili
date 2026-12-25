@@ -66,7 +66,9 @@ impl Default for FeedPrefs {
 #[serde(default)]
 pub struct Filters {
     pub titles: Vec<String>,
-    pub title_pattern: Option<TitlePattern>,
+    pub title_pattern: Option<TextPattern>,
+    pub owners: Vec<String>,
+    pub owner_pattern: Option<TextPattern>,
     pub categories: Vec<String>,
     pub min_seconds: u64,
     pub min_views: u64,
@@ -80,6 +82,8 @@ impl Default for Filters {
         Self {
             titles: Vec::new(),
             title_pattern: None,
+            owners: Vec::new(),
+            owner_pattern: None,
             categories: Vec::new(),
             min_seconds: 0,
             min_views: 0,
@@ -92,32 +96,42 @@ impl Default for Filters {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct TitlePattern(Regex);
+pub struct TextPattern(Regex);
 
-impl PartialEq for TitlePattern {
+impl PartialEq for TextPattern {
     fn eq(&self, other: &Self) -> bool {
         self.as_str() == other.as_str()
     }
 }
 
-impl Eq for TitlePattern {}
+impl Eq for TextPattern {}
 
-impl TitlePattern {
+impl TextPattern {
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
-}
 
-impl TryFrom<String> for TitlePattern {
-    type Error = regex::Error;
-
-    fn try_from(pattern: String) -> Result<Self, Self::Error> {
-        RegexBuilder::new(&pattern).case_insensitive(true).build().map(Self)
+    pub fn is_match(&self, text: &str) -> bool {
+        self.0.is_match(text)
     }
 }
 
-impl From<TitlePattern> for String {
-    fn from(pattern: TitlePattern) -> Self {
+impl TryFrom<String> for TextPattern {
+    type Error = regex::Error;
+
+    fn try_from(pattern: String) -> Result<Self, Self::Error> {
+        RegexBuilder::new(&pattern)
+            .case_insensitive(true)
+            .size_limit(2 * 1024 * 1024)
+            .dfa_size_limit(512 * 1024)
+            .nest_limit(64)
+            .build()
+            .map(Self)
+    }
+}
+
+impl From<TextPattern> for String {
+    fn from(pattern: TextPattern) -> Self {
         pattern.as_str().to_owned()
     }
 }
@@ -133,10 +147,41 @@ impl Filters {
     pub fn active(&self) -> bool {
         !self.titles.is_empty()
             || self.title_pattern.is_some()
+            || !self.owners.is_empty()
+            || self.owner_pattern.is_some()
             || !self.categories.is_empty()
             || self.min_seconds > 0
             || self.min_views > 0
             || self.min_like_percent > 0
+    }
+
+    pub fn related_eq(&self, other: &Self) -> bool {
+        self.apply_to_related == other.apply_to_related
+            && (!self.apply_to_related
+                || (self.titles == other.titles
+                    && self.title_pattern == other.title_pattern
+                    && self.owners == other.owners
+                    && self.owner_pattern == other.owner_pattern
+                    && self.categories == other.categories
+                    && self.min_seconds == other.min_seconds
+                    && self.min_views == other.min_views))
+    }
+
+    pub fn estimated_bytes(&self) -> usize {
+        self.titles
+            .iter()
+            .chain(&self.owners)
+            .chain(&self.categories)
+            .map(|name| std::mem::size_of_val(name) + name.len())
+            .sum::<usize>()
+            + self
+                .title_pattern
+                .as_ref()
+                .map_or(0, |pattern| pattern.as_str().len())
+            + self
+                .owner_pattern
+                .as_ref()
+                .map_or(0, |pattern| pattern.as_str().len())
     }
 
     pub fn visible(
@@ -170,20 +215,28 @@ impl Filters {
             || self
                 .title_pattern
                 .as_ref()
-                .is_some_and(|pattern| pattern.0.is_match(&card.title));
+                .is_some_and(|pattern| pattern.is_match(&card.title));
+        let owner = card.owner.trim();
+        let owner_matches = !owner.is_empty()
+            && (contains_keyword(&self.owners, owner)
+                || self
+                    .owner_pattern
+                    .as_ref()
+                    .is_some_and(|pattern| pattern.is_match(owner)));
         let category_matches = card
             .categories
             .iter()
             .any(|name| contains_keyword(&self.categories, name));
         let too_short =
             duration_filtered && card.duration.is_some_and(|duration| duration < self.min_seconds);
-        !(title_matches || category_matches || too_short || low_views || low_likes)
+        !(title_matches || owner_matches || category_matches || too_short || low_views || low_likes)
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilterField {
     Pattern,
+    OwnerPattern,
     Duration,
     Views,
     Likes,
@@ -192,11 +245,18 @@ pub enum FilterField {
 impl FilterField {
     pub const THRESHOLDS: [(Self, &'static str); 3] =
         [(Self::Duration, "秒"), (Self::Views, "次"), (Self::Likes, "%")];
-    pub const ALL: [Self; 4] = [Self::Pattern, Self::Duration, Self::Views, Self::Likes];
+    pub const ALL: [Self; 5] = [
+        Self::Pattern,
+        Self::OwnerPattern,
+        Self::Duration,
+        Self::Views,
+        Self::Likes,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Pattern => "标题正则",
+            Self::OwnerPattern => "UP 主名正则",
             Self::Duration => "最短时长",
             Self::Views => "最低播放量",
             Self::Likes => "最低点赞率",
@@ -205,7 +265,7 @@ impl FilterField {
 
     pub fn placeholder(self) -> &'static str {
         match self {
-            Self::Pattern => "留空关闭正则过滤",
+            Self::Pattern | Self::OwnerPattern => "留空关闭正则过滤",
             _ => "不限",
         }
     }
@@ -216,7 +276,14 @@ impl FilterField {
                 return filters
                     .title_pattern
                     .as_ref()
-                    .map_or("", TitlePattern::as_str)
+                    .map_or("", TextPattern::as_str)
+                    .to_owned();
+            }
+            Self::OwnerPattern => {
+                return filters
+                    .owner_pattern
+                    .as_ref()
+                    .map_or("", TextPattern::as_str)
                     .to_owned();
             }
             Self::Duration => filters.min_seconds,
@@ -232,12 +299,16 @@ impl FilterField {
 
     pub fn parse(self, input: &str) -> Result<FilterChange, String> {
         let value = input.trim();
-        if matches!(self, Self::Pattern) {
+        if matches!(self, Self::Pattern | Self::OwnerPattern) {
             let pattern = (!value.is_empty())
-                .then(|| TitlePattern::try_from(value.to_owned()))
+                .then(|| TextPattern::try_from(value.to_owned()))
                 .transpose()
-                .map_err(|error| format!("标题正则表达式无效。{error}"))?;
-            return Ok(FilterChange::Pattern(pattern));
+                .map_err(|error| format!("{}表达式无效。{error}", self.label()))?;
+            return Ok(match self {
+                Self::Pattern => FilterChange::Pattern(pattern),
+                Self::OwnerPattern => FilterChange::OwnerPattern(pattern),
+                _ => unreachable!(),
+            });
         }
         let n = if value.is_empty() {
             0
@@ -251,13 +322,14 @@ impl FilterField {
             Self::Views => Ok(FilterChange::Views(n)),
             Self::Likes if n <= 100 => Ok(FilterChange::Likes(n as u8)),
             Self::Likes => Err("最低点赞率应在 0 至 100 之间。".to_owned()),
-            Self::Pattern => unreachable!(),
+            Self::Pattern | Self::OwnerPattern => unreachable!(),
         }
     }
 }
 
 pub enum FilterChange {
-    Pattern(Option<TitlePattern>),
+    Pattern(Option<TextPattern>),
+    OwnerPattern(Option<TextPattern>),
     Duration(u64),
     Views(u64),
     Likes(u8),
@@ -267,6 +339,7 @@ impl FilterChange {
     pub fn apply(self, filters: &mut Filters) {
         match self {
             Self::Pattern(pattern) => filters.title_pattern = pattern,
+            Self::OwnerPattern(pattern) => filters.owner_pattern = pattern,
             Self::Duration(n) => filters.min_seconds = n,
             Self::Views(n) => filters.min_views = n,
             Self::Likes(n) => filters.min_like_percent = n,
@@ -288,6 +361,7 @@ mod tests {
             (FilterField::Views, "1000", "100000000000000000000"),
             (FilterField::Likes, "100", "101"),
             (FilterField::Pattern, "^test", "["),
+            (FilterField::OwnerPattern, "说电影$|精选", "["),
         ] {
             field.parse(value).unwrap().apply(&mut filters);
             assert_eq!(field.saved(&filters), value);
@@ -311,7 +385,7 @@ mod tests {
             target: CardTarget::Video(VideoId::Av(1_u64.try_into().unwrap())),
             title: "GPUI Tutorial 2026".into(),
             cover: None,
-            owner: String::new(),
+            owner: "Daily说电影Bot".into(),
             owner_id: None,
             aid: None,
             cid: None,
@@ -341,8 +415,26 @@ mod tests {
             title_pattern: Some("^gpui.*[0-9]{4}$".to_owned().try_into().unwrap()),
             ..Filters::default()
         };
+        let owner_keywords = Filters {
+            owners: parse_keywords("影评， 说电影"),
+            ..Filters::default()
+        };
+        let owner_regex = Filters {
+            owner_pattern: Some("^daily.*bot$".to_owned().try_into().unwrap()),
+            ..Filters::default()
+        };
         assert!(scopes.iter().all(|scope| !title_keywords.allows(&card, *scope)));
         assert!(scopes.iter().all(|scope| !title_regex.allows(&card, *scope)));
+        assert!(scopes.iter().all(|scope| !owner_keywords.allows(&card, *scope)));
+        assert!(scopes.iter().all(|scope| !owner_regex.allows(&card, *scope)));
+
+        let match_all_owner = Filters {
+            owners: parse_keywords("daily"),
+            owner_pattern: Some(".*".to_owned().try_into().unwrap()),
+            ..Filters::default()
+        };
+        let missing_owner = Card { owner: "   ".into(), ..card.clone() };
+        assert!(scopes.iter().all(|scope| match_all_owner.allows(&missing_owner, *scope)));
 
         let categories = Filters {
             categories: parse_keywords("软件"),
@@ -362,6 +454,13 @@ mod tests {
         let followed = Card { followed: true, ..card };
         assert!(categories.allows(&followed, Scope::Recommendation(Source::Web)));
         assert!(!categories.allows(&followed, Scope::Browse));
+        assert!(owner_keywords.allows(&followed, Scope::Recommendation(Source::App)));
+        assert!(!owner_keywords.allows(&followed, Scope::Browse));
+        assert!(owner_regex.allows(&followed, Scope::Recommendation(Source::Desktop)));
+        assert!(!owner_regex.allows(&followed, Scope::Browse));
+        let owner_related_disabled = Filters { apply_to_related: false, ..owner_regex };
+        assert!(owner_related_disabled.allows(&followed, Scope::Related));
+
         let disabled = Filters { apply_to_related: false, ..categories };
         assert!(disabled.allows(&followed, Scope::Related));
         assert!(title_keywords.allows(&followed, Scope::Recommendation(Source::App)));
@@ -378,5 +477,30 @@ mod tests {
             assert!(!related_disabled.visible(&known, scope, &local, &HashSet::new()));
             assert!(!related_disabled.visible(&known, scope, &BlockedCreators::new(), &platform));
         }
+    }
+
+    #[test]
+    fn related_equality_tracks_owner_rules_and_legacy_json_defaults() {
+        let base = Filters::default();
+        let with_owner_word = Filters { owners: vec!["营销".into()], ..base.clone() };
+        let with_owner_regex = Filters {
+            owner_pattern: Some("^营销".to_owned().try_into().unwrap()),
+            ..base.clone()
+        };
+        let only_exempt_changed = Filters { exempt_followed: false, min_like_percent: 5, ..base.clone() };
+        assert!(with_owner_word.active());
+        assert!(with_owner_regex.active());
+        assert!(!base.related_eq(&with_owner_word));
+        assert!(!base.related_eq(&with_owner_regex));
+        assert!(base.related_eq(&only_exempt_changed));
+
+        let disabled_a = Filters { apply_to_related: false, ..base };
+        let disabled_b = Filters { apply_to_related: false, ..with_owner_regex };
+        assert!(disabled_a.related_eq(&disabled_b));
+
+        let decoded: Filters = serde_json::from_str(r#"{"titles":["测试"]}"#).unwrap();
+        assert_eq!(decoded.titles, ["测试"]);
+        assert!(decoded.owners.is_empty());
+        assert!(decoded.owner_pattern.is_none());
     }
 }
