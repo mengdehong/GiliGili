@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
     sync::{Arc, Mutex, atomic::Ordering},
 };
@@ -239,10 +239,16 @@ pub fn provide_desktop_theme() -> nsh_core::prelude::Memo<ControlStyle> {
     if let Some(theme) = theme {
         on_host_event(THEME, move |_| current.set(theme.read()));
     }
+    provide_context(current);
     ui_nsh_widgets::tokens::provide_palette(computed(move || {
         current.with(|(p, s)| palette_to_nsh(p, *s))
     }));
     computed(move || current.with(|(p, s)| control_style_from_desktop(p, *s)))
+}
+
+pub fn desktop_palette() -> Palette {
+    use nsh_core::prelude::*;
+    use_context::<Signal<(Palette, f32)>>().map_or(Palette::DARK, |current| current.get().0)
 }
 
 const HOVER: &str = "giligili.desktop-hover";
@@ -256,7 +262,28 @@ pub fn hovered() -> nsh_core::prelude::Signal<bool> {
 
 const UPDATE: &str = "giligili.desktop-content";
 const SLOT: &str = "giligili.desktop-slot";
-type Slots = Rc<RefCell<Vec<Option<gpui::Bounds<gpui::Pixels>>>>>;
+struct Placement {
+    namespace: gpui::GlobalElementId,
+    bounds: gpui::Bounds<gpui::Pixels>,
+    item: Rc<RefCell<Option<AnyElement>>>,
+}
+impl Placement {
+    fn prepaint(&self, item: &mut AnyElement, depth: usize, window: &mut Window, cx: &mut App) {
+        if let Some(id) = self.namespace.get(depth) {
+            window
+                .with_element_namespace(id.clone(), |window| self.prepaint(item, depth + 1, window, cx));
+        } else {
+            item.prepaint_as_root(
+                self.bounds.origin,
+                self.bounds.size.map(gpui::AvailableSpace::Definite),
+                window,
+                cx,
+            );
+        }
+    }
+}
+
+type Slots = Rc<RefCell<Vec<Option<Placement>>>>;
 struct Slot {
     index: Option<usize>,
     slots: Slots,
@@ -277,8 +304,30 @@ impl NativeComponent for Slot {
         _: &mut Window,
         _: &mut App,
     ) -> Option<AnyElement> {
-        *self.slots.borrow_mut().get_mut(self.index?)? = Some(bounds);
-        None
+        let index = self.index?;
+        let item = Rc::new(RefCell::new(None::<AnyElement>));
+        let slots = self.slots.clone();
+        let target = item.clone();
+        Some(
+            gpui::canvas(
+                move |_, window, _| {
+                    let namespace =
+                        window.with_global_id(("desktop-slot", index).into(), |id, _| id.clone());
+                    if let Some(slot) = slots.borrow_mut().get_mut(index) {
+                        *slot = Some(Placement { bounds, namespace, item: target });
+                    }
+                },
+                move |_, _, window, cx| {
+                    if let Some(mut element) = item.take() {
+                        window.with_element_namespace(("desktop-slot", index), |window| {
+                            element.paint(window, cx)
+                        });
+                    }
+                },
+            )
+            .size_full()
+            .into_any_element(),
+        )
     }
 }
 
@@ -337,6 +386,19 @@ struct Mounted<T> {
     font: gpui::Font,
 }
 
+#[derive(IntoElement)]
+struct SlotItem {
+    content: AnyElement,
+    measured: Rc<Cell<bool>>,
+}
+
+impl gpui::RenderOnce for SlotItem {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        self.measured.set(true);
+        gpui::div().size_full().child(self.content)
+    }
+}
+
 fn embedded<T: Widget>(
     id: impl Into<gpui::ElementId>,
     mut model: T,
@@ -345,12 +407,16 @@ fn embedded<T: Widget>(
     window: &mut Window,
     cx: &mut App,
 ) -> Projection {
-    let mut items = items
+    let (mut items, measured): (Vec<_>, Vec<_>) = items
         .into_iter()
-        .map(|el| gpui::div().size_full().child(el).into_any_element())
-        .collect::<Vec<_>>();
+        .map(|content| {
+            let measured = Rc::new(Cell::new(false));
+            let item = SlotItem { content, measured: measured.clone() };
+            (item.into_any_element(), measured)
+        })
+        .unzip();
     model.measure_slots(&mut items, window, cx);
-    let scale = f32::from(window.rem_size()) / 14.;
+    let scale = crate::ui::scale(window);
     let transport = desktop_image_transport(cx);
     let density = window.scale_factor();
     let font = window.text_style().font();
@@ -413,13 +479,19 @@ fn embedded<T: Widget>(
                         font,
                     }
                 });
-            mounted.slots.replace(vec![None; items.len()]);
+            mounted.slots.replace((0..items.len()).map(|_| None).collect());
             (
                 Projection {
                     entity: mounted.app.clone(),
                     app: mounted.app.clone().into_any_element(),
                     slots: mounted.slots.clone(),
-                    items: items.into_iter().map(Some).collect(),
+                    items: items
+                        .into_iter()
+                        .zip(measured)
+                        .map(|(item, measured)| (item, measured.get()))
+                        .collect(),
+                    foreground: Vec::new(),
+                    interactive: false,
                 },
                 mounted,
             )
@@ -431,7 +503,9 @@ struct Projection {
     entity: Entity<AppView>,
     app: AnyElement,
     slots: Slots,
-    items: Vec<Option<AnyElement>>,
+    items: Vec<(AnyElement, bool)>,
+    foreground: Vec<(usize, AnyElement)>,
+    interactive: bool,
 }
 
 impl gpui::Element for Projection {
@@ -464,23 +538,34 @@ impl gpui::Element for Projection {
         window: &mut Window,
         cx: &mut App,
     ) {
-        window.with_content_mask(Some(gpui::ContentMask { bounds: Default::default() }), |window| {
-            self.app.prepaint(window, cx)
-        });
-        for (i, (item, bounds)) in self.items.iter_mut().zip(self.slots.borrow().iter()).enumerate() {
-            let Some(bounds) = bounds.filter(|b| !b.is_empty()) else {
-                *item = None;
+        if self.interactive {
+            self.app.prepaint(window, cx);
+        } else {
+            window.with_content_mask(Some(gpui::ContentMask { bounds: Default::default() }), |window| {
+                self.app.prepaint(window, cx)
+            });
+        }
+        if self.items.is_empty() {
+            return;
+        }
+        let depth = window.with_global_id(SLOT.into(), |id, _| id.len() - 1);
+        for (i, ((mut item, measured), placement)) in
+            self.items.drain(..).zip(self.slots.take()).enumerate()
+        {
+            let Some(placement) = placement.filter(|p| !p.bounds.is_empty()) else {
                 continue;
             };
-            if let Some(el) = item {
+            if self.interactive {
+                window.insert_hitbox(placement.bounds, gpui::HitboxBehavior::BlockMouseExceptScroll);
+            }
+            if measured {
                 window.with_element_namespace(("desktop-slot", i), |window| {
-                    el.prepaint_as_root(
-                        bounds.origin,
-                        bounds.size.map(gpui::AvailableSpace::Definite),
-                        window,
-                        cx,
-                    )
+                    placement.prepaint(&mut item, placement.namespace.len(), window, cx);
                 });
+                self.foreground.push((i, item));
+            } else {
+                placement.prepaint(&mut item, depth, window, cx);
+                placement.item.replace(Some(item));
             }
         }
     }
@@ -494,17 +579,31 @@ impl gpui::Element for Projection {
         window: &mut Window,
         cx: &mut App,
     ) {
-        for (i, item) in self.items.iter_mut().enumerate() {
-            if let Some(el) = item {
-                window.with_element_namespace(("desktop-slot", i), |window| el.paint(window, cx));
-            }
-        }
         self.app.paint(window, cx);
+        for (i, item) in &mut self.foreground {
+            window.with_element_namespace(("desktop-slot", *i), |window| item.paint(window, cx));
+        }
     }
 }
 
 pub use nsh_core;
 pub use ui_nsh_widgets as widgets;
+
+#[derive(IntoElement)]
+pub struct Interactive<T: Widget> {
+    pub id: gpui::ElementId,
+    pub model: T,
+    pub palette: Palette,
+    pub slots: Vec<AnyElement>,
+}
+
+impl<T: Widget> gpui::RenderOnce for Interactive<T> {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mut panel = embedded(self.id, self.model, self.palette, self.slots, window, cx);
+        panel.interactive = true;
+        panel
+    }
+}
 
 #[derive(IntoElement)]
 pub struct Surface<T: Widget> {
@@ -549,6 +648,7 @@ mod tests {
                 .h(px(64.))
                 .bg(ui_nsh_widgets::tokens::SURFACE)
                 .child(slot(0).w(px(120.)).h(px(56.)))
+                .child(view().absolute().size(px(16.)).bg(rgb(0x123456)))
         }
     }
 
@@ -565,6 +665,7 @@ mod tests {
                 let button =
                     gpui::div()
                         .id("inside")
+                        .bg(gpui::rgb(0x654321))
                         .size_full()
                         .on_click(cx.listener(|state, _, _, cx| {
                             state.clicks += 1;
@@ -599,12 +700,11 @@ mod tests {
             cx.run_until_parked();
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
-                assert!(
-                    window
-                        .painted_quads()
-                        .iter()
-                        .any(|q| q.background == palette.surface_fill().into())
-                );
+                let quads = window.painted_quads();
+                let order =
+                    |color: gpui::Rgba| quads.iter().position(|q| q.background == color.into()).unwrap();
+                assert!(order(palette.surface_fill()) < order(gpui::rgb(0x654321)));
+                assert!(order(gpui::rgb(0x654321)) < order(gpui::rgb(0x123456)));
             });
             cx.simulate_click(point(px(40.), px(24.)), Default::default());
             cx.simulate_click(point(px(180.), px(24.)), Default::default());
@@ -612,6 +712,96 @@ mod tests {
                 assert_eq!(state.clicks, 11);
                 state.clicks = 0;
             });
+        }
+    }
+
+    #[test]
+    fn an_unhandled_secondary_press_opens_the_outer_gpui_menu() {
+        use gpui_kit::{Render, component::menu::ContextMenuExt, point, px};
+        use std::cell::Cell;
+
+        struct Test(Rc<Cell<bool>>);
+        impl Render for Test {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let opened = self.0.clone();
+                gpui::div()
+                    .w(px(300.))
+                    .child(Interactive {
+                        id: "interactive".into(),
+                        model: Fixture,
+                        palette: Palette::LIGHT,
+                        slots: vec![],
+                    })
+                    .context_menu(move |menu, _, _| {
+                        opened.set(true);
+                        menu
+                    })
+            }
+        }
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let opened = Rc::new(Cell::new(false));
+        let (_, cx) = app.add_window_view(|_, _| Test(opened.clone()));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let position = point(px(180.), px(24.));
+        cx.simulate_mouse_move(position, None, Default::default());
+        cx.simulate_event(gpui::MouseDownEvent {
+            position,
+            button: gpui::MouseButton::Right,
+            click_count: 1,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert!(opened.get());
+    }
+
+    #[test]
+    fn interactive_clicks_use_the_latest_model_without_replacing_the_app() {
+        use gpui_kit::{Render, point, px};
+        use std::sync::atomic::AtomicUsize;
+        #[derive(Clone)]
+        struct Toggle(usize, Arc<AtomicUsize>);
+        impl PartialEq for Toggle {
+            fn eq(&self, other: &Self) -> bool {
+                self.0 == other.0 && Arc::ptr_eq(&self.1, &other.1)
+            }
+        }
+        impl Widget for Toggle {
+            fn render(&self) -> View {
+                use nsh_core::prelude::*;
+                let Self(value, output) = self.clone();
+                view().w_full().h(px(40.)).on_press(move || {
+                    output.store(value, Ordering::Release);
+                })
+            }
+        }
+        struct Test(Toggle, Option<gpui::EntityId>);
+        impl Render for Test {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let mut panel = embedded("toggle", self.0.clone(), Palette::LIGHT, vec![], window, cx);
+                panel.interactive = true;
+                let id = panel.entity.entity_id();
+                assert_eq!(*self.1.get_or_insert(id), id);
+                panel
+            }
+        }
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let output = Arc::new(AtomicUsize::new(0));
+        let (entity, cx) = app.add_window_view(|_, _| Test(Toggle(1, output.clone()), None));
+        for value in 1..=3 {
+            entity.update(cx, |state, cx| {
+                state.0.0 = value;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let at = point(px(24.), px(20.));
+            cx.simulate_mouse_move(at, None, Default::default());
+            cx.simulate_click(at, Default::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+            assert_eq!(output.load(Ordering::Acquire), value);
         }
     }
 

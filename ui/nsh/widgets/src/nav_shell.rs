@@ -95,8 +95,8 @@ pub fn notification_badge(
                 .right_0()
                 .min_w(height)
                 .h(height)
-                .px(move || px(if compact() { 2. } else { 4. }))
-                .rounded(px(4.))
+                .px(move || px(scale * if compact() { 2. } else { 4. }))
+                .rounded(px(4. * scale))
                 .bg(tokens::ACCENT)
                 .items_center()
                 .justify_center()
@@ -646,6 +646,22 @@ pub fn title_span(center: f32, left: f32, right: f32) -> Option<(f32, f32)> {
 }
 
 pub fn tab_label(label: &'static str, selected: bool, scale: f32, hint: Option<String>) -> View {
+    tinted_tab_label(label, selected, scale, hint, move || {
+        if selected {
+            tokens::ACCENT.rgba()
+        } else {
+            tokens::MUTED.rgba()
+        }
+    })
+}
+
+pub fn tinted_tab_label(
+    label: &'static str,
+    selected: bool,
+    scale: f32,
+    hint: Option<String>,
+    tint: impl Fn() -> Rgba + 'static,
+) -> View {
     let style = crate::tabs::TabStyle::new(ControlStyle::default());
     view()
         .w_full()
@@ -663,11 +679,7 @@ pub fn tab_label(label: &'static str, selected: bool, scale: f32, hint: Option<S
                 } else {
                     FontWeight::NORMAL
                 })
-                .text_color(if selected {
-                    tokens::ACCENT
-                } else {
-                    tokens::MUTED
-                }),
+                .text_color(tint),
         )
         .child(hint.map(|key| shortcut(key, scale * 0.9)))
 }
@@ -848,23 +860,35 @@ impl Destination {
 }
 
 pub fn download_badge(count: u64) -> View {
+    scaled_download_badge(count, 1.)
+}
+
+pub fn scaled_download_badge(count: u64, scale: f32) -> View {
     view()
-        .size(px(28.))
+        .size(px(28. * scale))
         .items_center()
         .justify_center()
-        .child(toolbar_glyph(icons::DOWNLOAD, 16., false))
+        .child(toolbar_glyph(icons::DOWNLOAD, 16. * scale, false))
         .child(notification_badge(
             false,
-            1.,
+            scale,
             computed(move || count),
             computed(|| 0.),
         ))
 }
 
 pub fn toolbar_glyph(glyph: &'static str, size: f32, active: bool) -> View {
-    view().size(px(size)).child(icon(glyph, size, move || {
+    tinted_toolbar_glyph(glyph, size, move || {
         (if active { tokens::ACCENT } else { tokens::INK }).rgba()
-    }))
+    })
+}
+
+pub fn tinted_toolbar_glyph(
+    glyph: &'static str,
+    size: f32,
+    tint: impl Fn() -> Rgba + 'static,
+) -> View {
+    view().size(px(size)).child(icon(glyph, size, tint))
 }
 
 #[cfg(test)]

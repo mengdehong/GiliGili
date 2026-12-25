@@ -16,28 +16,52 @@ use gpui_kit::{
 
 use super::{
     Palette,
-    nsh_host::{Widget, Surface},
+    nsh_host::{self, Widget, Surface},
 };
 use ui_nsh_widgets::{nav_shell, icons};
 #[derive(PartialEq)]
 struct TabLabel(&'static str, bool, f32, Option<String>);
 impl Widget for TabLabel {
+    fn tracks_hover(&self) -> bool {
+        !self.1
+    }
+
     fn render(&self) -> nsh_core::element::View {
-        nav_shell::tab_label(self.0, self.1, self.2, self.3.clone())
+        let hover = nsh_host::hovered();
+        let selected = self.1;
+        nav_shell::tinted_tab_label(self.0, selected, self.2, self.3.clone(), move || {
+            let palette = nsh_host::desktop_palette();
+            nsh_core::color::rgb(if selected {
+                palette.chrome_accent()
+            } else if hover.get() {
+                palette.ink
+            } else {
+                palette.muted
+            })
+        })
     }
 }
 
 #[derive(IntoElement, PartialEq)]
-struct Glyph(&'static str, f32, bool);
+struct Glyph(&'static str, f32);
 
 impl Widget for Glyph {
     fn render(&self) -> nsh_core::element::View {
-        nav_shell::toolbar_glyph(self.0, self.1, self.2)
+        let glyph = self.0;
+        nav_shell::tinted_toolbar_glyph(glyph, self.1, move || {
+            let palette = nsh_host::desktop_palette();
+            nsh_core::color::rgb(match glyph {
+                icons::EYE => palette.muted,
+                icons::HIDDEN => palette.chrome_accent(),
+                _ => palette.ink,
+            })
+        })
     }
 }
 
 impl gpui_kit::RenderOnce for Glyph {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.1 *= super::scale(window);
         div().size(px(self.1)).child(Surface {
             id: "toolbar-glyph".into(),
             model: self,
@@ -53,6 +77,11 @@ pub fn navigation_button(
     label: &'static str,
     size: f32,
 ) -> Button {
+    let button = Button::new(id)
+        .ghost()
+        .with_size(Size::Size(px(size)))
+        .tooltip(label)
+        .accessibility_label(label);
     let glyph = match icon {
         IconName::Search => icons::SEARCH,
         IconName::RefreshCw => icons::REFRESH,
@@ -66,14 +95,9 @@ pub fn navigation_button(
         IconName::MessagesSquare => icons::CHAT,
         IconName::PanelLeft => include_str!("../../../../../assets/icons/iconoir/layout-left.svg"),
         IconName::LogIn => include_str!("../../../../../assets/icons/iconoir/log-in.svg"),
-        _ => return icon_button(id, icon, label, size),
+        _ => return button.icon(Icon::new(icon).size(super::rem(size * 0.5))),
     };
-    Button::new(id)
-        .ghost()
-        .with_size(Size::Size(px(size)))
-        .tooltip(label)
-        .accessibility_label(label)
-        .child(Glyph(glyph, size * 0.5, icon == IconName::EyeOff))
+    button.child(Glyph(glyph, size * 0.5))
 }
 
 pub const TOOLBAR_BUTTON: f32 = ui_core::design::TOOLBAR_BUTTON;
@@ -87,19 +111,28 @@ pub fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'static str
         .accessibility_label(label)
 }
 
+#[derive(IntoElement)]
+struct ToolbarHint(gpui_kit::SharedString);
+
+impl gpui_kit::RenderOnce for ToolbarHint {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        super::keycaps::hint_cap(self.0, super::scale(window), cx)
+    }
+}
+
 pub fn hinted_icon_button(
     id: impl Into<ElementId>,
     icon: IconName,
     label: &'static str,
     hint: Option<gpui_kit::SharedString>,
-    cx: &App,
+    _cx: &App,
 ) -> Button {
     match hint {
         Some(key) => Button::new(id)
             .ghost()
             .tooltip(label)
             .accessibility_label(label)
-            .child(super::keycaps::hint_cap(key, 1., cx)),
+            .child(ToolbarHint(key)),
         None => navigation_button(id, icon, label, TOOLBAR_BUTTON),
     }
 }
@@ -171,6 +204,7 @@ impl ToolbarButton {
             Some(build) => button
                 .dropdown_menu_with_anchor(Anchor::TopCenter, build)
                 .into_any_element(),
+            None if self.label.is_none() => super::page::scaled_content(scale, button),
             None => button.into_any_element(),
         }
     }

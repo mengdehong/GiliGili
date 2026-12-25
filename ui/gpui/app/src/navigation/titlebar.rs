@@ -36,7 +36,7 @@ struct Downloads(u64);
 
 impl Widget for Downloads {
     fn render(&self) -> nsh_core::element::View {
-        ui_nsh_widgets::nav_shell::download_badge(self.0)
+        ui_nsh_widgets::nav_shell::scaled_download_badge(self.0, ui::nsh_host::desktop_scale())
     }
 }
 
@@ -396,7 +396,7 @@ impl MainView {
                     .ghost()
                     .tooltip(label.clone())
                     .accessibility_label(label)
-                    .child(div().size(px(28.)).child(Surface {
+                    .child(div().size(ui::rem(28.)).child(Surface {
                         id: "active-downloads".into(),
                         model: Downloads(count),
                         palette,

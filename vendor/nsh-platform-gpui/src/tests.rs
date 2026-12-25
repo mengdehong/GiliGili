@@ -431,6 +431,7 @@ fn windows(cx: &mut TestAppContext) {
     a_secondary_click_on_a_drag_area_reaches_its_on_context_menu(cx);
     props_and_commands_reach_a_native_component_whose_view_is_not_drawn(cx);
     a_command_without_a_search_field_takes_the_keyboard_on_focus(cx);
+    embedded_secondary_presses_bubble_only_without_a_listener(cx);
     aux_clicks_follow_mouse_up_bubble_from_common_ancestor_and_cancel(cx);
 }
 
@@ -2970,6 +2971,62 @@ function App() {
 }
 mount(App);
 "#;
+
+fn embedded_secondary_presses_bubble_only_without_a_listener(cx: &mut TestAppContext) {
+    use gpui::{AppContext as _, ParentElement as _};
+
+    struct Outer(Entity<AppView>, usize);
+    impl gpui::Render for Outer {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let outer = cx.entity();
+            let listener = gpui::canvas(
+                |_, _, _| (),
+                move |_, _, window, _| {
+                    window.on_mouse_event(move |e: &gpui::MouseDownEvent, phase, _, cx| {
+                        if phase.bubble() && e.button == gpui::MouseButton::Right {
+                            outer.update(cx, |host, _| host.1 += 1);
+                        }
+                    });
+                },
+            )
+            .absolute();
+            div().size_full().child(listener).child(self.0.clone())
+        }
+    }
+    let code = nsh_bundler::compile_module("App.tsx", AUX_CLICK_STRIP, &[]).unwrap();
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        Outer(
+            cx.new(|cx| AppView::new(inline_options(), window, cx).hosted(window)),
+            0,
+        )
+    });
+    let view = host.read_with(cx, |host, _| host.0.clone());
+    view.update(cx, |view, _| view.load(App::Js(Bundle::source(code))));
+    cx.update(|window, cx| window.focus(&view.focus_handle(cx), cx));
+    wait_for(&view, cx, "ready");
+    for (x, y, expected) in [(20., 20., 0), (20., 55., 0), (260., 55., 1)] {
+        let position = gpui::point(gpui::px(x), gpui::px(y));
+        let button = gpui::MouseButton::Right;
+        cx.simulate_event(gpui::MouseDownEvent {
+            position,
+            button,
+            click_count: 1,
+            ..Default::default()
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position,
+            button,
+            click_count: 1,
+            ..Default::default()
+        });
+        assert_eq!(host.read_with(cx, |host, _| host.1), expected);
+    }
+    wait_for(
+        &view,
+        cx,
+        "ready a:up:right strip:up:right a:aux:right strip:aux:right:false ctx:menu",
+    );
+}
 
 fn aux_clicks_follow_mouse_up_bubble_from_common_ancestor_and_cancel(cx: &mut TestAppContext) {
     let code = nsh_bundler::compile_module("App.tsx", AUX_CLICK_STRIP, &[]).unwrap();

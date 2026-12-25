@@ -225,6 +225,7 @@ fn custom_and_iconoir_player_glyphs_support_tinting() {
         assert!(source.contains("currentColor"));
         assert!(source.contains("viewBox=\"0 0 24 24\""));
     }
+    assert!(icons::PAUSE.contains(r#"fill="currentColor""#));
     assert_ne!(icons::LOCK, icons::UNLOCK);
     assert!(icons::BRAND_MARK.contains("viewBox=\"0 0 128 128\""));
 }
@@ -250,5 +251,170 @@ fn focus_ring_replaces_selection_tint_only_for_keyboard_focus() -> Result {
     );
     let next = core.commit().ok_or("no focus update")?;
     assert_eq!(chrome(&next), Some((palette.hover.to_packed(), true)));
+    Ok(())
+}
+
+#[component]
+fn DesktopControls() -> impl IntoElement {
+    let checked = signal(false);
+    let style = computed(ControlStyle::default);
+    view()
+        .child(crate::controls::switch_indicator(style, move || checked.get()).test_id("track"))
+        .child(crate::controls::check_button(
+            style,
+            "Option",
+            || false,
+            move || checked.get(),
+            || true,
+            move || checked.set(!checked.get_untracked()),
+        ))
+        .child(ScrollableTabs::new().leading(true).view(
+            style,
+            || vec![TabItem::new("Page")],
+            || 0,
+            || None,
+            |_| {},
+        ))
+}
+
+#[test]
+fn desktop_controls_show_check_and_accent_underline_with_quiet_switch_thumb() -> Result {
+    let mut core = Core::new(
+        ApproxTextEngine,
+        Size {
+            width: px(400.),
+            height: px(200.),
+        },
+    );
+    core.mount_root(&Root::of::<DesktopControls>());
+    let batch = core.commit().ok_or("missing controls")?;
+    let track = batch
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props } if props.test_id.as_deref() == Some("track") => {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .ok_or("missing switch")?;
+    let thumb = batch
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *parent == track => Some(*child),
+            _ => None,
+        })
+        .ok_or("missing thumb")?;
+    let palette = UiPalette::default();
+    assert!(
+        batch
+            .items
+            .iter()
+            .any(|item| matches!(item, MountItem::ViewStyle {id, style}
+        if *id == thumb && style.background_color == palette.on_accent.to_packed()))
+    );
+    assert!(
+        batch
+            .items
+            .iter()
+            .any(|item| matches!(item, MountItem::ViewStyle {style, ..}
+        if style.background_color == palette.accent.to_packed()))
+    );
+    let (id, props) = find(&batch, "Option")?;
+    assert_eq!(
+        props.accessibility.state.checked,
+        Some(nsh_core::Checked::False)
+    );
+    core.component_event(id, EventKind::Press, &EventPayload::None);
+    let next = core.commit().ok_or("no toggle")?;
+    assert_eq!(
+        find(&next, "Option")?.1.accessibility.state.checked,
+        Some(nsh_core::Checked::True)
+    );
+    assert!(next.items.iter().any(|item| matches!(
+        item,
+        MountItem::Create {
+            kind: nsh_core::ViewKind::Image | nsh_core::ViewKind::Canvas,
+            ..
+        }
+    )));
+    Ok(())
+}
+
+#[component]
+fn ScaledGuide() -> impl IntoElement {
+    let style = computed(move || {
+        let mut style = ControlStyle::default();
+        style.typography.badge = 16.5;
+        style.typography.label = 19.5;
+        style.typography.meta = 18.;
+        style
+    });
+    tokens::provide_palette(computed(|| UiPalette {
+        ink: rgb(0x171819),
+        muted: rgb(0x505152),
+        ..UiPalette::default()
+    }));
+    let mut group = crate::shortcuts::Group::new("Section");
+    group.add("Jump", vec![vec!["J".into()]]);
+    view()
+        .w_full()
+        .child(crate::shortcuts::desktop_guide(style, vec![group], 1.5))
+        .child(crate::nav_shell::scaled_download_badge(4, 1.5))
+}
+
+#[test]
+fn scaled_shortcuts_and_download_badge_use_desktop_metrics_and_ink() -> Result {
+    let mut core = Core::new(
+        ApproxTextEngine,
+        Size {
+            width: px(480.),
+            height: px(480.),
+        },
+    );
+    core.mount_root(&Root::of::<ScaledGuide>());
+    let batch = core.commit().ok_or("missing desktop guide")?;
+    let parent = |id| {
+        batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Insert { parent, child, .. } if *child == id => Some(*parent),
+                _ => None,
+            })
+            .ok_or("missing parent")
+    };
+    let height = |id| {
+        batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Frame { id: node, frame } if *node == id => Some(frame.size.height.0),
+                _ => None,
+            })
+            .ok_or("missing frame")
+    };
+    let label = |name: &str, color, size| {
+        batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == name => {
+                    let span = text.spans.first()?;
+                    assert_eq!(span.style.color, color);
+                    assert_eq!(span.style.font_size.0, size);
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .ok_or("missing label")
+    };
+    let ink = rgb(0x171819).to_packed();
+    label("Section", rgb(0x505152).to_packed(), 18.)?;
+    assert_eq!(height(parent(parent(label("Jump", ink, 19.5)?)?)?)?, 39.);
+    assert_eq!(height(parent(label("J", ink, 16.5)?)?)?, 33.);
+    let count = label("4", UiPalette::default().on_accent.to_packed(), 13.5)?;
+    assert_eq!(height(parent(count)?)?, 18.);
     Ok(())
 }

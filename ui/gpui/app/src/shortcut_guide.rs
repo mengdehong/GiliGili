@@ -1,4 +1,3 @@
-use gpui::AppContext;
 use std::{collections::BTreeMap, time::Duration};
 
 use gpui_kit::{Context, KeyUpEvent, Modifiers, SharedString, Subscription, Task, Window};
@@ -6,6 +5,12 @@ use ui_core::shortcuts::{
     FIXED, FixedScope, Shortcut, TabCommand, application_shortcuts, player_shortcuts, release_key,
 };
 use ui_kit::ui::keycaps::{FixedHints, HintMode, ShortcutHints};
+
+use ui_kit::ui::nsh_host::{self, Widget};
+use ui_nsh_widgets::{
+    shortcuts::{Group, desktop_guide},
+    tokens::MUTED,
+};
 
 use crate::{MainView, ShortcutHelp, navigation::Route};
 
@@ -191,60 +196,27 @@ fn guide_allowed(window: &Window) -> bool {
         })
 }
 
-use nsh_core::{element::EngineContext, prelude::*};
-use nsh_platform_gpui::{AppOptions, AppView, CacheOptions, Root};
-use ui_nsh_widgets::{
-    shortcuts::{Group, guide},
-    tokens::{self, ControlStyle, UiPalette},
-};
-
-struct Help {
-    groups: Vec<Group>,
-    tip: String,
-    colors: UiPalette,
+#[derive(Clone, PartialEq)]
+pub(super) struct Help {
+    pub groups: Vec<Group>,
+    pub tip: String,
 }
 
-#[component]
-fn KeyboardHelp() -> impl IntoElement {
-    let Some(help) = engine_context::<Help>() else {
-        return view();
-    };
-    let colors = help.colors;
-    tokens::provide_palette(computed(move || colors));
-    view()
-        .w_full()
-        .gap(px(16.))
-        .child(text(help.tip.clone()).text_size(px(13.)).text_color(tokens::MUTED))
-        .child(guide(
-            computed(ControlStyle::default),
-            help.groups.clone(),
-            |_| false,
-            None::<fn()>,
-        ))
-}
-
-pub(super) fn mount(
-    groups: Vec<Group>,
-    tip: String,
-    p: ui_kit::ui::Palette,
-    window: &mut Window,
-    cx: &mut gpui::App,
-) -> gpui::Entity<AppView> {
-    let colors = UiPalette {
-        ink: rgb(p.ink),
-        muted: rgb(p.muted),
-        divider: rgb(p.ink),
-        ..Default::default()
-    };
-    cx.new(|cx| {
-        let options = AppOptions {
-            context: EngineContext::default().with(Help { groups, tip, colors }),
-            cache: CacheOptions::off(),
-            transparent: true,
-            ..Default::default()
-        };
-        let host = AppView::new(options, window, cx).fit_content_height(window);
-        host.load(nsh_platform_gpui::App::Rust(Root::of::<KeyboardHelp>()));
-        host
-    })
+impl Widget for Help {
+    fn render(&self) -> nsh_core::element::View {
+        use nsh_core::prelude::*;
+        let scale = nsh_host::desktop_scale();
+        let style =
+            computed(move || nsh_host::control_style_from_desktop(&nsh_host::desktop_palette(), scale));
+        view()
+            .w_full()
+            .gap(px(14. * scale))
+            .child(
+                text(self.tip.clone())
+                    .text_size(px(12. * scale))
+                    .line_height(px(18. * scale))
+                    .text_color(MUTED),
+            )
+            .child(desktop_guide(style, self.groups.clone(), scale))
+    }
 }

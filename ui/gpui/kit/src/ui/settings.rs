@@ -159,7 +159,7 @@ pub fn child_rows(cx: &App) -> Div {
 }
 
 pub(crate) fn panel_palette(cx: &App) -> Palette {
-    cx.try_global::<Palette>().copied().unwrap_or_else(|| {
+    super::theme::active_palette(cx).unwrap_or_else(|| {
         if cx.theme().is_dark() {
             Palette::DARK
         } else {

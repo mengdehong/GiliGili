@@ -36,19 +36,32 @@ fn action(
 }
 
 const CHECK_PADDING: f32 = tokens::space::SM;
+const CHECK_ICON: f32 = 12.;
+const CHECK_GAP: f32 = 3.;
+
+fn check_width(ctx: impl ControlContext, caption: &str) -> f32 {
+    let style = ctx.controls();
+    let size = style.typography.label * font_scale();
+    let text = measure_text(&format!("500 {size}px sans-serif"), caption).0;
+    let inset = if style.layout == ControlLayout::Desktop {
+        CHECK_ICON + CHECK_GAP + 12.
+    } else {
+        2. * CHECK_PADDING
+    };
+    (text + inset + 2. * focus_border_width(ctx))
+        .ceil()
+        .max(48.)
+}
 
 pub fn checks_fit<'a>(
     ctx: impl ControlContext,
     names: impl Iterator<Item = &'a str>,
     available: f32,
 ) -> bool {
-    let size = ctx.controls().typography.label * font_scale();
-    let font = format!("500 {size}px sans-serif");
-    let extra = 2. * (CHECK_PADDING + focus_border_width(ctx));
-    let width = names.fold(0., |total, name| {
-        total + (measure_text(&font, name).0.ceil() + extra).max(48.) + tokens::space::XS
-    });
-    width <= available
+    names
+        .map(|name| check_width(ctx, name) + tokens::space::XS)
+        .sum::<f32>()
+        <= available
 }
 
 pub fn check_button(
@@ -66,7 +79,9 @@ pub fn check_button(
             tokens::MUTED.rgba()
         }
     };
+    let desktop = ctx.get_untracked().controls().layout == ControlLayout::Desktop;
     let base = action(view(), ctx, focused, checked, enabled, press)
+        .label(caption)
         .role(AccessibilityRole::Switch)
         .accessibility_state(move || {
             switch_state(checked(), shows_focus(ctx.get(), focused()), enabled())
@@ -74,6 +89,15 @@ pub fn check_button(
         .min_w(px(48.))
         .h(px(30.))
         .px(px(CHECK_PADDING))
+        .when(desktop, |button| {
+            button
+                .w(move || px(check_width(ctx.get(), caption)))
+                .px(px(0.))
+                .gap(px(CHECK_GAP))
+                .child(view().size(px(CHECK_ICON)).child(when(checked, move || {
+                    icon(tokens::icons::DONE, CHECK_ICON, ink)
+                })))
+        })
         .child(
             text(caption)
                 .text_size(move || px(ctx.get().controls().typography.label))
@@ -81,7 +105,8 @@ pub fn check_button(
                 .number_of_lines(1)
                 .text_color(ink),
         );
-    focus_chrome(base, ctx, focused, checked, 15.).bg(move || {
+    let radius = if desktop { tokens::radius::SM } else { 15. };
+    focus_chrome(base, ctx, focused, checked, radius).bg(move || {
         if checked() {
             tokens::ACCENT.rgba().opacity(0.12)
         } else {

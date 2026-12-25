@@ -1,5 +1,6 @@
 use nsh_core::{element::ImageSrc, prelude::*};
 
+pub const PAUSE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>"#;
 pub const SOCIAL: &str = include_str!("../../../../assets/icons/custom/social.svg");
 pub const ASPECT: &str = include_str!("../../../../assets/icons/custom/aspect.svg");
 pub const ROTATE: &str = include_str!("../../../../assets/icons/custom/rotate-screen.svg");
@@ -17,7 +18,7 @@ icons!(
     TROPHY: "trophy", CALENDAR: "calendar", FLAME: "fire-flame",
     MEDIA_IMAGE: "media-image",
     HOME: "home-simple", HISTORY: "clock-rotate-right", SEARCH: "search", REFRESH: "refresh",
-    BACK: "nav-arrow-left", CLOSE: "xmark", PLAY: "play", PAUSE: "pause", BIG: "expand",
+    BACK: "nav-arrow-left", CLOSE: "xmark", PLAY: "play", BIG: "expand",
     SMALL: "collapse", CHAT: "chat-lines", CHAT_OFF: "chat-lines-off", SUBTITLE: "closed-captions-tag", EYE: "eye",
     BELL: "bell", SETTINGS: "settings", DOWNLOAD: "download", PROFILE: "user-circle",
     COPY: "copy", EDIT: "edit-pencil", ERASE: "trash", DONE: "check",
