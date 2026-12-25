@@ -689,9 +689,12 @@ impl SpaceView {
         let prefetch = !self.refreshing()
             && matches!(activity.request, Read::Idle)
             && selected.is_some_and(|(_, page)| page.next.is_some());
-        let heading = rail.heading(tabs, actions, all);
+        let heading = |actions| rail.heading(tabs, actions, all);
         #[cfg(feature = "playback-test")]
-        let heading = crate::playback_test::track_activity(heading, kind, activity.scroll.clone());
+        let heading =
+            crate::playback_test::track_activity(heading, actions, kind, activity.scroll.clone());
+        #[cfg(not(feature = "playback-test"))]
+        let heading = heading(actions);
         let section = div()
             .when(prefetch, |section| {
                 rail.on_near_end(section, cx, move |view, cx| view.append_reaction(index, cx))
@@ -1221,18 +1224,10 @@ impl SpaceView {
             };
             let original = || {
                 if tab == SpaceTab::Uploads {
-                    ui_dynamics::upload_title(&title, emotes, self.palette)
+                    ui_dynamics::upload_title(&item.title, emotes, self.palette)
                 } else {
-                    title.clone().into_any_element()
+                    item.title.clone().into_any_element()
                 }
-            };
-            let label = if let (Some(host), Some((text, _))) = (&region, labels)
-                && !rich_upload_title(tab, text)
-            {
-                host.title(index)
-                    .render(tile, text, tile.title_line * tile.title_lines as f32, original)
-            } else {
-                original()
             };
             let content = div();
             #[cfg(feature = "playback-test")]
@@ -1278,14 +1273,30 @@ impl SpaceView {
                             ItemTarget::None => {}
                         }))
                 });
-            if let Some((_, author)) = labels {
+            if let Some((text, author)) = labels {
+                let (label, owner) = if let Some(host) = &region
+                    && !rich_upload_title(tab, text)
+                {
+                    let mut slot = host.title(index);
+                    let height = tile.title_line * tile.title_lines as f32;
+                    if recent && !author.is_empty() {
+                        slot.render_with_owner(tile, text, height, author, original)
+                    } else {
+                        (
+                            slot.render(tile, text, height, original),
+                            author.to_owned().into_any_element(),
+                        )
+                    }
+                } else {
+                    (original(), author.to_owned().into_any_element())
+                };
                 let metadata = item.video_metadata.as_ref();
                 let cover = tile.cover(item.image.as_deref(), None, metadata.and_then(|m| m.duration));
                 let later = video.as_ref().map(|video| video.later(cx).overlay(tile.scale));
                 let menu = video.map(VideoCardMenu::menu).or(page_menu);
                 let details = tile.video_metadata_at(
                     self.palette,
-                    author.to_owned(),
+                    owner,
                     metadata.and_then(|m| m.views),
                     metadata.and_then(|m| m.published_at).map(|date| (date, now)),
                     menu.as_ref(),
@@ -1327,7 +1338,7 @@ impl SpaceView {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .line_clamp(2)
-                            .child(label),
+                            .child(original()),
                     )
                     .when(!item.description.is_empty(), |body| {
                         body.child(self.muted(item.description.clone()).line_clamp(3))
