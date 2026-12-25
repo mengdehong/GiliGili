@@ -9,7 +9,7 @@ use gpui::{Bounds, MouseButton, Pixels, ScrollHandle, point, px, size};
 use gpui_kit::{AsyncWindowContext, Result, WeakEntity};
 use media_core::{playback::Phase, playlist::EndBehavior};
 use ui_core::{content_links::SeasonOpen, preferences::AppearanceMode};
-use ui_detail::playback_test::{RelatedRows, RelatedTarget};
+use ui_detail::playback_test::{RelatedRows, RelatedState, RelatedTarget};
 
 use super::{
     Detail, MainView, Route, VideoOpen, click, click_button, click_with_modifiers, key, other_player,
@@ -65,6 +65,7 @@ pub(super) async fn run(
 ) -> Result<()> {
     let detail = open_video(&main, id, false, cx)?;
     let rows = compare(&detail, "default", cx).await?;
+    tab_order(&detail, cx).await?;
     let scroll = scroll(&detail, cx)?;
     let (_, first) = visible(&rows, &scroll)?;
     pointer(&detail, first, &scroll, cx).await?;
@@ -197,11 +198,12 @@ pub(super) async fn season(
     })??;
     let detail = wait_season(&main, link, cx).await?;
     let rows = compare(&detail, "season", cx).await?;
+    tab_order(&detail, cx).await?;
     let scroll = scroll(&detail, cx)?;
     let (_, bounds) = visible(&rows, &scroll)?;
     hover(bounds.center(), cx)?;
     compare(&detail, "season-hover", cx).await?;
-    scroll_list(&scroll, bounds.center(), cx).await?;
+    compare_scroll(&detail, &scroll, bounds.center(), cx).await?;
     let rows = compare(&detail, "season-scrolled", cx).await?;
     let [first, second, ..] = rows.as_slice() else {
         return Err(io::Error::other("键盘测试需要两行作品").into());
@@ -209,9 +211,28 @@ pub(super) async fn season(
     let RelatedTarget::Season(target) = second.0 else {
         return Err(io::Error::other("作品列表含有普通视频").into());
     };
-    click_button(first.1.center(), MouseButton::Right, cx)?;
-    frame(cx).await?;
-    key("tab", cx)?;
+    for reference in [true, false] {
+        capture(&detail, reference, cx).await?;
+        click_button(first.1.center(), MouseButton::Right, cx)?;
+        frame(cx).await?;
+        for (key_name, expected) in [("tab", 1), ("shift-tab", 0), ("tab", 1)] {
+            key(key_name, cx)?;
+            frame(cx).await?;
+            let focused = detail.update_in(cx, |view, window, _| {
+                rows.iter().position(|(id, _)| {
+                    view.sampled_related_focus(id)
+                        .is_some_and(|handle| handle.is_focused(window))
+                })
+            })?;
+            if focused != Some(expected) {
+                let renderer = if reference { "GPUI" } else { "NSH" };
+                return Err(io::Error::other(format!(
+                    "{renderer} 作品列表的 {key_name} 焦点不正确，期望 {expected}，实际 {focused:?}"
+                ))
+                .into());
+            }
+        }
+    }
     compare(&detail, "season-keyboard", cx).await?;
     key("enter", cx)?;
     wait_season(&main, SeasonLink::Season(target), cx).await?;
@@ -333,6 +354,55 @@ async fn open_windows(
     Ok(())
 }
 
+async fn tab_order(detail: &Detail, cx: &mut AsyncWindowContext) -> Result<()> {
+    let mut original = None;
+    for reference in [true, false] {
+        let sample = capture(detail, reference, cx).await?;
+        let handles = detail
+            .read_with(cx, |view, _| {
+                sample
+                    .rows
+                    .iter()
+                    .map(|(id, _)| view.sampled_related_focus(id))
+                    .collect::<Option<Vec<_>>>()
+            })?
+            .ok_or_else(|| io::Error::other("有推荐项缺少焦点"))?;
+        let order = cx.update(|window, cx| {
+            let saved = window.focused(cx);
+            let mut order = vec![];
+            window.focus(&handles[0], cx);
+            for _ in 0..handles.len() * 5 {
+                window.focus_next(cx);
+                let index = handles.iter().position(|handle| handle.is_focused(window));
+                order.push(index);
+                if index == Some(handles.len() - 1) || index == Some(0) {
+                    break;
+                }
+            }
+            match saved {
+                Some(focus) => window.focus(&focus, cx),
+                None => window.blur(cx),
+            }
+            order
+        })?;
+        if reference {
+            if order.iter().flatten().copied().ne(1..handles.len()) {
+                return Err(io::Error::other("原版推荐项的 Tab 顺序与列表顺序不一致").into());
+            }
+            original = Some(order);
+        } else if original.as_ref() != Some(&order) {
+            return Err(io::Error::other(format!(
+                "推荐项 Tab 顺序不同，{}/{} 行可达",
+                1 + order.iter().flatten().count(),
+                handles.len()
+            ))
+            .into());
+        }
+    }
+    println!("已验证推荐列表包含离屏控件的 Tab 顺序");
+    Ok(())
+}
+
 async fn pointer(
     detail: &Detail,
     row: &Bounds<Pixels>,
@@ -343,8 +413,45 @@ async fn pointer(
     hover(position, cx)?;
     compare(detail, "hover", cx).await?;
     context_menu(detail, position, "context-menu", cx).await?;
-    scroll_list(scroll, position, cx).await?;
+    let inset = cx.update(|window, _| ui_kit::ui::rem(10.).to_pixels(window.rem_size()))?;
+    let more = point(row.right() - inset, row.bottom() - inset);
+    snapshot::menu(more, MouseButton::Left, "more-menu", cx, async |reference, cx| {
+        layout(detail, reference, cx).await
+    })
+    .await?;
+    compare_scroll(detail, scroll, position, cx).await?;
     println!("已验证悬停、右键菜单、Escape 焦点恢复、滚轮与触控板");
+    Ok(())
+}
+
+async fn compare_scroll(
+    detail: &Detail,
+    scroll: &ScrollHandle,
+    position: gpui::Point<Pixels>,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    let start = scroll.offset();
+    let mut previous = None;
+    for reference in [true, false] {
+        scroll.set_offset(start);
+        let mounted = capture(detail, reference, cx).await?.app_views;
+        settle(cx).await?;
+        if scroll.offset() != start {
+            return Err(io::Error::other("切换推荐区域时滚动起点发生变化").into());
+        }
+        let distances = scroll_list(scroll, position, cx).await?;
+        if cx.update(|_, cx| cx.global::<RelatedRows>().app_views != mounted)? {
+            return Err(io::Error::other("滚动时重新挂载了推荐区域").into());
+        }
+        if let Some(before) = previous.replace(distances)
+            && before != distances
+        {
+            return Err(io::Error::other(format!(
+                "滚轮或触控板的滚动距离不同，原版 {before:?}，NSH {distances:?}"
+            ))
+            .into());
+        }
+    }
     Ok(())
 }
 
@@ -385,6 +492,20 @@ async fn block_creator(detail: &Detail, rows: &Rows, cx: &mut AsyncWindowContext
 }
 
 async fn keyboard(detail: &Detail, rows: &Rows, cx: &mut AsyncWindowContext) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    snapshot::focus_xvfb(cx).await?;
+    #[cfg(target_os = "macos")]
+    cx.update(|window, cx| {
+        cx.activate(true);
+        window.activate_window();
+    })?;
+    let start = Instant::now();
+    while !cx.update(|window, _| window.is_window_active())? {
+        if start.elapsed() > Duration::from_secs(5) {
+            return Err(io::Error::other("推荐键盘测试窗口没有激活").into());
+        }
+        frame(cx).await?;
+    }
     detail.update_in(cx, |view, window, cx| view.focus_related(0, window, cx))?;
     frame(cx).await?;
     for (command, index) in [("down", 1), ("up", 0)] {
@@ -400,27 +521,91 @@ async fn keyboard(detail: &Detail, rows: &Rows, cx: &mut AsyncWindowContext) -> 
         }
         if index == 1 {
             compare(detail, "keyboard", cx).await?;
+            let keystroke = gpui::Keystroke::parse("shift-/")?;
+            let handled = cx.update(|window, cx| window.dispatch_keystroke(keystroke.clone(), cx))?;
+            let start = Instant::now();
+            while !detail.read_with(cx, |view, _| view.related_open_hint())? {
+                if start.elapsed() > Duration::from_secs(3) {
+                    return Err(io::Error::other(format!(
+                        "推荐行未显示键盘提示，快捷键已处理 {handled}"
+                    ))
+                    .into());
+                }
+                frame(cx).await?;
+            }
+            compare(detail, "keyboard-hints", cx).await?;
+            cx.update(|window, cx| {
+                window.dispatch_event(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
+            })?;
+            frame(cx).await?;
+            if detail.read_with(cx, |view, _| view.related_open_hint())? {
+                return Err(io::Error::other("松开快捷键后推荐行的提示仍然可见").into());
+            }
         }
     }
     for index in [rows.len() - 1, 0] {
-        detail.update_in(cx, |view, window, cx| view.focus_related(index, window, cx))?;
-        settle(cx).await?;
-        let viewport = scroll(detail, cx)?.bounds();
-        let revealed = cx.update(|_, cx| {
-            cx.global::<RelatedRows>().rows.get(index).is_some_and(|(id, bounds)| {
-                *id == rows[index].0
-                    && bounds.size.height > px(0.)
-                    && viewport.contains(&bounds.center())
-            })
-        })?;
-        if !revealed {
-            return Err(io::Error::other("焦点没有滚动到对应的推荐行").into());
+        let list = scroll(detail, cx)?;
+        let start = list.offset();
+        let mut target = None;
+        let mut resized = None;
+        for reference in [true, false] {
+            capture(detail, reference, cx).await?;
+            list.set_offset(start);
+            detail.update_in(cx, |view, window, cx| view.focus_related(index, window, cx))?;
+            settle(cx).await?;
+            let viewport = list.bounds();
+            let revealed = cx.update(|_, cx| {
+                cx.global::<RelatedRows>().rows.get(index).is_some_and(|(id, bounds)| {
+                    *id == rows[index].0
+                        && bounds.size.height > px(0.)
+                        && viewport.contains(&bounds.center())
+                })
+            })?;
+            if !revealed {
+                return Err(io::Error::other("焦点没有滚动到对应的推荐行").into());
+            }
+            let offset = list.offset();
+            if let Some(before) = target.replace(offset)
+                && before != offset
+            {
+                return Err(io::Error::other(format!(
+                    "推荐行 {index} 的键盘滚动位置不同，原版 {before:?}，NSH {offset:?}"
+                ))
+                .into());
+            }
+            if index != 0 {
+                let initial = cx.update(|window, _| window.viewport_size())?;
+                let mut positions = Vec::new();
+                for width in [initial.width + px(80.), initial.width] {
+                    cx.update(|window, _| window.resize(size(width, initial.height)))?;
+                    settle(cx).await?;
+                    let state = detail.update_in(cx, |view, window, cx| {
+                        let selected = view.selected_related(window).map(RelatedTarget::Video);
+                        let row = cx.global::<RelatedRows>().rows.get(index).cloned();
+                        (window.viewport_size(), window.focused(cx), selected, row)
+                    })?;
+                    let (actual, focus, selected, row) = state;
+                    if actual.width != width
+                        || focus.is_none()
+                        || selected.as_ref() != Some(&rows[index].0)
+                        || row.as_ref().map(|row| &row.0) != selected.as_ref()
+                    {
+                        return Err(io::Error::other("调整窗口宽度后推荐选择丢失或尺寸未生效").into());
+                    }
+                    positions.push((focus, row, list.offset(), list.max_offset()));
+                }
+                if reference {
+                    resized = Some(positions);
+                } else if resized.as_ref() != Some(&positions) {
+                    return Err(io::Error::other("调整窗口宽度后的推荐焦点或滚动位置不同").into());
+                }
+            }
         }
         if index != 0 {
             compare(detail, "scrolled", cx).await?;
         }
     }
-    println!("已验证键盘选择与滚动定位");
+    println!("已验证键盘选择、滚动定位和调整窗口宽度后的焦点");
     Ok(())
 }
 
@@ -430,8 +615,21 @@ async fn resize(
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
     let initial = cx.update(|window, _| window.viewport_size())?;
-    for (width, columns, name) in [(520., 1, "one-column"), (760., 2, "two-column")] {
-        cx.update(|window, _| window.resize(size(px(width), initial.height)))?;
+    let saved = main.read_with(cx, |main, _| main.settings.clone())?;
+    for (width, scale, columns, name) in [
+        (520., 100, 1, "one-column"),
+        (760., 100, 2, "two-column"),
+        (1100., 50, 1, "scale-50"),
+        (1100., 120, 2, "two-column-120"),
+        (1100., 150, 2, "two-column-150"),
+        (1100., 200, 1, "scale-200"),
+    ] {
+        main.update_in(cx, |main, window, cx| {
+            window.resize(size(px(width), initial.height));
+            if main.settings.scale != scale {
+                main.edit_settings(window, cx, |settings| settings.scale = scale);
+            }
+        })?;
         detail.update_in(cx, |view, window, cx| view.narrow_recommendations(window, cx))?;
         settle(cx).await?;
         let first = capture(detail, false, cx).await?.rows[0].1;
@@ -444,18 +642,18 @@ async fn resize(
         settle(cx).await?;
         let rows = compare(detail, name, cx).await?;
         let measured = if rows[0].1.top() == rows[1].1.top() { 2 } else { 1 };
-        if measured != columns {
-            return Err(io::Error::other(format!("窗口宽度 {width} 时推荐列数错误")).into());
+        if measured != columns || main.read_with(cx, |main, _| main.settings.scale != scale)? {
+            return Err(
+                io::Error::other(format!("窗口宽度 {width} 时推荐列数或缩放 {scale}% 错误")).into()
+            );
         }
     }
     cx.update(|window, _| window.resize(size(px(1280.), initial.height)))?;
-    let saved = main.update_in(cx, |main, window, cx| {
-        let saved = main.settings.clone();
+    main.update_in(cx, |main, window, cx| {
         main.edit_settings(window, cx, |settings| {
             settings.scale = 120;
             settings.theme.set_mode(AppearanceMode::Light);
         });
-        saved
     })?;
     settle(cx).await?;
     if detail.read_with(cx, |view, _| view.sampled_palette().is_dark())?
@@ -478,6 +676,51 @@ async fn resize(
         window.resize(initial);
     })?;
     settle(cx).await?;
+    states(detail, cx).await
+}
+
+async fn states(detail: &Detail, cx: &mut AsyncWindowContext) -> Result<()> {
+    for (name, state) in [
+        ("loading", RelatedState::Loading),
+        ("empty", RelatedState::Empty),
+        ("restricted", RelatedState::Restricted),
+        ("failure", RelatedState::Failed),
+    ] {
+        detail.update_in(cx, |view, _, cx| view.sample_related_state(state, cx))?;
+        snapshot::compare(name, cx, async |reference, cx| {
+            detail.update_in(cx, |_, _, cx| {
+                cx.set_global(RelatedRows { reference, ..Default::default() });
+                cx.notify();
+            })?;
+            settle(cx).await?;
+            let sample = cx.update(|_, cx| cx.global::<RelatedRows>().clone())?;
+            if sample.app_views.len() != usize::from(!reference) {
+                return Err(io::Error::other(format!("{name} 没有使用预期的推荐区域渲染器")).into());
+            }
+            let bounds = sample
+                .status
+                .ok_or_else(|| io::Error::other(format!("{name} 缺少状态区域")))?;
+            let viewport = scroll(detail, cx)?.bounds();
+            if !viewport.intersects(&bounds)
+                || bounds.is_empty()
+                || sample.retry.is_some() != matches!(state, RelatedState::Failed)
+                || sample.retry.is_some_and(|button| !viewport.contains(&button.center()))
+            {
+                return Err(io::Error::other(format!("{name} 状态或重试按钮异常")).into());
+            }
+            Ok(snapshot::Layout {
+                area: viewport,
+                items: vec![bounds],
+                action: sample.retry,
+            })
+        })
+        .await?;
+    }
+    let retry = cx
+        .update(|_, cx| cx.global::<RelatedRows>().retry)?
+        .ok_or_else(|| io::Error::other("找不到推荐重试按钮"))?;
+    click(retry.center(), cx)?;
+    compare(detail, "retried", cx).await?;
     Ok(())
 }
 
@@ -506,7 +749,11 @@ async fn theater(
     click(tab.center(), cx)?;
     settle(cx).await?;
     let drawer = compare(detail, "player-sidebar", cx).await?;
-    open(main, visible(&drawer, &scroll(detail, cx)?)?, true, cx).await?;
+    let scroll = scroll(detail, cx)?;
+    let first = visible(&drawer, &scroll)?;
+    compare_scroll(detail, &scroll, first.1.center(), cx).await?;
+    let drawer = compare(detail, "player-sidebar-scrolled", cx).await?;
+    open(main, visible(&drawer, &scroll)?, true, cx).await?;
     println!("已验证播放器侧栏推荐跳转");
     Ok(())
 }
@@ -525,6 +772,14 @@ async fn capture(detail: &Detail, reference: bool, cx: &mut AsyncWindowContext) 
         })?;
         let count = sample.expected_cards.unwrap_or(count);
         if (sample.expected_cards.is_some() || count >= 2) && sample.rows.len() == count {
+            if sample.expected_cards.is_none() && sample.app_views.len() != usize::from(!reference) {
+                return Err(io::Error::other(format!(
+                    "相关推荐区域 AppView 数量错误，应为 {}，实测 {}",
+                    usize::from(!reference),
+                    sample.app_views.len()
+                ))
+                .into());
+            }
             if sample.wrong_renderer {
                 return Err(io::Error::other(if reference {
                     "未渲染旧版推荐行"

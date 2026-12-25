@@ -68,9 +68,7 @@ pub(super) enum SeasonRecommendations {
         _task: Task<()>,
     },
     Ready {
-        cards: Vec<RelatedSeason>,
-        #[cfg(feature = "nsh")]
-        rows: Option<ui::nsh::RelatedRows>,
+        cards: Arc<[RelatedSeason]>,
     },
     Failed(RequestError),
 }
@@ -259,13 +257,9 @@ impl DetailView {
                     .background_executor()
                     .spawn_read(Priority::Background, async move {
                         let account = api.playback_account()?;
-                        api.seasons().related_seasons(id, account.cookie.as_ref()).map(|cards| {
-                            SeasonRecommendations::Ready {
-                                #[cfg(feature = "nsh")]
-                                rows: ui::nsh::RelatedRows::seasons(&cards),
-                                cards,
-                            }
-                        })
+                        api.seasons()
+                            .related_seasons(id, account.cookie.as_ref())
+                            .map(|cards| SeasonRecommendations::Ready { cards: cards.into() })
                     })
                     .await;
                 let _ = view.update(cx, |view, cx| {

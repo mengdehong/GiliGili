@@ -1,7 +1,7 @@
 [workspace]
 members = ["apps/desktop/*", "shared/*", "ui/gpui/*", "tools/xtask", "tools/bench"]
 default-members = ["apps/desktop/*", "shared/*", "ui/gpui/*"]
-exclude = ["apps/android", "apps/mobile", "apps/tvos", "ui/nsh", ".mobile"]
+exclude = ["apps/android", "apps/mobile", "apps/tvos", "ui/nsh", "vendor/nsh-platform-gpui", "vendor/nsh-core", ".mobile"]
 resolver = "3"
 
 [workspace.package]
@@ -116,6 +116,7 @@ x11rb = { version = "0.13.2", features = ["randr"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 
 [patch.crates-io]
+nsh-core = { path = "vendor/nsh-core" }
 libmpv2-sys = { path = "vendor/libmpv2-sys" }
 cosmic-text = { git = "https://github.com/pop-os/cosmic-text.git", rev = "8195b1160ea3aaa7c0fd1b079158de808dc027fb" }
 gpui = { git = "https://github.com/mengdehong/gpui.git", rev = "0a5d28df1431053dfa886e947fd540310be54c2f" }
@@ -151,6 +152,7 @@ material-colors = { opt-level = 3 }
 png = { opt-level = 2 }
 zune-jpeg = { opt-level = 2 }
 gpui = { opt-level = 2 }
+nsh-platform-gpui = { opt-level = 2 }
 taffy = { opt-level = 2 }
 
 [profile.ci]
@@ -167,6 +169,7 @@ material-colors = { opt-level = 0 }
 png = { opt-level = 0 }
 zune-jpeg = { opt-level = 0 }
 gpui = { opt-level = 0 }
+nsh-platform-gpui = { opt-level = 0 }
 taffy = { opt-level = 0 }
 
 [profile.release.package.giligili]

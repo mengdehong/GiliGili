@@ -102,6 +102,9 @@ pub(super) async fn compare<T: PartialEq>(
         let old = screenshot(area, name, "gpui", cx).await?;
         let after = capture(false, cx).await?;
         if before != after {
+            if old.is_some() {
+                screenshot(after.area, name, "nsh", cx).await?;
+            }
             return Err(io::Error::other(format!("{name} 迁移前后内容目标、操作区或布局不同")).into());
         }
         let Some(old) = old else {
@@ -207,22 +210,36 @@ pub(super) async fn context_menu<T: PartialEq>(
     cx: &mut AsyncWindowContext,
     capture: impl AsyncFn(bool, &mut AsyncWindowContext) -> Result<Layout<T>>,
 ) -> Result<()> {
+    menu(position, MouseButton::Right, name, cx, capture).await
+}
+
+pub(super) async fn menu<T: PartialEq>(
+    position: gpui::Point<Pixels>,
+    button: MouseButton,
+    name: &str,
+    cx: &mut AsyncWindowContext,
+    capture: impl AsyncFn(bool, &mut AsyncWindowContext) -> Result<Layout<T>>,
+) -> Result<()> {
     let focus = cx.update(|window, cx| window.focused(cx))?;
     let mut original = None;
     for reference in [true, false] {
-        capture(reference, cx).await?;
+        let layout = capture(reference, cx).await?;
         cx.update(|window, cx| match &focus {
             Some(focus) => window.focus(focus, cx),
             None => window.blur(cx),
         })?;
-        click_button(position, MouseButton::Right, cx)?;
+        click_button(position, button, cx)?;
         settle(cx).await?;
         let menu = cx.update(|window, cx| window.focused(cx))?;
-        if menu.is_none() || menu == focus {
-            return Err(io::Error::other("右键未打开菜单").into());
+        if menu.is_none()
+            || menu == focus
+            || !cx.update(|window, _| window.context_stack().iter().any(|c| c.contains("PopupMenu")))?
+        {
+            return Err(io::Error::other(format!("{name} 未打开菜单")).into());
         }
-        if !reference {
-            compare(name, cx, &capture).await?;
+        let pixels = screenshot(layout.area, name, if reference { "gpui" } else { "nsh" }, cx).await?;
+        if cx.update(|window, cx| window.focused(cx))? != menu {
+            return Err(io::Error::other("截图期间菜单丢失焦点").into());
         }
         key("escape", cx)?;
         settle(cx).await?;
@@ -231,9 +248,15 @@ pub(super) async fn context_menu<T: PartialEq>(
             return Err(io::Error::other("Escape 未关闭菜单并恢复焦点").into());
         }
         if reference {
-            original = restored;
-        } else if original != restored {
-            return Err(io::Error::other("Escape 关闭菜单后焦点落点与迁移前不同").into());
+            original = Some((layout, pixels, restored));
+        } else if let Some((before, old, focus)) = original.take() {
+            if before != layout || old != pixels {
+                return Err(io::Error::other(format!("{name} 打开时的布局或画面不同")).into());
+            }
+            if focus != restored {
+                return Err(io::Error::other("Escape 关闭菜单后焦点落点与迁移前不同").into());
+            }
+            println!("已验证 {name} 的布局、菜单和 Escape 焦点恢复");
         }
     }
     Ok(())
@@ -288,14 +311,15 @@ pub(super) async fn scroll_list(
     scroll: &ScrollHandle,
     position: gpui::Point<Pixels>,
     cx: &mut AsyncWindowContext,
-) -> Result<()> {
-    for (source, delta) in [
+) -> Result<[(Pixels, Pixels); 2]> {
+    let mut distances = [(px(0.), px(0.)); 2];
+    for (distance, (source, delta)) in distances.iter_mut().zip([
         (gpui::ScrollSource::Wheel, gpui::ScrollDelta::Lines(point(0., -3.))),
         (
             gpui::ScrollSource::Trackpad,
             gpui::ScrollDelta::Pixels(point(px(0.), px(-46.))),
         ),
-    ] {
+    ]) {
         let before = scroll.offset().y;
         cx.update(|window, cx| {
             window.dispatch_event(
@@ -308,12 +332,27 @@ pub(super) async fn scroll_list(
                 cx,
             );
         })?;
-        settle(cx).await?;
+        let immediate = before - scroll.offset().y;
+        let start = Instant::now();
+        let mut stable = 0;
+        while stable < 3 {
+            let previous = scroll.offset().y;
+            frame(cx).await?;
+            stable = if previous == scroll.offset().y {
+                stable + 1
+            } else {
+                0
+            };
+            if start.elapsed() > std::time::Duration::from_secs(2) {
+                return Err(io::Error::other(format!("推荐列表滚动未停止 {source:?}")).into());
+            }
+        }
         if scroll.offset().y >= before {
             return Err(io::Error::other(format!("推荐列表未响应滚动 {source:?}")).into());
         }
+        *distance = (immediate, before - scroll.offset().y);
     }
-    Ok(())
+    Ok(distances)
 }
 
 async fn screenshot(

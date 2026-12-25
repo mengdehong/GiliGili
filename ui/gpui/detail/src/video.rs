@@ -137,16 +137,12 @@ fn active_layout<'a, T>(layout: &'a Option<T>, _cx: &App) -> Option<&'a T> {
 pub(super) struct RelatedVideos {
     pub(super) cards: Vec<VideoCard>,
     #[cfg(feature = "nsh")]
-    rows: Option<ui::nsh::RelatedRows>,
-    #[cfg(feature = "nsh")]
     finished: Option<ui::nsh::FinishedCards>,
 }
 
 impl RelatedVideos {
     fn new(cards: Vec<VideoCard>) -> Self {
         Self {
-            #[cfg(feature = "nsh")]
-            rows: ui::nsh::RelatedRows::mount(&cards),
             #[cfg(feature = "nsh")]
             finished: finished::mount(&cards),
             cards,
@@ -156,11 +152,9 @@ impl RelatedVideos {
     pub(super) fn presentation_bytes(&self) -> usize {
         #[cfg(feature = "nsh")]
         {
-            self.rows.as_ref().map_or(0, ui::nsh::RelatedRows::estimated_bytes)
-                + self
-                    .finished
-                    .as_ref()
-                    .map_or(0, ui::nsh::FinishedCards::estimated_bytes)
+            self.finished
+                .as_ref()
+                .map_or(0, ui::nsh::FinishedCards::estimated_bytes)
         }
         #[cfg(not(feature = "nsh"))]
         {
@@ -191,6 +185,7 @@ pub(super) struct VideoTools {
     copy_feedback: Option<Task<()>>,
     error: Option<String>,
     related: Option<Load<Arc<RelatedVideos>>>,
+    related_focus: std::cell::RefCell<BTreeMap<(bool, String), FocusHandle>>,
     related_request: Option<Task<()>>,
     finished_recommendations_warmed: bool,
     actions: ActionState,
@@ -256,6 +251,50 @@ struct ActionButtons {
 }
 
 impl DetailView {
+    #[cfg(feature = "playback-test")]
+    pub fn sampled_related_focus(
+        &self,
+        target: &crate::playback_test::RelatedTarget,
+    ) -> Option<FocusHandle> {
+        use crate::playback_test::RelatedTarget;
+        let id = match target {
+            RelatedTarget::Video(id) => format!("related-{id}"),
+            RelatedTarget::Season(id) => format!("related-season-{id}"),
+            RelatedTarget::Finished(_) => return None,
+        };
+        self.tools.related_focus.borrow().get(&(false, id)).cloned()
+    }
+
+    #[cfg(feature = "playback-test")]
+    pub fn sample_related_state(
+        &mut self,
+        state: crate::playback_test::RelatedState,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::{pgc::SeasonRecommendations, playback_test::RelatedState};
+        let error = || match state {
+            RelatedState::Restricted => RequestError::PermissionDenied,
+            _ => RequestError::Retryable(
+                "加载相关推荐时网络连接中断。请检查当前设备的网络连接，恢复连接后再点击下方的重试按钮。"
+                    .into(),
+            ),
+        };
+        if let Some(season) = self.mode.season_mut() {
+            season.recommendations = match state {
+                RelatedState::Loading => SeasonRecommendations::Loading { _task: Task::ready(()) },
+                RelatedState::Empty => SeasonRecommendations::Ready { cards: Arc::from([]) },
+                _ => SeasonRecommendations::Failed(error()),
+            };
+        } else {
+            self.tools.related = Some(match state {
+                RelatedState::Loading => Load::Loading,
+                RelatedState::Empty => Load::Ready(Arc::new(RelatedVideos::new(Vec::new()))),
+                _ => Load::Failed(error()),
+            });
+        }
+        cx.notify();
+    }
+
     fn action_buttons(&self, site: ActionSite, cx: &App) -> &ActionButtons {
         let buttons = match site {
             ActionSite::Video => &self.tools.action_buttons,
@@ -1128,7 +1167,7 @@ mod tests {
         assert_eq!(original.cards[0].bvid, cards[0].bvid);
         assert!(!tools.hide_related_creator(NonZeroU64::MIN));
         #[cfg(feature = "nsh")]
-        assert!(original.rows.is_some() && visible.rows.is_some());
+        assert!(original.finished.is_some() && visible.finished.is_some());
     }
 
     #[test]

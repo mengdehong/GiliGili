@@ -25,6 +25,8 @@ http.workspace = true
 image.workspace = true
 media-core.workspace = true
 media-output.workspace = true
+nsh-core = "=0.11.0"
+nsh-platform-gpui = { path = "../../../vendor/nsh-platform-gpui", default-features = false }
 regex.workspace = true
 smallvec.workspace = true
 tempfile.workspace = true
@@ -33,6 +35,7 @@ ui-comments.workspace = true
 ui-core.workspace = true
 ui-downloads.workspace = true
 ui-kit.workspace = true
+ui-nsh-widgets = { path = "../../nsh/widgets" }
 url.workspace = true
 
 [dev-dependencies]

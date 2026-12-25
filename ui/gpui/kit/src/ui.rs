@@ -547,6 +547,15 @@ pub fn related_cover(url: Option<&String>, window: &Window) -> Div {
     )
 }
 
+pub fn cover_in_range(bounds: Bounds<Pixels>, window: &mut Window, cx: &App) -> bool {
+    window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+        !matches!(
+            image_policy::Visibility::for_window(bounds, window, cx),
+            image_policy::Visibility::Distant
+        )
+    })
+}
+
 pub fn sidebar_cover(url: Option<&String>, width: Pixels, height: Pixels, window: &Window) -> Div {
     let size = cover_size(width, height, window.scale_factor());
     div()

@@ -197,10 +197,21 @@ pub enum RelatedTarget {
     Season(std::num::NonZeroU64),
 }
 
+#[derive(Clone, Copy)]
+pub enum RelatedState {
+    Loading,
+    Empty,
+    Restricted,
+    Failed,
+}
+
 #[derive(Clone, Default)]
 pub struct RelatedRows {
     pub reference: bool,
     pub wrong_renderer: bool,
+    pub app_views: Vec<gpui_kit::EntityId>,
+    pub status: Option<Bounds<Pixels>>,
+    pub retry: Option<Bounds<Pixels>>,
     pub rows: Vec<(RelatedTarget, Bounds<Pixels>)>,
     pub player_tab: Option<Bounds<Pixels>>,
     pub expected_cards: Option<usize>,
@@ -304,6 +315,14 @@ impl DetailView {
             super::episodes::SidebarRow::Related(id) => Some(id),
             _ => None,
         }
+    }
+
+    pub fn related_open_hint(&self) -> bool {
+        use ui_core::shortcuts::{FixedAction, SidebarCommand};
+        !self
+            .list_hints
+            .keys(FixedAction::Sidebar(SidebarCommand::Open))
+            .is_empty()
     }
 
     pub fn narrow_recommendations(&mut self, window: &mut Window, cx: &mut Context<Self>) {

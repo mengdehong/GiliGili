@@ -42,6 +42,21 @@ impl<T: IntoReactive<AdaptiveColor>> RelatedStyle<T> {
         subtitle: Option<impl IntoReactive<SharedString>>,
         details: Option<impl IntoElement>,
     ) -> View {
+        self.row_with_labels(
+            cover,
+            text(title).font_weight(FontWeight::MEDIUM),
+            subtitle.map(text),
+            details,
+        )
+    }
+
+    pub fn row_with_labels(
+        self,
+        cover: impl IntoElement,
+        title: Text,
+        subtitle: Option<Text>,
+        details: Option<impl IntoElement>,
+    ) -> View {
         view()
             .flex_row()
             .items_center()
@@ -56,15 +71,14 @@ impl<T: IntoReactive<AdaptiveColor>> RelatedStyle<T> {
                     .min_w_0()
                     .gap(px(self.inset))
                     .child(
-                        text(title)
+                        title
                             .number_of_lines(2)
                             .text_color(self.ink)
-                            .font_weight(FontWeight::MEDIUM)
                             .text_size(px(14. * self.scale))
                             .line_height(px(22. * self.scale)),
                     )
                     .children(subtitle.map(|subtitle| {
-                        text(subtitle)
+                        subtitle
                             .text_size(px(self.owner_size * self.scale))
                             .text_color(self.meta)
                             .number_of_lines(1)
