@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     kit::{
-        controls::{icon_button, switch_indicator, switch_state},
+        controls::icon_button,
         focus::{focus_chrome, shows_focus},
         sheet::ListSheetMetrics,
     },
@@ -129,79 +129,25 @@ impl Editor {
         let id = entry.item.id();
         let enabled = move || entry.can_toggle && !self.busy.get();
         let focused = move || self.shell.keys.get() && self.navigation.focus.get() == index;
-        let title = button
-            .flex_row()
-            .items_center()
-            .gap(px(tokens::space::SM))
-            .role(AccessibilityRole::Switch)
-            .label(if detail.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{name}，{detail}")
-            })
-            .test_id(&id)
-            .disabled(move || !enabled())
-            .accessibility_state(move || {
-                switch_state(visible, shows_focus(ctx.get(), focused()), enabled())
-            })
-            .child(
-                text(name)
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
-                    .text_color(if visible { tokens::INK } else { tokens::MUTED })
-                    .number_of_lines(1),
-            )
-            .children((!detail.is_empty()).then(|| {
-                text(detail)
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                    .text_color(if entry.startup {
-                        tokens::ACCENT
-                    } else {
-                        tokens::MUTED
-                    })
-                    .number_of_lines(1)
-            }))
-            .child(
-                switch_indicator(ctx, move || visible)
-                    .opacity(move || if enabled() { 1. } else { 0.45_f32 }),
-            );
-        let is_remote = ctx.get_untracked().is_remote();
-        view()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex_row()
-            .items_center()
-            .child(title)
-            .when(!is_remote, |v| {
-                let move_button = |up: bool, enabled: bool| {
-                    if !enabled {
-                        return view().w(px(42.));
-                    }
-                    let (delta, glyph, caption, suffix) = if up {
-                        (-1, MOVE_UP, "上移", "up")
-                    } else {
-                        (1, MOVE_DOWN, "下移", "down")
-                    };
-                    icon_button(
-                        ctx,
-                        glyph,
-                        caption,
-                        || false,
-                        || false,
-                        move || {
-                            self.shell.note_touch_input();
-                            self.edit_navigation(group, index, delta);
-                        },
-                    )
-                    .label(format!("{caption}{name}"))
-                    .test_id(&format!("{id}-{suffix}"))
-                };
-                v.child(move_button(true, index > 0)).child(move_button(
-                    false,
-                    index + 1 < self.navigation.rows.with(Vec::len),
-                ))
-            })
+        settings::order_entry(
+            ctx,
+            button,
+            settings::OrderEntry {
+                visible,
+                name,
+                detail,
+                id,
+                startup: entry.startup,
+                index,
+                len: self.navigation.rows.with(Vec::len),
+                remote: ctx.get_untracked().is_remote(),
+            },
+            enabled,
+            focused,
+            move |delta| {
+                self.shell.note_touch_input();
+                self.edit_navigation(group, index, delta);
+            },
+        )
     }
 }

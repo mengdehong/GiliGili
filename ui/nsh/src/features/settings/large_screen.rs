@@ -114,16 +114,23 @@ impl Editor {
             .filter(move |section| *section != Section::Accounts || self.shell.secure_storage)
     }
 
-    pub(super) fn categories(self) -> View {
-        use crate::kit::{ScrollableTabs, TabItem};
+    pub(super) fn has_rail(self) -> bool {
+        let ctx = self.shell.ui_ctx.get();
+        self.shell.policy_untracked().is_tablet()
+            && self.rail.content_width(ctx) >= settings::WIDTH + 180.
+    }
+
+    pub(super) fn categories(self, rail: bool) -> View {
         let index = move |section| self.sections().position(|s| s == section);
-        ScrollableTabs::new().view(
+        settings::categories(
             self.shell.ui_ctx,
-            move || {
-                self.sections()
-                    .map(|section| TabItem::new(section.label()).with_test_id(id(section)))
-                    .collect()
-            },
+            self.sections()
+                .map(|section| settings::Tab {
+                    id: id(section),
+                    label: section.label(),
+                })
+                .collect(),
+            rail,
             move || index(self.category.get().page().category()).unwrap_or_default(),
             move || match self.focus.get() {
                 FocusArea::Category(section) if self.focused(FocusArea::Category(section)) => {
@@ -141,36 +148,20 @@ impl Editor {
     }
 
     fn tabs(self, section: Section) -> View {
-        let ctx = self.shell.ui_ctx;
-        view()
-            .flex_row()
-            .w_full()
-            .flex_none()
-            .pt(px(8.))
-            .h(move || px(ctx.get().sheet_row_height()))
-            .items_center()
-            .gap(px(tokens::space::XS))
-            .children(section.tabs().iter().map(move |&page| {
-                let cat = Category::from(page);
-                let title = page.label();
-                let selected = move || self.category.get() == cat;
-                let focused = move || self.focused(FocusArea::Tab(cat));
-                kit::controls::button(
-                    ctx,
-                    None,
-                    title,
-                    kit::controls::ButtonVariant::Subtle,
-                    focused,
-                    selected,
-                    || true,
-                    move || {
-                        self.shell.note_touch_input();
-                        self.select(cat)
-                    },
-                )
-                .h(move || px(if ctx.get().is_tv() { 44. } else { 30. }))
-                .test_id(tab_id(page))
-            }))
+        let pages = section.tabs();
+        settings::tabs(
+            self.shell.ui_ctx,
+            pages.iter().map(|&page| settings::Tab {
+                id: tab_id(page),
+                label: page.label(),
+            }),
+            move |i| self.category.get() == Category::from(pages[i]),
+            move |i| self.focused(FocusArea::Tab(pages[i].into())),
+            move |i| {
+                self.shell.note_touch_input();
+                self.select(pages[i].into())
+            },
+        )
     }
 
     pub(super) fn settings_body(self) -> View {
@@ -197,45 +188,19 @@ impl Editor {
             .min_w_0()
             .pr(move || px(ctx.get().overscan_padding().right))
             .pb(move || px(ctx.get().overscan_padding().bottom))
-            .child(
-                view()
-                    .w_full()
-                    .flex_1()
-                    .min_h_0()
-                    .max_w(px(SETTINGS_WIDTH + 2. * tokens::space::XXL))
-                    .px(move || {
-                        px(if self.rail.content_width(ctx.get()) < 540. {
-                            12.
-                        } else {
-                            tokens::space::XXL
-                        })
-                    })
-                    .child(dynamic(move || {
-                        tabs.get().map(|section| self.tabs(section))
-                    }))
-                    .child(dynamic(move || {
-                        let Category::Detail(page) = self.category.get() else {
-                            return None;
-                        };
-                        Some(self.detail_header(page))
-                    }))
-                    .child(
-                        scroll()
-                            .on_scroll(move |e: &ScrollEvent| {
-                                self.offset.replace(e.offset.y);
-                            })
-                            .element_ref(&self.list)
-                            .flex_1()
-                            .on_scroll_drag_start(move |_: &Point<Points>| {
-                                self.shell.note_touch_input()
-                            })
-                            .child(
-                                view().w_full().pb(px(40.)).child(dynamic(move || {
-                                    self.settings_group(self.category.get())
-                                })),
-                            ),
-                    ),
-            )
+            .child(settings::detail(
+                move || {
+                    self.rail.content_width(ctx.get()) - if self.has_rail() { 124. } else { 0. }
+                },
+                dynamic(move || match self.category.get() {
+                    Category::Detail(page) => Some(self.detail_header(page)),
+                    _ => tabs.get().map(|section| self.tabs(section)),
+                }),
+                self.list,
+                self.offset,
+                move || self.shell.note_touch_input(),
+                dynamic(move || self.settings_group(self.category.get())),
+            ))
     }
 
     pub(super) fn large_key(self, key: &str, mut focus: FocusArea) -> bool {
@@ -260,6 +225,20 @@ impl Editor {
                 }
             }
         }
+        let key = if matches!(focus, FocusArea::Category(_)) && self.has_rail() {
+            match key {
+                "up" => "left",
+                "down" => "right",
+                "right" => "down",
+                "left" => {
+                    self.focus.set(FocusArea::Back);
+                    return true;
+                }
+                _ => key,
+            }
+        } else {
+            key
+        };
         match (focus, key) {
             (FocusArea::Item(Setting::Visual(Visual::Wallpaper)), "right")
                 if self.visuals.get_untracked().wallpaper().is_some() =>

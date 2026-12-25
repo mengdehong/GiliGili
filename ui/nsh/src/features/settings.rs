@@ -13,7 +13,7 @@ mod messages;
 mod navigation;
 mod network;
 mod personal;
-mod phone;
+
 mod preview;
 mod rules;
 mod search;
@@ -40,11 +40,11 @@ use super::feed::{Browser, PageRail};
 use super::*;
 use crate::{
     kit::{
-        controls::{section_header, switch_row, value_indicator},
+        controls::{switch_row, value_indicator},
         focus::reveal_focused,
         navigation::{toolbar, toolbar_button},
         picker::{choice_header, choice_panel},
-        sheet::{Popover, option_row},
+        sheet::Popover,
     },
     policy::{Experience, InputMode, UiFamily},
     tokens::{self, TypeScale},
@@ -66,31 +66,14 @@ enum Category {
     Detail(Detail),
 }
 
-const SETTINGS_WIDTH: f32 = 800.;
+use ui_nsh_widgets::settings::{self, WIDTH as SETTINGS_WIDTH, divider as settings_divider};
 
-fn settings_card(content: impl IntoElement + 'static) -> View {
-    view()
-        .w_full()
-        .flex_col()
-        .overflow_hidden()
-        .max_w(px(SETTINGS_WIDTH))
-        .rounded(px(tokens::radius::XL))
-        .bg(move || {
-            if crate::theme::local::backdrop().is_some() || !dark() {
-                tokens::SURFACE.rgba()
-            } else {
-                tokens::RAISED.rgba()
-            }
-        })
-        .child(content)
+fn raised() -> bool {
+    crate::theme::local::backdrop().is_none() && dark()
 }
 
-fn settings_divider() -> View {
-    view().w_full().px(px(18.)).child(
-        view()
-            .h(px(0.5))
-            .bg(move || tokens::INK.rgba().opacity(0.065)),
-    )
+fn settings_card(content: impl IntoElement + 'static) -> View {
+    settings::card(content, raised)
 }
 
 type Group = (&'static str, &'static [Setting]);
@@ -553,7 +536,22 @@ pub(super) fn page_for(
                     )
                     .test_id("settings-back"),
                     match shell.family {
-                        UiFamily::LargeScreen => editor.categories().into_element(),
+                        UiFamily::LargeScreen => view()
+                            .flex_1()
+                            .flex_row()
+                            .min_w_0()
+                            .child(dynamic(move || {
+                                if editor.has_rail() {
+                                    view().justify_center().child(
+                                        text("设置")
+                                            .text_color(tokens::INK)
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    )
+                                } else {
+                                    editor.categories(false)
+                                }
+                            }))
+                            .into_element(),
                         UiFamily::Phone => text("设置")
                             .text_size(move || {
                                 px(TypeScale::for_distance(ctx.get().distance).page_title)
@@ -583,11 +581,19 @@ pub(super) fn page_for(
                         .child(editor.search_button()),
                 ))
                 .child(match shell.family {
-                    UiFamily::Phone => editor.phone(),
+                    UiFamily::Phone => {
+                        settings::phone(editor.categories(false), editor.settings_body())
+                    }
                     UiFamily::LargeScreen => {
-                        editor.rail.body(ctx, editor.settings_body(), move || {
-                            editor.account_open.get()
-                        })
+                        let rail = view().child(when(
+                            move || editor.has_rail(),
+                            move || editor.categories(true),
+                        ));
+                        editor.rail.body(
+                            ctx,
+                            settings::shell(Some(rail), editor.settings_body()),
+                            move || editor.account_open.get(),
+                        )
                     }
                 }),
         )
@@ -724,22 +730,13 @@ impl Editor {
                 .copied()
                 .enumerate()
                 .map(|(i, setting)| self.setting_row(setting, input, i + 1 < items.len()));
-            view()
-                .w_full()
-                .items_center()
-                .pt(px(22.))
-                .children((separate > 0).then(|| {
-                    section_header(title, ctx)
-                        .w_full()
-                        .max_w(px(SETTINGS_WIDTH))
-                        .px(px(0.))
-                        .pt(px(0.))
-                }))
-                .child(settings_card(
-                    view().w_full().flex_col().children(rows).children(
-                        switches.map(|(name, fields)| self.switch_buttons(name, fields, input)),
-                    ),
-                ))
+            settings::section(
+                ctx,
+                (separate > 0).then_some(title),
+                rows.chain(switches.map(|(name, fields)| self.switch_buttons(name, fields, input))),
+                None,
+                raised,
+            )
         };
         match cat {
             Category::Detail(Detail::Typeface) => content = content.child(self.preview(false)),
@@ -943,31 +940,19 @@ impl Editor {
                 .label(move || format!("{}，{}", title, value()))
                 .disabled(move || self.busy.get())
         };
-        let target = self.setting_target(setting);
-        view()
-            .w_full()
-            .flex_col()
-            .bg(move || {
-                if self.highlight.get() == Some(setting) {
-                    tokens::active_fill_rgba()
-                } else {
-                    tokens::transparent()
-                }
-            })
-            .element_ref(&target)
-            .child(
-                row.px(px(16.))
-                    .py(px(5.))
-                    .min_h(move || px(if ctx.get().is_tv() { 56. } else { 48. }))
-                    .test_id(
-                        if setting == Setting::Navigation && self.shell.family == UiFamily::Phone {
-                            "settings-navigation"
-                        } else {
-                            setting.id()
-                        },
-                    ),
-            )
-            .children(show_divider.then(settings_divider))
+        let id = if setting == Setting::Navigation && self.shell.family == UiFamily::Phone {
+            "settings-navigation"
+        } else {
+            setting.id()
+        };
+        settings::row(
+            ctx,
+            id,
+            self.setting_target(setting),
+            move || self.highlight.get() == Some(setting),
+            show_divider,
+            row,
+        )
     }
 
     fn setting_help(self, setting: Setting, input: InputMode) -> (bool, kit::controls::RowNote) {
@@ -1365,20 +1350,11 @@ impl Editor {
     }
 
     fn move_item(self, item: Setting, key: &str, items: &[Setting], above: FocusArea) {
-        let Some(index) = items.iter().position(|&v| v == item) else {
-            return;
-        };
-        let target = match key {
-            "up" if index == 0 => {
-                self.focus.set(above);
-                return;
-            }
-            "up" => index - 1,
-            "pageUp" => index.saturating_sub(4),
-            "pageDown" => (index + 4).min(items.len() - 1),
-            _ => (index + 1).min(items.len() - 1),
-        };
-        self.focus_item(items[target])
+        if let Some(target) = settings::neighbor(items, item, key) {
+            self.focus_item(target)
+        } else if key == "up" && items.first() == Some(&item) {
+            self.focus.set(above)
+        }
     }
 
     fn dialog(self, setting: Setting) -> View {
@@ -1396,41 +1372,28 @@ impl Editor {
             self.picker.set(None);
         };
 
-        let rows = list(count, move |at| {
-            let caption = move || {
-                let index = at.index();
-                labels.with(|labels| labels[index].clone())
-            };
-            let focused = move || self.choice.get() == at.index();
-            option_row(
-                ctx,
-                None,
-                caption,
-                "",
-                focused,
-                move || selected == at.index(),
-                false,
-                move || !self.busy.get(),
-                move || {
-                    self.shell.note_touch_input();
-                    let index = at.index();
-                    self.choice.set(index);
-                    self.choose_option(setting, index);
-                },
-            )
-            .h(move || px(ctx.get().sheet_row_height()))
-            .children(
-                personal::has_swatch(setting)
-                    .then(|| self.swatch(setting, move || Some(at.index()))),
-            )
-            .bind_test_id(move || format!("setting-choice-{}", at.index()))
-        })
-        .initial_scroll_index(self.choice.get_untracked())
+        let rows = settings::choice_list(
+            ctx,
+            labels,
+            Some(selected),
+            self.choice,
+            move || !self.busy.get(),
+            move |index| {
+                self.shell.note_touch_input();
+                self.choice.set(index);
+                self.choose_option(setting, index);
+            },
+            move |at, row| {
+                row.children(
+                    personal::has_swatch(setting)
+                        .then(|| self.swatch(setting, move || Some(at.index()))),
+                )
+                .bind_test_id(move || format!("setting-choice-{}", at.index()))
+            },
+        )
         .element_ref(&self.choices)
-        .flex_1()
         .content_padding_x(px(tokens::space::SM))
         .content_padding_y(px(tokens::space::SM))
-        .estimated_item_size(move || px(ctx.get().sheet_row_height()))
         .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input());
 
         if self.shell.family == UiFamily::LargeScreen

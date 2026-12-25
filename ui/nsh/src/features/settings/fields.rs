@@ -1076,121 +1076,48 @@ impl Editor {
         selected: Memo<usize>,
         stacked: bool,
     ) -> View {
-        let swatch = personal::has_swatch(setting);
-        let two_columns = stacked && swatch;
-        view()
-            .flex_row()
-            .items_center()
-            .flex_wrap()
-            .when(stacked, |v| v.w_full())
-            .when(!stacked, |v| v.max_w(px(430.)))
-            .rounded(px(10.))
-            .p(px(2.))
-            .bg(move || tokens::INK.rgba().opacity(0.04))
-            .children(labels.into_iter().enumerate().map(move |(i, label)| {
-                let active = move || selected.get() == i;
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .when(two_columns, |v| v.w(relative(0.5)))
-                    .px(px(if two_columns { 2. } else { 10. }))
-                    .min_h(px(30.))
-                    .gap(px(6.))
-                    .rounded(px(8.))
-                    .role(AccessibilityRole::Button)
-                    .label(label.clone())
-                    .accessibility_state(move || crate::style::selection(active()))
-                    .disabled(move || self.busy.get())
-                    .bg(move || {
-                        if active() {
-                            tokens::ACCENT.rgba().opacity(0.12)
-                        } else {
-                            tokens::transparent()
-                        }
-                    })
-                    .hover(|v| v.bg(tokens::HOVER))
-                    .active(|v| v.opacity(0.7))
-                    .children(swatch.then(|| self.swatch(setting, move || Some(i))))
-                    .child(
-                        text(label)
-                            .number_of_lines(1)
-                            .text_size(px(13.))
-                            .text_color(move || {
-                                if active() {
-                                    tokens::ACCENT.rgba()
-                                } else {
-                                    tokens::INK.rgba().opacity(0.78)
-                                }
-                            }),
-                    )
-                    .test_id(&format!("{}-option-{i}", setting.id()))
-                    .on_press(move || {
-                        self.shell.note_touch_input();
-                        self.focus_item(setting);
-                        if !active() {
-                            self.choose_option(setting, i);
-                        }
-                    })
-            }))
+        settings::segments(
+            setting.id(),
+            labels,
+            move || selected.get(),
+            stacked,
+            personal::has_swatch(setting),
+            move |i| self.swatch(setting, move || Some(i)),
+            move || !self.busy.get(),
+            move |i, active| {
+                self.shell.note_touch_input();
+                self.focus_item(setting);
+                if !active {
+                    self.choose_option(setting, i);
+                }
+            },
+        )
     }
 
     pub(super) fn range(self, setting: Setting, field: Field, stacked: bool) -> View {
-        use nsh_base::{SliderValue, slider};
         let Field::Menu { labels, .. } = field else {
-            unreachable!()
+            return view();
         };
-        let count = labels.len();
-        let preview = signal(None::<usize>);
-        let current = move || {
-            preview
-                .get()
-                .unwrap_or_else(|| self.shell.preferences.with(|p| setting.field(p).selected()))
-        };
-        view()
-            .flex_row()
-            .items_center()
-            .gap(px(12.))
-            .when(stacked, |v| v.w_full())
-            .when(!stacked, |v| v.w(px(322.)))
-            .child(
-                view().flex_1().child(
-                    slider()
-                        .min(0.)
-                        .max((count - 1) as f64)
-                        .step(1.)
-                        .disabled(move || self.busy.get())
-                        .accessibility_label(setting.title())
-                        .value(move || SliderValue::Single(current() as f64))
-                        .track_style(|s| s.w_full().h(px(34.)).justify_center())
-                        .indicator_style(|s| {
-                            s.h(px(3.))
-                                .rounded_full()
-                                .bg(move || tokens::ACCENT.rgba().opacity(0.2))
-                        })
-                        .range_style(|s| s.h_full().rounded_full().bg(tokens::ACCENT))
-                        .thumb_style(|s| s.size(px(14.)).rounded_full().bg(tokens::ACCENT))
-                        .on_change(move |v: &SliderValue| preview.set(Some(v.end() as usize)))
-                        .on_change_end(move |v: &SliderValue| {
-                            preview.set(None);
-                            self.focus_item(setting);
-                            if current() != v.end() as usize {
-                                self.choose_option(setting, v.end() as usize);
-                            }
-                        }),
-                ),
-            )
-            .child(
-                text(move || {
-                    preview
-                        .get()
-                        .and_then(|i| labels.get(i).cloned())
-                        .unwrap_or_else(|| self.shell.preferences.with(|p| setting.value(p)))
-                })
-                .w(px(64.))
-                .text_size(px(13.))
-                .text_color(tokens::INK),
-            )
+        settings::slider(
+            setting.title(),
+            labels,
+            stacked,
+            move || self.shell.preferences.with(|p| setting.field(p).selected()),
+            move || self.shell.preferences.with(|p| setting.value(p)),
+            move || !self.busy.get(),
+            |_| {},
+            move |i| {
+                self.focus_item(setting);
+                if self
+                    .shell
+                    .preferences
+                    .with_untracked(|p| setting.field(p).selected())
+                    != i
+                {
+                    self.choose_option(setting, i);
+                }
+            },
+        )
     }
 
     pub(super) fn font_stepper(self, count: usize) -> View {

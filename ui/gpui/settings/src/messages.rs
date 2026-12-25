@@ -18,10 +18,7 @@ use gpui_kit::{
     prelude::*,
 };
 
-use super::{
-    SettingsView,
-    controls::{divided_rows, toggle_chip, toggle_group},
-};
+use super::{SettingsView, Control, Form, Row};
 
 use ui_core::snapshot::Load;
 use ui_core::accounts::AccountChanges;
@@ -29,15 +26,14 @@ use crate::{
     account_view::{login_button, offer_login},
     preferences::message_badge::BadgeSource,
     ui::{
-        Palette,
         settings::{
             input_surface, CONTROL_HEIGHT, CONTROL_RADIUS, SECTION_GAP, RowLayout, SettingRow,
-            control_border, hint, row_inset, section, settings_switch,
+            control_border, hint, row_inset, section,
         },
     },
 };
 
-use super::{controls::segmented_control, keywords::keyword_chip};
+use super::keywords::keyword_chip;
 
 use ui_core::message_settings::{
     ACCOUNT_SETTINGS, AUDIENCES, AUDIENCE_REMINDERS, DIRECT_MESSAGES, INBOX_TOGGLES,
@@ -319,12 +315,13 @@ impl MessageSettings {
             Load::Failed(_) => "加载失败，点击查看".into(),
             Load::Ready(keywords) => keyword_summary(keywords.words.len()),
         };
-        divided_rows(
-            [(Panel::Inbox, inbox), (Panel::Keywords, words)].map(|(panel, summary)| {
-                crate::SettingsDetail::Messages(panel).entry(hint(summary, cx).truncate(), cx)
-            }),
-            cx,
-        )
+        let mut form = Form::default();
+        for (panel, summary) in [(Panel::Inbox, inbox), (Panel::Keywords, words)] {
+            form.bind(Row::new(panel.title(), Control::entry(summary)), cx, move |_, _, _, cx| {
+                cx.emit(crate::SettingsEvent::OpenDetail(crate::SettingsDetail::Messages(panel)))
+            });
+        }
+        form.render("messages", None, None, false)
     }
 
     fn sync_status(&self, panel: Panel, cx: &Context<Self>) -> Option<Div> {
@@ -358,23 +355,21 @@ impl MessageSettings {
                 } else {
                     items
                 };
-                let reminders =
-                    self.toggle_row(items, PRIVATE_ALERTS, cx)
-                        .into_iter()
-                        .chain(AUDIENCE_REMINDERS.into_iter().filter_map(|(key, kind, _)| {
-                            self.audience_row(items, key, kind.label(), cx)
-                        }))
-                        .chain(self.toggle_row(items, LIKE_ALERTS, cx))
-                        .collect::<Vec<_>>();
-                let inbox = INBOX_TOGGLES
-                    .into_iter()
-                    .filter_map(|option| self.toggle_row(items, option, cx))
-                    .collect::<Vec<_>>();
+                let mut reminders = Form::default();
+                self.toggle_row(&mut reminders, items, PRIVATE_ALERTS, cx);
+                for (key, kind, _) in AUDIENCE_REMINDERS {
+                    self.audience_row(&mut reminders, items, key, kind.label(), cx);
+                }
+                self.toggle_row(&mut reminders, items, LIKE_ALERTS, cx);
+                let mut inbox = Form::default();
+                for option in INBOX_TOGGLES {
+                    self.toggle_row(&mut inbox, items, option, cx);
+                }
                 return div().flex().flex_col().gap(SECTION_GAP).children(
                     [(INTERACTION_REMINDERS, reminders), (DIRECT_MESSAGES, inbox)]
                         .into_iter()
-                        .filter(|(_, rows)| !rows.is_empty())
-                        .map(|(title, rows)| section(title, None, rows, cx)),
+                        .filter(|(_, form)| !form.is_empty())
+                        .map(|(title, form)| form.render(title, Some(title), None, false)),
                 );
             }
         };
@@ -383,43 +378,52 @@ impl MessageSettings {
 
     fn toggle_row(
         &self,
+        form: &mut Form,
         items: &[MessagePreference],
         (key, title, description): (MessageToggle, &'static str, &'static str),
         cx: &Context<Self>,
-    ) -> Option<Div> {
-        let enabled = toggle(items, key)?;
-        let nested = nested_toggle(items, key)?;
-        let control = settings_switch(("message-switch", key as usize), title, enabled, cx)
-            .disabled(self.busy())
-            .on_change(cx.listener(move |view, &checked, window, cx| {
-                view.edit_setting(MessagePreference::Toggle(key, checked), window, cx);
-            }));
-        let row = SettingRow::new(title, control).help(description).render(cx);
-        Some(row.when(nested, |row| row.ml_5()))
+    ) {
+        let (Some(enabled), Some(nested)) = (toggle(items, key), nested_toggle(items, key)) else {
+            return;
+        };
+        let mut row = Row::new(title, Control::Toggle(enabled));
+        row.help = description;
+        row.enabled = !self.busy();
+        row.nested = nested;
+        form.bind(row, cx, move |view, value, window, cx| {
+            if !view.busy() {
+                view.edit_setting(MessagePreference::Toggle(key, value != 0), window, cx);
+            }
+        });
     }
 
     fn audience_row(
         &self,
+        form: &mut Form,
         items: &[MessagePreference],
         key: MessageAudienceSetting,
         title: &'static str,
         cx: &Context<Self>,
-    ) -> Option<Div> {
-        let selected = audience(items, key)?;
-        let control = segmented_control(
-            ("message-audience", key as usize),
-            AUDIENCES.map(|(_, label)| label),
-            AUDIENCES.iter().position(|(option, _)| *option == selected),
-            self.busy(),
-            cx.listener(move |view, &index: &usize, window, cx| {
-                let next = AUDIENCES[index].0;
-                if next != selected {
-                    view.edit_setting(MessagePreference::Audience(key, next), window, cx);
-                }
-            }),
-            cx,
+    ) {
+        let Some(selected) = audience(items, key) else {
+            return;
+        };
+        let mut row = Row::new(
+            title,
+            Control::Choice {
+                labels: AUDIENCES.into_iter().map(|(_, label)| label.to_owned()).collect(),
+                selected: AUDIENCES.iter().position(|(value, _)| *value == selected),
+            },
         );
-        Some(SettingRow::new(title, control).render(cx))
+        row.enabled = !self.busy();
+        form.bind(row, cx, move |view, index, window, cx| {
+            if !view.busy()
+                && let Some(&(next, _)) = AUDIENCES.get(index)
+                && next != selected
+            {
+                view.edit_setting(MessagePreference::Audience(key, next), window, cx);
+            }
+        });
     }
 
     fn keyword_settings(&self, cx: &Context<Self>) -> Div {
@@ -519,19 +523,24 @@ impl gpui_kit::Render for MessageSettings {
 }
 
 impl SettingsView {
-    pub(super) fn badge_choices(&self, palette: Palette, cx: &Context<Self>) -> Div {
+    pub(super) fn badge_choices(&self, form: &mut crate::Form, cx: &Context<Self>) {
         let mut prefs = self.settings.messages;
-        toggle_group().children(BadgeSource::ALL.map(|source| {
-            let checked = *source.flag(&mut prefs);
-            let label = source.label();
-            let chip = toggle_chip(label, source.short_label(), label, checked, palette);
-            chip.on_click(cx.listener(move |view, _, window, cx| {
-                view.edit_settings(window, cx, |settings| {
-                    let flag = source.flag(&mut settings.messages);
-                    *flag = !*flag;
-                });
-            }))
-        }))
+        let checks = BadgeSource::ALL
+            .into_iter()
+            .map(|s| (s.short_label(), *s.flag(&mut prefs)))
+            .collect();
+        form.bind(
+            crate::Row::new(UNREAD_BADGES, crate::Control::Checks(checks)),
+            cx,
+            |view, index, window, cx| {
+                if let Some(source) = BadgeSource::ALL.get(index) {
+                    view.edit_settings(window, cx, |s| {
+                        let flag = source.flag(&mut s.messages);
+                        *flag = !*flag;
+                    });
+                }
+            },
+        );
     }
 }
 

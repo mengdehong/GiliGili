@@ -1,11 +1,6 @@
 use app_core::dynamics::AttachmentKind;
-use gpui_kit::{Context, Div, prelude::*, rems};
-
-use crate::{
-    SettingsView,
-    controls::{toggle_chip, toggle_group},
-    ui::Palette,
-};
+use gpui_kit::Context;
+use crate::{Form, Row, Control, SettingsView};
 
 pub(super) const COMMERCIAL: &str = "屏蔽带货动态";
 pub(super) const COMMERCIAL_HINT: &str = "同时隐藏转发这些动态的内容";
@@ -29,25 +24,30 @@ pub(super) fn matches(title: &str, query: &str) -> bool {
 }
 
 impl SettingsView {
-    pub(super) fn hidden_card_types(&self, palette: Palette, cx: &Context<Self>) -> Div {
-        let hidden = &self.settings.dynamics.filters.hidden_cards;
-        toggle_group().children(CARDS.map(|(kind, label)| {
-            toggle_chip(
-                ("hide-dynamic-card", kind as usize),
-                label,
-                format!("隐藏{label}卡片"),
-                hidden.contains(&kind),
-                palette,
-            )
-            .w(rems(if kind == AttachmentKind::Product { 5. } else { 7. }))
-            .on_click(cx.listener(move |view, _, window, cx| {
-                view.edit_settings(window, cx, |settings| {
-                    let hidden = &mut settings.dynamics.filters.hidden_cards;
+    pub(super) fn dynamics_filters(&self, cx: &Context<Self>) -> Form {
+        let prefs = &self.settings.dynamics.filters;
+        let mut form = Form::default();
+        let mut row = Row::new(COMMERCIAL, Control::Toggle(prefs.hide_commercial));
+        row.help = COMMERCIAL_HINT;
+        form.bind(row, cx, |view, i, window, cx| {
+            view.edit_settings(window, cx, |s| s.dynamics.filters.hide_commercial = i != 0)
+        });
+        let checks = CARDS
+            .into_iter()
+            .map(|(kind, label)| (label, prefs.hidden_cards.contains(&kind)))
+            .collect();
+        let mut row = Row::new(ATTACHMENTS, Control::Checks(checks));
+        row.help = ATTACHMENTS_HINT;
+        form.bind(row, cx, |view, index, window, cx| {
+            if let Some(&(kind, _)) = CARDS.get(index) {
+                view.edit_settings(window, cx, |s| {
+                    let hidden = &mut s.dynamics.filters.hidden_cards;
                     if !hidden.remove(&kind) {
                         hidden.insert(kind);
                     }
                 });
-            }))
-        }))
+            }
+        });
+        form
     }
 }

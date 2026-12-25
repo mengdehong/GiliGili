@@ -302,7 +302,7 @@ impl SettingsView {
         }))
     }
 
-    pub(super) fn sponsor_entry(&self, palette: Palette, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn sponsor_entry(&self, cx: &Context<Self>) -> crate::Form {
         let prefs = &self.settings.segments;
         let notice = sponsor::notice(prefs, cx);
         let summary = if !prefs.enabled {
@@ -312,14 +312,17 @@ impl SettingsView {
         } else {
             format!("已开启 · {} 项规则", Category::ALL.len())
         };
-        div().id("sponsor-block").child(
-            crate::SettingsDetail::Sponsor.entry(
-                hint(summary, cx)
-                    .truncate()
-                    .when(prefs.enabled && notice.is_some(), |s| s.text_color(rgb(palette.warning.ink))),
-                cx,
-            ),
-        )
+        let mut form = crate::Form::default();
+        let detail = crate::SettingsDetail::Sponsor;
+        let control = crate::Control::Entry {
+            value: summary,
+            tooltip: None,
+            warning: prefs.enabled && notice.is_some(),
+        };
+        form.bind(crate::Row::new(detail.entry_title(), control), cx, move |_, _, _, cx| {
+            cx.emit(crate::SettingsEvent::OpenDetail(detail))
+        });
+        form
     }
 
     pub(super) fn sponsor_details(&self, palette: Palette, cx: &Context<Self>) -> Div {
@@ -492,26 +495,23 @@ impl SettingsView {
         )
     }
 
-    pub(super) fn pgc_segment_settings(&self, cx: &Context<Self>) -> Div {
-        div().flex().flex_wrap().gap_x_3().gap_y_2().max_w_full().children(
-            [(PgcKind::Opening, "片头"), (PgcKind::Ending, "片尾")]
-                .map(|(kind, label)| self.segment_policy(PolicySetting::Pgc(kind), label, cx)),
-        )
-    }
-
-    fn segment_policy(
-        &self,
-        setting: PolicySetting,
-        visible_label: &'static str,
-        cx: &Context<Self>,
-    ) -> Div {
-        div()
-            .flex()
-            .gap_2()
-            .items_center()
-            .min_w_0()
-            .child(div().text_sm().child(visible_label))
-            .child(self.policy_choice(setting, cx))
+    pub(super) fn pgc_segment_settings(&self, cx: &Context<Self>) -> crate::Form {
+        let mut form = crate::Form::default();
+        for kind in [PgcKind::Opening, PgcKind::Ending] {
+            let setting = PolicySetting::Pgc(kind);
+            let current = setting.get(&self.settings.segments);
+            form.picker(
+                setting.label(),
+                "",
+                Policy::ALL.iter().map(|&p| (p, setting.policy_label(p))),
+                (current, setting.policy_label(current)),
+                cx,
+                move |view, policy, window, cx| {
+                    view.edit_settings(window, cx, |s| setting.set(&mut s.segments, policy));
+                },
+            );
+        }
+        form
     }
 
     fn policy_choice(&self, setting: PolicySetting, cx: &Context<Self>) -> Div {

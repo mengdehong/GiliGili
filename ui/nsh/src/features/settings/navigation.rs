@@ -334,7 +334,8 @@ impl Editor {
             }
             return;
         };
-        let Some(to) = index.checked_add_signed(delta) else {
+        let Some(to) = settings::destination(index, delta, panel.rows.with_untracked(Vec::len))
+        else {
             return;
         };
         let Some(other) = row(to) else { return };

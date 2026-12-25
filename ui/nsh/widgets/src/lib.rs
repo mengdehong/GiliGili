@@ -6,6 +6,7 @@ pub mod focus;
 pub mod icons;
 pub mod login;
 mod palette;
+pub mod settings;
 pub mod sheet;
 pub mod shortcuts;
 pub mod status;

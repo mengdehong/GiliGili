@@ -251,21 +251,23 @@ impl SettingsView {
         cx.notify();
     }
 
-    pub(super) fn archive_controls(&self, cx: &Context<Self>) -> Div {
-        choices([
-            self.data_button("save-data-archive", "导出", cx, |view, window, cx| {
-                view.save_backup(Format::Archive, window, cx);
-            })
-            .w(BACKUP_BUTTON_WIDTH)
-            .secondary()
-            .outline(),
-            self.data_button("open-data-archive", "导入", cx, |view, window, cx| {
-                view.open_backup(Format::Archive, window, cx);
-            })
-            .w(BACKUP_BUTTON_WIDTH)
-            .secondary()
-            .outline(),
-        ])
+    pub(super) fn archive_controls(&self, label: &'static str, cx: &Context<Self>) -> Div {
+        let mut form = crate::Form::default();
+        let mut row = crate::Row::new(label, crate::Control::Actions(vec!["导出", "导入"]));
+        row.enabled = !DataWork::busy(cx);
+        row.help =
+            "包含设置、登录凭证、播放偏好、搜索记录、已发评论记录、本地黑名单和自定义字体，不含离线视频";
+        form.bind(row, cx, |view, i, window, cx| {
+            if DataWork::busy(cx) {
+                return;
+            }
+            if i == 0 {
+                view.save_backup(Format::Archive, window, cx)
+            } else {
+                view.open_backup(Format::Archive, window, cx)
+            }
+        });
+        form.render("archive", None, None, self.narrow())
     }
 
     pub(super) fn webdav_summary(&self, cx: &Context<Self>) -> String {
@@ -310,17 +312,26 @@ impl SettingsView {
         webdav_form(&data.webdav, footer, cx)
     }
 
-    pub(super) fn webdav_sync_controls(&self, cx: &Context<Self>) -> (String, Div) {
+    pub(super) fn webdav_sync_controls(&self, title: &'static str, cx: &Context<Self>) -> Div {
         let webdav = &self.settings.webdav;
-        let disabled = DataWork::busy(cx)
-            || webdav.prefs.address.is_empty()
-            || self.data_settings.webdav_changed(&webdav.prefs, cx);
-        let actions = choices([
-            self.data_button("put-webdav", "立即备份至云端", cx, Self::backup_to_webdav)
-                .secondary()
-                .outline()
-                .disabled(disabled),
-            self.data_button("get-webdav", "从云端恢复", cx, |view, window, cx| {
+        let mut form = crate::Form::default();
+        let mut row =
+            crate::Row::new(title, crate::Control::Actions(vec!["立即备份至云端", "从云端恢复"]));
+        row.subtitle = Some(last_backup(webdav));
+        row.enabled = !DataWork::busy(cx)
+            && !webdav.prefs.address.is_empty()
+            && !self.data_settings.webdav_changed(&webdav.prefs, cx);
+        form.bind(row, cx, |view, i, window, cx| {
+            let prefs = &cx.global::<CurrentSettings>().0.webdav.prefs;
+            if DataWork::busy(cx)
+                || prefs.address.is_empty()
+                || view.data_settings.webdav_changed(prefs, cx)
+            {
+                return;
+            }
+            if i == 0 {
+                view.backup_to_webdav(window, cx);
+            } else {
                 let prefs = cx.global::<CurrentSettings>().0.webdav.prefs.clone();
                 let worker = cx.background_executor().clone();
                 let application = crate::application(cx);
@@ -338,40 +349,39 @@ impl SettingsView {
                     },
                     Self::confirm_import,
                 );
-            })
-            .secondary()
-            .outline()
-            .disabled(disabled),
-        ]);
-        (last_backup(webdav), actions)
+            }
+        });
+        form.render("webdav-sync", Some("备份与恢复"), None, self.narrow())
     }
 
-    pub(super) fn reset_rows(&self, cx: &Context<Self>) -> [Div; 2] {
-        let preferences = self
-            .data_button("reset-exported-settings", "重置偏好…", cx, |view, window, cx| {
-                view.prompt_import(
-                    Some(NetworkPage::Cleanup),
-                    local_data(cx).prepare_settings_reset(),
-                    "重置偏好设置",
-                    "重置",
-                    window,
-                    cx,
-                );
-            })
-            .secondary()
-            .outline();
-        let everything = self
-            .data_button("reset-all-data", "重置全部…", cx, Self::confirm_reset)
-            .danger()
-            .outline();
-        [
-            SettingRow::new("偏好设置", preferences)
-                .status(Some("保留登录信息与离线缓存".into_any_element()))
-                .render(cx),
-            SettingRow::new("全部本地数据", everything)
-                .status(Some("清除登录信息、历史和离线内容并重启".into_any_element()))
-                .render(cx),
-        ]
+    pub(super) fn reset_rows(&self, cx: &Context<Self>) -> Div {
+        let mut form = crate::Form::default();
+        for (title, subtitle, label, all) in [
+            ("偏好设置", "保留登录信息与离线缓存", "重置偏好…", false),
+            ("全部本地数据", "清除登录信息、历史和离线内容并重启", "重置全部…", true),
+        ] {
+            let mut row = crate::Row::new(title, crate::Control::Actions(vec![label]));
+            row.enabled = !DataWork::busy(cx);
+            row.subtitle = Some(subtitle.into());
+            form.bind(row, cx, move |view, _, window, cx| {
+                if DataWork::busy(cx) {
+                    return;
+                }
+                if all {
+                    view.confirm_reset(window, cx);
+                } else {
+                    view.prompt_import(
+                        Some(NetworkPage::Cleanup),
+                        local_data(cx).prepare_settings_reset(),
+                        "重置偏好设置",
+                        "重置",
+                        window,
+                        cx,
+                    );
+                }
+            });
+        }
+        form.render("reset", Some("重置"), None, self.narrow())
     }
 
     pub(super) fn data_button(
