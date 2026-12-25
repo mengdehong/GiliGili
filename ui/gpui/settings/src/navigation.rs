@@ -11,9 +11,12 @@ use ui_core::navigation::{with_last_tab, Destination, FeedTab, FilmTab, HomeTab,
 
 use super::{
     Card, SettingsView,
-    controls::{toggle_chip, toggle_group},
+    controls::{choice, nested_rows, segmented, toggle_chip, toggle_group},
     preferences::{NavigationLayout, NavigationPrefs, Placement},
-    ui::{Palette, settings::SettingRow},
+    ui::{
+        Palette,
+        settings::{SettingRow, settings_switch},
+    },
 };
 
 #[derive(Clone, Copy)]
@@ -141,24 +144,30 @@ impl<T: Copy + Eq + 'static> ChipGroup<T> {
 const STARTUP: &str = "默认启动页";
 
 fn start_row<T: Copy + Eq + 'static>(
-    form: &mut crate::Form,
     title: &'static str,
     tabs: impl IntoIterator<Item = (T, &'static str)>,
     current: T,
     set: fn(&mut NavigationPrefs, T),
     matches: &impl Fn(Card, &str) -> bool,
     cx: &Context<SettingsView>,
-) {
+) -> Option<SettingRow> {
     let tabs: Vec<_> = tabs.into_iter().collect();
     if !matches(Card::Navigation, title)
         && !tabs.iter().any(|(_, label)| matches(Card::Navigation, label))
         && !matches(Card::Navigation, STARTUP)
     {
-        return;
+        return None;
     }
-    form.choice(title, "", tabs, current, cx, move |view, value, window, cx| {
-        view.edit_settings(window, cx, |s| set(&mut s.navigation, value))
-    });
+    let controls = segmented(
+        title,
+        tabs,
+        current,
+        move |view, value, window, cx| {
+            view.edit_settings(window, cx, |settings| set(&mut settings.navigation, value));
+        },
+        cx,
+    );
+    Some(SettingRow::new(title, controls))
 }
 
 impl SettingsView {
@@ -175,107 +184,114 @@ impl SettingsView {
         let row = |title: &'static str, row: SettingRow| (card, row.render(cx).id(title));
         let title = "导航布局";
         if matches(card, title) || bottom && matches(card, "首页滚动时收起底栏") {
-            let mut form = crate::Form::default();
-            form.choice(
-                title,
-                "",
+            let layout = segmented(
+                "navigation-layout",
                 [
                     (NavigationLayout::Sidebar, "左侧栏"),
                     (NavigationLayout::Bottom, "底部导航"),
                 ],
                 navigation.layout,
-                cx,
                 |view, layout, window, cx| {
-                    view.edit_settings(window, cx, |s| s.navigation.layout = layout)
+                    view.edit_settings(window, cx, |settings| settings.navigation.layout = layout)
                 },
+                cx,
             );
-            if bottom {
-                form.toggle(
-                    "首页滚动时收起底栏",
-                    self.settings.hide_bottom_on_scroll,
-                    |s| &mut s.hide_bottom_on_scroll,
-                    cx,
-                );
-            }
-            rows.push((card, form.render("navigation-layout", None, None, self.narrow()).id(title)));
+            let controls = toggle_group()
+                .gap_3()
+                .when(bottom, |controls| {
+                    let label = "首页滚动时收起底栏";
+                    controls.child(
+                        div().flex().gap_2().items_center().text_sm().child(label).child(
+                            settings_switch(
+                                "hide-bottom",
+                                label,
+                                self.settings.hide_bottom_on_scroll,
+                                cx,
+                            )
+                            .on_change(cx.listener(
+                                |view, &enabled, window, cx| {
+                                    view.edit_settings(window, cx, |settings| {
+                                        settings.hide_bottom_on_scroll = enabled
+                                    })
+                                },
+                            )),
+                        ),
+                    )
+                })
+                .child(layout);
+            rows.push(row(title, SettingRow::new(title, controls)));
         }
 
         let title = STARTUP;
-        let mut children = crate::Form::default();
-        start_row(
-            &mut children,
-            "首页默认子页",
-            with_last_tab(
-                navigation
-                    .home_views
-                    .iter()
-                    .filter(|entry| entry.visible)
-                    .map(|entry| (entry.item, entry.item.label())),
+        let children = [
+            start_row(
+                "首页默认子页",
+                with_last_tab(
+                    navigation
+                        .home_views
+                        .iter()
+                        .filter(|entry| entry.visible)
+                        .map(|entry| (entry.item, entry.item.label())),
+                ),
+                navigation.home_start,
+                |prefs, tab| prefs.home_start = tab,
+                matches,
+                cx,
             ),
-            navigation.home_start,
-            |prefs, tab| prefs.home_start = tab,
-            matches,
-            cx,
-        );
-        start_row(
-            &mut children,
-            "搜索默认分类",
-            Category::ALL.map(|tab| (tab, tab.label())),
-            navigation.search_start,
-            |prefs, tab| prefs.search_start = tab,
-            matches,
-            cx,
-        );
-        start_row(
-            &mut children,
-            "动态默认子页",
-            with_last_tab(FeedTab::TABS),
-            navigation.dynamics_start,
-            |prefs, tab| prefs.dynamics_start = tab,
-            matches,
-            cx,
-        );
-        start_row(
-            &mut children,
-            "直播默认子页",
-            with_last_tab(LiveTab::TABS),
-            navigation.live_start,
-            |prefs, tab| prefs.live_start = tab,
-            matches,
-            cx,
-        );
-        start_row(
-            &mut children,
-            "番剧默认子页",
-            with_last_tab(PgcMode::ANIME_TABS),
-            navigation.anime_start,
-            |prefs, tab| prefs.anime_start = tab,
-            matches,
-            cx,
-        );
-        start_row(
-            &mut children,
-            "影视默认子页",
-            with_last_tab(FilmTab::tabs(FilmTab::DEFAULT_CATEGORY)),
-            navigation.film_start,
-            |prefs, tab| prefs.film_start = tab,
-            matches,
-            cx,
-        );
-        start_row(
-            &mut children,
-            "“我的”默认子页",
-            MineTab::all().map(|tab| (tab, tab.label())),
-            navigation.mine_start,
-            |prefs, tab| prefs.mine_start = tab,
-            matches,
-            cx,
-        );
-        if !children.is_empty() || matches(card, "上次会话") {
-            let mut form = crate::Form::default();
-            form.picker(
+            start_row(
+                "搜索默认分类",
+                Category::ALL.map(|tab| (tab, tab.label())),
+                navigation.search_start,
+                |prefs, tab| prefs.search_start = tab,
+                matches,
+                cx,
+            ),
+            start_row(
+                "动态默认子页",
+                with_last_tab(FeedTab::TABS),
+                navigation.dynamics_start,
+                |prefs, tab| prefs.dynamics_start = tab,
+                matches,
+                cx,
+            ),
+            start_row(
+                "直播默认子页",
+                with_last_tab(LiveTab::TABS),
+                navigation.live_start,
+                |prefs, tab| prefs.live_start = tab,
+                matches,
+                cx,
+            ),
+            start_row(
+                "番剧默认子页",
+                with_last_tab(PgcMode::ANIME_TABS),
+                navigation.anime_start,
+                |prefs, tab| prefs.anime_start = tab,
+                matches,
+                cx,
+            ),
+            start_row(
+                "影视默认子页",
+                with_last_tab(FilmTab::tabs(FilmTab::DEFAULT_CATEGORY)),
+                navigation.film_start,
+                |prefs, tab| prefs.film_start = tab,
+                matches,
+                cx,
+            ),
+            start_row(
+                "“我的”默认子页",
+                MineTab::all().map(|tab| (tab, tab.label())),
+                navigation.mine_start,
+                |prefs, tab| prefs.mine_start = tab,
+                matches,
+                cx,
+            ),
+        ];
+        let has_children = children.iter().any(Option::is_some);
+        if has_children || matches(card, "上次会话") {
+            let startup = choice(
+                "startup-page",
                 title,
-                "选择启动 GiliGili 时默认打开的页面。",
                 std::iter::once((None, "上次会话")).chain(
                     Destination::ALL
                         .into_iter()
@@ -287,7 +303,6 @@ impl SettingsView {
                 } else {
                     (Some(navigation.startup), navigation.startup.label())
                 },
-                cx,
                 |view, destination, window, cx| {
                     view.edit_settings(window, cx, |settings| {
                         settings.navigation.resume_session = destination.is_none();
@@ -296,16 +311,14 @@ impl SettingsView {
                         }
                     })
                 },
+                cx,
             );
-            rows.push((card, form.render("startup-page", None, None, self.narrow()).id(title)));
-            if !children.is_empty() {
-                rows.push((
-                    card,
-                    children
-                        .render("startup-tabs", None, None, self.narrow())
-                        .pl_4()
-                        .id("startup-tabs"),
-                ));
+            rows.push(row(
+                title,
+                SettingRow::new(title, startup).help("选择启动 GiliGili 时默认打开的页面。"),
+            ));
+            if has_children {
+                rows.push((card, nested_rows(children.into_iter().flatten(), cx).id("startup-tabs")));
             }
         }
 

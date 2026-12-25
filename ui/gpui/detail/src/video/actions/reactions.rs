@@ -34,7 +34,9 @@ use super::{
 };
 use hold::HoldState;
 pub(super) use motion::ReactionEffect;
-use motion::{EffectFrame, NOTICE_FADE, NOTICE_HOLD, ReactionVisual, fraction, reaction_notice};
+use motion::{
+    EffectFrame, NOTICE_FADE, NOTICE_HOLD, ReactionVisual, fraction, reaction_count, reaction_notice,
+};
 
 const BUTTON_HEIGHT: f32 = 28.;
 const BUTTON_PAD: f32 = 8.;
@@ -57,17 +59,23 @@ impl Reaction {
         }
     }
 
-    fn kind(self) -> ui_nsh_widgets::detail::Reaction {
-        use ui_nsh_widgets::detail::Reaction as Kind;
-        match self {
-            Self::Like => Kind::Like,
-            Self::Coin => Kind::Coin,
-            Self::Favorite => Kind::Favorite,
+    fn icon(self, selected: bool) -> &'static str {
+        match (self, selected) {
+            (Self::Like, false) => "thumbs-up",
+            (Self::Like, true) => "thumbs-up-solid",
+            (Self::Coin, false) => "coins",
+            (Self::Coin, true) => "coins-solid",
+            (Self::Favorite, false) => "star",
+            (Self::Favorite, true) => "star-fill",
         }
     }
 
     fn label(self) -> &'static str {
-        self.kind().action().info().1
+        match self {
+            Self::Like => "点赞",
+            Self::Coin => "投币",
+            Self::Favorite => "收藏",
+        }
     }
 
     fn id(self) -> &'static str {
@@ -450,37 +458,23 @@ impl DetailView {
                 None => button.tooltip(tooltip),
             })
             .accessibility_label(accessible_label)
-            .child({
-                let hint = self.shortcut_hints.get(shortcut).is_some();
-                let face = ui_nsh_widgets::detail::ReactionFace {
-                    kind: reaction.kind(),
-                    selected: visual.selected,
-                    compact,
-                    count: count.filter(|_| !compact || !fullscreen).map(ui::reaction_count),
-                    roll: visual
-                        .effect
-                        .count_roll
-                        .map(|(previous, t)| (ui::reaction_count(previous), t)),
-                    pulse: visual.effect.pulse,
-                    tint,
-                    tense,
-                    hint,
-                };
-                let mut content = super::super::Face::Reaction(face).fitted(
-                    "reaction-face",
-                    if fullscreen {
-                        self.palette.player()
-                    } else {
-                        self.palette
-                    },
-                );
-                if hint {
-                    content
-                        .0
-                        .slots
-                        .push(self.shortcut_hints.icon(shortcut, div(), ICON_SIZE, cx));
-                }
-                content
+            .child(
+                self.shortcut_hints.icon(
+                    shortcut,
+                    video_icon(reaction.icon(visual.selected), ICON_SIZE)
+                        .transform(visual.effect.transform(reaction, tense)),
+                    ICON_SIZE,
+                    cx,
+                ),
+            )
+            .when(!compact, |button| button.child(label))
+            .when(!compact || !fullscreen, |button| {
+                button.children(count.map(|count| {
+                    reaction_count(count, &visual.effect, rgb(self.palette.muted).into(), accent)
+                        .when(self.palette.has_wallpaper(), |count| {
+                            count.font_weight(gpui_kit::FontWeight::MEDIUM)
+                        })
+                }))
             })
             .when(self.video_busy() && !coin_at_limit, |button| {
                 button.disabled(true).bg(accent.opacity(0.12 * tint)).text_color(color)

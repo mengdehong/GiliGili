@@ -1,8 +1,11 @@
 mod hints;
 pub use hints::{FixedHints, HintMode, ShortcutHints, hint_cap};
 
-use gpui_kit::{Keystroke, OperatingSystem};
-pub use ui_nsh_widgets::shortcuts::Keycaps;
+use gpui_kit::{App, Div, Font, Keystroke, OperatingSystem, component::ActiveTheme, div, prelude::*, rems};
+
+use super::settings::hint;
+
+pub type Keycaps = Vec<Vec<String>>;
 
 pub fn keycaps(keys: &[&str], os: OperatingSystem) -> Keycaps {
     keys.iter().map(|key| sequence_caps(key, os)).collect()
@@ -85,4 +88,57 @@ pub fn range_caps(keys: &[&str], os: OperatingSystem) -> Option<Vec<String>> {
     let mut caps = sequence_caps(keys[0], os);
     *caps.last_mut()? = format!("{start}–{end}");
     Some(caps)
+}
+
+pub fn caps_text(caps: &Keycaps) -> String {
+    if caps.is_empty() {
+        "未绑定".into()
+    } else {
+        caps.iter().map(|keys| keys.join(" ")).collect::<Vec<_>>().join(" / ")
+    }
+}
+
+pub fn render_caps(caps: &Keycaps, cx: &App) -> Div {
+    let theme = cx.theme();
+    if caps.is_empty() {
+        return hint("未绑定", cx);
+    }
+    let alpha = super::Palette::wallpaper(cx).map_or(1., |palette| palette.interface_alpha());
+    let system_font = Font::default().family;
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .gap_x_1()
+        .gap_y_1()
+        .children(caps.iter().enumerate().map(|(index, keys)| {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .when(index > 0, |row| row.child(hint("/", cx)))
+                .children(keys.iter().map(|key| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .min_w(rems(24. / 14.))
+                        .h(rems(22. / 14.))
+                        .px_1()
+                        .whitespace_nowrap()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(theme.foreground.alpha(0.10 * alpha))
+                        .bg(theme.foreground.alpha(0.045 * alpha))
+                        .text_color(theme.foreground)
+                        .font_family(if matches!(key.as_str(), "⌃" | "⌥" | "⌘" | "⇧") {
+                            system_font.clone()
+                        } else {
+                            theme.mono_font_family.clone()
+                        })
+                        .text_size(rems(11. / 14.))
+                        .child(key.clone())
+                }))
+        }))
 }

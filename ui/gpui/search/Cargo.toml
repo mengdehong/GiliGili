@@ -9,13 +9,9 @@ publish.workspace = true
 workspace = true
 
 [features]
-playback-test = ["ui-kit/playback-test"]
+playback-test = []
 
 [dependencies]
-async-channel.workspace = true
-nsh-core.workspace = true
-nsh-platform-gpui.workspace = true
-ui-nsh-widgets.workspace = true
 app-core.workspace = true
 serde.workspace = true
 chrono.workspace = true
@@ -25,6 +21,3 @@ media-core.workspace = true
 ui-core.workspace = true
 ui-kit.workspace = true
 url.workspace = true
-
-[dev-dependencies]
-gpui-kit = { workspace = true, features = ["test-support"] }

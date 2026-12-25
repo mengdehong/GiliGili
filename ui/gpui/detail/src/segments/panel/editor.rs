@@ -3,7 +3,7 @@ use app_core::{
     segments::{Action, Behavior, Category, SegmentSpec},
 };
 use gpui_kit::{
-    AnyElement, Context, Div, Entity, Window,
+    Context, Div, Entity, Window,
     base::input::InputState,
     component::{
         Disableable,
@@ -162,78 +162,74 @@ impl DetailView {
                 menu
             });
 
-        use ui_nsh_widgets::player::SegmentFields;
-        let fields = match action {
-            Action::Full => SegmentFields::Full(describe_time(Behavior::Full, duration)),
-            Action::Skip | Action::Mute => SegmentFields::Interval,
-            _ => SegmentFields::Point,
-        };
-        let mut slots = vec![
-            category_button.into_any_element(),
-            action_button.into_any_element(),
-            Button::new("preview-draft")
-                .outline()
-                .label("预览片段")
-                .on_click(cx.listener(move |view, _, _, cx| view.preview_draft(id, duration, cx)))
-                .into_any_element(),
-            Button::new("remove-draft")
-                .outline()
-                .label("移除")
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.cancel_segment_preview();
-                    view.segments.panel.drafts.retain(|draft| draft.id != id);
-                    cx.notify();
-                }))
-                .into_any_element(),
-        ];
-        for boundary in [Boundary::Start, Boundary::End]
-            .into_iter()
-            .take(fields.boundaries().len())
-        {
-            slots.extend(self.draft_time(draft, boundary, cx));
-        }
         div()
             .id(("segment-draft", id))
             .p_2()
             .rounded_md()
             .bg(rgb(self.palette.player().background))
-            .child(ui::nsh_host::Surface {
-                id: "segment-fields".into(),
-                model: DraftFields { index, fields, sizes: Vec::new() },
-                palette: self.palette.player(),
-                slots,
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                buttons()
+                    .child(div().text_sm().child(format!("片段 {}", index + 1)))
+                    .child(category_button)
+                    .child(action_button)
+                    .child(Button::new("preview-draft").outline().label("预览片段").on_click(
+                        cx.listener(move |view, _, _, cx| view.preview_draft(id, duration, cx)),
+                    ))
+                    .child(
+                        Button::new("remove-draft")
+                            .outline()
+                            .label("移除")
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.cancel_segment_preview();
+                                view.segments.panel.drafts.retain(|draft| draft.id != id);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(action == Action::Full, |row| {
+                row.child(div().text_sm().child(describe_time(Behavior::Full, duration)))
+            })
+            .when(action != Action::Full, |row| {
+                row.child(self.draft_time(draft, Boundary::Start, cx))
+            })
+            .when(matches!(action, Action::Skip | Action::Mute), |row| {
+                row.child(self.draft_time(draft, Boundary::End, cx))
             })
     }
 
-    fn draft_time(&self, draft: &Draft, boundary: Boundary, cx: &Context<Self>) -> Vec<AnyElement> {
+    fn draft_time(&self, draft: &Draft, boundary: Boundary, cx: &Context<Self>) -> impl IntoElement {
         let (field, label, input) = match boundary {
             Boundary::Start => ("start", "开始时间", &draft.start),
             Boundary::End => ("end", "结束时间", &draft.end),
         };
         let id = draft.id;
-        let mut controls = vec![
-            Input::new(input)
-                .w(rems(7.))
-                .accessibility_id(format!("segment-{id}-{field}"))
-                .into_any_element(),
-        ];
-        for (text, fill) in [
-            ("当前位置", Fill::Current),
-            ("视频开头", Fill::Beginning),
-            ("视频结尾", Fill::End),
-        ] {
-            controls.push(
-                Button::new(text)
-                    .outline()
-                    .label(text)
-                    .accessibility_label(format!("{label} · {text}"))
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.fill_draft_time(id, boundary, fill, window, cx);
-                    }))
-                    .into_any_element(),
-            );
-        }
-        controls
+        buttons()
+            .id(field)
+            .child(div().text_sm().child(label))
+            .child(
+                Input::new(input)
+                    .w(rems(7.))
+                    .accessibility_id(format!("segment-{id}-{field}")),
+            )
+            .children(
+                [
+                    ("当前位置", Fill::Current),
+                    ("视频开头", Fill::Beginning),
+                    ("视频结尾", Fill::End),
+                ]
+                .map(|(text, fill)| {
+                    Button::new(text)
+                        .outline()
+                        .label(text)
+                        .accessibility_label(format!("{label} · {text}"))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.fill_draft_time(id, boundary, fill, window, cx);
+                        }))
+                }),
+            )
     }
 
     pub(super) fn add_segment_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -380,93 +376,4 @@ impl Draft {
                 RequestError::Unavailable(format!("请检查片段 {} 的起止时间及行为。", index + 1))
             })
     }
-}
-
-#[derive(PartialEq)]
-struct DraftFields {
-    index: usize,
-    fields: ui_nsh_widgets::player::SegmentFields,
-    sizes: Vec<gpui_kit::Size<gpui_kit::Pixels>>,
-}
-
-impl ui::nsh_host::Widget for DraftFields {
-    fn measure_slots(&mut self, items: &mut [AnyElement], window: &mut Window, cx: &mut gpui_kit::App) {
-        self.sizes = crate::video::measure_controls(items, window, cx);
-    }
-
-    fn render(&self) -> nsh_core::element::View {
-        use nsh_core::prelude::*;
-        use ui::nsh_host::{desktop_scale, slot};
-        let scale = desktop_scale();
-        let controls =
-            |row: usize| {
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(7. * scale))
-                    .children(self.sizes.iter().enumerate().skip(row * 4).take(4).map(
-                        |(index, size)| {
-                            slot(index)
-                                .flex_none()
-                                .w(px(size.width.into()))
-                                .max_w_full()
-                                .h(px(size.height.into()))
-                        },
-                    ))
-            };
-        self.fields.editor(scale, self.index, controls(0), |i| controls(i + 1))
-    }
-}
-
-#[cfg(all(test, debug_assertions))]
-#[test]
-fn wrapped_native_segment_inputs_keep_their_own_rows() {
-    use gpui_kit::{Render, TestAppContext, TestDispatcher};
-    struct Editor([Entity<InputState>; 2]);
-    impl Render for Editor {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let mut slots = ["类别", "行为", "预览片段", "移除"]
-                .map(|name| Button::new(name).outline().label(name).into_any_element())
-                .into_iter()
-                .collect::<Vec<_>>();
-            for (index, input) in self.0.iter().enumerate() {
-                slots.push(
-                    div()
-                        .debug_selector(move || format!("input-{index}"))
-                        .child(Input::new(input).w(rems(7.)))
-                        .into_any_element(),
-                );
-                for name in ["当前位置", "视频开头", "视频结尾"] {
-                    slots.push(
-                        div()
-                            .debug_selector(move || format!("{name}-{index}"))
-                            .child(Button::new(name).outline().label(name))
-                            .into_any_element(),
-                    );
-                }
-            }
-            div().w(px(300.)).child(ui::nsh_host::Surface {
-                id: "fields".into(),
-                model: DraftFields {
-                    index: 0,
-                    fields: ui_nsh_widgets::player::SegmentFields::Interval,
-                    sizes: Vec::new(),
-                },
-                palette: ui::Palette::DARK,
-                slots,
-            })
-        }
-    }
-    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
-    app.update(gpui_kit::init);
-    let (_, cx) = app.add_window_view(|window, cx| {
-        Editor(std::array::from_fn(|_| cx.new(|cx| InputState::new(window, cx))))
-    });
-    cx.run_until_parked();
-    let start = cx.debug_bounds("input-0").unwrap();
-    let last = cx.debug_bounds("视频结尾-0").unwrap();
-    let end = cx.debug_bounds("input-1").unwrap();
-    assert!(start.size.width > px(60.) && start.bottom() <= last.top());
-    assert!(last.bottom() <= end.top() && last.right() <= px(300.));
 }

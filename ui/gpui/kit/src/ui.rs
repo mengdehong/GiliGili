@@ -36,13 +36,13 @@ use app_core::{CoverSize, RequestError};
 
 mod auth_gate;
 pub mod browse;
-pub use browse::nsh_host;
 pub mod cdn;
 pub mod emote;
 mod feed_cover;
 pub mod feedback;
 pub mod grid;
 pub mod icons;
+pub mod inline_text;
 pub(crate) mod image_cache;
 mod image_policy;
 mod list_images;
@@ -58,6 +58,7 @@ pub mod reveal;
 pub mod scroll_latch;
 mod scroll_motion;
 pub mod search_picker;
+pub mod secondary_sidebar;
 pub mod settings;
 pub mod split;
 pub mod sprite_preview;
@@ -542,15 +543,6 @@ pub fn related_cover(url: Option<&String>, window: &Window) -> Div {
         rem(54.).to_pixels(window.rem_size()),
         window,
     )
-}
-
-pub fn cover_in_range(bounds: Bounds<Pixels>, window: &mut Window, cx: &App) -> bool {
-    window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-        !matches!(
-            image_policy::Visibility::for_window(bounds, window, cx),
-            image_policy::Visibility::Distant
-        )
-    })
 }
 
 pub fn sidebar_cover(url: Option<&String>, width: Pixels, height: Pixels, window: &Window) -> Div {

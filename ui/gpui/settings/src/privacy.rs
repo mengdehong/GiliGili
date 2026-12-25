@@ -9,9 +9,9 @@ use ui_account::{
     privacy::{PrivacyForm, TITLE},
 };
 use ui_core::{accounts::AccountChanges, services::application, snapshot::Read};
-use gpui_kit::{Context, Div, Entity, Render, Task, Window, div, prelude::*};
+use gpui_kit::{Context, Div, Entity, Render, Task, Window, div, prelude::*, rems};
 use ui_core::watch_sync;
-use ui_kit::ui::settings::{hint, row_inset, section};
+use ui_kit::ui::settings::{hint, row_inset, section, settings_switch};
 
 use crate::{SettingsView, SettingsDetail};
 impl gpui_kit::EventEmitter<crate::SettingsEvent> for CloudPrivacy {}
@@ -32,7 +32,7 @@ impl SettingsView {
         section(crate::Card::Cloud.heading(), aside, rows, cx)
     }
 
-    pub(super) fn watch_sync_control(&self, form: &mut crate::Form, cx: &Context<Self>) {
+    pub(super) fn watch_sync_control(&self, cx: &Context<Self>) -> Div {
         let watch_sync_enabled = self.settings.watch_sync_enabled();
         let target = if watch_sync_enabled {
             match self.account_view.read(cx).snapshot() {
@@ -42,12 +42,19 @@ impl SettingsView {
         } else {
             None
         };
-        let mut row = crate::Row::new(WATCH_SYNC, crate::Control::Toggle(watch_sync_enabled));
-        row.subtitle = target;
-        form.bind(row, cx, |view, value, _, cx| {
-            view.settings_error = watch_sync::set_enabled(value != 0, cx).err();
-            cx.notify();
-        });
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .children(target.map(|text| hint(text, cx).max_w(rems(14.)).truncate()))
+            .child(
+                settings_switch("watch-sync-enabled", WATCH_SYNC, watch_sync_enabled, cx).on_change(
+                    cx.listener(|view, &enabled, _, cx| {
+                        view.settings_error = watch_sync::set_enabled(enabled, cx).err();
+                        cx.notify();
+                    }),
+                ),
+            )
     }
 }
 
@@ -156,9 +163,7 @@ impl Render for CloudPrivacy {
             Read::Failed(_) => "读取失败，点击查看".into(),
             Read::Ready(form) => form.summary(),
         };
-        let mut form = crate::Form::default();
-        form.entry(SettingsDetail::Privacy, summary, cx);
-        form.render("privacy-summary", None, None, false)
+        div().child(SettingsDetail::Privacy.entry(hint(summary, cx).truncate(), cx))
     }
 }
 

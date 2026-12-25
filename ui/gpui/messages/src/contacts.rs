@@ -6,16 +6,19 @@ use app_core::{
     space::relations::{FollowOrder, RelationList, RelationUser},
 };
 use gpui_kit::{
-    Context, Div, Entity, Subscription, Window,
+    Context, Div, Entity, ObjectFit, Subscription, Window,
+    assets::IconName,
     base::input::{InputEvent, InputState},
-    component::{WindowExt, input::Input},
+    component::{
+        Selectable, WindowExt,
+        button::{Button, ButtonVariants},
+        input::Input,
+    },
     div,
     prelude::*,
 };
 
 use ui_kit::ui;
-use crate::{Command, Content, surface::ContactCommand as Action};
-use ui_nsh_widgets::{dynamics::Tool, messages as m};
 
 use super::{MessageTab, MessagesView, Paged, Screen, inbox::Peer, input};
 
@@ -182,20 +185,6 @@ impl MessagesView {
         );
     }
 
-    pub(super) fn contact_command(&mut self, cmd: Action, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.screen, Screen::Contacts(_)) {
-            return;
-        }
-        match cmd {
-            Action::Following => self.contact_tab(ContactList::Following, window, cx),
-            Action::Fans => self.contact_tab(ContactList::Fans, window, cx),
-            Action::Search => self.search_contacts(cx),
-            Action::Pick(uid, name, avatar) => {
-                self.pick_contact(Peer::direct(uid, name, avatar), window, cx)
-            }
-            Action::Share => self.send_share(window, cx),
-        }
-    }
     pub(super) fn contacts_view(&self, contacts: &Contacts, cx: &Context<Self>) -> Div {
         let sharing = contacts.share.as_ref();
         let recipient = sharing.and_then(|draft| draft.recipient.as_ref());
@@ -207,66 +196,102 @@ impl MessagesView {
             .parse::<NonZeroU64>()
             .ok()
             .filter(|uid| matches!(&self.client, Ok(Some(client)) if client.owner() != *uid));
-        let mut tools = vec![
-            Tool {
-                label: "关注".into(),
-                glyph: None,
-                active: contacts.tab == ContactList::Following,
-                action: Some(Command::Contact(Action::Following)),
-            },
-            Tool {
-                label: "粉丝".into(),
-                glyph: None,
-                active: contacts.tab == ContactList::Fans,
-                action: Some(Command::Contact(Action::Fans)),
-            },
-        ];
-        if contacts.tab == ContactList::Following {
-            tools.push(Tool::new("搜索", Command::Contact(Action::Search)));
-            if let Some(uid) = uid {
-                tools.push(Tool::new(
-                    format!("{} UID {uid}", if sharing.is_some() { "选择" } else { "私信" }),
-                    Command::Contact(Action::Pick(uid, format!("UID {uid}"), None)),
-                ));
-            }
-        }
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .children(sharing.map(|draft| {
-                let mut actions = vec![Tool::new("取消分享", Command::Inbox)];
-                if recipient.is_some() {
-                    actions.push(
-                        Tool::new("确认发送", Command::Contact(Action::Share))
-                            .enabled(self.work.is_none()),
-                    );
-                }
-                self.surface(
-                    "share-draft",
-                    Content::Header(
-                        format!(
-                            "分享到私信 · {} {}",
-                            draft.card.title,
-                            recipient.map_or("", Peer::name)
-                        ),
-                        draft.card.cover.clone(),
-                        None,
-                        actions,
-                    ),
-                )
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .p_3()
+                    .bg(self.palette.surface_fill())
+                    .children(draft.card.cover.as_ref().map(|cover| {
+                        div()
+                            .w(ui::rem(84.))
+                            .h(ui::rem(52.))
+                            .rounded_md()
+                            .overflow_hidden()
+                            .child(ui::cover(Some(cover), ObjectFit::Cover))
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.title("分享到私信"))
+                            .child(self.caption(draft.card.title.clone()).truncate())
+                            .children(
+                                recipient.map(|peer| self.caption(format!("收件人 {}", peer.name()))),
+                            ),
+                    )
+                    .child(
+                        self.header_button("cancel-message-share", "取消分享", IconName::X)
+                            .on_click(cx.listener(|view, _, _, cx| view.open_inbox(cx))),
+                    )
+                    .children(recipient.map(|_| {
+                        self.write_button("send-message-share", "确认发送")
+                            .primary()
+                            .on_click(cx.listener(|view, _, window, cx| view.send_share(window, cx)))
+                    }))
             }))
             .child(
                 div()
+                    .flex_none()
                     .p_3()
                     .flex()
-                    .flex_col()
+                    .flex_wrap()
+                    .items_center()
                     .gap_2()
-                    .when(contacts.tab == ContactList::Following, |v| {
-                        v.child(Input::new(&contacts.search))
-                    })
-                    .child(self.surface("contact-tools", Content::Tools(tools))),
+                    .child(
+                        Button::new("contacts-following")
+                            .ghost()
+                            .label("关注")
+                            .selected(contacts.tab == ContactList::Following)
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.contact_tab(ContactList::Following, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("contacts-fans")
+                            .ghost()
+                            .label("粉丝")
+                            .selected(contacts.tab == ContactList::Fans)
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.contact_tab(ContactList::Fans, window, cx)
+                            })),
+                    )
+                    .when(contacts.tab == ContactList::Following, |bar| {
+                        bar.child(
+                            div()
+                                .min_w(ui::rem(184.))
+                                .flex_1()
+                                .max_w(ui::rem(440.))
+                                .child(Input::new(&contacts.search)),
+                        )
+                        .child(
+                            self.header_button("search-contacts", "搜索", IconName::Search)
+                                .on_click(cx.listener(|view, _, _, cx| view.search_contacts(cx))),
+                        )
+                        .children(uid.map(|uid| {
+                            let label = if sharing.is_some() {
+                                format!("选择 UID {uid}")
+                            } else {
+                                format!("私信 UID {uid}")
+                            };
+                            self.header_button("choose-contact-uid", &label, IconName::User)
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.pick_contact(
+                                        Peer::direct(uid, format!("UID {uid}"), None),
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                        }))
+                    }),
             )
             .child(self.divider())
             .child(ui::virtual_list(
@@ -283,31 +308,43 @@ impl MessagesView {
                         let uid = person.uid;
                         let peer = Peer::direct(uid, person.name.clone(), person.avatar.clone());
                         let chosen = recipient.is_some_and(|recipient| recipient.id() == peer.id());
-                        let target = Command::Contact(Action::Pick(
-                            uid,
-                            person.name.clone(),
-                            person.avatar.clone(),
-                        ));
-                        let label = match (sharing.is_some(), chosen) {
-                            (true, true) => "已选择",
-                            (true, false) => "选择",
-                            _ => "发私信",
-                        };
-                        let row = m::Conversation {
-                            name: person.name.clone(),
-                            avatar: person.avatar.clone(),
-                            selected: chosen,
-                            preview: format!(
-                                "{} · {label}",
-                                person.signature.as_deref().unwrap_or_default()
-                            ),
-                            ..Default::default()
-                        };
-                        view.surface(
-                            ("contact", uid.get()),
-                            Content::Conversation(row, view.work.is_none().then_some(target), vec![]),
-                        )
-                        .into_any_element()
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .p_2()
+                            .rounded_md()
+                            .bg(view.palette.surface_fill())
+                            .child(view.avatar(person.avatar.as_ref(), &person.name))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(view.title(person.name.clone()).truncate())
+                                    .children(
+                                        person
+                                            .signature
+                                            .as_ref()
+                                            .map(|text| view.caption(text.clone()).truncate()),
+                                    ),
+                            )
+                            .child(
+                                view.write_button(
+                                    ("contact", uid.get()),
+                                    match (sharing.is_some(), chosen) {
+                                        (true, true) => "已选择",
+                                        (true, false) => "选择",
+                                        (false, _) => "发私信",
+                                    },
+                                )
+                                .selected(chosen)
+                                .on_click(cx.listener(
+                                    move |view, _, window, cx| {
+                                        view.pick_contact(peer.clone(), window, cx);
+                                    },
+                                )),
+                            )
+                            .into_any_element()
                     } else {
                         view.list_status(
                             &contacts.people,

@@ -2,8 +2,7 @@ use std::{
     io,
     time::{Duration, Instant},
 };
-use app_core::pgc::{SeasonKind, SeasonLink};
-use gpui_kit::{Bounds, Context, Div, Pixels, Window};
+use gpui_kit::{Context, Window};
 use media_core::playback::Phase;
 use media_output::Update;
 use super::{DetailView, Playback};
@@ -154,10 +153,6 @@ impl DetailView {
         self.mode.video_link().map(|link| &link.id)
     }
 
-    pub fn sampled_cached(&self) -> Option<&app_core::offline::Key> {
-        Some(self.mode.cached()?.playlist.current())
-    }
-
     pub fn player_running(&self) -> bool {
         matches!(&self.playback,Playback::Active { player, .. } if player.is_running())
     }
@@ -187,151 +182,5 @@ impl DetailView {
             return Ok(self.probe.take());
         }
         Ok(None)
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum RelatedTarget {
-    Video(app_core::links::Bvid),
-    Finished(app_core::links::Bvid),
-    Season(std::num::NonZeroU64),
-}
-
-#[derive(Clone, Copy)]
-pub enum RelatedState {
-    Loading,
-    Empty,
-    Restricted,
-    Failed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RelatedSite {
-    PageSidebar,
-    PageContent,
-    PlayerSidebar,
-}
-
-#[derive(Clone, Default)]
-pub struct RelatedRows {
-    pub site: Option<RelatedSite>,
-    pub frame: Option<Instant>,
-    pub wrong_renderer: bool,
-    pub app_views: Vec<gpui_kit::EntityId>,
-    pub status: Option<Bounds<Pixels>>,
-    pub retry: Option<Bounds<Pixels>>,
-    pub rows: Vec<(RelatedTarget, Bounds<Pixels>)>,
-    pub player_tab: Option<Bounds<Pixels>>,
-    pub expected_cards: Option<usize>,
-    pub overlay: Option<Bounds<Pixels>>,
-    pub replay: Option<Bounds<Pixels>>,
-}
-impl gpui_kit::Global for RelatedRows {}
-
-pub(super) fn track_related_tab(strip: Div, index: Option<usize>, cx: &gpui_kit::App) -> Div {
-    if !cx.has_global::<RelatedRows>() {
-        return strip;
-    }
-    strip.on_children_prepainted(move |bounds, _, cx| {
-        cx.global_mut::<RelatedRows>().player_tab = index.and_then(|i| bounds.get(i).copied());
-    })
-}
-
-impl DetailView {
-    pub fn seek_to_last_second(&mut self, replay: Option<u64>, cx: &mut Context<Self>) -> bool {
-        let Some(status) = self.sample_status() else {
-            return false;
-        };
-        if let Some(revision) = replay
-            && (status.seek_revision <= revision
-                || status.confirmed_position.is_none_or(|p| p > Duration::from_secs(3)))
-        {
-            return false;
-        }
-        let target = status.duration - 1.;
-        if status.phase != Phase::Playing || target <= 0. || self.seek_to(target).is_none() {
-            return false;
-        }
-        cx.notify();
-        true
-    }
-
-    pub fn sampled_season(&self, link: SeasonLink) -> Option<SeasonKind> {
-        let season = self.mode.season()?;
-        (link == SeasonLink::Season(season.work.id) || link == SeasonLink::Episode(season.episode().id))
-            .then_some(season.work.kind)
-    }
-
-    pub fn sampled_related_targets(&self) -> Vec<RelatedTarget> {
-        match self.mode.season() {
-            Some(season) => match &season.recommendations {
-                super::pgc::SeasonRecommendations::Ready { cards, .. } => {
-                    cards.iter().map(|card| RelatedTarget::Season(card.season_id)).collect()
-                }
-                _ => Vec::new(),
-            },
-            None => self
-                .related_cards()
-                .iter()
-                .map(|card| RelatedTarget::Video(card.bvid.clone()))
-                .collect(),
-        }
-    }
-
-    pub fn pause_autoplay(&mut self) {
-        self.play_on_load = false;
-    }
-
-    pub fn sampled_palette(&self) -> ui_kit::ui::Palette {
-        self.palette
-    }
-
-    pub fn focus_related(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(card) = self.related_cards().get(index) {
-            self.focus_sidebar_row(super::episodes::SidebarRow::Related(card.bvid.clone()), window, cx);
-        }
-    }
-
-    pub fn selected_related(&self, window: &Window) -> Option<app_core::links::Bvid> {
-        match self.keyboard_sidebar_row(true, window)? {
-            super::episodes::SidebarRow::Related(id) => Some(id),
-            _ => None,
-        }
-    }
-
-    pub fn related_open_hint(&self) -> bool {
-        use ui_core::shortcuts::{FixedAction, SidebarCommand};
-        !self
-            .list_hints
-            .keys(FixedAction::Sidebar(SidebarCommand::Open))
-            .is_empty()
-    }
-
-    pub fn narrow_recommendations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.narrow_content_tab = super::NarrowContentTab::Related;
-        window.focus(&self.narrow_tabs_focus, cx);
-        cx.notify();
-    }
-
-    pub fn sampled_related_site(&self, cx: &gpui_kit::App) -> RelatedSite {
-        if self.player_sidebar_related_visible() {
-            RelatedSite::PlayerSidebar
-        } else if self.has_sidebar_column(cx) {
-            RelatedSite::PageSidebar
-        } else {
-            RelatedSite::PageContent
-        }
-    }
-
-    pub fn sampled_related(
-        &self,
-        cx: &gpui_kit::App,
-    ) -> (&[app_core::VideoCard], gpui_kit::ScrollHandle) {
-        let scroll = match self.sampled_related_site(cx) {
-            RelatedSite::PlayerSidebar => &self.player_related_scroll,
-            RelatedSite::PageSidebar => &self.sidebar_scroll,
-            RelatedSite::PageContent => &self.scroll,
-        };
-        (self.related_cards(), scroll.clone())
     }
 }

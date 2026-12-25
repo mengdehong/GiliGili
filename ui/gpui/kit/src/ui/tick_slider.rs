@@ -2,69 +2,16 @@ use gpui_kit::{
     App, Context, ElementId, Entity, FocusHandle, IntoElement, MouseButton, RenderOnce, SharedString,
     Subscription, Window,
     base::{
-        ElementExt, LayoutDirection, LogicalStyledExt, Slider, SliderThumb, SliderTrack,
+        ElementExt, LogicalStyledExt, Slider, SliderThumb, SliderTrack,
         slider::{SliderEvent, SliderState, SliderValue},
     },
     component::ActiveTheme,
     div,
     prelude::*,
-    px, relative,
+    px, relative, rgb,
 };
 
-use super::{
-    Palette,
-    nsh_host::{Widget, Surface},
-};
-
-#[derive(PartialEq)]
-struct Marks {
-    ticks: Vec<(bool, Option<String>)>,
-    height: f32,
-    rem: f32,
-    rtl: bool,
-}
-
-impl Widget for Marks {
-    fn render(&self) -> nsh_core::element::View {
-        use nsh_core::prelude::*;
-        use ui_nsh_widgets::{controls, tokens as tones};
-        let last = self.ticks.len().saturating_sub(1).max(1) as f32;
-        let rem = self.rem;
-        let height = self.height;
-        view()
-            .w_full()
-            .h(px(height + rem * 1.125))
-            .pointer_events(PointerEvents::None)
-            .children(self.ticks.iter().enumerate().map(|(index, (normal, caption))| {
-                let color = if *normal { tones::INK } else { tones::MUTED };
-                let at = index as f32 / last;
-                view()
-                    .absolute()
-                    .top_0()
-                    .left(relative(if self.rtl { 1. - at } else { at }))
-                    .w(px(rem * 3.))
-                    .ml(px(-rem * 1.5))
-                    .items_center()
-                    .gap(px(rem * 0.125))
-                    .child(
-                        view().h(px(height)).justify_end().child(
-                            controls::divider()
-                                .w(px(if *normal { 2. } else { 1. }))
-                                .h(px(if *normal { height } else { height * 0.5 }))
-                                .rounded_full()
-                                .bg(color),
-                        ),
-                    )
-                    .child(caption.clone().map(|label| {
-                        text(label)
-                            .text_size(px(0.75 * rem))
-                            .line_height(px(rem))
-                            .number_of_lines(1)
-                            .text_color(color)
-                    }))
-            }))
-    }
-}
+use super::Palette;
 
 pub enum TickSliderEvent {
     Change(u16),
@@ -204,24 +151,40 @@ impl RenderOnce for TickSlider {
         let thumb_size = window.rem_size();
         let bar_height = thumb_size * 0.375;
         let half_label = window.rem_size() * 1.5;
-        let marks = Marks {
-            ticks: ticks
-                .read(cx)
-                .stops
-                .iter()
-                .copied()
-                .enumerate()
-                .map(|(i, stop)| {
-                    (
-                        stop == self.normal,
-                        self.tick_caption.and_then(|caption| caption(stop, i == 0 || i == last)),
-                    )
-                })
-                .collect(),
-            height: mark_height.into(),
-            rem: window.rem_size().into(),
-            rtl: LayoutDirection::global(cx).is_rtl(),
-        };
+        let marks = ticks.read(cx).stops.iter().copied().enumerate().map(|(index, stop)| {
+            let normal = stop == self.normal;
+            let color = rgb(if normal {
+                self.palette.ink
+            } else {
+                self.palette.muted
+            });
+            div()
+                .absolute()
+                .top_0()
+                .inset_s(relative(index as f32 / last.max(1) as f32), cx)
+                .w(half_label * 2.)
+                .ms(-half_label, cx)
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_0p5()
+                .text_xs()
+                .line_height(window.rem_size())
+                .text_color(color)
+                .child(
+                    div().h(mark_height).flex().items_end().child(
+                        div()
+                            .w(px(if normal { 2. } else { 1. }))
+                            .h(if normal { mark_height } else { mark_height / 2. })
+                            .rounded_full()
+                            .bg(color),
+                    ),
+                )
+                .children(
+                    self.tick_caption
+                        .and_then(|caption| caption(stop, index == 0 || index == last)),
+                )
+        });
         div()
             .id(self.id)
             .px(if captions { half_label } else { px(12.) })
@@ -302,12 +265,7 @@ impl RenderOnce for TickSlider {
                         |row| row.h(mark_height + window.rem_size() * 1.125),
                         |row| row.h_2(),
                     )
-                    .child(Surface {
-                        id: "slider-marks".into(),
-                        palette: self.palette,
-                        model: marks,
-                        slots: vec![],
-                    }),
+                    .children(marks),
             )
     }
 }

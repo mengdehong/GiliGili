@@ -17,13 +17,13 @@ use gpui_kit::{
 
 use crate::{
     Card, InterfaceFonts, SettingsView,
-    controls::{disclosure_button, segmented_control},
+    controls::{disclosure_button, segmented, segmented_control, toggle_chip},
     preferences::{AppearanceMode, CardDensity, DarkTheme, LightTheme, ThemeColors, ThemePreset},
     ui::Palette,
 };
 
 use ui_kit::ui::settings::{
-    CONTROL_HEIGHT, CONTROL_RADIUS, SECTION_PADDING, SettingRow, action_flow, row_inset,
+    CONTROL_HEIGHT, CONTROL_RADIUS, SECTION_PADDING, SettingRow, action_flow, hint, row_inset,
 };
 
 const MODE_LABEL: &str = "外观模式";
@@ -148,30 +148,6 @@ fn swatch(palette: Palette, label: impl IntoElement) -> Div {
 }
 
 impl SettingsView {
-    fn toolbar_height_control(&self, cx: &Context<Self>) -> Div {
-        use platform::desktop::WindowPrefs;
-        use crate::host::{self, Adjustment};
-        let range = WindowPrefs::TOOLBAR_RANGE;
-        let minimum = *range.start();
-        let index = |height: u8| usize::from(height.saturating_sub(minimum));
-        let slider = ui_nsh_widgets::settings::Range {
-            title: "顶部栏高度",
-            values: range.map(|h| format!("{h} px")).collect(),
-            selected: index(self.settings.window.toolbar_height),
-            reset: Some(index(WindowPrefs::DEFAULT_TOOLBAR_HEIGHT)),
-            stacked: self.narrow(),
-        };
-        host::range(slider, minimum, cx, |view, event, window, cx| match event {
-            Adjustment::Preview(value) => cx.emit(crate::SettingsEvent::PreviewToolbarHeight(value)),
-            Adjustment::Save(next) => {
-                cx.emit(crate::SettingsEvent::PreviewToolbarHeight(None));
-                if view.settings.window.toolbar_height != next {
-                    view.edit_settings(window, cx, |s| s.window.toolbar_height = next);
-                }
-            }
-        })
-    }
-
     pub(super) fn display_rows(
         &self,
         matches: &impl Fn(Card, &str) -> bool,
@@ -180,26 +156,24 @@ impl SettingsView {
     ) -> Vec<(Card, Stateful<Div>)> {
         let mut rows = Vec::new();
         if matches(Card::Theme, MODE_LABEL) {
-            let mut form = crate::Form::default();
-            form.choice(
-                MODE_LABEL,
-                "",
+            let control = segmented(
+                "appearance-mode",
                 AppearanceMode::ALL,
                 self.settings.theme.mode(),
-                cx,
                 |view, mode, window, cx| {
                     view.theme_editor = None;
-                    view.edit_settings(window, cx, |s| s.theme.set_mode(mode));
+                    view.edit_settings(window, cx, |settings| settings.theme.set_mode(mode));
                 },
+                cx,
             );
-            rows.push((Card::Theme, form.render("appearance-mode", None, None, false).id(MODE_LABEL)));
+            rows.push((Card::Theme, SettingRow::new(MODE_LABEL, control).render(cx).id(MODE_LABEL)));
         }
         if matches(Card::Theme, SOURCE_LABEL) {
             rows.push((Card::Theme, self.source_row(palette, cx).id(SOURCE_LABEL)));
         }
         if matches(Card::Wallpaper, wallpaper::LABEL) {
             let mut row = div().child(self.wallpaper.controls(palette, cx));
-            if let Some(effects) = self.wallpaper.adjustment_rows(palette, self.narrow(), cx) {
+            if let Some(effects) = self.wallpaper.adjustment_rows(palette, cx) {
                 row = row.child(inset(palette).children(effects));
             }
             rows.push((Card::Wallpaper, row.id(wallpaper::LABEL)));
@@ -218,11 +192,14 @@ impl SettingsView {
         }
         let scale = "界面缩放";
         if matches(card, scale) {
-            push(scale, self.scale_controls(cx));
+            push(scale, SettingRow::new(scale, self.scale_controls(cx)).render(cx));
         }
         let height = "顶部栏高度";
         if matches(card, height) {
-            push(height, self.toolbar_height_control(cx));
+            push(
+                height,
+                SettingRow::new(height, self.toolbar_height_control(palette, cx)).render(cx),
+            );
         }
         let show_density = matches(card, DENSITY_LABEL);
         if show_density {
@@ -234,30 +211,34 @@ impl SettingsView {
         if (self.custom_density && show_density) || (!show_density && matches(card, WIDTH_LABEL)) {
             let range = CardDensity::WIDTH_RANGE;
             let limits = (*range.start(), *range.end(), 1);
-            let mut form = crate::Form::default();
-            let browse = self.settings.home_card_width;
-            let search = self.settings.list_card_width;
-            form.step(
+            let browse = Self::stepper(
+                "home-width",
                 "浏览卡片最小宽度",
-                browse,
+                |s| &mut s.home_card_width,
+                self.settings.home_card_width,
                 limits,
-                format!("{browse} px"),
+                " px",
                 cx,
-                |view, next, window, cx| view.edit_settings(window, cx, |s| s.home_card_width = next),
             );
-            form.step(
+            let search = Self::stepper(
+                "list-width",
                 "搜索卡片最小宽度",
-                search,
+                |s| &mut s.list_card_width,
+                self.settings.list_card_width,
                 limits,
-                format!("{search} px"),
+                " px",
                 cx,
-                |view, next, window, cx| view.edit_settings(window, cx, |s| s.list_card_width = next),
+            );
+            let controls = action_flow().gap_4().max_w_full().justify_end().children(
+                [("浏览", browse), ("搜索", search)].map(|(name, stepper)| {
+                    div().flex().items_center().gap_2().text_sm().child(name).child(stepper)
+                }),
             );
             push(
                 WIDTH_LABEL,
                 inset(palette)
                     .mt_2()
-                    .child(form.render("card-widths", None, None, false)),
+                    .child(SettingRow::new(WIDTH_LABEL, controls).render(cx)),
             );
         }
         rows
@@ -310,66 +291,58 @@ impl SettingsView {
         } else {
             Source::Preset
         };
-        let mut form = crate::Form::default();
-        if prefs.mode() == AppearanceMode::System && generator.is_none() {
-            form.choice("编辑", "", MODES, mode, cx, |view, mode, window, cx| {
-                if matches!(view.theme_editor, Some(ThemeEditor::Custom(_))) {
-                    view.edit_theme(mode, window, cx);
-                } else {
-                    view.preview_mode(mode, window, cx);
-                }
-            });
-        }
-        form.choice(SOURCE_LABEL, "", Source::ALL, source, cx, move |view, source, window, cx| {
-            view.select_source(source, mode, window, cx)
-        });
-        let row = form.render("theme-source", None, None, self.narrow());
+        let controls = action_flow()
+            .max_w_full()
+            .justify_end()
+            .when(prefs.mode() == AppearanceMode::System && generator.is_none(), |row| {
+                row.child(action_flow().child(hint("编辑", cx)).child(segmented(
+                    "edit-theme-mode",
+                    MODES,
+                    mode,
+                    |view, mode, window, cx| {
+                        if matches!(view.theme_editor, Some(ThemeEditor::Custom(_))) {
+                            view.edit_theme(mode, window, cx);
+                        } else {
+                            view.preview_mode(mode, window, cx);
+                        }
+                    },
+                    cx,
+                )))
+            })
+            .child(segmented(
+                "theme-source",
+                Source::ALL,
+                source,
+                move |view, source, window, cx| view.select_source(source, mode, window, cx),
+                cx,
+            ));
+        let row = div().child(SettingRow::new(SOURCE_LABEL, controls).render(cx));
         if let Some(generator) = generator {
             return row.child(inset(palette).child(generator));
         }
-        let expanded = matches!(self.theme_editor, Some(ThemeEditor::Custom(_)));
-        let changed = self.color_target(mode).colors(&self.settings) != ThemeColors::default();
-        let editable = source != Source::Wallpaper || palette.follows_wallpaper();
-        let summary = if source == Source::Preset {
-            let presets: Vec<_> = match mode {
-                ThemeMode::Light => LightTheme::ALL
-                    .into_iter()
-                    .map(|t| (ThemePreset::Light(t), t.label()))
-                    .collect(),
-                ThemeMode::Dark => DarkTheme::ALL
-                    .into_iter()
-                    .map(|t| (ThemePreset::Dark(t), t.label()))
-                    .collect(),
-            };
-            let colors = presets
-                .iter()
-                .map(|&(t, _)| {
-                    let p = Palette::for_preset(prefs, t);
-                    (p.background, p.primary_fill(), p.chrome)
-                })
-                .collect();
-            let labels = presets.iter().map(|&(_, label)| label.to_owned()).collect();
-            let selected = presets.iter().position(|&(t, _)| prefs.preset(mode) == t);
-            let mut chips = crate::Form::default();
-            chips.bind(
-                crate::Row::new(
-                    "预设主题",
-                    crate::Control::Swatches { labels, colors, selected, expanded, changed },
-                ),
-                cx,
-                move |view, i, window, cx| {
-                    if let Some(&(preset, _)) = presets.get(i) {
-                        view.edit_settings(window, cx, |s| s.theme.set_preset(preset));
-                    } else if i == presets.len() {
-                        view.toggle_colors(mode, window, cx);
+
+        let options = action_flow().min_w_0().max_w_full().gap_1();
+        let options =
+            match source {
+                Source::Preset => {
+                    let chip = |preset: ThemePreset, label: &'static str| {
+                        let selected = prefs.preset(mode) == preset;
+                        toggle_chip(label, "", label, selected, palette)
+                            .child(swatch(Palette::for_preset(prefs, preset), label))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                if !selected {
+                                    view.edit_settings(window, cx, |s| s.theme.set_preset(preset));
+                                }
+                            }))
+                    };
+                    match mode {
+                        ThemeMode::Light => options
+                            .children(LightTheme::ALL.map(|t| chip(ThemePreset::Light(t), t.label()))),
+                        ThemeMode::Dark => options
+                            .children(DarkTheme::ALL.map(|t| chip(ThemePreset::Dark(t), t.label()))),
                     }
-                },
-            );
-            chips.render("theme-presets", None, None, self.narrow())
-        } else {
-            let options = action_flow().min_w_0().max_w_full().gap_1();
-            let options = if source == Source::Generated {
-                options.when_some(prefs.seed(), |options, [r, g, b]| {
+                }
+                Source::Generated => options.when_some(prefs.seed(), |options, [r, g, b]| {
                     options
                         .gap_2()
                         .child(swatch(palette, format!("主色 #{r:02X}{g:02X}{b:02X}")))
@@ -384,40 +357,37 @@ impl SettingsView {
                                     view.generate_theme(mode, Some([r, g, b]), window, cx);
                                 })),
                         )
-                })
-            } else {
-                options.child(self.wallpaper.color_summary(palette, cx))
+                }),
+                Source::Wallpaper => options.child(self.wallpaper.color_summary(palette, cx)),
             };
-            row_inset()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .items_center()
-                .child(options)
-                .when(editable, |row| {
-                    row.child(
-                        disclosure_button("custom-theme", "微调配色", expanded)
-                            .ml_auto()
-                            .when(changed, |b| b.text_color(rgb(palette.panel_accent())))
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.toggle_colors(mode, window, cx);
-                            })),
-                    )
-                })
-        };
+        let editable = source != Source::Wallpaper || palette.follows_wallpaper();
+        let expanded = matches!(self.theme_editor, Some(ThemeEditor::Custom(_)));
+        let summary = row_inset()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .items_center()
+            .child(options)
+            .when(editable, |row| {
+                let changed = self.color_target(mode).colors(&self.settings) != ThemeColors::default();
+                row.child(
+                    disclosure_button("custom-theme", "微调配色", expanded)
+                        .ml_auto()
+                        .when(changed, |b| b.text_color(rgb(palette.panel_accent())))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            if expanded {
+                                view.preview_mode(mode, window, cx);
+                            } else {
+                                view.edit_theme(mode, window, cx);
+                            }
+                        })),
+                )
+            });
         let mut panel = inset(palette).child(summary);
         if editable && let Some(ThemeEditor::Custom(editor)) = &self.theme_editor {
             panel = panel.child(editor.render(palette, cx));
         }
         row.child(panel)
-    }
-
-    fn toggle_colors(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.theme_editor, Some(ThemeEditor::Custom(_))) {
-            self.preview_mode(mode, window, cx);
-        } else {
-            self.edit_theme(mode, window, cx);
-        }
     }
 
     fn select_source(

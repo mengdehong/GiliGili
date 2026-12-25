@@ -26,7 +26,7 @@ use gpui_kit::{
 };
 use http::HeaderValue;
 
-use super::{ComposerView, caption, date_input, date_value, field, flow, new_date};
+use super::{ComposerView, caption, date_input, date_value, field, flow, icon_button, new_date};
 use ui_kit::ui::{
     self, Palette,
     picture_input::{PictureInput, PictureSource, supported_picture},
@@ -252,10 +252,10 @@ impl ComposerView {
         })
     }
 
-    pub(super) fn pick_images(&mut self, cx: &mut Context<Self>) {
-        if self.pictures.len() < PICTURE_LIMIT {
-            self.choose_pictures(Target::Post, cx)
-        }
+    pub(super) fn add_pictures_button(&self, cx: &Context<Self>) -> Button {
+        icon_button("dynamic-add-pictures", IconName::Image, "添加图片")
+            .disabled(self.picture_input_busy() || self.pictures.len() >= PICTURE_LIMIT)
+            .on_click(cx.listener(|view, _, _, cx| view.choose_pictures(Target::Post, cx)))
     }
 
     fn choose_pictures(&mut self, target: Target, cx: &mut Context<Self>) {
@@ -355,6 +355,21 @@ impl ComposerView {
         }
         cx.notify();
         true
+    }
+
+    pub(super) fn paste_picture_button(&self, cx: &Context<Self>) -> Button {
+        Button::new("dynamic-paste-picture")
+            .ghost()
+            .small()
+            .text_color(rgb(self.palette.muted))
+            .label("粘贴图片")
+            .tooltip("粘贴 PNG、JPEG 或 WebP 图片")
+            .disabled(self.picture_input_busy() || self.pictures.len() >= PICTURE_LIMIT)
+            .on_click(cx.listener(|view, _, _, cx| {
+                if !view.paste_pictures(cx) {
+                    view.set_message("剪贴板中没有图片。", cx);
+                }
+            }))
     }
 
     pub(super) fn picture_list(&self, cx: &Context<Self>) -> Div {

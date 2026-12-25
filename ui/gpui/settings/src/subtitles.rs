@@ -3,7 +3,12 @@ use media_core::playback::{SubtitleOptions, SubtitlePolicy};
 
 use crate::{
     Card, SettingsView,
-    ui::{Palette, player::subtitles::caption as subtitle_caption, settings::row_inset},
+    controls::{segmented, step_control},
+    ui::{
+        Palette,
+        player::subtitles::caption as subtitle_caption,
+        settings::{grouped_controls, action_flow, row_inset, settings_switch},
+    },
     watching::{Detail, WatchRows},
 };
 
@@ -99,9 +104,22 @@ impl SettingsView {
         palette: Palette,
         cx: &Context<Self>,
     ) {
-        let mut form = crate::Form::default();
-        if rows.matches(Card::Subtitles, AUTO) {
-            form.choice(
+        let policy = segmented(
+            "default-subtitle-policy",
+            SubtitlePolicy::ALL,
+            options.policy,
+            |view, policy, _, cx| {
+                view.edit_player_options(cx, |player| player.subtitles.policy = policy);
+            },
+            cx,
+        );
+        let draggable = settings_switch("drag-subtitles", "允许拖拽字幕", options.draggable, cx)
+            .on_change(cx.listener(|view, &value, _, cx| {
+                view.edit_player_options(cx, |player| player.subtitles.draggable = value);
+            }));
+        rows.add(
+            (
+                Card::Subtitles,
                 AUTO,
                 match options.policy {
                     SubtitlePolicy::Off => "可在播放器中手动开启字幕，也可单独阅读字幕列表。",
@@ -111,24 +129,12 @@ impl SettingsView {
                         "优先使用人工字幕。仅有 AI 字幕时，静音开启，恢复声音后关闭。"
                     }
                 },
-                SubtitlePolicy::ALL,
-                options.policy,
-                cx,
-                |view, policy, _, cx| {
-                    view.edit_player_options(cx, |o| o.subtitles.policy = policy);
-                },
-            );
-        }
-        if rows.matches(Card::Subtitles, "允许拖拽字幕") {
-            form.bind(
-                crate::Row::new("允许拖拽字幕", crate::Control::Toggle(options.draggable)),
-                cx,
-                |view, i, _, cx| {
-                    view.edit_player_options(cx, |o| o.subtitles.draggable = i != 0);
-                },
-            );
-        }
-        rows.form(Card::Subtitles, "subtitle-policy", form);
+                policy.into_any_element(),
+            ),
+            cx,
+        );
+        rows.add((Card::Subtitles, "允许拖拽字幕", "", draggable.into_any_element()), cx);
+
         let card = Card::SubtitleStyle;
         let fullscreen = self.subtitle_fullscreen_preview;
         let sizes = size_choices(fullscreen);
@@ -146,51 +152,74 @@ impl SettingsView {
                     .child(self.subtitle_preview(options, rows.width, precise, palette, cx)),
             );
         }
-        let mut form = crate::Form::default();
-        if rows.matches(card, SIZE) {
-            form.choice(SIZE, "", sizes, current, cx, move |view, value, _, cx| {
-                view.edit_player_options(cx, |o| *size.field(&mut o.subtitles) = value);
+        let presets = segmented(
+            "subtitle-size",
+            sizes,
+            current,
+            move |view, value, _, cx| {
+                view.edit_player_options(cx, |player| *size.field(&mut player.subtitles) = value);
+            },
+            cx,
+        );
+        let custom = rows
+            .toggle(Detail::Subtitle, cx)
+            .when(!sizes.iter().any(|&(size, _)| size == current), |button| {
+                button.text_color(rgb(palette.accent))
             });
-            if !direct {
-                rows.disclosure(&mut form, Detail::Subtitle, cx);
-            }
-        }
-        if rows.matches(card, OPACITY) {
-            form.step(
-                OPACITY,
-                options.opacity,
-                (0, SubtitleOptions::MAX_OPACITY, 5),
-                format!("{}%", options.opacity),
-                cx,
-                |view, value, _, cx| {
-                    view.edit_player_options(cx, |o| o.subtitles.opacity = value);
-                },
-            );
-        }
+        rows.add(
+            (
+                card,
+                SIZE,
+                "",
+                action_flow()
+                    .justify_end()
+                    .child(presets)
+                    .when(!direct, |controls| controls.child(custom))
+                    .into_any_element(),
+            ),
+            cx,
+        );
+        let opacity = step_control(
+            "subtitle-opacity",
+            OPACITY,
+            options.opacity,
+            (0, SubtitleOptions::MAX_OPACITY, 5),
+            format!("{}%", options.opacity),
+            |view, next, _, cx| {
+                view.edit_player_options(cx, |o| o.subtitles.opacity = next);
+            },
+            cx,
+        );
+        rows.add((card, OPACITY, "", opacity.into_any_element()), cx);
         if precise {
-            for field in Typography::ALL {
+            let fields = Typography::ALL.map(|field| {
                 let value = *field.field(&mut options);
+                let label = field.label();
                 let unit = if matches!(field, Typography::Weight) {
                     ""
                 } else {
                     " px"
                 };
-                form.step(
-                    field.label(),
+                let control = step_control(
+                    label,
+                    label,
                     value,
                     field.range(),
                     format!("{value}{unit}"),
-                    cx,
                     move |view, next, _, cx| {
                         if let Typography::Size { fullscreen } = field {
                             view.subtitle_fullscreen_preview = fullscreen;
                         }
                         view.edit_player_options(cx, |o| *field.field(&mut o.subtitles) = next);
                     },
+                    cx,
                 );
-            }
+                (label, control.into_any_element())
+            });
+            let [window, fullscreen, weight, outline, side, bottom] = fields;
+            rows.push(card, grouped_controls([window, fullscreen, weight]).id("subtitle-font"));
+            rows.push(card, grouped_controls([outline, side, bottom]).id("subtitle-spacing"));
         }
-        rows.form(card, "subtitle-style", form);
     }
 
     fn subtitle_preview(
@@ -205,23 +234,20 @@ impl SettingsView {
         let scale = preview_scale(options, fullscreen, width * self.content_scale());
         let side = px(f32::from(options.side_margin) * scale);
         let bottom = px(f32::from(options.bottom_margin) * scale);
-        let mut form = crate::Form::default();
-        form.choice(
-            PREVIEW,
-            "",
-            [(false, "窗口"), (true, "全屏")],
-            fullscreen,
-            cx,
-            |view, fullscreen, _, cx| {
-                view.subtitle_fullscreen_preview = fullscreen;
-                cx.notify();
-            },
-        );
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(form.render("subtitle-preview-mode", None, None, false))
+            .child(segmented(
+                "subtitle-preview-mode",
+                [(false, "窗口"), (true, "全屏")],
+                fullscreen,
+                |view, fullscreen, _, cx| {
+                    view.subtitle_fullscreen_preview = fullscreen;
+                    cx.notify();
+                },
+                cx,
+            ))
             .child(
                 div()
                     .relative()

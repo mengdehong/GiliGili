@@ -3,9 +3,10 @@ use gpui_kit::{
     assets::IconName,
     base::input::{InputEvent, InputState},
     component::{
-        Disableable, Sizable,
+        ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
         input::Input,
+        switch::Switch,
     },
     div,
     prelude::*,
@@ -14,13 +15,51 @@ use gpui_kit::{
 
 use crate::{
     SettingsView,
+    preferences::Settings,
     ui::{
         self, Palette,
-        settings::{CONTROL_HEIGHT, CONTROL_RADIUS, action_flow, control_border, hint, inset_input},
+        settings::{
+            CONTROL_HEIGHT, CONTROL_RADIUS, SettingRow, RowLayout, action_flow, control_border, hint,
+            inset_input, settings_switch,
+        },
     },
 };
 
-pub(super) use ui_kit::ui::settings::{choice, segmented_control};
+pub(super) use ui_kit::ui::settings::{SELECT_WIDTH, choice, segmented_control};
+
+impl SettingsView {
+    pub(super) fn toolbar_height_control(&self, palette: Palette, cx: &Context<Self>) -> Div {
+        use gpui_kit::component::slider::Slider;
+        use platform::desktop::WindowPrefs;
+        let height = self.toolbar_height.read(cx).value().end().round() as u8;
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w(rems(21.))
+            .max_w_full()
+            .child(
+                div().flex_1().min_w_0().px_1().child(
+                    Slider::new(&self.toolbar_height)
+                        .accessibility_label("顶部栏高度")
+                        .bg(rgb(palette.primary_fill())),
+                ),
+            )
+            .child(div().w(rems(3.)).text_sm().text_right().child(format!("{height} px")))
+            .child(
+                Button::new("reset-toolbar-height")
+                    .small()
+                    .ghost()
+                    .icon(IconName::RefreshCw)
+                    .tooltip("恢复默认高度")
+                    .accessibility_label("恢复默认高度")
+                    .disabled(height == WindowPrefs::DEFAULT_TOOLBAR_HEIGHT)
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.set_toolbar_height(WindowPrefs::DEFAULT_TOOLBAR_HEIGHT, window, cx)
+                    })),
+            )
+    }
+}
 
 pub(super) fn divided_rows(rows: impl IntoIterator<Item = impl IntoElement>, cx: &App) -> Div {
     div()
@@ -31,6 +70,13 @@ pub(super) fn divided_rows(rows: impl IntoIterator<Item = impl IntoElement>, cx:
                 .when(index > 0, |item| item.border_t_1().border_color(control_border(cx)))
                 .child(row)
         }))
+}
+
+pub(super) fn nested_rows(rows: impl IntoIterator<Item = SettingRow>, cx: &App) -> Div {
+    divided_rows(rows.into_iter().map(|row| row.render(cx)), cx)
+        .ml(rems(ui::settings::SECTION_PADDING / 14.))
+        .border_l_1()
+        .border_color(control_border(cx))
 }
 
 pub(super) fn disclosure_button(
@@ -202,6 +248,24 @@ pub(super) fn editable_stepper(
     )
 }
 
+pub(super) fn editor_row(
+    label: &'static str,
+    help: &'static str,
+    control: impl IntoElement,
+    error: Option<&str>,
+    cx: &App,
+) -> Div {
+    SettingRow::new(label, control)
+        .help(help)
+        .layout(RowLayout::Editor)
+        .status(error.map(|error| {
+            hint(error.to_owned(), cx)
+                .text_color(cx.theme().danger)
+                .into_any_element()
+        }))
+        .render(cx)
+}
+
 pub(super) fn commit_input(
     input: &Entity<InputState>,
     window: &mut Window,
@@ -219,10 +283,109 @@ pub(super) fn commit_input(
     })
 }
 
+pub(super) fn segmented<T: Copy + Eq + 'static>(
+    id: &'static str,
+    options: impl AsRef<[(T, &'static str)]> + 'static,
+    current: T,
+    change: impl Fn(&mut SettingsView, T, &mut Window, &mut Context<SettingsView>) + 'static,
+    cx: &Context<SettingsView>,
+) -> Div {
+    segmented_control(
+        id,
+        options.as_ref().iter().map(|(_, label)| *label).collect::<Vec<_>>(),
+        options.as_ref().iter().position(|(value, _)| *value == current),
+        false,
+        cx.listener(move |view, index: &usize, window, cx| {
+            let value = options.as_ref()[*index].0;
+            if value != current {
+                change(view, value, window, cx);
+            }
+        }),
+        cx,
+    )
+}
+
+impl SettingsView {
+    pub(super) fn settings_toggle(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        enabled: bool,
+        value: fn(&mut Settings) -> &mut bool,
+        cx: &Context<Self>,
+    ) -> Switch {
+        settings_switch(id, label, enabled, cx).on_change(cx.listener(
+            move |view, &checked, window, cx| {
+                view.edit_settings(window, cx, |settings| *value(settings) = checked);
+            },
+        ))
+    }
+
+    pub(super) fn stepper(
+        id: &'static str,
+        label: &'static str,
+        value_mut: fn(&mut Settings) -> &mut u16,
+        value: u16,
+        range: (u16, u16, u16),
+        unit: &'static str,
+        cx: &Context<Self>,
+    ) -> Div {
+        step_control(
+            id,
+            label,
+            value,
+            range,
+            format!("{value}{unit}"),
+            move |view, next, window, cx| {
+                view.edit_settings(window, cx, |settings| *value_mut(settings) = next);
+            },
+            cx,
+        )
+    }
+}
+
+pub(super) fn step_control(
+    id: &'static str,
+    label: &'static str,
+    value: u16,
+    range: (u16, u16, u16),
+    display: String,
+    change: impl Fn(&mut SettingsView, u16, &mut Window, &mut Context<SettingsView>) + 'static,
+    cx: &Context<SettingsView>,
+) -> Div {
+    let change = std::rc::Rc::new(change);
+    let (minimum, maximum, step) = range;
+    let adjust = |increase, name, icon| {
+        let next = if increase {
+            value.saturating_add(step).min(maximum)
+        } else {
+            value.saturating_sub(step).max(minimum)
+        };
+        let change = change.clone();
+        step_button(label, name, icon)
+            .disabled(next == value)
+            .on_click(cx.listener(move |view, _, window, cx| change(view, next, window, cx)))
+    };
+    stepper_frame(
+        id,
+        rems(124. / 14.),
+        adjust(false, "减小", IconName::Minus),
+        div()
+            .text_sm()
+            .text_center()
+            .whitespace_nowrap()
+            .line_height(rems(2.))
+            .font_family(cx.theme().mono_font_family.clone())
+            .child(display),
+        adjust(true, "增大", IconName::Plus),
+        cx,
+    )
+}
+
 #[cfg(all(test, debug_assertions))]
 mod tests {
     use super::*;
-    use ui_kit::ui::settings::{Entry, SettingRow, child_rows, detail_entry};
+    use ui_kit::ui::settings::{Entry, child_rows, detail_entry};
     use gpui_kit::{Modifiers, TestAppContext, TestDispatcher, component::Root, px};
 
     const ENTRY_WIDTH: f32 = 600.;

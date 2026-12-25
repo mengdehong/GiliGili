@@ -75,7 +75,6 @@ pub(super) fn pin_button(
             IconName::Pin,
             if pinned { "取消置顶" } else { "置顶窗口" },
             hint,
-            cx,
         )
         .custom(ui::browse::ghost_colors(
             if pinned { palette.accent } else { palette.muted },
@@ -117,7 +116,6 @@ pub(super) fn live_chat_button(
             IconName::MessagesSquare,
             label,
             hint.filter(|_| state.is_some()),
-            cx,
         )
         .custom(ui::browse::ghost_colors(
             if open { palette.accent } else { palette.muted },
@@ -145,7 +143,8 @@ fn status_reserve(scale: f32) -> f32 {
 }
 
 pub(super) fn title_span(center: f32, left: f32, right: f32) -> Option<(f32, f32)> {
-    nav_shell::title_span(center, left, right)
+    let half = (center - left).min(right - center);
+    (half > 0.).then_some((center - half, 2. * half))
 }
 
 fn title_is_truncated(shaped_width: Pixels, available_width: Pixels) -> bool {
@@ -230,14 +229,6 @@ impl RenderOnce for TitleText {
     }
 }
 
-#[derive(PartialEq)]
-struct PlaybackLabel(String, f32);
-impl Widget for PlaybackLabel {
-    fn render(&self) -> nsh_core::element::View {
-        nav_shell::title(self.0.clone(), self.1)
-    }
-}
-
 pub(super) fn title(
     title: (String, Option<RoomStatus>),
     (start, width): (f32, f32),
@@ -259,17 +250,14 @@ pub(super) fn title(
     let mut style = window.text_style();
     style.font_family = font_family.clone();
     style.font_weight = font_weight;
-    let measured = window
+    let truncated = window
         .text_system()
         .shape_text(label.clone(), font_size, &[style.to_run(label.len())], None, None)
-        .map(|lines| {
+        .is_ok_and(|lines| {
             lines
                 .iter()
-                .map(|line| line.size(font_size).width)
-                .fold(px(0.), Pixels::max)
-        })
-        .unwrap_or(title_width);
-    let truncated = title_is_truncated(measured, title_width);
+                .any(|line| title_is_truncated(line.size(font_size).width, title_width))
+        });
     div()
         .absolute()
         .top_0()
@@ -291,19 +279,14 @@ pub(super) fn title(
                 .role(gpui_kit::Role::Label)
                 .aria_value(full.clone())
                 .min_w_0()
-                .w(measured.ceil().min(title_width).max(px(0.)))
+                .max_w(title_width)
                 .truncate()
                 .text_size(font_size)
                 .font_family(font_family)
                 .font_weight(font_weight)
                 .text_color(rgb(palette.ink))
                 .when(windows_controls, |label| label.occlude())
-                .child(Surface {
-                    id: "theater-label".into(),
-                    model: PlaybackLabel(label.to_string(), scale),
-                    palette,
-                    slots: vec![],
-                })
+                .child(label)
                 .when(truncated, |label| {
                     label.managed_tooltip(move |window, cx| {
                         Tooltip::new(full.clone())

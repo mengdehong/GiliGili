@@ -11,11 +11,6 @@ use gpui_kit::{
     prelude::*,
     px, relative, rgb, white,
 };
-use ui_nsh_widgets::{
-    icons,
-    player::{Control, Face, THEATER},
-};
-use ui_kit::ui::player::overlay::Buttons;
 use media_core::playback::{Phase, Status};
 
 use ui_core::services::CurrentSettings;
@@ -52,7 +47,54 @@ const DANMAKU_POPOVER_GAP: Pixels = px(4.);
 const DANMAKU_POPOVER_PADDING: Pixels = px(10.);
 const INFO_POPOVER_OFFSET: Pixels = px(vod::TIMELINE_HEIGHT + 2.);
 
-pub(crate) use ui_nsh_widgets::player::ControlLayout;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ControlLayout {
+    Wide,
+    Medium,
+    Compact,
+    CompactMedia,
+}
+
+impl ControlLayout {
+    fn compact(self) -> bool {
+        matches!(self, Self::Compact | Self::CompactMedia)
+    }
+
+    fn for_strip(width: f32, docked: bool, next: bool, picker: bool) -> Self {
+        let available =
+            width - if next { vod::CONTROL_SIZE + 4. } else { 0. } - if picker { 46. } else { 0. };
+        let layout = if docked {
+            Self::dock(available)
+        } else {
+            Self::at_width(available)
+        };
+        if layout == Self::Compact && available >= 340. {
+            Self::CompactMedia
+        } else {
+            layout
+        }
+    }
+
+    fn at_width(width: f32) -> Self {
+        if width >= 780. {
+            Self::Wide
+        } else if width >= 520. {
+            Self::Medium
+        } else {
+            Self::Compact
+        }
+    }
+
+    fn dock(width: f32) -> Self {
+        if width >= 740. {
+            Self::Wide
+        } else if width >= 600. {
+            Self::Medium
+        } else {
+            Self::Compact
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ControlPanel {
@@ -346,9 +388,9 @@ impl DetailView {
         let idle = Status::default();
         let status = active.unwrap_or(&idle);
         let (icon, label) = match active.map(|status| &status.phase) {
-            Some(Phase::Loading | Phase::Playing | Phase::Buffering) => (icons::PAUSE, "暂停"),
-            Some(Phase::Ended) => (icons::PLAY, "重播"),
-            _ => (icons::PLAY, "播放"),
+            Some(Phase::Loading | Phase::Playing | Phase::Buffering) => ("pause", "暂停"),
+            Some(Phase::Ended) => ("play", "重播"),
+            _ => ("play", "播放"),
         };
         let video = !self.media.audio_only;
         let docked = fullscreen && video;
@@ -392,95 +434,6 @@ impl DetailView {
         } else {
             player::strip(height, fullscreen)
         };
-        let dense = docked || layout == ControlLayout::Medium || compact_navigation;
-        let mut transport = Buttons::new("player-transport", 4.);
-        let (mut face, button) = self.hud_target("toggle", icon, label, Some(Shortcut::PlayPause), cx);
-        let disabled = matches!(self.playback, Playback::Resolving(_));
-        face.dimmed = disabled;
-        transport.push(
-            face,
-            button
-                .disabled(disabled)
-                .on_click(cx.listener(|view, event, window, cx| {
-                    focus_after_pointer(event, &view.focus, window, cx);
-                    view.toggle(window, cx);
-                })),
-        );
-        if let Some(title) = next {
-            let (face, button) = self.hud_target(
-                "next-episode",
-                icons::NEXT,
-                format!("下一集 · {title}"),
-                Some(Shortcut::NextEpisode),
-                cx,
-            );
-            transport.push(
-                face,
-                button.on_click(cx.listener(|view, event, window, cx| {
-                    focus_after_pointer(event, &view.focus, window, cx);
-                    view.close_control_panel();
-                    view.step_episode(super::input::Direction::Forward, window, cx);
-                })),
-            );
-        }
-        let gap = if dense { 2. } else { 4. };
-        let mut media = Buttons::new("player-media", gap);
-        if layout != ControlLayout::Compact {
-            let (face, target) = self.speed_menu(popup_width, cx);
-            media.push(face, target);
-        }
-        if !compact && video {
-            let (face, target) = self.subtitle_menu(popup_width, window, cx);
-            media.push(face, target);
-        }
-        let mut tools = Buttons::new("player-tools", gap);
-        let (face, volume) = self.volume_menu(popup_width, cx);
-        tools.push(face, volume);
-        let (face, trigger) = self.tools_menu(active, fullscreen, popup_width, layout, window, cx);
-        tools.push(face, trigger);
-        if !compact && video && !fullscreen {
-            let (mut face, button) =
-                self.hud_target("enter-pip", icons::PICTURE, "小窗", Some(Shortcut::Pip), cx);
-            face.dimmed = active.is_none();
-            tools.push(
-                face,
-                button
-                    .disabled(active.is_none())
-                    .on_click(cx.listener(|view, event, window, cx| {
-                        focus_after_pointer(event, &view.focus, window, cx);
-                        view.close_control_panel();
-                        view.enter_pip(window, cx);
-                        cx.notify();
-                    })),
-            );
-        }
-        if !compact && theater_available {
-            let selected = self.layout.is_theater();
-            let label = if selected {
-                "退出影院模式"
-            } else {
-                "影院模式"
-            };
-            let (face, button) = self.hud_target("theater", THEATER, label, Some(Shortcut::Theater), cx);
-            tools.push(
-                face,
-                button.selected(selected).toggled(selected).on_click(cx.listener(
-                    |view, event, window, cx| {
-                        focus_after_pointer(event, &view.focus, window, cx);
-                        view.toggle_theater(window, cx);
-                    },
-                )),
-            );
-        }
-        if let Some(button) = self.player_sidebar_button(window, cx) {
-            tools.push(Control::new(Face::Slot, vod::CONTROL_SIZE), button);
-        }
-        if video {
-            tools.push(
-                Control::new(Face::Slot, vod::CONTROL_SIZE),
-                self.fullscreen_button(fullscreen, cx),
-            );
-        }
         strip
             .when_some(strip_bounds, |strip, measured| {
                 strip.on_prepaint(move |bounds, window, cx| {
@@ -490,24 +443,60 @@ impl DetailView {
                     }
                 })
             })
-            .child(div().px(CONTENT_INSET).child(self.timeline(
-                status,
-                progress,
-                width - 2. * STRIP_INSET,
-                window,
-                cx,
-            )))
+            .child(
+                div()
+                    .px(CONTENT_INSET)
+                    .child(self.timeline(status, progress, window, cx)),
+            )
             .child(
                 player::control_row()
                     .h(rem(vod::CONTROL_SIZE))
                     .flex_none()
                     .px(if docked { DOCK_ROW_INSET } else { CONTROL_ROW_INSET })
-                    .when(dense, |row| row.gap_1())
+                    .when(docked || layout == ControlLayout::Medium || compact_navigation, |row| {
+                        row.gap_1()
+                    })
                     .child(
                         player::control_group()
                             .flex_shrink_1()
                             .min_w_0()
-                            .child(transport.render())
+                            .child(vod::cached_control(
+                                "playback-toggle",
+                                window,
+                                cx,
+                                move |view, cx| {
+                                    view.control_icon(
+                                        "toggle",
+                                        icon,
+                                        label,
+                                        Some(Shortcut::PlayPause),
+                                        cx,
+                                    )
+                                    .disabled(matches!(view.playback, super::Playback::Resolving(_)))
+                                    .on_click(cx.listener(
+                                        |view, event, window, cx| {
+                                            focus_after_pointer(event, &view.focus, window, cx);
+                                            view.toggle(window, cx);
+                                        },
+                                    ))
+                                },
+                            ))
+                            .children(next.map(|title| {
+                                self.control_icon(
+                                    "next-episode",
+                                    "skip-next",
+                                    format!("下一集 · {title}"),
+                                    Some(Shortcut::NextEpisode),
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    |view, event, window, cx| {
+                                        focus_after_pointer(event, &view.focus, window, cx);
+                                        view.close_control_panel();
+                                        view.step_episode(super::input::Direction::Forward, window, cx);
+                                    },
+                                ))
+                            }))
                             .child(progress.time.clone())
                             .when(
                                 docked
@@ -521,7 +510,10 @@ impl DetailView {
                     .children(danmaku)
                     .child(
                         player::control_group()
-                            .when(dense, |row| row.gap(px(2.)))
+                            .when(
+                                docked || layout == ControlLayout::Medium || compact_navigation,
+                                |row| row.gap(px(2.)),
+                            )
                             .children(picker)
                             .when(layout != ControlLayout::Compact, |row| {
                                 let quality_width = if layout == ControlLayout::Wide {
@@ -532,16 +524,68 @@ impl DetailView {
                                     64.
                                 };
                                 row.children(self.stream_menu(popup_width, quality_width, cx))
-                                    .child(media.render())
+                                    .child(self.speed_menu(popup_width, cx))
                             })
                             .when(!compact, |row| {
-                                row.when(!docked, |row| {
+                                row.when(video, |row| {
+                                    row.child(self.subtitle_menu(popup_width, window, cx))
+                                })
+                                .when(!docked, |row| {
                                     row.child(
                                         div().w(px(1.)).h(px(14.)).mx(px(3.)).bg(white().opacity(0.12)),
                                     )
                                 })
                             })
-                            .child(tools.render()),
+                            .child(vod::cached_control("volume-control", window, cx, move |view, cx| {
+                                view.volume_menu(popup_width, cx).into_any_element()
+                            }))
+                            .child(self.tools_menu(active, fullscreen, popup_width, layout, window, cx))
+                            .when(!compact && video && !fullscreen, |row| {
+                                row.child(
+                                    self.control_icon(
+                                        "enter-pip",
+                                        "window-restore",
+                                        "小窗",
+                                        Some(Shortcut::Pip),
+                                        cx,
+                                    )
+                                    .disabled(active.is_none())
+                                    .on_click(cx.listener(
+                                        |view, event, window, cx| {
+                                            focus_after_pointer(event, &view.focus, window, cx);
+                                            view.close_control_panel();
+                                            view.enter_pip(window, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                            })
+                            .when(!compact && theater_available, |row| {
+                                let label = if self.layout.is_theater() {
+                                    "退出影院模式"
+                                } else {
+                                    "影院模式"
+                                };
+                                row.child(
+                                    self.control_icon(
+                                        "theater",
+                                        "media-video",
+                                        label,
+                                        Some(Shortcut::Theater),
+                                        cx,
+                                    )
+                                    .selected(self.layout.is_theater())
+                                    .toggled(self.layout.is_theater())
+                                    .on_click(cx.listener(
+                                        |view, event, window, cx| {
+                                            focus_after_pointer(event, &view.focus, window, cx);
+                                            view.toggle_theater(window, cx);
+                                        },
+                                    )),
+                                )
+                            })
+                            .children(self.player_sidebar_button(window, cx))
+                            .when(video, |row| row.child(self.fullscreen_button(fullscreen, cx))),
                     ),
             )
     }
@@ -729,32 +773,6 @@ impl DetailView {
         }
     }
 
-    pub(super) fn hud_target(
-        &self,
-        id: &'static str,
-        glyph: &'static str,
-        label: impl Into<SharedString>,
-        shortcut: Option<Shortcut>,
-        cx: &Context<Self>,
-    ) -> (Control, Button) {
-        let label = label.into();
-        let hint = shortcut.and_then(|action| self.shortcut_hints.get(action));
-        let face = if hint.is_some() {
-            Face::Slot
-        } else {
-            Face::Glyph(glyph)
-        };
-        let target = vod::text_button(id, "", cx)
-            .w(rem(vod::CONTROL_SIZE))
-            .px_0()
-            .when_some(hint, |button, key| button.child(ui_kit::ui::keycaps::hint_cap(key, 1., cx)))
-            .accessibility_label(label.clone());
-        (
-            Control::new(face, vod::CONTROL_SIZE),
-            self.control_tooltip(target, label, shortcut, cx),
-        )
-    }
-
     pub(super) fn control_icon(
         &self,
         id: &'static str,
@@ -764,24 +782,14 @@ impl DetailView {
         cx: &Context<Self>,
     ) -> Button {
         let label = label.into();
-        let target = vod::hinted_icon_control(
+        vod::hinted_icon_control(
             id,
             icon,
             label.clone(),
             shortcut.and_then(|action| self.shortcut_hints.get(action)),
             cx,
-        );
-        self.control_tooltip(target, label, shortcut, cx)
-    }
-
-    fn control_tooltip(
-        &self,
-        target: Button,
-        label: SharedString,
-        shortcut: Option<Shortcut>,
-        cx: &Context<Self>,
-    ) -> Button {
-        target.when(self.control_menu.active().is_none(), |button| {
+        )
+        .when(self.control_menu.active().is_none(), |button| {
             if let Some(key) = shortcut.and_then(|shortcut| self.shortcut_label(shortcut, cx)) {
                 button.tooltip(format!("{label}  [{key}]"))
             } else {
@@ -926,40 +934,22 @@ impl DetailView {
         )
     }
 
-    fn volume_menu(&self, width: f32, cx: &Context<Self>) -> (Control, impl IntoElement) {
-        let mut face = Control::new(Face::Slot, vod::CONTROL_SIZE);
+    fn volume_menu(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
         let (trigger, content) = self.volume_controls(
             VolumeMenu {
                 open: self.control_menu.active() == Some(ControlPanel::Volume),
                 palette: self.palette.player(),
             },
-            |id, icon, label| {
-                let (control, target) = self.hud_target(
-                    id,
-                    if icon == "sound-off" {
-                        icons::MUTE
-                    } else {
-                        icons::SOUND
-                    },
-                    label,
-                    Some(Shortcut::Mute),
-                    cx,
-                );
-                face = control;
-                target
-            },
+            |id, icon, label| self.control_icon(id, icon, label, Some(Shortcut::Mute), cx),
             cx,
         );
-        (
-            face,
-            self.control_popover(
-                "player-volume",
-                ControlPanel::Volume,
-                trigger,
-                width.min(MENU_WIDTH * cx.global::<CurrentSettings>().0.scale()),
-                content,
-                cx,
-            ),
+        self.control_popover(
+            "player-volume",
+            ControlPanel::Volume,
+            trigger,
+            width.min(MENU_WIDTH * cx.global::<CurrentSettings>().0.scale()),
+            content,
+            cx,
         )
     }
 

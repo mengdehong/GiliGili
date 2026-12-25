@@ -3,10 +3,10 @@ use app_core::streams::{
     VideoQualityPreference,
 };
 use gpui_kit::{
-    App, ClickEvent, Context, Div, Task, Window,
+    App, ClickEvent, Context, Div, Stateful, Task, Window,
     assets::IconName,
     component::{
-        Sizable,
+        Disableable, Sizable,
         button::{Button, ButtonVariants},
     },
     div,
@@ -19,16 +19,21 @@ use crate::{
     preferences::media::{EnhancementPrefs, EnhancementTier, MediaPrefs, StreamPrefs},
 };
 use media_core::playback::{
-    Buffer, HardwareDecode, HdrOutput,
+    Buffer, HardwareDecode, HdrOutput, Volume,
     interpolation::{ComponentAction, Components, Engine, Quality},
 };
 
 use crate::ui::{
     quality::ENHANCEMENT_TIERS,
-    settings::{SECTION_GAP, section},
+    settings::{SECTION_GAP, SettingRow, hint, section},
 };
 
-use super::{Card, watching::WatchRows, Form, Row, Control};
+use super::{
+    Card, choice,
+    controls::step_control,
+    watching::{WatchRows, Row},
+    segmented,
+};
 
 pub(super) const ENGINE: &str = "编码、解码与缓冲";
 const INTERPOLATION: &str = "实时插帧（实验性）";
@@ -163,162 +168,125 @@ pub(super) fn matches_quality(title: &str, query: &str) -> bool {
 }
 
 impl SettingsView {
+    pub(super) fn volume_limit_row(&self, cx: &Context<Self>) -> Row {
+        (
+            Card::PlaybackBehavior,
+            "最高音量",
+            "",
+            Self::stepper(
+                "volume-limit",
+                "最高音量",
+                |settings| &mut settings.media.volume.limit,
+                self.settings.media.volume.limit,
+                Volume::LIMIT_RANGE,
+                "%",
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
     pub(super) fn quality_rows(&self, rows: &mut WatchRows, cx: &Context<Self>) {
         let prefs = &self.settings.media;
         let card = Card::PlaybackQuality;
-        let stream = &prefs.stream;
-        let mut form = crate::Form::default();
-        if rows.matches(card, VIDEO_QUALITY) {
-            form.picker(
-                VIDEO_QUALITY,
-                "",
-                std::iter::once(VideoQualityPreference::Automatic)
-                    .chain(VideoQuality::ALL.iter().copied().map(VideoQualityPreference::Fixed))
-                    .map(|v| (v, v.label())),
-                (stream.video_quality, stream.video_quality.label()),
-                cx,
-                |view, value, window, cx| {
-                    view.edit_settings(window, cx, |s| s.media.stream.video_quality = value)
-                },
-            );
-        }
-        if rows.matches(card, LIVE_QUALITY) {
-            form.picker(
-                LIVE_QUALITY,
-                "",
-                std::iter::once(LiveQualityPreference::Automatic)
-                    .chain(LiveQuality::ALL.iter().copied().map(LiveQualityPreference::Fixed))
-                    .map(|v| (v, v.label())),
-                (stream.live, stream.live.label()),
-                cx,
-                |view, value, window, cx| {
-                    view.edit_settings(window, cx, |s| s.media.stream.live = value)
-                },
-            );
-        }
-        if rows.matches(card, AUDIO_QUALITY) {
-            form.picker(
-                AUDIO_QUALITY,
-                "",
-                std::iter::once(AudioQualityPreference::Automatic)
-                    .chain(
-                        AudioQuality::ALL
-                            .iter()
-                            .map(|q| AudioQualityPreference::Fixed(q.code())),
-                    )
-                    .map(|v| (v, v.label())),
-                (stream.audio, stream.audio.label()),
-                cx,
-                |view, value, window, cx| {
-                    view.edit_settings(window, cx, |s| s.media.stream.audio = value)
-                },
-            );
-        }
+        rows.extend(stream_rows(&prefs.stream, cx), cx);
         if rows.matches(card, ENGINE) {
-            form.entry(crate::SettingsDetail::Engine, engine_summary(prefs), cx);
+            let entry =
+                crate::SettingsDetail::Engine.entry(hint(engine_summary(prefs), cx).truncate(), cx);
+            rows.push(card, div().id("playback-engine").child(entry));
         }
-        rows.form(card, "quality", form);
     }
 
     pub(super) fn enhancement_rows(&self, rows: &mut WatchRows, cx: &Context<Self>) {
-        let card = Card::Enhancement;
-        let mut form = crate::Form::default();
         let [performance, quality] = ENHANCEMENT_TIERS.map(|(tier, label)| (Some(tier), label));
         let mut scene =
-            |title, help, field: fn(&mut EnhancementPrefs) -> &mut Option<EnhancementTier>| {
-                if rows.matches(card, title) {
-                    let mut prefs = self.settings.media.enhancement;
-                    form.choice(
+            |id, title, help, field: fn(&mut EnhancementPrefs) -> &mut Option<EnhancementTier>| {
+                let mut prefs = self.settings.media.enhancement;
+                rows.add(
+                    (
+                        Card::Enhancement,
                         title,
                         help,
-                        [(None, "原画"), performance, quality],
-                        *field(&mut prefs),
-                        cx,
-                        move |view, tier, window, cx| {
-                            view.edit_settings(window, cx, |s| *field(&mut s.media.enhancement) = tier)
-                        },
-                    );
-                }
+                        segmented(
+                            id,
+                            [(None, "原画"), performance, quality],
+                            *field(&mut prefs),
+                            move |view, tier, window, cx| {
+                                view.edit_settings(window, cx, |settings| {
+                                    *field(&mut settings.media.enhancement) = tier;
+                                })
+                            },
+                            cx,
+                        )
+                        .into_any_element(),
+                    ),
+                    cx,
+                );
             };
-        scene("番剧", "适用于番剧和国创。", |p| &mut p.anime);
+        scene("anime-super-resolution", "番剧", "适用于番剧和国创。", |p| {
+            &mut p.anime
+        });
         scene(
+            "general-super-resolution",
             "通用",
             "适用于其他视频和直播。质量档更适合放大录屏中的小字，显卡负载较高。",
             |p| &mut p.general,
         );
-        if rows.matches(card, "HDR 输出") {
-            let help = "自动仅对 HDR 片源启用。选择 SDR 转 HDR 也会增强普通视频的高光。显示设备或系统不支持时使用 SDR。";
-            form.choice(
-                "HDR 输出",
-                help,
-                [
-                    (HdrOutput::Off, "关闭"),
-                    (HdrOutput::Auto, "自动"),
-                    (HdrOutput::Expand, "SDR 转 HDR"),
-                ],
+        rows.add((
+            Card::Enhancement,
+            "HDR 输出",
+            "自动仅对 HDR 片源启用。选择 SDR 转 HDR 也会增强普通视频的高光。显示设备或系统不支持时使用 SDR。",
+            segmented(
+                "hdr-output",
+                [(HdrOutput::Off, "关闭"), (HdrOutput::Auto, "自动"), (HdrOutput::Expand, "SDR 转 HDR")],
                 self.settings.media.hdr,
+                |view, value, window, cx| view.edit_settings(window, cx, |settings| settings.media.hdr = value),
                 cx,
-                |view, value, window, cx| view.edit_settings(window, cx, |s| s.media.hdr = value),
-            );
-        }
-        rows.form(card, "enhancement", form);
+            ).into_any_element(),
+        ), cx);
         self.interpolation_rows(rows, cx);
     }
 
     pub(super) fn engine_controls(&self, cx: &Context<Self>) -> Div {
         let prefs = &self.settings.media;
-        let mut decoding = Form::default();
-        let codec = prefs.stream.codecs.first().copied().unwrap_or_default();
-        let mut row = Row::new(
-            CODEC,
-            Control::Choice {
-                labels: CODEC_CHOICES.map(|v| codec_choice(v).1.to_owned()).to_vec(),
-                selected: CODEC_CHOICES.iter().position(|v| *v == codec),
-            },
-        );
-        row.subtitle = Some(codec_help(&prefs.stream));
-        decoding.bind(row, cx, |view, index, window, cx| {
-            if let Some(value) = CODEC_CHOICES.get(index) {
-                view.edit_settings(window, cx, |s| {
-                    s.media.stream.codecs = value.preference_order().to_vec()
+        let codec = segmented(
+            "preferred-codec",
+            CODEC_CHOICES.map(codec_choice),
+            prefs.stream.codecs.first().copied().unwrap_or_default(),
+            |view, value, window, cx| {
+                view.edit_settings(window, cx, |settings| {
+                    settings.media.stream.codecs = value.preference_order().to_vec();
                 });
-            }
-        });
-        decoding.choice(
-            HARDWARE,
-            "自动模式会尝试用显卡解码。出现绿屏或花屏时，可切换到兼容模式，仍有问题再关闭硬件解码。",
+            },
+            cx,
+        );
+        let hardware = segmented(
+            "hardware-decode",
             HardwareDecode::ALL.map(|mode| (mode, mode.label())),
             prefs.hardware,
+            |view, value, window, cx| {
+                view.edit_settings(window, cx, |settings| settings.media.hardware = value)
+            },
             cx,
-            |view, value, window, cx| view.edit_settings(window, cx, |s| s.media.hardware = value),
         );
-        let mut buffers = crate::Form::default();
-        let mut add =
-            |labels: BufferLabels, buffer: Buffer, access: fn(&mut MediaPrefs) -> &mut Buffer| {
-                buffers.step(
-                    labels.size,
-                    buffer.mib,
-                    Buffer::MIB_RANGE,
-                    format!("{} MiB", buffer.mib),
-                    cx,
-                    move |view, value, window, cx| {
-                        view.edit_settings(window, cx, |s| access(&mut s.media).mib = value)
-                    },
-                );
-                buffers.help(labels.help);
-                buffers.step(
-                    labels.duration,
-                    buffer.seconds,
-                    Buffer::SECONDS_RANGE,
-                    format!("{} 秒", buffer.seconds),
-                    cx,
-                    move |view, value, window, cx| {
-                        view.edit_settings(window, cx, |s| access(&mut s.media).seconds = value)
-                    },
-                );
-            };
-        add(VOD_BUFFER, prefs.vod_buffer, |p| &mut p.vod_buffer);
-        add(LIVE_BUFFER, prefs.live_buffer, |p| &mut p.live_buffer);
+        let decoding = [
+            SettingRow::new(CODEC, codec).help(codec_help(&prefs.stream)),
+            SettingRow::new(HARDWARE, hardware).help(
+                "自动模式会尝试用显卡解码。出现绿屏或花屏时，可切换到兼容模式，仍有问题再关闭硬件解码。",
+            ),
+        ];
+        let buffers = [
+            SettingRow::new(
+                VOD_BUFFER.title,
+                buffer_control(VOD_BUFFER, prefs.vod_buffer, |prefs| &mut prefs.vod_buffer, cx),
+            )
+            .help(VOD_BUFFER.help),
+            SettingRow::new(
+                LIVE_BUFFER.title,
+                buffer_control(LIVE_BUFFER, prefs.live_buffer, |prefs| &mut prefs.live_buffer, cx),
+            )
+            .help(LIVE_BUFFER.help),
+        ];
         let reset = buffer_reset(
             prefs,
             cx.listener(|view, _, window, cx| {
@@ -329,11 +297,11 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(SECTION_GAP)
-            .child(decoding.render("decoder", Some(DECODING), None, self.narrow()))
+            .child(section(DECODING, None, decoding.map(|row| row.render(cx)), cx))
             .child(section(
                 BUFFERING,
                 Some(reset.into_any_element()),
-                [buffers.render("buffers", None, None, self.narrow())],
+                buffers.map(|row| row.render(cx)),
                 cx,
             ))
     }
@@ -356,6 +324,131 @@ fn buffer_reset(
                 .on_click(reset),
         )
     })
+}
+
+fn buffer_control(
+    labels: BufferLabels,
+    buffer: Buffer,
+    access: fn(&mut MediaPrefs) -> &mut Buffer,
+    cx: &Context<SettingsView>,
+) -> Stateful<Div> {
+    let field = |label, control| {
+        div()
+            .max_w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(div().text_sm().child(label))
+            .child(control)
+    };
+    div()
+        .id(labels.title)
+        .min_w_0()
+        .max_w_full()
+        .flex()
+        .flex_wrap()
+        .justify_end()
+        .gap_2()
+        .child(field(
+            "大小",
+            step_control(
+                "size",
+                labels.size,
+                buffer.mib,
+                Buffer::MIB_RANGE,
+                format!("{} MiB", buffer.mib),
+                move |view, value, window, cx| {
+                    view.edit_settings(window, cx, |settings| access(&mut settings.media).mib = value)
+                },
+                cx,
+            ),
+        ))
+        .child(field(
+            "时长",
+            step_control(
+                "duration",
+                labels.duration,
+                buffer.seconds,
+                Buffer::SECONDS_RANGE,
+                format!("{} 秒", buffer.seconds),
+                move |view, value, window, cx| {
+                    view.edit_settings(window, cx, |settings| {
+                        access(&mut settings.media).seconds = value
+                    })
+                },
+                cx,
+            ),
+        ))
+}
+
+fn stream_rows(stream: &StreamPrefs, cx: &Context<SettingsView>) -> [Row; 3] {
+    [
+        (
+            Card::PlaybackQuality,
+            VIDEO_QUALITY,
+            "",
+            choice(
+                "video-quality",
+                VIDEO_QUALITY,
+                std::iter::once(VideoQualityPreference::Automatic)
+                    .chain(VideoQuality::ALL.iter().copied().map(VideoQualityPreference::Fixed))
+                    .map(|value| (value, value.label())),
+                (stream.video_quality, stream.video_quality.label()),
+                |view, value, window, cx| {
+                    view.edit_settings(window, cx, |settings| {
+                        settings.media.stream.video_quality = value;
+                    })
+                },
+                cx,
+            )
+            .into_any_element(),
+        ),
+        (
+            Card::PlaybackQuality,
+            LIVE_QUALITY,
+            "",
+            choice(
+                "live-quality",
+                LIVE_QUALITY,
+                std::iter::once(LiveQualityPreference::Automatic)
+                    .chain(LiveQuality::ALL.iter().copied().map(LiveQualityPreference::Fixed))
+                    .map(|value| (value, value.label())),
+                (stream.live, stream.live.label()),
+                |view, value, window, cx| {
+                    view.edit_settings(window, cx, |settings| {
+                        settings.media.stream.live = value;
+                    })
+                },
+                cx,
+            )
+            .into_any_element(),
+        ),
+        (
+            Card::PlaybackQuality,
+            AUDIO_QUALITY,
+            "",
+            choice(
+                "audio-quality",
+                AUDIO_QUALITY,
+                std::iter::once(AudioQualityPreference::Automatic)
+                    .chain(
+                        AudioQuality::ALL
+                            .iter()
+                            .map(|quality| AudioQualityPreference::Fixed(quality.code())),
+                    )
+                    .map(|value| (value, value.label())),
+                (stream.audio, stream.audio.label()),
+                |view, value, window, cx| {
+                    view.edit_settings(window, cx, |settings| {
+                        settings.media.stream.audio = value;
+                    })
+                },
+                cx,
+            )
+            .into_any_element(),
+        ),
+    ]
 }
 
 #[derive(Default)]
@@ -411,123 +504,137 @@ impl SettingsView {
         } else {
             "需要 Vulkan 显卡和 RIFE 组件。仅用于正常倍速、1080p 及以下的 15–30 fps SDR 点播视频。"
         };
-        let mut form = crate::Form::default();
-        let show = |title| rows.matches(Card::Enhancement, title);
-        if show(INTERPOLATION) {
-            let mut row = crate::Row::new(INTERPOLATION, crate::Control::Toggle(prefs.enabled));
-            row.help = help;
-            row.enabled = ready || prefs.enabled;
-            form.bind(row, cx, |view, i, window, cx| {
-                view.edit_settings(window, cx, |s| s.media.interpolation.enabled = i != 0)
-            });
-        }
+        let switch = self
+            .settings_toggle(
+                "interpolation",
+                INTERPOLATION,
+                prefs.enabled,
+                |s| &mut s.media.interpolation.enabled,
+                cx,
+            )
+            .disabled(!ready && !prefs.enabled);
+        rows.add((Card::Enhancement, INTERPOLATION, help, switch.into_any_element()), cx);
         if prefs.enabled || ready && !rows.query.is_empty() {
-            if show(INTERPOLATION_ENGINE) {
-                let engines = [(Engine::Auto, "自动"), (available, available.label())];
-                let label = engines
-                    .iter()
-                    .find(|(engine, _)| *engine == prefs.engine)
-                    .map_or("当前平台不支持", |(_, label)| *label);
-                form.picker(
+            let engines = [(Engine::Auto, "自动"), (available, available.label())];
+            rows.add(
+                (
+                    Card::Enhancement,
                     INTERPOLATION_ENGINE,
                     "仅提供 2× 插帧，保留原始帧。设备或片源不支持时使用原画。",
-                    engines,
-                    (prefs.engine, label),
-                    cx,
-                    |view, value, window, cx| {
-                        view.edit_settings(window, cx, |s| s.media.interpolation.engine = value)
-                    },
-                );
-            }
-            if show(INTERPOLATION_QUALITY) {
-                let help = if cfg!(target_os = "macos") {
-                    "画质模式最高按 720p 推理，性能模式最高按 960×544 推理。负载过高时自动降级或暂停插帧。"
-                } else {
-                    "画质、均衡、性能分别以原宽高、1/2 和 1/4 宽高计算光流，均按原尺寸合成。"
-                };
-                form.choice(
-                    INTERPOLATION_QUALITY,
-                    help,
+                    choice(
+                        "interpolation-engine",
+                        INTERPOLATION_ENGINE,
+                        engines,
+                        (prefs.engine, "当前平台不支持"),
+                        |view, engine, window, cx| {
+                            view.edit_settings(window, cx, |s| s.media.interpolation.engine = engine)
+                        },
+                        cx,
+                    )
+                    .dropdown(rems(15.))
+                    .into_any_element(),
+                ),
+                cx,
+            );
+            let help = if cfg!(target_os = "macos") {
+                "画质模式最高按 720p 推理，性能模式最高按 960×544 推理。负载过高时自动降级或暂停插帧。"
+            } else {
+                "画质、均衡、性能分别以原宽高、1/2 和 1/4 宽高计算光流，均按原尺寸合成。"
+            };
+            let change = |view: &mut Self, value, window: &mut Window, cx: &mut Context<Self>| {
+                view.edit_settings(window, cx, |s| s.media.interpolation.quality = value)
+            };
+            let quality = if cfg!(target_os = "macos") {
+                segmented(
+                    "interpolation-quality",
                     [
                         (Quality::Adaptive, "自动"),
                         (Quality::Performance, "性能"),
-                        #[cfg(not(target_os = "macos"))]
+                        (Quality::High, "画质"),
+                    ],
+                    prefs.quality,
+                    change,
+                    cx,
+                )
+            } else {
+                segmented(
+                    "interpolation-quality",
+                    [
+                        (Quality::Adaptive, "自动"),
+                        (Quality::Performance, "性能"),
                         (Quality::Balanced, "均衡"),
                         (Quality::High, "画质"),
                     ],
                     prefs.quality,
+                    change,
                     cx,
-                    |view, value, window, cx| {
-                        view.edit_settings(window, cx, |s| s.media.interpolation.quality = value)
-                    },
+                )
+            };
+            rows.add(
+                (Card::Enhancement, INTERPOLATION_QUALITY, help, quality.into_any_element()),
+                cx,
+            );
+        }
+        if !cfg!(target_os = "macos") {
+            let mut controls = crate::ui::settings::action_flow();
+            let button = |label: &'static str, action| {
+                Button::new(label)
+                    .small()
+                    .label(label)
+                    .on_click(cx.listener(move |view, _, _, cx| view.manage_interpolation(action, cx)))
+            };
+            if self.interpolation.task.is_some() {
+                controls = controls.child(hint("处理中…", cx));
+            } else {
+                if let Some(notice) = &self.interpolation.notice {
+                    controls = controls.child(hint(notice.clone(), cx));
+                }
+                if info.downloadable {
+                    controls = controls.child(button(
+                        if info.installed {
+                            "重新安装"
+                        } else if info.package_present {
+                            "更新组件"
+                        } else {
+                            "安装组件"
+                        },
+                        ComponentAction::Install,
+                    ));
+                } else {
+                    controls = controls.child(hint("此构建未提供签名组件", cx));
+                }
+                if info.package_present {
+                    controls = controls.child(button("卸载", ComponentAction::Uninstall));
+                }
+                controls = controls.child(button("清理缓存", ComponentAction::ClearCache));
+            }
+            let help =
+                "按需下载 ncnn 和 RIFE 4.6，更新应用后可能需要重新安装。清理缓存会保留正在使用的文件。";
+            rows.add((Card::Enhancement, COMPONENTS, help, controls.into_any_element()), cx);
+            if info.lossless_scaling {
+                let action = if cfg!(windows) {
+                    Button::new("open-lossless-scaling")
+                        .small()
+                        .label("在 Steam 中启动")
+                        .on_click(|_, _, cx| cx.open_url("steam://run/993090"))
+                        .into_any_element()
+                } else if info.lsfg_settings {
+                    button("打开 lsfg-vk 设置", ComponentAction::ConfigureLosslessScaling)
+                        .into_any_element()
+                } else {
+                    hint("已检测到模型，缺少 lsfg-vk 设置工具", cx).into_any_element()
+                };
+                rows.add(
+                    (
+                        Card::Enhancement,
+                        LOSSLESS,
+                        "外部应用独立控制整窗插帧，可能影响弹幕和界面。使用前请关闭客户端插帧。",
+                        action,
+                    ),
+                    cx,
                 );
             }
         }
-        if !cfg!(target_os = "macos") && show(COMPONENTS) {
-            let busy = self.interpolation.task.is_some();
-            let mut choices = Vec::new();
-            if info.downloadable {
-                let label = if info.installed {
-                    "重新安装"
-                } else if info.package_present {
-                    "更新组件"
-                } else {
-                    "安装组件"
-                };
-                choices.push((label, ComponentAction::Install));
-            }
-            if info.package_present {
-                choices.push(("卸载", ComponentAction::Uninstall));
-            }
-            choices.push(("清理缓存", ComponentAction::ClearCache));
-            let control = if busy {
-                Control::Value("处理中…".into())
-            } else {
-                Control::Actions(choices.iter().map(|(label, _)| *label).collect())
-            };
-            let mut row = Row::new(COMPONENTS, control);
-            row.help =
-                "按需下载 ncnn 和 RIFE 4.6，更新应用后可能需要重新安装。清理缓存会保留正在使用的文件。";
-            if !busy {
-                let status = self
-                    .interpolation
-                    .notice
-                    .as_deref()
-                    .into_iter()
-                    .chain((!info.downloadable).then_some("此构建未提供签名组件"))
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                if !status.is_empty()
-                    && let Control::Actions(actions) = row.control
-                {
-                    row.control = Control::AnnotatedActions(status, actions);
-                }
-            }
-            form.bind(row, cx, move |view, i, _, cx| {
-                if let Some(&(_, action)) = choices.get(i) {
-                    view.manage_interpolation(action, cx);
-                }
-            });
-        }
-        if !cfg!(target_os = "macos") && info.lossless_scaling && show(LOSSLESS) {
-            let control = if cfg!(windows) {
-                Control::Actions(vec!["在 Steam 中启动"])
-            } else if info.lsfg_settings {
-                Control::Actions(vec!["打开 lsfg-vk 设置"])
-            } else {
-                Control::Value("已检测到模型，缺少 lsfg-vk 设置工具".into())
-            };
-            let mut row = Row::new(LOSSLESS, control);
-            row.help = "外部应用独立控制整窗插帧，可能影响弹幕和界面。使用前请关闭客户端插帧。";
-            form.bind(row, cx, |view, _, _, cx| {
-                if cfg!(windows) {
-                    cx.open_url("steam://run/993090");
-                } else {
-                    view.manage_interpolation(ComponentAction::ConfigureLosslessScaling, cx);
-                }
-            });
-        }
-        rows.form(Card::Enhancement, "interpolation", form);
     }
 }
 
@@ -563,7 +670,6 @@ mod tests {
 
 #[cfg(all(test, debug_assertions))]
 mod interaction_tests {
-    use crate::ui::settings::SettingRow;
     use super::*;
     use gpui_kit::{Modifiers, TestAppContext, TestDispatcher, component::Root, px};
 

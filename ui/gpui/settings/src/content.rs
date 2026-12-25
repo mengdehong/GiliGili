@@ -1,8 +1,10 @@
-use gpui_kit::{Context, Div, div, prelude::*};
+use gpui_kit::{AnyElement, Context, Div, Stateful, div, prelude::*, rems};
 use crate::{
-    Card, SettingsView, SettingsDetail, SettingsEvent, Settings, FeedSettings, dynamics,
+    Card, SettingsView, SettingsDetail, SettingsEvent, Settings, FeedSettings, choice, dynamics,
+    controls::{toggle_chip, toggle_group},
     ui::{
-        settings::{section, SECTION_GAP},
+        Palette,
+        settings::{Entry, detail_entry, section, SECTION_GAP, SettingRow, RowLayout, hint},
     },
 };
 
@@ -138,191 +140,246 @@ pub(super) fn matches(card: Card, title: &str, query: &str) -> bool {
 }
 
 impl SettingsView {
-    pub(super) fn comment_choices(
-        &self,
-        matches: impl Fn(Card, &str) -> bool,
-        cx: &Context<Self>,
-    ) -> crate::Form {
+    pub(super) fn comment_choices(&self, palette: Palette, cx: &Context<Self>) -> [Div; 2] {
         let prefs = &self.settings.comments;
-        let mut form = crate::Form::default();
-        let mut add = |title, items: Vec<(&'static str, bool, crate::ToggleField)>| {
-            if matches(Card::Comments, title) {
-                let checks = items.iter().map(|&(name, on, _)| (name, on)).collect();
-                form.bind(
-                    crate::Row::new(title, crate::Control::Checks(checks)),
-                    cx,
-                    move |view, index, window, cx| {
-                        if let Some(&(_, _, field)) = items.get(index) {
-                            view.edit_settings(window, cx, |s| {
-                                let v = field(s);
-                                *v = !*v;
-                            });
-                        }
-                    },
-                );
-            }
+        let chip = |title: &'static str, label, enabled: bool, field: fn(&mut Settings) -> &mut bool| {
+            toggle_chip(title, label, title, enabled, palette)
+                .w(rems(label.chars().count() as f32 + 3.))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.edit_settings(window, cx, |s| *field(s) = !enabled)
+                }))
         };
-        add(
-            DISPLAY,
-            vec![
-                ("视频", prefs.show_video, |s| &mut s.comments.show_video),
-                ("番剧", prefs.show_bangumi, |s| &mut s.comments.show_bangumi),
-            ],
-        );
-        add(
-            INFO,
-            vec![
-                ("IP 属地", prefs.show_ip_location, |s| &mut s.comments.show_ip_location),
-                ("大会员", prefs.show_vip, |s| &mut s.comments.show_vip),
-                ("用户等级", prefs.show_level, |s| &mut s.comments.show_level),
-                ("UP 主点赞", prefs.show_author_liked, |s| &mut s.comments.show_author_liked),
-            ],
-        );
-        if matches(Card::Comments, FOLD) {
-            form.pickers(
-                FOLD,
-                "",
-                [("长评论", prefs.fold_lines), ("回复", prefs.fold_depth)],
-                |i| {
-                    let unit = if i == 0 { "行" } else { "层" };
-                    (0..=30)
-                        .map(|n| {
-                            (
-                                n,
-                                if n == 0 {
-                                    "不折叠".into()
-                                } else {
-                                    format!("{n} {unit}")
-                                },
-                            )
-                        })
-                        .collect()
-                },
-                cx,
-                |view, i, next, window, cx| {
-                    view.edit_settings(window, cx, |s| {
-                        if i == 0 {
-                            s.comments.fold_lines = next
-                        } else {
-                            s.comments.fold_depth = next
-                        }
-                    })
-                },
-            );
-        }
-        form
+        let sections = toggle_group()
+            .child(chip("显示视频评论区", "视频", prefs.show_video, |s| {
+                &mut s.comments.show_video
+            }))
+            .child(chip("显示番剧评论区", "番剧", prefs.show_bangumi, |s| {
+                &mut s.comments.show_bangumi
+            }));
+        let info = toggle_group()
+            .child(chip("显示评论 IP 属地", "IP 属地", prefs.show_ip_location, |s| {
+                &mut s.comments.show_ip_location
+            }))
+            .child(chip("显示大会员", "大会员", prefs.show_vip, |s| {
+                &mut s.comments.show_vip
+            }))
+            .child(chip("显示用户等级", "用户等级", prefs.show_level, |s| {
+                &mut s.comments.show_level
+            }))
+            .child(chip("显示 UP 主点赞", "UP 主点赞", prefs.show_author_liked, |s| {
+                &mut s.comments.show_author_liked
+            }));
+        [sections, info]
+    }
+
+    pub(super) fn comment_folding(&self, cx: &Context<Self>) -> Div {
+        let picker = |label: &'static str,
+                      unit: &'static str,
+                      current,
+                      field: fn(&mut Settings) -> &mut u16| {
+            let value = |n| {
+                if n == 0 {
+                    "不折叠".into()
+                } else {
+                    format!("{n} {unit}")
+                }
+            };
+            div().flex().items_center().gap_2().child(hint(label, cx)).child(
+                choice(
+                    label,
+                    label,
+                    (0..=30).map(|n| (n, value(n))),
+                    (current, value(current)),
+                    move |view, next, window, cx| view.edit_settings(window, cx, |s| *field(s) = next),
+                    cx,
+                )
+                .dropdown(rems(6.)),
+            )
+        };
+        toggle_group()
+            .gap_3()
+            .child(picker("长评论", "行", self.settings.comments.fold_lines, |s| {
+                &mut s.comments.fold_lines
+            }))
+            .child(picker("回复", "层", self.settings.comments.fold_depth, |s| {
+                &mut s.comments.fold_depth
+            }))
     }
 
     pub(super) fn filter_entries(
         &self,
         matches: impl Fn(Card, &str) -> bool,
         cx: &Context<Self>,
-    ) -> crate::Form {
-        let mut entries = crate::Form::default();
+    ) -> Vec<(Card, Stateful<Div>)> {
+        let mut entries = Vec::new();
         if matches(Card::Filters, USERS) {
-            entries.bind(
-                crate::Row::new(USERS, crate::Control::entry(self.search_settings.blacklist_summary())),
-                cx,
-                |_, _, _, cx| cx.emit(SettingsEvent::OpenBlacklist),
-            );
+            let summary = hint(self.search_settings.blacklist_summary(), cx).truncate();
+            let entry = detail_entry(USERS, summary, Entry::Page)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenBlacklist)));
+            entries.push((Card::Filters, div().id(USERS).child(entry)));
         }
         for filter in [Filter::Video, Filter::Comments, Filter::Dynamics] {
             let title = filter.title();
-            if matches(Card::Filters, title) {
-                let (value, tooltip) = filter.summary(&self.settings);
-                entries.bind(
-                    crate::Row::new(title, crate::Control::Entry { value, tooltip, warning: false }),
-                    cx,
-                    move |_, _, _, cx| {
-                        cx.emit(SettingsEvent::OpenDetail(SettingsDetail::Filter(filter)))
-                    },
-                );
+            if !matches(Card::Filters, title) {
+                continue;
             }
+            let (summary, tooltip) = filter.summary(&self.settings);
+            let entry = SettingsDetail::Filter(filter)
+                .entry(hint(summary, cx).truncate(), cx)
+                .when_some(tooltip, |entry, text| entry.tooltip(text));
+            entries.push((Card::Filters, div().id(title).child(entry)));
         }
         entries
     }
 
-    pub(super) fn filter_controls(&self, filter: Filter, cx: &Context<Self>) -> Div {
-        let prefs = &self.settings;
-        let mut form = crate::Form::default();
+    pub(super) fn filter_controls(&self, filter: Filter, palette: Palette, cx: &Context<Self>) -> Div {
+        let settings = &self.settings;
+        let render = |title: &'static str, description: &'static str, control: AnyElement, layout| {
+            SettingRow::new(title, control)
+                .layout(layout)
+                .help(description)
+                .render(cx)
+        };
+        let row = |t, d, c| render(t, d, c, RowLayout::Inline);
+        let group = |t, d, c| render(t, d, c, RowLayout::Editor);
         match filter {
-            Filter::Video => {
-                let mut exempt = crate::Row::new(
-                    "已关注 UP 主豁免",
-                    crate::Control::Toggle(prefs.feed.filters.exempt_followed),
-                );
-                exempt.help = "仅对首页推荐生效，已关注 UP 主的视频不受过滤规则限制。";
-                form.bind(exempt, cx, |view, i, window, cx| {
-                    view.edit_settings(window, cx, |s| s.feed.filters.exempt_followed = i != 0)
-                });
-                let mut related = crate::Row::new(
-                    "同时过滤详情页相关视频",
-                    crate::Control::Toggle(prefs.feed.filters.apply_to_related),
-                );
-                related.help = "默认过滤推荐、热门与分区";
-                form.bind(related, cx, |view, i, window, cx| {
-                    view.edit_settings(window, cx, |s| s.feed.filters.apply_to_related = i != 0)
-                });
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(SECTION_GAP)
-                    .child(form.render("video-filter", Some("过滤策略"), None, false))
-                    .child(section("过滤规则", None, self.feed_filter_rows(cx), cx))
-            }
-            Filter::Comments => {
-                let comments = &prefs.comments;
-                form.toggle(
-                    "屏蔽带货评论",
-                    comments.hide_commercial,
-                    |s| &mut s.comments.hide_commercial,
-                    cx,
-                );
-                form.toggle(
-                    "屏蔽复制视频简介的评论",
-                    comments.hide_description,
-                    |s| &mut s.comments.hide_description,
-                    cx,
-                );
-                let count = comments.mention_limit;
-                form.step(
-                    "评论 @ 人数过滤",
-                    count,
-                    (0, 30, 1),
-                    format!("{count} 人"),
-                    cx,
-                    |view, n, window, cx| {
-                        view.edit_settings(window, cx, |s| s.comments.mention_limit = n)
-                    },
-                );
-                form.help("隐藏达到设置人数的评论，0 表示关闭");
-                form.toggle(
-                    "屏蔽只包含 @ 用户的评论",
-                    comments.hide_mentions_only,
-                    |s| &mut s.comments.hide_mentions_only,
-                    cx,
-                );
-                section(
-                    "评论过滤规则",
+            Filter::Video => div()
+                .flex()
+                .flex_col()
+                .gap(SECTION_GAP)
+                .child(section(
+                    "过滤策略",
                     None,
                     [
-                        self.comment_keywords
-                            .render("评论关键词过滤", "", &comments.keywords, cx),
-                        form.render("comment-filter", None, None, false),
+                        row(
+                            "已关注 UP 主豁免",
+                            "仅对首页推荐生效，已关注 UP 主的视频不受过滤规则限制。",
+                            self.settings_toggle(
+                                "followed-filter-exempt",
+                                "已关注 UP 主豁免",
+                                settings.feed.filters.exempt_followed,
+                                |settings| &mut settings.feed.filters.exempt_followed,
+                                cx,
+                            )
+                            .into_any_element(),
+                        ),
+                        row(
+                            "同时过滤详情页相关视频",
+                            "默认过滤推荐、热门与分区",
+                            self.settings_toggle(
+                                "filter-related",
+                                "同时过滤详情页相关视频",
+                                settings.feed.filters.apply_to_related,
+                                |settings| &mut settings.feed.filters.apply_to_related,
+                                cx,
+                            )
+                            .into_any_element(),
+                        ),
                     ],
                     cx,
-                )
-            }
+                ))
+                .child(section("过滤规则", None, self.feed_filter_rows(cx), cx)),
+            Filter::Comments => section(
+                "评论过滤规则",
+                None,
+                [
+                    group(
+                        "评论关键词过滤",
+                        "",
+                        self.comment_keywords
+                            .render(
+                                "comment-keywords",
+                                &settings.comments.keywords,
+                                self.content_scale(),
+                                cx,
+                            )
+                            .into_any_element(),
+                    ),
+                    row(
+                        "屏蔽带货评论",
+                        "",
+                        self.settings_toggle(
+                            "hide-commercial-comments",
+                            "屏蔽带货评论",
+                            settings.comments.hide_commercial,
+                            |settings| &mut settings.comments.hide_commercial,
+                            cx,
+                        )
+                        .into_any_element(),
+                    ),
+                    row(
+                        "屏蔽复制视频简介的评论",
+                        "",
+                        self.settings_toggle(
+                            "hide-copied-description",
+                            "屏蔽复制视频简介的评论",
+                            settings.comments.hide_description,
+                            |settings| &mut settings.comments.hide_description,
+                            cx,
+                        )
+                        .into_any_element(),
+                    ),
+                    row(
+                        "评论 @ 人数过滤",
+                        "隐藏达到设置人数的评论，0 表示关闭",
+                        Self::stepper(
+                            "comment-mention-limit",
+                            "评论 @ 人数过滤",
+                            |settings| &mut settings.comments.mention_limit,
+                            settings.comments.mention_limit,
+                            (0, 30, 1),
+                            " 人",
+                            cx,
+                        )
+                        .into_any_element(),
+                    ),
+                    row(
+                        "屏蔽只包含 @ 用户的评论",
+                        "",
+                        self.settings_toggle(
+                            "hide-mention-only-comments",
+                            "屏蔽只包含 @ 用户的评论",
+                            settings.comments.hide_mentions_only,
+                            |settings| &mut settings.comments.hide_mentions_only,
+                            cx,
+                        )
+                        .into_any_element(),
+                    ),
+                ],
+                cx,
+            ),
             Filter::Dynamics => section(
                 "动态过滤规则",
                 None,
                 [
-                    self.dynamics_filters(cx).render("dynamic-filter", None, None, false),
-                    self.dynamic_keywords.render(
+                    row(
+                        dynamics::COMMERCIAL,
+                        dynamics::COMMERCIAL_HINT,
+                        self.settings_toggle(
+                            "hide-commercial-dynamics",
+                            dynamics::COMMERCIAL,
+                            settings.dynamics.filters.hide_commercial,
+                            |settings| &mut settings.dynamics.filters.hide_commercial,
+                            cx,
+                        )
+                        .into_any_element(),
+                    ),
+                    row(
+                        dynamics::ATTACHMENTS,
+                        dynamics::ATTACHMENTS_HINT,
+                        self.hidden_card_types(palette, cx).into_any_element(),
+                    ),
+                    group(
                         "动态关键词过滤",
                         "隐藏标题、正文或转发原文包含任一关键词的动态",
-                        &prefs.dynamics.filters.keywords,
-                        cx,
+                        self.dynamic_keywords
+                            .render(
+                                "dynamic-keywords",
+                                &settings.dynamics.filters.keywords,
+                                self.content_scale(),
+                                cx,
+                            )
+                            .into_any_element(),
                     ),
                 ],
                 cx,

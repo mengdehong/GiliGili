@@ -14,91 +14,7 @@ use gpui_kit::{
     px, rgb,
 };
 
-use super::{
-    Palette,
-    nsh_host::{self, Widget, Surface},
-};
-use ui_nsh_widgets::{nav_shell, icons};
-#[derive(PartialEq)]
-struct TabLabel(&'static str, bool, f32, Option<String>);
-impl Widget for TabLabel {
-    fn tracks_hover(&self) -> bool {
-        !self.1
-    }
-
-    fn render(&self) -> nsh_core::element::View {
-        let hover = nsh_host::hovered();
-        let selected = self.1;
-        nav_shell::tinted_tab_label(self.0, selected, self.2, self.3.clone(), move || {
-            let palette = nsh_host::desktop_palette();
-            nsh_core::color::rgb(if selected {
-                palette.chrome_accent()
-            } else if hover.get() {
-                palette.ink
-            } else {
-                palette.muted
-            })
-        })
-    }
-}
-
-#[derive(IntoElement, PartialEq)]
-struct Glyph(&'static str, f32);
-
-impl Widget for Glyph {
-    fn render(&self) -> nsh_core::element::View {
-        let glyph = self.0;
-        nav_shell::tinted_toolbar_glyph(glyph, self.1, move || {
-            let palette = nsh_host::desktop_palette();
-            nsh_core::color::rgb(match glyph {
-                icons::EYE => palette.muted,
-                icons::HIDDEN => palette.chrome_accent(),
-                _ => palette.ink,
-            })
-        })
-    }
-}
-
-impl gpui_kit::RenderOnce for Glyph {
-    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.1 *= super::scale(window);
-        div().size(px(self.1)).child(Surface {
-            id: "toolbar-glyph".into(),
-            model: self,
-            palette: super::settings::panel_palette(cx),
-            slots: vec![],
-        })
-    }
-}
-
-pub fn navigation_button(
-    id: impl Into<ElementId>,
-    icon: IconName,
-    label: &'static str,
-    size: f32,
-) -> Button {
-    let button = Button::new(id)
-        .ghost()
-        .with_size(Size::Size(px(size)))
-        .tooltip(label)
-        .accessibility_label(label);
-    let glyph = match icon {
-        IconName::Search => icons::SEARCH,
-        IconName::RefreshCw => icons::REFRESH,
-        IconName::Check => icons::DONE,
-        IconName::X => icons::CLOSE,
-        IconName::Settings => icons::SETTINGS,
-        IconName::Eye => icons::EYE,
-        IconName::EyeOff => icons::HIDDEN,
-        IconName::ChevronLeft => icons::BACK,
-        IconName::ChevronRight => icons::CHEVRON_RIGHT,
-        IconName::MessagesSquare => icons::CHAT,
-        IconName::PanelLeft => include_str!("../../../../../assets/icons/iconoir/layout-left.svg"),
-        IconName::LogIn => include_str!("../../../../../assets/icons/iconoir/log-in.svg"),
-        _ => return button.icon(Icon::new(icon).size(super::rem(size * 0.5))),
-    };
-    button.child(Glyph(glyph, size * 0.5))
-}
+use super::Palette;
 
 pub const TOOLBAR_BUTTON: f32 = ui_core::design::TOOLBAR_BUTTON;
 
@@ -107,6 +23,20 @@ pub fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'static str
         .ghost()
         .with_size(Size::Size(px(size)))
         .icon(Icon::new(icon).size(px(size * 0.5)))
+        .tooltip(label)
+        .accessibility_label(label)
+}
+
+pub fn navigation_button(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: &'static str,
+    size: f32,
+) -> Button {
+    Button::new(id)
+        .ghost()
+        .with_size(Size::Size(px(size)))
+        .icon(Icon::new(icon).size(super::rem(size * 0.5)))
         .tooltip(label)
         .accessibility_label(label)
 }
@@ -125,7 +55,6 @@ pub fn hinted_icon_button(
     icon: IconName,
     label: &'static str,
     hint: Option<gpui_kit::SharedString>,
-    _cx: &App,
 ) -> Button {
     match hint {
         Some(key) => Button::new(id)
@@ -240,7 +169,7 @@ impl ToolbarTab {
         ui_core::design::toolbar_tab_width(self.label)
     }
 
-    pub fn segment(self, scale: f32, palette: Palette, hint: Option<String>) -> Tab {
+    pub fn segment(self, scale: f32, palette: Palette) -> Tab {
         let width = self.width();
         let Self { label, selected, select } = self;
         let ring = rgb(palette.focus_ring()).into();
@@ -250,7 +179,15 @@ impl ToolbarTab {
             .rounded(px(ui_core::design::TAB_RADIUS * scale))
             .w(px(width * scale))
             .h(px(ui_core::design::TAB_HEIGHT * scale))
-            .styles(|styles| styles.selected(|tab| tab.bg(palette.selection_fill())))
+            .text_size(px(ui_core::design::TAB_FONT * scale))
+            .text_color(rgb(palette.muted))
+            .styles(|styles| {
+                styles.selected(|tab| {
+                    tab.bg(palette.selection_fill())
+                        .text_color(rgb(palette.chrome_accent()))
+                        .font_weight(palette.title_weight())
+                })
+            })
             .hover(move |tab| {
                 if selected {
                     tab
@@ -269,12 +206,7 @@ impl ToolbarTab {
                 }])
             })
             .whitespace_nowrap()
-            .child(div().w(px(width * scale)).child(Surface {
-                id: "tab-label".into(),
-                model: TabLabel(label, selected, scale, hint),
-                palette,
-                slots: vec![],
-            }))
+            .child(label)
             .on_click(move |event, window, cx| select(event, window, cx))
     }
 }
@@ -312,14 +244,14 @@ mod tests {
     use super::*;
     use gpui_kit::{TestAppContext, TestDispatcher, point};
     #[test]
-    fn embedded_glyph_and_tab_keep_native_click_targets() {
+    fn navigation_button_and_tab_keep_separate_click_targets() {
         struct Bar(Vec<usize>);
         impl Render for Bar {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let button = navigation_button("go", IconName::Search, "搜索", 32.)
                     .on_click(cx.listener(|bar, _, _, _| bar.0.push(1)));
                 let tab = ToolbarTab::new("推荐", true, cx.listener(|bar, _, _, _| bar.0.push(2)));
-                div().flex().child(button).child(tab.segment(1., Palette::DARK, None))
+                div().flex().child(button).child(tab.segment(1., Palette::DARK))
             }
         }
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);

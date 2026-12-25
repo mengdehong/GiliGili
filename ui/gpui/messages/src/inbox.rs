@@ -1,6 +1,6 @@
-mod host;
+mod render;
 mod assistant;
-pub(crate) mod text;
+mod text;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},

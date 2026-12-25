@@ -1,5 +1,5 @@
 mod actions;
-mod host;
+mod render;
 
 use ui_core::network::{Priority, ReadExecutor};
 use std::{collections::BTreeSet, num::NonZeroU64};
@@ -20,16 +20,13 @@ use http::HeaderValue;
 use ui_core::snapshot::{LoadMode, Read};
 use ui_core::{accounts::AccountChanges, watch_sync};
 use ui_core::navigation::Library;
-use ui_kit::ui::{Palette, grid::CardFocus, page::MediaLayout};
+use ui_kit::ui::{Palette, page::MediaLayout};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub enum LibraryList {
     History,
     WatchLater,
 }
-
-#[cfg(feature = "playback-test")]
-pub type PreviewKey = (LibraryList, LinkTarget, Option<Progress>);
 
 #[derive(Clone)]
 pub struct LibraryVisit {
@@ -129,7 +126,7 @@ struct Entries {
     items: Vec<ListItem>,
     keys: BTreeSet<ListKey>,
     has_completed: bool,
-    history: Box<host::HistoryGroups>,
+    history: Box<render::HistoryGroups>,
     next: Append,
     consumed: Vec<Cursor>,
     removed: Vec<NonZeroU64>,
@@ -138,7 +135,7 @@ struct Entries {
 impl Entries {
     const MAX_EMPTY_PREVIEW_PAGES: usize = 3;
 
-    fn new(page: ListPage, preview: Option<LibraryList>, removed: Vec<NonZeroU64>) -> Self {
+    fn new(page: ListPage, removed: Vec<NonZeroU64>, preview: Option<LibraryList>) -> Self {
         let mut entries = Self {
             preview,
             empty_pages: 0,
@@ -183,15 +180,7 @@ impl Entries {
     }
 }
 
-#[derive(PartialEq, Eq)]
-enum CardKey {
-    Entry(ListKey),
-    Link(LinkTarget),
-}
-
 pub struct LibraryView {
-    events: async_channel::Sender<(u64, ui_nsh_widgets::library_list::Action)>,
-    _dispatch: Task<()>,
     preview: bool,
     revalidation: Option<Task<()>>,
     last_checked: std::time::Instant,
@@ -208,7 +197,7 @@ pub struct LibraryView {
     account: Option<LibraryAccount>,
     account_revision: u64,
     history_watermark: u64,
-    card_focus: CardFocus<CardKey>,
+    hovered: Option<usize>,
     contents: Read<Contents>,
     actions: actions::Actions,
     selection: Option<BTreeSet<ListKey>>,
@@ -260,26 +249,7 @@ impl LibraryView {
             let sync = watch_sync::global(cx).clone();
             cx.observe(&sync, |_, _, cx| cx.notify())
         });
-        let (events, receiver) = async_channel::bounded(32);
-        let dispatch = cx.spawn_in(window, async move |this, cx| {
-            while let Ok((revision, action)) = receiver.recv().await {
-                if this
-                    .update_in(cx, |view, window, cx| {
-                        if revision == view.account_revision
-                            && revision == AccountChanges::revision(cx, view.list.purpose())
-                        {
-                            view.handle(action, window, cx);
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
         Self {
-            events,
-            _dispatch: dispatch,
             preview,
             revalidation: None,
             last_checked: std::time::Instant::now(),
@@ -287,7 +257,7 @@ impl LibraryView {
             preview_failed: false,
             account_revision: AccountChanges::revision(cx, list.purpose()),
             history_watermark: 0,
-            card_focus: CardFocus::default(),
+            hovered: None,
             list,
             search,
             _search_events,
@@ -401,11 +371,6 @@ impl LibraryView {
         &self.scroll
     }
 
-    #[cfg(feature = "playback-test")]
-    pub fn sampled_selection(&self) -> Option<usize> {
-        self.selection.as_ref().map(BTreeSet::len)
-    }
-
     pub fn refreshing(&self) -> bool {
         matches!(self.contents, Read::Loading { .. }) || self.revalidation.is_some()
     }
@@ -445,7 +410,6 @@ impl LibraryView {
         self.last_checked = std::time::Instant::now();
         if revision != self.account_revision {
             self.account = None;
-            self.card_focus = CardFocus::default();
             self.preview_failed = false;
             self.selection = None;
         } else if !keep && let Some(selection) = &mut self.selection {
@@ -464,7 +428,6 @@ impl LibraryView {
         let keyword = self.keyword.clone();
         let removed = removed.to_vec();
         let cacheable = removed.is_empty();
-        let preview = self.preview.then_some(list);
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
@@ -550,7 +513,7 @@ impl LibraryView {
                                 view.history_categories = categories;
                             }
                             let removed = if current == previous { removed } else { Vec::new() };
-                            Contents::Entries(Entries::new(page, preview, removed))
+                            Contents::Entries(Entries::new(page, removed, view.preview.then_some(list)))
                         })
                         .into()
                     }
@@ -618,19 +581,18 @@ impl LibraryView {
             let result = cx
                 .background_executor()
                 .spawn_read(Priority::Background, async move {
-                    if let Some(cookie) = cookie {
-                        api.library().content_list(
-                            list.source(category.as_ref(), watch_later),
-                            &keyword,
-                            Some(&request_cursor),
-                            &cookie,
-                        )
-                    } else {
+                    let Some(cookie) = cookie else {
                         let Cursor::Local(before) = request_cursor else {
                             return Err(RequestError::Unavailable("本机分页位置无效".into()));
                         };
-                        local_page(&api, &keyword, Some(before))
-                    }
+                        return local_page(&api, &keyword, Some(before));
+                    };
+                    api.library().content_list(
+                        list.source(category.as_ref(), watch_later),
+                        &keyword,
+                        Some(&request_cursor),
+                        &cookie,
+                    )
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -733,8 +695,6 @@ mod tests {
     fn history_preview_scrolls_over_video_cards() {
         use gpui_kit::{ScrollDelta, ScrollEvent, ScrollHandle, ScrollSource, TouchPhase, point, px};
         let mut app = library_app(Incognito::Off);
-        #[cfg(feature = "playback-test")]
-        app.update(|cx| ui_kit::gallery::probe::Grid::<PreviewKey>::begin_regions(false, cx));
         let scroll = ScrollHandle::new();
         let (_, cx) = app.add_window_view(|window, cx| {
             window.set_rem_size(ui_kit::ui::BASE_REM_SIZE);
@@ -749,7 +709,7 @@ mod tests {
                         kid: NonZeroU64::new(index as u64 + 1).unwrap(),
                     }));
                 }
-                view.contents = Read::Ready(Contents::Entries(Entries::new(page, Some(list), vec![])));
+                view.contents = Read::Ready(Contents::Entries(Entries::new(page, vec![], Some(list))));
                 view
             });
             Root::new(view, window, cx)
@@ -775,13 +735,6 @@ mod tests {
             cx.run_until_parked();
             assert!(scroll.offset().x < before, "{source:?} {delta:?}");
         }
-        #[cfg(feature = "playback-test")]
-        {
-            let (items, wrong) = app.update(ui_kit::gallery::probe::Grid::<PreviewKey>::take).unwrap();
-            assert!(!wrong, "history preview used the wrong renderer");
-            assert!(items.iter().all(|item| item.target.0 == LibraryList::History
-                && item.target.2 == Some(Progress::Elapsed(Duration::from_secs(1)))));
-        }
     }
 
     #[test]
@@ -792,13 +745,6 @@ mod tests {
         let progress = Some(Progress::Elapsed(Duration::from_secs(18)));
         for layout in [None, Some(MediaLayout::Grid), Some(MediaLayout::List)] {
             let mut app = library_app(Incognito::Off);
-            #[cfg(feature = "playback-test")]
-            if layout.is_some() {
-                app.update(|cx| {
-                    use ui_kit::gallery::probe::{Grid, RowTarget};
-                    Grid::<RowTarget>::begin_regions(false, cx);
-                });
-            }
             let opened = Rc::new(RefCell::new(Vec::new()));
             let (_, cx) = app.add_window_view(|window, cx| {
                 window.set_rem_size(ui_kit::ui::BASE_REM_SIZE);
@@ -818,8 +764,8 @@ mod tests {
                     item.progress = progress;
                     view.contents = Read::Ready(Contents::Entries(Entries::new(
                         page,
-                        view.preview.then_some(list),
                         vec![],
+                        view.preview.then_some(list),
                     )));
                     view
                 });
@@ -833,23 +779,6 @@ mod tests {
                 Root::new(view, window, cx)
             });
             cx.run_until_parked();
-            #[cfg(feature = "playback-test")]
-            if let Some(layout) = layout {
-                use ui_kit::gallery::probe::{Grid, RowTarget};
-                let (rows, wrong) = cx.update(|_, cx| Grid::<RowTarget>::take(cx)).unwrap();
-                assert!(!wrong, "full history used the wrong renderer");
-                assert_eq!(rows.len(), 1);
-                assert!(rows[0].target.layout == layout);
-                assert_eq!(rows[0].target.title, "P2 · BV1xx411c7mD");
-                assert_eq!(
-                    rows[0].target.subtitle,
-                    if layout == MediaLayout::List {
-                        "已观看 00:18"
-                    } else {
-                        ""
-                    }
-                );
-            }
             let card = cx.update(|window, _| {
                 let remove = find(window, &[], &"card-remove".into()).unwrap();
                 remove.bounds().center() - gpui_kit::point(gpui_kit::px(72.), gpui_kit::px(0.))
@@ -887,7 +816,7 @@ mod tests {
                         }));
                     }
                     view.contents =
-                        Read::Ready(Contents::Entries(Entries::new(page, Some(list), vec![])));
+                        Read::Ready(Contents::Entries(Entries::new(page, vec![], Some(list))));
                     view
                 });
                 cx.subscribe(&view, |_, _, event, _| {
@@ -945,49 +874,14 @@ mod tests {
 
     #[test]
     fn watch_later_preview_keeps_full_pages_and_skips_overlap_and_unavailable_items() {
-        let mut entries = Entries::new(page(1..=20, 2), Some(LibraryList::WatchLater), vec![]);
+        let mut entries = Entries::new(page(1..=20, 2), vec![], Some(LibraryList::WatchLater));
         let mut more = page(20..=40, 0);
         more.items[1].target = None;
-        more.items[2].subtitle = "作者".into();
-        more.items[2].progress = Some(Progress::Completed);
         entries.append(more);
         assert_eq!(entries.items.len(), 39);
         assert_eq!(entries.items[19].title, "20");
         assert_eq!(entries.items[20].title, "22");
-        assert_eq!(
-            host::preview_labels(&entries.items[20]),
-            ("22".into(), "作者 · 已看完".into())
-        );
-        assert_eq!(host::preview_labels(&entries.items[19]).1, "已观看 00:01");
         assert!(matches!(entries.next, Append::Finished));
-    }
-
-    #[test]
-    fn history_rail_keeps_the_part_and_position_without_changing_full_list_titles() {
-        let history = |preview| {
-            let mut page = page(1..=1, 0);
-            let item = &mut page.items[0];
-            item.title = "视频标题".into();
-            item.subtitle = "作者".into();
-            item.key = Some(ListKey::History(app_core::list::HistoryKey {
-                business: "archive".into(),
-                kid: NonZeroU64::MIN,
-            }));
-            item.target = LinkTarget::parse("https://www.bilibili.com/video/BV1xx411c7mD?p=2&t=70");
-            item.progress = Some(Progress::Elapsed(Duration::from_secs(70)));
-            Entries::new(page, preview, vec![])
-        };
-        let entries = history(Some(LibraryList::History));
-        let item = &entries.items[0];
-        assert_eq!(
-            host::preview_labels(item),
-            ("P2 · 视频标题".into(), "作者 · 已观看 01:10".into())
-        );
-        assert_eq!(item.title, "视频标题");
-        let full = history(None);
-        assert_eq!(full.items[0].title, "视频标题");
-        assert_eq!(full.items[0].target, item.target);
-        assert_eq!(full.items[0].progress, item.progress);
     }
 
     #[test]
@@ -1008,7 +902,7 @@ mod tests {
             page
         };
         let mut entries =
-            Entries::new(history(1, Progress::Completed), Some(LibraryList::History), vec![]);
+            Entries::new(history(1, Progress::Completed), vec![], Some(LibraryList::History));
         assert!(entries.prefetch());
         entries.append(history(2, Progress::Completed));
         assert!(entries.prefetch());
@@ -1019,67 +913,5 @@ mod tests {
         entries.append(history(4, Progress::Elapsed(Duration::from_secs(3))));
         assert_eq!(entries.items[0].title, "4");
         assert!(entries.prefetch());
-    }
-
-    #[cfg(feature = "playback-test")]
-    #[test]
-    fn watch_later_toolbar_toggles_layout_and_batch_selection() {
-        use ui_kit::gallery::probe::{LibraryTools, Grid, RowTarget};
-        let mut app = library_app(Incognito::Off);
-        app.update(|cx| {
-            cx.set_global(LibraryTools::default());
-            Grid::<RowTarget>::begin_regions(false, cx);
-        });
-        let mut library = None;
-        let (_, cx) = app.add_window_view(|window, cx| {
-            window.set_rem_size(ui_kit::ui::BASE_REM_SIZE);
-            let view = cx.new(|cx| {
-                let visit = LibraryVisit::new(LibraryList::WatchLater);
-                let mut view = LibraryView::new(visit, false, window, cx);
-                view.account = Some(LibraryAccount {
-                    uid: NonZeroU64::MIN,
-                    cookie: HeaderValue::from_static(""),
-                    csrf: None,
-                });
-                view.contents =
-                    Read::Ready(Contents::Entries(Entries::new(page(1..=2, 0), None, vec![])));
-                view
-            });
-            library = Some(view.clone());
-            Root::new(view, window, cx)
-        });
-        cx.run_until_parked();
-        let library = library.unwrap();
-        let list = cx.update(|_, cx| cx.global::<LibraryTools>().list.unwrap());
-        cx.simulate_mouse_move(list.center(), None, Default::default());
-        cx.simulate_click(list.center(), Default::default());
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
-        cx.run_until_parked();
-        library.update(cx, |view, _| assert!(view.layout == MediaLayout::List));
-        let batch = cx.update(|_, cx| cx.global::<LibraryTools>().batch.unwrap());
-        cx.simulate_click(batch.center(), Default::default());
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
-        cx.run_until_parked();
-        library.update(cx, |view, _| assert_eq!(view.sampled_selection(), Some(0)));
-        let first = cx.update(|_, cx| {
-            let (items, wrong) = Grid::<RowTarget>::take(cx).unwrap();
-            assert!(!wrong);
-            assert_eq!(items.len(), 2);
-            items[0].bounds[0].center()
-        });
-        cx.simulate_mouse_move(first, None, Default::default());
-        cx.simulate_click(first, Default::default());
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
-        cx.run_until_parked();
-        library.update(cx, |view, _| assert_eq!(view.sampled_selection(), Some(1)));
     }
 }

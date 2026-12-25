@@ -1,3 +1,4 @@
+mod about;
 mod appearance;
 mod cache_path;
 mod cards;
@@ -13,7 +14,6 @@ mod diagnostics;
 pub use details::{SettingsBreadcrumb, SettingsDetail};
 mod dynamics;
 mod feed;
-mod host;
 mod keywords;
 mod maintenance;
 mod media;
@@ -23,6 +23,7 @@ mod network_data;
 mod playback;
 mod privacy;
 mod search;
+mod sections;
 mod segments;
 mod shortcuts;
 #[cfg(windows)]
@@ -36,11 +37,20 @@ mod view;
 mod watching;
 
 use std::num::NonZeroU64;
+#[cfg(windows)]
+use gpui_kit::component::Sizable;
 
 use app_core::{accounts::Purpose, favorites::Folder};
 use gpui_kit::{
-    Context, Div, Entity, Focusable, FontWeight, Window, base::input::InputState, div, prelude::*, px,
-    rgb,
+    AnyElement, Context, Div, Entity, Focusable, FontWeight, Window,
+    base::input::InputState,
+    component::{
+        Disableable,
+        button::{Button, ButtonVariants},
+    },
+    div,
+    prelude::*,
+    px, rgb,
 };
 use platform::{APP_NAME, REPOSITORY_URL};
 use ui_account as account_view;
@@ -57,14 +67,12 @@ use ui_core::{
 use ui_kit::ui::{
     self, Palette,
     page::{PAGE_INSET as INSET, content_width},
-    settings::{READING_WIDTH, SECTION_GAP, SECTION_PADDING, hint, section},
+    settings::{READING_WIDTH, SECTION_GAP, SECTION_PADDING, SettingRow, hint, section},
     theme::InterfaceFonts,
 };
 
 use cards::Card;
-use host::{Block, Form};
-use ui_nsh_widgets::settings::{Control, Row};
-use controls::choice;
+use controls::{choice, segmented};
 use data::DataSettings;
 use feed::FeedSettings;
 use messages::MessageSettings;
@@ -80,8 +88,6 @@ const AUTO_CHECK: &str = "自动检查更新";
 const OPEN_WITH_TITLE: &str = "添加到视频文件的打开方式";
 #[cfg(windows)]
 const DEFAULT_APPS_TITLE: &str = "默认应用";
-
-type ToggleField = fn(&mut Settings) -> &mut bool;
 
 type FavoritePicker = Read<(NonZeroU64, Vec<Folder>)>;
 
@@ -104,7 +110,7 @@ impl SettingsView {
         let query = visit.input.read(cx).value().trim().to_lowercase();
         let filtering = !query.is_empty();
         let shortcut_page = selected == Section::Shortcuts && !filtering;
-        let tabs = (!filtering).then(|| view::navigation(selected, cx)).flatten();
+        let tabs = (!filtering).then(|| sections::tabs(selected, palette, cx)).flatten();
         div()
             .id("settings")
             .track_focus(&self.focus_handle(cx))
@@ -232,7 +238,15 @@ impl SettingsView {
                 card.visible_in(selected)
             }
         };
-        let (diagnostics, environment) = diagnostics::rows(
+        let render_row = |card: Card, title: &'static str, row: SettingRow| {
+            matches(card, title).then(|| (card, row.render(cx).id(title)))
+        };
+        #[cfg(windows)]
+        let packaged = matches!(platform::package::is_packaged(), Ok(true));
+        let row = |card, title, help, controls: AnyElement| {
+            render_row(card, title, SettingRow::new(title, controls).help(help))
+        };
+        let [log, cdn, environment] = diagnostics::rows(
             matches,
             || local_data(cx).error_log_size().ok(),
             || self.cdn_settings.summary(),
@@ -240,232 +254,346 @@ impl SettingsView {
         );
         #[cfg(not(target_os = "macos"))]
         let titlebar_available = platform::desktop::system_titlebar_available(cx);
-        let mut privacy = Form::default();
-        if matches(Card::Privacy, "启动时开启无痕模式") {
-            privacy.bind(
-                Row::new("启动时开启无痕模式", Control::Toggle(settings.persistent_incognito)),
-                cx,
-                |_, value, _, cx| {
-                    cx.emit(SettingsEvent::SetIncognito(if value != 0 {
+        let [comment_sections, comment_info] = self.comment_choices(palette, cx);
+        let options = [
+            row(
+                Card::Privacy,
+                "启动时开启无痕模式",
+                "",
+                crate::ui::settings::settings_switch(
+                    "persistent-incognito",
+                    "启动时开启无痕模式",
+                    settings.persistent_incognito,
+                    cx,
+                )
+                .on_click(cx.listener(|_, &enabled, _, cx| {
+                    let mode = if enabled {
                         Incognito::Persistent
                     } else {
                         Incognito::Off
-                    }));
-                },
-            );
-        }
-        if matches(Card::Privacy, privacy::WATCH_SYNC) {
-            self.watch_sync_control(&mut privacy, cx);
-        }
-        if matches(Card::Privacy, messages::UNREAD_BADGES) {
-            self.badge_choices(&mut privacy, cx);
-        }
-        #[cfg(target_os = "linux")]
-        if matches(Card::Privacy, messages::NOTIFICATION_PREVIEW) {
-            privacy.toggle(
+                    };
+                    cx.emit(SettingsEvent::SetIncognito(mode));
+                }))
+                .into_any_element(),
+            ),
+            matches(Card::Privacy, privacy::WATCH_SYNC)
+                .then(|| {
+                    row(
+                        Card::Privacy,
+                        privacy::WATCH_SYNC,
+                        "",
+                        self.watch_sync_control(cx).into_any_element(),
+                    )
+                })
+                .flatten(),
+            row(
+                Card::Privacy,
+                messages::UNREAD_BADGES,
+                "",
+                self.badge_choices(palette, cx).into_any_element(),
+            ),
+            #[cfg(target_os = "linux")]
+            row(
+                Card::Privacy,
                 messages::NOTIFICATION_PREVIEW,
-                settings.messages.notification_preview,
-                |s| &mut s.messages.notification_preview,
-                cx,
-            );
-        }
-        let mut feed = Form::default();
-        let source = "首页推荐来源";
-        if matches(Card::Recommendations, source) {
-            feed.choice(
-                source,
+                "",
+                ui::settings::settings_switch(
+                    "message-notification-preview",
+                    messages::NOTIFICATION_PREVIEW,
+                    settings.messages.notification_preview,
+                    cx,
+                )
+                .on_change(cx.listener(|view, &checked, window, cx| {
+                    view.edit_settings(window, cx, |settings| {
+                        settings.messages.notification_preview = checked
+                    })
+                }))
+                .into_any_element(),
+            ),
+            row(
+                Card::Recommendations,
+                "首页推荐来源",
                 "扫码登录自动选桌面端，其余选 Web 端。",
-                preferences::feed::FeedPrefs::SOURCES,
-                settings.feed.source,
-                cx,
-                |_, value, _, cx| cx.emit(SettingsEvent::ChooseRecommendationSource(value)),
-            );
-        }
-        let keep = "刷新时保留已加载的推荐";
-        if matches(Card::Recommendations, keep) {
-            feed.toggle(keep, settings.feed.keep_on_refresh, |s| &mut s.feed.keep_on_refresh, cx);
-        }
-        self.search_setting_rows(&mut feed, matches, cx);
-        let mut comments = self.comment_choices(matches, cx);
-        if matches(Card::Comments, "快速收藏") {
-            comments.toggle(
+                segmented(
+                    "settings-recommendation-source",
+                    crate::preferences::feed::FeedPrefs::SOURCES,
+                    settings.feed.source,
+                    |_, source, _, cx| cx.emit(SettingsEvent::ChooseRecommendationSource(source)),
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            row(
+                Card::Recommendations,
+                "刷新时保留已加载的推荐",
+                "",
+                self.settings_toggle(
+                    "keep-feed-on-refresh",
+                    "刷新时保留已加载的推荐",
+                    settings.feed.keep_on_refresh,
+                    |settings| &mut settings.feed.keep_on_refresh,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            row(Card::Comments, content::DISPLAY, "", comment_sections.into_any_element()),
+            row(Card::Comments, content::INFO, "", comment_info.into_any_element()),
+            row(Card::Comments, content::FOLD, "", self.comment_folding(cx).into_any_element()),
+            row(
+                Card::Comments,
                 "快速收藏",
-                settings.video.quick_favorite,
-                |s| &mut s.video.quick_favorite,
-                cx,
-            );
-            if settings.video.quick_favorite {
-                self.video_favorite_settings(&mut comments, cx);
-            }
-        }
-        let fields: [(_, _, _, ToggleField); 3] = [
-            (
+                "",
+                controls::toggle_group()
+                    .gap_2()
+                    .items_center()
+                    .when(settings.video.quick_favorite, |group| {
+                        group.child(self.video_favorite_settings(palette, cx))
+                    })
+                    .child(self.settings_toggle(
+                        "quick-video-favorite",
+                        "快速收藏",
+                        settings.video.quick_favorite,
+                        |settings| &mut settings.video.quick_favorite,
+                        cx,
+                    ))
+                    .into_any_element(),
+            ),
+            row(
+                Card::Comments,
                 "记录已发送评论",
                 "在评论区顶部的「我的」中查看。",
-                settings.comments.record_sent,
-                |s| &mut s.comments.record_sent,
+                self.settings_toggle(
+                    "record-sent-comments",
+                    "记录已发送评论",
+                    settings.comments.record_sent,
+                    |settings| &mut settings.comments.record_sent,
+                    cx,
+                )
+                .into_any_element(),
             ),
-            (
+            row(
+                Card::Comments,
                 "评论与动态图片显示来源",
                 "",
-                settings.interactions.image_source,
-                |s| &mut s.interactions.image_source,
+                self.settings_toggle(
+                    "interaction-image-source",
+                    "评论与动态图片显示来源",
+                    settings.interactions.image_source,
+                    |settings| &mut settings.interactions.image_source,
+                    cx,
+                )
+                .into_any_element(),
             ),
-            (
+            row(
+                Card::Comments,
                 "发布后防吞检测",
                 "发布后检查内容在游客模式下是否可见。",
-                settings.interactions.check_visibility,
-                |s| &mut s.interactions.check_visibility,
+                self.settings_toggle(
+                    "interaction-visibility-check",
+                    "发布后防吞检测",
+                    settings.interactions.check_visibility,
+                    |settings| &mut settings.interactions.check_visibility,
+                    cx,
+                )
+                .into_any_element(),
             ),
-        ];
-        for (title, help, checked, field) in fields {
-            if matches(Card::Comments, title) {
-                comments.toggle(title, checked, field, cx);
-                comments.help(help);
-            }
-        }
-        let mut system = Form::default();
-        let window_setting = |label| matches(Card::WindowAndSystem, label);
-        #[cfg(not(target_os = "macos"))]
-        {
-            if window_setting("系统标题栏") {
-                let mut row = Row::new(
-                    "系统标题栏",
-                    Control::Toggle(titlebar_available && settings.window.system_titlebar),
-                );
-                row.enabled = titlebar_available;
-                row.help = if !titlebar_available {
+            #[cfg(not(target_os = "macos"))]
+            row(
+                Card::WindowAndSystem,
+                "系统标题栏",
+                if !titlebar_available {
                     "当前桌面环境需要使用应用内标题栏"
                 } else if cfg!(target_os = "linux") {
                     "修改后重启生效"
                 } else {
                     ""
-                };
-                system.bind(row, cx, |view, i, window, cx| {
-                    view.edit_settings(window, cx, |s| s.window.system_titlebar = i != 0)
-                });
-            }
-            if !(titlebar_available && settings.window.system_titlebar) && window_setting("窗口控制按钮")
-            {
+                },
+                self.settings_toggle(
+                    "system-titlebar",
+                    "系统标题栏",
+                    titlebar_available && settings.window.system_titlebar,
+                    |settings| &mut settings.window.system_titlebar,
+                    cx,
+                )
+                .disabled(!titlebar_available)
+                .into_any_element(),
+            ),
+            #[cfg(not(target_os = "macos"))]
+            if titlebar_available && settings.window.system_titlebar {
+                None
+            } else {
                 use platform::desktop::WindowControls;
-                let mut row = Row::new(
-                    "窗口控制按钮",
-                    Control::Toggle(settings.window.controls == WindowControls::Auto),
-                );
-                if cfg!(target_os = "linux") {
-                    row.help = "开启后，按钮的显示和排列遵循桌面环境设置";
-                }
-                system.bind(row, cx, |view, i, window, cx| {
-                    view.edit_settings(window, cx, |s| {
-                        s.window.controls = if i != 0 {
+                let title = "窗口控制按钮";
+                let id = "window-controls";
+                let control = ui::settings::settings_switch(
+                    id,
+                    title,
+                    settings.window.controls == WindowControls::Auto,
+                    cx,
+                )
+                .on_change(cx.listener(|view, &checked, window, cx| {
+                    view.edit_settings(window, cx, |settings| {
+                        settings.window.controls = if checked {
                             WindowControls::Auto
                         } else {
                             WindowControls::Hide
-                        }
-                    })
-                });
-            }
-        }
-        if window_setting(tray_label) {
-            let mut row = Row::new(tray_label, Control::Toggle(settings.window.tray));
-            row.help = if cfg!(target_os = "macos") {
-                "关闭后，仅在主窗口隐藏到菜单栏时显示图标"
-            } else {
-                "关闭后，仅在主窗口隐藏到托盘时显示图标"
-            };
-            system.bind(row, cx, |view, i, window, cx| {
-                view.edit_settings(window, cx, |s| s.window.tray = i != 0)
-            });
-        }
-        if window_setting("最小化主窗口时") {
-            use platform::desktop::MinimizeTarget;
-            system.choice(
+                        };
+                    });
+                }));
+                row(
+                    Card::WindowAndSystem,
+                    title,
+                    if cfg!(target_os = "linux") {
+                        "开启后，按钮的显示和排列遵循桌面环境设置"
+                    } else {
+                        ""
+                    },
+                    control.into_any_element(),
+                )
+            },
+            #[cfg(windows)]
+            {
+                let (status, control) = desktop_shortcut::controls(cx);
+                render_row(
+                    Card::WindowAndSystem,
+                    desktop_shortcut::TITLE,
+                    SettingRow::new(desktop_shortcut::TITLE, control).status(status),
+                )
+            },
+            row(
+                Card::WindowAndSystem,
+                tray_label,
+                if cfg!(target_os = "macos") {
+                    "关闭后，仅在主窗口隐藏到菜单栏时显示图标"
+                } else {
+                    "关闭后，仅在主窗口隐藏到托盘时显示图标"
+                },
+                self.settings_toggle(
+                    "tray",
+                    tray_label,
+                    settings.window.tray,
+                    |settings| &mut settings.window.tray,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            row(
+                Card::WindowAndSystem,
                 "最小化主窗口时",
                 if cfg!(target_os = "macos") {
                     "菜单栏图标不可用时，窗口会最小化到 Dock"
                 } else {
                     "托盘不可用时，窗口会最小化到任务栏"
                 },
-                [(MinimizeTarget::Taskbar, taskbar), (MinimizeTarget::Tray, tray)],
-                settings.window.minimize,
-                cx,
-                |view, value, window, cx| view.edit_settings(window, cx, |s| s.window.minimize = value),
-            );
-        }
-        if window_setting("关闭主窗口时") {
-            use platform::desktop::CloseBehavior;
-            system.choice(
+                {
+                    use platform::desktop::MinimizeTarget;
+                    segmented(
+                        "main-window-minimize",
+                        [(MinimizeTarget::Taskbar, taskbar), (MinimizeTarget::Tray, tray)],
+                        settings.window.minimize,
+                        |view, target, window, cx| {
+                            view.edit_settings(window, cx, |settings| settings.window.minimize = target)
+                        },
+                        cx,
+                    )
+                    .into_any_element()
+                },
+            ),
+            row(
+                Card::WindowAndSystem,
                 "关闭主窗口时",
                 if cfg!(target_os = "macos") {
                     "选择隐藏到菜单栏后，若图标不可用，主窗口会最小化到 Dock"
                 } else {
                     "选择隐藏到托盘后，若托盘不可用，主窗口会最小化到任务栏"
                 },
-                [(CloseBehavior::KeepRunning, hide), (CloseBehavior::Quit, "退出应用")],
-                settings.window.close,
-                cx,
-                |view, value, window, cx| view.edit_settings(window, cx, |s| s.window.close = value),
-            );
-        }
-        #[cfg(windows)]
-        if window_setting(desktop_shortcut::TITLE) {
-            desktop_shortcut::controls(&mut system, cx);
-        }
-        #[cfg(any(target_os = "linux", windows))]
-        if desktop::can_register_associations() && window_setting(OPEN_WITH_TITLE) {
-            self.video_association_control(&mut system, cx);
-        }
-        #[cfg(windows)]
-        if matches!(platform::package::is_packaged(), Ok(true)) && window_setting(DEFAULT_APPS_TITLE) {
-            system.bind(
-                Row::new(DEFAULT_APPS_TITLE, Control::Actions(vec!["在 Windows 中管理"])),
-                cx,
-                |_, _, _, cx| match platform::package::default_apps_settings_url() {
-                    Ok(url) => cx.open_url(url.as_str()),
-                    Err(error) => eprintln!("无法生成 Windows 默认应用设置地址：{error}"),
+                {
+                    use platform::desktop::CloseBehavior;
+
+                    segmented(
+                        "main-window-close",
+                        [(CloseBehavior::KeepRunning, hide), (CloseBehavior::Quit, "退出应用")],
+                        settings.window.close,
+                        |view, close, window, cx| {
+                            view.edit_settings(window, cx, |settings| settings.window.close = close)
+                        },
+                        cx,
+                    )
+                    .into_any_element()
                 },
-            );
-        }
-        let mut about = Form::default();
-        if updates::supports_automatic_check() && matches(Card::AboutAndUpdates, AUTO_CHECK) {
-            let mut auto = Row::new(AUTO_CHECK, Control::Toggle(settings.auto_check_updates));
-            auto.help = "每次启动时检查新版本，不会自动下载或安装";
-            about.bind(auto, cx, |view, i, window, cx| {
-                view.edit_settings(window, cx, |s| s.auto_check_updates = i != 0)
-            });
-        }
-        if updates::SUPPORT_KEYWORDS
-            .into_iter()
-            .any(|title| matches(Card::AboutAndUpdates, title))
-        {
-            updates::repository_footer(&mut about, cx);
-        }
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        {
-            let detail = SettingsDetail::Uninstall;
-            if [detail.title(), uninstall::BUTTON_LABEL]
-                .into_iter()
-                .any(|title| matches(detail.parent(), title))
-                && platform::uninstall::Target::detect().is_some()
-            {
-                about.entry(detail, "选择要移除的数据", cx);
-            }
-        }
-        let form = |card, id: &'static str, form: Form| {
-            (!form.is_empty()).then_some((card, Block::Form(id, form)))
-        };
-        let options = [
-            form(Card::Privacy, "privacy", privacy),
-            form(Card::Recommendations, "recommendations", feed),
-            form(Card::Comments, "comments", comments),
-            form(Card::WindowAndSystem, "window-and-system", system),
-            form(Card::Diagnostics, "diagnostics", diagnostics),
-            environment.map(|r| (Card::Diagnostics, Block::native(r))),
+            ),
+            #[cfg(any(target_os = "linux", windows))]
+            desktop::can_register_associations()
+                .then(|| {
+                    row(
+                        Card::WindowAndSystem,
+                        OPEN_WITH_TITLE,
+                        "",
+                        self.video_association_control(palette, cx).into_any_element(),
+                    )
+                })
+                .flatten(),
+            #[cfg(windows)]
+            packaged
+                .then(|| {
+                    row(
+                        Card::WindowAndSystem,
+                        DEFAULT_APPS_TITLE,
+                        "",
+                        Button::new("windows-default-apps")
+                            .secondary()
+                            .outline()
+                            .small()
+                            .label("在 Windows 中管理")
+                            .on_click(|_, _, cx| match platform::package::default_apps_settings_url() {
+                                Ok(url) => cx.open_url(url.as_str()),
+                                Err(error) => eprintln!("无法生成 Windows 默认应用设置地址：{error}"),
+                            })
+                            .into_any_element(),
+                    )
+                })
+                .flatten(),
+            log,
+            cdn,
+            environment,
             ["检查更新", "当前版本", crate::APP_NAME]
                 .into_iter()
                 .any(|title| matches(Card::AboutAndUpdates, title))
-                .then(|| (Card::AboutAndUpdates, Block::Form("app-update-card", self.update_card(cx)))),
-            form(Card::AboutAndUpdates, "about", about),
+                .then(|| (Card::AboutAndUpdates, self.update_card(cx).id("app-update-card"))),
+            updates::supports_automatic_check()
+                .then(|| {
+                    row(
+                        Card::AboutAndUpdates,
+                        AUTO_CHECK,
+                        "每次启动时检查新版本，不会自动下载或安装",
+                        self.settings_toggle(
+                            "auto-check-updates",
+                            AUTO_CHECK,
+                            settings.auto_check_updates,
+                            |settings| &mut settings.auto_check_updates,
+                            cx,
+                        )
+                        .into_any_element(),
+                    )
+                })
+                .flatten(),
+            about::SUPPORT_KEYWORDS
+                .into_iter()
+                .any(|title| matches(Card::AboutAndUpdates, title))
+                .then(|| (Card::AboutAndUpdates, about::repository_footer(cx).id("repository-footer"))),
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            {
+                let detail = SettingsDetail::Uninstall;
+                let card = detail.parent();
+                ([detail.title(), uninstall::BUTTON_LABEL]
+                    .into_iter()
+                    .any(|title| matches(card, title))
+                    && platform::uninstall::Target::detect().is_some())
+                .then(|| {
+                    let entry = detail.entry(hint("选择要移除的数据", cx), cx);
+                    (card, div().id(detail.title()).child(entry))
+                })
+            },
         ];
         let watching = WatchRows::new(visit, query, &matches, row_width).render(self, palette, cx);
         let appearance = if filtering || selected == Section::Appearance {
@@ -479,16 +607,14 @@ impl SettingsView {
         for (card, row) in options
             .into_iter()
             .flatten()
-            .chain(appearance.into_iter().map(|(card, row)| (card, Block::native(row))))
-            .chain(form(Card::Filters, "filters", self.filter_entries(matches, cx)))
+            .chain(appearance)
+            .chain(self.search_setting_rows(matches, palette, cx))
+            .chain(self.filter_entries(matches, cx))
             .chain(watching)
             .chain(self.network_data_rows(query, matches, cx))
         {
             if let Some((_, rows)) = cards.iter_mut().find(|(group, _)| *group == card) {
-                match (rows.last_mut(), row) {
-                    (Some(Block::Form(_, first)), Block::Form(_, next)) => first.append(next),
-                    (_, row) => rows.push(row),
-                }
+                rows.push(row);
             } else {
                 cards.push((card, vec![row]));
             }
@@ -511,17 +637,16 @@ impl SettingsView {
                 )
             })
             .when(show_shortcut_link, |content| {
-                let mut shortcuts = Form::default();
-                shortcuts.bind(
-                    Row::new("应用与播放器按键", Control::entry("搜索快捷键")),
-                    cx,
-                    |_, _, _, cx| cx.emit(SettingsEvent::OpenShortcutSearch),
-                );
-                content.child(shortcuts.render(
-                    "find-shortcuts",
-                    Some(Section::Shortcuts.label()),
+                content.child(section(
+                    Section::Shortcuts.label(),
                     None,
-                    self.narrow(),
+                    [ui::settings::detail_entry(
+                        "应用与播放器按键",
+                        hint("搜索快捷键", cx),
+                        ui::settings::Entry::Page,
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenShortcutSearch)))],
+                    cx,
                 ))
             })
             .children(
@@ -546,7 +671,8 @@ impl SettingsView {
                 |rows| rows.child(ui::notice(palette, "没有匹配的设置", None)),
             )
             .children(cards.into_iter().map(|(card, rows)| {
-                Block::section(card, rows, row_width < 540., cx)
+                let note = card.note().map(|text| hint(text, cx).into_any_element());
+                section(card.heading(), note, rows, cx)
                     .id(card.heading())
                     .anchor_scroll(visit.anchor_for(card))
             }))
@@ -559,44 +685,62 @@ impl SettingsView {
             })
     }
 
-    fn video_favorite_settings(&self, form: &mut Form, cx: &Context<Self>) {
-        let mut row = Row::new("默认收藏夹", Control::Actions(vec!["选择收藏夹"]));
-        row.nested = true;
-        match &self.favorite_picker {
-            Read::Idle => {}
-            Read::Loading { .. } => {
-                row.enabled = false;
-                row.subtitle = Some("正在加载收藏夹…".into());
-            }
-            Read::Failed(error) => row.status = Some(error.to_string()),
+    fn video_favorite_settings(&self, palette: Palette, cx: &Context<Self>) -> Div {
+        let muted = |text: String| div().text_sm().text_color(rgb(palette.muted)).child(text);
+        let picker = &self.favorite_picker;
+        let content = controls::toggle_group().gap_2().items_center().child(
+            Button::new("load-video-favorite-default")
+                .secondary()
+                .outline()
+                .label("选择收藏夹")
+                .disabled(matches!(picker, Read::Loading { .. }))
+                .on_click(cx.listener(|view, _, _, cx| view.load_video_favorite_choices(cx))),
+        );
+        let choices = match picker {
+            Read::Idle => return content,
+            Read::Loading { .. } => muted("正在加载收藏夹…".into()).into_any_element(),
+            Read::Failed(error) => muted(error.to_string())
+                .text_color(rgb(palette.accent))
+                .into_any_element(),
             Read::Ready((_, folders)) if folders.is_empty() => {
-                row.subtitle = Some("当前账号暂无收藏夹。".into())
+                muted("当前账号暂无收藏夹。".into()).into_any_element()
             }
             Read::Ready((mid, folders)) => {
                 let mid = *mid;
-                let current = self.settings.video.default_folders.get(&mid).copied();
-                let (values, labels): (Vec<_>, Vec<_>) = std::iter::once((None, "未设置".to_owned()))
-                    .chain(folders.iter().map(|folder| (Some(folder.id), folder.title.clone())))
-                    .unzip();
-                let selected = values.iter().position(|v| *v == current);
-                let value = selected.map(|i| labels[i].clone()).unwrap_or_else(|| "未设置".into());
-                row.control = Control::Picker {
-                    labels,
-                    selected,
-                    value,
-                    action: Some("刷新收藏夹"),
-                };
-                form.bind(row, cx, move |view, index, window, cx| {
-                    if let Some(&folder) = values.get(index) {
-                        view.set_video_favorite_folder(mid, folder, window, cx);
-                    } else {
-                        view.load_video_favorite_choices(cx);
-                    }
-                });
-                return;
+                let selected = self.settings.video.default_folders.get(&mid).copied();
+                let label = folders
+                    .iter()
+                    .find(|folder| Some(folder.id) == selected)
+                    .map(|folder| folder.title.clone())
+                    .unwrap_or_else(|| "未设置".into());
+                return controls::toggle_group()
+                    .items_center()
+                    .child(
+                        choice(
+                            ("default-video-folder", mid.get()),
+                            "默认收藏夹",
+                            std::iter::once((None, "未设置".into())).chain(
+                                folders.iter().map(|folder| (Some(folder.id), folder.title.clone())),
+                            ),
+                            (selected, label),
+                            move |view, folder, window, cx| {
+                                view.set_video_favorite_folder(mid, folder, window, cx)
+                            },
+                            cx,
+                        )
+                        .dropdown(controls::SELECT_WIDTH),
+                    )
+                    .child(
+                        ui::page::icon_button(
+                            "refresh-favorite-folders",
+                            gpui_kit::assets::IconName::RefreshCw,
+                            "刷新收藏夹",
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| view.load_video_favorite_choices(cx))),
+                    );
             }
-        }
-        form.bind(row, cx, |view, _, _, cx| view.load_video_favorite_choices(cx));
+        };
+        content.child(choices)
     }
 
     fn load_video_favorite_choices(&mut self, cx: &mut Context<Self>) {
@@ -646,29 +790,41 @@ impl SettingsView {
     }
 
     #[cfg(any(target_os = "linux", windows))]
-    fn video_association_control(&self, form: &mut Form, cx: &Context<Self>) {
-        use crate::desktop::VideoAssociation;
-        let mut row = Row::new(OPEN_WITH_TITLE, Control::Toggle(false));
-        match cx.global::<VideoAssociation>() {
-            VideoAssociation::Loading => {
-                row.enabled = false;
-                row.subtitle = Some("正在读取".into());
-            }
-            VideoAssociation::Ready(enabled, error) => {
-                row.control = Control::Toggle(*enabled);
-                row.status = error.clone();
-            }
-            VideoAssociation::Changing(enabled) => {
-                row.control = Control::Toggle(*enabled);
-                row.enabled = false;
-                row.subtitle = Some("正在更新".into());
-            }
+    fn video_association_control(&self, palette: Palette, cx: &Context<Self>) -> Div {
+        use crate::{desktop::VideoAssociation, ui::settings::settings_switch};
+
+        let (enabled, status, error) = match cx.global::<VideoAssociation>() {
+            VideoAssociation::Loading => (false, Some("正在读取"), None),
+            VideoAssociation::Ready(enabled, error) => (*enabled, None, error.as_ref()),
+            VideoAssociation::Changing(enabled) => (*enabled, Some("正在更新"), None),
             VideoAssociation::Unavailable(error) => {
-                row.control = Control::Actions(vec!["重试"]);
-                row.status = Some(error.clone());
+                return div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_1()
+                    .child(
+                        Button::new("retry-video-open-with")
+                            .secondary()
+                            .outline()
+                            .label("重试")
+                            .on_click(|_, _, cx| VideoAssociation::toggle(cx)),
+                    )
+                    .child(div().text_color(rgb(palette.muted)).child(error.clone()));
             }
-        }
-        form.bind(row, cx, |_, _, _, cx| VideoAssociation::toggle(cx));
+        };
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_1()
+            .child(
+                settings_switch("video-open-with", "添加到视频文件的打开方式", enabled, cx)
+                    .disabled(status.is_some())
+                    .on_change(|_, _, cx| VideoAssociation::toggle(cx)),
+            )
+            .children(status.map(|status| div().text_sm().child(status)))
+            .children(error.map(|error| div().text_color(rgb(palette.muted)).child(error.clone())))
     }
 }
 

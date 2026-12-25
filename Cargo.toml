@@ -63,8 +63,6 @@ media-core = { path = "shared/media-core" }
 media-mpv = { path = "shared/media-mpv" }
 media-mpv-desktop = { path = "apps/desktop/media-mpv" }
 media-output = { path = "apps/desktop/media-output" }
-nsh-core = "=0.11.0"
-nsh-platform-gpui = { path = "vendor/nsh-platform-gpui", default-features = false, features = ["svg"] }
 memory-allocator = { path = "apps/desktop/memory-allocator" }
 mpris-server = "0.11"
 notify-rust = "4.19"
@@ -101,7 +99,6 @@ ui-detail = { path = "ui/gpui/detail" }
 ui-downloads = { path = "ui/gpui/downloads" }
 ui-dynamics = { path = "ui/gpui/dynamics" }
 ui-kit = { path = "ui/gpui/kit" }
-ui-nsh-widgets = { path = "ui/nsh/widgets" }
 ui-library = { path = "ui/gpui/library" }
 ui-live = { path = "ui/gpui/live" }
 ui-messages = { path = "ui/gpui/messages" }
@@ -119,7 +116,6 @@ x11rb = { version = "0.13.2", features = ["randr"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 
 [patch.crates-io]
-nsh-core = { path = "vendor/nsh-core" }
 libmpv2-sys = { path = "vendor/libmpv2-sys" }
 cosmic-text = { git = "https://github.com/pop-os/cosmic-text.git", rev = "8195b1160ea3aaa7c0fd1b079158de808dc027fb" }
 gpui = { git = "https://github.com/mengdehong/gpui.git", rev = "0a5d28df1431053dfa886e947fd540310be54c2f" }
@@ -155,7 +151,6 @@ material-colors = { opt-level = 3 }
 png = { opt-level = 2 }
 zune-jpeg = { opt-level = 2 }
 gpui = { opt-level = 2 }
-nsh-platform-gpui = { opt-level = 2 }
 taffy = { opt-level = 2 }
 
 [profile.ci]
@@ -172,7 +167,6 @@ material-colors = { opt-level = 0 }
 png = { opt-level = 0 }
 zune-jpeg = { opt-level = 0 }
 gpui = { opt-level = 0 }
-nsh-platform-gpui = { opt-level = 0 }
 taffy = { opt-level = 0 }
 
 [profile.release.package.giligili]

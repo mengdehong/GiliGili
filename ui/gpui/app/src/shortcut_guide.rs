@@ -6,12 +6,6 @@ use ui_core::shortcuts::{
 };
 use ui_kit::ui::keycaps::{FixedHints, HintMode, ShortcutHints};
 
-use ui_kit::ui::nsh_host::{self, Widget};
-use ui_nsh_widgets::{
-    shortcuts::{Group, desktop_guide},
-    tokens::MUTED,
-};
-
 use crate::{MainView, ShortcutHelp, navigation::Route};
 
 const DELAY: Duration = Duration::from_millis(300);
@@ -194,29 +188,4 @@ fn guide_allowed(window: &Window) -> bool {
             .iter()
             .any(|name| context.contains(name))
         })
-}
-
-#[derive(Clone, PartialEq)]
-pub(super) struct Help {
-    pub groups: Vec<Group>,
-    pub tip: String,
-}
-
-impl Widget for Help {
-    fn render(&self) -> nsh_core::element::View {
-        use nsh_core::prelude::*;
-        let scale = nsh_host::desktop_scale();
-        let style =
-            computed(move || nsh_host::control_style_from_desktop(&nsh_host::desktop_palette(), scale));
-        view()
-            .w_full()
-            .gap(px(14. * scale))
-            .child(
-                text(self.tip.clone())
-                    .text_size(px(12. * scale))
-                    .line_height(px(18. * scale))
-                    .text_color(MUTED),
-            )
-            .child(desktop_guide(style, self.groups.clone(), scale))
-    }
 }

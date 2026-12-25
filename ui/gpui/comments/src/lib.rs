@@ -1,17 +1,12 @@
-extern crate gpui_kit as gpui;
-mod cards;
 mod compose;
-mod editor;
 mod export;
 mod feed;
 mod format;
-#[path = "message.rs"]
 pub mod inline;
 mod keyboard;
 use ui_core::network::{Priority, ReadExecutor};
 use ui_kit::gallery::pictures;
-mod host;
-mod surface;
+mod render;
 mod scroll;
 mod sent;
 mod thread;

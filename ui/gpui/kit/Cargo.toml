@@ -10,7 +10,6 @@ workspace = true
 
 [features]
 memory-soak = []
-playback-test = ["memory-soak"]
 
 [dependencies]
 app-core.workspace = true
@@ -29,13 +28,10 @@ material-colors.workspace = true
 media-core.workspace = true
 media-output.workspace = true
 memory-allocator.workspace = true
-nsh-core.workspace = true
-nsh-platform-gpui.workspace = true
 platform.workspace = true
 smallvec.workspace = true
 tempfile.workspace = true
 ui-core.workspace = true
-ui-nsh-widgets.workspace = true
 url.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -14,20 +14,6 @@ use gpui_kit::{
     prelude::*,
 };
 
-use super::{
-    Palette,
-    nsh_host::{Surface, Widget, control_style_from_desktop, desktop_scale},
-};
-#[derive(PartialEq)]
-struct EmptyResults(&'static str);
-impl Widget for EmptyResults {
-    fn render(&self) -> nsh_core::element::View {
-        let style =
-            nsh_core::prelude::computed(|| control_style_from_desktop(&Palette::LIGHT, desktop_scale()));
-        ui_nsh_widgets::status::Notice::Empty.inline(style, self.0)
-    }
-}
-
 pub enum DismissOnConfirm {
     BeforeSelection,
     AfterSelection,
@@ -273,17 +259,11 @@ where
     }
 
     fn render_empty(&mut self, _: &mut Window, cx: &mut Context<ListState<Self>>) -> impl IntoElement {
-        let mut palette = super::settings::panel_palette(cx);
-        if let Some(color) = self.empty_color {
-            let color: gpui::Rgba = color.into();
-            palette.muted = u32::from(color) >> 8;
-        }
-        div().w_full().child(Surface {
-            id: "picker-empty".into(),
-            model: EmptyResults(self.empty_label),
-            palette,
-            slots: vec![],
-        })
+        div()
+            .p_3()
+            .text_sm()
+            .text_color(self.empty_color.unwrap_or_else(|| cx.theme().muted_foreground))
+            .child(self.empty_label)
     }
 
     fn perform_search(

@@ -83,6 +83,14 @@ impl PostSnapshot {
             .map(|post| CardContent { post, prepared: &self.prepared().quoted })
     }
 
+    pub(super) fn list_images(&self) -> impl Iterator<Item = &ui_kit::ui::ListImages> {
+        self.prepared
+            .get()
+            .into_iter()
+            .flat_map(|card| [&card.main, &card.quoted])
+            .filter_map(|content| content.images.get())
+    }
+
     pub(super) fn stats_mut(&mut self) -> &mut Stats {
         &mut Rc::make_mut(&mut self.post).stats
     }
@@ -137,6 +145,7 @@ struct PreparedCard {
 struct PreparedContent {
     body: OnceCell<Rc<BodyPlan>>,
     pictures: OnceCell<Arc<[Picture]>>,
+    images: OnceCell<ui_kit::ui::ListImages>,
 }
 
 pub(super) struct CardContent<'a> {
@@ -149,6 +158,10 @@ impl CardContent<'_> {
         self.prepared
             .body
             .get_or_init(|| Rc::new(BodyPlan::new(&self.post.body, self.post.topic.as_ref())))
+    }
+
+    pub(super) fn images(&self) -> &ui_kit::ui::ListImages {
+        self.prepared.images.get_or_init(Default::default)
     }
 
     pub(super) fn pictures(&self) -> &Arc<[Picture]> {

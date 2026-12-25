@@ -6,6 +6,7 @@ pub(crate) use ui_core::navigation::{BrowseSubpage, FilmTab, LiveTab, PgcCardLis
 use crate::{
     MainView, PageContent, PageState,
     navigation::{Destination, Page, Route, Subpage},
+    ui::browse::scroll_reselected_tab,
 };
 
 impl Route {
@@ -13,11 +14,7 @@ impl Route {
         let Route::List(_, page) = self else {
             return false;
         };
-        if !ui_nsh_widgets::nav_shell::reselected(self.browse_subpage(), tab, click_count) {
-            return false;
-        }
-        page.reset_scroll();
-        true
+        scroll_reselected_tab(self.browse_subpage() == Some(tab), click_count, || page.reset_scroll())
     }
 
     pub(crate) fn browse_subpage(&self) -> Option<BrowseSubpage> {

@@ -42,7 +42,7 @@ use ui_core::shortcuts::{SidebarCommand, SidebarSection};
 use ui_kit::ui::theme::Palette;
 use ui_kit::ui::{
     self,
-    player::{SIDEBAR_ROW_HEIGHT, sidebar_tool_button},
+    player::{SIDEBAR_COLUMN_GAP, SIDEBAR_ROW_HEIGHT, sidebar_tool_button},
     scroll_latch::ScrollFrame,
     split::vertical_split_handle,
 };
@@ -176,7 +176,7 @@ impl SidebarTabs {
     }
 
     fn selection_after_click(&self, tab: SidebarTab) -> Option<SidebarTab> {
-        ui_nsh_widgets::detail::select_tab(self.selected, tab, self.collapsible)
+        (!self.collapsible || self.selected != Some(tab)).then_some(tab)
     }
 }
 
@@ -415,12 +415,8 @@ impl RowWatch {
         self.progress == Some(Progress::Completed)
     }
 
-    pub(super) fn fraction(self, duration: Option<Duration>) -> Option<f32> {
-        let Progress::Elapsed(elapsed) = self.progress? else {
-            return None;
-        };
-        let duration = duration.filter(|d| !d.is_zero())?;
-        Some(elapsed.as_secs_f32() / duration.as_secs_f32())
+    pub(super) fn bar(self, duration: Option<Duration>, palette: Palette) -> Option<Div> {
+        ui::page::cover_progress(duration, self.progress.filter(|_| !self.completed()), palette)
     }
 }
 
@@ -1979,7 +1975,7 @@ impl DetailView {
                             tabs.children(crate::guide::sidebar_open_cap(&self.list_hints, cx))
                         })
                         .children(tabs.items.into_iter().enumerate().map(|(index, (tab, title))| {
-                            super::video::tab_button(
+                            ui::chip(
                                 ("player-sidebar-tab", index),
                                 title,
                                 Some(tab) == selected,
@@ -2401,7 +2397,7 @@ impl DetailView {
         };
         let weak = cx.weak_entity();
         let len = queue.len;
-        let rows = uniform_list("choices", len, move |range, _, cx| {
+        let rows = uniform_list("choices", len, move |range, window, cx| {
             let Some(view) = weak.upgrade() else {
                 return Vec::new();
             };
@@ -2419,6 +2415,7 @@ impl DetailView {
                         row,
                         selected == Some(index),
                         style,
+                        window,
                     )
                     .when(focused == Some(index), |button| {
                         button.border_1().border_color(rgb(palette.accent))
@@ -2465,10 +2462,18 @@ impl DetailView {
         row: EpisodeRow,
         selected: bool,
         style: RowStyle,
+        window: &Window,
     ) -> Button {
         let EpisodeRow { cover, number, title, duration, watch } = row;
         let thumbnail = style == RowStyle::Thumbnail && cover.is_some();
         let watch_label = watch.label(thumbnail && duration.is_some_and(|time| !time.is_zero()));
+        let title_color = if selected {
+            palette.accent
+        } else if watch.completed() {
+            palette.muted
+        } else {
+            palette.ink
+        };
         let duration = duration.filter(|_| thumbnail || watch_label.is_none() || watch.completed());
         let label = ui::page::progress_label(watch.progress)
             .or_else(|| watch_label.clone())
@@ -2484,24 +2489,84 @@ impl DetailView {
             .tooltip(label)
             .when(selected, |row| row.bg(palette.accent_fill(0.10)))
             .child(
-                div().w_full().min_w_0().child(
-                    super::video::Face::Episode(ui_nsh_widgets::detail::Episode {
-                        title,
-                        number,
-                        selected,
-                        cover: cover.filter(|_| thumbnail),
-                        artwork: thumbnail.then_some([60., 34.]),
-                        watched: watch_label,
-                        completed: watch.completed(),
-                        progress: watch.fraction(duration),
-                        duration: duration.map(|d| super::timestamp(d.as_secs_f64())),
-                        height: style.height() - 2.,
-                        lines: if style == RowStyle::PlayerText { 2 } else { 1 },
-                        font: 13.,
-                        badge: None,
-                    })
-                    .surface("queue-item", palette),
-                ),
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(SIDEBAR_COLUMN_GAP)
+                    .when_else(
+                        thumbnail,
+                        |content| {
+                            content.child(
+                                ui::sidebar_cover(
+                                    cover.as_ref(),
+                                    ui::rem(60.).to_pixels(window.rem_size()),
+                                    ui::rem(34.).to_pixels(window.rem_size()),
+                                    window,
+                                )
+                                .relative()
+                                .children(watch.bar(duration, palette)),
+                            )
+                        },
+                        |content| {
+                            content.child(
+                                div()
+                                    .min_w(ui::rem(if style == RowStyle::Thumbnail { 60. } else { 22. }))
+                                    .flex_none()
+                                    .text_xs()
+                                    .font_features(ui::tabular_numbers())
+                                    .when_else(
+                                        selected,
+                                        |number| {
+                                            number.child(
+                                                Icon::empty()
+                                                    .path("iconoir/play.svg")
+                                                    .size(px(12.))
+                                                    .text_color(rgb(palette.accent)),
+                                            )
+                                        },
+                                        |column| column.text_color(rgb(palette.muted)).child(number),
+                                    ),
+                            )
+                        },
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .when_else(
+                                        style == RowStyle::PlayerText,
+                                        |title| {
+                                            title.line_height(ui::rem(17.)).line_clamp(2).text_ellipsis()
+                                        },
+                                        |title| title.truncate(),
+                                    )
+                                    .text_color(rgb(title_color))
+                                    .child(title),
+                            )
+                            .children(watch_label.map(|label| {
+                                div().flex_none().text_xs().text_color(rgb(palette.muted)).child(label)
+                            }))
+                            .children(duration.map(|duration| {
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .font_features(ui::tabular_numbers())
+                                    .text_color(rgb(palette.meta))
+                                    .when(palette.has_wallpaper(), |text| {
+                                        text.font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    })
+                                    .child(super::timestamp(duration.as_secs_f64()))
+                            })),
+                    ),
             )
     }
 }

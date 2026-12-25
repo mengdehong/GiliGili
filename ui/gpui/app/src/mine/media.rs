@@ -1,60 +1,31 @@
 use std::{cell::RefCell, rc::Rc};
-use app_core::{
-    accounts::Purpose,
-    favorites::SubscriptionId,
-    links::SpaceLink,
-    space::relations::{FollowOrder, RelationList},
-};
-use ui_core::{
-    accounts::{AccountChanges, VideoIdentity},
-    network::{ReadExecutor, Priority},
-};
-use ui_nsh_widgets::mine::{self as widgets, Entry, Preview};
-use ui_library::{
-    relations_view::{host, OwnRelationsTab},
-    favorites_view::{Location, DetailOrigin},
-};
-use std::num::NonZeroU64;
-use gpui_kit::Task;
-
+use app_core::accounts::Purpose;
 use gpui_kit::{
-    AnyElement, Context, Entity, FontWeight, Subscription, Window,
+    AnyElement, Context, Div, Entity, FontWeight, Subscription, Window,
     assets::IconName,
     component::{
-        Sizable,
+        Icon, Sizable,
         button::{Button, ButtonVariants},
     },
     div,
     prelude::*,
-    px,
+    px, rgb,
 };
 use ui_library::library_view::{LibraryList, LibraryView};
 use super::AccountPage;
 use crate::{
     MainView, PageContent, PageState, downloads,
-    navigation::{Library, MineTab, Page, Subpage},
+    navigation::{MineTab, Page, Subpage},
     offline_view::OfflinePreview,
     space_view::SpaceSubpage,
     ui::{self, Palette},
 };
 
-#[derive(Default)]
-struct Shelves {
-    revision: Option<u64>,
-    preview: Preview,
-    reads: Vec<Task<()>>,
-}
-enum Action {
-    Entry(u64, Entry),
-    Login,
-}
 pub(crate) struct MediaPage {
     account: RefCell<Option<AccountPage>>,
     pub(super) history: Entity<LibraryView>,
     pub(super) later: Entity<LibraryView>,
     offline: Rc<OfflinePreview>,
-    shelves: Rc<RefCell<Shelves>>,
-    actions: async_channel::Sender<Action>,
     _events: [Subscription; 3],
 }
 
@@ -69,19 +40,6 @@ impl PageContent {
 }
 
 impl MediaPage {
-    #[cfg(feature = "playback-test")]
-    pub(crate) fn cached_scroll(&self) -> gpui_kit::ScrollHandle {
-        self.offline.scroll.clone()
-    }
-
-    #[cfg(feature = "playback-test")]
-    pub(crate) fn preview(&self, list: LibraryList) -> &Entity<LibraryView> {
-        match list {
-            LibraryList::History => &self.history,
-            LibraryList::WatchLater => &self.later,
-        }
-    }
-
     pub(super) fn new(window: &mut Window, cx: &mut Context<MainView>) -> Self {
         let history = cx.new(|cx| LibraryView::preview(LibraryList::History, window, cx));
         let later = cx.new(|cx| LibraryView::preview(LibraryList::WatchLater, window, cx));
@@ -102,78 +60,11 @@ impl MediaPage {
             history,
             later,
             offline,
-            shelves: Default::default(),
-            actions: host::events(window, cx, MainView::media_action),
             _events: events,
         }
     }
 
-    fn load_shelves(&self, refresh: bool, cx: &mut Context<MainView>) {
-        let revision = AccountChanges::revision(cx, Purpose::Main);
-        let mut shelves = self.shelves.borrow_mut();
-        if shelves.revision != Some(revision) {
-            *shelves = Shelves { revision: Some(revision), ..Default::default() };
-        } else if !refresh {
-            return;
-        }
-        shelves.reads.clear();
-        for folders in [true, false] {
-            let app = crate::application(cx);
-            let weak = Rc::downgrade(&self.shelves);
-            shelves.reads.push(cx.spawn(async move |owner, cx| {
-                let result = cx
-                    .background_executor()
-                    .spawn_read(Priority::Background, async move {
-                        let identity = VideoIdentity::required(&app)?;
-                        let uid = identity.mid();
-                        let mut data = Preview::default();
-                        if folders {
-                            data.folders = app
-                                .favorites()
-                                .owned_favorite_folders(uid, identity.account().cookie)?
-                                .into_iter()
-                                .take(Preview::LIMIT)
-                                .map(|f| (f.id, f.title, f.media_count))
-                                .collect();
-                        } else {
-                            let client = app.space_client()?;
-                            if client.uid() != Some(uid) {
-                                return Err(app_core::RequestError::PermissionDenied);
-                            }
-                            data.following = client
-                                .relation_list(
-                                    &RelationList::Following { uid, order: FollowOrder::Recent },
-                                    NonZeroU64::MIN,
-                                )?
-                                .users
-                                .into_iter()
-                                .take(Preview::LIMIT)
-                                .map(|u| (u.uid, u.name, u.avatar))
-                                .collect();
-                        }
-                        Ok(data)
-                    })
-                    .await;
-                let _ = owner.update(cx, |_, cx| {
-                    if revision != AccountChanges::revision(cx, Purpose::Main) {
-                        return;
-                    }
-                    if let (Some(shelves), Ok(data)) = (weak.upgrade(), result) {
-                        let mut shelves = shelves.borrow_mut();
-                        if folders {
-                            shelves.preview.folders = data.folders;
-                        } else {
-                            shelves.preview.following = data.following;
-                        }
-                        cx.notify();
-                    }
-                });
-            }));
-        }
-    }
-
     pub(super) fn activate(&self, entering: bool, cx: &mut Context<MainView>) {
-        self.load_shelves(entering, cx);
         if entering {
             downloads::global(cx).update(cx, |queue, cx| queue.check_media(cx));
         }
@@ -183,7 +74,6 @@ impl MediaPage {
     }
 
     pub(super) fn refresh(&self, cx: &mut Context<MainView>) {
-        self.load_shelves(true, cx);
         downloads::global(cx).update(cx, |queue, cx| queue.check_media(cx));
         for list in [&self.history, &self.later] {
             list.update(cx, |view, cx| {
@@ -196,48 +86,6 @@ impl MediaPage {
 }
 
 impl MainView {
-    fn media_action(&mut self, event: Action, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = self.current_page() else {
-            return;
-        };
-        let PageContent::Media(media) = &page.content else {
-            return;
-        };
-        match event {
-            Action::Entry(revision, _) if AccountChanges::revision(cx, Purpose::Main) != revision => (),
-            Action::Login => crate::account_view::open_guest_login(Purpose::Main, window, cx),
-            Action::Entry(_, Entry::AllFolders) => {
-                self.open_page(Page::Mine(MineTab::Library(Library::Favorites)), window, cx)
-            }
-            Action::Entry(_, Entry::AllFollowing) => {
-                self.open_mine_connections(OwnRelationsTab::Following, window, cx)
-            }
-            Action::Entry(_, Entry::Folder(id)) => {
-                let title = media
-                    .shelves
-                    .borrow()
-                    .preview
-                    .folders
-                    .iter()
-                    .find(|f| f.0 == id)
-                    .map(|f| f.1.clone());
-                if let Some(title) = title {
-                    self.open_favorites(
-                        Location::Detail {
-                            id: SubscriptionId::Folder(id),
-                            title,
-                            origin: DetailOrigin::Folder,
-                        },
-                        window,
-                        cx,
-                    );
-                }
-            }
-            Action::Entry(_, Entry::Creator(uid)) => self.open_space(SpaceLink::home(uid), window, cx),
-            _ => (),
-        }
-    }
-
     pub(super) fn media_detail(
         &self,
         title: &'static str,
@@ -318,19 +166,7 @@ impl MainView {
             profile.update(cx, |view, cx| view.media_sections(window, cx))
         } else if guest {
             let first_login = saved.is_ok_and(|accounts| accounts.accounts.is_empty());
-            (
-                div().w_full().child(host::panel(
-                    "media-login",
-                    palette,
-                    (first_login, body_width / scale < 480.),
-                    &media.actions,
-                    vec![],
-                    |&(first, compact), ctx, _, tx| {
-                        widgets::login(ctx, first, compact, move || tx.send(Action::Login))
-                    },
-                )),
-                None,
-            )
+            (media_login(palette, first_login, body_width / scale < 480.), None)
         } else if account.is_some() {
             (ui::notice(palette, "无法读取主账号", None), None)
         } else {
@@ -344,31 +180,6 @@ impl MainView {
             list.update(cx, |view, cx| view.set_layout(body_width, palette, cx));
             body = body.child(list.clone());
         }
-        let shelves = media.shelves.borrow();
-        let revision = AccountChanges::revision(cx, Purpose::Main);
-        let strips = (!guest
-            && shelves.revision == Some(revision)
-            && (!shelves.preview.folders.is_empty() || !shelves.preview.following.is_empty()))
-        .then(|| {
-            host::panel(
-                "mine-shelves",
-                palette,
-                (revision, shelves.preview.clone()),
-                &media.actions,
-                vec![],
-                |(revision, preview), ctx, _, tx| {
-                    use nsh_core::prelude::*;
-                    let revision = *revision;
-                    preview.render(ctx, move |entry, base, label| {
-                        base.test_id(&entry.id())
-                            .role(AccessibilityRole::Button)
-                            .label(label)
-                            .hover(|style| style.bg(ui_nsh_widgets::tokens::HOVER))
-                            .on_press(move || tx.send(Action::Entry(revision, entry)))
-                    })
-                },
-            )
-        });
         ui::scroll_area(
             &page.scroll,
             div()
@@ -376,12 +187,63 @@ impl MainView {
                 .restrict_scroll_to_axis()
                 .px(px(inset))
                 .py_4()
-                .child(
-                    body.children(activity)
-                        .child(self.offline_preview(&media.offline, body_width, palette, cx))
-                        .children(strips),
-                ),
+                .child(body.children(activity).child(self.offline_preview(
+                    &media.offline,
+                    body_width,
+                    palette,
+                    cx,
+                ))),
         )
         .into_any_element()
     }
+}
+
+fn media_login(palette: Palette, first_login: bool, compact: bool) -> Div {
+    let description = if first_login {
+        "同步观看进度、稍后再看和收藏。"
+    } else {
+        "查看主账号的稍后再看和收藏。"
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_4()
+        .p_3()
+        .rounded_lg()
+        .border_1()
+        .border_color(palette.panel_border())
+        .bg(palette.surface_fill())
+        .when(compact, |card| card.flex_col().text_center())
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size_8()
+                .rounded_full()
+                .bg(palette.field_fill())
+                .child(
+                    Icon::new(IconName::CircleUser)
+                        .size(px(26.))
+                        .text_color(rgb(palette.muted)),
+                ),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .when(!compact, |text| text.flex_1())
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("登录哔哩哔哩"))
+                .child(ui::caption(palette).text_sm().child(description)),
+        )
+        .child(
+            ui::button("login-media", "登录主账号", true)
+                .px_4()
+                .on_click(|_, window, cx| {
+                    crate::account_view::open_guest_login(Purpose::Main, window, cx)
+                }),
+        )
 }

@@ -1,16 +1,5 @@
-mod cached;
-mod favorites;
-mod home;
 mod journey;
-mod library;
-mod mine;
-mod related;
-mod search;
-mod snapshot;
-mod space;
 pub(crate) use journey::track_cover;
-pub(crate) use mine::track_activity;
-pub(crate) use space::track_pager;
 use std::{
     io,
     path::PathBuf,
@@ -29,18 +18,6 @@ pub enum Input {
     Controls(PathBuf),
     Journey(PathBuf, PathBuf),
     Online(Bvid),
-    Home(Option<Bvid>),
-    Mine,
-    Library,
-    Favorites,
-    FavoriteCategories,
-    Cached(Bvid),
-    CachedList(Bvid),
-    Search,
-    Space(Bvid),
-    Related(Bvid),
-    Finished(Bvid),
-    RelatedSeason(app_core::pgc::SeasonLink),
 }
 
 async fn measure(
@@ -50,19 +27,6 @@ async fn measure(
     report: impl Fn(Sample) -> bool,
 ) -> gpui_kit::Result<()> {
     match input {
-        Input::Mine => return mine::run(main, cx).await,
-        Input::Library => return library::run(main, cx).await,
-        Input::Favorites => return favorites::run(main, cx).await,
-        Input::FavoriteCategories => return favorites::categories(main, cx).await,
-        Input::Cached(_) => return cached::run(main, cx).await,
-        Input::CachedList(_) => return cached::full(main, cx).await,
-        Input::Space(id) => return space::run(main, id, cx).await,
-        Input::Search => return search::run(main, cx).await,
-        Input::Home(None) => return home::run(main, cx).await,
-        Input::Home(Some(id)) => return home::preview(main, id, cx).await,
-        Input::Related(id) => return related::run(main, id, cx).await,
-        Input::Finished(id) => return related::finished(main, id, cx).await,
-        Input::RelatedSeason(link) => return related::season(main, link, cx).await,
         Input::Journey(first, second) => return journey::run(main, first, second, cx).await,
         Input::Controls(path) => {
             let touch = std::env::var_os("GILIGILI_PLAYBACK_TOUCH").is_some();
@@ -124,19 +88,7 @@ pub fn run(
 ) {
     let backend = move |_: app_core::Application| backend;
     let background = match &input {
-        Input::Home(Some(_)) | Input::Cached(_) | Input::CachedList(_) => false,
         Input::Journey(..) => !cfg!(target_os = "macos"),
-        #[cfg(target_os = "linux")]
-        Input::Mine
-        | Input::Library
-        | Input::Favorites
-        | Input::FavoriteCategories
-        | Input::Search
-        | Input::Space(_)
-        | Input::Home(None)
-        | Input::Related(_)
-        | Input::Finished(_)
-        | Input::RelatedSeason(_) => std::env::var_os("GILIGILI_PLAYBACK_OUTPUT").is_none(),
         Input::Controls(_) => std::env::var_os("GILIGILI_PLAYBACK_TOUCH").is_none(),
         _ => true,
     };
@@ -144,6 +96,7 @@ pub fn run(
         cx.spawn_in(window, async move |main, cx| {
             if let Err(error) = measure(main, input, cx, report).await {
                 eprintln!("播放测试中止，{error:#}");
+                gpui::AsyncApp::update(cx, gpui::App::shutdown);
                 std::process::exit(1);
             }
             let _ = cx.update(|_, cx| cx.quit());
@@ -984,33 +937,28 @@ fn click_button(
     button: gpui::MouseButton,
     cx: &mut AsyncWindowContext,
 ) -> gpui_kit::Result<()> {
-    click_with_modifiers(position, button, gpui::Modifiers::default(), cx)
-}
-
-fn click_with_modifiers(
-    position: gpui::Point<gpui::Pixels>,
-    button: gpui::MouseButton,
-    modifiers: gpui::Modifiers,
-    cx: &mut AsyncWindowContext,
-) -> gpui_kit::Result<()> {
     use gpui::{MouseDownEvent, MouseUpEvent, MouseMoveEvent, PlatformInput};
     cx.update(|window, cx| {
         window.dispatch_event(
-            PlatformInput::MouseMove(MouseMoveEvent { position, modifiers, ..Default::default() }),
+            PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }),
             cx,
         );
         window.dispatch_event(
             PlatformInput::MouseDown(MouseDownEvent {
                 button,
                 position,
-                modifiers,
                 click_count: 1,
                 ..Default::default()
             }),
             cx,
         );
         window.dispatch_event(
-            PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position,
+                click_count: 1,
+                ..Default::default()
+            }),
             cx,
         );
     })?;

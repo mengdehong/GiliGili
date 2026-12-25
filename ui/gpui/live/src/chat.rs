@@ -1,6 +1,6 @@
-mod requests;
-mod bridge;
-pub(super) use bridge::highlight;
+mod panels;
+mod render;
+mod super_chat;
 
 use std::{num::NonZeroU64, time::Duration};
 
@@ -13,14 +13,16 @@ use app_core::{
         ReportReason, Shields,
     },
 };
-use gpui_kit::{Focusable, Context, Task, Window, div, prelude::*, component::WindowExt, px, IntoElement};
+use gpui_kit::{
+    AppContext, Context, Entity, Focusable, FollowMode, ListAlignment, ListState, Subscription, Task,
+    Window,
+    base::input::{InputEvent, InputState},
+    component::WindowExt,
+    px,
+};
 
 use media_core::playback::Phase;
-use ui_kit::ui::{
-    self,
-    player::compose::{self, EditorFocus},
-};
-use ui_core::shortcuts::Shortcut;
+use ui_kit::ui::player::compose::EditorFocus;
 
 use super::{LiveView, State};
 
@@ -29,10 +31,50 @@ const LIKE_CONFIRMATION_DURATION: Duration = Duration::from_secs(1);
 const SEND_CONFIRMATION_DURATION: Duration = Duration::from_millis(1600);
 
 pub(super) struct Chat {
+    composer: Entity<InputState>,
+    player_input: Entity<InputState>,
     player_focus: EditorFocus,
     keyboard_focus: gpui_kit::FocusHandle,
-    timeline: bridge::Timeline,
+    pane_focus: gpui_kit::FocusHandle,
+    medals_focus: gpui_kit::FocusHandle,
+    selection_focus: gpui_kit::FocusHandle,
+    shield_input: Entity<InputState>,
+    timeline: ChatList,
+    typography: ui_kit::ui::ListTypography,
     session: RoomSession,
+    _subscriptions: [Subscription; 3],
+}
+
+struct ChatList {
+    state: ListState,
+    ids: Vec<usize>,
+}
+
+impl ChatList {
+    fn new() -> Self {
+        let state = ListState::new(0, ListAlignment::Bottom, px(160.));
+        state.set_follow_mode(FollowMode::Tail);
+        Self { state, ids: Vec::new() }
+    }
+
+    fn sync(&mut self, ids: Vec<usize>) {
+        if self.ids == ids {
+            return;
+        }
+        let removed = ids
+            .first()
+            .and_then(|first| self.ids.iter().position(|id| id == first))
+            .unwrap_or_default();
+        let shared = self.ids[removed..].iter().zip(&ids).take_while(|(a, b)| a == b).count();
+        if removed != 0 {
+            self.state.splice(0..removed, 0);
+        }
+        self.state.splice(shared..self.state.item_count(), ids.len() - shared);
+        if ids.is_empty() {
+            self.state.set_follow_mode(FollowMode::Tail);
+        }
+        self.ids = ids;
+    }
 }
 
 enum ChatPost {
@@ -71,6 +113,7 @@ struct RoomSession {
     shield_write: Option<Task<()>>,
     shield_input_error: Option<&'static str>,
     medals: MedalPanel,
+    super_chat: Option<super_chat::Selection>,
     auto_wear_attempted: bool,
     rank: Load<Vec<RankEntry>>,
     period: RankPeriod,
@@ -84,6 +127,7 @@ struct Likes {
     pending: u32,
     sending: u32,
     confirmed: Option<(u32, Task<()>)>,
+    confirmation_id: usize,
     debounce: Option<Task<()>>,
     request: Option<Task<()>>,
 }
@@ -103,6 +147,7 @@ enum Pane {
 
 enum Selection {
     Menu {
+        row: usize,
         message: LiveDanmaku,
     },
     Info(LiveDanmaku),
@@ -177,18 +222,62 @@ impl RoomSession {
 }
 
 impl Chat {
-    pub(super) fn new(cx: &mut Context<LiveView>) -> Self {
+    pub(super) fn update_typography(&mut self, window: &Window) {
+        self.typography.update(window, &self.timeline.state);
+    }
+
+    pub(super) fn new(window: &mut Window, cx: &mut Context<LiveView>) -> Self {
+        let composer = cx.new(|cx| InputState::new(window, cx).placeholder("输入直播弹幕…"));
+        let player_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入直播弹幕…"));
+        let player_events =
+            cx.subscribe_in(&player_input, window, |view, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => view.send_player_chat(window, cx),
+                InputEvent::Focus => {
+                    view.close_control_panel();
+                    cx.notify();
+                }
+                InputEvent::Blur | InputEvent::Change => cx.notify(),
+            });
+        let shield_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入关键词或用户 UID"));
+        let compose_events = cx.subscribe_in(&composer, window, |view, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                view.send_sidebar_chat(window, cx);
+            }
+        });
+        let shield_events =
+            cx.subscribe_in(&shield_input, window, |view, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => view.add_shield(false, window, cx),
+                InputEvent::Change if view.chat.session.shield_input_error.take().is_some() => {
+                    cx.notify();
+                }
+                _ => {}
+            });
         Self {
+            composer,
+            player_input,
             player_focus: EditorFocus::new(cx),
             keyboard_focus: cx.focus_handle().tab_stop(true),
-            timeline: Default::default(),
+            pane_focus: cx.focus_handle(),
+            medals_focus: cx.focus_handle().tab_stop(true),
+            selection_focus: cx.focus_handle(),
+            shield_input,
+            timeline: ChatList::new(),
+            typography: ui_kit::ui::ListTypography::new(window),
             session: RoomSession::default(),
+            _subscriptions: [compose_events, player_events, shield_events],
         }
     }
 
-    pub(super) fn reset(&mut self) {
+    pub(super) fn reset(&mut self, window: Option<&mut Window>, cx: &mut Context<LiveView>) {
         self.session = RoomSession::default();
-        self.timeline = Default::default();
+        self.timeline = ChatList::new();
+        if let Some(window) = window {
+            self.composer.update(cx, |input, cx| input.set_value("", window, cx));
+            self.player_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.shield_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
     }
 
     pub(super) fn shields(&self) -> Option<&Shields> {
@@ -201,7 +290,7 @@ impl LiveView {
         if self.chat.session.room == Some(room) {
             return;
         }
-        self.chat.reset();
+        self.chat.reset(Some(window), cx);
         self.chat.session.room = Some(room);
         let api = ui_core::services::application(cx);
         self.chat.session.accounts = Some(Self::chat_request(
@@ -245,7 +334,7 @@ impl LiveView {
     ) {
         self.stop_trace();
         if self.chat.session.clients.is_none() {
-            self.chat.reset();
+            self.chat.reset(Some(window), cx);
             self.start_chat(room, window, cx);
             return;
         }
@@ -290,21 +379,13 @@ impl LiveView {
     }
 
     pub(super) fn editing_player_chat(&self, window: &Window, cx: &gpui_kit::App) -> bool {
-        self.chat.player_focus.scope.is_focused(window)
-            || self.chat.player_focus.scope.contains_focused(window, cx)
-            || self
-                .host
-                .player_input()
-                .is_some_and(|app| app.focus_handle(cx).is_focused(window))
+        self.chat.player_focus.editing(&self.chat.player_input, window, cx)
     }
 
     pub(super) fn focus_player_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_control_panel();
-        if self.chat.session.main_client(true).is_ok()
-            && let Some(app) = self.host.player_input()
-        {
-            window.focus(&app.focus_handle(cx), cx);
-            self.host.player_event("focus", nsh_core::JsonValue::Null, cx);
+        if self.chat.session.main_client(true).is_ok() {
+            self.chat.player_input.update(cx, |input, cx| input.focus(window, cx));
         } else {
             window.focus(&self.chat.player_focus.scope, cx);
         }
@@ -326,24 +407,23 @@ impl LiveView {
     }
 
     pub(super) fn chat_composer_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
-        ui_kit::ui::player::input::editing_input(window)
-            && self
-                .host
-                .chat_app()
-                .is_some_and(|app| app.focus_handle(cx).is_focused(window))
+        self.chat.composer.read(cx).focus_handle(cx).is_focused(window)
     }
 
     pub(super) fn focus_chat_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.chat.session.pane == Some(Pane::Rank) {
             self.toggle_chat_pane(Pane::Rank, window, cx);
         }
-        self.host.focus(window, cx);
+        self.chat.composer.update(cx, |input, cx| input.focus(window, cx));
     }
 
     pub(super) fn dismiss_chat_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(pane) = self.chat.session.pane.filter(|pane| *pane != Pane::Rank) else {
             return false;
         };
+        if pane != Pane::Emotes && !self.chat.pane_focus.contains_focused(window, cx) {
+            return false;
+        }
         self.toggle_chat_pane(pane, window, cx);
         true
     }
@@ -352,73 +432,28 @@ impl LiveView {
         if self.chat.session.report.is_some() || self.chat.session.selected.take().is_none() {
             return false;
         }
-        window.focus(&self.chat.keyboard_focus, cx);
+        if self.chat.selection_focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
         true
     }
 
-    pub(crate) fn player_chat_editor(
-        &mut self,
-        width: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> compose::ToolbarEditor {
-        let palette = self.palette.player();
-        let model = ui_nsh_widgets::live::Composer {
-            gate: self.composer_gate(),
-            toolbar: true,
-            shortcut: self.shortcut_hints.get(Shortcut::ComposeDanmaku).map(|s| s.to_string()),
-            ..Default::default()
-        };
-        let app = self.editor_view(model, window, cx);
-        let editing = Self::input_active(&app, window, cx);
-        let editor = || {
-            div()
-                .id("live-toolbar-editor")
-                .track_focus(&self.chat.player_focus.scope)
-                .key_context(ui_core::shortcuts::DANMAKU_INPUT_CONTEXT)
-                .on_action(cx.listener(|view, _: &ui_core::shortcuts::SendDanmaku, _, cx| {
-                    view.host.player_event("live-submit", nsh_core::JsonValue::Null, cx)
-                }))
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(
-                    div()
-                        .size_full()
-                        .when(editing, |v| v.key_context("Input"))
-                        .child(app.clone()),
-                )
-        };
-        if width >= 600. * ui::scale(window) {
-            return compose::ToolbarEditor::Inline(editor().into_any_element());
+    fn send_player_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.chat.player_input.read(cx);
+        if !input.is_composing() {
+            self.send_chat(ChatPost::Player(input.value().to_string()), window, cx);
         }
-        let trigger = self
-            .live_icon("live-edit-danmaku", "pencil", "编辑弹幕", Some(Shortcut::ComposeDanmaku), cx)
-            .track_focus(&self.chat.player_focus.trigger)
-            .on_click(cx.listener(|view, _, window, cx| view.focus_player_chat(window, cx)));
-        let popup = compose::popup(
-            trigger,
-            self.editing_player_chat(window, cx).then(editor),
-            (width - 24.).max(1.),
-            px(0.),
-            palette,
-        );
-        compose::ToolbarEditor::Trigger(popup.into_any_element())
     }
 
-    pub(super) fn send_player_chat(
-        &mut self,
-        text: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.send_chat(ChatPost::Player(text), window, cx);
+    fn send_sidebar_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.chat.composer.read(cx).value().to_string();
+        let reply = self.chat.session.reply.as_ref().map(|(_, reply)| reply.clone());
+        self.send_chat(ChatPost::Sidebar { draft, reply }, window, cx);
     }
 
     fn send_chat(&mut self, post: ChatPost, window: &mut Window, cx: &mut Context<Self>) {
         if self.chat.session.send.is_some()
-            || self.chat.session.send_confirmation.is_some()
             || matches!(post.outgoing(), OutgoingDanmaku::Text { message: "", .. })
         {
             return;
@@ -454,12 +489,23 @@ impl LiveView {
     fn chat_sent(&mut self, post: ChatPost, window: &mut Window, cx: &mut Context<Self>) {
         match post {
             ChatPost::Player(draft) => {
-                self.host.player_event("sent", draft.into(), cx);
+                if self.chat.player_input.read(cx).value().as_ref() == draft {
+                    self.chat
+                        .player_input
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    self.dismiss_player_chat(window, cx);
+                }
                 self.player_hint("已发送", window, cx);
+                return;
             }
-            ChatPost::Sidebar { draft, .. } => {
-                self.host.chat_event("sent", draft.into(), cx);
+            ChatPost::Sidebar { draft, .. } if self.chat.composer.read(cx).value().as_ref() == draft => {
+                self.chat
+                    .composer
+                    .update(cx, |input, cx| input.set_value("", window, cx));
                 self.chat.session.reply = None;
+                if self.chat_composer_focused(window, cx) {
+                    self.return_from_chat(window, cx);
+                }
             }
             _ => {}
         }
@@ -479,7 +525,7 @@ impl LiveView {
             let reply = ReplyTo { uid: sender.uid, id: message.id.clone() };
             self.chat.session.reply = Some((sender, reply));
             self.chat.session.selected = None;
-            self.host.focus(window, cx);
+            self.chat.composer.update(cx, |input, cx| input.focus(window, cx));
         }
         cx.notify();
     }
@@ -566,6 +612,7 @@ impl LiveView {
                 likes.sending = 0;
                 match result {
                     Ok(()) => {
+                        likes.confirmation_id = likes.confirmation_id.wrapping_add(1);
                         let clear = cx.spawn(async |view, cx| {
                             cx.background_executor().timer(LIKE_CONFIRMATION_DURATION).await;
                             let _ = view.update(cx, |view, cx| {

@@ -2,50 +2,51 @@ use gpui_kit::{Bounds, Pixels, Point, Size, point, px, size};
 
 use ui_core::gallery;
 
-use ui_nsh_widgets::gallery::Canvas;
-
-fn axes(size: Size<Pixels>) -> [f32; 2] {
-    [size.width.into(), size.height.into()]
-}
+const HORIZONTAL_INSET: Pixels = px(72.);
+const TOP: Pixels = px(50.);
+const BOTTOM: Pixels = px(78.);
 
 #[derive(Default)]
 pub(super) struct Camera {
-    pub(super) canvas: Canvas,
+    pub(super) scale: Option<f32>,
+    fullscreen: bool,
+    offset: Point<Pixels>,
     drag: Option<Point<Pixels>>,
-    strip: Pixels,
 }
+
 impl Camera {
     pub(super) fn new(fullscreen: bool) -> Self {
-        Self {
-            canvas: Canvas::new(fullscreen),
-            ..Default::default()
-        }
+        Self { fullscreen, ..Self::default() }
     }
-    pub(super) fn with_strip(mut self, visible: bool) -> Self {
-        if visible {
-            self.strip = px(52.);
-        }
-        self
-    }
-    fn viewport(&self, viewport: Size<Pixels>) -> [f32; 2] {
-        [viewport.width.into(), (viewport.height - self.strip).max(px(1.)).into()]
-    }
-    pub(super) fn center(&self, viewport: Size<Pixels>) -> Point<Pixels> {
-        let [width, height] = self.viewport(viewport);
-        point(px(width * 0.5), px(height * 0.5))
-    }
+
     pub(super) fn reset(&mut self) {
-        self.canvas.reset();
-        self.drag = None;
+        *self = Self::new(self.fullscreen);
     }
+
     pub(super) fn top(&self) -> Pixels {
-        px(self.canvas.top())
+        if self.fullscreen { px(0.) } else { TOP }
     }
+
     pub(super) fn reading_height(&self, viewport: Size<Pixels>) -> Pixels {
-        px(self.canvas.reading_height(self.viewport(viewport)[1]))
+        if self.fullscreen {
+            viewport.height
+        } else {
+            (viewport.height - TOP - BOTTOM).max(px(1.))
+        }
     }
+
     pub(super) fn scale(&self, image: Size<Pixels>, viewport: Size<Pixels>) -> f32 {
-        self.canvas.scale(axes(image), self.viewport(viewport))
+        self.scale.unwrap_or_else(|| {
+            let width = if self.fullscreen {
+                viewport.width
+            } else {
+                (viewport.width - HORIZONTAL_INSET).max(px(1.))
+            };
+            gallery::automatic_scale(
+                [f32::from(image.width), f32::from(image.height)],
+                [f32::from(width), f32::from(self.reading_height(viewport))],
+            )
+        })
     }
 
     pub(super) fn begin_drag(
@@ -84,13 +85,41 @@ impl Camera {
     }
 
     pub(super) fn frame(&self, native: Size<Pixels>, viewport: Size<Pixels>) -> Bounds<Pixels> {
-        let ([x, y], [w, h]) = self.canvas.frame(axes(native), self.viewport(viewport));
-        Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+        let scale = self.scale(native, viewport);
+        let image = native.map(|axis| axis * scale);
+        let mut origin = self.base_origin(native, viewport, image) + self.offset;
+        let top = self.top();
+        let bottom = top + self.reading_height(viewport);
+        if tall(native) && image.height > bottom - top {
+            origin.y = origin.y.clamp(bottom - image.height, top);
+        } else {
+            origin.y = origin.y.clamp(px(40.) - image.height, viewport.height - px(62.));
+        }
+        origin.x = origin.x.clamp(px(36.) - image.width, viewport.width - px(36.));
+        Bounds::new(origin, image)
     }
+
+    fn base_origin(
+        &self,
+        native: Size<Pixels>,
+        viewport: Size<Pixels>,
+        image: Size<Pixels>,
+    ) -> Point<Pixels> {
+        point(
+            (viewport.width - image.width) / 2.,
+            if self.scale.is_none() && tall(native) {
+                self.top()
+            } else {
+                (viewport.height - image.height) / 2.
+            },
+        )
+    }
+
     pub(super) fn pan(&mut self, native: Size<Pixels>, viewport: Size<Pixels>, delta: Point<Pixels>) {
-        self.canvas
-            .pan(axes(native), self.viewport(viewport), [delta.x.into(), delta.y.into()]);
+        let frame = self.frame(native, viewport);
+        self.offset = frame.origin - self.base_origin(native, viewport, frame.size) + delta;
     }
+
     pub(super) fn zoom(
         &mut self,
         native: Size<Pixels>,
@@ -98,12 +127,18 @@ impl Camera {
         anchor: Point<Pixels>,
         scale: f32,
     ) {
-        self.canvas.zoom(
-            axes(native),
-            self.viewport(viewport),
-            [anchor.x.into(), anchor.y.into()],
-            scale,
+        let frame = self.frame(native, viewport);
+        let ratio = scale / (frame.size.width / native.width);
+        let origin = point(
+            px(gallery::zoom_origin(frame.origin.x.into(), anchor.x.into(), ratio)),
+            px(gallery::zoom_origin(frame.origin.y.into(), anchor.y.into(), ratio)),
         );
+        self.scale = Some(scale);
+        self.offset = origin
+            - point(
+                (viewport.width - native.width * scale) / 2.,
+                (viewport.height - native.height * scale) / 2.,
+            );
     }
 }
 
@@ -119,10 +154,10 @@ pub(super) fn window_size(
     let limit = screen.map(|axis| axis * 0.8);
     let scale = Camera::default().scale(image, limit);
     size(
-        (image.width * scale + px(Canvas::INSET))
+        (image.width * scale + HORIZONTAL_INSET)
             .min(limit.width)
             .max(minimum.width),
-        (image.height * scale + px(Canvas::TOP + Canvas::BOTTOM))
+        (image.height * scale + TOP + BOTTOM)
             .min(limit.height)
             .max(minimum.height),
     )
@@ -219,17 +254,6 @@ mod tests {
         assert_eq!(camera.frame(native, viewport).bottom(), px(642.));
         camera.pan(native, viewport, point(px(0.), px(10.)));
         assert_eq!(camera.frame(native, viewport).bottom(), px(652.));
-    }
-
-    #[test]
-    fn long_photo_end_stays_above_the_strip_after_reset() {
-        let viewport = size(px(900.), px(600.));
-        let native = size(px(720.), px(5200.));
-        let mut camera = Camera::new(false).with_strip(true);
-        camera.reset();
-        camera.pan(native, viewport, point(px(0.), px(-6000.)));
-        assert_eq!(camera.frame(native, viewport).bottom(), px(470.));
-        assert_eq!(camera.center(viewport).y, px(274.));
     }
 
     #[test]

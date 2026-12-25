@@ -10,17 +10,19 @@ use app_core::{
 };
 use gpui_kit::{
     App, Context, Div,
+    assets::IconName,
     component::{
         Disableable, Sizable,
-        button::{Button, ButtonVariants},
+        button::{Button, ButtonCustomVariant, ButtonVariants},
     },
     div,
     prelude::*,
-    rgb,
+    px, rgb,
 };
 
 use ui_core::accounts::{AccountChanges, VideoIdentity};
 use ui_core::card_follow::{CardFollows, FollowTarget, FollowState};
+use ui_kit::ui::page::soft_accent_colors;
 
 use super::{LiveFollowing, SearchAccount, SearchView};
 
@@ -37,8 +39,9 @@ pub(super) struct UserFollowing {
 }
 
 impl UserFollowing {
-    fn pending<'a>(&self, items: impl Iterator<Item = &'a SearchItem>) -> Vec<NonZeroU64> {
+    fn pending(&self, items: &[SearchItem]) -> Vec<NonZeroU64> {
         items
+            .iter()
             .skip(self.checked)
             .filter(|item| matches!(item.kind, SearchKind::User(_)))
             .filter_map(|item| item.uid)
@@ -84,7 +87,7 @@ impl SearchView {
             return;
         }
         let end = results.ready.items.len();
-        let targets = users.pending(results.ready.items.iter());
+        let targets = users.pending(&results.ready.items);
         if targets.is_empty() {
             users.checked = end;
             return;
@@ -184,13 +187,19 @@ impl SearchView {
         cx.notify();
     }
 
-    pub(super) fn follow_control(&self, uid: NonZeroU64, cx: &Context<Self>) -> Div {
+    pub(super) fn follow_control(
+        &self,
+        uid: NonZeroU64,
+        label: &'static str,
+        cx: &Context<Self>,
+    ) -> Div {
+        let revision = AccountChanges::revision(cx, Purpose::Main);
         let target = FollowTarget::User(uid);
         let state = CardFollows::state(target, cx);
         let results = self.results.as_ref();
         let users = results
             .map(|r| &r.ready.users)
-            .filter(|users| users.revision == AccountChanges::revision(cx, Purpose::Main));
+            .filter(|users| users.revision == revision);
         let initial = if results.is_some_and(|r| r.key.account == SearchAccount::Incognito) {
             Some(false)
         } else {
@@ -211,30 +220,39 @@ impl SearchView {
             });
         };
         let saving = matches!(state, Some(FollowState::Saving));
-        let revision = AccountChanges::revision(cx, Purpose::Main);
-        let button = crate::host::actions(
-            ("follow-search-result", uid.get()),
-            self.palette,
-            (followed, saving),
-            |&(followed, saving), send| {
-                ui_nsh_widgets::UserCard::follow_button(
-                    crate::host::style(),
-                    move || followed,
-                    move || saving,
-                    || true,
-                    move || {
-                        let _ = send.try_send(());
-                    },
-                )
-            },
-            move |(), _, cx| {
-                if revision == AccountChanges::revision(cx, Purpose::Main)
-                    && !matches!(CardFollows::state(target, cx), Some(FollowState::Saving))
-                {
+        let colors = if !saving && !followed {
+            const FOLLOW_PRESSED_OPACITY: f32 = 0.28;
+            soft_accent_colors(self.palette, cx)
+                .active(rgb(self.palette.accent).opacity(FOLLOW_PRESSED_OPACITY).into())
+        } else {
+            ButtonCustomVariant::new(cx)
+                .color(self.palette.subtle_fill().into())
+                .foreground(rgb(self.palette.muted).into())
+                .hover(self.palette.pressed_fill().into())
+                .active(self.palette.pressed_fill().into())
+        };
+
+        let button = Button::new("follow-search-result")
+            .small()
+            .custom(colors)
+            .h(ui_kit::ui::rem(26.))
+            .px_2p5()
+            .rounded(px(6.))
+            .disabled(saving)
+            .when(!saving && !followed, |button| button.icon(IconName::Plus).label(label))
+            .when(saving, |button| button.label("处理中"))
+            .when(!saving && followed, |button| {
+                button
+                    .icon(IconName::Check)
+                    .label(format!("已{label}"))
+                    .tooltip(format!("取消{label}"))
+                    .accessibility_label(format!("已{label}，点击取消{label}"))
+            })
+            .on_click(move |_, _, cx| {
+                if revision == AccountChanges::revision(cx, Purpose::Main) {
                     CardFollows::toggle(target, None, followed, cx).detach();
                 }
-            },
-        );
+            });
         div()
             .min_w_0()
             .flex()
@@ -281,16 +299,16 @@ mod tests {
         let second = NonZeroU64::MAX;
         let mut users = UserFollowing::default();
         let mut items = vec![user(first)];
-        let pending = users.pending(items.iter());
+        let pending = users.pending(&items);
         assert_eq!(pending, [first]);
         items.push(user(second));
         users.accept(1, pending, BTreeSet::from([first]));
-        assert_eq!(users.pending(items.iter()), [second]);
+        assert_eq!(users.pending(&items), [second]);
         assert_eq!(users.states.get(&second), None);
-        users.accept(2, users.pending(items.iter()), BTreeSet::new());
+        users.accept(2, users.pending(&items), BTreeSet::new());
         assert_eq!(users.states.get(&first), Some(&true));
         assert_eq!(users.states.get(&second), Some(&false));
-        assert!(users.pending(items.iter()).is_empty());
+        assert!(users.pending(&items).is_empty());
     }
 
     #[test]

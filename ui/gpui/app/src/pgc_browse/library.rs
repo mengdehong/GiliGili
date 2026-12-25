@@ -46,7 +46,7 @@ use crate::{
     content::{CardGrid, copy_link_menu},
     ui::{
         self, Palette,
-        browse::{BrowseSections, filter_button, scroll_by},
+        browse::{BrowseSections, StripPlacement, filter_button, scroll_by, sub_tab, sub_tab_bar},
         reveal::CoverReveal,
     },
 };
@@ -865,30 +865,27 @@ impl MainView {
         let filter = self.settings.pgc_follow_filter;
         let updates_only = self.pgc_library.updates_only;
         let list = self.pgc_library.list(kind);
-        let labels = FollowFilter::ALL.map(|option| {
-            let name = option.status().map_or("全部", status_label);
-            list.library().map_or_else(
-                || name.to_owned(),
-                |library| {
-                    let count = library.items.iter().filter(|item| option.matches(item.status)).count();
-                    format!("{name} {count}")
-                },
-            )
-        });
-        let owner = cx.weak_entity();
-        let tabs = ui_search::host::tabs(
+        let tabs = sub_tab_bar(
             "follow-states",
-            palette,
-            labels,
-            FollowFilter::ALL.iter().position(|f| *f == filter),
-            move |index, _, window, cx| {
-                if let Some(&option) = FollowFilter::ALL.get(index) {
-                    let _ = owner.update(cx, |view, cx| {
+            FollowFilter::ALL.into_iter().enumerate().map(|(index, option)| {
+                let name = option.status().map_or("全部", status_label);
+                let label = list.library().map_or_else(
+                    || name.to_owned(),
+                    |library| {
+                        let count =
+                            library.items.iter().filter(|item| option.matches(item.status)).count();
+                        format!("{name} {count}")
+                    },
+                );
+                sub_tab(("follow-status", index), label, None, option == filter, palette).on_click(
+                    cx.listener(move |view, _, window, cx| {
                         view.edit_settings(window, cx, |settings| settings.pgc_follow_filter = option);
                         view.reset_follow_grid();
-                    });
-                }
-            },
+                    }),
+                )
+            }),
+            palette,
+            StripPlacement::InPage,
         );
         let pill = |id, active| filter_button(id, active, palette, cx).rounded_full().px_3();
         let update = pill("follow-updates", updates_only)

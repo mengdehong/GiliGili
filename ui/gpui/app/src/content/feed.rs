@@ -910,21 +910,6 @@ impl MainView {
         }));
     }
 
-    #[cfg(feature = "playback-test")]
-    pub(crate) fn sampled_home_pending(&self, tab: HomeTab) -> bool {
-        let Some(page) = self.feed_page() else {
-            return false;
-        };
-        let home = page.feed().borrow();
-        tab == HomeTab::Weekly && home.weekly.loading()
-            || home
-                .current(tab)
-                .and_then(|feed| home.lists.get(&feed))
-                .is_some_and(|state| {
-                    state.revalidation.is_some() || matches!(state.status, Status::Loading { .. })
-                })
-    }
-
     pub(crate) fn home_refreshing(page: &PageState, tab: HomeTab) -> bool {
         let home = page.feed().borrow();
         tab == HomeTab::Weekly && home.weekly.loading()

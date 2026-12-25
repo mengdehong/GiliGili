@@ -121,48 +121,14 @@ impl DetailView {
             cx,
         );
         let (icon, label) = match playback {
-            MiniPlayerToggle::Pause => (ui_nsh_widgets::icons::PAUSE, "暂停"),
-            MiniPlayerToggle::Resume => (ui_nsh_widgets::icons::PLAY, "继续播放"),
+            MiniPlayerToggle::Pause => ("pause", "暂停"),
+            MiniPlayerToggle::Resume => ("play", "继续播放"),
         };
-        use ui_nsh_widgets::{
-            icons,
-            player::{Control, Face},
-        };
-        let button = |id, label: &'static str| {
-            player::text_button(id, "", cx)
-                .accessibility_label(label)
-                .tooltip(label)
-                .size_full()
-                .px_0()
+        let button = |id, icon, label| {
+            player::icon_button(id, icon, label, cx)
                 .bg(rgb(color::STRIP).opacity(0.75))
+                .text_color(rgb(color::INK))
         };
-        let face = |glyph| Control::new(Face::Glyph(glyph), player::CONTROL_SIZE);
-        let mut toggle = player::overlay::Buttons::new("mini-transport", 0.);
-        toggle.push(
-            face(icon),
-            button("scroll-mini-player-toggle", label)
-                .on_click(cx.listener(|view, _, window, cx| view.toggle_mini_player(window, cx))),
-        );
-        let mut actions = player::overlay::Buttons::new("mini-actions", 4.);
-        actions.push(
-            face(icons::BIG),
-            button("scroll-mini-player-restore", "返回主播放器").on_click(cx.listener(
-                |view, _, window, cx| {
-                    view.scroll.set_offset(Default::default());
-                    window.focus(&view.focus, cx);
-                    cx.notify();
-                },
-            )),
-        );
-        actions.push(
-            face(icons::CLOSE),
-            button("scroll-mini-player-close", "关闭迷你播放器").on_click(cx.listener(
-                |view, _, _, cx| {
-                    view.scroll_mini_player.visibility.set(Visibility::Dismissed);
-                    cx.notify();
-                },
-            )),
-        );
         let drag = MiniPlayerDrag { owner: cx.entity_id(), grab: Rc::default() };
         Some(
             div()
@@ -205,8 +171,32 @@ impl DetailView {
                             cx.new(|_| DragPreview)
                         }),
                 )
-                .child(toggle.render().absolute().bottom_2().left_2())
-                .child(actions.render().absolute().top_2().right_2()),
+                .child(div().absolute().bottom_2().left_2().child(
+                    button("scroll-mini-player-toggle", icon, label).on_click(
+                        cx.listener(|view, _, window, cx| view.toggle_mini_player(window, cx)),
+                    ),
+                ))
+                .child(
+                    div()
+                        .absolute()
+                        .top_2()
+                        .right_2()
+                        .flex()
+                        .gap_1()
+                        .child(button("scroll-mini-player-restore", "expand", "返回主播放器").on_click(
+                            cx.listener(|view, _, window, cx| {
+                                view.scroll.set_offset(Default::default());
+                                window.focus(&view.focus, cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(button("scroll-mini-player-close", "xmark", "关闭迷你播放器").on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.scroll_mini_player.visibility.set(Visibility::Dismissed);
+                                cx.notify();
+                            }),
+                        )),
+                ),
         )
     }
 }

@@ -1,26 +1,26 @@
-use std::{collections::BTreeMap, ops::Range};
+use std::{collections::BTreeMap, ops::Range, time::Duration};
 
 use app_core::{
-    links::LinkTarget,
     pgc_browse::BrowseKind,
-    search::{Category, SearchItem, SearchKind, SearchSeason, SearchUser, SearchVideo},
+    search::{Category, SearchItem, SearchKind, SearchSeason, SearchUser},
 };
 use gpui_kit::{
-    AnyElement, Context, Div, FocusHandle, FontWeight, HighlightStyle, IntoElement, Stateful,
-    StyledText, Window, accesskit::Role, div, prelude::*, px, rems, rgb,
+    Animation, AnimationExt, AnyElement, Context, Div, FocusHandle, FontWeight, HighlightStyle,
+    IntoElement, Stateful, StyledText, Window, accesskit::Role, div, prelude::*, px, rems, rgb,
 };
 
 use ui_kit::{
-    gallery::{CardMenu, CardOverlay, SeasonAction, VideoTile, VideoCardMenu, VideoCreator},
+    gallery::{CardMenu, CardOverlay, SeasonAction, VideoTile},
     ui::{
         self,
-        grid::{CardGrid, Region, selection_outline},
+        grid::{CardGrid, selection_outline},
         page::{MediaRail, section_more_link},
+        theme::StatusColor,
     },
 };
 
 use super::{Results, SearchView};
-use ui_core::{content_links::NativePageLink, card_follow::FollowTarget};
+use ui_core::card_follow::FollowTarget;
 
 const TILE_DENSITY: f32 = 0.875;
 
@@ -45,7 +45,7 @@ impl CardKind {
     }
 }
 
-struct ResultCard<'a> {
+pub(super) struct ResultCard<'a> {
     pub index: usize,
     pub item: &'a SearchItem,
     pub keyword: &'a str,
@@ -79,7 +79,8 @@ impl SearchView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let combined = results.key.category == Category::All && !self.filters.has_changes(Category::All);
+        let combined =
+            results.key.category == Category::All && results.key.filters == Ok(Default::default());
         let scale = ui::scale(window);
         let width = f32::from(self.layout.width);
         let columns = |minimum: f32, maximum: u16| {
@@ -283,8 +284,7 @@ impl SearchView {
         let positions = videos.into_iter().map(|(index, _)| index).collect::<Vec<_>>();
         let tile = VideoTile::feed(grid.width, scale, window);
         let gap = window.pixel_snap(px(tile.row_gap()));
-        let title_height = tile.title_line * tile.title_lines as f32;
-        let height = tile.height_without_title() + title_height;
+        let height = tile.height_without_title() + tile.title_line * 2.;
         let owner = cx.weak_entity();
         let keys = results.ready.keyboard.clone();
         let active = keys.borrow().active().copied();
@@ -311,8 +311,7 @@ impl SearchView {
                         cx,
                     );
                     let background = ui::wallpaper::card_backgrounds(view.palette);
-                    let region = Region::new(("search-videos", first), cx);
-                    rows.render_titles(region, |position, _, slot| {
+                    rows.render(|position| {
                         let index = positions[position];
                         let item = &items[index];
                         let Some(video) = item.video() else {
@@ -325,17 +324,7 @@ impl SearchView {
                             focus: interactive.then(|| keys.borrow_mut().card_focus(&index, cx)),
                             selected: active == Some(index),
                         };
-                        let text = item.title.as_str();
-                        let labels = slot
-                            .highlight(match_ranges(text, &keyword), view.palette.accent)
-                            .render_with_owner(
-                                tile,
-                                text,
-                                title_height,
-                                video.author.as_deref().unwrap_or_default(),
-                                || view.highlighted_title(text, &keyword),
-                            );
-                        view.video_result(result, video, tile, background(), labels, cx)
+                        view.video_result(result, video, tile, background(), cx)
                     })
                 })
                 .unwrap_or_default()
@@ -356,7 +345,7 @@ impl SearchView {
         )
     }
 
-    fn open_card(
+    pub(super) fn open_card(
         &self,
         card: Stateful<Div>,
         ResultCard { index, item, focus, .. }: ResultCard<'_>,
@@ -403,117 +392,6 @@ impl SearchView {
             }))
     }
 
-    pub(super) fn video_menu(
-        index: usize,
-        item: &SearchItem,
-        video: &SearchVideo,
-        cx: &Context<Self>,
-    ) -> Option<VideoCardMenu> {
-        let target = item.target.clone();
-        let creator = VideoCreator::known(item.uid, video.author.as_deref().unwrap_or_default());
-        let menu = VideoCardMenu::from_link(&target, &item.title, item.cover.as_deref(), creator)?;
-        Some(
-            menu.metrics(video.duration, video.views, None)
-                .on_window(cx.listener({
-                    let target = target.clone();
-                    move |view, mode, _, cx| view.open_result(index, &target, false, Some(*mode), cx)
-                }))
-                .on_play(
-                    cx.listener(move |view, _, _, cx| view.open_result(index, &target, true, None, cx)),
-                ),
-        )
-    }
-
-    fn video_result(
-        &self,
-        result: ResultCard<'_>,
-        video: &SearchVideo,
-        tile: VideoTile,
-        background: Div,
-        (title, author): (AnyElement, AnyElement),
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let ResultCard { index, item, ref focus, selected, .. } = result;
-        let palette = self.palette;
-        let menu = focus.as_ref().and_then(|_| Self::video_menu(index, item, video, cx));
-        let cover = tile.cover(item.cover.as_deref(), None, video.duration);
-        let later = menu
-            .as_ref()
-            .map(|video| video.later(cx).overlay(tile.scale).selected(selected));
-        let menu = menu.map(VideoCardMenu::menu);
-        let metadata = tile.video_metadata(palette, author, video.views, video.published, menu.as_ref());
-        let element = div();
-        #[cfg(feature = "playback-test")]
-        let element = ui_kit::gallery::probe::Grid::track_region(
-            element,
-            &item.target,
-            item.uid,
-            palette.has_wallpaper(),
-            selected,
-            cx,
-        );
-        let card = tile
-            .card(
-                element.id(("search-video", index)),
-                palette,
-                background,
-                cover,
-                (&item.title, title),
-                metadata,
-            )
-            .children(later)
-            .when(selected, |card| card.child(selection_outline(palette)));
-        let card = self.open_card(card, result, cx);
-        match menu {
-            Some(menu) => menu.bind(card),
-            None => card.into_any_element(),
-        }
-    }
-
-    fn result_row(
-        &self,
-        result: ResultCard<'_>,
-        subtitle: &str,
-        scale: f32,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let ResultCard { index, item, keyword, ref focus, selected } = result;
-        let external = matches!(&item.target, LinkTarget::Page(url)
-            if NativePageLink::from_url(url).is_none());
-        let width = self.layout.grid.width;
-        let stacked = width < 320. * scale;
-        let model = Article {
-            row: ui_nsh_widgets::search::ResultRow {
-                title: item.title.clone(),
-                matches: match_ranges(&item.title, keyword),
-                subtitle: subtitle.to_owned(),
-                scale,
-            },
-            stacked,
-            external,
-            selected,
-            width,
-            cover: item.cover.clone(),
-        };
-        let element = div().w_full().min_w_0().child(ui::nsh_host::Surface {
-            id: "article-result".into(),
-            palette: self.palette,
-            model,
-            slots: vec![],
-        });
-        let card = element
-            .id(("search-result", index))
-            .when(!subtitle.is_empty(), |row| row.aria_description(subtitle.to_owned()));
-        let menu = focus
-            .as_ref()
-            .and_then(|_| CardMenu::managed(None, Some(&item.target), None));
-        let card = self.open_card(card, result, cx);
-        match menu {
-            Some(menu) => menu.attach(card.pr(ui::rem(26.))),
-            None => card.into_any_element(),
-        }
-    }
-
     fn distinct_card(
         &self,
         result: ResultCard<'_>,
@@ -524,6 +402,14 @@ impl SearchView {
     ) -> AnyElement {
         let ResultCard { index, item, keyword, ref focus, selected } = result;
         let palette = self.palette;
+        let title = || {
+            div()
+                .min_w_0()
+                .line_clamp(2)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(palette.ink))
+                .child(self.highlighted_title(&item.title, keyword))
+        };
         let interactive = focus.is_some();
         let mut menu = match &item.kind {
             SearchKind::Live(live) => Some(CardMenu::live(live.room)),
@@ -532,25 +418,43 @@ impl SearchView {
         let card = match &item.kind {
             SearchKind::User(user) => {
                 let avatar_size = rems(if combined { 4.0 } else { 3.3 }).to_pixels(window.rem_size());
-                let follow = focus.as_ref().and(item.uid).map(|uid| {
-                    card_action("search-user-follow-action", self.follow_control(uid, cx))
-                        .into_any_element()
-                });
-                let model = User {
-                    diameter: avatar_size.into(),
-                    name: item.title.clone(),
-                    avatar: item.cover.clone(),
-                    stats: user_metadata(user).collect::<Vec<_>>().join(" · "),
-                    bio: user.bio.clone(),
-                    action_height: None,
-                    scale: ui::scale(window),
-                };
-                div().rounded_md().bg(palette.surface_fill()).child(nsh_host::Surface {
-                    id: "search-user".into(),
-                    palette,
-                    model,
-                    slots: follow.into_iter().collect(),
-                })
+                let profile = div()
+                    .flex()
+                    .items_center()
+                    .w_full()
+                    .min_w_0()
+                    .gap_3()
+                    .child(
+                        ui::comment_avatar(item.cover.as_ref(), avatar_size, window)
+                            .size(avatar_size)
+                            .flex_none(),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .items_start()
+                            .child(title().line_clamp(1))
+                            .child(self.card_metadata(user_metadata(user)))
+                            .children(user.bio.as_ref().map(|bio| self.card_description(bio, 2))),
+                    );
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .p_3()
+                    .rounded_md()
+                    .bg(palette.surface_fill())
+                    .child(profile.flex_1())
+                    .pr(ui::rem(24.))
+                    .children(focus.as_ref().and(item.uid).map(|uid| {
+                        card_action("search-user-follow-action", self.follow_control(uid, "关注", cx))
+                            .flex_none()
+                            .self_center()
+                    }))
             }
             SearchKind::Season(season) => {
                 let cover_width = if combined {
@@ -564,6 +468,8 @@ impl SearchView {
                     .flex_none()
                     .w(cover_width)
                     .h(cover_height);
+                let badge = self.season_badge(season);
+                let metadata = self.card_metadata(season_metadata(season));
                 let follow = if let Some(FollowTarget::Season(id, kind)) =
                     FollowTarget::season(&item.target, season.category)
                 {
@@ -596,54 +502,81 @@ impl SearchView {
                         .filter(|_| interactive)
                         .map(|action| action.overlay(palette, tile.scale).selected(selected)),
                 );
-                let row = ResultRow {
-                    title: item.title.clone(),
-                    matches: match_ranges(&item.title, keyword),
-                    subtitle: season_metadata(season).collect::<Vec<_>>().join(" · "),
-                    scale: tile.scale,
-                };
-                let model = Poster {
-                    row,
-                    combined,
-                    width: cover_width.into(),
-                    synopsis: season.synopsis.clone(),
-                    kind: season.kind.clone().unwrap_or_else(|| {
-                        if season.category == BrowseKind::Anime {
-                            "番剧"
-                        } else {
-                            "影视"
-                        }
-                        .to_owned()
-                    }),
-                };
-                div().child(nsh_host::Surface {
-                    id: "search-poster".into(),
-                    palette,
-                    model,
-                    slots: vec![cover.into_any_element()],
-                })
+                if combined {
+                    let header = div().flex().items_start().gap_2().child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(badge.flex_none())
+                            .child(title().flex_1().line_clamp(1).text_ellipsis()),
+                    );
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_3()
+                        .p_2()
+                        .rounded_md()
+                        .when(!palette.has_wallpaper(), |card| card.bg(palette.surface_fill()))
+                        .child(cover)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(header)
+                                .child(metadata.pr(ui::rem(22.)))
+                                .children(season.synopsis.as_ref().map(|synopsis| {
+                                    self.card_description(synopsis, 2).pr(ui::rem(22.))
+                                })),
+                        )
+                } else {
+                    div().flex().flex_col().gap_2().child(cover).child(
+                        div()
+                            .min_w_0()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .items_start()
+                            .child(badge)
+                            .child(title())
+                            .child(metadata.pr(ui::rem(22.))),
+                    )
+                }
             }
             SearchKind::Live(live) => {
-                let model = crate::host::Live(ui_nsh_widgets::browse::LiveCard {
-                    title: item.title.clone(),
-                    streamer: live.author.clone(),
-                    area: live.category.clone(),
-                    status: live.is_live,
-                    audience: live.viewers.map(|n| format!("{} 人观看", ui::abbreviated_count(n))),
-                    scale: tile.scale,
-                    height: tile.cover_height.into(),
-                    title_size: tile.title_size.into(),
-                    title_line: tile.title_line.into(),
-                    artwork_opacity: 1.,
-                    text_opacity: 1.,
-                });
-                let art = tile.cover(item.cover.as_deref(), None, None).card;
-                div().child(nsh_host::Surface {
-                    id: "search-live".into(),
-                    palette,
-                    model,
-                    slots: vec![art.into_any_element()],
-                })
+                let cover = tile
+                    .cover(item.cover.as_deref(), None, None)
+                    .when(live.is_live == Some(true), |cover| cover.child(self.live_badge(cx)))
+                    .when(live.is_live == Some(false), |cover| {
+                        cover.child(div().absolute().top_2().left_2().child(ui::badge(
+                            palette,
+                            "未开播",
+                            None,
+                            true,
+                        )))
+                    })
+                    .children(live.viewers.map(|count| {
+                        div()
+                            .absolute()
+                            .bottom_2()
+                            .right_2()
+                            .px_1()
+                            .rounded_sm()
+                            .bg(rgb(0x151719).opacity(0.84))
+                            .text_color(rgb(ui::theme::player::INK))
+                            .text_xs()
+                            .child(format!("{} 人观看", ui::abbreviated_count(count)))
+                    }));
+                div().flex().flex_col().gap_1().child(cover).child(title()).child(
+                    self.card_metadata(live.author.iter().chain(&live.category).cloned())
+                        .pr(ui::rem(22.)),
+                )
             }
             _ => unreachable!(),
         };
@@ -659,120 +592,71 @@ impl SearchView {
             None => card.into_any_element(),
         }
     }
-}
 
-use ui_kit::ui::nsh_host;
-use ui_nsh_widgets::search::ResultRow;
-
-#[derive(PartialEq)]
-struct User {
-    name: String,
-    avatar: Option<String>,
-    diameter: f32,
-    stats: String,
-    bio: Option<String>,
-    action_height: Option<f32>,
-    scale: f32,
-}
-
-impl nsh_host::Widget for User {
-    fn measure_slots(&mut self, items: &mut [AnyElement], window: &mut Window, cx: &mut gpui_kit::App) {
-        use gpui_kit::gpui::{AvailableSpace, size};
-        if let Some(item) = items.first_mut() {
-            let width = px(88. * self.scale);
-            let bounds = window.with_element_namespace(("desktop-slot", 0usize), |window| {
-                item.layout_as_root(
-                    size(AvailableSpace::Definite(width), AvailableSpace::MaxContent),
-                    window,
-                    cx,
-                )
-            });
-            self.action_height = Some(f32::from(bounds.height).max(30. * self.scale));
-        }
+    fn card_metadata(&self, values: impl IntoIterator<Item = String>) -> Div {
+        let content = values.into_iter().collect::<Vec<_>>().join(" · ");
+        div()
+            .min_w_0()
+            .max_w_full()
+            .truncate()
+            .text_sm()
+            .text_color(rgb(self.palette.muted))
+            .when(self.palette.has_wallpaper(), |text| text.font_weight(FontWeight::MEDIUM))
+            .child(content)
     }
 
-    fn render(&self) -> nsh_core::element::View {
-        use nsh_core::prelude::*;
-        let scale = self.scale;
-        let avatar = ui_nsh_widgets::UserCard::avatar(self.avatar.clone(), self.diameter);
-        view()
+    fn card_description(&self, text: &str, lines: usize) -> Div {
+        div()
             .w_full()
             .min_w_0()
-            .flex_row()
+            .whitespace_normal()
+            .line_clamp(lines)
+            .text_ellipsis()
+            .text_sm()
+            .text_color(rgb(self.palette.muted))
+            .child(text.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+
+    fn season_badge(&self, season: &SearchSeason) -> Div {
+        let palette = self.palette;
+        let (label, tone): (&str, StatusColor) = match (season.category, season.kind.as_deref()) {
+            (BrowseKind::Anime, kind) => (kind.unwrap_or("番剧"), palette.info),
+            (_, Some(kind @ "电影")) => (kind, palette.warning),
+            (_, kind) => (kind.unwrap_or("影视"), palette.success),
+        };
+        ui::badge(palette, label.to_owned(), Some(tone), false)
+    }
+
+    fn live_badge(&self, cx: &Context<Self>) -> Div {
+        let tone = self.palette.danger;
+        let dot = div().size(px(6.)).rounded_full().bg(rgb(tone.ink));
+        let dot = if cx.reduce_motion() {
+            dot.into_any_element()
+        } else {
+            dot.with_animation(
+                "search-live-dot",
+                Animation::new(Duration::from_millis(1400))
+                    .repeat_synced()
+                    .with_max_fps(12.),
+                |dot, progress| dot.opacity(0.45 + 0.55 * (1. - (2. * progress - 1.).abs())),
+            )
+            .into_any_element()
+        };
+        div()
+            .absolute()
+            .top_2()
+            .left_2()
+            .flex()
             .items_center()
-            .gap(px(7. * scale))
-            .p(px(10. * scale))
-            .pr(px(24. * scale))
-            .rounded(px(6. * scale))
-            .child(
-                ui_nsh_widgets::search::user(
-                    self.diameter,
-                    14. * scale,
-                    12. * scale,
-                    avatar,
-                    self.name.clone(),
-                    self.stats.clone(),
-                    self.bio.clone(),
-                )
-                .flex_1(),
-            )
-            .children(
-                self.action_height
-                    .map(|height| nsh_host::slot(0).w(px(88. * scale)).h(px(height)).flex_none()),
-            )
-    }
-}
-
-#[derive(PartialEq)]
-struct Article {
-    row: ui_nsh_widgets::search::ResultRow,
-    stacked: bool,
-    external: bool,
-    selected: bool,
-    width: f32,
-    cover: Option<String>,
-}
-impl ui::nsh_host::Widget for Article {
-    fn render(&self) -> nsh_core::element::View {
-        use nsh_core::{element::ImageSrc, prelude::*};
-        let scale = self.row.scale;
-        let cover = self.cover.clone().map(|s| {
-            image(ImageSrc::from(s))
-                .object_fit(ResizeMode::Cover)
-                .w(px(if self.stacked {
-                    self.width - 14. * scale
-                } else {
-                    108. * scale
-                }))
-                .h(px(if self.stacked {
-                    (self.width * 9. / 16.).min(160. * scale)
-                } else {
-                    64. * scale
-                }))
-                .rounded(px(6. * scale))
-        });
-        self.row.article(cover, self.stacked, self.external, self.selected)
-    }
-}
-
-#[derive(PartialEq)]
-struct Poster {
-    row: ResultRow,
-    kind: String,
-    synopsis: Option<String>,
-    combined: bool,
-    width: f32,
-}
-impl nsh_host::Widget for Poster {
-    fn render(&self) -> nsh_core::element::View {
-        use nsh_core::prelude::*;
-        self.row.season(
-            nsh_host::slot(0).size_full(),
-            self.kind.clone(),
-            self.synopsis.clone(),
-            self.combined,
-            self.width,
-        )
+            .gap_1()
+            .px_2()
+            .py_0p5()
+            .rounded_sm()
+            .bg(rgb(tone.tint))
+            .text_color(rgb(tone.ink))
+            .text_xs()
+            .child(dot)
+            .child("直播中")
     }
 }
 
@@ -827,7 +711,7 @@ fn match_ranges(title: &str, keyword: &str) -> Vec<Range<usize>> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::match_ranges;
 
     #[test]
     fn highlights_every_match_with_utf8_ranges() {
@@ -835,74 +719,5 @@ mod tests {
         let matches = match_ranges(title, "孤独 孤独摇滚 bocchi");
         let matched: Vec<_> = matches.into_iter().map(|range| &title[range]).collect();
         assert_eq!(matched, ["孤独摇滚", "BOCCHI", "孤独"]);
-    }
-
-    #[test]
-    fn user_follow_and_error_are_visible_above_the_card_background() {
-        use gpui_kit::{TestAppContext, TestDispatcher};
-        struct Row;
-        impl Render for Row {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                let follow = crate::host::actions(
-                    "follow",
-                    ui::Palette::DARK,
-                    (),
-                    |_, _| {
-                        ui_nsh_widgets::UserCard::follow_button(
-                            crate::host::style(),
-                            || false,
-                            || false,
-                            || true,
-                            || {},
-                        )
-                    },
-                    |(), _, _| {},
-                );
-                let button = div()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .child(follow)
-                    .child(div().w_full().h(px(28.)).bg(rgb(0x10abde)).child("重试"));
-                div().w(px(480.)).child(nsh_host::Surface {
-                    id: "search-user".into(),
-                    palette: ui::Palette::DARK,
-                    model: User {
-                        diameter: 46.,
-                        name: "User".into(),
-                        avatar: None,
-                        stats: String::new(),
-                        bio: None,
-                        action_height: None,
-                        scale: 1.,
-                    },
-                    slots: vec![button.into_any_element()],
-                })
-            }
-        }
-        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
-        app.update(gpui_kit::init);
-        let (_, cx) = app.add_window_view(|_, _| Row);
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            let quads = &window.rendered_scene().quads;
-            let button = quads
-                .iter()
-                .position(|q| q.background == ui::Palette::DARK.selection_fill().into())
-                .unwrap();
-            let error = quads.iter().position(|q| q.background == rgb(0x10abde).into()).unwrap();
-            for i in [button, error] {
-                assert!(
-                    !quads[i + 1..]
-                        .iter()
-                        .any(|q| q.bounds.contains(&quads[i].bounds.center())
-                            && q.content_mask.bounds.contains(&quads[i].bounds.center())
-                            && q.background.as_solid().is_some_and(|c| c.a == 1.))
-                );
-            }
-            assert!(quads[button].bounds.bottom() <= quads[error].bounds.top());
-            assert_eq!(quads[button].bounds.top().0, 10. * window.scale_factor());
-        });
     }
 }

@@ -67,9 +67,7 @@ pub(super) enum SeasonRecommendations {
     Loading {
         _task: Task<()>,
     },
-    Ready {
-        cards: Arc<[RelatedSeason]>,
-    },
+    Ready(Vec<RelatedSeason>),
     Failed(RequestError),
 }
 
@@ -257,9 +255,7 @@ impl DetailView {
                     .background_executor()
                     .spawn_read(Priority::Background, async move {
                         let account = api.playback_account()?;
-                        api.seasons()
-                            .related_seasons(id, account.cookie.as_ref())
-                            .map(|cards| SeasonRecommendations::Ready { cards: cards.into() })
+                        api.seasons().related_seasons(id, account.cookie.as_ref())
                     })
                     .await;
                 let _ = view.update(cx, |view, cx| {
@@ -267,11 +263,14 @@ impl DetailView {
                     else {
                         return;
                     };
-                    season.recommendations = result.unwrap_or_else(|error| {
-                        let reason = error.diagnostic();
-                        eprintln!("读取作品 {id} 的相关推荐失败。{reason}。");
-                        SeasonRecommendations::Failed(error)
-                    });
+                    season.recommendations = match result {
+                        Ok(cards) => SeasonRecommendations::Ready(cards),
+                        Err(error) => {
+                            let reason = error.diagnostic();
+                            eprintln!("读取作品 {id} 的相关推荐失败。{reason}。");
+                            SeasonRecommendations::Failed(error)
+                        }
+                    };
                     cx.notify();
                 });
             }),
@@ -548,18 +547,8 @@ impl DetailView {
         } else {
             ("追剧", "已追剧", "取消追剧")
         };
-        let button = |label: String, following| {
-            use ui_nsh_widgets::tokens;
-            let tone = if following {
-                tokens::ACCENT
-            } else if label == follow && !matches!(season.follow.status, Some(Load::Loading)) {
-                tokens::ON_ACCENT
-            } else {
-                tokens::INK
-            };
-            ui::chip("season-follow", "", following, self.palette)
-                .accessibility_label(label.clone())
-                .child(super::video::Face::Label(label, tone).fitted("pgc-follow", self.palette))
+        let button = |label, following| {
+            ui::chip("season-follow", label, following, self.palette)
                 .flex_none()
                 .rounded(px(12.))
                 .icon(IconName::Heart)
@@ -618,26 +607,19 @@ impl DetailView {
     fn season_reviews_button(
         &self,
         id: &'static str,
-        label: impl Into<String>,
+        label: impl Into<gpui_kit::SharedString>,
         cx: &Context<Self>,
     ) -> Option<Button> {
         let season = self.mode.season().filter(|season| !season.is_course())?;
         let media = season.work.media_id?;
         let title = season.work.title.clone();
         let rating = season.work.rating;
-        let label = label.into();
-        Some(
-            ui::chip(id, "", false, self.palette)
-                .accessibility_label(label.clone())
-                .child(
-                    super::video::Face::Label(label, ui_nsh_widgets::tokens::INK)
-                        .fitted("pgc-reviews", self.palette),
-                )
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.dismiss_video_panel(window, cx);
-                    cx.emit(SeasonEvent::Reviews { media, rating, title: title.clone() });
-                })),
-        )
+        Some(ui::chip(id, label, false, self.palette).on_click(cx.listener(
+            move |view, _, window, cx| {
+                view.dismiss_video_panel(window, cx);
+                cx.emit(SeasonEvent::Reviews { media, rating, title: title.clone() });
+            },
+        )))
     }
 
     pub(super) fn season_share_card(&self) -> Option<ShareCard> {
@@ -662,11 +644,7 @@ impl DetailView {
     pub(super) fn season_metadata(&self, cx: &Context<Self>) -> Option<Div> {
         let season = self.mode.season()?;
         let work = &season.work;
-        let caption = |value: String| {
-            div()
-                .w_full()
-                .child(super::video::Face::Season(vec![value]).surface("season-subtitle", self.palette))
-        };
+        let caption = |value: String| div().text_sm().text_color(rgb(self.palette.muted)).child(value);
         if work.kind == SeasonKind::Anime {
             return anime_detail_metadata(work).map(caption);
         }
@@ -696,10 +674,15 @@ impl DetailView {
                         .map(|title| caption(title.clone())),
                 )
                 .child(
-                    super::video::Face::Season(metadata.into_iter().flatten().collect())
-                        .surface("season-info", self.palette),
-                )
-                .children(self.season_reviews_button("season-reviews", "作品评价", cx)),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_x_3()
+                        .gap_y_1()
+                        .children(metadata.into_iter().flatten().map(caption))
+                        .children(self.season_reviews_button("season-reviews", "作品评价", cx)),
+                ),
         )
     }
 
@@ -805,28 +788,44 @@ impl DetailView {
                         })
                         .when(item.bvid.is_none(), |row| row.opacity(0.6))
                         .child(
-                            div().flex_1().min_w_0().child(
-                                super::video::Face::Episode(ui_nsh_widgets::detail::Episode {
-                                    title: item.title.clone(),
-                                    cover: item.cover.clone(),
-                                    badge: item
-                                        .badge
-                                        .clone()
-                                        .or_else(|| item.preview.as_ref().map(|_| "试看".into())),
-                                    artwork: Some([72., 42.]),
-                                    watched: watch.label(item.duration_ms > 0),
-                                    completed: watch.completed(),
-                                    selected,
-                                    progress: watch
-                                        .fraction(Some(Duration::from_millis(item.duration_ms))),
-                                    height: 42.,
-                                    lines: 2,
-                                    font: 13.,
-                                    ..Default::default()
+                            div()
+                                .relative()
+                                .w(ui::rem(72.))
+                                .h(ui::rem(42.))
+                                .flex_none()
+                                .rounded_sm()
+                                .overflow_hidden()
+                                .child(ui::video_cover(item.cover.as_ref()))
+                                .children(
+                                    watch.bar(Some(Duration::from_millis(item.duration_ms)), palette),
+                                )
+                                .children(item.badge.as_ref().map(|badge| {
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .right_0()
+                                        .rounded_bl_sm()
+                                        .bg(rgb(palette.ink).opacity(0.85))
+                                        .text_color(rgb(palette.background))
+                                        .px_1()
+                                        .text_size(ui::rem(10.))
+                                        .child(badge.clone())
+                                })),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .text_sm()
+                                .line_clamp(2)
+                                .when(!selected && watch.completed(), |title| {
+                                    title.text_color(rgb(palette.muted))
                                 })
-                                .surface("season-item", palette),
-                            ),
-                        );
+                                .child(item.title.clone()),
+                        )
+                        .children(watch.label(item.duration_ms > 0).map(|label| {
+                            div().flex_none().text_xs().text_color(rgb(palette.muted)).child(label)
+                        }));
                     let row = row
                         .when(focused, |row| row.children(crate::guide::sidebar_open_cap(&hints, cx)));
                     div().w_full().pb(ui::rem(SEASON_ROW_GAP)).child(row)
@@ -898,9 +897,9 @@ impl DetailView {
                         .border_color(palette.panel_border())
                         .child(div().flex().flex_1().min_w_0().flex_wrap().children(
                             work.sections.iter().enumerate().map(|(index, section)| {
-                                super::video::tab_button(
+                                ui::chip(
                                     ("season-group", index),
-                                    section.title.clone(),
+                                    &section.title,
                                     group == index,
                                     palette,
                                 )

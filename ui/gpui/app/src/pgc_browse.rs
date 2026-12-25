@@ -1,4 +1,3 @@
-use ui_nsh_widgets::status::Notice;
 mod library;
 
 use ui_core::{
@@ -25,13 +24,15 @@ use app_core::{
 use gpui_kit::{
     Anchor, App, ClickEvent, Context, Div, ElementId, FontWeight, Pixels, Task, Window,
     assets::IconName,
+    base::Tabs,
+    black,
     component::{
         button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
     },
     div,
     prelude::*,
-    px, rems,
+    px, relative, rems, rgb, white,
 };
 
 use ui_core::feed::{BrowseIdentity, Reader};
@@ -48,7 +49,11 @@ use crate::{
     shortcuts::GridCommand,
     ui::{
         self, Palette,
-        browse::{BrowseSections, FilterBar, FilterSelection, reset_filters},
+        browse::{
+            BrowseSections, FilterBar, FilterSelection, StripPlacement, filter_select, reset_filters,
+            sort_select, sub_tab, sub_tab_bar,
+        },
+        page::section_more_link,
         reveal::{CoverBatch, CoverReveal, CoverStyle, CoverTile, CoverVisual},
     },
 };
@@ -543,6 +548,20 @@ impl PgcCardStyle {
     fn cover_style(self) -> CoverStyle {
         CoverStyle::Sized { size: self.size, radius: self.radius() }
     }
+
+    fn badge(self, label: &str, palette: Palette) -> Div {
+        let vip = label.contains("会员");
+        let label = if label == "会员" { "大会员" } else { label };
+        if vip {
+            ui::badge(palette, label.to_owned(), Some(palette.warning), false)
+        } else {
+            ui::badge(palette, label.to_owned(), None, false)
+                .bg(black().opacity(0.65))
+                .text_color(white().opacity(0.92))
+                .border_1()
+                .border_color(white().opacity(0.14))
+        }
+    }
 }
 
 impl PageState {
@@ -1003,6 +1022,19 @@ impl MainView {
             .collect()
     }
 
+    fn select_pgc_tab(
+        &self,
+        tab: BrowseSubpage,
+        cx: &Context<Self>,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let visit = self.pgc_page().map(Rc::downgrade);
+        cx.listener(move |view, _, window, cx| {
+            if visit.as_ref().and_then(|visit| view.active_page(visit)).is_some() {
+                view.open_subpage(Subpage::Browse(tab), window, cx);
+            }
+        })
+    }
+
     pub(crate) fn pgc_refreshing(&self, kind: BrowseKind, state: &PgcBrowse) -> bool {
         match state.mode {
             Mode::Schedule => state.schedule.days.loading(),
@@ -1219,31 +1251,20 @@ impl MainView {
         palette: Palette,
         cx: &Context<Self>,
     ) -> Div {
-        let owner = cx.weak_entity();
-        let visit = Rc::downgrade(page);
-        let tabs = ui_search::host::tabs(
-            "film-category-tabs",
-            palette,
-            FilmTab::CATEGORIES.map(|c| c.label()),
-            FilmTab::CATEGORIES.iter().position(|c| *c == selected),
-            move |index, twice, window, cx| {
-                let Some(&category) = FilmTab::CATEGORIES.get(index) else {
-                    return;
-                };
+        let tabs = Tabs::new("film-category-tabs").flex().items_center().gap_1().children(
+            FilmTab::CATEGORIES.into_iter().enumerate().map(|(index, category)| {
                 let tab = BrowseSubpage::Film(FilmTab::Category(category));
-                let _ = owner.update(cx, |view, cx| {
-                    if let Some(page) = view.active_page(&visit) {
-                        if twice && category == selected {
-                            page.reset_scroll();
-                            cx.notify()
-                        } else {
-                            view.open_subpage(Subpage::Browse(tab), window, cx)
-                        }
-                    }
-                });
-            },
-        )
-        .w(ui::rem(245.));
+                sub_tab(
+                    ("film-category", index),
+                    category.label(),
+                    None,
+                    category == selected,
+                    palette,
+                )
+                .on_click(Self::select_browse_tab(page, tab, cx))
+                .into_tab()
+            }),
+        );
         let has_filters = controls.is_some();
         let controls = controls.unwrap_or_else(|| FilterBar::scrolling(FILM_INDEX_FILTERS_ID, palette));
         let leading = div()
@@ -1268,36 +1289,15 @@ impl MainView {
         palette: Palette,
         cx: &Context<Self>,
     ) -> Div {
-        let owner = cx.weak_entity();
-        let visit = self.pgc_page().map(Rc::downgrade);
-        div().w_full().child(ui_search::host::actions(
-            id,
-            palette,
-            (title, link, id),
-            |(title, link, id), send| {
-                ui_nsh_widgets::browse::heading(
-                    ui_search::host::style(),
-                    *title,
-                    link,
-                    || false,
-                    move || {
-                        let _ = send.try_send(());
-                    },
-                    id,
-                )
-            },
-            move |(), window, cx| {
-                let _ = owner.update(cx, |view, cx| {
-                    if visit.as_ref().and_then(|visit| view.active_page(visit)).is_some() {
-                        view.open_subpage(
-                            Subpage::Browse(BrowseSubpage::Anime(Mode::Cards(list))),
-                            window,
-                            cx,
-                        );
-                    }
-                });
-            },
-        ))
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(
+                section_more_link(id, link, palette, cx)
+                    .on_click(self.select_pgc_tab(BrowseSubpage::Anime(Mode::Cards(list)), cx)),
+            )
     }
 
     fn pgc_card_list(
@@ -1315,9 +1315,9 @@ impl MainView {
         let state = pgc.cards(list);
         let empty = state.cards.is_empty();
         let footer = match &state.status {
-            AppendPage::Available(_) | AppendPage::Loading { .. } if empty => Some(
-                ui_search::host::notice(palette, Notice::Loading, "正在加载…", None).into_any_element(),
-            ),
+            AppendPage::Available(_) | AppendPage::Loading { .. } if empty => {
+                Some(ui::notice(palette, "正在加载…", None).into_any_element())
+            }
             AppendPage::Loading { .. } => Some(ui::append_loading(cx).into_any_element()),
             AppendPage::Failed { error, .. } => {
                 let visit = Rc::downgrade(page);
@@ -1329,14 +1329,9 @@ impl MainView {
                     },
                 ));
                 Some(
-                    ui_search::host::notice(
-                        palette,
-                        Notice::Error,
-                        "列表加载失败",
-                        Some(error.to_string()),
-                    )
-                    .child(retry)
-                    .into_any_element(),
+                    ui::notice(palette, "列表加载失败", Some(&error.to_string()))
+                        .child(retry)
+                        .into_any_element(),
                 )
             }
             AppendPage::LoginRequired => None,
@@ -1349,7 +1344,7 @@ impl MainView {
                     },
                     CardList::Index => "没有符合条件的作品",
                 };
-                Some(ui_search::host::notice(palette, Notice::Empty, label, None).into_any_element())
+                Some(ui::notice(palette, label, None).into_any_element())
             }
             AppendPage::Available(_) | AppendPage::Finished => None,
         };
@@ -1394,7 +1389,7 @@ impl MainView {
         };
         if let Read::Failed(error) = status {
             let visit = Rc::downgrade(page);
-            ui_search::host::notice(palette, Notice::Error, failed, Some(error.to_string())).child(
+            ui::notice(palette, failed, Some(&error.to_string())).child(
                 ui::button("pgc-filter-retry", "重新加载", false).on_click(cx.listener(
                     move |view, _, _, cx| {
                         if let Some(page) = view.active_page(&visit) {
@@ -1404,7 +1399,7 @@ impl MainView {
                 )),
             )
         } else {
-            ui_search::host::notice(palette, Notice::Loading, loading, None)
+            ui::notice(palette, loading, None)
         }
     }
 
@@ -1437,19 +1432,11 @@ impl MainView {
             if matches!(field, IndexField::Order) {
                 let edit = edit.clone();
                 sort = Some(
-                    ui_search::host::filter(
-                        "pgc-index-sort",
-                        ui_nsh_widgets::browse::Filter::new(
-                            &filter.selected_option().name,
-                            filter.active_option().is_some(),
-                            true,
-                        ),
-                        palette,
-                    )
-                    .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, _| {
-                        choices.menu(menu, &edit)
-                    })
-                    .into_any_element(),
+                    sort_select("pgc-index-sort", &filter.selected_option().name, palette, cx)
+                        .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, _| {
+                            choices.menu(menu, &edit)
+                        })
+                        .into_any_element(),
                 );
                 continue;
             }
@@ -1479,39 +1466,28 @@ impl MainView {
             let edit = edit.clone();
             visible.push((
                 position,
-                ui_search::host::filter(
-                    ("pgc-filter", index),
-                    ui_nsh_widgets::browse::Filter::new(selection.label(), active, false),
-                    palette,
-                )
-                .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, _| {
-                    choices.menu(menu, &edit)
-                })
-                .into_any_element(),
+                filter_select(("pgc-filter", index), selection, palette, cx)
+                    .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, _| {
+                        choices.menu(menu, &edit)
+                    })
+                    .into_any_element(),
             ));
         }
         visible.sort_by_key(|(position, _)| *position);
         let more = (!hidden.is_empty()).then(|| {
             let edit = edit.clone();
-            ui_search::host::filter(
-                "pgc-more-filters",
-                ui_nsh_widgets::browse::Filter::new(
-                    FilterSelection::More(hidden_active).label(),
-                    hidden_active > 0,
-                    false,
-                ),
-                palette,
-            )
-            .dropdown_menu_with_anchor(Anchor::TopCenter, move |mut menu, window, cx| {
-                for (label, choices) in &hidden {
-                    let choices = choices.clone();
-                    let edit = edit.clone();
-                    menu = menu
-                        .submenu(label.clone(), window, cx, move |menu, _, _| choices.menu(menu, &edit));
-                }
-                menu
-            })
-            .into_any_element()
+            filter_select("pgc-more-filters", FilterSelection::More(hidden_active), palette, cx)
+                .dropdown_menu_with_anchor(Anchor::TopCenter, move |mut menu, window, cx| {
+                    for (label, choices) in &hidden {
+                        let choices = choices.clone();
+                        let edit = edit.clone();
+                        menu = menu.submenu(label.clone(), window, cx, move |menu, _, _| {
+                            choices.menu(menu, &edit)
+                        });
+                    }
+                    menu
+                })
+                .into_any_element()
         });
         let reset = can_reset.then(|| {
             reset_filters("pgc-reset-filters", palette, cx)
@@ -1574,62 +1550,61 @@ impl MainView {
         };
         let Read::Ready(days) = &state.days.read else {
             let notice = match &state.days.read {
-                Read::Failed(error) => ui_search::host::notice(
-                    palette,
-                    Notice::Error,
-                    "时间表加载失败",
-                    Some(error.to_string()),
-                )
-                .child(refresh()),
-                _ => ui_search::host::notice(palette, Notice::Loading, "正在加载时间表…", None),
+                Read::Failed(error) => {
+                    ui::notice(palette, "时间表加载失败", Some(&error.to_string())).child(refresh())
+                }
+                _ => ui::notice(palette, "正在加载时间表…", None),
             };
             return BrowseSections::new().render().child(notice);
         };
         let contents = match state.selected_day() {
             Some(day) if !day.cards.is_empty() => cards,
-            Some(_) => ui_search::host::notice(palette, Notice::Empty, "当天暂无更新", None),
-            None => ui_search::host::notice(palette, Notice::Empty, "暂无更新日期", None),
+            Some(_) => ui::notice(palette, "当天暂无更新", None),
+            None => ui::notice(palette, "暂无更新日期", None),
         };
         let visit = Rc::downgrade(page);
-        let owner = cx.weak_entity();
-        let timestamps = days.iter().map(|d| d.timestamp).collect::<Vec<_>>();
-        let selected = timestamps.iter().position(|&ts| Some(ts) == state.selected);
-        let labels = days.iter().map(|day| {
-            let weekday = match day.weekday {
-                1 => "周一",
-                2 => "周二",
-                3 => "周三",
-                4 => "周四",
-                5 => "周五",
-                6 => "周六",
-                7 => "周日",
-                _ => "",
-            };
-            format!("{} {}", day.date, if day.today { "今天" } else { weekday })
-        });
-        let dates = ui_search::host::tabs(
+        let dates = sub_tab_bar(
             "pgc-schedule-dates",
-            palette,
-            labels,
-            selected,
-            move |index, _, _, cx| {
-                let Some(&timestamp) = timestamps.get(index) else {
-                    return;
+            days.iter().map(|day| {
+                let timestamp = day.timestamp;
+                let weekday = match day.weekday {
+                    1 => "周一",
+                    2 => "周二",
+                    3 => "周三",
+                    4 => "周四",
+                    5 => "周五",
+                    6 => "周六",
+                    7 => "周日",
+                    _ => "",
                 };
-                let _ = owner.update(cx, |view, cx| {
-                    let Some(page) = view.active_page(&visit) else {
-                        return;
-                    };
-                    let mut state = page.pgc().borrow_mut();
-                    if state.schedule.selected != Some(timestamp) {
+                let label = format!("{} {}", day.date, if day.today { "今天" } else { weekday });
+                sub_tab(
+                    ("pgc-schedule-date", timestamp),
+                    label,
+                    None,
+                    Some(timestamp) == state.selected,
+                    palette,
+                )
+                .on_click(cx.listener({
+                    let visit = visit.clone();
+                    move |view, _, _, cx| {
+                        let Some(page) = view.active_page(&visit) else {
+                            return;
+                        };
+                        let mut state = page.pgc().borrow_mut();
+                        if state.schedule.selected == Some(timestamp) {
+                            return;
+                        }
                         state.schedule.selected = Some(timestamp);
                         state.keyboard.get_mut().clear();
                         *state.grid_reveal.get_mut() = PgcGridReveal::default();
                         page.reset_scroll();
                         cx.notify();
                     }
-                });
-            },
+                }))
+            }),
+            palette,
+            StripPlacement::InPage,
         );
         BrowseSections::tabbed(dates, palette).render().child(contents)
     }
@@ -1696,7 +1671,7 @@ impl MainView {
                             window,
                             cx,
                         );
-                        rows.render_region(ui::grid::Region::new("pgc-posters", cx), |index, height| {
+                        rows.render_with_height(|index, height| {
                             let style = style.with_wrap(height == style.layout.height());
                             let preview = cards.preview(index);
                             let card = preview.card();
@@ -1831,10 +1806,30 @@ impl MainView {
             PgcCardPreview::Scheduled(_, true) => Some("已追番".into()),
             _ => None,
         };
-        let badge = card.badge.clone();
+        let badge = card
+            .badge
+            .as_ref()
+            .map(|label| div().absolute().bottom_2().left_2().child(style.badge(label, palette)));
+        let callout = callout.map(|label| {
+            div().absolute().top_2().left_2().child(
+                ui::badge(palette, label, None, false)
+                    .bg(rgb(palette.primary_fill()))
+                    .text_color(rgb(palette.on_accent())),
+            )
+        });
         let progress = followed
             .filter(|item| item.status == FollowStatus::Watching && !item.is_complete())
-            .and_then(FollowedSeason::completion);
+            .and_then(FollowedSeason::completion)
+            .map(|progress| {
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(3. * scale))
+                    .bg(black().opacity(0.6))
+                    .child(div().h_full().w(relative(progress)).bg(rgb(palette.primary_fill())))
+            });
         let title = card.title.clone();
         let subtitle = details.clone();
         let content = move |tile: CoverTile| {
@@ -1853,20 +1848,46 @@ impl MainView {
                 .h(layout.cover)
                 .rounded(style.radius())
                 .overflow_hidden()
+                .children(
+                    [badge, callout, progress]
+                        .into_iter()
+                        .flatten()
+                        .map(|overlay| overlay.opacity(tile.visual.opacity)),
+                )
                 .child(ui::CoverOutline(style.radius()));
-            SeasonAction::poster(
-                poster,
-                layout,
-                style.title_line,
-                scale,
-                palette,
-                title,
-                subtitle,
-                badge,
-                callout,
-                progress,
-                tile.visual,
-            )
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(poster)
+                .child(
+                    div()
+                        .w_full()
+                        .opacity(tile.visual.text)
+                        .mt(layout.gap)
+                        .h(layout.title)
+                        .overflow_hidden()
+                        .whitespace_normal()
+                        .text_size(style.title_size())
+                        .font_weight(FontWeight::MEDIUM)
+                        .line_height(style.title_line)
+                        .line_clamp(2)
+                        .text_overflow(gpui_kit::TextOverflow::Truncate("…".into()))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .opacity(tile.visual.text)
+                        .mt(layout.metadata_gap)
+                        .pr(ui::rem(22.))
+                        .w_full()
+                        .h(layout.metadata)
+                        .truncate()
+                        .text_size(px(12. * scale))
+                        .line_height(layout.metadata)
+                        .text_color(rgb(palette.muted))
+                        .child(subtitle),
+                )
         };
         Button::new(id)
             .ghost()

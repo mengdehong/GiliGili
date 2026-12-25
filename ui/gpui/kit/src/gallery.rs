@@ -2,8 +2,6 @@ mod cover;
 mod export;
 mod lightbox;
 pub mod pictures;
-#[cfg(feature = "playback-test")]
-pub mod probe;
 mod video_card;
 mod video_tile;
 mod season_card;
@@ -17,7 +15,7 @@ pub use video_card::{
     CardMenu, CardOverlay, CardRemoval, LaterAction, VideoCardAction, VideoCardMenu, VideoCardWrite,
     VideoCreator, WindowOpener, WriteResult,
 };
-pub use video_tile::{GridItem, VideoTile};
+pub use video_tile::VideoTile;
 pub use season_card::SeasonAction;
 
 gpui_kit::actions!(gallery, [CloseGallery]);

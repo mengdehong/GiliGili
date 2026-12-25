@@ -11,7 +11,6 @@ use gpui_kit::{
 };
 use ui_core::preferences::Settings;
 use super::{CardGrid, icon_button};
-use crate::ui::grid::{Region, TileTitle};
 
 pub struct MediaRail<'a> {
     grid: CardGrid,
@@ -102,24 +101,12 @@ impl<'a> MediaRail<'a> {
         cx: &Context<V>,
         item: impl Fn(&V, usize, f32, &Context<V>) -> Option<AnyElement> + 'static,
     ) -> Stateful<Div> {
-        self.region_items(None, cx, move |view, i, width, _, cx| item(view, i, width, cx))
-    }
-
-    pub fn region_items<V: 'static>(
-        &self,
-        region: impl Into<Option<Region>>,
-        cx: &Context<V>,
-        item: impl Fn(&V, usize, f32, &mut TileTitle, &Context<V>) -> Option<AnyElement> + 'static,
-    ) -> Stateful<Div> {
         let width = self.width();
         let grid = CardGrid { width, ..self.grid };
-        self.row([grid.horizontal_region_items(
-            Some(region.into().unwrap_or_else(|| Region::new("media-strip", cx))),
-            self.count,
-            self.height(),
-            cx,
-            move |view, index, slot, cx| item(view, index, width, slot, cx),
-        )])
+        let height = self.height();
+        self.row([grid.horizontal_items(self.count, height, cx, move |view, index, cx| {
+            item(view, index, width, cx)
+        })])
     }
 
     pub fn on_near_end<V: 'static>(
@@ -180,233 +167,66 @@ impl<'a> MediaRail<'a> {
     }
 
     pub fn heading(&self, title: impl IntoElement, actions: Div, more: Button) -> Div {
-        let actions = self.controls(actions).child(
-            more.ghost()
-                .small()
-                .child(Icon::new(IconName::ChevronRight).size(px(12. * self.scale))),
-        );
-        div().w_full().child(crate::ui::browse::nsh_host::Surface {
-            id: "rail-heading".into(),
-            model: Heading::default(),
-            palette: super::Palette::DARK,
-            slots: vec![
-                div().font_weight(FontWeight::SEMIBOLD).child(title).into_any_element(),
-                actions.into_any_element(),
-            ],
-        })
-    }
-}
-
-#[derive(Default, PartialEq)]
-struct Heading([gpui::Size<gpui::Pixels>; 2]);
-
-impl crate::ui::browse::nsh_host::Widget for Heading {
-    fn measure_slots(
-        &mut self,
-        items: &mut [AnyElement],
-        window: &mut gpui::Window,
-        cx: &mut gpui::App,
-    ) {
-        let size = gpui::size(gpui::AvailableSpace::MaxContent, gpui::AvailableSpace::MaxContent);
-        for (i, (slot, item)) in self.0.iter_mut().zip(items).enumerate() {
-            *slot = window.with_element_namespace(("desktop-slot", i), |window| {
-                item.layout_as_root(size, window, cx)
-            });
-        }
-    }
-
-    fn render(&self) -> nsh_core::element::View {
-        use nsh_core::prelude::*;
-        use crate::ui::browse::nsh_host::{slot, desktop_scale};
-        let part = |i: usize| {
-            slot(i)
-                .w(px(self.0[i].width.into()))
-                .max_w_full()
-                .h(px(self.0[i].height.into()))
-                .flex_none()
-        };
-        ui_nsh_widgets::MediaRail::heading(part(0), part(1), 3.5 * desktop_scale())
+        let actions = self.controls(actions);
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(
+                actions.child(
+                    more.ghost()
+                        .small()
+                        .child(Icon::new(IconName::ChevronRight).size(px(12. * self.scale))),
+                ),
+            )
     }
 }
 
 pub fn media_card(
     id: impl Into<gpui_kit::ElementId>,
-    title: impl Into<String>,
+    title: &str,
     subtitle: String,
     cover: Div,
     width: f32,
     palette: super::Palette,
 ) -> Stateful<Div> {
-    TileTitle::default().media_card(id, title, subtitle, cover, width, palette)
-}
-
-impl TileTitle {
-    pub fn media_card(
-        &self,
-        id: impl Into<gpui_kit::ElementId>,
-        title: impl Into<String>,
-        subtitle: String,
-        cover: Div,
-        width: f32,
-        palette: super::Palette,
-    ) -> Stateful<Div> {
-        if !self.projected() {
-            let model = super::video_row::MediaContent {
-                title: title.into(),
-                subtitle,
-                thumbnail: Some([width, width * 9. / 16.]),
-                menu: false,
-                layout: super::MediaLayout::Grid,
-                natural: false,
-                rail: true,
-                projected: false,
-                weight: palette.title_weight().0 as u16,
-                wallpaper: palette.has_wallpaper(),
-            };
-            return div().id(id).w(px(width)).flex_none().overflow_hidden().child(
-                crate::ui::browse::nsh_host::Surface {
-                    id: "rail-media".into(),
-                    model,
-                    palette,
-                    slots: vec![cover.into_any_element()],
-                },
-            );
-        }
-        let (title, subtitle) = self.rail_labels(title.into(), subtitle, palette);
-        let title = div()
-            .text_sm()
-            .font_weight(palette.title_weight())
-            .truncate()
-            .child(title);
-        let subtitle = crate::ui::caption(palette)
-            .text_xs()
-            .pr(crate::ui::rem(22.))
-            .truncate()
-            .child(subtitle);
-        div().id(id).w(px(width)).flex_none().overflow_hidden().child(RailTile {
-            palette,
-            slots: vec![
-                cover.into_any_element(),
-                title.into_any_element(),
-                subtitle.into_any_element(),
-            ],
-        })
-    }
-}
-
-#[derive(IntoElement)]
-struct RailTile {
-    palette: super::Palette,
-    slots: Vec<AnyElement>,
-}
-
-impl gpui::RenderOnce for RailTile {
-    fn render(self, window: &mut gpui::Window, _: &mut gpui::App) -> impl IntoElement {
-        let rem = window.rem_size();
-        let heights = [0.875, 0.75].map(|factor| {
-            f32::from(
-                window.pixel_snap(window.text_style().line_height.to_pixels((rem * factor).into(), rem)),
-            )
-        });
-        crate::ui::browse::nsh_host::Surface {
-            id: "rail-media".into(),
-            model: RailLabels(heights),
-            palette: self.palette,
-            slots: self.slots,
-        }
-    }
-}
-
-#[derive(PartialEq)]
-struct RailLabels([f32; 2]);
-
-impl crate::ui::browse::nsh_host::Widget for RailLabels {
-    fn render(&self) -> nsh_core::element::View {
-        use nsh_core::prelude::*;
-        use crate::ui::browse::nsh_host::{slot, desktop_scale};
-        ui_nsh_widgets::MediaRail::tile(
-            3.5 * desktop_scale(),
-            slot(0).w_full().aspect_ratio(16. / 9.),
-            slot(1).w_full().h(px(self.0[0])),
-            slot(2).w_full().h(px(self.0[1])),
+    div()
+        .id(id)
+        .w(px(width))
+        .flex_none()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .aspect_ratio(16. / 9.)
+                .child(div().absolute().inset_0().child(cover)),
         )
-    }
+        .child(
+            div()
+                .text_sm()
+                .font_weight(palette.title_weight())
+                .truncate()
+                .child(title.to_owned()),
+        )
+        .child(
+            crate::ui::caption(palette)
+                .text_xs()
+                .pr(crate::ui::rem(22.))
+                .truncate()
+                .child(subtitle),
+        )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(feature = "playback-test")]
-    #[test]
-    fn hosted_rail_preserves_video_row_captions() {
-        use crate::gallery::probe::{Grid, RowTarget};
-        use crate::ui::{
-            MediaRow, Palette,
-            page::{MediaLayout, RowSelection, VideoRow},
-        };
-        use gpui_kit::{TestAppContext, TestDispatcher, Window, component::Root};
-
-        struct Page(ScrollHandle);
-
-        impl Render for Page {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                let rail = MediaRail::from_grid(CardGrid::fit(650., 16., 3), 1., &self.0, 3);
-                let region = Region::new("previews", cx);
-                div()
-                    .w(px(650.))
-                    .child(rail.region_items(region, cx, |_, index, width, slot, _| {
-                        let row = VideoRow::new(
-                            ("preview", index),
-                            MediaLayout::List,
-                            MediaRow::new(width, 1.),
-                            Palette::DARK,
-                        )
-                        .region()
-                        .selection(Some(RowSelection::new(
-                            "选择",
-                            index == 1,
-                            false,
-                            |_, _, _| {},
-                        )));
-                        let subtitle = if index == 0 { "" } else { "作者" };
-                        let content =
-                            row.content_in_region(slot, &format!("视频 {index}"), subtitle, None);
-                        Some(row.render(content).w(px(width)).flex_none().into_any_element())
-                    }))
-            }
-        }
-
-        let mut baseline = None;
-        for reference in [true, false] {
-            let mut app = TestAppContext::build(TestDispatcher::new(0), None);
-            app.update(gpui_kit::init);
-            let (_, cx) = app.add_window_view(|window, cx| {
-                Grid::<RowTarget>::begin_titles(reference, cx);
-                let page = cx.new(|_| Page(ScrollHandle::new()));
-                Root::new(page, window, cx)
-            });
-            cx.run_until_parked();
-            let items = cx.update(|_, cx| {
-                let (items, wrong_renderer) = Grid::<RowTarget>::take(cx).unwrap();
-                assert!(!wrong_renderer);
-                assert_eq!(Grid::<RowTarget>::region_count(cx), usize::from(!reference));
-                items
-            });
-            assert_eq!(items.len(), 3);
-            for (index, item) in items.iter().enumerate() {
-                assert_eq!(item.target.id, ("preview", index).into());
-                assert_eq!(item.selected, index == 1);
-                assert_eq!(item.bounds.len(), if index == 0 { 1 } else { 2 });
-                assert!(item.bounds.iter().all(|bounds| !bounds.is_empty()));
-            }
-            if reference {
-                baseline = Some(items);
-            } else {
-                assert!(baseline.as_ref() == Some(&items));
-            }
-        }
-    }
 
     #[test]
     fn a_narrow_rail_reveals_keyboard_selection_without_wrapping() {

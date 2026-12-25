@@ -8,7 +8,6 @@ use std::{
     collections::BTreeMap,
     num::{NonZeroU32, NonZeroU64},
     rc::Rc,
-    sync::Arc,
     time::Duration,
 };
 
@@ -25,7 +24,7 @@ use gpui_kit::{
         ActiveTheme, Disableable, Icon, WindowExt,
         button::{Button, ButtonVariants},
     },
-    div, size,
+    canvas, div, size,
     prelude::*,
     px, rgb,
 };
@@ -40,466 +39,13 @@ use ui_core::{
 };
 use ui_kit::ui::{
     self,
-    player::shell::{details_chevron, details_drawer},
+    player::shell::{details_chevron, details_drawer, footer_action_row},
 };
 
 use super::{DetailView, OpenRelated, Playback, SearchText, join_metadata};
 use actions::{ActionState, Change};
 pub(super) use panels::PanelOrigin;
 use panels::{Panel, PanelLayout};
-
-use ui_kit::ui::nsh_host::{self, Surface, Widget};
-use ui_nsh_widgets::detail as widgets;
-
-#[derive(PartialEq)]
-pub(super) enum Face {
-    Title(String, f32),
-    Metadata(String, Option<String>),
-    Identifier(String, bool),
-    Loading(Option<String>, bool, nsh_core::Rgba),
-    Season(Vec<String>),
-    Episode(widgets::Episode),
-    Coin(widgets::CoinChoice, u8),
-    Tab(String, bool),
-    Badge(&'static str),
-    Creator(String, &'static str),
-    Label(String, ui_nsh_widgets::tokens::Tone),
-    Reaction(widgets::ReactionFace),
-}
-
-impl Widget for Face {
-    fn render(&self) -> nsh_core::element::View {
-        use nsh_core::prelude::*;
-        let s = nsh_host::desktop_scale();
-        match self {
-            Self::Title(title, size) => widgets::heading(title.clone(), size * s),
-            Self::Loading(owner, inline, fill) => widgets::loading(owner.clone(), *inline, s, *fill),
-            Self::Identifier(label, copied) => {
-                widgets::identifier(label.clone(), 11. * s, true, *copied)
-            }
-            Self::Metadata(line, warning) => widgets::metadata(line.clone(), warning.clone(), 13. * s),
-            Self::Season(items) => widgets::season_info(items, s),
-            Self::Episode(item) => item.render(s),
-            Self::Coin(choice, count) => choice.render(*count, s),
-            Self::Tab(label, selected) => {
-                let selected = *selected;
-                widgets::sidebar_tab(label.clone(), move || selected, 13. * s).h(px(24. * s))
-            }
-            Self::Badge(label) => widgets::offline_badge(label, s),
-            Self::Creator(name, role) => {
-                widgets::creator(name.clone(), nsh_host::slot(0).size_full(), 28., 14. * s, Some(role))
-            }
-            Self::Reaction(face) => face.render(s, nsh_host::slot(0).size_full()),
-            Self::Label(label, tone) => widgets::action_label(label.clone(), *tone, s),
-        }
-    }
-}
-
-impl Face {
-    pub(super) fn surface(self, id: impl Into<gpui::ElementId>, palette: ui::Palette) -> Surface<Self> {
-        Surface {
-            id: id.into(),
-            palette,
-            model: self,
-            slots: Vec::new(),
-        }
-    }
-    pub(super) fn fitted(self, id: impl Into<gpui::ElementId>, palette: ui::Palette) -> Fitted {
-        Fitted(self.surface(id, palette))
-    }
-}
-
-#[derive(IntoElement)]
-pub(super) struct Fitted(Surface<Face>);
-
-impl gpui_kit::RenderOnce for Fitted {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        let scale = ui::scale(window);
-        let mut sample_text = String::new();
-        let (sample, font, padding) = match &self.0.model {
-            Face::Tab(v, _) | Face::Label(v, _) => (v.as_str(), 13., 3. * scale),
-            Face::Reaction(face) => {
-                let mut gap = 0.;
-                if !face.compact {
-                    sample_text.push_str(face.kind.action().info().1);
-                    gap += 4.;
-                }
-                if let Some(count) = &face.count {
-                    sample_text.push_str(count);
-                    gap += 4.;
-                }
-                (sample_text.as_str(), 13., 18. + (gap + 1.) * scale)
-            }
-            Face::Identifier(v, copied) => {
-                (v.as_str(), 11., if *copied { 5. } else { 17. * scale + 6. })
-            }
-            Face::Badge(v) => (*v, 12., 34. * scale),
-            Face::Creator(v, role) => {
-                (v.as_str(), 14., 36. + (role.chars().count() as f32 * 12. + 18.) * scale)
-            }
-            _ => return div().w_full().child(self.0),
-        };
-        let mut font_style = window.text_style().font();
-        font_style.weight = FontWeight::MEDIUM;
-        let run = gpui_kit::TextRun {
-            len: sample.len(),
-            font: font_style,
-            ..Default::default()
-        };
-        let width = window
-            .text_system()
-            .shape_line(sample.to_owned().into(), px(font * scale), &[run], None)
-            .width;
-        div().w(width + px(padding)).min_w_0().max_w_full().child(self.0)
-    }
-}
-
-pub(super) fn tab_button(
-    id: impl Into<gpui::ElementId>,
-    title: impl Into<String>,
-    selected: bool,
-    palette: ui::Palette,
-) -> Button {
-    let title = title.into();
-    ui::chip(id, "", false, palette)
-        .h(ui::rem(26.))
-        .py_0()
-        .aria_selected(selected)
-        .accessibility_label(title.clone())
-        .child(Face::Tab(title, selected).fitted("detail-tab", palette))
-}
-
-#[derive(PartialEq)]
-struct ActionBar {
-    inline: bool,
-    owner: bool,
-    reactions: bool,
-    sizes: Vec<gpui::Size<gpui::Pixels>>,
-}
-
-pub(super) fn measure_controls(
-    items: &mut [AnyElement],
-    window: &mut Window,
-    cx: &mut App,
-) -> Vec<gpui::Size<gpui::Pixels>> {
-    let available = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
-    items
-        .iter_mut()
-        .enumerate()
-        .map(|(i, item)| {
-            window.with_element_namespace(("desktop-slot", i), |window| {
-                item.layout_as_root(available, window, cx)
-            })
-        })
-        .collect()
-}
-
-impl Widget for ActionBar {
-    fn measure_slots(&mut self, items: &mut [AnyElement], window: &mut Window, cx: &mut App) {
-        self.sizes = measure_controls(items, window, cx);
-    }
-
-    fn render(&self) -> nsh_core::element::View {
-        use nsh_core::prelude::*;
-        let s = nsh_host::desktop_scale();
-        let mut items = self.sizes.iter().enumerate();
-        let owner = if self.owner {
-            items
-                .next()
-                .map(|(i, size)| view().h(px(size.height.into())).child(nsh_host::slot(i).size_full()))
-        } else {
-            None
-        };
-        let mut items = items.map(|(i, size)| {
-            view()
-                .w(px(size.width.into()))
-                .max_w_full()
-                .h(px(size.height.into()))
-                .flex_none()
-                .child(nsh_host::slot(i).size_full())
-        });
-        let reactions = if self.reactions { items.next() } else { None };
-        widgets::action_bar(owner, reactions, items, self.inline, s)
-    }
-}
-
-#[derive(Clone, PartialEq)]
-pub(super) enum InlineContent {
-    Story {
-        cid: NonZeroU64,
-        question: usize,
-        panel: widgets::ChoicePanel,
-    },
-    Staff(Vec<(String, Option<NonZeroU64>)>),
-    Tags(Vec<String>, bool),
-}
-
-#[derive(IntoElement)]
-pub(super) struct InlinePanel {
-    pub(super) content: InlineContent,
-    pub(super) owner: gpui::WeakEntity<DetailView>,
-    pub(super) palette: ui::Palette,
-    pub(super) remaining: Option<u64>,
-}
-
-mod inline {
-    use super::{DetailView, InlineContent, InlinePanel, nsh_host};
-    use gpui::{App, AppContext, Entity, Focusable, IntoElement, WeakEntity, Window};
-    use nsh_core::JsonValue;
-    use nsh_platform_gpui::{AppOptions, AppView, CacheOptions, NativeComponent, Root};
-    use std::{rc::Rc, sync::Arc};
-    use ui_nsh_widgets::detail as widgets;
-
-    const COMMAND: &str = "detail-activate";
-    const TIMER: &str = "detail-remaining";
-
-    struct Dispatch(WeakEntity<DetailView>, Arc<InlineContent>);
-
-    impl NativeComponent for Dispatch {
-        fn takes_pointer(&self) -> bool {
-            false
-        }
-        fn set_prop(&mut self, _: &str, _: Option<&JsonValue>, _: &mut Window, _: &mut App) {}
-        fn command(&mut self, name: &str, args: &JsonValue, window: &mut Window, cx: &mut App) {
-            let Some(index) = args
-                .as_u64()
-                .and_then(|v| usize::try_from(v).ok())
-                .filter(|_| name == COMMAND)
-            else {
-                return;
-            };
-            let _ = self.0.update(cx, |view, cx| match self.1.as_ref() {
-                InlineContent::Story { cid, question, .. }
-                    if view.interaction.active_cid() == Some(*cid) =>
-                {
-                    view.choose_interaction(*question, index, window, cx)
-                }
-                InlineContent::Staff(staff) => {
-                    if let Some((_, Some(mid))) = staff.get(index) {
-                        window.dispatch_action(
-                            Box::new(super::OpenSpace(super::SpaceLink::home(*mid))),
-                            cx,
-                        );
-                    }
-                }
-                InlineContent::Tags(tags, _) => {
-                    if let Some(name) = tags.get(index) {
-                        cx.emit(super::SearchText(name.clone()));
-                    }
-                }
-                _ => {}
-            });
-        }
-    }
-
-    struct Data(Arc<InlineContent>, Option<u64>, Vec<f32>);
-
-    mod root {
-        use super::{COMMAND, TIMER, Data, InlineContent, nsh_host, widgets};
-        use nsh_core::{JsonValue, prelude::*};
-        #[component]
-        pub(super) fn Inline() -> impl IntoElement {
-            let style = nsh_host::provide_desktop_theme();
-            let Some(data) = engine_context::<Data>() else {
-                return view();
-            };
-            let target = element_ref();
-            let send = move |i: usize| target.command(COMMAND, JsonValue::from(i));
-            let s = nsh_host::desktop_scale();
-            let body = match data.0.as_ref() {
-                InlineContent::Story { panel, .. } => {
-                    let timer = signal(data.1);
-                    on_host_event(TIMER, move |v| timer.set(v.as_u64()));
-                    panel.controls(style, timer, send)
-                }
-                InlineContent::Staff(staff) => widgets::staff_strip(
-                    staff.iter().map(|(name, mid)| (name.clone(), mid.is_some())),
-                    s,
-                    send,
-                ),
-                InlineContent::Tags(tags, _) => widgets::tags(tags.clone(), data.2.clone(), s, send),
-            };
-            view()
-                .w_full()
-                .flex_none()
-                .child(body)
-                .child(native(COMMAND).element_ref(&target).absolute().size(px(1.)))
-        }
-    }
-
-    struct Mounted {
-        data: Arc<InlineContent>,
-        remaining: Option<u64>,
-        scale: f32,
-        font: gpui::Font,
-        density: f32,
-        theme: nsh_host::DesktopTheme,
-        app: Entity<AppView>,
-    }
-
-    impl gpui::RenderOnce for InlinePanel {
-        fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-            let scale = super::ui::scale(window);
-            let font = window.text_style().font();
-            let density = window.scale_factor();
-            let key = match self.content {
-                InlineContent::Story { .. } => "interactive",
-                InlineContent::Staff(_) => "staff",
-                InlineContent::Tags(..) => "tags",
-            };
-            window.with_global_id((key, self.owner.entity_id()).into(), |id, window| {
-                window.with_element_state(id, |previous: Option<Mounted>, window| {
-                    if let Some(mut old) = previous.filter(|old| {
-                        old.data.as_ref() == &self.content
-                            && old.scale == scale
-                            && old.font == font
-                            && old.density == density
-                            && old.theme.sync(&old.app, self.palette, scale, cx).is_ok()
-                    }) && (old.remaining == self.remaining
-                        || old
-                            .app
-                            .read(cx)
-                            .send_host_event_now(
-                                TIMER,
-                                self.remaining.map_or(JsonValue::Null, JsonValue::from),
-                            )
-                            .is_ok())
-                    {
-                        old.remaining = self.remaining;
-                        return (old.app.clone(), old);
-                    }
-                    let widths = if let InlineContent::Tags(tags, true) = &self.content {
-                        tags.iter()
-                            .take(10)
-                            .map(|label| {
-                                let label = format!("# {label}");
-                                let run = gpui::TextRun {
-                                    len: label.len(),
-                                    font: font.clone(),
-                                    ..Default::default()
-                                };
-                                f32::from(
-                                    window
-                                        .text_system()
-                                        .shape_line(label.into(), gpui::px(13. * scale), &[run], None)
-                                        .width,
-                                ) + 24. * scale
-                            })
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                    let data = Arc::new(self.content);
-                    let theme = nsh_host::DesktopTheme::new(self.palette, scale);
-                    let app = cx.new(|cx| {
-                        let options = AppOptions {
-                            context: nsh_core::element::EngineContext::default().with(Data(
-                                data.clone(),
-                                self.remaining,
-                                widths,
-                            )),
-                            cache: CacheOptions::off(),
-                            transparent: true,
-                            ..Default::default()
-                        };
-                        let app = theme.view(options, window, cx).fit_content_height(window);
-                        let owner = self.owner;
-                        let data = data.clone();
-                        let interactive = match data.as_ref() {
-                            InlineContent::Story { panel, .. } => {
-                                !panel.choices.is_empty() || panel.retry.is_some()
-                            }
-                            InlineContent::Staff(items) => items.iter().any(|(_, id)| id.is_some()),
-                            InlineContent::Tags(items, _) => !items.is_empty(),
-                        };
-                        let _ = app.focus_handle(cx).tab_stop(interactive);
-                        app.register_component(
-                            COMMAND,
-                            Rc::new(move |_| Box::new(Dispatch(owner.clone(), data.clone()))),
-                        );
-                        app.on_error(|_| eprintln!("详情控件渲染失败"));
-                        app.load(nsh_platform_gpui::App::Rust(Root::of::<root::Inline>()));
-                        app
-                    });
-                    (
-                        app.clone(),
-                        Mounted {
-                            data,
-                            remaining: self.remaining,
-                            scale,
-                            font,
-                            density,
-                            theme,
-                            app,
-                        },
-                    )
-                })
-            })
-        }
-    }
-    #[test]
-    fn tag_click_crosses_the_host_bridge_with_the_displayed_index() {
-        use gpui::{ParentElement, Styled, div, point, px};
-        use gpui_kit::{TestAppContext, TestDispatcher};
-        use std::cell::Cell;
-
-        struct Probe(Rc<Cell<Option<u64>>>);
-        impl NativeComponent for Probe {
-            fn takes_pointer(&self) -> bool {
-                false
-            }
-            fn set_prop(&mut self, _: &str, _: Option<&JsonValue>, _: &mut Window, _: &mut App) {}
-            fn command(&mut self, name: &str, args: &JsonValue, _: &mut Window, _: &mut App) {
-                if name == COMMAND {
-                    self.0.set(args.as_u64());
-                }
-            }
-        }
-        struct Page(Entity<AppView>);
-        impl gpui::Render for Page {
-            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-                div().w(px(300.)).child(self.0.clone())
-            }
-        }
-        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
-        app.update(gpui_kit::init);
-        let received = Rc::new(Cell::new(None));
-        let sink = received.clone();
-        let (_page, cx) = app.add_window_view(move |window, cx| {
-            Page(cx.new(|cx| {
-                let data = Arc::new(InlineContent::Tags(vec!["音乐".into(), "创作".into()], false));
-                let options = AppOptions {
-                    context: nsh_core::element::EngineContext::default().with(Data(
-                        data,
-                        None,
-                        Vec::new(),
-                    )),
-                    transparent: true,
-                    cache: CacheOptions::off(),
-                    ..Default::default()
-                };
-                let host = nsh_host::DesktopTheme::new(super::ui::Palette::LIGHT, 1.)
-                    .view(options, window, cx)
-                    .fit_content_height(window);
-                host.register_component(COMMAND, Rc::new(move |_| Box::new(Probe(sink.clone()))));
-                host.load(nsh_platform_gpui::App::Rust(Root::of::<root::Inline>()));
-                host
-            }))
-        });
-        cx.run_until_parked();
-        let at = point(px(17.), px(13.));
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        cx.simulate_mouse_move(at, None, Default::default());
-        cx.simulate_click(at, Default::default());
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        assert_eq!(received.get(), Some(0));
-    }
-}
 
 pub(super) fn related_videos(
     api: &Application,
@@ -538,21 +84,12 @@ struct OnlineViewers {
     _refresh: Task<()>,
 }
 
-pub(super) struct RelatedVideos {
-    pub(super) cards: Vec<VideoCard>,
-}
-
-impl RelatedVideos {
-    fn new(cards: Vec<VideoCard>) -> Self {
-        Self { cards }
-    }
-}
-
 #[derive(Default)]
 pub(super) struct VideoTools {
     pub(super) load_secondary_content: bool,
     online_viewers: Option<OnlineViewers>,
     tags: Option<Load<Vec<Tag>>>,
+    tags_expanded: bool,
     tags_request: Option<Task<()>>,
     panel: Option<Panel>,
     panel_origin: Option<PanelOrigin>,
@@ -568,41 +105,22 @@ pub(super) struct VideoTools {
     copied_id: Option<&'static str>,
     copy_feedback: Option<Task<()>>,
     error: Option<String>,
-    related: Option<Load<Arc<RelatedVideos>>>,
-    related_focus: std::cell::RefCell<BTreeMap<(bool, String), FocusHandle>>,
+    related: Option<Load<Vec<VideoCard>>>,
     related_request: Option<Task<()>>,
     finished_recommendations_warmed: bool,
     actions: ActionState,
 }
 
 impl VideoTools {
-    pub(super) fn history_related(&self) -> Option<Arc<RelatedVideos>> {
+    pub(super) fn history_related(&self) -> Option<Vec<VideoCard>> {
         match &self.related {
-            Some(Load::Ready(related)) => Some(related.clone()),
+            Some(Load::Ready(cards)) => Some(cards.clone()),
             _ => None,
         }
     }
 
-    pub(super) fn set_history_related(&mut self, related: Arc<RelatedVideos>) {
-        self.related = Some(Load::Ready(related));
-    }
-
-    fn hide_related_creator(&mut self, creator: NonZeroU64) -> bool {
-        let Some(Load::Ready(related)) = &mut self.related else {
-            return false;
-        };
-        if !related.cards.iter().any(|card| card.owner_id == Some(creator)) {
-            return false;
-        }
-        let cards = related
-            .cards
-            .iter()
-            .filter(|card| card.owner_id != Some(creator))
-            .cloned()
-            .collect();
-        *related = Arc::new(RelatedVideos::new(cards));
-        self.finished_recommendations_warmed = false;
-        true
+    pub(super) fn set_history_related(&mut self, cards: Vec<VideoCard>) {
+        self.related = Some(Load::Ready(cards));
     }
 
     pub(super) fn panel_open(&self) -> bool {
@@ -612,6 +130,7 @@ impl VideoTools {
     pub(super) fn close_panel(&mut self) {
         self.panel_revision = self.panel_revision.wrapping_add(1);
         self.panel_request = None;
+        self.tags_expanded = false;
         self.panel = None;
         self.panel_origin = None;
     }
@@ -634,67 +153,6 @@ struct ActionButtons {
 }
 
 impl DetailView {
-    #[cfg(feature = "playback-test")]
-    pub fn sampled_related_focus(
-        &self,
-        target: &crate::playback_test::RelatedTarget,
-    ) -> Option<FocusHandle> {
-        self.sampled_focus_at(target, matches!(target, crate::playback_test::RelatedTarget::Finished(_)))
-    }
-
-    #[cfg(feature = "playback-test")]
-    pub fn sampled_player_related_focus(
-        &self,
-        target: &crate::playback_test::RelatedTarget,
-    ) -> Option<FocusHandle> {
-        self.sampled_focus_at(target, true)
-    }
-
-    #[cfg(feature = "playback-test")]
-    fn sampled_focus_at(
-        &self,
-        target: &crate::playback_test::RelatedTarget,
-        player: bool,
-    ) -> Option<FocusHandle> {
-        use crate::playback_test::RelatedTarget;
-        let id = match target {
-            RelatedTarget::Video(id) => format!("related-{id}"),
-            RelatedTarget::Season(id) => format!("related-season-{id}"),
-            RelatedTarget::Finished(id) => format!("after-play-{id}"),
-        };
-        self.tools.related_focus.borrow().get(&(player, id)).cloned()
-    }
-
-    #[cfg(feature = "playback-test")]
-    pub fn sample_related_state(
-        &mut self,
-        state: crate::playback_test::RelatedState,
-        cx: &mut Context<Self>,
-    ) {
-        use crate::{pgc::SeasonRecommendations, playback_test::RelatedState};
-        let error = || match state {
-            RelatedState::Restricted => RequestError::PermissionDenied,
-            _ => RequestError::Retryable(
-                "加载相关推荐时网络连接中断。请检查当前设备的网络连接，恢复连接后再点击下方的重试按钮。"
-                    .into(),
-            ),
-        };
-        if let Some(season) = self.mode.season_mut() {
-            season.recommendations = match state {
-                RelatedState::Loading => SeasonRecommendations::Loading { _task: Task::ready(()) },
-                RelatedState::Empty => SeasonRecommendations::Ready { cards: Arc::from([]) },
-                _ => SeasonRecommendations::Failed(error()),
-            };
-        } else {
-            self.tools.related = Some(match state {
-                RelatedState::Loading => Load::Loading,
-                RelatedState::Empty => Load::Ready(Arc::new(RelatedVideos::new(Vec::new()))),
-                _ => Load::Failed(error()),
-            });
-        }
-        cx.notify();
-    }
-
     fn action_buttons(&self, site: ActionSite, cx: &App) -> &ActionButtons {
         let buttons = match site {
             ActionSite::Video => &self.tools.action_buttons,
@@ -776,22 +234,46 @@ impl DetailView {
         if self.playback_kind() != super::PlaybackKind::Vod || !matches!(self.detail, Load::Loading) {
             return None;
         }
-        let fill: gpui::Rgba = cx.theme().skeleton.into();
+        let fill = cx.theme().skeleton;
         let layout = VideoActionLayout::new(logical_width, Some(ActionLeading::Owner));
-        let owner = self
-            .card
-            .as_ref()
-            .filter(|card| !card.owner.is_empty())
-            .map(|c| c.owner.clone());
+        let owner = self.card.as_ref().filter(|card| !card.owner.is_empty()).map_or_else(
+            || div().w_24().h_3().rounded_sm().bg(fill),
+            |card| {
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(card.owner.clone())
+            },
+        );
+        let byline = div()
+            .h(px(32.))
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().size(px(28.)).flex_none().rounded_full().bg(fill))
+            .child(owner);
+        let actions = div()
+            .flex()
+            .h(px(32.))
+            .items_center()
+            .ml_auto()
+            .gap_3()
+            .children((0..3).map(|_| div().w_12().h_3().rounded_sm().bg(fill)));
         Some(
-            div().w_full().child(
-                Face::Loading(
-                    owner,
-                    layout.inline,
-                    nsh_core::Rgba { r: fill.r, g: fill.g, b: fill.b, a: fill.a },
-                )
-                .surface("loading-byline", self.palette),
-            ),
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(footer_action_row(layout.inline).child(byline).child(actions))
+                .child(
+                    div()
+                        .flex()
+                        .h_5()
+                        .items_center()
+                        .child(div().w_40().h_2().rounded_sm().bg(fill)),
+                ),
         )
     }
 
@@ -822,10 +304,7 @@ impl DetailView {
             .rounded(px(16.))
             .px_2()
             .text_sm()
-            .child(
-                Face::Label("详情".into(), ui_nsh_widgets::tokens::INK)
-                    .fitted("details-caption", self.palette),
-            )
+            .label("详情")
             .accessibility_label(if details_open { "收起详情" } else { "详情" })
             .aria_expanded(details_open)
             .child(self.shortcut_hints.icon(
@@ -838,31 +317,27 @@ impl DetailView {
             .on_click(cx.listener(move |view, _, window, cx| {
                 view.toggle_video_details(PanelOrigin::new(site), window, cx);
             }));
-        let reactions = self.reaction_buttons(site, layout.compact, cx);
-        let model = ActionBar {
-            inline: layout.inline,
-            owner: leading.is_some(),
-            reactions: reactions.is_some(),
-            sizes: Vec::new(),
-        };
-        let slots = leading
-            .into_iter()
-            .map(IntoElement::into_any_element)
-            .chain(reactions.map(IntoElement::into_any_element))
-            .chain(self.dislike_button(cx).map(IntoElement::into_any_element))
-            .chain(self.download_button(cx).map(IntoElement::into_any_element))
-            .chain([
-                self.video_share_button(video, cx).into_any_element(),
-                self.video_more_button(cx).into_any_element(),
-                details.into_any_element(),
-            ])
-            .collect();
-        let buttons = div().w_full().child(Surface {
-            id: "video-action-bar".into(),
-            palette: self.palette,
-            model,
-            slots,
-        });
+        let tools = button_row()
+            .relative()
+            .when(layout.inline, |row| row.flex_none().flex_nowrap())
+            .children(
+                self.reaction_buttons(site, layout.compact, cx)
+                    .map(|reactions| reactions.when(layout.inline, |row| row.flex_none().flex_nowrap())),
+            )
+            .child(
+                button_row()
+                    .ml_auto()
+                    .gap_1()
+                    .when(layout.inline, |row| row.flex_none().flex_nowrap())
+                    .children(self.dislike_button(cx))
+                    .children(self.download_button(cx))
+                    .child(self.video_share_button(video, cx))
+                    .child(self.video_more_button(cx))
+                    .child(details),
+            );
+        let buttons = footer_action_row(layout.inline)
+            .children(leading.map(|lead| lead.when(layout.inline, |lead| lead.flex_1())))
+            .child(tools);
         Some(self.video_panel_region(buttons, self.video_metadata(video), cx))
     }
 
@@ -901,11 +376,29 @@ impl DetailView {
                 )
             }
         };
-        (text.is_some() || video.warning.is_some()).then(|| {
-            div().w_full().child(
-                Face::Metadata(text.unwrap_or_default(), video.warning.clone())
-                    .surface("detail-stats", self.palette),
-            )
+        let warning = video.warning.as_ref().map(|message| {
+            let warning = self.palette.warning;
+            div()
+                .min_w_0()
+                .max_w_full()
+                .rounded_full()
+                .px_2()
+                .py_0p5()
+                .text_xs()
+                .line_height(gpui_kit::relative(1.4))
+                .text_color(rgb(warning.ink))
+                .bg(rgb(warning.tint).opacity(self.palette.interface_alpha()))
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(video_icon("info-circle", 12.).flex_none())
+                .child(div().min_w_0().child(message.clone()))
+        });
+        (text.is_some() || warning.is_some()).then(|| {
+            button_row()
+                .gap_y_1()
+                .children(text.map(|text| self.video_caption(&text).min_w_0().max_w_full()))
+                .children(warning)
         })
     }
 
@@ -921,34 +414,54 @@ impl DetailView {
                 .h(px(32.))
                 .rounded(px(16.))
                 .accessibility_label(video.owner.clone())
-                .child({
-                    let avatar = if let Some(url) = &video.owner_avatar {
-                        ui::avatar(self.tools.load_secondary_content.then_some(url)).into_any_element()
-                    } else {
-                        video_icon("user", 18.).into_any_element()
-                    };
-                    let mut creator =
-                        Face::Creator(video.owner.clone(), role).fitted("detail-owner", self.palette);
-                    creator.0.slots.push(
-                        self.shortcut_hints
-                            .icon(
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            self.shortcut_hints.icon(
                                 Shortcut::OwnerProfile,
                                 div()
                                     .size(px(28.))
+                                    .flex_none()
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .rounded_full()
                                     .overflow_hidden()
                                     .bg(self.palette.subtle_fill())
-                                    .child(avatar),
+                                    .child(if let Some(url) = &video.owner_avatar {
+                                        ui::avatar(self.tools.load_secondary_content.then_some(url))
+                                            .into_any_element()
+                                    } else {
+                                        video_icon("user", 18.).into_any_element()
+                                    }),
                                 28.,
                                 cx,
-                            )
-                            .into_any_element(),
-                    );
-                    creator
-                });
+                            ),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(video.owner.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .rounded_full()
+                                .bg(self.palette.subtle_fill())
+                                .px_1p5()
+                                .text_xs()
+                                .text_color(rgb(self.palette.muted))
+                                .child(role),
+                        ),
+                );
             if video.owner_id.is_some() {
                 author = author.on_click(cx.listener(|view, _, window, cx| {
                     view.open_owner_profile(window, cx);
@@ -963,32 +476,21 @@ impl DetailView {
         let follow = video.owner_id.filter(|&owner| self.can_follow_owner(owner)).map(|_| {
             let following = self.owner_following();
             let busy = self.owner_follow_pending();
-            ui::chip("follow-owner", "", following, self.palette)
-                .flex_none()
-                .accessibility_label(if following { "已关注" } else { "关注" })
-                .when(!following, |button| button.primary())
-                .child(
-                    Face::Label(
-                        if following {
-                            "已关注".into()
-                        } else {
-                            "关注".into()
-                        },
-                        if following {
-                            ui_nsh_widgets::tokens::ACCENT
-                        } else {
-                            ui_nsh_widgets::tokens::ON_ACCENT
-                        },
-                    )
-                    .fitted("owner-follow-label", self.palette),
-                )
-                .disabled(busy)
-                .rounded(px(12.))
-                .toggled(following)
-                .on_click(cx.listener(|view, event, window, cx| {
-                    ui_kit::ui::player::input::focus_after_pointer(event, &view.focus, window, cx);
-                    view.toggle_owner_follow(window, cx);
-                }))
+            ui::chip(
+                "follow-owner",
+                if following { "已关注" } else { "关注" },
+                following,
+                self.palette,
+            )
+            .flex_none()
+            .when(!following, |button| button.primary())
+            .disabled(busy)
+            .rounded(px(12.))
+            .toggled(following)
+            .on_click(cx.listener(|view, event, window, cx| {
+                ui_kit::ui::player::input::focus_after_pointer(event, &view.focus, window, cx);
+                view.toggle_owner_follow(window, cx);
+            }))
         });
         (owner.is_some() || follow.is_some()).then(|| {
             div().flex().min_w_0().items_center().gap_1().children(owner).children(
@@ -1023,29 +525,28 @@ impl DetailView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(Face::Title(self.playback_title(), 16.).surface("video-info-heading", self.palette))
+            .child(
+                div()
+                    .min_w_0()
+                    .text_base()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(self.playback_title()),
+            )
             .children(self.season_metadata(cx))
             .child(self.description(video.description.trim(), cx))
             .when(!video.staff.is_empty(), |panel| {
-                panel.child(InlinePanel {
-                    content: InlineContent::Staff(
-                        video
-                            .staff
-                            .iter()
-                            .map(|staff| {
-                                let label = if staff.role.is_empty() {
-                                    staff.name.clone()
-                                } else {
-                                    format!("{} · {}", staff.role, staff.name)
-                                };
-                                (label, staff.mid)
-                            })
-                            .collect(),
-                    ),
-                    owner: cx.weak_entity(),
-                    palette: self.palette,
-                    remaining: None,
-                })
+                panel
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("联合投稿与制作人员"))
+                    .child(button_row().children(video.staff.iter().enumerate().map(
+                        |(index, staff)| {
+                            let label = if staff.role.is_empty() {
+                                staff.name.clone()
+                            } else {
+                                format!("{} · {}", staff.role, staff.name)
+                            };
+                            self.person(("staff", index), &label, staff.mid)
+                        },
+                    )))
             })
             .children(self.tools.tags.as_ref().map(|tags| {
                 match tags {
@@ -1073,15 +574,89 @@ impl DetailView {
     }
 
     fn video_tags(&self, tags: &[Tag], cx: &Context<Self>) -> Div {
-        div().w_full().child(InlinePanel {
-            content: InlineContent::Tags(
-                tags.iter().map(|tag| tag.name.clone()).collect(),
-                self.is_anime(),
-            ),
-            owner: cx.weak_entity(),
-            palette: self.palette,
-            remaining: None,
-        })
+        let palette = self.palette;
+        let pills = tags.iter().map(|tag| {
+            let name = tag.name.clone();
+            ui::soft_pill(("video-tag", tag.id.get() as usize), format!("# {name}"), palette)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(SearchText(name.clone()))))
+        });
+        if !self.is_anime() || tags.is_empty() {
+            return button_row().children(pills);
+        }
+
+        let view = cx.weak_entity();
+        let toggle = move |hidden: usize| {
+            let expanded = hidden == 0;
+            let label = if expanded {
+                "收起".into()
+            } else {
+                format!("+{hidden}")
+            };
+            let view = view.clone();
+            ui::chip("anime-tags-toggle", label, true, palette)
+                .rounded_full()
+                .h(px(26.))
+                .aria_expanded(expanded)
+                .accessibility_label(if expanded {
+                    "收起标签".into()
+                } else {
+                    format!("展开其余 {hidden} 个标签")
+                })
+                .child(details_chevron(expanded))
+                .on_click(move |_, _, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.tools.tags_expanded = !expanded;
+                        cx.notify();
+                    });
+                })
+        };
+        if self.tools.tags_expanded {
+            return button_row().children(pills).child(toggle(0));
+        }
+
+        let total = tags.len();
+        let pills = pills.take(10).map(IntoElement::into_any_element).collect::<Vec<_>>();
+        div().w_full().overflow_hidden().child(
+            canvas(
+                move |bounds, window, cx| {
+                    let available = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+                    let gap = window.rem_size() * 0.5;
+                    let mut row = Vec::new();
+                    let mut origin = bounds.origin;
+                    for mut pill in pills {
+                        let width = pill.layout_as_root(available, window, cx).width;
+                        if origin.x + width > bounds.right() {
+                            break;
+                        }
+                        row.push((origin, pill));
+                        origin.x += width + gap;
+                    }
+                    while row.len() < total {
+                        let mut more = toggle(total - row.len()).into_any_element();
+                        let width = more.layout_as_root(available, window, cx).width;
+                        if origin.x + width > bounds.right()
+                            && let Some((previous_origin, _)) = row.pop()
+                        {
+                            origin = previous_origin;
+                            continue;
+                        }
+                        row.push((origin, more));
+                        break;
+                    }
+                    for (origin, element) in &mut row {
+                        element.prepaint_at(*origin, window, cx);
+                    }
+                    row
+                },
+                |_, row, window, cx| {
+                    for (_, mut element) in row {
+                        element.paint(window, cx);
+                    }
+                },
+            )
+            .w_full()
+            .h(px(26.)),
+        )
     }
 
     pub(super) fn browse_context_changed(&mut self, cx: &mut Context<Self>) {
@@ -1187,6 +762,7 @@ impl DetailView {
         let Some(bvid) = self.video().map(|video| video.bvid.clone()) else {
             return;
         };
+        self.tools.tags_expanded = false;
         self.tools.tags = Some(Load::Loading);
         let api = self.api.clone();
         let identity = ui_core::feed::BrowseIdentity::playback(cx);
@@ -1206,6 +782,21 @@ impl DetailView {
         cx.notify();
     }
 
+    fn person(
+        &self,
+        id: impl Into<gpui_kit::ElementId>,
+        label: &str,
+        mid: Option<NonZeroU64>,
+    ) -> Button {
+        let person = self.video_button(id, label, false);
+        match mid {
+            Some(mid) => person.on_click(move |_, window, cx| {
+                window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(mid))), cx);
+            }),
+            None => person.tab_stop(false).cursor_default(),
+        }
+    }
+
     fn copy_video_button(
         &self,
         id: &'static str,
@@ -1221,19 +812,19 @@ impl DetailView {
             .px_1p5()
             .text_xs()
             .font_family(cx.theme().mono_font_family.clone())
+            .text_color(rgb(if copied {
+                self.palette.accent
+            } else {
+                self.palette.meta
+            }))
             .tooltip(format!("复制 {value}"))
             .accessibility_label(format!("复制 {value}"))
-            .child(
-                Face::Identifier(
-                    if copied {
-                        ui_kit::ui::feedback::COPIED_LABEL.to_owned()
-                    } else {
-                        label.to_owned()
-                    },
-                    copied,
-                )
-                .fitted("identifier", self.palette),
-            )
+            .child(if copied {
+                ui_kit::ui::feedback::COPIED_LABEL.to_owned()
+            } else {
+                label.to_owned()
+            })
+            .when(!copied, |button| button.child(video_icon("copy", 13.)))
             .on_click(cx.listener(move |view, _, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
                 view.tools.copied_id = Some(id);
@@ -1411,38 +1002,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn related_history_keeps_original_cards_when_a_creator_is_hidden() {
-        let cards = ["BV1GJ411x7h7", "BV1et411b73Z"].map(|id| VideoCard {
-            bvid: Bvid::parse(id).unwrap(),
-            title: "同名视频".to_owned(),
-            owner: "作者".to_owned(),
-            owner_id: (id == "BV1GJ411x7h7").then_some(NonZeroU64::MIN),
-            cover: None,
-            duration: None,
-            views: None,
-        });
-        let mut tools = VideoTools::default();
-        let original = Arc::new(RelatedVideos::new(cards.to_vec()));
-        tools.set_history_related(original.clone());
-        let restored = tools.history_related().unwrap();
-        assert!(Arc::ptr_eq(&original, &restored));
-        assert!(tools.hide_related_creator(NonZeroU64::MIN));
-        let visible = tools.history_related().unwrap();
-        assert_eq!(visible.cards.len(), 1);
-        assert_eq!(visible.cards[0].bvid, cards[1].bvid);
-        assert_eq!(original.cards.len(), 2);
-        assert_eq!(original.cards[0].bvid, cards[0].bvid);
-        assert!(!tools.hide_related_creator(NonZeroU64::MIN));
-        let RelatedVideos { cards: restored } = restored.as_ref();
-        assert!(
-            restored
-                .iter()
-                .map(|card| &card.bvid)
-                .eq(cards.iter().map(|card| &card.bvid))
-        );
-    }
-
-    #[test]
     fn video_metadata_groups_numbers_and_joins_only_present_fields() {
         assert_eq!(
             video_metadata_text(
@@ -1460,60 +1019,4 @@ mod tests {
         );
         assert_eq!(video_metadata_text(None, None, None, Some("  ".into())), None);
     }
-}
-
-#[cfg(all(test, debug_assertions))]
-#[test]
-fn long_creator_preserves_action_bounds() {
-    use gpui_kit::{Render, TestAppContext, TestDispatcher};
-    struct Bar;
-    impl Render for Bar {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let mut creator = Face::Creator("超长的创作者名称".repeat(40), "UP 主")
-                .fitted("creator", ui::Palette::DARK);
-            creator.0.slots.push(div().size(px(28.)).into_any_element());
-            let owner = div()
-                .min_w_0()
-                .flex()
-                .debug_selector(|| "owner".into())
-                .child(creator)
-                .child(div().flex_none().size(px(40.)).debug_selector(|| "follow".into()));
-            let button = |id: &'static str, width| {
-                div()
-                    .w(px(width))
-                    .h(px(32.))
-                    .debug_selector(move || id.into())
-                    .into_any_element()
-            };
-            div().w(px(620.)).child(Surface {
-                id: "bar".into(),
-                palette: ui::Palette::DARK,
-                model: ActionBar {
-                    inline: true,
-                    owner: true,
-                    reactions: true,
-                    sizes: vec![],
-                },
-                slots: vec![
-                    owner.into_any_element(),
-                    button("reactions", 300.),
-                    button("details", 120.),
-                ],
-            })
-        }
-    }
-    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
-    app.update(gpui_kit::init);
-    let (_, cx) = app.add_window_view(|_, _| Bar);
-    cx.run_until_parked();
-    let owner = cx.debug_bounds("owner").unwrap();
-    let reactions = cx.debug_bounds("reactions").unwrap();
-    let details = cx.debug_bounds("details").unwrap();
-    let follow = cx.debug_bounds("follow").unwrap();
-    assert!(
-        follow.right() <= owner.right() && follow.size.width == px(40.),
-        "{follow:?} {owner:?}"
-    );
-    assert!(owner.right() <= reactions.left(), "{owner:?} {reactions:?}");
-    assert!(details.right() <= px(620.) && details.size.width == px(120.), "{details:?}");
 }

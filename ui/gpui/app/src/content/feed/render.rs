@@ -1,4 +1,3 @@
-use ui_nsh_widgets::status::Notice;
 use std::{
     rc::{Rc, Weak},
     time::Duration,
@@ -10,7 +9,7 @@ use app_core::{
 };
 use chrono::{DateTime, Local};
 use gpui_kit::{
-    AnyElement, Context, Div, Pixels, Window,
+    AnyElement, Context, Div, FontWeight, Pixels, Window,
     assets::IconName,
     component::{
         button::{Button, ButtonVariants},
@@ -29,9 +28,8 @@ use crate::{
     shortcuts::GridCommand,
     ui::{
         self, Palette,
-        grid::{Region, TileTitle},
         reveal::CoverStyle,
-        browse::BrowseSections,
+        browse::{BrowseSections, StripPlacement, sub_tab, sub_tab_bar},
     },
 };
 
@@ -215,23 +213,12 @@ impl MainView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let region = page.feed().borrow().region;
-        let owner = cx.weak_entity();
-        let visit = Rc::downgrade(page);
-        ui_search::host::tabs(
-            "ranking-categories",
-            palette,
-            RankCategory::ALL.map(|c| c.label()),
-            RankCategory::ALL.iter().position(|c| *c == region),
-            move |index, _, _, cx| {
-                if let Some(&category) = RankCategory::ALL.get(index) {
-                    let _ = owner.update(cx, |view, cx| {
-                        if view.active_page(&visit).is_some() {
-                            view.select_ranking(category, cx)
-                        }
-                    });
-                }
-            },
-        )
+        let tabs = RankCategory::ALL.map(|category| {
+            let label = category.label();
+            sub_tab(label, label, None, region == category, palette)
+                .on_click(cx.listener(move |view, _, _, cx| view.select_ranking(category, cx)))
+        });
+        sub_tab_bar("ranking-categories", tabs, palette, StripPlacement::InPage)
     }
 
     fn feed_items(
@@ -272,7 +259,7 @@ impl MainView {
                 state.cards.len(),
                 card.width,
                 card.title_size,
-                self.card_title_style(card.title_weight, window, cx),
+                self.card_title_style(VideoTile::TITLE_WEIGHT, window, cx),
             );
             let now = Local::now();
             let mut cards = |first, indices: Vec<usize>| {
@@ -280,7 +267,7 @@ impl MainView {
                     let wraps = row
                         .iter()
                         .any(|&index| layout.wraps(index, &state.cards[index].title, window));
-                    let lines = if wraps { card.title_lines as f32 } else { 1. };
+                    let lines = if wraps { 2. } else { 1. };
                     card.height_without_title() + card.title_line * lines
                 });
                 let preview = self.home_feeds.preview.as_ref().and_then(|preview| {
@@ -337,8 +324,7 @@ impl MainView {
                                 cx,
                             );
                             let background = ui::wallpaper::card_backgrounds(palette);
-                            let region = Region::new(("home-videos", first), cx);
-                            rows.render_titles(region, |position, height, slot| {
+                            rows.render_with_height(|position, height| {
                                 let index = indices[position];
                                 let item = &state.cards[index];
                                 let cover = covers.render(position, item.cover.as_ref(), cx);
@@ -365,7 +351,6 @@ impl MainView {
                                         title_height: height - card.height_without_title(),
                                     },
                                     card,
-                                    slot,
                                     palette,
                                     cx,
                                 )
@@ -431,29 +416,17 @@ impl MainView {
             Status::Failed(kind, error) => {
                 let kind = *kind;
                 body = body.child(
-                    ui_search::host::notice(
-                        palette,
-                        Notice::Error,
-                        "列表加载失败",
-                        Some(error.to_string()),
-                    )
-                    .child(
-                        Button::new("retry-feed")
-                            .primary()
-                            .mt_2()
-                            .label("重试")
-                            .on_click(retry(kind)),
-                    ),
+                    ui::status(palette, ui::Notice::Error, "列表加载失败", Some(&error.to_string()))
+                        .child(
+                            Button::new("retry-feed")
+                                .primary()
+                                .mt_2()
+                                .label("重试")
+                                .on_click(retry(kind)),
+                        ),
                 );
             }
-            Status::Ready if !any => {
-                body = body.child(ui_search::host::notice(
-                    palette,
-                    Notice::Empty,
-                    "暂无符合条件的内容",
-                    None,
-                ))
-            }
+            Status::Ready if !any => body = body.child(ui::notice(palette, "暂无符合条件的内容", None)),
             Status::Ready if matches!(feed, Feed::Recommended(_)) && state.next.is_none() => {
                 body = body.child(ui::browse::pagination_footer(palette).child("— 已显示全部结果 —"));
             }
@@ -510,28 +483,45 @@ impl MainView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
+        let card_width = grid.width;
         let card = VideoTile::feed(grid.width, self.settings.scale(), window);
-        let model = Skeleton {
-            columns: grid.columns,
-            height: card.cover_height.into(),
-            gap: grid.gap,
-            row_gap: card.row_gap(),
-            scale: card.scale,
-            loading: cx.reduce_motion(),
+        let scale = card.scale;
+        let placeholder = |width: f32, height: f32| {
+            div()
+                .w(px(width))
+                .h(px(height))
+                .rounded(px(4.))
+                .bg(palette.subtle_fill())
         };
-        div().w_full().child(ui::nsh_host::Surface {
-            id: "feed-skeleton".into(),
-            model,
-            palette,
-            slots: vec![],
-        })
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(grid.container().gap_y(px(card.row_gap())).children(
+                (0..usize::from(grid.columns) * 2).map(|_| {
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            placeholder(card_width, f32::from(card.cover_height))
+                                .relative()
+                                .rounded(ui::COVER_RADIUS)
+                                .child(ui::CoverOutline(ui::COVER_RADIUS)),
+                        )
+                        .child(placeholder(card_width * 0.9, 14. * scale))
+                        .child(placeholder(card_width * 0.66, 14. * scale))
+                        .child(placeholder(card_width * 0.42, 12. * scale))
+                }),
+            ))
+            .when(cx.reduce_motion(), |status| status.child(div().text_center().child("加载中")))
     }
 
     fn feed_card(
         &self,
         input: FeedCard<'_>,
         layout: VideoTile,
-        slot: &mut TileTitle,
         palette: Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -548,9 +538,6 @@ impl MainView {
             title_height,
         } = input;
         let (width, scale) = (layout.width, layout.scale);
-        let (title, owner) = (card.title.as_str(), &card.owner);
-        let (label, owner_label) =
-            slot.render_with_owner(layout, title, title_height, owner, || title.to_owned());
         let target = card.target.clone();
         let (video, preview, later) = match &card.target {
             CardTarget::Video(id) => {
@@ -573,22 +560,22 @@ impl MainView {
                 .max_w_full()
                 .justify_start()
                 .text_color(rgb(palette.panel_ink()))
-                .tooltip(format!("打开 {owner} 的主页"))
+                .tooltip(format!("打开 {} 的主页", card.owner))
                 .child(
                     div()
                         .w_full()
                         .min_w_0()
                         .truncate()
-                        .text_size(layout.owner_size)
-                        .font_weight(layout.owner_weight)
+                        .text_size(px(12. * scale))
+                        .font_weight(FontWeight::MEDIUM)
                         .line_height(px(18. * scale))
-                        .child(owner_label),
+                        .child(card.owner.clone()),
                 )
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.open_space(SpaceLink::home(uid), window, cx);
                 }))
                 .into_any_element(),
-            None => owner_label,
+            None => card.owner.clone().into_any_element(),
         };
         let shared = Rc::new(card.clone());
         let hover_card = shared.clone();
@@ -597,6 +584,7 @@ impl MainView {
         let opener = menu.window_opener();
         let hover_end = hover_card.clone();
         let play_focus = focus.play.clone();
+        let title = card.title.clone();
         let cover_badge = match &card.target {
             CardTarget::Season(_) => card.badge.as_deref().or(Some("番剧")),
             CardTarget::Dynamic(_) => Some("动态"),
@@ -621,22 +609,20 @@ impl MainView {
                 preview.map(IntoElement::into_any_element),
                 card.duration.map(Duration::from_secs),
             )
-            .map(|cover| {
-                cover.children(cover_badge.map(|label| {
-                    div()
-                        .absolute()
-                        .opacity(visual.opacity)
-                        .top(px(6. * scale))
-                        .left(px(6. * scale))
-                        .child(
-                            ui::badge(palette, label.to_owned(), None, false)
-                                .text_size(px(11. * scale))
-                                .line_height(px(16. * scale))
-                                .min_h(px(18. * scale))
-                                .px(px(4. * scale)),
-                        )
-                }))
-            });
+            .children(cover_badge.map(|label| {
+                div()
+                    .absolute()
+                    .opacity(visual.opacity)
+                    .top(px(6. * scale))
+                    .left(px(6. * scale))
+                    .child(
+                        ui::badge(palette, label.to_owned(), None, false)
+                            .text_size(px(11. * scale))
+                            .line_height(px(16. * scale))
+                            .min_h(px(18. * scale))
+                            .px(px(4. * scale)),
+                    )
+            }));
         let id = match &card.target {
             CardTarget::Video(VideoId::Av(id)) => gpui_kit::ElementId::from(("feed-card-av", id.get())),
             CardTarget::Video(VideoId::Bv(id)) => format!("feed-card-{id}").into(),
@@ -670,31 +656,19 @@ impl MainView {
         let cover_container = div();
         #[cfg(feature = "playback-test")]
         let cover_container = crate::playback_test::track_cover(cover_container, &card.target);
-        let cover = cover.map(|cover| {
-            cover_container
-                .id("card-cover")
-                .relative()
-                .on_mouse_move(cx.listener(move |view, _, window, cx| {
-                    view.hover_feed_cover(&hover_card, true, width, window, cx);
-                }))
-                .on_hover(cx.listener(move |view, hovered, window, cx| {
-                    if !hovered {
-                        view.hover_feed_cover(&hover_end, false, width, window, cx);
-                    }
-                }))
-                .child(cover)
-        });
-        let element = div();
-        #[cfg(feature = "playback-test")]
-        let element = ui_kit::gallery::probe::Grid::track_region(
-            element,
-            &card.target,
-            card.owner_id,
-            palette.has_wallpaper(),
-            selected,
-            cx,
-        );
-        let element = element
+        let cover = cover_container
+            .id("card-cover")
+            .relative()
+            .on_mouse_move(cx.listener(move |view, _, window, cx| {
+                view.hover_feed_cover(&hover_card, true, width, window, cx);
+            }))
+            .on_hover(cx.listener(move |view, hovered, window, cx| {
+                if !hovered {
+                    view.hover_feed_cover(&hover_end, false, width, window, cx);
+                }
+            }))
+            .child(cover);
+        let element = div()
             .id(id)
             .group(CardOverlay::GROUP)
             .relative()
@@ -703,7 +677,7 @@ impl MainView {
             .min_w_0()
             .child(
                 layout
-                    .play_button_with_title(cover, title, label, title_height, palette, visual.text)
+                    .play_button(cover, title, title_height, palette, visual.text)
                     .track_focus(&focus.play)
                     .on_click(open),
             )
@@ -893,31 +867,5 @@ impl MenuAction {
             Self::Hide(uid, name) => view.hide_creator(uid, &name, window, cx),
             Self::Block(uid, name) => view.confirm_creator_block(uid, &name, window, cx),
         }
-    }
-}
-
-#[derive(PartialEq)]
-struct Skeleton {
-    columns: u16,
-    height: f32,
-    gap: f32,
-    row_gap: f32,
-    scale: f32,
-    loading: bool,
-}
-impl ui::nsh_host::Widget for Skeleton {
-    fn render(&self) -> nsh_core::element::View {
-        use nsh_core::prelude::*;
-        ui_nsh_widgets::browse::skeleton(
-            self.columns.into(),
-            self.height,
-            self.gap,
-            self.row_gap,
-            self.scale,
-        )
-        .children(
-            self.loading
-                .then(|| text("加载中").text_color(ui_nsh_widgets::tokens::MUTED)),
-        )
     }
 }

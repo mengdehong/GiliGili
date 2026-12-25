@@ -193,6 +193,7 @@ pub struct SettingsView {
     pub(crate) active: Option<Rc<SettingsVisit>>,
     width: f32,
     pub(crate) settings: Settings,
+    pub(crate) toolbar_height: Entity<gpui_kit::base::slider::SliderState>,
     pub(crate) settings_error: Option<String>,
     pub(crate) persistence: SettingsPersistence,
     pub(crate) account_view: Entity<AccountView>,
@@ -234,6 +235,7 @@ impl Render for SettingsView {
             return div().into_any_element();
         };
         let palette = Palette::current(window, cx);
+        self.wallpaper.sync_opacity_slider(palette, window, cx);
         ui_kit::ui::page::scaled_content(
             self.content_scale(),
             self.settings_page(active, self.width, palette, cx),
@@ -253,7 +255,27 @@ impl SettingsView {
         let settings = cx.global::<CurrentSettings>().0.clone();
         let message_settings = cx.new(|cx| MessageSettings::new(window, cx));
         let cloud_privacy = cx.new(|_| crate::privacy::CloudPrivacy::new(account_view.clone()));
+        use gpui_kit::base::slider::{SliderEvent, SliderState};
+        use platform::desktop::WindowPrefs;
+        let range = WindowPrefs::TOOLBAR_RANGE;
+        let toolbar_height = cx.new(|_| {
+            SliderState::new()
+                .min(f32::from(*range.start()))
+                .max(f32::from(*range.end()))
+                .step(1.)
+                .default_value(f32::from(settings.window.toolbar_height))
+        });
         let subscriptions = vec![
+            cx.subscribe_in(&toolbar_height, window, |view, _, event, window, cx| match event {
+                SliderEvent::Change(value) => {
+                    cx.emit(SettingsEvent::PreviewToolbarHeight(Some(value.end().round() as u8)));
+                    cx.notify();
+                }
+                SliderEvent::Release(value) => {
+                    view.set_toolbar_height(value.end().round() as u8, window, cx);
+                    cx.emit(SettingsEvent::PreviewToolbarHeight(None));
+                }
+            }),
             cx.subscribe(&cloud_privacy, |_, _, detail, cx| cx.emit(*detail)),
             cx.subscribe(&message_settings, |_, _, detail, cx| cx.emit(*detail)),
             cx.observe_global_in::<CurrentSettings>(window, Self::settings_synced),
@@ -284,6 +306,7 @@ impl SettingsView {
             account_view,
             message_settings,
             custom_density: false,
+            toolbar_height,
             wallpaper: crate::appearance::WallpaperEditor::new(
                 settings.wallpaper.clone(),
                 wallpaper,
@@ -297,13 +320,21 @@ impl SettingsView {
             player_rate_input: cx.new(|cx| InputState::new(window, cx).placeholder("如 1.3")),
             subtitle_fullscreen_preview: false,
             danmaku_rule_editor: RuleEditor::default(),
-            cdn_settings: CdnSettings::default(),
+            cdn_settings: CdnSettings::new(window, cx),
             maintenance: MaintenanceSettings::new(&settings, window, cx),
             error_log: Default::default(),
             favorite_picker: FavoritePicker::default(),
-            comment_keywords: PreferenceKeywords::new(|s| &mut s.comments.keywords),
-            dynamic_keywords: PreferenceKeywords::new(|s| &mut s.dynamics.filters.keywords),
-            feed_settings: FeedSettings::new(&settings.feed.filters),
+            comment_keywords: PreferenceKeywords::new(
+                |settings| &mut settings.comments.keywords,
+                window,
+                cx,
+            ),
+            dynamic_keywords: PreferenceKeywords::new(
+                |settings| &mut settings.dynamics.filters.keywords,
+                window,
+                cx,
+            ),
+            feed_settings: FeedSettings::new(&settings.feed.filters, window, cx),
             search_settings: SearchSettings::new(cx),
             segment_settings: SegmentSettings::new(&settings.segments, window, cx),
             settings,
@@ -371,10 +402,6 @@ impl SettingsView {
         self.shortcut_editor.cancel_capture();
     }
 
-    pub(super) fn narrow(&self) -> bool {
-        self.width / self.content_scale() < 600.
-    }
-
     pub(crate) fn content_scale(&self) -> f32 {
         ui_kit::ui::settings::reading_scale(self.width, self.settings.scale())
     }
@@ -424,14 +451,38 @@ impl SettingsView {
         Ok(())
     }
 
+    pub(crate) fn set_toolbar_height(
+        &mut self,
+        height: u8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.window.toolbar_height != height {
+            self.edit_settings(window, cx, |settings| settings.window.toolbar_height = height);
+        }
+        self.sync_toolbar_height(window, cx);
+    }
+
+    fn sync_toolbar_height(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let height = f32::from(self.settings.window.toolbar_height);
+        if self.toolbar_height.read(cx).value().end() != height {
+            self.toolbar_height
+                .update(cx, |slider, cx| slider.set_value(height, window, cx));
+        }
+    }
+
     fn settings_synced(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = &cx.global::<CurrentSettings>().0;
         if self.settings.webdav.prefs != settings.webdav.prefs {
             self.data_settings.clear_webdav_feedback();
         }
         self.danmaku_rule_editor.discard_stale(&settings.danmaku.rules);
+        let height_changed = self.settings.window.toolbar_height != settings.window.toolbar_height;
         self.settings = settings.clone();
         self.sync_rule_lists(window, cx);
+        if height_changed {
+            self.sync_toolbar_height(window, cx);
+        }
         if self.wallpaper_changed() {
             self.sync_wallpaper(window, cx);
         }
@@ -443,6 +494,7 @@ impl SettingsView {
         if restored.settings {
             self.theme_editor = None;
             self.settings = cx.global::<CurrentSettings>().0.clone();
+            self.sync_toolbar_height(window, cx);
             self.settings_error = None;
             self.danmaku_rule_editor = RuleEditor::default();
             self.sync_rule_lists(window, cx);
@@ -450,9 +502,9 @@ impl SettingsView {
             self.data_settings.sync(&settings.webdav.prefs, window, cx);
             self.maintenance = MaintenanceSettings::new(settings, window, cx);
             self.segment_settings = SegmentSettings::new(&settings.segments, window, cx);
-            self.feed_settings = FeedSettings::new(&settings.feed.filters);
-            self.comment_keywords.clear();
-            self.dynamic_keywords.clear();
+            self.feed_settings = FeedSettings::new(&settings.feed.filters, window, cx);
+            self.comment_keywords.clear(window, cx);
+            self.dynamic_keywords.clear(window, cx);
         }
         if restored.accounts {
             self.favorite_picker = FavoritePicker::default();
@@ -461,57 +513,9 @@ impl SettingsView {
     }
 }
 
-pub(super) fn navigation(active: Section, cx: &Context<SettingsView>) -> Option<gpui_kit::Div> {
-    use ui_nsh_widgets::settings::Tab;
-    let pages: Vec<_> = active.category().tabs().iter().map(|&p| (p, p.label())).collect();
-    let selected = pages.iter().position(|(page, _)| *page == active)?;
-    let tabs = pages.iter().map(|&(_, label)| Tab { id: label, label }).collect();
-    let owner = cx.weak_entity();
-    Some(crate::host::navigation(tabs, selected, move |index, _, cx| {
-        if let Some(&(page, _)) = pages.get(index)
-            && page != active
-        {
-            let _ = owner.update(cx, |_, cx| cx.emit(SettingsEvent::SelectSection(page)));
-        }
-    }))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ui_core::navigation::SettingsCategory as Category;
-
-    #[test]
-    fn toolbar_keeps_the_active_subtab() {
-        for category in Category::ALL {
-            let first = category.target(Section::Accounts);
-            assert_eq!(first.category(), category);
-            if let Some(&tab) = category.tabs().first() {
-                assert_eq!(first, tab);
-            }
-            for &section in category.tabs() {
-                assert_eq!(section.category(), category);
-                assert_eq!(category.target(section), section);
-            }
-        }
-    }
-
-    #[test]
-    fn secondary_tabs_follow_their_toolbar_category() {
-        assert!(Category::Appearance.tabs().is_empty());
-        assert!(Category::Accounts.tabs().is_empty());
-        assert_eq!(Category::Accounts.target(Section::Playback), Section::Accounts);
-        assert_eq!(
-            Category::Viewing.tabs(),
-            &[Section::Playback, Section::Danmaku, Section::Subtitles]
-        );
-        assert!(Category::Content.tabs().is_empty());
-        assert_eq!(
-            Category::System.tabs(),
-            &[Section::General, Section::Shortcuts, Section::NetworkData]
-        );
-    }
-
     use gpui_kit::{TestAppContext, TestDispatcher};
 
     #[test]

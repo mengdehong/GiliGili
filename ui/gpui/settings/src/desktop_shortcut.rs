@@ -1,6 +1,16 @@
-use gpui_kit::{App, Context, Task, prelude::*};
+use gpui_kit::{
+    AnyElement, App, Task,
+    component::{
+        Disableable, Sizable,
+        button::{Button, ButtonVariants},
+    },
+    prelude::*,
+};
+
 use platform::desktop::shortcut;
-use crate::{Section, Form, Row, Control, SettingsView, local_data};
+
+use super::Section;
+use crate::{local_data, ui::settings::settings_switch};
 
 pub(super) const TITLE: &str = "桌面图标";
 
@@ -24,32 +34,35 @@ pub(super) fn search_matches(query: &str) -> bool {
     .any(|label| label.contains(query))
 }
 
-pub(super) fn controls(form: &mut Form, cx: &Context<SettingsView>) {
+pub(super) fn controls(cx: &App) -> (Option<AnyElement>, AnyElement) {
     let (present, busy) = match cx.try_global::<Status>() {
         None => (false, true),
         Some(Status::Ready(present)) => (*present, false),
         Some(Status::Pending { checked, .. }) => (*checked, true),
         Some(Status::Failed { message, .. }) => {
-            let mut row = Row::new(TITLE, Control::Actions(vec!["重试"]));
-            row.status = Some(message.clone());
-            form.bind(row, cx, |_, _, _, cx| {
-                if let Some(Status::Failed { change, .. }) = cx.try_global::<Status>() {
-                    refresh(*change, cx);
-                }
-            });
-            return;
+            let retry = Button::new("retry-desktop-shortcut")
+                .secondary()
+                .outline()
+                .small()
+                .label("重试")
+                .on_click(move |_, _, cx| {
+                    if let Some(Status::Failed { change, .. }) = cx.try_global::<Status>() {
+                        refresh(*change, cx);
+                    }
+                });
+            return (Some(message.clone().into_any_element()), retry.into_any_element());
         }
     };
-    let mut row = Row::new(TITLE, Control::Toggle(present));
-    row.enabled = !busy;
-    form.bind(row, cx, |_, i, _, cx| {
-        let checked = i != 0;
-        if let Some(Status::Ready(present)) = cx.try_global::<Status>()
-            && checked != *present
-        {
-            refresh(Some(checked), cx);
-        }
-    });
+    let control = settings_switch("desktop-shortcut", TITLE, present, cx)
+        .disabled(busy)
+        .on_change(move |&checked, _, cx| {
+            if let Some(Status::Ready(present)) = cx.try_global::<Status>()
+                && checked != *present
+            {
+                refresh(Some(checked), cx);
+            }
+        });
+    (None, control.into_any_element())
 }
 
 fn refresh(change: Option<bool>, cx: &mut App) {

@@ -58,7 +58,11 @@ impl Sample {
     }
 
     fn fraction(self, seconds: f64) -> f32 {
-        ui_nsh_widgets::player::timeline::fraction(seconds, self.duration)
+        if self.duration > 0. && seconds.is_finite() {
+            (seconds / self.duration).clamp(0., 1.) as f32
+        } else {
+            0.
+        }
     }
 }
 
@@ -282,21 +286,27 @@ impl Render for ProgressTrack {
                             .top(px(vod::RAIL_TOP))
                             .w_full()
                             .h(px(vod::RAIL_HEIGHT))
-                            .when(!interactive, |rail| {
-                                rail.rounded(px(vod::RAIL_HEIGHT / 2.)).bg(rgb(player_color::TRACK))
+                            .rounded(px(vod::RAIL_HEIGHT / 2.))
+                            .bg(rgb(player_color::TRACK))
+                            .when(interactive && self.paint.buffered > percent, |rail| {
+                                rail.child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .w(relative(self.paint.buffered))
+                                        .h_full()
+                                        .rounded(px(vod::RAIL_HEIGHT / 2.))
+                                        .bg(rgb(player_color::INK).opacity(vod::BUFFER_OPACITY)),
+                                )
                             })
                             .when(interactive, |rail| {
-                                rail.child(ui_kit::ui::player::overlay::rail(
-                                    ui_nsh_widgets::player::timeline::Track::Scrub {
-                                        hovered: self.hovered,
-                                        focused,
-                                        enabled: !disabled,
-                                        accent: self.accent,
-                                    },
-                                    percent,
-                                    self.paint.buffered,
-                                    ui_kit::ui::Palette::DARK,
-                                ))
+                                rail.child(
+                                    div()
+                                        .w(relative(percent))
+                                        .h_full()
+                                        .rounded(px(vod::RAIL_HEIGHT / 2.))
+                                        .bg(accent),
+                                )
                             })
                             .when(interactive && !disabled, |track| {
                                 track.child(
@@ -305,7 +315,26 @@ impl Render for ProgressTrack {
                                         .left(relative(percent))
                                         .top(px((vod::RAIL_HEIGHT - thumb_size) / 2.))
                                         .ml(px(-thumb_size / 2.))
-                                        .size(px(thumb_size)),
+                                        .size(px(thumb_size))
+                                        .rounded_full()
+                                        .bg(rgb(player_color::STRIP))
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .inset(px(thumb_outline))
+                                                .rounded_full()
+                                                .bg(accent),
+                                        )
+                                        .when(focused, |thumb| {
+                                            thumb.child(
+                                                div()
+                                                    .absolute()
+                                                    .inset(px(-3.))
+                                                    .rounded_full()
+                                                    .border_1()
+                                                    .border_color(rgb(player_color::INK)),
+                                            )
+                                        }),
                                 )
                             }),
                     )

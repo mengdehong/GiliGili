@@ -16,7 +16,7 @@ use gpui_kit::{
         input::{Enter as InputEnter, Escape as InputEscape, InputEvent, InputState},
     },
     component::{
-        Disableable, Sizable,
+        Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
         menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
     },
@@ -37,10 +37,7 @@ use ui_kit::ui::{
     self,
     feedback::{self, Feedback},
     page::{self, RowActions},
-    player::{
-        self, SIDEBAR_COLUMN_GAP, SIDEBAR_ROW_HEIGHT, sidebar_tool_button,
-        overlay::{list_button, list_toolbar},
-    },
+    player::{self, SIDEBAR_COLUMN_GAP, SIDEBAR_ROW_HEIGHT, sidebar_tool_button, sidebar_toolbar},
     scroll_latch::{NestedListRouting, ScrollFrame},
 };
 
@@ -517,7 +514,7 @@ impl DetailView {
             .small()
             .ghost()
             .px_1()
-            .size_full()
+            .icon(if copied { IconName::Check } else { IconName::Copy })
             .accessibility_label("复制完整字幕")
             .tooltip(if copied {
                 "已复制完整字幕"
@@ -535,7 +532,7 @@ impl DetailView {
                 }
             }));
         let follow = ui::chip("subtitle-follow", "", state.follow, palette)
-            .size_full()
+            .icon(Icon::empty().path("iconoir/list-video.svg").size(px(14.)))
             .accessibility_label("跟随播放")
             .toggled(state.follow)
             .tooltip(if state.follow {
@@ -554,25 +551,23 @@ impl DetailView {
                     cx.notify();
                 }
             }));
-        let find = list_button(
-            "find-subtitle",
-            if searching {
-                "退出搜索 (Esc)"
-            } else {
-                "搜索字幕"
-            },
-        )
-        .track_focus(&state.search_button)
-        .disabled(!enabled)
-        .on_click(cx.listener(move |view, _, window, cx| {
-            if searching {
-                view.close_subtitle_search(window, cx);
-            } else if let Some(list) = &mut view.subtitles.list {
-                list.searching = true;
-                list.input.update(cx, |input, cx| input.focus(window, cx));
-                cx.notify();
-            }
-        }));
+        let (icon, label) = if searching {
+            ("xmark", "退出搜索 (Esc)")
+        } else {
+            ("search", "搜索字幕")
+        };
+        let find = sidebar_tool_button("find-subtitle", icon, label)
+            .track_focus(&state.search_button)
+            .disabled(!enabled)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                if searching {
+                    view.close_subtitle_search(window, cx);
+                } else if let Some(list) = &mut view.subtitles.list {
+                    list.searching = true;
+                    list.input.update(cx, |input, cx| input.focus(window, cx));
+                    cx.notify();
+                }
+            }));
         let choices = if searching {
             self.subtitle_search(state, palette, cx)
         } else {
@@ -588,39 +583,18 @@ impl DetailView {
                         .child(picker)
                 })
         };
-        let tools = ui_nsh_widgets::player::ListTools::Transcript {
-            searching,
-            follow: state.follow,
-            copied,
-            enabled,
-            can_follow: enabled && matches!(state.search, Read::Idle),
-        };
-        list_toolbar(
-            tools,
-            palette,
-            vec![
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .child(choices)
-                    .into_any_element(),
-                find.into_any_element(),
-                follow.into_any_element(),
-                copy.into_any_element(),
-            ],
-        )
-        .w_full()
-        .h(ui::browse::CONTROL_HEIGHT)
-        .when(searching, |row| {
-            row.capture_action(cx.listener(|view, _: &InputEscape, window, cx| {
-                cx.stop_propagation();
-                view.close_subtitle_search(window, cx);
-            }))
-            .on_action(
-                cx.listener(|view, _: &Cancel, window, cx| view.close_subtitle_search(window, cx)),
-            )
-        })
+        sidebar_toolbar(choices, div().child(find).child(follow).child(copy), palette)
+            .w_full()
+            .h(ui::browse::CONTROL_HEIGHT)
+            .when(searching, |row| {
+                row.capture_action(cx.listener(|view, _: &InputEscape, window, cx| {
+                    cx.stop_propagation();
+                    view.close_subtitle_search(window, cx);
+                }))
+                .on_action(
+                    cx.listener(|view, _: &Cancel, window, cx| view.close_subtitle_search(window, cx)),
+                )
+            })
     }
 
     fn close_subtitle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -5,8 +5,8 @@ use std::{
 };
 
 use gpui_kit::{
-    App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, ObjectFit, Pixels,
-    RenderImage, Style, Window, relative,
+    App, Bounds, Element, ElementId, GlobalElementId, ImageSource, InspectorElementId, LayoutId,
+    ObjectFit, Pixels, RenderImage, Style, Window, img, prelude::*, relative,
 };
 use image::{
     DynamicImage, ImageFormat, ImageReader,
@@ -40,6 +40,15 @@ pub(super) fn load(url: &Arc<str>, window: &mut Window, cx: &mut App) -> Option<
 
 pub fn image(url: &str) -> gpui_kit::Div {
     super::cover_image(Some(CoverVariant::Emote.source(url)), ObjectFit::Contain, gpui_kit::px(0.))
+}
+
+pub fn inline_source(url: &str) -> ImageSource {
+    let url: Arc<str> = url.into();
+    ImageSource::Custom(Arc::new(move |window, cx| load(&url, window, cx).map(Ok)))
+}
+
+pub fn inline_image(id: impl Into<ElementId>, source: ImageSource) -> impl IntoElement {
+    img(source).id(id).size_full().object_fit(ObjectFit::Contain)
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {

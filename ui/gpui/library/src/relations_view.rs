@@ -1,7 +1,6 @@
-pub mod host;
 mod connections;
 mod feed;
-mod panels;
+mod render;
 
 use std::{collections::BTreeSet, num::NonZeroU64};
 
@@ -104,7 +103,6 @@ enum Editor {
 }
 
 pub struct RelationsView {
-    events: async_channel::Sender<ui_nsh_widgets::relations::RelationAction>,
     uid: NonZeroU64,
     viewer: Option<NonZeroU64>,
     name: String,
@@ -164,7 +162,6 @@ impl RelationsView {
             }
         });
         Self {
-            events: host::events(window, cx, Self::dispatch),
             uid,
             viewer,
             name: format!("UID {uid}"),

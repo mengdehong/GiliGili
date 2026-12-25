@@ -293,15 +293,21 @@ impl DetailView {
             .py_2()
             .rounded_md()
             .bg(rgb(self.palette.player().background))
-            .child(ui::nsh_host::Surface {
-                id: "segment-summary".into(),
-                palette: self.palette.player(),
-                model: SegmentSummary(
-                    format!("{time} · {label} · {}", behavior.action().label()),
-                    community.and_then(|s| s.description.clone()),
-                ),
-                slots: vec![],
-            })
+            .child(
+                div()
+                    .text_sm()
+                    .child(format!("{time} · {label} · {}", behavior.action().label())),
+            )
+            .children(
+                community
+                    .and_then(|segment| segment.description.as_ref())
+                    .map(|description| {
+                        div()
+                            .text_sm()
+                            .text_color(rgb(self.palette.player().muted))
+                            .child(description.clone())
+                    }),
+            )
             .child(
                 buttons()
                     .when(behavior != Behavior::Full, |row| {
@@ -516,17 +522,5 @@ fn describe_time(behavior: Behavior, duration: f64) -> String {
         format_time(start)
     } else {
         format!("{}–{}", format_time(start), format_time(end))
-    }
-}
-
-#[derive(PartialEq)]
-struct SegmentSummary(String, Option<String>);
-impl ui::nsh_host::Widget for SegmentSummary {
-    fn render(&self) -> nsh_core::element::View {
-        ui_nsh_widgets::player::segment_summary(
-            self.0.clone(),
-            self.1.clone(),
-            ui::nsh_host::desktop_scale(),
-        )
     }
 }

@@ -1,4 +1,3 @@
-mod grid;
 mod render;
 
 use ui_core::space::has_uploads;
@@ -33,11 +32,7 @@ use gpui_kit::{
 use ui_core::snapshot::{Load, LoadMode, Read};
 use ui_core::accounts::AccountChanges;
 use ui_core::{playback::ListPlayback, preferences::Settings, services::CurrentSettings};
-use ui_kit::ui::{
-    Palette,
-    grid::{CardFocus, CardGrid},
-    page::PAGE_INSET as INSET,
-};
+use ui_kit::ui::{Palette, grid::CardGrid, page::PAGE_INSET as INSET};
 use ui_library::{
     favorites_view::{DetailOrigin, Location},
     relations_view::{OwnRelationsTab, RelationsEvent, RelationsView},
@@ -279,13 +274,6 @@ impl ReactionRail {
     }
 }
 
-#[derive(PartialEq, Eq)]
-enum CardKey {
-    Reaction(LinkTarget),
-    Link(LinkTarget),
-    Collection(CollectionId),
-}
-
 pub struct SpaceView {
     composer_chrome: ResolveComposerChrome,
     link: SpaceLink,
@@ -305,7 +293,6 @@ pub struct SpaceView {
     search_trigger: gpui_kit::FocusHandle,
     search_open: bool,
     scroll: ScrollHandle,
-    card_focus: CardFocus<(ContentKind, CardKey)>,
     rails: [ReactionRail; REACTIONS.len()],
     reaction: ContentKind,
     profile_notice: Option<RequestError>,
@@ -388,7 +375,6 @@ impl SpaceView {
             search_trigger: cx.focus_handle().tab_stop(true),
             search_open: false,
             scroll: ScrollHandle::new(),
-            card_focus: CardFocus::default(),
             rails: Default::default(),
             reaction: ContentKind::RecentCoins,
             profile_notice: None,
@@ -1293,8 +1279,8 @@ fn video_link(item: &ContentItem) -> Option<&VideoLink> {
     }
 }
 
-fn video_entries<'a>(items: impl IntoIterator<Item = &'a ContentItem>) -> impl Iterator<Item = Episode> {
-    items.into_iter().filter_map(|item| {
+fn video_entries(items: &[ContentItem]) -> impl Iterator<Item = Episode> + '_ {
+    items.iter().filter_map(|item| {
         Some(Episode {
             cover: item.image.clone(),
             link: video_link(item)?.clone(),
@@ -1377,32 +1363,19 @@ mod tests {
         });
         let article = ContentItem { target: ItemTarget::None, ..reaction_item(1) };
         let page = ContentPage::numbered(vec![article, video.clone(), reaction_item(3)], 1, true);
-        let uploads: Vec<_> = page
-            .items
-            .iter()
-            .map(|item| grid::video_labels(SpaceTab::Uploads, ContentKind::AllUploads, false, item))
-            .collect();
-        assert_eq!(uploads, [None, Some((video.title.as_str(), "")), Some(("3", ""))]);
         assert_eq!(page.next, Some(Cursor::next(1, None)));
         let playlist: Vec<_> = video_entries(&page.items).collect();
         assert_eq!(playlist.len(), 2);
         assert_eq!(playlist[0].title, video.title);
         assert_eq!(playlist[0].duration, Some(std::time::Duration::from_secs(61)));
         assert_eq!(playlist[1].title, "3");
-        assert_eq!(
-            grid::video_labels(SpaceTab::Home, ContentKind::RecentLikes, true, &video),
-            Some((video.title.as_str(), "作者"))
-        );
     }
 
     #[test]
     fn reactions_keep_each_video_once_and_stop_on_a_repeated_page() {
         let mut rail = ReactionRail::default();
-        let batch = |ids: std::ops::RangeInclusive<u64>, number| {
-            ContentPage::numbered(ids.map(reaction_item).collect(), number, true)
-        };
-        let mut page = batch(1..=20, 1);
-        let more = |number| batch(20..=39, number);
+        let mut page = ContentPage::numbered((1..=20).map(reaction_item).collect(), 1, true);
+        let more = |number| ContentPage::numbered((20..=39).map(reaction_item).collect(), number, true);
         rail.append(&mut page, more(2));
         assert_eq!(page.items.len(), 39);
         assert_eq!(page.items[20].title, "21");
@@ -1443,10 +1416,6 @@ mod tests {
             let cached = cached.unwrap();
             assert_eq!(cached.previews[0].1.next, Some(Cursor::next(1, None)));
             assert_eq!(video_link(&cached.previews[0].1.items[0]), Some(&link));
-            assert_eq!(
-                grid::rail_labels(&cached.previews[0].1.items[0]),
-                (other.to_string(), String::new())
-            );
             assert_eq!(snapshots::mine_dynamic_count(uid).read(&store).into_value(), Some(1));
             assert!(snapshots::mine_dynamic_count(other).read(&store).into_value().is_none());
             assert!(matches!(mine_profile_plan(&store, uid, LoadMode::Refresh), (None, true)));

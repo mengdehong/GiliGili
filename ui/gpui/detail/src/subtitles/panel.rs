@@ -48,26 +48,23 @@ impl DetailView {
         width: f32,
         window: &Window,
         cx: &Context<Self>,
-    ) -> (ui_nsh_widgets::player::Control, impl IntoElement) {
-        let (face, trigger) = self.hud_target(
+    ) -> impl IntoElement {
+        let trigger = self.control_icon(
             "subtitles",
-            ui_nsh_widgets::icons::SUBTITLE,
+            "closed-captions-tag",
             "字幕 (CC)",
             self.captions_available()
                 .then_some(ui_core::shortcuts::Shortcut::Captions),
             cx,
         );
         let (maximum, content) = self.subtitle_panel(window, cx);
-        (
-            face,
-            self.control_popover(
-                "player-subtitle-popover",
-                ControlPanel::Subtitles,
-                trigger,
-                width.min(maximum),
-                content,
-                cx,
-            ),
+        self.control_popover(
+            "player-subtitle-popover",
+            ControlPanel::Subtitles,
+            trigger,
+            width.min(maximum),
+            content,
+            cx,
         )
     }
 

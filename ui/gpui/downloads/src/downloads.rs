@@ -237,7 +237,7 @@ impl Downloads {
         Ok(added)
     }
 
-    pub(super) fn set_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
+    pub fn set_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
         let Ok(queue) = self.queue.as_mut() else {
             return;
         };

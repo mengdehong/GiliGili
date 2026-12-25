@@ -3,6 +3,7 @@ mod content;
 mod pickers;
 mod submit;
 
+use gpui_kit::component::tooltip::ManagedTooltipExt as _;
 use std::num::NonZeroU64;
 
 use app_core::{
@@ -13,15 +14,17 @@ use app_core::{
 };
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, TimeZone};
 use gpui_kit::{
-    App, AppContext, Context, Div, DragMoveEvent, ElementId, Entity, EventEmitter, ExternalPaths,
-    FontWeight, KeyDownEvent, ObjectFit, PlatformInput, ScrollHandle, Task, Window,
+    Anchor, AnyElement, App, AppContext, Context, Div, DragMoveEvent, ElementId, Entity, EventEmitter,
+    ExternalPaths, FontWeight, KeyDownEvent, ObjectFit, PlatformInput, ScrollHandle, Task, Window,
     assets::IconName,
     base::input::{InputState, Paste},
     component::{
-        Disableable, Sizable,
+        Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         input::{Input, Textarea},
+        menu::{DropdownMenu, PopupMenuItem},
+        tooltip::Tooltip,
     },
     div,
     prelude::*,
@@ -32,13 +35,9 @@ use http::HeaderValue;
 use self::{
     attachments::{Card, PictureDraft},
     content::RichText,
-    pickers::Picker,
+    pickers::{Picker, Triggers},
 };
-use ui_kit::ui::nsh_host::{self, Widget, Surface};
-use ui_nsh_widgets::{
-    dynamics::{self as feed, Tool},
-    emote_picker as emoji,
-};
+use ui_account as account_view;
 use ui_kit::ui::{self, Palette};
 
 const ACCESS_OPTIONS: [(Access, &str); 2] =
@@ -123,12 +122,11 @@ pub struct ComposerView {
     preview: Option<PictureDraft>,
     cards: Vec<Card>,
     picker: Option<Picker>,
-    events: async_channel::Sender<Command>,
+    picker_triggers: Triggers,
     files: Option<Task<()>>,
     submit: Option<Task<()>>,
     message: Option<String>,
     scroll: ScrollHandle,
-    editor_width: gpui::Pixels,
     palette: Palette,
     chrome: ResolveComposerChrome,
 }
@@ -193,15 +191,6 @@ impl ComposerView {
         if !matches!(mode, ComposeMode::Repost(_)) {
             body.input().update(cx, |input, cx| input.focus(window, cx));
         }
-        let (events, rx) = async_channel::bounded(32);
-        cx.spawn_in(window, async move |view, cx| {
-            while let Ok(cmd) = rx.recv().await {
-                if view.update_in(cx, |v, w, cx| v.dispatch(cmd, w, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
         Self {
             mode,
             api,
@@ -220,12 +209,11 @@ impl ComposerView {
             preview: None,
             cards,
             picker: None,
-            events,
+            picker_triggers: Triggers::new(cx),
             files: None,
             submit: None,
             message: None,
             scroll: ScrollHandle::new(),
-            editor_width: px(698.),
             palette: Palette::LIGHT,
             chrome,
         }
@@ -292,115 +280,198 @@ impl ComposerView {
         }
     }
 
-    fn dispatch(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_submitting() {
-            return;
-        }
-        match cmd {
-            Command::Picker(kind) => self.toggle_picker(kind, window, cx),
-            Command::Emote(token, url) => self.insert_segment(
-                app_core::dynamics::Segment::Emoji { token, url: Some(url) },
-                window,
-                cx,
-            ),
-            Command::Images => self.pick_images(cx),
-            Command::Paste => {
-                if !self.paste_pictures(cx) {
-                    self.set_message("剪贴板中没有图片。", cx)
-                }
-            }
-            Command::Vote => self.add_vote(window, cx),
-            Command::Reserve => self.add_reservation(window, cx),
-            Command::Access(a) => {
-                if a != Access::Private || self.schedule.is_none() {
-                    self.access = a
-                }
-            }
-            Command::Comments(c) => self.comments = c,
-            Command::Cancel => cx.emit(ComposerEvent::Cancel),
-            Command::Publish => self.submit(window, cx),
-        }
-        cx.notify();
+    fn option_menu<T: Copy + PartialEq + 'static>(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        selected: T,
+        options: impl IntoIterator<Item = (T, &'static str, bool)>,
+        change: impl Fn(&mut Self, T) + Copy + 'static,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let options: Vec<_> = options.into_iter().collect();
+        let current = options
+            .iter()
+            .find_map(|&(value, title, _)| (value == selected).then_some(title))
+            .unwrap_or(label);
+        let view = cx.weak_entity();
+        Button::new(id)
+            .ghost()
+            .small()
+            .label(current)
+            .accessibility_label(format!("{label} · {current}"))
+            .child(Icon::new(IconName::ChevronDown).size(px(12.)))
+            .disabled(self.is_submitting())
+            .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, _| {
+                options.iter().fold(menu, |menu, &(value, title, disabled)| {
+                    let view = view.clone();
+                    menu.item(
+                        PopupMenuItem::new(title)
+                            .checked(value == selected)
+                            .disabled(disabled)
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |view, cx| {
+                                    if !view.is_submitting() {
+                                        change(view, value);
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    )
+                })
+            })
+            .into_any_element()
     }
-    fn editor_surface(&self, id: &'static str, controls: Controls) -> Surface<Editor> {
-        Surface {
-            id: id.into(),
-            model: Editor { controls, events: self.events.clone() },
-            palette: self.palette,
-            slots: vec![],
-        }
-    }
-    fn identity(&self, avatar: Option<&String>) -> crate::interactive::Controls<Editor> {
+
+    fn identity(&self, avatar: Option<&String>, cx: &Context<Self>) -> Div {
         let account = self.session.account();
-        let mut options = vec![];
-        if self.repost().is_none() {
-            options.extend(ACCESS_OPTIONS.map(|(value, label)| {
-                Tool {
-                    label: label.into(),
-                    active: value == self.access,
-                    glyph: None,
-                    action: (!self.is_submitting()
-                        && (value != Access::Private || self.schedule.is_none()))
-                    .then_some(Command::Access(value)),
-                }
-            }));
-            options.extend(COMMENT_OPTIONS.map(|(value, label)| Tool {
-                label: label.into(),
-                active: value == self.comments,
-                glyph: None,
-                action: (!self.is_submitting()).then_some(Command::Comments(value)),
-            }));
-        }
-        crate::interactive::Controls(self.editor_surface(
-            "dynamic-account",
-            Controls::Identity(
-                account.name.clone(),
-                avatar.cloned(),
-                format!("UID {}", account.mid),
-                options,
-            ),
-        ))
+        let uid = format!("UID {}", account.mid);
+        let palette = self.palette;
+        flow()
+            .justify_between()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(palette.panel_border())
+            .child(
+                div()
+                    .id("dynamic-editor-account")
+                    .aria_label(account_view::composer_account(Some(account)))
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .gap_2()
+                    .child(account_view::avatar(avatar, px(28.), palette))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(account.name.clone()),
+                    )
+                    .managed_tooltip(move |window, cx| Tooltip::new(uid.clone()).build(window, cx)),
+            )
+            .when(self.repost().is_none(), |row| {
+                row.child(
+                    flow()
+                        .gap_1()
+                        .child(self.option_menu(
+                            "dynamic-access",
+                            "可见范围",
+                            self.access,
+                            ACCESS_OPTIONS.map(|(value, label)| {
+                                (value, label, value == Access::Private && self.schedule.is_some())
+                            }),
+                            |view, value| {
+                                if value != Access::Private || view.schedule.is_none() {
+                                    view.access = value;
+                                }
+                            },
+                            cx,
+                        ))
+                        .child(self.option_menu(
+                            "dynamic-comment-mode",
+                            "评论权限",
+                            self.comments,
+                            COMMENT_OPTIONS.map(|(value, label)| (value, label, false)),
+                            |view, value| view.comments = value,
+                            cx,
+                        )),
+                )
+            })
     }
-    fn composer(&self, cx: &Context<Self>) -> Surface<Editor> {
-        use pickers::Kind;
-        let ready = !self.is_submitting() && self.files.is_none();
-        let mut options = vec![
-            Tool::new("表情", Command::Picker(Kind::Emotes)),
-            Tool::new("@ 用户", Command::Picker(Kind::People)),
-        ];
-        if self.repost().is_none() {
-            let can_add = self.pictures.len() < app_core::dynamics::PICTURE_LIMIT;
-            options.extend([
-                Tool::new("添加图片", Command::Images).enabled(can_add),
-                Tool::new("粘贴图片", Command::Paste).enabled(can_add),
-                Tool::new("选择话题", Command::Picker(Kind::Topics)),
-            ]);
+
+    fn attachment_menu(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let vote = !self.cards.iter().any(Card::is_vote);
+        let reservation = !self.cards.iter().any(|card| !card.is_vote());
+        if !matches!(self.mode, ComposeMode::New(_)) || !(vote || reservation) {
+            return None;
         }
-        if matches!(self.mode, ComposeMode::New(_)) {
-            if !self.cards.iter().any(Card::is_vote) {
-                options.push(Tool::new("添加投票", Command::Vote));
-            }
-            if self.cards.iter().all(Card::is_vote) {
-                options.push(Tool::new("添加直播预约", Command::Reserve));
-            }
-        }
-        options.push(Tool::new("取消", Command::Cancel));
-        let options = options.into_iter().map(|t| t.enabled(ready)).collect();
-        let width = (self.editor_width - px(16.)).max(px(1.));
-        let mut surface = self.editor_surface("dynamic-composer", Controls::Composer(width, [0.; 3]));
-        surface.slots = vec![
-            self.canvas().into_any_element(),
-            self.attachments(cx).into_any_element(),
-            crate::interactive::Controls(self.editor_surface(
-                "publish",
-                Controls::Publish(
-                    options,
-                    Tool::new(self.submit_label(), Command::Publish).enabled(ready),
-                ),
-            ))
-            .into_any_element(),
-        ];
-        surface
+        let view = cx.weak_entity();
+        Some(
+            icon_button("dynamic-more-attachments", IconName::Plus, "更多附件")
+                .child(Icon::new(IconName::ChevronDown).size(px(11.)))
+                .disabled(self.is_submitting() || self.files.is_some())
+                .dropdown_menu_with_anchor(Anchor::TopCenter, move |mut menu, _, _| {
+                    if vote {
+                        let view = view.clone();
+                        menu =
+                            menu.item(PopupMenuItem::new("添加投票").on_click(move |_, window, cx| {
+                                let _ = view.update(cx, |view, cx| view.add_vote(window, cx));
+                            }));
+                    }
+                    if reservation {
+                        let view = view.clone();
+                        menu = menu.item(PopupMenuItem::new("添加直播预约").on_click(
+                            move |_, window, cx| {
+                                let _ = view.update(cx, |view, cx| view.add_reservation(window, cx));
+                            },
+                        ));
+                    }
+                    menu
+                }),
+        )
+    }
+
+    fn toolbar(&self, cx: &Context<Self>) -> Div {
+        let busy = self.is_submitting() || self.files.is_some();
+        let mac = cx.platform_info().is_mac();
+        let submit = format!(
+            "{}（{}）",
+            self.submit_label(),
+            if mac { "⌘↵ / Ctrl+Enter" } else { "Ctrl+Enter" },
+        );
+        flow()
+            .justify_between()
+            .border_t_1()
+            .border_color(self.palette.panel_border())
+            .px_3()
+            .py_2()
+            .child(
+                flow()
+                    .gap_1()
+                    .child(self.picker_button(pickers::Kind::Emotes, cx))
+                    .child(self.picker_button(pickers::Kind::People, cx))
+                    .when(self.repost().is_none(), |bar| {
+                        bar.child(self.add_pictures_button(cx))
+                            .child(self.picker_button(pickers::Kind::Topics, cx))
+                    })
+                    .children(self.attachment_menu(cx)),
+            )
+            .when(self.repost().is_none(), |bar| {
+                let hint = if mac {
+                    "支持拖入或 ⌘V 贴图"
+                } else {
+                    "支持拖入或 Ctrl+V 贴图"
+                };
+                bar.child(
+                    flow()
+                        .gap_1()
+                        .child(caption(hint, self.palette).text_xs())
+                        .child(self.paste_picture_button(cx)),
+                )
+            })
+            .child(
+                flow()
+                    .ml_auto()
+                    .child(
+                        Button::new("dynamic-editor-cancel")
+                            .ghost()
+                            .small()
+                            .label("取消")
+                            .disabled(busy)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Cancel))),
+                    )
+                    .child(
+                        Button::new("dynamic-editor-submit")
+                            .primary()
+                            .small()
+                            .label(self.submit_label())
+                            .tooltip(submit)
+                            .disabled(busy)
+                            .on_click(cx.listener(|view, _, window, cx| view.submit(window, cx))),
+                    ),
+            )
     }
 
     fn options(&self, cx: &Context<Self>) -> Option<Div> {
@@ -545,7 +616,7 @@ impl ComposerView {
 }
 
 impl ComposerView {
-    fn canvas(&self) -> Div {
+    fn canvas(&self, cx: &Context<Self>) -> Div {
         let busy = self.is_submitting();
         let palette = self.palette;
         div()
@@ -584,68 +655,66 @@ impl ComposerView {
                         }),
                 ),
             )
-    }
-    fn attachments(&self, cx: &Context<Self>) -> Div {
-        let busy = self.is_submitting();
-        let palette = self.palette;
-        div().flex().flex_col().when(
-            self.topic.is_some()
-                || self.repost().is_some()
-                || !self.pictures.is_empty()
-                || !self.cards.is_empty(),
-            |canvas| {
-                canvas.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .px_4()
-                        .pb_3()
-                        .when_some(self.topic.as_ref(), |attachments, topic| {
-                            attachments.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .self_start()
-                                    .max_w_full()
-                                    .gap_1()
-                                    .rounded_full()
-                                    .bg(palette.accent_fill(0.12))
-                                    .text_color(rgb(palette.accent))
-                                    .pl_2()
-                                    .pr_1()
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_sm()
-                                            .child(format!("#{}", topic.name)),
-                                    )
-                                    .child(
-                                        icon_button("dynamic-remove-topic", IconName::X, "移除话题")
-                                            .xsmall()
-                                            .disabled(busy)
-                                            .on_click(cx.listener(|view, _, _, cx| {
-                                                view.topic = None;
-                                                cx.notify();
-                                            })),
-                                    ),
+            .when(
+                self.topic.is_some()
+                    || self.repost().is_some()
+                    || !self.pictures.is_empty()
+                    || !self.cards.is_empty(),
+                |canvas| {
+                    canvas.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .px_4()
+                            .pb_3()
+                            .when_some(self.topic.as_ref(), |attachments, topic| {
+                                attachments.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .self_start()
+                                        .max_w_full()
+                                        .gap_1()
+                                        .rounded_full()
+                                        .bg(palette.accent_fill(0.12))
+                                        .text_color(rgb(palette.accent))
+                                        .pl_2()
+                                        .pr_1()
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_sm()
+                                                .child(format!("#{}", topic.name)),
+                                        )
+                                        .child(
+                                            icon_button("dynamic-remove-topic", IconName::X, "移除话题")
+                                                .xsmall()
+                                                .disabled(busy)
+                                                .on_click(cx.listener(|view, _, _, cx| {
+                                                    view.topic = None;
+                                                    cx.notify();
+                                                })),
+                                        ),
+                                )
+                            })
+                            .children(self.repost().map(|post| self.original_preview(post, cx)))
+                            .when(!self.pictures.is_empty(), |attachments| {
+                                attachments.child(self.picture_list(cx))
+                            })
+                            .children(
+                                self.preview.as_ref().map(|preview| self.image_preview(preview, cx)),
                             )
-                        })
-                        .children(self.repost().map(|post| self.original_preview(post, cx)))
-                        .when(!self.pictures.is_empty(), |attachments| {
-                            attachments.child(self.picture_list(cx))
-                        })
-                        .children(self.preview.as_ref().map(|preview| self.image_preview(preview, cx)))
-                        .children(
-                            self.cards
-                                .iter()
-                                .enumerate()
-                                .map(|(index, card)| self.card_form(index, card, cx)),
-                        ),
-                )
-            },
-        )
+                            .children(
+                                self.cards
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(index, card)| self.card_form(index, card, cx)),
+                            ),
+                    )
+                },
+            )
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -705,28 +774,8 @@ impl ComposerView {
                     view.drop_pictures(paths, cx);
                 }))
             })
-            .child(self.identity(avatar))
-            .child({
-                let owner = cx.weak_entity();
-                let previous = self.editor_width;
-                div()
-                    .w_full()
-                    .on_children_prepainted(move |bounds, window, cx| {
-                        let Some(width) = bounds.first().map(|b| b.size.width) else {
-                            return;
-                        };
-                        if width > px(0.) && width != previous {
-                            let owner = owner.clone();
-                            window.defer(cx, move |_, cx| {
-                                let _ = owner.update(cx, |view, cx| {
-                                    view.editor_width = width;
-                                    cx.notify();
-                                });
-                            });
-                        }
-                    })
-                    .child(self.composer(cx))
-            })
+            .child(self.identity(avatar, cx))
+            .child(self.canvas(cx))
             .when_some(self.message.as_ref(), |card, message| {
                 card.child(
                     div()
@@ -742,6 +791,7 @@ impl ComposerView {
                         .child(message.clone()),
                 )
             })
+            .child(self.toolbar(cx))
             .when_some(self.picker.as_ref(), |card, picker| {
                 card.child(
                     div()
@@ -866,151 +916,5 @@ fn schedule_value(input: &Entity<InputState>, cx: &Context<ComposerView>) -> Res
             SCHEDULE_DELAY.start() / 60,
             SCHEDULE_DELAY.end() / 86_400
         ))
-    }
-}
-
-#[derive(Clone, PartialEq)]
-enum Command {
-    Picker(pickers::Kind),
-    Emote(String, String),
-    Images,
-    Paste,
-    Vote,
-    Reserve,
-    Access(Access),
-    Comments(CommentMode),
-    Cancel,
-    Publish,
-}
-#[derive(PartialEq)]
-enum Controls {
-    Identity(String, Option<String>, String, Vec<Tool<Command>>),
-    Composer(gpui::Pixels, [f32; 3]),
-    Publish(Vec<Tool<Command>>, Tool<Command>),
-    Emotes(Vec<(String, String)>, bool),
-}
-struct Editor {
-    controls: Controls,
-    events: async_channel::Sender<Command>,
-}
-impl PartialEq for Editor {
-    fn eq(&self, other: &Self) -> bool {
-        self.events.same_channel(&other.events) && self.controls == other.controls
-    }
-}
-impl Widget for Editor {
-    fn measure_slots(&mut self, items: &mut [gpui::AnyElement], window: &mut Window, cx: &mut App) {
-        if let Controls::Composer(width, sizes) = &mut self.controls {
-            let available =
-                gpui::size(gpui::AvailableSpace::Definite(*width), gpui::AvailableSpace::MaxContent);
-            for (i, (height, item)) in sizes.iter_mut().zip(items).enumerate() {
-                *height = window
-                    .with_element_namespace(("desktop-slot", i), |w| {
-                        item.layout_as_root(available, w, cx)
-                    })
-                    .height
-                    .into();
-            }
-        }
-    }
-    fn render(&self) -> nsh_core::element::View {
-        use nsh_core::prelude::*;
-        use ui_nsh_widgets::UserCard;
-        let tx = stored(self.events.clone());
-        let send = move |cmd| {
-            tx.with(|s| {
-                let _ = s.try_send(cmd);
-            })
-        };
-        match &self.controls {
-            Controls::Identity(name, avatar, uid, tools) => view()
-                .w_full()
-                .p(px(10.))
-                .gap(px(6.))
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .child(UserCard::new(32., 14., 11.).identity(
-                    UserCard::avatar(avatar.clone(), 32.),
-                    name.clone(),
-                    Some(text(uid.clone())),
-                    None,
-                    None::<View>,
-                ))
-                .child(feed::tools(tools, send)),
-            Controls::Publish(options, publish) => {
-                feed::publish_bar(crate::interactive::control_style(), options, publish.clone(), send)
-            }
-            Controls::Composer(_, heights) => {
-                let native =
-                    |index: usize| nsh_host::slot(index).w_full().h(px(heights[index])).flex_none();
-                feed::composer_layout(native(0), native(1), native(2)).p(px(8.))
-            }
-            Controls::Emotes(choices, busy) => {
-                let items = choices
-                    .iter()
-                    .map(|(token, url)| emoji::Choice::Image {
-                        source: url.clone(),
-                        label: token.clone(),
-                        large: false,
-                    })
-                    .collect();
-                let choices = choices.clone();
-                emoji::picker(
-                    &[emoji::Pack { name: "表情".into(), cover: None }],
-                    0,
-                    items,
-                    *busy,
-                    move |choice| {
-                        if let emoji::Selection::Item(i) = choice
-                            && let Some((token, url)) = choices.get(i)
-                        {
-                            send(Command::Emote(token.clone(), url.clone()))
-                        }
-                    },
-                )
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use gpui_kit::{TestAppContext, point};
-
-    struct EditorFixture(async_channel::Sender<Command>);
-    impl Render for EditorFixture {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let panel = |id: &'static str, controls| Surface {
-                id: id.into(),
-                model: Editor { controls, events: self.0.clone() },
-                palette: Palette::LIGHT,
-                slots: vec![],
-            };
-            let tools = crate::interactive::Controls(panel(
-                "tools",
-                Controls::Publish(
-                    vec![Tool::new("添加图片", Command::Images)],
-                    Tool::new("发布", Command::Publish),
-                ),
-            ));
-            let mut composer = panel("composer", Controls::Composer(px(324.), [0.; 3]));
-            composer.slots = vec![
-                div().h(px(48.)).into_any_element(),
-                div().h(px(32.)).into_any_element(),
-                tools.into_any_element(),
-            ];
-            div().w(px(340.)).child(composer)
-        }
-    }
-
-    pub(crate) fn native_editor_slots_preserve_toolbar_input(app: &mut TestAppContext) {
-        let (tx, rx) = async_channel::bounded(4);
-        let (_entity, cx) = app.add_window_view(|_, _| EditorFixture(tx));
-        cx.run_until_parked();
-        cx.simulate_click(point(px(26.), px(120.)), Default::default());
-        cx.run_until_parked();
-        assert!(matches!(rx.try_recv(), Ok(Command::Images)));
     }
 }

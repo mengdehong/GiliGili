@@ -104,6 +104,15 @@ impl SettingsDetail {
         }
     }
 
+    pub(super) fn entry<V: EventEmitter<SettingsEvent> + 'static>(
+        self,
+        summary: Div,
+        cx: &Context<V>,
+    ) -> Button {
+        ui::settings::detail_entry(self.entry_title(), summary, ui::settings::Entry::Page)
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::OpenDetail(self))))
+    }
+
     fn breadcrumb(self) -> [&'static str; 3] {
         let parent = self.parent();
         [parent.section().category().label(), parent.heading(), self.title()]
@@ -211,15 +220,19 @@ impl SettingsView {
             },
             SettingsDetail::ErrorLog => self.log_detail(cx),
             SettingsDetail::Cdn => self.cdn_test_control(cx),
-            SettingsDetail::Filter(filter) => self.filter_controls(filter, cx),
+            SettingsDetail::Filter(filter) => self.filter_controls(filter, palette, cx),
             SettingsDetail::NetworkData(page) => self.network_data_detail(page, cx),
             SettingsDetail::Privacy => div().child(self.cloud_privacy.clone()),
             SettingsDetail::Messages(_) => div().child(self.message_settings.clone()),
             SettingsDetail::Engine => self.engine_controls(cx),
-            SettingsDetail::DanmakuMotion => {
+            SettingsDetail::DanmakuMotion => section(
+                "运动与交互",
+                None,
                 self.motion_rows(cx)
-                    .render("motion", Some("运动与交互"), None, width < 540.)
-            }
+                    .into_iter()
+                    .map(|row| crate::watching::render_row(row, cx)),
+                cx,
+            ),
             SettingsDetail::DanmakuRules => {
                 section("弹幕屏蔽规则", None, [self.rule_controls(width, palette, cx)], cx)
             }
@@ -242,7 +255,7 @@ impl SettingsView {
 }
 
 #[cfg(all(test, debug_assertions))]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use app_core::space::account::{PrivacyKey, PrivacySetting};
     use gpui_kit::{TestAppContext, TestDispatcher, Window, component::Root};
@@ -356,7 +369,7 @@ pub(crate) mod tests {
         }
     }
 
-    struct PrivacyPage(ScrollHandle, Option<PrivacyKey>);
+    struct PrivacyPage(ScrollHandle);
     impl EventEmitter<SettingsEvent> for PrivacyPage {}
     impl Render for PrivacyPage {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -365,9 +378,7 @@ pub(crate) mod tests {
                     .map(|key| PrivacySetting { key, enabled: false })
                     .to_vec(),
             );
-            let body = form
-                .render(false, |page, key, _| page.1 = Some(key), |_, _, _| {}, cx)
-                .debug_selector(|| "privacy-form".into());
+            let body = form.render(false, |_, _, _| {}, |_, _, _| {}, cx);
             div()
                 .flex()
                 .flex_col()
@@ -378,12 +389,16 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn privacy_list_scrolls_without_moving_the_breadcrumb(
-        app: &mut TestAppContext,
-    ) -> Result<(), &'static str> {
-        let page = app.update(|cx| cx.new(|_| PrivacyPage(ScrollHandle::new(), None)));
+    #[test]
+    fn privacy_list_scrolls_without_moving_the_breadcrumb() -> Result<(), &'static str> {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true)
+        });
+        let page = app.update(|cx| cx.new(|_| PrivacyPage(ScrollHandle::new())));
         let (_, cx) = app.add_window_view(|window, cx| Root::new(page.clone(), window, cx));
-        crate::host::tests::draw(cx);
+        cx.run_until_parked();
         let back = cx.debug_bounds("breadcrumb-category").ok_or("breadcrumb-category")?;
         let group = cx.debug_bounds("breadcrumb-group").ok_or("breadcrumb-group")?;
         let title = cx.debug_bounds("breadcrumb-title").ok_or("breadcrumb-title")?;
@@ -395,15 +410,12 @@ pub(crate) mod tests {
                 cx.notify()
             })
         });
-        crate::host::tests::draw(cx);
-        let form = cx.debug_bounds("privacy-form").ok_or("privacy-form")?;
+        cx.run_until_parked();
+        let last = cx
+            .debug_bounds(PrivacyKey::LessonVideo.label())
+            .ok_or("missing control")?;
         assert_eq!(cx.debug_bounds("breadcrumb-category").ok_or("breadcrumb-category")?, back);
-        assert!(form.bottom() > back.bottom() && form.bottom() <= viewport.bottom());
-        let mut point = form.center();
-        point.y = form.bottom() - px(20.);
-        cx.simulate_click(point, gpui_kit::Modifiers::default());
-        crate::host::tests::draw(cx);
-        cx.update(|_, cx| assert!(page.read(cx).1 == Some(PrivacyKey::LessonVideo)));
+        assert!(last.origin.y > back.bottom() && last.bottom() <= viewport.bottom());
         cx.update(|_, cx| assert!(page.read(cx).0.offset().y < px(0.)));
         Ok(())
     }

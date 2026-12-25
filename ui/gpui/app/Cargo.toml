@@ -10,12 +10,9 @@ workspace = true
 
 [features]
 memory-soak = ["ui-detail/memory-soak", "ui-dynamics/memory-soak", "ui-kit/memory-soak"]
-playback-test = ["dep:image", "dep:raw-window-handle", "dep:x11rb", "gpui_platform_macos/test-support", "ui-detail/playback-test", "ui-library/playback-test", "ui-search/playback-test"]
+playback-test = ["gpui_platform_macos/test-support", "ui-detail/playback-test", "ui-search/playback-test"]
 
 [dependencies]
-nsh-core.workspace = true
-nsh-platform-gpui.workspace = true
-ui-nsh-widgets.workspace = true
 app-core.workspace = true
 serde.workspace = true
 async-channel.workspace = true
@@ -23,7 +20,6 @@ chrono.workspace = true
 dirs.workspace = true
 gpui.workspace = true
 gpui-kit.workspace = true
-image = { workspace = true, optional = true }
 media-core.workspace = true
 media-output.workspace = true
 platform.workspace = true
@@ -52,8 +48,6 @@ ui-core = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform_linux.workspace = true
-raw-window-handle = { workspace = true, optional = true }
-x11rb = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform_macos.workspace = true

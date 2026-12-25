@@ -22,7 +22,7 @@ use crate::ui::settings::{RowLayout, SettingRow, form_status, hint, inset_input}
 
 use super::{
     choices,
-    controls::{commit_input, editable_stepper, divided_rows, numeric_input},
+    controls::{commit_input, editable_stepper, divided_rows, numeric_input, segmented, step_control},
     settings_input,
 };
 
@@ -142,20 +142,18 @@ impl SettingsView {
         } else {
             ProxyChoice::current(&network.proxy)
         };
-        let mut form = crate::Form::default();
-        form.choice(
-            "代理模式",
-            "",
+        let selector = segmented(
+            "network-proxy-mode",
             [
                 (ProxyChoice::System, "跟随系统"),
                 (ProxyChoice::Manual, "手动代理"),
                 (ProxyChoice::Direct, "直连"),
             ],
             mode,
-            cx,
             SettingsView::select_proxy,
+            cx,
         );
-        let mut rows = vec![form.render("proxy-mode", None, None, false)];
+        let mut rows = vec![SettingRow::new("代理模式", selector).render(cx)];
         if mode == ProxyChoice::Manual {
             let proxy = inset_input(&opts.proxy, cx)
                 .disabled(DataWork::busy(cx))
@@ -172,19 +170,18 @@ impl SettingsView {
                     .render(cx),
             );
         }
-        let mut retries = crate::Form::default();
-        retries.step(
+        let retries = step_control(
+            "network-retries",
             RETRIES,
             network.retry_count.into(),
             (0, NetworkPrefs::MAX_RETRY_COUNT.into(), 1),
             format!("{} 次", network.retry_count),
-            cx,
             |view, next, window, cx| {
                 view.edit_settings(window, cx, |s| s.network.retry_count = next as u8)
             },
+            cx,
         );
-        retries.help("设为 0 时不重试");
-        rows.push(retries.render("retries", None, None, false));
+        rows.push(SettingRow::new(RETRIES, retries).help("设为 0 时不重试").render(cx));
         if network.retry_count == 0 {
             return divided_rows(rows, cx);
         }
@@ -222,19 +219,16 @@ impl SettingsView {
         divided_rows(rows, cx)
     }
 
-    pub(super) fn request_cache_usage(&self, cx: &Context<Self>) -> ([Div; 1], Div) {
+    pub(super) fn request_cache_usage(&self, cx: &Context<Self>) -> ([Div; 3], Div) {
         let api = crate::application(cx);
         let stats = api.catalog().cache_stats();
         let snapshots = api.snapshots().stats();
-        let mut form = crate::Form::default();
-        for (label, value) in [
+        let usage = [
             ("HTTP 缓存", cache_usage(stats)),
             ("图片内存", ui::format_bytes(ui::decoded_image_cache_bytes(cx))),
             ("页面缓存", ui::format_bytes(snapshots.bytes)),
-        ] {
-            form.bind(crate::Row::new(label, crate::Control::Value(value)), cx, |_, _, _, _| {});
-        }
-        let usage = [form.render("cache-usage", None, None, self.narrow())];
+        ]
+        .map(|(label, value)| SettingRow::new(label, hint(value, cx)).render(cx));
         let actions = choices([
             Button::new("refresh-request-cache")
                 .secondary()

@@ -1,12 +1,3 @@
-use std::sync::{Arc, Mutex};
-use nsh_platform_gpui::{AppOptions, AppView, CacheOptions, Root};
-use ui_kit::ui::nsh_host::DesktopTheme;
-use ui_library::relations_view::host;
-use ui_nsh_widgets::{
-    downloads::{Phase, TaskRow, Transfer},
-    mine::{TaskAction, TaskItem},
-};
-
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -26,13 +17,13 @@ use gpui_kit::{
     base::input::{InputEvent, InputState},
     component::{
         Disableable, Sizable,
-        button::Button,
+        button::{Button, ButtonVariants},
         checkbox::Checkbox,
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
     },
     div,
     prelude::*,
-    px, rgb,
+    px, relative, rgb,
 };
 
 use ui_kit::gallery::{CardMenu, CardRemoval};
@@ -44,7 +35,6 @@ use crate::{
     navigation::{Library, MineTab, Page, Subpage},
     ui::{
         self, ConfirmAction, Palette,
-        grid::{CardFocus, CardGrid, Region, TileTitle},
         page::{self, MediaLayout},
     },
 };
@@ -160,8 +150,6 @@ impl CacheIndex {
 }
 
 pub struct CachePage {
-    tasks: TaskList,
-    reset_tasks: bool,
     index: Option<CacheIndex>,
     rows: ListState,
     query: Entity<InputState>,
@@ -174,7 +162,6 @@ pub struct CachePage {
 
 impl CachePage {
     pub fn new(window: &mut Window, cx: &mut Context<MainView>) -> Rc<RefCell<Self>> {
-        let tasks = TaskList::new(window, cx);
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索离线缓存"));
         let changed = cx.subscribe(&query, |view, query, event, cx| {
             if matches!(event, InputEvent::Change) {
@@ -184,7 +171,6 @@ impl CachePage {
                 {
                     let mut cache = cache.borrow_mut();
                     cache.index = None;
-                    cache.reset_tasks = true;
                     cache.rows.scroll_to(Default::default());
                     page.scroll.set_offset(Default::default());
                 }
@@ -195,12 +181,12 @@ impl CachePage {
             let downloads = downloads::global(cx);
             let owner = page.clone();
             let progress =
-                cx.subscribe(&downloads, move |view, queue, _: &downloads::ProgressChanged, cx| {
+                cx.subscribe(&downloads, move |view, _, _: &downloads::ProgressChanged, cx| {
                     if let Some(active) = view.offline()
                         && owner.upgrade().is_some_and(|page| Rc::ptr_eq(&page, active))
                         && active.borrow().tab == OfflineTab::Queue
                     {
-                        active.borrow().tasks.progress(queue.read(cx), cx);
+                        cx.notify();
                     }
                 });
             let page = page.clone();
@@ -226,8 +212,6 @@ impl CachePage {
                 });
             RefCell::new(Self {
                 index: None,
-                tasks,
-                reset_tasks: true,
                 rows: ListState::new(0, ListAlignment::Top, px(320.)),
                 query,
                 tab: OfflineTab::default(),
@@ -239,48 +223,8 @@ impl CachePage {
         })
     }
 
-    pub(super) fn sync_theme(&self, palette: Palette, scale: f32, cx: &mut gpui::App) {
-        let _ = self.tasks.theme.sync(&self.tasks.app, palette, scale, cx);
-    }
     pub(crate) fn tab(&self) -> OfflineTab {
         self.tab
-    }
-
-    #[cfg(feature = "playback-test")]
-    pub(crate) fn sampled_list(&self) -> (&ListState, Option<usize>) {
-        (&self.rows, self.selection.as_ref().map(|keys| keys.len()))
-    }
-
-    #[cfg(feature = "playback-test")]
-    pub(crate) fn sampled_visible<'a>(&self, entries: &'a [Entry]) -> Vec<(ElementId, &'a str)> {
-        let mut visible = Vec::new();
-        let viewport = self.rows.viewport_bounds();
-        if let Some(index) = &self.index {
-            for (position, row) in index
-                .rows
-                .iter()
-                .enumerate()
-                .skip(self.rows.logical_scroll_top().item_ix)
-            {
-                let Some(bounds) = self.rows.bounds_for_item(position) else {
-                    break;
-                };
-                if bounds.top() >= viewport.bottom() {
-                    break;
-                }
-                if let CacheRow::Media(items) = row
-                    && bounds.bottom() > viewport.top()
-                {
-                    visible.extend(items.iter().map(|item| {
-                        let entry = &entries[item.index];
-                        let key = entry.key();
-                        let id = format!("{}-{}-{:?}", key.bvid, key.cid, key.kind);
-                        (id.into(), episode_title(entry))
-                    }));
-                }
-            }
-        }
-        visible
     }
 
     fn set_tab(&mut self, tab: OfflineTab) -> bool {
@@ -288,7 +232,6 @@ impl CachePage {
             return false;
         }
         self.index = None;
-        self.reset_tasks = true;
         self.rows.scroll_to(Default::default());
         self.tab = tab;
         if let Some(selection) = &mut self.selection {
@@ -307,9 +250,8 @@ impl OfflineTab {
 
 #[derive(Default)]
 pub(super) struct OfflinePreview {
-    pub(super) scroll: ScrollHandle,
+    scroll: ScrollHandle,
     indices: RefCell<Option<Rc<[usize]>>>,
-    card_focus: CardFocus<Key>,
 }
 
 impl OfflinePreview {
@@ -317,7 +259,7 @@ impl OfflinePreview {
         self.indices.borrow_mut().take();
     }
 
-    fn indices(&self, entries: &[Entry]) -> Rc<[usize]> {
+    fn items(&self, entries: &[Entry]) -> Rc<[usize]> {
         self.indices
             .borrow_mut()
             .get_or_insert_with(|| {
@@ -371,9 +313,8 @@ impl MainView {
         let downloads = downloads::global(cx);
         let queue = downloads.read(cx);
         let entries = queue.entries();
-        let indices = preview.indices(entries.unwrap_or_default());
-        let count = indices.len();
-        let rail = page::MediaRail::new(width, &self.settings, &preview.scroll, count);
+        let items = preview.items(entries.unwrap_or_default());
+        let rail = page::MediaRail::new(width, &self.settings, &preview.scroll, items.len());
         let more = Button::new("manage-downloads").label("下载管理").on_click(cx.listener(
             |view, _, window, cx| {
                 view.open_page(Page::Mine(MineTab::Library(Library::Offline)), window, cx)
@@ -385,7 +326,7 @@ impl MainView {
             .flex_col()
             .gap_1()
             .child(rail.heading("离线缓存", div(), more));
-        if count == 0 {
+        if items.is_empty() {
             let (title, hint) = match entries {
                 Ok(_) => ("暂无已缓存媒体", Some("在详情页选择「下载视频」，即可在这里离线观看。")),
                 Err(_) if queue.opening() => ("正在读取离线缓存…", None),
@@ -402,11 +343,12 @@ impl MainView {
         }
         let app = crate::application(cx);
         let scale = self.settings.scale();
-        let compact = count <= 2 && width / scale >= 640.;
-        let card_focus = preview.card_focus.clone();
-        let render = move |view: &Self, index: usize, width, slot: &mut TileTitle, cx: &Context<_>| {
+        let compact = items.len() <= 2 && width / scale >= 640.;
+        let card_width = (width - rail.gap()) / 2.;
+        let count = items.len();
+        let render = move |view: &Self, index: usize, width: f32, cx: &Context<Self>| {
             let queue = downloads.read(cx);
-            let entry = queue.entries().ok()?.get(*indices.get(index)?)?;
+            let entry = queue.entries().ok()?.get(*items.get(index)?)?;
             let key = entry.key();
             let (duration, progress) = cache_progress(entry);
             let cover = page::thumbnail(
@@ -425,21 +367,11 @@ impl MainView {
                 "文件不可用".into()
             };
             let title = episode_title(entry);
-            #[cfg(feature = "playback-test")]
-            let cover = ui_kit::gallery::probe::Grid::track_region(
-                cover,
-                &(key.clone(), progress, available),
-                None,
-                palette.has_wallpaper(),
-                false,
-                cx,
-            );
             let card = if compact {
-                let metrics = ui::MediaRow::new(width / scale, scale);
-                let (title, subtitle) = slot.row_labels(title, &subtitle, palette, MediaLayout::List);
+                let metrics = ui::MediaRow::new(card_width / scale, scale);
                 div()
                     .id(("offline", index))
-                    .w(px(width))
+                    .w(px(card_width))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -461,21 +393,22 @@ impl MainView {
                                     .text_sm()
                                     .font_weight(palette.title_weight())
                                     .line_clamp(2)
-                                    .child(title),
+                                    .child(title.to_owned()),
                             )
                             .child(ui::caption(palette).text_xs().truncate().child(subtitle)),
                     )
             } else {
-                slot.media_card(("offline", index), title, subtitle, cover, width, palette)
+                page::media_card(("offline", index), title, subtitle, cover, width, palette)
             };
             let (menu, actions) = view.cached_controls(entry, media, None, queue.refreshing(), cx);
             let card = actions.attach(card, palette);
             Some(menu.attach(card.when(available, |card| {
                 card.role(Role::Link)
                     .aria_label(title.to_owned())
-                    .track_focus(&card_focus.handle(key.clone(), cx))
+                    .focusable()
+                    .tab_stop(true)
                     .cursor_pointer()
-                    .hover(move |card| card.bg(palette.hover_fill()))
+                    .hover(move |card| card.text_color(rgb(palette.accent)))
                     .focus_visible(move |card| card.bg(palette.hover_fill()))
                     .on_click(cx.listener(move |view, _, window, cx| {
                         let queue = downloads::global(cx);
@@ -498,17 +431,10 @@ impl MainView {
                     }))
             })))
         };
-        let region = Region::new(("offline-preview", cx.entity_id()), cx);
         if compact {
-            let grid = CardGrid::fit(width, rail.gap(), 2);
-            let cards = (0..count)
-                .filter_map(|index| render(self, index, grid.width, &mut region.title(index), cx));
-            if region.is_reference() {
-                return section.child(rail.row(cards));
-            }
-            section.child(rail.row([region.rail(px(0.), grid.width, None, grid.gap, cards.collect())]))
+            section.child(rail.row((0..count).filter_map(|index| render(self, index, card_width, cx))))
         } else {
-            section.child(rail.region_items(region, cx, render))
+            section.child(rail.items(cx, render))
         }
     }
 
@@ -566,22 +492,23 @@ impl MainView {
             return div().into_any_element();
         };
         let cached = index.cached;
+        let tabs = [
+            ("cached-tab", OfflineTab::Cached, format!("已缓存 · {cached}")),
+            (
+                "downloading-tab",
+                OfflineTab::Queue,
+                format!("下载任务 · {}", entries.len() - cached),
+            ),
+        ];
         toolbar.filters = Some(
-            div()
-                .w(ui::rem(275.))
-                .max_w_full()
-                .child(host::panel(
-                    "offline-tabs",
-                    palette,
-                    ([cached, entries.len() - cached], tab == OfflineTab::Queue),
-                    &cache.tasks.scene.events,
-                    vec![],
-                    |&(counts, queue), ctx, _, tx| {
-                        ui_nsh_widgets::mine::offline_tabs(ctx, counts, queue, move |queue| {
-                            tx.send(OfflineAction::Tab(queue))
-                        })
-                    },
-                ))
+            page::underline_tabs("offline-tabs")
+                .children(tabs.into_iter().map(|(id, target, label)| {
+                    page::underline_tab(id, label, tab == target, palette).on_click(cx.listener(
+                        move |view, _, window, cx| {
+                            view.open_subpage(Subpage::Mine(MineSubpage::Offline(target)), window, cx);
+                        },
+                    ))
+                }))
                 .into_any_element(),
         );
         if tab == OfflineTab::Cached {
@@ -638,6 +565,51 @@ impl MainView {
                     })
                     .into_any_element(),
             );
+        } else {
+            let view = cx.weak_entity();
+            toolbar.more = Some(
+                page::more_button("queue-more")
+                    .h(ui::browse::CONTROL_HEIGHT)
+                    .dropdown_menu_with_anchor(Anchor::TopCenter, move |mut menu, _, cx| {
+                        let queue = downloads::global(cx).read(cx);
+                        let entries = queue.entries().unwrap_or_default();
+                        let pending = entries
+                            .iter()
+                            .any(|e| matches!(e.state, State::Queued | State::Downloading));
+                        let paused = entries.iter().any(|e| e.state == State::Paused);
+                        for (label, pause, enabled) in
+                            [("全部暂停", true, pending), ("全部继续", false, paused)]
+                        {
+                            menu = menu.item(PopupMenuItem::new(label).disabled(!enabled).on_click(
+                                move |_, _, cx| {
+                                    downloads::global(cx)
+                                        .update(cx, |queue, cx| queue.set_paused(pause, cx));
+                                },
+                            ));
+                        }
+                        let view = view.clone();
+                        menu.item(
+                            PopupMenuItem::new("清除已完成")
+                                .disabled(cached == 0 || queue.refreshing())
+                                .on_click(move |_, window, cx| {
+                                    let keys: Vec<_> = downloads::global(cx)
+                                        .read(cx)
+                                        .entries()
+                                        .unwrap_or_default()
+                                        .iter()
+                                        .filter(|e| e.state == State::Complete)
+                                        .map(Entry::key)
+                                        .collect();
+                                    if !keys.is_empty() {
+                                        let _ = view.update(cx, |view, cx| {
+                                            view.confirm_cache_removal(keys, window, cx)
+                                        });
+                                    }
+                                }),
+                        )
+                    })
+                    .into_any_element(),
+            );
         }
         let batch = cache.selection.as_ref().map(|selection| {
             Self::cache_batch_actions(&index.visible, selection, tab, queue.refreshing(), palette, cx)
@@ -652,52 +624,22 @@ impl MainView {
                 .map(|notice| div().text_sm().text_color(rgb(palette.muted)).child(notice.to_owned())),
         );
         if index.rows.is_empty() {
-            let title = match (query.is_empty(), tab) {
-                (false, _) => "没有匹配的缓存",
-                (true, OfflineTab::Cached) => "暂无已缓存媒体",
-                (true, OfflineTab::Queue) => "下载队列为空",
+            let (icon, title) = match (query.is_empty(), tab) {
+                (false, _) => (IconName::Search, "没有匹配的缓存"),
+                (true, OfflineTab::Cached) => (IconName::HardDrive, "暂无已缓存媒体"),
+                (true, OfflineTab::Queue) => (IconName::Download, "下载队列为空"),
             };
-            let state = host::panel(
-                "offline-empty",
-                palette,
-                title,
-                &cache.tasks.scene.events,
-                vec![],
-                |title, ctx, s, _| {
-                    use nsh_core::prelude::*;
-                    ui_nsh_widgets::status::Notice::Empty
-                        .panel(ctx, *title, None)
-                        .flex_none()
-                        .min_h(px(180. * s))
-                },
-            );
-            return page::PageLayout::library(scroll, header, content.child(state))
-                .render()
-                .into_any_element();
-        }
-        if tab == OfflineTab::Queue {
-            let tasks = index
-                .rows
-                .iter()
-                .filter_map(|row| {
-                    let CacheRow::Download(i) = row else { return None };
-                    let entry = entries.get(*i)?;
-                    let key = entry.key();
-                    let selected = cache.selection.as_ref().map(|keys| keys.contains(&key));
-                    Some((key, task_item(entry, selected)))
-                })
-                .collect();
-            let reset = std::mem::take(&mut cache.reset_tasks);
-            cache.tasks.update(tasks, reset, cx);
-            return page::PageLayout::library_list(
+            return page::PageLayout::library(
+                scroll,
                 header,
-                div().flex_1().min_h_0().child(cache.tasks.app.clone()),
+                content.child(page::empty_state(icon, title, None, palette)),
             )
+            .render()
             .into_any_element();
         }
         let scale = self.settings.scale();
         let metrics = ui::MediaRow::new(width / scale, scale);
-        let render = move |view: &Self, position: usize, region: &Region, cx: &Context<Self>| {
+        let list = ui::virtual_list("offline-items", &cache.rows, cx, move |view, position, cx| {
             let cache = view.offline()?.borrow();
             let rows = &cache.index.as_ref()?.rows;
             let queue = downloads::global(cx).read(cx);
@@ -705,7 +647,13 @@ impl MainView {
             let row = page::PageLayout::library_row().when(position + 1 == rows.len(), |row| row.pb_4());
             let heading = |title: String| div().font_weight(FontWeight::SEMIBOLD).child(title);
             let row = match rows.get(position)? {
-                CacheRow::Download(_) => return None,
+                CacheRow::Download(index) => row.child(view.download_row(
+                    &cache,
+                    entries.get(*index)?,
+                    queue.refreshing(),
+                    palette,
+                    cx,
+                )),
                 CacheRow::Heading { title, total, first, shown } => {
                     let first = entries.get(*first)?;
                     row.when(position > 0, |row| row.pt_3()).child(
@@ -737,19 +685,20 @@ impl MainView {
                 }
                 CacheRow::Media(items) => {
                     let cards = items.iter().filter_map(|item| {
-                        view.cached_row(&cache, item, region.title(item.index), metrics, palette, cx)
+                        Some(view.cached_row(
+                            &cache,
+                            entries.get(item.index)?,
+                            &item.playlist,
+                            metrics,
+                            palette,
+                            cx,
+                        ))
                     });
                     row.child(grid.container().pb(px(grid.gap)).children(cards))
                 }
             };
             Some(row.into_any_element())
-        };
-        let list = Region::new("offline-cache", cx).virtual_list(
-            "offline-items",
-            &cache.rows,
-            cx,
-            move |view, position, region, cx| render(view, position, region, cx),
-        );
+        });
         page::PageLayout::library_list(header, list).into_any_element()
     }
 
@@ -838,16 +787,15 @@ impl MainView {
     fn cached_row(
         &self,
         cache: &CachePage,
-        item: &CacheItem,
-        slot: TileTitle,
+        entry: &Entry,
+        playlist: &Rc<[Key]>,
         metrics: ui::MediaRow,
         palette: Palette,
         cx: &Context<Self>,
-    ) -> Option<Div> {
-        let queue = downloads::global(cx).read(cx);
-        let entry = queue.entries().ok()?.get(item.index)?;
+    ) -> impl IntoElement {
         let key = entry.key();
         let layout = cache.layout;
+        let queue = downloads::global(cx).read(cx);
         let media = queue.media_availability(&key);
         let busy = queue.refreshing();
         let inspect = cache.inspect.as_ref() == Some(&key);
@@ -881,14 +829,14 @@ impl MainView {
             metrics,
             palette,
         )
-        .compact(layout == MediaLayout::List)
-        .region();
+        .compact(layout == MediaLayout::List);
         let selecting = cache.selection.is_some();
         let mut row = row;
         if !selecting {
             let (menu, actions) = self.cached_controls(entry, media, Some(inspect), busy, cx);
             row = row.actions(Some(actions)).menu(Some(menu));
         }
+        let content = row.content(title, &subtitle, Some(cover));
         let selection = cache.selection.as_ref().map(|selection| {
             let checked = selection.contains(&key);
             let key = key.clone();
@@ -901,10 +849,8 @@ impl MainView {
                 }),
             )
         });
-        let row = row.metadata(bytes.map(ui::format_bytes)).selection(selection);
-        let content = row.content_in_region(&slot, title, &subtitle, Some(cover));
         let content = content.when(bytes.is_some() && !selecting, |row| {
-            let playlist = item.playlist.clone();
+            let playlist = playlist.clone();
             row.role(Role::Link)
                 .aria_label(title.to_owned())
                 .focusable()
@@ -915,74 +861,135 @@ impl MainView {
                     view.open_cached(key.clone(), playlist.to_vec(), window, cx)
                 }))
         });
-        Some(
-            div()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(row.render(content))
-                .when(inspect, |row| {
-                    row.child(metadata_details(app.offline().metadata(entry), palette))
-                }),
-        )
+        let row = row
+            .metadata(bytes.map(ui::format_bytes))
+            .selection(selection)
+            .render(content);
+        div().min_w_0().flex().flex_col().child(row).when(inspect, |row| {
+            row.child(metadata_details(app.offline().metadata(entry), palette))
+        })
     }
 
-    fn offline_action(&mut self, event: OfflineAction, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = self.offline() else { return };
-        let (key, action) = match event {
-            OfflineAction::Tab(queue) => {
-                return self.open_subpage(
-                    Subpage::Mine(MineSubpage::Offline(if queue {
-                        OfflineTab::Queue
-                    } else {
-                        OfflineTab::Cached
-                    })),
-                    window,
-                    cx,
-                );
+    fn cache_entry_checkbox(
+        cache: &CachePage,
+        entry: &Entry,
+        cx: &Context<Self>,
+    ) -> Option<(Checkbox, bool)> {
+        let selection = cache.selection.as_ref()?;
+        let key = entry.key();
+        let checked = selection.contains(&key);
+        Some((
+            Checkbox::new("select")
+                .small()
+                .accessibility_label(format!("选择 {}", episode_title(entry)))
+                .checked(checked)
+                .on_click(cx.listener(move |view, checked: &bool, _, cx| {
+                    view.select_cache([key.clone()], *checked, cx);
+                })),
+            checked,
+        ))
+    }
+
+    fn download_row(
+        &self,
+        cache: &CachePage,
+        entry: &Entry,
+        busy: bool,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let key = entry.key();
+        let selection = Self::cache_entry_checkbox(cache, entry, cx);
+        let checked = selection.as_ref().is_some_and(|(_, checked)| *checked);
+        let action = if selection.is_some() {
+            None
+        } else {
+            match entry.state {
+                State::Downloading => Some((IconName::Pause, "暂停")),
+                State::Queued => Some((IconName::ArrowUp, "优先下载")),
+                State::Paused | State::Failed(_) => Some((IconName::Download, "继续下载")),
+                State::Complete | State::Removing | State::DeleteFailed(_) => None,
             }
-            OfflineAction::Task(key, action) => (key, action),
         };
-        let cache = page.borrow();
-        if cache.tab != OfflineTab::Queue
-            || cache
-                .index
-                .as_ref()
-                .is_none_or(|index| !index.visible.keys.contains(&key))
-        {
-            return;
-        }
-        let selection = cache.selection.as_ref().map(|items| items.contains(&key));
-        drop(cache);
-        if let Some(checked) = selection {
-            if action == TaskAction::Toggle {
-                self.select_cache([key], !checked, cx);
-            }
-            return;
-        }
-        let queue = downloads::global(cx);
-        let Some(entry) = queue.read(cx).get(&key) else {
-            return;
+        let activate = || {
+            let key = key.clone();
+            cx.listener(move |_, _, _, cx| {
+                downloads::global(cx).update(cx, |queue, cx| queue.activate(&key, cx));
+            })
         };
-        if matches!(entry.state, State::Complete | State::Removing) {
-            return;
-        }
-        match action {
-            TaskAction::Delete if !queue.read(cx).refreshing() => {
-                self.confirm_cache_removal(vec![key], window, cx)
-            }
-            TaskAction::Activate if matches!(entry.state, State::DeleteFailed(_)) => {
-                self.confirm_cache_removal(vec![key], window, cx)
-            }
-            TaskAction::Activate => queue.update(cx, |queue, cx| queue.activate(&key, cx)),
-            TaskAction::CopyLink => cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!(
-                "https://www.bilibili.com/video/{}",
-                key.bvid
-            ))),
-            TaskAction::CopyId => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(key.bvid.to_string()))
-            }
-            _ => (),
+        let fraction = entry
+            .progress
+            .total
+            .filter(|&total| total > 0)
+            .map(|total| (entry.progress.bytes as f32 / total as f32).clamp(0., 1.));
+        let row = page::interactive_row(format!("{}-{}-{:?}", key.bvid, key.cid, key.kind), palette)
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_h_11()
+            .p_2()
+            .when(checked, |row| row.bg(palette.selection_fill()))
+            .children(selection.map(|(checkbox, _)| checkbox))
+            .child(
+                div()
+                    .id("entry")
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .when(action.is_some(), |body| body.cursor_pointer().on_click(activate()))
+                    .child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .flex_1()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().font_weight(FontWeight::MEDIUM).text_ellipsis().child(
+                                match key.kind {
+                                    Kind::Audio => format!("{} · 音频", episode_title(entry)),
+                                    Kind::Video => episode_title(entry).to_owned(),
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(palette.muted))
+                                    .child(download_status(entry, fraction)),
+                            )
+                            .children(fraction.map(|fraction| {
+                                div()
+                                    .h(px(3.))
+                                    .max_w(px(360.))
+                                    .w_full()
+                                    .bg(palette.panel_border())
+                                    .rounded_full()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(fraction))
+                                            .bg(rgb(palette.primary_fill()))
+                                            .rounded_full(),
+                                    )
+                            })),
+                    ),
+            )
+            .children(action.map(|(icon, label)| {
+                Button::new("cache-action")
+                    .small()
+                    .secondary()
+                    .outline()
+                    .icon(icon)
+                    .label(label)
+                    .on_click(activate())
+            }));
+        if cache.selection.is_some() {
+            row.into_any_element()
+        } else {
+            let remove = self.cache_removal(entry, busy, cx);
+            let menu = self.cache_row_menu(entry, None, busy, remove, cx);
+            let more = menu.more();
+            menu.bind(row.child(more))
         }
     }
 
@@ -1155,6 +1162,27 @@ fn refresh_items(menu: PopupMenu, keys: &[Key]) -> PopupMenu {
     })
 }
 
+fn download_status(entry: &Entry, fraction: Option<f32>) -> String {
+    let phase = match &entry.state {
+        State::Complete => "已完成".into(),
+        State::Queued => "排队".into(),
+        State::Downloading => "下载中".into(),
+        State::Paused => "已暂停".into(),
+        State::Failed(error) => format!("失败 · {error}"),
+        State::Removing => "正在取消".into(),
+        State::DeleteFailed(error) => format!("删除失败 · {error}"),
+    };
+    let size = format!(
+        "{phase} · {} / {}",
+        ui::format_bytes(entry.progress.bytes),
+        entry.progress.total.map_or_else(|| "待获取".into(), ui::format_bytes)
+    );
+    match fraction {
+        Some(fraction) => format!("{size} · {:.1}%", fraction * 100.),
+        None => size,
+    }
+}
+
 fn cache_progress(entry: &Entry) -> (Duration, Option<Progress>) {
     let duration = Duration::from_millis(entry.episode.duration_ms);
     let position = Duration::from_millis(entry.position_ms);
@@ -1186,168 +1214,6 @@ fn cache_folder_label() -> &'static str {
 
 fn time(millis: u64) -> String {
     page::duration_label(Duration::from_millis(millis))
-}
-
-enum OfflineAction {
-    Tab(bool),
-    Task(Key, TaskAction),
-}
-type TaskRows = Vec<(Key, TaskItem)>;
-
-#[derive(Clone)]
-struct QueueScene {
-    rows: Arc<Mutex<TaskRows>>,
-    events: async_channel::Sender<OfflineAction>,
-}
-struct TaskList {
-    scene: QueueScene,
-    app: Entity<AppView>,
-    theme: DesktopTheme,
-}
-
-mod queue_view {
-    use nsh_core::prelude::*;
-    use super::{QueueScene, OfflineAction};
-    #[component]
-    pub(super) fn Queue() -> impl IntoElement {
-        let ctx = ui_kit::ui::nsh_host::provide_desktop_theme();
-        let Some(scene) = engine_context::<QueueScene>() else {
-            return view();
-        };
-        let send = stored(scene.events.clone());
-        let source = scene.rows.clone();
-        let read = move || scene.rows.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let rows = signal(read());
-        let version = signal(0u64);
-        on_host_event("progress", move |value| {
-            let Some(i) = value.as_u64().and_then(|i| usize::try_from(i).ok()) else {
-                return;
-            };
-            let source = source.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((key, item)) = source.get(i) {
-                rows.update(|rows| {
-                    if let Some((current, target)) = rows.get_mut(i)
-                        && key == current
-                    {
-                        target.row.transfer = item.row.transfer;
-                    }
-                });
-            }
-        });
-        on_host_event("tasks", move |value| {
-            rows.set(read());
-            if value.as_bool() == Some(true) {
-                version.update(|v| *v = v.wrapping_add(1));
-            }
-        });
-        ui_nsh_widgets::mine::download_tasks(
-            ctx,
-            rows,
-            version,
-            ui_kit::ui::format_bytes,
-            move |key, action| {
-                let _ = send.with(|s| s.try_send(OfflineAction::Task(key, action)));
-            },
-        )
-    }
-}
-
-impl TaskList {
-    fn new(window: &mut Window, cx: &mut Context<MainView>) -> Self {
-        let scene = QueueScene {
-            rows: Default::default(),
-            events: host::events(window, cx, MainView::offline_action),
-        };
-        let theme = DesktopTheme::new(Palette::current(window, cx), f32::from(window.rem_size()) / 14.);
-        let app = cx.new(|cx| {
-            let options = AppOptions {
-                transparent: true,
-                cache: CacheOptions::off(),
-                context: nsh_core::element::EngineContext::default().with(scene.clone()),
-                ..Default::default()
-            };
-            let app = theme.view(options, window, cx).hosted(window);
-            app.load(nsh_platform_gpui::App::Rust(Root::of::<queue_view::Queue>()));
-            app
-        });
-        Self { app, scene, theme }
-    }
-    fn progress(&self, queue: &ui_downloads::Downloads, cx: &gpui::App) {
-        let Some(entry) = queue
-            .entries()
-            .unwrap_or_default()
-            .iter()
-            .find(|entry| entry.state == State::Downloading)
-        else {
-            return;
-        };
-        let key = entry.key();
-        let mut rows = self.scene.rows.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(i) = rows.iter().position(|(k, _)| *k == key) else {
-            return;
-        };
-        let transfer = &mut rows[i].1.row.transfer;
-        transfer.bytes = entry.progress.bytes;
-        transfer.total = entry.progress.total;
-        drop(rows);
-        let _ = self
-            .app
-            .read(cx)
-            .send_host_event_now("progress", nsh_core::JsonValue::from(i));
-    }
-    fn update(&self, rows: TaskRows, reset: bool, cx: &gpui::App) {
-        let mut current = self.scene.rows.lock().unwrap_or_else(|e| e.into_inner());
-        if !reset && *current == rows {
-            return;
-        }
-        *current = rows;
-        drop(current);
-        let _ = self
-            .app
-            .read(cx)
-            .send_host_event_now("tasks", nsh_core::JsonValue::Bool(reset));
-    }
-}
-
-fn task_item(entry: &Entry, selected: Option<bool>) -> TaskItem {
-    let phase = match entry.state {
-        State::Downloading => Phase::Downloading,
-        State::Queued => Phase::Queued,
-        State::Paused => Phase::Paused,
-        State::Failed(_) => Phase::Failed,
-        State::Removing => Phase::Removing,
-        State::DeleteFailed(_) => Phase::DeleteFailed,
-        State::Complete => Phase::Complete,
-    };
-    let error = match &entry.state {
-        State::Failed(reason) | State::DeleteFailed(reason) => Some(reason.to_string()),
-        _ => None,
-    };
-    let row = TaskRow {
-        title: episode_title(entry).to_owned(),
-        badges: vec![
-            format!("P{}", entry.episode.part),
-            match entry.options.kind() {
-                Kind::Video => "视频",
-                Kind::Audio => "音频",
-            }
-            .into(),
-        ],
-        duration: if entry.episode.duration_ms > 0 {
-            time(entry.episode.duration_ms)
-        } else {
-            String::new()
-        },
-        prioritize: true,
-        transfer: Transfer {
-            phase,
-            bytes: entry.progress.bytes,
-            total: entry.progress.total,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    TaskItem { row, error, selected }
 }
 
 #[cfg(test)]

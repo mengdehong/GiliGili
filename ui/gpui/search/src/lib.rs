@@ -4,7 +4,7 @@ mod cards;
 mod filters;
 mod follow;
 mod hints;
-pub mod host;
+mod render;
 
 use std::{
     cell::{Cell, RefCell},
@@ -693,19 +693,6 @@ impl SearchView {
         let results = self.results.as_ref()?;
         matches!(results.state, ResultsState::End)
             .then_some((&results.key.keyword, results.ready.items.as_slice()))
-    }
-
-    #[cfg(feature = "playback-test")]
-    pub fn sampled_results(&self) -> Option<(&str, usize)> {
-        let results = self.results.as_ref()?;
-        if !matches!(results.key.account, SearchAccount::Recommendations(_))
-            || results.ready.mixed_identity
-            || !matches!(results.state, ResultsState::Waiting(_) | ResultsState::End)
-            || matches!(results.ready.live_supplement, Read::Loading { .. })
-        {
-            return None;
-        }
-        Some((results.key.keyword.as_str(), results.ready.items.len()))
     }
 
     pub fn search_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {

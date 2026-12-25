@@ -43,6 +43,13 @@ pub(super) enum Direction {
 
 impl Direction {
     pub(super) const ALL: [Self; 2] = [Self::Up, Self::Down];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Up => "上移",
+            Self::Down => "下移",
+        }
+    }
 }
 
 pub(super) trait OrderItem {
@@ -99,26 +106,11 @@ impl<T: OrderItem> OrderList<T> {
         self.position(key)
     }
 
-    fn move_to(&mut self, source: OrderKey, target: OrderKey) -> Option<usize> {
-        let from = self.position(source)?;
-        let to = self.position(target)?;
-        if from == to
-            || self.items[from.min(to)..=from.max(to)]
-                .iter()
-                .any(|item| !item.movable())
-        {
-            return None;
-        }
-        let item = self.items.remove(from);
-        self.items.insert(to, item);
-        self.revision += 1;
-        Some(to)
-    }
-
     fn move_item(&mut self, key: OrderKey, direction: Direction, keyboard: bool) -> Option<usize> {
         let index = self.position(key)?;
         let next = self.destination(index, direction)?;
-        self.move_to(key, self.items[next].key())?;
+        self.items.swap(index, next);
+        self.revision += 1;
         if keyboard {
             self.reveal = Some(key);
         }
@@ -127,24 +119,6 @@ impl<T: OrderItem> OrderList<T> {
 }
 
 impl FavoritesView {
-    pub(super) fn drop_order_item(
-        &mut self,
-        source: OrderKey,
-        target: OrderKey,
-        cx: &mut Context<Self>,
-    ) {
-        if self.busy() {
-            return;
-        }
-        let moved = match &mut self.panel {
-            Some(Panel::FolderOrder(order)) => order.move_to(source, target),
-            Some(Panel::ResourceOrder { order, .. }) => order.move_to(source, target),
-            _ => None,
-        };
-        if moved.is_some() {
-            cx.notify();
-        }
-    }
     pub(super) fn move_order_item(
         &mut self,
         key: OrderKey,
@@ -279,8 +253,5 @@ mod tests {
 
         let ids: Vec<_> = order.items.iter().map(|folder| folder.id.get()).collect();
         assert_eq!(ids, [1, 3, 4, 2]);
-        assert_eq!(order.move_to(moved, default), None);
-        assert_eq!(order.move_to(moved, order.items[1].key()), Some(1));
-        assert_eq!(order.items.iter().map(|f| f.id.get()).collect::<Vec<_>>(), [1, 2, 3, 4]);
     }
 }

@@ -10,7 +10,7 @@ use gpui_kit::{
     StyleRefinement, WeakEntity, Window,
     assets::IconName,
     component::{
-        ActiveTheme, Icon, Selectable, Sizable,
+        ActiveTheme, Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         list::ListItem,
         popover::Popover,
@@ -27,7 +27,7 @@ use crate::{
     ListPlayback,
     ui::{
         Palette,
-        browse::{CONTROL_HEIGHT, sub_tab_row},
+        browse::{CONTROL_HEIGHT, ghost_colors, sub_tab_row},
         page::list_playback_button,
         search_picker::{self, DismissOnConfirm},
         tabular_numbers,
@@ -128,48 +128,31 @@ impl MainView {
         let state = page.feed().borrow();
         match &state.weekly.read {
             Read::Ready(weekly) if weekly.selected().is_some() => {
-                let step = |id: &'static str, newer| {
-                    let number = ui_nsh_widgets::browse::adjacent_week(
-                        weekly.selected,
-                        weekly.issues.len(),
-                        newer,
-                    )
-                    .map(|i| weekly.issues[i].number);
-                    let owner = cx.weak_entity();
-                    let visit = Rc::downgrade(page);
-                    let width = px(30. * self.settings.scale());
-                    div().w(width).flex_none().child(ui_search::host::actions(
-                        id,
-                        palette,
-                        (newer, number),
-                        |&(newer, number), send| {
-                            ui_nsh_widgets::browse::week_step(
-                                ui_search::host::style(),
-                                newer,
-                                number.is_some(),
-                                || false,
-                                move || {
-                                    if let Some(n) = number {
-                                        let _ = send.try_send(n);
-                                    }
-                                },
-                            )
-                        },
-                        move |number, _, cx| {
-                            let _ = owner.update(cx, |view, cx| {
-                                if view.active_page(&visit).is_some() {
-                                    view.select_weekly(number, cx)
-                                }
-                            });
-                        },
-                    ))
+                let step = |id, icon, label, index: Option<usize>| {
+                    let target = index.and_then(|index| weekly.issues.get(index));
+                    let number = target.map(|issue| issue.number);
+                    weekly_button(id, palette, cx)
+                        .icon(icon)
+                        .w(rems(1.75))
+                        .tooltip(label)
+                        .disabled(number.is_none())
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if let Some(number) = number {
+                                view.select_weekly(number, cx);
+                            }
+                        }))
                 };
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
                     .h(CONTROL_HEIGHT)
-                    .child(step("older-weekly-issue", false))
+                    .child(step(
+                        "older-weekly-issue",
+                        IconName::ChevronLeft,
+                        "上期",
+                        Some(weekly.selected + 1),
+                    ))
                     .child(WeeklyPicker {
                         issues: weekly.issues.clone(),
                         selected: weekly.selected,
@@ -178,7 +161,12 @@ impl MainView {
                         view: cx.weak_entity(),
                         visit: Rc::downgrade(page),
                     })
-                    .child(step("newer-weekly-issue", true))
+                    .child(step(
+                        "newer-weekly-issue",
+                        IconName::ChevronRight,
+                        "下期",
+                        weekly.selected.checked_sub(1),
+                    ))
                     .into_any_element()
             }
             Read::Ready(_) => status("暂无每周必看").child(retry()).into_any_element(),
@@ -188,6 +176,14 @@ impl MainView {
             Read::Idle | Read::Loading { .. } => status("正在加载期数…").into_any_element(),
         }
     }
+}
+
+fn weekly_button(id: &'static str, palette: Palette, cx: &App) -> Button {
+    Button::new(id)
+        .small()
+        .h_full()
+        .rounded_md()
+        .custom(ghost_colors(palette.ink, palette, cx))
 }
 
 #[derive(IntoElement)]
@@ -213,19 +209,20 @@ impl RenderOnce for WeeklyPicker {
         } else {
             format!("切换每周必看期数 · {} · {}", issue.name, issue.subject)
         };
-        let mut caption = issue_label(issue.number);
-        if let Some(dates) = issue.dates.as_ref().filter(|_| !self.compact) {
-            caption.push_str("  ");
-            caption.push_str(&date_range(dates));
-        }
-        let trigger = ui_search::host::filter(
-            "weekly-issue",
-            ui_nsh_widgets::browse::Filter::new(caption, false, false),
-            palette,
-        )
-        .track_focus(&focus)
-        .accessibility_label(label.clone())
-        .tooltip(label);
+        let trigger =
+            weekly_button("weekly-issue", palette, cx)
+                .dropdown_caret(true)
+                .track_focus(&focus)
+                .font_features(tabular_numbers())
+                .accessibility_label(label.clone())
+                .tooltip(label)
+                .child(issue_label(issue.number))
+                .children(
+                    issue.dates.as_ref().filter(|_| !self.compact).map(|dates| {
+                        div().ml_1().text_color(rgb(palette.muted)).child(date_range(dates))
+                    }),
+                );
+
         Popover::new("weekly-issue-popover")
             .trigger_style(StyleRefinement::default().h_full())
             .anchor(Anchor::TopCenter)

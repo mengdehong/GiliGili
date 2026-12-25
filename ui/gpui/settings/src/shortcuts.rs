@@ -10,6 +10,7 @@ use gpui_kit::{
     Window,
     assets::IconName,
     base::{
+        Button as KeyButton,
         input::{InputEvent, InputState},
     },
     component::{
@@ -18,7 +19,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    rems, rgb,
+    rems, rgb, transparent_black,
 };
 
 use crate::{
@@ -30,7 +31,7 @@ use crate::{
 };
 
 use super::controls::segmented_control;
-use ui_kit::ui::keycaps::{Keycaps, key_name, keycaps, range_caps, sequence_caps};
+use ui_kit::ui::keycaps::{Keycaps, caps_text, key_name, keycaps, range_caps, render_caps, sequence_caps};
 
 const SHORTCUT_ROW: &str = "shortcut-row";
 
@@ -209,27 +210,24 @@ impl SettingsView {
         let editor = &self.shortcut_editor;
         let value = editor.search.read(cx).value();
         let query = Query::new(value.as_ref(), cx.platform_info().os);
-        if !editor.is_filtering(cx) {
-            let mut form = crate::Form::default();
-            for group in editor.scope.groups() {
-                let count = match group {
-                    Group::Player(index) => PLAYER_GROUPS[index].1.len(),
-                    Group::PlaybackPage => FixedRow::PLAYBACK_PAGE.len(),
-                    Group::Application => application_shortcuts().count(),
-                    Group::Navigation => FixedRow::NAVIGATION.len(),
-                };
-                form.entry(crate::SettingsDetail::Shortcuts(group), format!("{count} 项"), cx);
-            }
-            return form.render(
-                "shortcut-groups",
-                Some(crate::Card::ShortcutGroups.heading()),
-                None,
-                false,
-            );
-        }
+        let filtering = editor.is_filtering(cx);
         let sections = editor.scope.groups().filter_map(|group| {
-            self.shortcut_section(group, self.shortcut_rows(group, &query, palette, cx), cx)
+            if filtering {
+                return self.shortcut_section(group, self.shortcut_rows(group, &query, palette, cx), cx);
+            }
+            let count = match group {
+                Group::Player(index) => PLAYER_GROUPS[index].1.len(),
+                Group::PlaybackPage => FixedRow::PLAYBACK_PAGE.len(),
+                Group::Application => application_shortcuts().count(),
+                Group::Navigation => FixedRow::NAVIGATION.len(),
+            };
+            let entry =
+                crate::SettingsDetail::Shortcuts(group).entry(hint(format!("{count} 项"), cx), cx);
+            Some(div().child(entry))
         });
+        if !filtering {
+            return section(crate::Card::ShortcutGroups.heading(), None, sections, cx);
+        }
         let mut sections = sections.peekable();
 
         div()
@@ -359,33 +357,50 @@ impl SettingsView {
                     .into_any_element()
             }))
         } else {
-            let mut form = crate::Form::default();
-            let modified = self.settings.shortcuts.is_modified(action);
-            form.bind(
-                crate::Row::new(label, crate::Control::Binding { keys: caps, editable: true, modified }),
-                cx,
-                move |view, index, window, cx| {
-                    if index == 1 {
-                        view.edit_settings(window, cx, |s| s.shortcuts.reset(action));
-                        view.focus_shortcut_row(action, window, cx);
-                    } else {
-                        view.start_shortcut_capture(action, window, cx);
-                    }
-                },
-            );
-            return form
-                .render(("binding", action as usize), None, None, false)
-                .id(("shortcut-row", action as usize))
-                .track_focus(focus)
-                .on_key_down(cx.listener(move |view, event: &gpui_kit::KeyDownEvent, window, cx| {
-                    if view.shortcut_editor.focus[&action].is_focused(window)
-                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                    {
-                        view.start_shortcut_capture(action, window, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .into_any_element();
+            let hover = theme.foreground.alpha(0.065);
+            let ring = theme.ring;
+            let shortcut = caps_text(&caps);
+            SettingRow::new(
+                label,
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_1()
+                    .when(self.settings.shortcuts.is_modified(action), |control| {
+                        control.child(
+                            Button::new(("reset-shortcut", action as usize))
+                                .ghost()
+                                .small()
+                                .icon(IconName::RefreshCw)
+                                .tooltip("恢复此项默认快捷键")
+                                .accessibility_label(format!("恢复{label}的默认快捷键"))
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.edit_settings(window, cx, |settings| {
+                                        settings.shortcuts.reset(action);
+                                    });
+                                    view.focus_shortcut_row(action, window, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        KeyButton::new(("record-shortcut", action as usize))
+                            .track_focus(focus)
+                            .accessibility_label(format!("录制{label}的快捷键，当前 {shortcut}"))
+                            .cursor_pointer()
+                            .rounded(CONTROL_RADIUS)
+                            .border_1()
+                            .border_color(transparent_black())
+                            .px_1()
+                            .py_0p5()
+                            .group_hover(SHORTCUT_ROW, move |key| key.bg(hover))
+                            .focus_visible(move |key| key.border_color(ring))
+                            .child(render_caps(&caps, cx))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.start_shortcut_capture(action, window, cx);
+                            })),
+                    ),
+            )
         };
         shortcut_row(row, cx)
             .id(("shortcut-row", action as usize))
@@ -622,30 +637,24 @@ fn fixed_shortcut_rows(
     rows: &[(FixedRow, &'static str)],
     bindings: &ShortcutBindings,
     query: &Query,
-    cx: &Context<SettingsView>,
+    cx: &App,
 ) -> Vec<AnyElement> {
-    let mut form = crate::Form::default();
-    for (label, keys) in rows.iter().copied().filter_map(|(group, label)| {
-        let specs = FIXED.iter().filter(|fixed| group.includes(fixed.scope));
-        let keys: Vec<_> = specs.clone().flat_map(|fixed| bindings.fixed_keys(fixed)).collect();
-        let caps = group.keycaps(&keys, query.os);
-        (query.matches(label, keys.iter().copied(), &caps)
-            || specs
-                .clone()
-                .any(|fixed| query.matches(fixed.label, std::iter::empty(), &[])))
-        .then_some((label, caps))
-    }) {
-        form.bind(
-            crate::Row::new(label, crate::Control::Binding { keys, editable: false, modified: false }),
-            cx,
-            |_, _, _, _| {},
-        );
-    }
-    if form.is_empty() {
-        Vec::new()
-    } else {
-        vec![form.render("fixed-shortcuts", None, None, false).into_any_element()]
-    }
+    rows.iter()
+        .copied()
+        .filter_map(|(group, label)| {
+            let specs = FIXED.iter().filter(|fixed| group.includes(fixed.scope));
+            let keys: Vec<_> = specs.clone().flat_map(|fixed| bindings.fixed_keys(fixed)).collect();
+            let caps = group.keycaps(&keys, query.os);
+            (query.matches(label, keys.iter().copied(), &caps)
+                || specs
+                    .clone()
+                    .any(|fixed| query.matches(fixed.label, std::iter::empty(), &[])))
+            .then(|| {
+                shortcut_row(SettingRow::new(label, render_caps(&caps, cx).opacity(0.78)), cx)
+                    .into_any_element()
+            })
+        })
+        .collect()
 }
 
 struct Query {

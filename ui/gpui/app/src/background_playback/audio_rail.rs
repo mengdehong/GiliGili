@@ -11,7 +11,7 @@ use gpui_kit::{
 use crate::{
     MainView,
     navigation::Route,
-    ui::{Palette, page, player},
+    ui::{self, Palette, page, player},
 };
 use player::AudioTimeline;
 
@@ -92,18 +92,24 @@ impl Render for Rail {
             player::presence("audio-rail-hover", expanded, cx.reduce_motion(), window, cx).progress;
         let height = 2. + 2. * progress;
         let fraction = self.slider.read(cx).percentage().end.clamp(0., 1.);
-        let buffered = timeline.buffered.unwrap_or_default() as f32 / total;
+        let accent = rgb(self.palette.accent);
         let indicator = SliderIndicator::new(&self.slider)
             .absolute()
             .top_0()
             .w_full()
             .h(px(height))
-            .child(player::overlay::rail(
-                ui_nsh_widgets::player::timeline::Track::Audio { expansion: progress },
-                fraction,
-                buffered,
-                self.palette,
-            ))
+            .bg(rgb(self.palette.ink).opacity(0.09))
+            .when_some(timeline.buffered, |rail, buffered| {
+                rail.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .h_full()
+                        .w(relative((buffered as f32 / total).min(1.)))
+                        .bg(rgb(self.palette.ink).opacity(player::vod::BUFFER_OPACITY)),
+                )
+            })
+            .child(div().h_full().w(relative(fraction)).bg(accent))
             .when(progress > 0., |rail| {
                 rail.child(
                     SliderThumb::new(&self.slider)
@@ -111,7 +117,11 @@ impl Render for Rail {
                         .left(relative(fraction))
                         .ml(px(-6.))
                         .top(px(height / 2. - 6.))
-                        .size(px(12.)),
+                        .size(px(12.))
+                        .rounded_full()
+                        .opacity(progress)
+                        .bg(rgb(self.palette.chrome))
+                        .child(div().absolute().inset(px(1.)).rounded_full().bg(accent)),
                 )
             });
         let bounds = self.slider.read(cx).bounds();
@@ -152,11 +162,7 @@ impl Render for Rail {
                 };
                 let label = page::duration_label(std::time::Duration::from_secs((at * total) as u64));
                 let bubble = px(24. + 8. * label.len() as f32).min(width);
-                let left = px(ui_nsh_widgets::player::timeline::preview_position(
-                    width.into(),
-                    at,
-                    bubble.into(),
-                ));
+                let left = (width * at - bubble / 2.).clamp(px(0.), width - bubble);
                 rail.child(
                     div()
                         .absolute()
@@ -169,7 +175,12 @@ impl Render for Rail {
                         .bg(rgb(self.palette.popover))
                         .border_1()
                         .border_color(self.palette.panel_border())
-                        .child(player::overlay::preview_caption(label.to_string(), true, self.palette)),
+                        .text_color(rgb(self.palette.ink))
+                        .text_xs()
+                        .text_center()
+                        .py_1()
+                        .font_features(ui::tabular_numbers())
+                        .child(label),
                 )
             })
     }

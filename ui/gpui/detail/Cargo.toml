@@ -10,7 +10,7 @@ workspace = true
 
 [features]
 memory-soak = []
-playback-test = ["ui-kit/playback-test"]
+playback-test = []
 
 [dependencies]
 app-core.workspace = true
@@ -24,8 +24,6 @@ http.workspace = true
 image.workspace = true
 media-core.workspace = true
 media-output.workspace = true
-nsh-core.workspace = true
-nsh-platform-gpui.workspace = true
 regex.workspace = true
 smallvec.workspace = true
 tempfile.workspace = true
@@ -34,7 +32,6 @@ ui-comments.workspace = true
 ui-core.workspace = true
 ui-downloads.workspace = true
 ui-kit.workspace = true
-ui-nsh-widgets.workspace = true
 url.workspace = true
 
 [dev-dependencies]

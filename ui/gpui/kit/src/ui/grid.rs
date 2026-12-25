@@ -1,6 +1,4 @@
 mod keyboard;
-mod region;
-pub use region::{CardFocus, Region, TileTitle};
 
 use std::{cell::Cell, ops::Range, rc::Rc};
 
@@ -198,17 +196,6 @@ impl CardGrid {
         cx: &gpui_kit::Context<V>,
         item: impl Fn(&V, usize, &gpui_kit::Context<V>) -> Option<AnyElement> + 'static,
     ) -> Div {
-        self.horizontal_region_items(None, count, height, cx, move |view, i, _, cx| item(view, i, cx))
-    }
-
-    pub(super) fn horizontal_region_items<V: 'static>(
-        self,
-        region: Option<Region>,
-        count: usize,
-        height: Pixels,
-        cx: &gpui_kit::Context<V>,
-        item: impl Fn(&V, usize, &mut TileTitle, &gpui_kit::Context<V>) -> Option<AnyElement> + 'static,
-    ) -> Div {
         let owner = cx.weak_entity();
         let stride = self.width + self.gap;
         let width = (stride * count as f32 - self.gap).max(0.);
@@ -230,23 +217,17 @@ impl CardGrid {
             let end = (((right + after * width) / stride).ceil() as usize).min(count);
             owner
                 .update(cx, |view, cx| {
-                    let cards = (start..end).map(|index| {
-                        let mut slot = region
-                            .as_ref()
-                            .map(|host| host.title(index - start))
-                            .unwrap_or_default();
-                        item(view, index, &mut slot, cx)
-                            .unwrap_or_else(|| div().w(px(self.width)).flex_none().into_any_element())
-                    });
-                    let left = px(start as f32 * stride);
-                    let row = div().h(height).w_full();
-                    let row =
-                        match &region {
-                            Some(region) if !region.is_reference() && start < end => row.child(
-                                region.rail(left, self.width, Some(height), self.gap, cards.collect()),
-                            ),
-                            _ => row.flex().gap_x(px(self.gap)).pl(left).children(cards),
-                        };
+                    let row = div()
+                        .flex()
+                        .h(height)
+                        .w_full()
+                        .gap_x(px(self.gap))
+                        .pl(px(start as f32 * stride))
+                        .children((start..end).map(|index| {
+                            item(view, index, cx).unwrap_or_else(|| {
+                                div().w(px(self.width)).flex_none().into_any_element()
+                            })
+                        }));
                     vec![row.into_any_element()]
                 })
                 .unwrap_or_default()

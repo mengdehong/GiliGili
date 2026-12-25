@@ -86,7 +86,7 @@ pub fn apply(theme: &ThemeSettings, window: &Window, family: &str, cx: &mut App)
         .with_mode(ScrollbarMode::Hover)
         .with_motion(motion.with_idle(Duration::ZERO));
     cx.set_global(EdgeScrollbarTheme(RenderScope::default().with_global(edge)));
-    cx.set_global(WorkspaceTheme { base: palette, cached: RefCell::default() });
+    cx.set_global(WallpaperTheme::default());
 }
 
 pub struct EdgeScrollbarTheme(RenderScope);
@@ -126,38 +126,27 @@ impl GalleryTheme {
     }
 }
 
-struct WorkspaceTheme {
-    base: Palette,
-    cached: RefCell<Option<(Palette, RenderScope)>>,
-}
+#[derive(Default)]
+struct WallpaperTheme(RefCell<Option<(Palette, RenderScope)>>);
 
-impl Global for WorkspaceTheme {}
+impl Global for WallpaperTheme {}
 impl Global for Palette {}
 
-pub(super) fn active_palette(cx: &App) -> Option<Palette> {
-    cx.try_global::<Palette>()
-        .copied()
-        .or_else(|| cx.try_global::<WorkspaceTheme>().map(|theme| theme.base))
-}
-
 pub fn workspace(palette: Palette, preview: bool, child: impl IntoElement, cx: &App) -> AnyElement {
-    if preview {
-        return palette_scope(palette, false, cx).wrap(child);
+    if !preview && !palette.has_wallpaper() {
+        return child.into_any_element();
     }
-    let Some(theme) = cx.try_global::<WorkspaceTheme>() else {
-        return RenderScope::default().with_global(palette).wrap(child);
-    };
-    let mut cached = theme.cached.borrow_mut();
+    let make_scope = || palette_scope(palette, false, cx).with_global(palette);
+    if preview {
+        return make_scope().wrap(child);
+    }
+    let mut cached = cx.global::<WallpaperTheme>().0.borrow_mut();
     if let Some((key, scope)) = cached.as_ref()
         && *key == palette
     {
         return scope.wrap(child);
     }
-    let scope = if palette.has_wallpaper() {
-        palette_scope(palette, false, cx)
-    } else {
-        RenderScope::default().with_global(palette)
-    };
+    let scope = make_scope();
     let element = scope.wrap(child);
     *cached = Some((palette, scope));
     element
@@ -190,10 +179,7 @@ fn palette_scope(palette: Palette, compact_scrollbars: bool, cx: &App) -> Render
             .thumb_active(active_thumb);
         base.scrollbar = base.scrollbar.with_styles(styles);
     }
-    RenderScope::default()
-        .with_global(base)
-        .with_global(theme)
-        .with_global(palette)
+    RenderScope::default().with_global(base).with_global(theme)
 }
 
 impl Palette {
@@ -347,33 +333,6 @@ pub use ui_core::design::{COVER_TIME, player};
 mod tests {
     use super::*;
     use ui_core::preferences::WallpaperAdjustments;
-
-    #[test]
-    fn panels_receive_the_workspace_palette_without_wallpaper() {
-        use gpui_kit::{Context, Render, RenderOnce, TestAppContext, TestDispatcher, div};
-        use ui_core::preferences::DarkTheme;
-        #[derive(gpui::IntoElement)]
-        struct Panel;
-        impl RenderOnce for Panel {
-            fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-                assert!(crate::ui::settings::panel_palette(cx) == Palette::for_dark(DarkTheme::Pine));
-                div()
-            }
-        }
-        struct Workspace;
-        impl Render for Workspace {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                workspace(Palette::for_dark(DarkTheme::Pine), false, Panel, cx)
-            }
-        }
-        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
-        app.update(gpui_kit::init);
-        let (_, cx) = app.add_window_view(|window, cx| {
-            apply(&Default::default(), window, "System", cx);
-            Workspace
-        });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-    }
 
     #[test]
     fn component_surfaces_follow_the_window_and_reset_without_wallpaper() {

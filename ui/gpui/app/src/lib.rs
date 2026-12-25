@@ -269,7 +269,6 @@ impl MainView {
         let settings = &cx.global::<CurrentSettings>().0;
         let home_tab = settings.navigation.first_home_tab();
         let home_feeds = HomeFeeds::new(accounts.as_ref().ok(), cx);
-        let home = session.as_mut().and_then(|session| session.home.take());
         let page = session
             .as_ref()
             .map(navigation::Session::page)
@@ -279,7 +278,7 @@ impl MainView {
             Page::Home(tab) => {
                 let source = home_feeds.recommendation_source(&settings.feed);
                 let scroll = ScrollHandle::new();
-                let feed = match home {
+                let feed = match session.as_mut().and_then(|session| session.home.take()) {
                     Some((saved, region, cards)) if source == saved => {
                         let offset = session.as_ref().map_or(0., |session| session.offset.min(0.));
                         scroll.set_offset(gpui_kit::point(px(0.), px(offset)));

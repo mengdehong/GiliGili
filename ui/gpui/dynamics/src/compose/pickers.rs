@@ -5,10 +5,11 @@ use app_core::{
     dynamics::{Person, Segment, Topic},
 };
 use gpui_kit::{
-    AnyElement, AppContext, Context, Div, Entity, Subscription, Task, Window,
+    AnyElement, AppContext, Context, Div, Entity, FocusHandle, ObjectFit, Subscription, Task, Window,
+    assets::IconName,
     base::input::{InputEvent, InputState},
     component::{
-        Disableable,
+        Disableable, Selectable,
         button::{Button, ButtonVariants},
         input::Input,
     },
@@ -17,14 +18,49 @@ use gpui_kit::{
     px,
 };
 
-use super::{ComposeMode, ComposerView, caption, flow};
+use super::{ComposeMode, ComposerView, caption, flow, icon_button};
 use ui_core::snapshot::Load;
+use ui_kit::ui;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     Emotes,
     People,
     Topics,
+}
+
+impl Kind {
+    fn control(self) -> (&'static str, &'static str, IconName) {
+        match self {
+            Self::Emotes => ("dynamic-picker-emotes", "表情", IconName::FaceSlightlySmiling),
+            Self::People => ("dynamic-picker-people", "@ 用户", IconName::AtSign),
+            Self::Topics => ("dynamic-picker-topics", "选择话题", IconName::Hash),
+        }
+    }
+}
+
+pub(super) struct Triggers {
+    emotes: FocusHandle,
+    people: FocusHandle,
+    topics: FocusHandle,
+}
+
+impl Triggers {
+    pub(super) fn new(cx: &Context<ComposerView>) -> Self {
+        Self {
+            emotes: cx.focus_handle(),
+            people: cx.focus_handle(),
+            topics: cx.focus_handle(),
+        }
+    }
+
+    fn for_kind(&self, kind: Kind) -> &FocusHandle {
+        match kind {
+            Kind::Emotes => &self.emotes,
+            Kind::People => &self.people,
+            Kind::Topics => &self.topics,
+        }
+    }
 }
 
 enum Choices {
@@ -42,16 +78,27 @@ pub(super) struct Picker {
 }
 
 impl ComposerView {
+    pub(super) fn picker_button(&self, kind: Kind, cx: &Context<Self>) -> Button {
+        let (id, label, icon) = kind.control();
+        let open = self.picker.as_ref().is_some_and(|picker| picker.kind == kind);
+        icon_button(id, icon, label)
+            .track_focus(self.picker_triggers.for_kind(kind))
+            .aria_expanded(open)
+            .selected(open)
+            .disabled(self.is_submitting())
+            .on_click(cx.listener(move |view, _, window, cx| view.toggle_picker(kind, window, cx)))
+    }
+
     pub(super) fn dismiss_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(_) = self.picker.take() else {
+        let Some(picker) = self.picker.take() else {
             return false;
         };
-        self.body.input().update(cx, |input, cx| input.focus(window, cx));
+        window.focus(self.picker_triggers.for_kind(picker.kind), cx);
         cx.notify();
         true
     }
 
-    pub(super) fn toggle_picker(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_picker(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         if self.picker.as_ref().is_some_and(|picker| picker.kind == kind) {
             self.dismiss_picker(window, cx);
             return;
@@ -61,6 +108,9 @@ impl ComposerView {
             Kind::Topics => Some("搜索话题"),
             Kind::Emotes => None,
         };
+        if placeholder.is_none() {
+            window.focus(self.picker_triggers.for_kind(kind), cx);
+        }
         let input = placeholder.map(|placeholder| {
             cx.new(|cx| {
                 let input = InputState::new(window, cx).placeholder(placeholder);
@@ -129,12 +179,7 @@ impl ComposerView {
         cx.notify();
     }
 
-    pub(super) fn insert_segment(
-        &mut self,
-        segment: Segment,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn insert_segment(&mut self, segment: Segment, window: &mut Window, cx: &mut Context<Self>) {
         match self.body.insert(segment, window, cx) {
             Ok(()) => {
                 self.picker = None;
@@ -223,14 +268,25 @@ impl Picker {
                 if emotes.is_empty() {
                     return caption("暂无可用表情", palette).into_any_element();
                 }
-                return crate::interactive::Controls(view.editor_surface(
-                    "dynamic-emotes",
-                    super::Controls::Emotes(
-                        emotes.iter().map(|e| (e.token.clone(), e.url.clone())).collect(),
-                        busy,
-                    ),
-                ))
-                .into_any_element();
+                flow().children(emotes.iter().enumerate().map(|(index, emote)| {
+                    let choice = Segment::Emoji {
+                        token: emote.token.clone(),
+                        url: Some(emote.url.clone()),
+                    };
+                    Button::new(("dynamic-emote", index))
+                        .ghost()
+                        .disabled(busy)
+                        .accessibility_label(emote.label.clone())
+                        .tooltip(emote.label.clone())
+                        .child(
+                            div()
+                                .size(px(28.))
+                                .child(ui::cover(Some(&emote.url), ObjectFit::Contain)),
+                        )
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.insert_segment(choice.clone(), window, cx)
+                        }))
+                }))
             }
             Choices::People(people) => {
                 if people.is_empty() && prime.is_none() {

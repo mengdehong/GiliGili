@@ -1,14 +1,17 @@
 use std::{ops::Range, sync::LazyLock};
 
 use app_core::{links::LinkTarget, messages::MessageTarget};
+use gpui_kit::{Context, Div, HighlightStyle, Pixels, div, prelude::*, rgb};
 use ui_core::content_links;
-use ui_nsh_widgets::rich_text::Run;
-use crate::Command;
-use super::{Chat, Load};
-const INLINE_OBJECT: char = '\u{fffc}';
+use ui_kit::ui::{
+    self, INLINE_OBJECT,
+    inline_text::{ImageSource, InlineImage, InlineText},
+};
+
+use super::{Chat, Load, MessagesView};
 
 impl Chat {
-    pub(super) fn emote_url(&self, token: &str) -> Option<&str> {
+    fn emote_url(&self, token: &str) -> Option<&str> {
         self.history_emotes.get(token).map(String::as_str).or_else(|| {
             let Some(Load::Ready(emotes)) = &self.emotes else {
                 return None;
@@ -23,9 +26,9 @@ impl Chat {
 
 fn inline_emotes<'a>(
     source: &str,
-
+    rem_size: Pixels,
     lookup: impl Fn(&str) -> Option<&'a str>,
-) -> (String, Vec<(usize, String, String)>) {
+) -> (String, Vec<InlineImage>) {
     #[expect(
         clippy::expect_used,
         reason = "the emote pattern is a fixed regular expression"
@@ -40,7 +43,15 @@ fn inline_emotes<'a>(
             continue;
         };
         text.push_str(&source[end..token.start()]);
-        images.push((text.len(), token.as_str().to_owned(), url.to_owned()));
+        images.push(
+            InlineImage::new(
+                text.len(),
+                ImageSource::Emote(ui::emote::inline_source(url)),
+                ui::rem(20.).to_pixels(rem_size),
+                ui::rem(1.).to_pixels(rem_size),
+            )
+            .copy_as(token.as_str().to_owned()),
+        );
         text.push(INLINE_OBJECT);
         end = token.end();
     }
@@ -65,36 +76,47 @@ fn links(text: &str) -> Vec<(Range<usize>, MessageTarget)> {
     links
 }
 
-pub(crate) fn runs<'a>(source: &str, lookup: impl Fn(&str) -> Option<&'a str>) -> Vec<Run<Command>> {
-    let (text, images) = inline_emotes(source, lookup);
-    let mut parts = links(&text)
-        .into_iter()
-        .map(|(range, target)| {
-            let run = Run::link(text[range.clone()].to_owned(), Command::Open(target));
-            (range, run)
-        })
-        .collect::<Vec<_>>();
-    parts.extend(images.into_iter().map(|(at, label, source)| {
-        (at..at + INLINE_OBJECT.len_utf8(), Run::Emote { source, label, large: false })
-    }));
-    parts.sort_by_key(|(range, _)| range.start);
-    let mut end = 0;
-    let mut runs = vec![];
-    for (range, run) in parts {
-        if range.start < end {
-            continue;
-        }
-        if end < range.start {
-            runs.push(Run::Plain(text[end..range.start].into()));
-        }
-        runs.push(run);
-        end = range.end;
+impl MessagesView {
+    pub(super) fn message_text(&self, chat: Option<&Chat>, source: &str, cx: &Context<Self>) -> Div {
+        let rem_size = ui::BASE_REM_SIZE * self.layout.scale;
+        let (text, images) = inline_emotes(source, rem_size, |token| chat?.emote_url(token));
+        let targets = links(&text);
+        div()
+            .min_w_0()
+            .text_sm()
+            .line_height(ui::rem(22.))
+            .child(self.linked_text("chat-text", text, images, targets, cx))
     }
-    if end < text.len() {
-        runs.push(Run::Plain(text[end..].into()));
+
+    pub(crate) fn linked_text(
+        &self,
+        id: &'static str,
+        text: String,
+        images: Vec<InlineImage>,
+        links: Vec<(Range<usize>, MessageTarget)>,
+        cx: &Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let (ranges, targets): (Vec<_>, Vec<_>) = links.into_iter().unzip();
+        let accent = HighlightStyle {
+            color: Some(rgb(self.palette.accent).into()),
+            ..Default::default()
+        };
+        let highlights = ranges.iter().cloned().map(|range| (range, accent)).collect();
+        let view = cx.weak_entity();
+        InlineText::new(id, text.into(), self.palette)
+            .images(images, false)
+            .highlights(highlights)
+            .link_previews(targets.iter().map(|target| match target {
+                MessageTarget::Web(url) => Some(url),
+                _ => None,
+            }))
+            .on_activate(ranges, move |index, window, cx| {
+                let _ = view.update(cx, |view, cx| view.open_target(&targets[index], window, cx));
+            })
+            .build()
     }
-    runs
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,7 +124,7 @@ mod tests {
     #[test]
     fn inline_emotes_keep_paragraphs_and_link_offsets_in_reading_order() {
         let source = "欢迎[给心]，谢谢关注。\n\n订阅：https://example.org/rss.xml\n视频：https://www.bilibili.com/video/BV1gciBYWE8H[给心]。\n[未知]";
-        let (text, images) = inline_emotes(source, |token| {
+        let (text, images) = inline_emotes(source, ui::BASE_REM_SIZE, |token| {
             (token == "[给心]").then_some("https://i0.hdslb.com/emote.png")
         });
         assert_eq!(images.len(), 2);

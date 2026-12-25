@@ -118,29 +118,14 @@ fn workspace_dependencies_respect_architecture_boundaries() -> Result<(), Box<dy
         };
 
         let shared = matches!(name, "app-core" | "media-core" | "ui-model" | "danmaku-core");
-        let desktop_ui = matches!(
-            name,
-            "app-ui"
-                | "ui-kit"
-                | "ui-account"
-                | "ui-comments"
-                | "ui-detail"
-                | "ui-downloads"
-                | "ui-dynamics"
-                | "ui-library"
-                | "ui-live"
-                | "ui-messages"
-                | "ui-search"
-                | "ui-settings"
-        );
         for dependency in package["dependencies"].as_array().ok_or("missing dependencies")? {
             let dep = name_of(dependency)?;
-            if dep.starts_with("nsh-") || matches!(dep, "ui-nsh-widgets" | "ui-nsh" | "mobile-client") {
-                assert!(
-                    desktop_ui && matches!(dep, "nsh-core" | "nsh-platform-gpui" | "ui-nsh-widgets"),
-                    "{name} must not depend on {dep}"
-                );
-            } else if names.contains(dep) || dep == "gpui_video_frame" {
+            assert!(
+                !dep.starts_with("nsh-")
+                    && !matches!(dep, "ui-nsh-widgets" | "ui-nsh" | "mobile-client"),
+                "{name} must not depend on {dep}"
+            );
+            if names.contains(dep) || dep == "gpui_video_frame" {
                 assert!(allowed.contains(&dep), "{name} must not depend on {dep}");
             }
             if shared || name == "media-mpv" {

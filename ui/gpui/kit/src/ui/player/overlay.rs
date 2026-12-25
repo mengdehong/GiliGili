@@ -1,6 +1,9 @@
 use std::time::{Duration, Instant};
 
-use gpui_kit::{App, Context, Task, CursorVisibility, Div, Pixels, Window, div, prelude::*, px};
+use gpui_kit::{
+    App, Context, Task, CursorVisibility, Div, Pixels, Window, black, div, linear_color_stop,
+    linear_gradient, prelude::*, px,
+};
 
 pub use super::shell::ExpandedSidebar;
 
@@ -230,22 +233,6 @@ pub fn restore_after_shortcut(window: &Window, cx: &mut App) {
     }
 }
 
-use crate::ui::{
-    Palette,
-    nsh_host::{self, Surface, Widget},
-};
-use ui_nsh_widgets::player::{self as widgets, Control};
-use gpui_kit::{AnyElement, IntoElement};
-
-#[derive(PartialEq)]
-struct Scrim(f32);
-impl Widget for Scrim {
-    fn render(&self) -> nsh_core::element::View {
-        use nsh_core::prelude::*;
-        view().w_full().h(px(self.0)).child(widgets::bottom_scrim(self.0))
-    }
-}
-
 pub fn bottom_scrim(height: f32) -> Div {
     div()
         .absolute()
@@ -253,187 +240,17 @@ pub fn bottom_scrim(height: f32) -> Div {
         .left_0()
         .right_0()
         .h(px(height))
-        .child(Surface {
-            id: "player-bottom-scrim".into(),
-            model: Scrim(height),
-            palette: Palette::DARK,
-            slots: vec![],
-        })
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(black().opacity(0.), 0.),
+            linear_color_stop(black().opacity(0.78), 1.),
+        ))
 }
 
-#[derive(PartialEq)]
-struct Group {
-    controls: Vec<Control>,
-    gap: f32,
-}
-impl Widget for Group {
-    fn render(&self) -> nsh_core::element::View {
-        use nsh_core::prelude::*;
-        widgets::control_group(&self.controls, self.gap, nsh_host::desktop_scale(), |i| {
-            nsh_host::slot(i).absolute().inset_0().size_full()
-        })
-    }
-}
-
-pub struct Buttons {
-    id: &'static str,
-    group: Group,
-    slots: Vec<AnyElement>,
-}
-impl Buttons {
-    pub fn new(id: &'static str, gap: f32) -> Self {
-        Self {
-            id,
-            group: Group { controls: Vec::new(), gap },
-            slots: Vec::new(),
-        }
-    }
-    pub fn push(&mut self, control: Control, target: impl IntoElement) {
-        self.group.controls.push(control);
-        self.slots.push(target.into_any_element());
-    }
-    pub fn render(self) -> Div {
-        let width = self.group.controls.iter().map(|c| c.width).sum::<f32>()
-            + self.group.gap * self.slots.len().saturating_sub(1) as f32;
-        let height = self.group.controls.iter().map(|c| c.height).fold(0., f32::max);
-        div()
-            .flex_none()
-            .w(crate::ui::rem(width))
-            .h(crate::ui::rem(height))
-            .child(Surface {
-                id: self.id.into(),
-                model: self.group,
-                palette: Palette::DARK,
-                slots: self.slots,
-            })
-    }
-}
-
-#[derive(PartialEq)]
-struct ListToolbar(widgets::ListTools);
-
-impl Widget for ListToolbar {
-    fn render(&self) -> nsh_core::element::View {
-        use nsh_core::prelude::*;
-        self.0.view(nsh_host::desktop_scale(), |i| {
-            nsh_host::slot(i).absolute().inset_0().size_full()
-        })
-    }
-}
-
-pub fn list_toolbar(tools: widgets::ListTools, palette: Palette, slots: Vec<AnyElement>) -> Div {
-    div().w_full().flex_none().child(Surface {
-        id: "player-list-tools".into(),
-        model: ListToolbar(tools),
-        palette,
-        slots,
-    })
-}
-
-pub fn list_button(id: &'static str, label: &'static str) -> gpui_kit::component::button::Button {
-    use gpui_kit::component::button::{Button, ButtonVariants};
-    Button::new(id)
-        .ghost()
-        .size_full()
-        .px_0()
-        .rounded(px(4.))
-        .accessibility_label(label)
-        .tooltip(label)
-}
-
-use widgets::timeline::Track;
-#[derive(PartialEq)]
-struct Progress {
-    style: Track,
-    played: f32,
-    buffered: f32,
-}
-impl Widget for Progress {
-    fn render(&self) -> nsh_core::element::View {
-        let Self { style, played, buffered } = *self;
-        style.view(move || played, move || buffered)
-    }
-}
-
-pub fn rail(style: Track, played: f32, buffered: f32, palette: Palette) -> impl IntoElement {
-    Surface {
-        id: "player-rail".into(),
-        model: Progress { style, played, buffered },
-        palette,
-        slots: vec![],
-    }
-}
-
-#[derive(PartialEq)]
-struct Caption(String, bool);
-impl Widget for Caption {
-    fn render(&self) -> nsh_core::element::View {
-        widgets::timeline::preview_caption(self.0.clone(), nsh_host::desktop_scale(), self.1)
-    }
-}
-pub fn preview_caption(caption: String, center: bool, palette: Palette) -> impl IntoElement {
-    Surface {
-        id: "preview-label".into(),
-        palette,
-        model: Caption(caption, center),
-        slots: vec![],
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui_kit::{TestAppContext, TestDispatcher, TouchEvent, TouchPhase};
-
-    #[test]
-    fn transparent_player_faces_keep_separate_native_actions_on_update() {
-        use gpui_kit::{Render, point};
-        use ui_nsh_widgets::{icons, player::Face};
-
-        #[derive(Default)]
-        struct Transport {
-            playing: bool,
-            next: usize,
-        }
-        impl Render for Transport {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                let mut group = Buttons::new("transport", 4.);
-                let icon = if self.playing { icons::PAUSE } else { icons::PLAY };
-                group.push(
-                    Control::new(Face::Glyph(icon), 28.),
-                    super::super::vod::text_button("toggle", "", cx)
-                        .w(crate::ui::rem(28.))
-                        .px_0()
-                        .accessibility_label("播放")
-                        .on_click(cx.listener(|state, _, _, cx| {
-                            state.playing = !state.playing;
-                            cx.notify();
-                        })),
-                );
-                group.push(
-                    Control::new(Face::Glyph(icons::NEXT), 28.),
-                    div()
-                        .id("next")
-                        .size_full()
-                        .on_click(cx.listener(|state, _, _, _| state.next += 1)),
-                );
-                div().w(px(180.)).child(group.render())
-            }
-        }
-        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
-        app.update(gpui_kit::init);
-        let (transport, cx) = app.add_window_view(|_, _| Transport::default());
-        for expected in [true, false] {
-            cx.run_until_parked();
-            cx.simulate_click(point(px(12.), px(12.)), Default::default());
-            cx.run_until_parked();
-            cx.simulate_click(point(px(46.), px(12.)), Default::default());
-            cx.update(|_, cx| {
-                let t = transport.read(cx);
-                assert_eq!(t.playing, expected);
-                assert_eq!(t.next, if expected { 1 } else { 2 });
-            });
-        }
-    }
 
     #[test]
     fn controls_hide_only_after_the_latest_grace_period() {

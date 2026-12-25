@@ -4,13 +4,14 @@ use std::{
 };
 
 use gpui_kit::{
-    AvailableSpace, Bounds, Hsla, LineCap, PathBuilder, PathStyle, Pixels, StrokeOptions, Window,
+    AvailableSpace, Bounds, Hsla, LineCap, PathBuilder, PathStyle, Pixels, StrokeOptions,
+    Transformation, Window,
     base::{POPUP_PRIORITY, Placement, Positioner},
     canvas,
     component::ActiveTheme,
     div, point,
     prelude::*,
-    px,
+    px, radians, size,
 };
 
 use ui_kit::ui;
@@ -62,9 +63,9 @@ impl Reaction {
 #[derive(Default)]
 pub(super) struct EffectFrame {
     pub(super) before_wave: bool,
-    pub(super) pulse: Option<f32>,
+    pulse: Option<f32>,
     coin_label: Option<(u8, f32)>,
-    pub(super) count_roll: Option<(u64, f32)>,
+    count_roll: Option<(u64, f32)>,
     pub(super) fade: f32,
     pub(super) shake: f32,
 }
@@ -113,6 +114,23 @@ impl EffectFrame {
             _ => {}
         }
         frame
+    }
+
+    pub(super) fn transform(&self, reaction: Reaction, tense: f32) -> Transformation {
+        let mut transform = Transformation::default();
+        let mut y = 0.;
+        if let Some(t) = self.pulse {
+            if reaction == Reaction::Coin {
+                transform = transform.with_scaling(size(1. - 0.88 * (PI * t).sin(), 1.));
+                y = -4. * (PI * t).sin();
+            } else {
+                let scale = interpolate(t, &[(0., 1.), (0.29, 1.26), (0.58, 0.95), (1., 1.)]);
+                transform = transform
+                    .with_scaling(size(scale, scale))
+                    .with_rotation(radians(-10_f32.to_radians() * (1. - t).powi(2)));
+            }
+        }
+        transform.with_translation(point(px(tense), px(y)))
     }
 }
 
@@ -231,6 +249,35 @@ impl ReactionVisual {
                         .child(format!("+{count}"))
                 })),
         )
+    }
+}
+
+pub(super) fn reaction_count(
+    count: u64,
+    frame: &EffectFrame,
+    muted: Hsla,
+    accent: Hsla,
+) -> gpui_kit::Div {
+    let current = ui::reaction_count(count);
+    let transition = frame.count_roll.map(|(before, t)| (ui::reaction_count(before), t));
+    let highlight = transition
+        .as_ref()
+        .filter(|(old, _)| old == &current)
+        .map_or(0., |(_, t)| 1. - t);
+    let count_slot = div()
+        .font_features(ui::tabular_numbers())
+        .text_color(muted.blend(accent.opacity(highlight)));
+    if let Some((old, t)) = transition.filter(|(old, _)| old != &current) {
+        let layer = |text| div().col_start(1).row_start(1).relative().child(text);
+        count_slot
+            .grid()
+            .grid_cols_max_content(1)
+            .grid_rows_max_content(1)
+            .overflow_hidden()
+            .child(layer(old).top(px(-4. * t)).opacity(1. - t))
+            .child(layer(current).top(px(4. * (1. - t))).opacity(t))
+    } else {
+        count_slot.child(current)
     }
 }
 

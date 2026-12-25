@@ -1,43 +1,23 @@
 use app_core::accounts::{Account, Identity, Purpose};
 use gpui_kit::{
-    App, Div, RenderOnce, Window,
+    App, Div, FontWeight, RenderOnce, Window,
+    assets::IconName,
     component::{
-        Sizable,
+        Icon, Sizable,
         alert::Alert,
         button::ButtonVariants,
         menu::{DropdownMenu, PopupMenuItem},
     },
     div,
     prelude::*,
-    px, relative,
+    px, relative, rgb,
 };
 
 use ui_core::{
     accounts::AccountChanges, actions::OpenSettings, navigation::SettingsSection, services::application,
 };
 
-use crate::ui::{
-    self, Palette,
-    nsh_host::{Widget, Surface, desktop_scale},
-};
-use ui_nsh_widgets::{icons, status, tokens as tones};
-
-#[derive(PartialEq)]
-struct Prompt(&'static str, &'static str, &'static str);
-impl Widget for Prompt {
-    fn render(&self) -> nsh_core::element::View {
-        use nsh_core::prelude::*;
-        let (glyph, title, detail) = (self.0, self.1, self.2);
-        let scale = desktop_scale();
-        view().w_full().h(px(136. * scale)).child(status::notice_panel(
-            move || icons::icon(glyph, 20. * scale, || tones::MUTED.rgba()),
-            title,
-            Some(detail.into()),
-            [tones::INK, tones::MUTED],
-            move || [15. * scale, 13. * scale],
-        ))
-    }
-}
+use crate::ui::{self, Palette};
 
 #[derive(Clone, Copy)]
 pub enum AuthGateEmptyState {
@@ -64,29 +44,35 @@ impl AuthGateEmptyState {
         };
         let (icon, title, subtitle) = match self {
             Self::Dynamics => (
-                icons::ACTIVITY,
+                IconName::Activity,
                 "登录以查看动态",
                 "查看已关注 UP 主的投稿、图文动态与番剧更新。",
             ),
-            Self::Messages => (icons::CHAT, "登录以查看消息", "接收私信、评论回复、@提及与点赞提醒。"),
+            Self::Messages => (
+                IconName::MessagesSquare,
+                "登录以查看消息",
+                "接收私信、评论回复、@提及与点赞提醒。",
+            ),
             Self::Mine => (
-                icons::PROFILE,
+                IconName::CircleUser,
                 "登录以管理个人内容",
                 "同步你的观看记录、稍后再看、收藏夹与订阅。",
             ),
             Self::History if accounts.as_ref().is_ok_and(|accounts| !accounts.is_empty()) => (
-                icons::LIST,
+                IconName::ListVideo,
                 "观看记录正在使用游客模式",
                 "切换到已登录账号即可查看 B 站观看记录。",
             ),
             Self::History => (
-                icons::LIST,
+                IconName::ListVideo,
                 "登录以管理个人内容",
                 "同步你的观看记录、稍后再看、收藏夹与订阅。",
             ),
-            Self::WatchLater => (icons::CLOCK, "登录以查看稍后再看", "同步你添加到稍后再看的视频。"),
-            Self::Favorites => (icons::SAVE, "登录以查看收藏", "同步你的收藏夹和收藏的内容。"),
-            Self::Subscriptions => (icons::SAVE, "登录以查看订阅", "查看你订阅的收藏夹及其更新。"),
+            Self::WatchLater => (IconName::Clock, "登录以查看稍后再看", "同步你添加到稍后再看的视频。"),
+            Self::Favorites => (IconName::Bookmark, "登录以查看收藏", "同步你的收藏夹和收藏的内容。"),
+            Self::Subscriptions => {
+                (IconName::Bookmark, "登录以查看订阅", "查看你订阅的收藏夹及其更新。")
+            }
         };
         div()
             .flex()
@@ -104,13 +90,37 @@ impl AuthGateEmptyState {
                     .items_center()
                     .max_w_full()
                     .text_center()
-                    .w(ui::rem(380.))
-                    .child(Surface {
-                        id: "auth-notice".into(),
-                        model: Prompt(icon, title, subtitle),
-                        palette,
-                        slots: vec![],
-                    })
+                    .child(
+                        div()
+                            .size(ui::rem(44.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_lg()
+                            .bg(palette.surface_fill())
+                            .border_1()
+                            .border_color(palette.panel_border())
+                            .child(Icon::new(icon).size(ui::rem(20.)).text_color(rgb(palette.muted))),
+                    )
+                    .child(
+                        div()
+                            .mt(ui::rem(16.))
+                            .text_size(ui::rem(15.))
+                            .line_height(ui::rem(20.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(palette.ink))
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .mt(ui::rem(6.))
+                            .max_w(ui::rem(320.))
+                            .text_size(ui::rem(13.))
+                            .line_height(ui::rem(18.))
+                            .line_clamp(2)
+                            .text_color(rgb(palette.muted))
+                            .child(subtitle),
+                    )
                     .child(AuthGateActions { page: self, scope, accounts, open_login }),
             )
             .child(div().h(relative(0.14)).flex_none())

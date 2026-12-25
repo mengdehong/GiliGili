@@ -1,9 +1,5 @@
 use app_core::links::VideoId;
-use gpui_kit::{Context, Div, Window, div, prelude::*, linear_color_stop, linear_gradient, rgb};
-use ui_kit::ui::{
-    self,
-    nsh_host::{self, Surface, Widget},
-};
+use gpui_kit::{Context, Div, Window};
 
 use ui_kit::ui::player;
 use ui_core::playlist::title_with_suffix;
@@ -71,84 +67,23 @@ impl DetailView {
         &self,
         layout: ExpandedLayout,
         opacity: f32,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let owner = self.playback_owner();
         let back = player::vod::icon_control("fullscreen-back", "arrow-left", "退出全屏", cx)
             .tooltip(player::EXIT_FULLSCREEN_TOOLTIP)
             .on_click(cx.listener(|view, _, window, cx| view.toggle_fullscreen(window, cx)));
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .opacity(opacity)
-            .h(ui::rem(player::FULLSCREEN_HEADER_HEIGHT))
-            .bg(linear_gradient(
-                180.,
-                linear_color_stop(rgb(ui_nsh_widgets::tokens::player::SCRIM).opacity(0.4), 0.),
-                linear_color_stop(rgb(ui_nsh_widgets::tokens::player::SCRIM).opacity(0.), 1.),
-            ))
-            .child(Surface {
-                id: "vod-header".into(),
-                palette: self.palette.player(),
-                slots: vec![back.into_any_element()],
-                model: Header {
-                    title: self.playback_title(),
-                    owner: owner.map(str::to_owned),
-                    right: layout.overlay_inset(),
-                },
-            })
-    }
-}
-
-#[derive(PartialEq)]
-struct Header {
-    title: String,
-    owner: Option<String>,
-    right: f32,
-}
-impl Widget for Header {
-    fn render(&self) -> nsh_core::element::View {
-        use chrono::Local;
-        use nsh_core::prelude::*;
-        use ui_nsh_widgets::player as widgets;
-        let scale = nsh_host::desktop_scale();
-        let clock = when(
-            || lifecycle() != nsh_core::platform::Lifecycle::Background,
-            move || {
-                let now = || Local::now().format("%H:%M").to_string();
-                let clock = signal(now());
-                spawn(async move {
-                    loop {
-                        let wait = 60_000 - Local::now().timestamp_millis().rem_euclid(60_000);
-                        timer(std::time::Duration::from_millis(wait as u64)).await;
-                        clock.set(now());
-                    }
-                });
-                text(move || clock.get())
-                    .font_feature_settings("tnum")
-                    .text_size(px(13. * scale))
-                    .text_color(rgb(widgets::INK).opacity(0.68))
-                    .flex_none()
-            },
-        );
-        let height = player::FULLSCREEN_HEADER_HEIGHT * scale;
-        view().w_full().h(px(height)).child(
-            widgets::fullscreen_header(
-                self.title.clone(),
-                self.owner.clone(),
-                scale,
-                nsh_host::slot(0)
-                    .size(px(player::vod::CONTROL_SIZE * scale))
-                    .flex_none(),
-                view().flex_none().child(clock),
-                None::<View>,
-            )
-            .pl(px(DOCK_SIDE_INSET))
-            .pr(px(DOCK_SIDE_INSET + self.right)),
-        )
+        player::FullscreenHeader {
+            title: self.playback_title(),
+            owner,
+            marker: None,
+            back,
+            opacity,
+            inset: DOCK_SIDE_INSET,
+            right_inset: layout.overlay_inset(),
+        }
+        .render(window, cx)
     }
 }
 

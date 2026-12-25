@@ -1,9 +1,10 @@
 use app_core::accounts::{Identity, Purpose};
 use gpui_kit::{
-    Anchor, Context, Div, Entity, MouseButton, StyleRefinement, Window,
+    Anchor, Context, Div, ElementId, Entity, FontWeight, MouseButton, StyleRefinement, Window,
+    assets::IconName,
     component::{
-        WindowExt,
-        button::Button,
+        Icon, WindowExt,
+        button::{Button, ButtonVariants},
         popover::{Popover, PopoverState},
     },
     div,
@@ -93,26 +94,6 @@ pub fn switcher(
     }
 }
 
-use super::{Action, Manager, Scene, View, ControlStyle, Memo, surface, Prompt};
-
-#[derive(PartialEq)]
-struct Menu(Manager<Purpose>);
-impl Scene for Menu {
-    type Event = Action<Purpose>;
-    fn body(&self, ctx: Memo<ControlStyle>, send: impl Fn(Self::Event) + Copy + 'static) -> View {
-        self.0.switcher(ctx, send)
-    }
-}
-
-fn switch(identity: Identity, window: &mut Window, cx: &mut gpui_kit::App) {
-    if let Err(error) = application(cx)
-        .accounts()
-        .and_then(|store| AccountChanges::switch(store.as_ref(), None, identity, cx))
-    {
-        window.push_notification(format!("无法切换账号：{error}"), cx);
-    }
-}
-
 fn account_menu(
     accounts: &AccountView,
     scale: f32,
@@ -121,38 +102,167 @@ fn account_menu(
     cx: &Context<PopoverState>,
 ) -> Div {
     let viewport = window.viewport_size();
-    let weak = cx.weak_entity();
-    let mut model = accounts.model();
-    model.device = None;
-    div()
-        .w(px(288. * scale).min((viewport.width - px(40. * scale)).max(px(1.))))
-        .child(
+    let title = |label: &'static str| {
+        div()
+            .px_2()
+            .py_1()
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(palette.muted))
+            .child(label)
+    };
+    let button = |id: ElementId| {
+        Button::new(id)
+            .ghost()
+            .flex_none()
+            .w_full()
+            .min_h(px(34. * scale))
+            .px_2()
+    };
+    let action = |id: &'static str, icon, label: &'static str| {
+        button(id.into()).accessibility_label(label).child(
             div()
-                .id("account-choices")
-                .max_h(viewport.height * 0.72)
-                .overflow_y_scroll()
-                .child(ui_kit::ui::page::scaled_content(
-                    scale,
-                    surface(("switcher", cx.entity_id()), Menu(model), move |event, window, cx| {
-                        if weak.update(cx, |state, cx| state.dismiss(window, cx)).is_err() {
-                            return;
-                        }
-                        match event {
-                            Action::Add => super::open_add_account(window, cx),
-                            Action::Manage => window
-                                .dispatch_action(Box::new(OpenSettings::Section(Section::Accounts)), cx),
-                            Action::Switch(None) => super::confirm(
-                                "游客模式",
-                                Prompt::Guest,
-                                window,
-                                cx,
-                                |window, cx| switch(Identity::Guest, window, cx),
-                            ),
-                            Action::Switch(uid) => switch(super::identity(uid), window, cx),
-                            _ => {}
-                        }
-                    })
-                    .palette(palette),
-                )),
+                .flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap_2()
+                .child(Icon::new(icon).size(px(16. * scale)))
+                .child(div().truncate().child(label)),
         )
+    };
+    let mut menu = div()
+        .max_w(px(288. * scale).min((viewport.width - px(40.)).max(px(1.))))
+        .flex()
+        .flex_col()
+        .child(title("切换当前账号（全部用途）"));
+    if let Ok(saved) = accounts.snapshot() {
+        let main = saved.selected(Purpose::Main);
+        let mut split = saved.assignments().filter(|&(_, identity)| identity != main).peekable();
+        let is_split = split.peek().is_some();
+        let choices = saved.accounts.iter().map(|account| {
+            (
+                Identity::Saved(account.mid),
+                ("switch-account", account.mid.get()).into(),
+                account.name.as_str(),
+            )
+        });
+        let rows = choices
+            .chain([(Identity::Guest, "switch-guest".into(), super::GUEST_MODE)])
+            .map(|(identity, id, name)| {
+                let selected = !is_split && identity == main;
+                let profile = accounts.summary(identity);
+                let avatar = profile.and_then(|profile| profile.avatar.as_ref());
+                let membership = super::membership_label(profile);
+                button(id)
+                    .accessibility_label(
+                        if selected {
+                            format!("{name}，当前全部用途")
+                        } else {
+                            name.to_owned()
+                        } + &membership
+                            .as_ref()
+                            .map_or_else(String::new, |label| format!("，{label}")),
+                    )
+                    .on_click(cx.listener(move |state, _, window, cx| {
+                        state.dismiss(window, cx);
+                        let result = application(cx).accounts().and_then(|store| {
+                            AccountChanges::switch(store.as_ref(), None, identity, cx)
+                        });
+                        if let Err(error) = result {
+                            window.push_notification(format!("无法切换账号：{error}"), cx);
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .w_full()
+                            .min_w_0()
+                            .child(div().flex_none().w(px(14. * scale)).when(selected, |check| {
+                                check.child(
+                                    Icon::new(IconName::Check)
+                                        .size(px(14. * scale))
+                                        .text_color(rgb(palette.accent)),
+                                )
+                            }))
+                            .child(super::avatar(avatar, px(24. * scale), palette))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().truncate().child(name.to_owned()))
+                                    .children(membership.map(|membership| {
+                                        div()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(rgb(palette.muted))
+                                            .child(membership)
+                                    })),
+                            ),
+                    )
+            });
+        menu = menu
+            .child(
+                div()
+                    .id("account-choices")
+                    .max_h(viewport.height * 0.4)
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .children(rows),
+            )
+            .when(is_split, |menu| {
+                menu.child(
+                    div()
+                        .mt_1()
+                        .pt_1()
+                        .pb_1()
+                        .border_t_1()
+                        .border_color(rgb(palette.border))
+                        .child(title("当前分流状态"))
+                        .children(split.map(|(purpose, identity)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .px_2()
+                                .py_0p5()
+                                .text_xs()
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(rgb(palette.muted))
+                                        .child(purpose.label()),
+                                )
+                                .child(div().min_w_0().truncate().child(saved.label(identity)))
+                        })),
+                )
+            });
+    } else {
+        menu = menu.child(title("无法读取已保存账号"));
+    }
+    menu.child(
+        div()
+            .mt_1()
+            .pt_1()
+            .border_t_1()
+            .border_color(rgb(palette.border))
+            .child(action("add-account", IconName::Plus, "添加新账号…").on_click(cx.listener(
+                |state, _, window, cx| {
+                    state.dismiss(window, cx);
+                    super::open_add_account(window, cx);
+                },
+            )))
+            .child(action("manage-accounts", IconName::Settings, "管理账号与用途").on_click(
+                cx.listener(|state, _, window, cx| {
+                    state.dismiss(window, cx);
+                    window.dispatch_action(Box::new(OpenSettings::Section(Section::Accounts)), cx);
+                }),
+            )),
+    )
 }
