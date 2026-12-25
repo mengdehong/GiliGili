@@ -279,6 +279,23 @@ impl CardMenu {
         self.bind(card.relative().child(more))
     }
 
+    pub fn attach_on_hover(
+        self,
+        card: Stateful<Div>,
+        group: impl Into<gpui_kit::SharedString>,
+    ) -> AnyElement {
+        let more = self
+            .more()
+            .absolute()
+            .bottom_0()
+            .right_0()
+            .opacity(0.)
+            .group_hover(group, |trigger| trigger.opacity(0.72))
+            .hover(|trigger| trigger.opacity(1.))
+            .in_focus(|trigger| trigger.opacity(1.));
+        self.bind(card.relative().child(more))
+    }
+
     pub fn bind(self, card: Stateful<Div>) -> AnyElement {
         BoundCard { card, menu: self }.into_any_element()
     }

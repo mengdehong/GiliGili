@@ -326,7 +326,7 @@ impl DynamicsView {
             } else {
                 0.
             };
-            self.reading_width() - inset - (AVATAR_SIZE + AUTHOR_GAP) * self.scale
+            self.reading_width() - inset
         };
         width.max(1.)
     }
