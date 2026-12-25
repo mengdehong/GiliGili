@@ -24,6 +24,7 @@ mod mine_tests;
 mod palette;
 pub mod relations;
 pub mod rich_text;
+pub mod settings;
 pub mod sheet;
 pub mod shortcuts;
 pub mod status;

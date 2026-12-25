@@ -2,7 +2,6 @@ use ui_core::services::DataWork;
 
 use gpui_kit::{
     Anchor, Context, Div, IntoElement,
-    assets::IconName,
     component::{
         Disableable, Sizable,
         button::{Button, ButtonVariants},
@@ -22,36 +21,35 @@ use crate::ui::settings::CONTROL_HEIGHT;
 
 impl SettingsView {
     pub(super) fn scale_controls(&self, cx: &Context<Self>) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .children((self.settings.scale != Settings::DEFAULT_SCALE).then(|| {
-                Button::new("reset-interface-scale")
-                    .ghost()
-                    .small()
-                    .icon(IconName::RotateCcw)
-                    .tooltip("恢复 100%")
-                    .accessibility_label("恢复默认缩放")
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.edit_settings(window, cx, |settings| {
-                            settings.scale = Settings::DEFAULT_SCALE
-                        });
-                    }))
-            }))
-            .child(Self::stepper(
-                "interface-scale",
+        let mut form = crate::Form::default();
+        let scale = self.settings.scale;
+        let lower = scale
+            .saturating_sub(Settings::SCALE_STEP)
+            .max(*Settings::SCALE_RANGE.start());
+        let upper = scale
+            .saturating_add(Settings::SCALE_STEP)
+            .min(*Settings::SCALE_RANGE.end());
+        form.bind(
+            crate::Row::new(
                 "界面缩放",
-                |settings| &mut settings.scale,
-                self.settings.scale,
-                (
-                    *Settings::SCALE_RANGE.start(),
-                    *Settings::SCALE_RANGE.end(),
-                    Settings::SCALE_STEP,
-                ),
-                "%",
-                cx,
-            ))
+                crate::Control::Step {
+                    value: format!("{scale}%"),
+                    decrease: lower != scale,
+                    increase: upper != scale,
+                    reset: (scale != Settings::DEFAULT_SCALE).then_some("恢复 100%"),
+                },
+            ),
+            cx,
+            move |view, i, window, cx| {
+                let next = match i {
+                    0 => lower,
+                    1 => upper,
+                    _ => Settings::DEFAULT_SCALE,
+                };
+                view.edit_settings(window, cx, |s| s.scale = next);
+            },
+        );
+        form.render("interface-scale", None, None, false)
     }
 
     pub(super) fn interface_font_controls(&self, cx: &Context<Self>) -> Div {

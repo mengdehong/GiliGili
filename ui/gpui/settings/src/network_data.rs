@@ -1,5 +1,5 @@
 use app_core::{network::ProxyMode, backup::Format};
-use gpui_kit::{Context, Div, Stateful, div, prelude::*};
+use gpui_kit::{Context, Div, div, prelude::*};
 
 use crate::{
     Card, DataSettings, SettingsDetail, SettingsView,
@@ -180,37 +180,44 @@ impl SettingsView {
         query: &str,
         matches: impl Fn(Card, &str) -> bool,
         cx: &Context<Self>,
-    ) -> Vec<(Card, Stateful<Div>)> {
-        Item::ALL
-            .into_iter()
-            .filter_map(|item| {
-                let (card, title) = item.location();
-                if !matches(card, title) && !item.matches(query) {
-                    return None;
+    ) -> Vec<(Card, crate::Block)> {
+        let mut rows = Vec::new();
+        for card in [Card::Network, Card::Storage, Card::BackupAndReset] {
+            let mut form = crate::Form::default();
+            let mut path = None;
+            for item in Item::ALL {
+                let (group, title) = item.location();
+                if group != card || (!matches(card, title) && !item.matches(query)) {
+                    continue;
                 }
-                let row = match item {
+                match item {
                     Item::Http2 => {
-                        let toggle = self.settings_toggle(
-                            "network-http2",
-                            title,
-                            self.settings.network.http2,
-                            |settings| &mut settings.network.http2,
-                            cx,
-                        );
-                        SettingRow::new(title, toggle).render(cx)
+                        form.toggle(title, self.settings.network.http2, |s| &mut s.network.http2, cx)
                     }
                     Item::Detail(page) => {
-                        let summary = hint(page.summary(self, cx), cx).truncate();
-                        div().child(SettingsDetail::NetworkData(page).entry(summary, cx))
+                        form.entry(SettingsDetail::NetworkData(page), page.summary(self, cx), cx)
                     }
                     Item::OfflinePath => {
                         let (actions, details) = self.cache_path_controls(cx);
-                        div().child(SettingRow::new(title, actions).render(cx)).child(details)
+                        path = Some((
+                            card,
+                            crate::Block::native(
+                                div()
+                                    .id(title)
+                                    .child(SettingRow::new(title, actions).render(cx))
+                                    .child(details),
+                            ),
+                        ));
                     }
-                };
-                Some((card, row.id(title)))
-            })
-            .collect()
+                }
+            }
+            if !form.is_empty() {
+                let id = card.heading();
+                rows.push((card, crate::Block::Form(id, form)));
+            }
+            rows.extend(path);
+        }
+        rows
     }
 
     pub(super) fn network_data_detail(&self, page: NetworkPage, cx: &Context<Self>) -> Div {
@@ -253,11 +260,7 @@ impl SettingsView {
                     "导入与导出",
                     Some(hint("含登录凭证的备份请妥善保管", cx).into_any_element()),
                     [
-                        SettingRow::new(ZIP, self.archive_controls(cx))
-                            .help("还包含播放偏好、搜索记录、已发评论记录、本地黑名单和自定义字体，不含离线视频")
-                            .status(Some("含设置与登录凭证".into_any_element()))
-                            .render(cx)
-                            .id(ZIP),
+                        self.archive_controls(ZIP, cx).id(ZIP),
                         json(Format::Settings, SETTINGS),
                         json(Format::Accounts, ACCOUNTS),
                     ],
@@ -269,19 +272,11 @@ impl SettingsView {
                 if self.settings.webdav.prefs.address.is_empty() {
                     return body;
                 }
-                let (status, controls) = self.webdav_sync_controls(cx);
-                body.child(section(
-                    "备份与恢复",
-                    None,
-                    [SettingRow::new(SYNC, controls)
-                        .status(Some(status.into_any_element()))
-                        .render(cx)],
-                    cx,
-                ))
+                body.child(self.webdav_sync_controls(SYNC, cx))
             }
             NetworkPage::Cleanup => body
                 .child(section("播放记录", None, [self.watched_coverage_row(cx)], cx))
-                .child(section("重置", None, self.reset_rows(cx), cx)),
+                .child(self.reset_rows(cx)),
         }
     }
 }
@@ -363,10 +358,10 @@ mod tests {
 }
 
 #[cfg(all(test, debug_assertions))]
-mod interaction_tests {
+pub(crate) mod interaction_tests {
     use super::*;
     use crate::SettingsEvent;
-    use gpui_kit::{EventEmitter, Modifiers, TestAppContext, TestDispatcher, Window, component::Root, px};
+    use gpui_kit::{EventEmitter, Modifiers, TestAppContext, Window, component::Root, px};
     use std::{cell::Cell, rc::Rc};
 
     struct Entries;
@@ -376,15 +371,20 @@ mod interaction_tests {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div().w(px(500.)).children(Item::ALL.into_iter().filter_map(|item| {
                 let Item::Detail(page) = item else { return None };
-                Some(SettingsDetail::NetworkData(page).entry(hint("状态摘要", cx), cx))
+                let detail = SettingsDetail::NetworkData(page);
+                let mut form = crate::Form::default();
+                form.entry(detail, "状态摘要", cx);
+                Some(
+                    form.render(detail.entry_title(), None, None, false)
+                        .debug_selector(move || detail.entry_title().into()),
+                )
             }))
         }
     }
 
-    #[test]
-    fn clicking_a_summary_opens_its_own_settings_page() {
-        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
-        app.update(gpui_kit::init);
+    pub(crate) fn clicking_a_summary_opens_its_own_settings_page(
+        app: &mut TestAppContext,
+    ) -> Result<(), &'static str> {
         let selected = Rc::new(Cell::new(None));
         let (entries, _events) = app.update(|cx| {
             let entries = cx.new(|_| Entries);
@@ -402,12 +402,13 @@ mod interaction_tests {
             let Item::Detail(page) = item else { continue };
             let mut point = cx
                 .debug_bounds(SettingsDetail::NetworkData(page).entry_title())
-                .unwrap()
+                .ok_or("missing network entry")?
                 .center();
             point.x = px(430.);
             cx.simulate_click(point, Modifiers::default());
             cx.run_until_parked();
             assert_eq!(selected.take(), Some(page));
         }
+        Ok(())
     }
 }

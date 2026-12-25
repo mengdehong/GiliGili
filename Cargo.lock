@@ -9518,8 +9518,11 @@ dependencies = [
  "async-channel",
  "chrono",
  "dirs 5.0.1",
+ "gpui",
  "gpui-kit",
  "media-core",
+ "nsh-core",
+ "nsh-platform-gpui",
  "platform",
  "regex",
  "tempfile",
@@ -9527,6 +9530,7 @@ dependencies = [
  "ui-core",
  "ui-downloads",
  "ui-kit",
+ "ui-nsh-widgets",
 ]
 
 [[package]]

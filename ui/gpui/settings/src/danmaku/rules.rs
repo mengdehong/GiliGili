@@ -25,8 +25,8 @@ use crate::ui::{
     self, Palette,
     page::icon_button,
     settings::{
-        CONTROL_RADIUS, LABEL_SIZE, SECTION_PADDING, SettingRow, action_flow, control_border, hint,
-        inset_input, input_surface, segmented_control, row_inset,
+        CONTROL_RADIUS, LABEL_SIZE, SECTION_PADDING, action_flow, control_border, hint, inset_input,
+        input_surface, segmented_control, row_inset,
     },
 };
 
@@ -751,20 +751,9 @@ impl SettingsView {
     pub(crate) fn rule_controls(&self, width: f32, palette: Palette, cx: &Context<Self>) -> Div {
         let sync = cx.global::<RuleSync>();
         let enabled = self.settings.danmaku.sync_rules;
-        let mut content = div().w_full().flex().flex_col().child(
-            SettingRow::new(
-                "同步主账号屏蔽规则",
-                self.settings_toggle(
-                    "sync-danmaku-rules",
-                    "同步主账号屏蔽规则",
-                    enabled,
-                    |s| &mut s.danmaku.sync_rules,
-                    cx,
-                ),
-            )
-            .help("B 站规则跟随主账号，增删影响其他设备。本地规则对本机所有账号生效，只有手动添加到 B 站才会上传。")
-            .render(cx),
-        );
+        let mut form = crate::Form::default();
+        form.toggle("同步主账号屏蔽规则", enabled, |s| &mut s.danmaku.sync_rules, cx);
+        form.help("B 站规则跟随主账号，增删影响其他设备。本地规则对本机所有账号生效，只有手动添加到 B 站才会上传。");
         let editor = &self.danmaku_rule_editor;
         let list = editor.list();
         let cloud_count = sync
@@ -772,20 +761,24 @@ impl SettingsView {
             .as_ref()
             .map_or_else(|| "B 站".to_string(), |source| format!("B 站 {}", source.data.rules.len()));
         let local_count = self.settings.danmaku.rules.len();
-        let sources = segmented_control(
-            "rule-source",
-            [cloud_count, format!("本地 {local_count}")],
-            Some(usize::from(editor.use_local)),
-            false,
-            cx.listener(|view, &index: &usize, _, cx| {
-                if view.danmaku_rule_editor.use_local != (index == 1) {
+        if enabled && !sync.guest {
+            form.bind(
+                crate::Row::new(
+                    "规则来源",
+                    crate::Control::Choice {
+                        labels: vec![cloud_count, format!("本地 {local_count}")],
+                        selected: Some(usize::from(editor.use_local)),
+                    },
+                ),
+                cx,
+                |view, index, _, cx| {
                     view.danmaku_rule_editor.use_local = index == 1;
                     view.danmaku_rule_editor.error = None;
                     cx.notify();
-                }
-            }),
-            cx,
-        );
+                },
+            );
+        }
+        let mut content = form.render("rules", None, None, self.narrow()).flex().flex_col();
         let mut row = row_inset()
             .flex()
             .flex_wrap()
@@ -793,7 +786,6 @@ impl SettingsView {
             .items_center()
             .border_t_1()
             .border_color(control_border(cx))
-            .when(enabled && !sync.guest, |row| row.child(sources))
             .when(!enabled || sync.guest, |row| row.child(format!("本地 {local_count} 条")));
         let status = if !enabled {
             "开启主账号同步后可管理 B 站规则".into()
@@ -894,7 +886,7 @@ mod tests {
         };
         let app = gpui_kit::TestAppContext::build(gpui_kit::TestDispatcher::new(0), None);
         app.update(|cx| {
-            let mut settings = super::super::Settings::default();
+            let mut settings = crate::Settings::default();
             settings.danmaku.rules = vec![Rule::Keyword("1".into()), Rule::Keyword("只在本地".into())];
             let local = sample(settings.danmaku.rules.clone());
             cx.set_global(CurrentSettings(settings));

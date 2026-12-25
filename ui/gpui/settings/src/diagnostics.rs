@@ -1,5 +1,5 @@
 use gpui_kit::{
-    Context, Div, Entity, EventEmitter, Stateful, Window,
+    Context, Div, Entity, Stateful, Window,
     base::input::TextareaState,
     component::{
         ActiveTheme, Disableable, Sizable,
@@ -11,7 +11,7 @@ use gpui_kit::{
     rems,
 };
 
-use crate::{Card, SettingsDetail, SettingsEvent, SettingsView, choices, local_data, ui};
+use crate::{Card, SettingsDetail, SettingsView, choices, local_data, ui};
 use ui::settings::{SettingRow, hint, row_inset};
 
 const OPEN: &str = "打开日志目录";
@@ -31,45 +31,41 @@ fn log_usage(size: Option<u64>) -> (String, bool) {
     }
 }
 
-pub(super) fn rows<V: EventEmitter<SettingsEvent> + 'static>(
+pub(super) fn rows<V: gpui::EventEmitter<crate::SettingsEvent> + 'static>(
     matches: impl Fn(Card, &str) -> bool,
     size: impl FnOnce() -> Option<u64>,
     cdn_summary: impl FnOnce() -> String,
     cx: &Context<V>,
-) -> [Option<(Card, Stateful<Div>)>; 3] {
+) -> (crate::Form, Option<Stateful<Div>>) {
     let visible = |titles: &[&str]| titles.iter().any(|title| matches(Card::Diagnostics, title));
-    let entry = |detail: SettingsDetail, summary: String| {
-        let button = detail.entry(hint(summary, cx).truncate(), cx);
-        (Card::Diagnostics, div().id(detail.title()).child(button))
-    };
     let log = SettingsDetail::ErrorLog;
     let cdn = SettingsDetail::Cdn;
-    [
-        visible(&[log.title(), OPEN, CLEAR, "查看日志"]).then(|| entry(log, log_usage(size()).0)),
-        visible(&[
-            cdn.title(),
-            "网络诊断",
-            "视频链接",
-            "BV 号",
-            "测试 CDN",
-            "线路测速",
-            "测速结果",
-            crate::cdn::SUMMARY,
-        ])
-        .then(|| entry(cdn, cdn_summary())),
-        visible(&[ENVIRONMENT, "复制环境信息", "复制信息"]).then(|| {
-            let copy = ui::feedback::copy_button(
-                "copy-environment",
-                "复制信息",
-                platform::diagnostic_environment().to_owned(),
-                |button| button.secondary().outline(),
-            );
-            (
-                Card::Diagnostics,
-                SettingRow::new(ENVIRONMENT, copy).render(cx).id(ENVIRONMENT),
-            )
-        }),
-    ]
+    let mut form = crate::Form::default();
+    if visible(&[log.title(), OPEN, CLEAR, "查看日志"]) {
+        form.entry(log, log_usage(size()).0, cx);
+    }
+    if visible(&[
+        cdn.title(),
+        "网络诊断",
+        "视频链接",
+        "BV 号",
+        "测试 CDN",
+        "线路测速",
+        "测速结果",
+        crate::cdn::SUMMARY,
+    ]) {
+        form.entry(cdn, cdn_summary(), cx);
+    }
+    let environment = visible(&[ENVIRONMENT, "复制环境信息", "复制信息"]).then(|| {
+        let copy = ui::feedback::copy_button(
+            "copy-environment",
+            "复制信息",
+            platform::diagnostic_environment().to_owned(),
+            |button| button.secondary().outline(),
+        );
+        SettingRow::new(ENVIRONMENT, copy).render(cx).id(ENVIRONMENT)
+    });
+    (form, environment)
 }
 
 impl SettingsView {
@@ -163,9 +159,10 @@ mod tests {
 }
 
 #[cfg(all(test, debug_assertions))]
-mod interaction_tests {
+pub(crate) mod interaction_tests {
     use super::*;
-    use gpui_kit::{Modifiers, TestAppContext, TestDispatcher, component::Root, px};
+    use crate::SettingsEvent;
+    use gpui_kit::{EventEmitter, Modifiers, TestAppContext, component::Root, px};
     use std::{cell::Cell, rc::Rc};
 
     struct Diagnostics;
@@ -173,7 +170,7 @@ mod interaction_tests {
 
     impl Render for Diagnostics {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let rows = rows(
+            let (form, environment) = rows(
                 |card, _| card.visible_in(crate::Section::General),
                 || Some(0),
                 || crate::cdn::SUMMARY.into(),
@@ -181,14 +178,17 @@ mod interaction_tests {
             );
             div()
                 .w(px(500.))
-                .children(rows.into_iter().flatten().map(|(_, row)| row))
+                .child(
+                    form.render("diagnostics", None, None, false)
+                        .debug_selector(|| "diagnostics".into()),
+                )
+                .children(environment)
         }
     }
 
-    #[test]
-    fn diagnostics_open_general_subpages_and_copy_only_environment_fields() {
-        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
-        app.update(gpui_kit::init);
+    pub(crate) fn diagnostics_open_general_subpages_and_copy_only_environment_fields(
+        app: &mut TestAppContext,
+    ) -> Result<(), &'static str> {
         let selected = Rc::new(Cell::new(None));
         let (page, _events) = app.update(|cx| {
             let page = cx.new(|_| Diagnostics);
@@ -202,26 +202,29 @@ mod interaction_tests {
         });
         let (_, cx) = app.add_window_view(|window, cx| Root::new(page, window, cx));
         cx.run_until_parked();
-        for detail in [SettingsDetail::ErrorLog, SettingsDetail::Cdn] {
+        let bounds = cx.debug_bounds("diagnostics").ok_or("diagnostics")?;
+        for (index, detail) in [SettingsDetail::ErrorLog, SettingsDetail::Cdn].into_iter().enumerate() {
             assert_eq!(detail.section(), crate::Section::General);
-            let mut point = cx.debug_bounds(detail.title()).unwrap().center();
+            let mut point = bounds.center();
+            point.y = bounds.top() + bounds.size.height * (0.25 + 0.5 * index as f32);
             point.x = px(430.);
             cx.simulate_click(point, Modifiers::default());
             cx.run_until_parked();
             assert!(selected.take() == Some(detail));
         }
-        let mut point = cx.debug_bounds(ENVIRONMENT).unwrap().center();
+        let mut point = cx.debug_bounds(ENVIRONMENT).ok_or(ENVIRONMENT)?.center();
         point.x = px(450.);
         cx.simulate_click(point, Modifiers::default());
         cx.run_until_parked();
         let text = cx
             .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
-            .unwrap();
+            .ok_or("missing clipboard text")?;
         let fields = text.lines().collect::<Vec<_>>();
         assert_eq!(fields.len(), 4);
         assert_eq!(fields[0], format!("GiliGili v{}", env!("CARGO_PKG_VERSION")));
         assert!(fields[1].starts_with("系统："));
         assert_eq!(fields[2], format!("应用架构：{}", std::env::consts::ARCH));
         assert!(fields[3].starts_with("界面渲染：GPUI / "));
+        Ok(())
     }
 }

@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     kit::{
         controls::{icon_button, pill_button},
-        focus::{focus_border_width, focus_chrome, shows_focus},
+        focus::focus_chrome,
         search::search_field,
         sheet::{confirmation_dialog, confirmation_key},
     },
@@ -499,46 +499,22 @@ impl Rules {
                                         tokens::radius::MD,
                                     ))
                                     .child(
-                                        nsh_core::element::input()
-                                            .element_ref(&self.input)
-                                            .test_id("rule-input")
-                                            .flex_1()
-                                            .h(move || {
-                                                px(ControlScale::for_distance(ctx.get().distance)
-                                                    .button)
-                                            })
-                                            .px(px(tokens::space::MD))
-                                            .rounded(px(tokens::radius::MD))
-                                            .bg(tokens::RAISED)
-                                            .border(move || px(focus_border_width(ctx.get())))
-                                            .border_color(move || {
-                                                if shows_focus(
-                                                    ctx.get(),
-                                                    self.focused(Focus::Input),
-                                                ) {
-                                                    tokens::FOCUS_RING.rgba()
-                                                } else {
-                                                    tokens::hairline()
-                                                }
-                                            })
-                                            .placeholder("输入要屏蔽的内容")
-                                            .placeholder_color(Hsla::from(tokens::MUTED.rgba()))
-                                            .max_length(limit)
-                                            .value(self.draft)
-                                            .text_color(tokens::INK)
-                                            .text_size(move || {
-                                                px(TypeScale::for_distance(ctx.get().distance).body)
-                                            })
-                                            .disabled(move || {
-                                                self.busy.get() || self.remove.get().is_some()
-                                            })
-                                            .return_key_type(ReturnKeyType::Done)
-                                            .on_focus(move || self.focus.set(Focus::Input))
-                                            .on_change(move |s: &str| {
-                                                self.draft.set(s.to_owned());
-                                                self.message.set("");
-                                            })
-                                            .on_submit(move |s: &str| self.save(s)),
+                                        settings::field(
+                                            ctx,
+                                            "rule-input",
+                                            "输入要屏蔽的内容",
+                                            limit,
+                                            self.input,
+                                            self.draft,
+                                            move || self.focused(Focus::Input),
+                                            move || !self.busy.get() && self.remove.get().is_none(),
+                                        )
+                                        .on_focus(move || self.focus.set(Focus::Input))
+                                        .on_change(move |s: &str| {
+                                            self.draft.set(s.to_owned());
+                                            self.message.set("");
+                                        })
+                                        .on_submit(move |s: &str| self.save(s)),
                                     )
                                     .child(
                                         icon_button(

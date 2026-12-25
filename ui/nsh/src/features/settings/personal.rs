@@ -69,15 +69,7 @@ pub(super) fn hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02X}{g:02X}{b:02X}")
 }
 
-fn parse(value: &str) -> Option<[u8; 3]> {
-    let input = value.trim();
-    let value = input.strip_prefix('#').unwrap_or(input);
-    if value.len() != 6 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let [_, r, g, b] = u32::from_str_radix(value, 16).ok()?.to_be_bytes();
-    Some([r, g, b])
-}
+use settings::parse_color as parse;
 
 impl Visual {
     pub(super) fn info(self) -> (&'static str, &'static str) {
@@ -213,28 +205,10 @@ impl Editor {
             };
             Palette::new(a.light, a.dark, a.accent, night)
         });
-        view()
-            .flex_row()
-            .flex_none()
-            .w(px(36.))
-            .h(px(17.))
-            .rounded(px(4.))
-            .overflow_hidden()
-            .border_1()
-            .border_color(tokens::hairline)
-            .bg(move || rgb(palette.get().base.background))
-            .child(
-                view()
-                    .h_full()
-                    .w(px(9.))
-                    .bg(move || rgb(palette.get().accent.fill)),
-            )
-            .child(
-                view()
-                    .h_full()
-                    .w(px(12.))
-                    .bg(move || rgb(palette.get().base.chrome)),
-            )
+        settings::swatch(move || {
+            let p = palette.get();
+            (p.base.background, p.accent.fill, p.base.chrome)
+        })
     }
 
     pub(super) fn visual_action(self, item: Visual) -> bool {

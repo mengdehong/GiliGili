@@ -1,15 +1,9 @@
 use std::collections::BTreeSet;
 
-use gpui_kit::{AnyElement, Context, Div, Entity, Stateful, div, component::button::Button, prelude::*};
-use ui_kit::ui::{
-    Palette,
-    settings::{SettingRow, hint},
-};
+use gpui_kit::{AnyElement, Context, Div, Entity, Stateful, prelude::*};
+use ui_kit::ui::{Palette, settings::SettingRow};
 
-use crate::{
-    Card, Section, SettingsView, SettingsVisit, controls::disclosure_button, danmaku, media, playback,
-    segments,
-};
+use crate::{Card, Section, SettingsView, SettingsVisit, danmaku, media, playback, segments};
 
 pub(super) type Row = (Card, &'static str, &'static str, AnyElement);
 
@@ -107,7 +101,7 @@ pub(super) struct WatchRows<'a> {
     pub(super) query: &'a str,
     selected: Section,
     matches: &'a dyn Fn(Card, &str) -> bool,
-    rows: Vec<(Card, Stateful<Div>)>,
+    rows: Vec<(Card, crate::Block)>,
 }
 
 impl<'a> WatchRows<'a> {
@@ -132,7 +126,7 @@ impl<'a> WatchRows<'a> {
         view: &SettingsView,
         palette: Palette,
         cx: &Context<SettingsView>,
-    ) -> Vec<(Card, Stateful<Div>)> {
+    ) -> Vec<(Card, crate::Block)> {
         let playback = self.shows(Section::Playback);
         if playback {
             view.quality_rows(&mut self, cx);
@@ -142,18 +136,11 @@ impl<'a> WatchRows<'a> {
             view.playback_rows(&mut self, palette, cx);
         }
         if playback {
-            self.add(
-                (
-                    Card::AutoSkip,
-                    "番剧片头与片尾",
-                    "",
-                    view.pgc_segment_settings(cx).into_any_element(),
-                ),
-                cx,
-            );
+            if self.matches(Card::AutoSkip, "番剧片头与片尾") {
+                self.form(Card::AutoSkip, "credits", view.pgc_segment_settings(cx));
+            }
             if self.matches(Card::AutoSkip, segments::SPONSOR_BLOCK_TITLE) {
-                let sponsor = view.sponsor_entry(palette, cx);
-                self.push(Card::AutoSkip, sponsor);
+                self.form(Card::AutoSkip, "sponsor-block", view.sponsor_entry(cx));
             }
             view.system_media_rows(&mut self, view.settings.media.system_media, cx);
         }
@@ -172,30 +159,27 @@ impl<'a> WatchRows<'a> {
     }
 
     pub(super) fn push(&mut self, card: Card, row: Stateful<Div>) {
-        self.rows.push((card, row));
+        self.rows.push((card, crate::Block::native(row)));
     }
 
-    pub(super) fn add(&mut self, row: Row, cx: &Context<SettingsView>) {
-        if self.matches(row.0, row.1) {
-            self.push(row.0, render_row(row, cx));
+    pub(super) fn form(&mut self, card: Card, id: &'static str, form: crate::Form) {
+        if !form.is_empty() {
+            self.rows.push((card, crate::Block::Form(id, form)));
         }
     }
 
-    pub(super) fn extend(&mut self, rows: impl IntoIterator<Item = Row>, cx: &Context<SettingsView>) {
-        for row in rows {
-            self.add(row, cx);
-        }
-    }
-
-    pub(super) fn expanded(&self, detail: Detail, cx: &Context<SettingsView>) -> bool {
-        self.panel.read(cx).expanded.contains(&detail)
-    }
-
-    pub(super) fn toggle(&self, detail: Detail, cx: &Context<SettingsView>) -> Button {
+    pub(super) fn disclosure(&self, form: &mut crate::Form, detail: Detail, cx: &Context<SettingsView>) {
         let panel = self.panel.clone();
         let label = detail.label();
+        let action = if self.expanded(detail, cx) {
+            "收起"
+        } else {
+            "展开"
+        };
         let reveal = detail == Detail::Subtitle && self.query.is_empty();
-        disclosure_button(label, label, self.expanded(detail, cx)).on_click(cx.listener(
+        form.bind(
+            crate::Row::new(label, crate::Control::Actions(vec![action])),
+            cx,
             move |view, _, _, cx| {
                 let opened = panel.update(cx, |panel, _| panel.toggle(detail));
                 if opened
@@ -206,12 +190,22 @@ impl<'a> WatchRows<'a> {
                 }
                 cx.notify();
             },
-        ))
+        );
     }
 
-    pub(super) fn interaction_details<R: IntoIterator<Item = Row>>(
+    pub(super) fn add(&mut self, row: Row, cx: &Context<SettingsView>) {
+        if self.matches(row.0, row.1) {
+            self.push(row.0, render_row(row, cx));
+        }
+    }
+
+    pub(super) fn expanded(&self, detail: Detail, cx: &Context<SettingsView>) -> bool {
+        self.panel.read(cx).expanded.contains(&detail)
+    }
+
+    pub(super) fn interaction_details(
         &mut self,
-        rows: impl FnOnce() -> R,
+        rows: impl FnOnce() -> [crate::Form; 2],
         cx: &Context<SettingsView>,
     ) {
         let card = Card::PlaybackBehavior;
@@ -219,14 +213,13 @@ impl<'a> WatchRows<'a> {
         if self.matches(card, detail.entry_title())
             || matches!(self.query, "控件样式" | "音量细节")
             || self.matches(card, "控件与窗口")
-            || rows().into_iter().any(|(_, label, _, _)| self.matches(card, label))
+            || rows()
+                .iter()
+                .any(|form| form.titles().any(|label| self.matches(card, label)))
         {
-            self.push(
-                card,
-                div()
-                    .id(detail.title())
-                    .child(detail.entry(hint("全屏、控件与音量", cx), cx)),
-            );
+            let mut form = crate::Form::default();
+            form.entry(detail, "全屏、控件与音量", cx);
+            self.form(card, "interaction-entry", form);
         }
     }
 }

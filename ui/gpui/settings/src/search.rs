@@ -1,17 +1,10 @@
 use app_core::history::SearchHint;
-use gpui_kit::{Context, Div, Stateful, Subscription, App, component::Disableable, prelude::*, rems};
+use gpui_kit::{Context, Subscription, App, prelude::*};
 use ui_core::{
     preferences::changes::{DataRestored, SearchSettingsChanged},
     services::DataWork,
 };
-use crate::{
-    Card, LocalHistory, SettingsView,
-    controls::{toggle_chip, toggle_group},
-    ui::{
-        Palette,
-        settings::{SettingRow, hint, row_inset, settings_switch},
-    },
-};
+use crate::{Card, LocalHistory, SettingsView, Form, Row, Control};
 
 const HISTORY: &str = "记录搜索历史";
 const MODULES: &str = "搜索页显示";
@@ -104,66 +97,52 @@ impl SettingsView {
 
     pub(super) fn search_setting_rows(
         &self,
+        form: &mut Form,
         matches: impl Fn(Card, &str) -> bool,
-        palette: Palette,
         cx: &Context<Self>,
-    ) -> Vec<(Card, Stateful<Div>)> {
+    ) {
         let card = Card::Recommendations;
         let history = matches(card, HISTORY);
         let modules = matches(card, MODULES)
             || matches(card, "默认搜索词")
             || SearchHint::ALL.into_iter().any(|hint| matches(card, label(hint)));
         if !history && !modules {
-            return Vec::new();
+            return;
         }
         let settings = &self.search_settings;
         let saved = match &settings.saved {
             Ok(saved) => saved,
             Err(error) => {
-                return vec![(
-                    card,
-                    row_inset()
-                        .child(hint(format!("无法读取本地搜索设置。{error}"), cx))
-                        .id("search-unavailable"),
-                )];
+                let mut row = Row::new("搜索", Control::Actions(Vec::new()));
+                row.status = Some(format!("无法读取本地搜索设置。{error}"));
+                row.enabled = false;
+                form.bind(row, cx, |_, _, _, _| {});
+                return;
             }
         };
-        let busy = DataWork::busy(cx);
-        let mut rows = Vec::new();
-        let mut push = |title: &'static str, control: gpui_kit::AnyElement| {
-            let feedback = settings
+        let row = |title, control| {
+            let mut row = Row::new(title, control);
+            row.enabled = !DataWork::busy(cx);
+            row.status = settings
                 .error
                 .as_ref()
-                .and_then(|(key, error)| (*key == title).then(|| error.clone().into_any_element()));
-            rows.push((card, SettingRow::new(title, control).status(feedback).render(cx).id(title)));
+                .and_then(|(key, error)| (*key == title).then(|| error.clone()));
+            row
         };
         if history {
-            push(
-                HISTORY,
-                settings_switch(HISTORY, HISTORY, saved.recording, cx)
-                    .disabled(busy)
-                    .on_change(
-                        cx.listener(|view, &enabled, _, cx| view.set_search_option(None, enabled, cx)),
-                    )
-                    .into_any_element(),
-            );
+            form.bind(row(HISTORY, Control::Toggle(saved.recording)), cx, |view, i, _, cx| {
+                view.set_search_option(None, i != 0, cx)
+            });
         }
         if modules {
-            push(
-                MODULES,
-                toggle_group()
-                    .children(saved.modules.iter().map(|&(module, enabled)| {
-                        let name = label(module);
-                        toggle_chip(name, name, format!("显示{name}"), enabled, palette)
-                            .w(rems(name.chars().count() as f32 + 3.))
-                            .disabled(busy)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.set_search_option(Some(module), !enabled, cx)
-                            }))
-                    }))
-                    .into_any_element(),
-            );
+            let checks = saved.modules.iter().map(|&(module, on)| (label(module), on)).collect();
+            form.bind(row(MODULES, Control::Checks(checks)), cx, |view, i, _, cx| {
+                if let Ok(saved) = &view.search_settings.saved
+                    && let Some(&(module, enabled)) = saved.modules.get(i)
+                {
+                    view.set_search_option(Some(module), !enabled, cx);
+                }
+            });
         }
-        rows
     }
 }

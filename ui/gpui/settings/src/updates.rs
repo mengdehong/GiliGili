@@ -2,30 +2,30 @@ use std::time::{Duration, Instant};
 
 use app_core::updates::{Check, DownloadOutcome, DownloadProgress, Release, check_update};
 use chrono::{DateTime, Local};
-use gpui_kit::{
-    App, Div, Global, Task,
-    assets::IconName,
-    component::{
-        ActiveTheme, Sizable,
-        button::{Button, ButtonVariants},
-        progress::Progress,
-    },
-    div,
-    prelude::*,
-    rems,
-};
+use gpui_kit::{App, Global, Task, prelude::*};
 use platform::updates::{Handoff, UpdateTarget};
 use tempfile::NamedTempFile;
 
-use crate::{
-    SettingsView, application, local_data,
-    ui::{
-        settings::{hint, row_inset},
-        tabular_numbers,
-    },
-};
+use crate::{REPOSITORY_URL, SettingsView, application, local_data, Form, Row, Control};
+use ui_nsh_widgets::settings::{Update, Progress as Bar};
 
-use super::about;
+const SUPPORT_TEXT: &str = "如果觉得好用，求个免费的 Star 支持～";
+const FEEDBACK: &str = "问题反馈";
+pub(super) const SUPPORT_KEYWORDS: [&str; 3] = [SUPPORT_TEXT, "GitHub Star", FEEDBACK];
+
+pub(super) fn repository_footer(form: &mut Form, cx: &Context<SettingsView>) {
+    form.bind(
+        Row::new(SUPPORT_TEXT, Control::Actions(vec![FEEDBACK, "Star"])),
+        cx,
+        |_, index, _, cx| {
+            if index == 0 {
+                cx.open_url(&format!("{REPOSITORY_URL}/issues"))
+            } else {
+                cx.open_url(REPOSITORY_URL)
+            }
+        },
+    );
+}
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
@@ -140,16 +140,13 @@ enum Retry {
     Download(Release),
 }
 
-enum Bar {
-    Download(f64),
-    Busy,
-}
+struct Action(&'static str, fn(&mut App));
 
 struct Card {
     status: String,
-    action: Option<Button>,
-    cancel: Option<Button>,
-    notes: Option<Button>,
+    action: Option<Action>,
+    cancel: Option<Action>,
+    notes: Option<String>,
     bar: Option<Bar>,
 }
 
@@ -205,10 +202,7 @@ impl Card {
                         } else {
                             "下载完成后可选择何时重启安装"
                         },
-                        update_button()
-                            .primary()
-                            .label("下载更新")
-                            .on_click(|_, _, cx| download_update(cx)),
+                        Action("下载更新", download_update),
                     )
                 } else {
                     let detail = if UpdateTarget::detect().is_some() {
@@ -225,14 +219,7 @@ impl Card {
                 let url = release.notes_url.clone();
                 Self {
                     action: Some(action),
-                    notes: Some(
-                        Button::new("app-update-notes")
-                            .xsmall()
-                            .link()
-                            .label("更新日志")
-                            .child(IconName::ExternalLink)
-                            .on_click(move |_, _, cx| cx.open_url(url.as_str())),
-                    ),
+                    notes: Some(url.to_string()),
                     ..Self::new(format!("发现新版本 v{} · {detail}", release.version))
                 }
             }
@@ -265,12 +252,7 @@ impl Card {
             }
             State::Ready { release, .. } => Self {
                 cancel: Some(cancel_button("丢弃安装包")),
-                action: Some(
-                    update_button()
-                        .primary()
-                        .label("重启并安装")
-                        .on_click(|_, _, cx| install_update(cx)),
-                ),
+                action: Some(Action("重启并安装", install_update)),
                 ..Self::new(format!("v{} 已就绪", release.version))
             },
             State::Installing { version, .. } => Self {
@@ -278,107 +260,61 @@ impl Card {
                 ..Self::new(format!("正在安装 v{version} · 完成后将自动重启应用"))
             },
             State::Failed { detail, .. } => Self {
-                action: Some(
-                    update_button()
-                        .secondary()
-                        .outline()
-                        .label("重试")
-                        .on_click(|_, _, cx| retry_update(cx)),
-                ),
+                action: Some(Action("重试", retry_update)),
                 ..Self::new(format!("更新失败 · {}", detail.trim_end_matches('。')))
             },
             #[cfg(target_os = "macos")]
             State::Restart(_) => Self {
-                action: Some(
-                    update_button()
-                        .primary()
-                        .label("重启应用")
-                        .on_click(|_, _, cx| restart(cx)),
-                ),
+                action: Some(Action("重启应用", restart)),
                 ..Self::new("更新已安装 · 重启后生效")
             },
         }
     }
 
-    fn render(self, failed: bool, cx: &App) -> Div {
-        let (progress, percent) = self.bar.map_or((None, None), |bar| {
-            let (value, loading, percent, label) = match bar {
-                Bar::Download(value) => (
-                    value as f32,
-                    false,
-                    Some(hint(format!("{}%", value.floor() as u32), cx)),
-                    "更新下载进度",
-                ),
-                Bar::Busy => (0., true, None, "正在处理更新"),
-            };
-            (
-                Some(
-                    Progress::new("app-update-progress")
-                        .xsmall()
-                        .rounded_full()
-                        .mt_1p5()
-                        .value(value)
-                        .loading(loading)
-                        .accessibility_label(label),
-                ),
-                percent,
-            )
-        });
-        let title = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x_2()
-            .child(about::identity(format!("v{VERSION}"), cx))
-            .children(self.notes);
-        let status = hint(self.status, cx).when(failed, |status| status.text_color(cx.theme().danger));
-        row_inset()
-            .flex()
-            .flex_col()
-            .font_features(tabular_numbers())
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .flex_1()
-                            .min_w(rems(12.))
-                            .max_w_full()
-                            .child(about::logo())
-                            .child(div().min_w_0().child(title)),
-                    )
-                    .child(
-                        div()
-                            .ml_auto()
-                            .max_w_full()
-                            .flex()
-                            .flex_wrap()
-                            .justify_end()
-                            .items_center()
-                            .gap_2()
-                            .child(status.min_w_0().max_w_full())
-                            .children(percent)
-                            .children(self.cancel)
-                            .children(self.action),
-                    ),
-            )
-            .children(progress)
+    fn render(self, failed: bool, cx: &Context<SettingsView>) -> Form {
+        let mut form = Form::default();
+        let update = Update {
+            version: VERSION,
+            status: self.status,
+            failed,
+            notes: self.notes.is_some(),
+            progress: self.bar,
+            action: self.action.as_ref().map(|a| a.0),
+            cancel: self.cancel.as_ref().map(|a| a.0),
+        };
+        form.bind(
+            Row::new(crate::APP_NAME, Control::Update(update)),
+            cx,
+            move |_, i, _, cx| match i {
+                0 => {
+                    if let Some(action) = &self.action {
+                        (action.1)(cx)
+                    }
+                }
+                1 => {
+                    if let Some(cancel) = &self.cancel {
+                        (cancel.1)(cx)
+                    }
+                }
+                2 => {
+                    if let Some(url) = &self.notes {
+                        cx.open_url(url)
+                    }
+                }
+                _ => {}
+            },
+        );
+        form
     }
 }
 
 impl SettingsView {
-    pub(super) fn update_card(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn update_card(&self, cx: &Context<Self>) -> Form {
         let state = &cx.global::<AppUpdate>().0;
         #[cfg(windows)]
         if platform::package::is_packaged().unwrap_or(false) {
             return Card {
-                action: Some(check_button().label("打开 Microsoft Store")),
+                action: Some(Action("打开 Microsoft Store", check)),
                 ..Card::new("更新由 Microsoft Store 管理")
             }
             .render(false, cx);
@@ -387,25 +323,12 @@ impl SettingsView {
     }
 }
 
-fn update_button() -> Button {
-    Button::new("app-update").small().font_features(tabular_numbers())
+fn cancel_button(label: &'static str) -> Action {
+    Action(label, |cx| cx.update_global::<AppUpdate, _>(|update, _| update.0.cancel()))
 }
 
-fn cancel_button(label: &'static str) -> Button {
-    Button::new("cancel-app-update")
-        .small()
-        .secondary()
-        .outline()
-        .label(label)
-        .on_click(|_, _, cx| cx.update_global::<AppUpdate, _>(|update, _| update.0.cancel()))
-}
-
-fn check_button() -> Button {
-    update_button()
-        .secondary()
-        .outline()
-        .label("检查更新")
-        .on_click(|_, _, cx| check(cx))
+fn check_button() -> Action {
+    Action("检查更新", check)
 }
 
 pub fn check(cx: &mut App) {

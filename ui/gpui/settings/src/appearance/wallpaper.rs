@@ -1,21 +1,19 @@
 use std::path::PathBuf;
 
 use gpui_kit::{
-    App, Context, Div, Entity, ObjectFit, Subscription, Task, Window,
-    base::slider::{SliderEvent, SliderState},
+    App, Context, Div, ObjectFit, Subscription, Task, Window,
     component::{
         Disableable, Sizable,
         button::{Button, ButtonVariants},
-        slider::Slider,
     },
-    div, img,
+    img,
     prelude::*,
     rems, rgb,
 };
 use ui_core::preferences::{Wallpaper, WallpaperAdjustments};
 use ui_kit::ui::{
     Palette,
-    settings::{CONTROL_HEIGHT, SettingRow, action_flow, hint, settings_switch},
+    settings::{CONTROL_HEIGHT, SettingRow, action_flow, hint},
     wallpaper::{PreparedWallpaper, WallpaperFrame, WallpaperTarget},
 };
 
@@ -44,12 +42,7 @@ pub(crate) struct WallpaperEditor {
     render_error: Option<&'static str>,
     loading: Option<(Load, Task<()>)>,
     rendering: Option<Task<()>>,
-    blur: Entity<SliderState>,
-    mask: Entity<SliderState>,
-    opacity: Entity<SliderState>,
-    opacity_preview: Option<u8>,
-    chrome_opacity: Entity<SliderState>,
-    _subscriptions: [Subscription; 4],
+    preview: Option<WallpaperAdjustments>,
     bounds: Option<Subscription>,
 }
 
@@ -60,42 +53,6 @@ impl WallpaperEditor {
         window: &mut Window,
         cx: &mut Context<SettingsView>,
     ) -> Self {
-        let adjustments = saved.adjustments;
-        let mut slider = |bounds: std::ops::RangeInclusive<u8>, value: u8| {
-            cx.new(|_| {
-                SliderState::new()
-                    .min(f32::from(*bounds.start()))
-                    .max(f32::from(*bounds.end()))
-                    .step(1.)
-                    .default_value(f32::from(value))
-            })
-        };
-        let blur = slider(WallpaperAdjustments::BLUR, adjustments.blur);
-        let mask = slider(WallpaperAdjustments::MASK, adjustments.mask);
-        let opacity = slider(WallpaperAdjustments::OPACITY, adjustments.interface_opacity(false));
-        let chrome_opacity = slider(WallpaperAdjustments::OPACITY, adjustments.chrome_opacity);
-        let subscriptions = [&blur, &mask, &opacity, &chrome_opacity].map(|slider| {
-            let opacity_changed = slider == &opacity;
-            let blur_changed = slider == &blur;
-            cx.subscribe_in(slider, window, move |view, _, event, window, cx| match event {
-                SliderEvent::Change(value) => {
-                    if opacity_changed {
-                        view.wallpaper.opacity_preview = Some(value.end().round() as u8);
-                    }
-                    if blur_changed {
-                        view.wallpaper.update_frame(window, cx);
-                    }
-                    window.refresh();
-                    cx.notify();
-                }
-                SliderEvent::Release(_) => {
-                    view.save_adjustments(window, cx);
-                    if opacity_changed {
-                        view.wallpaper.opacity_preview = None;
-                    }
-                }
-            })
-        });
         let mut editor = Self {
             saved,
             extracting: None,
@@ -105,12 +62,7 @@ impl WallpaperEditor {
             render_error: None,
             loading: None,
             rendering: None,
-            blur,
-            mask,
-            opacity,
-            opacity_preview: None,
-            chrome_opacity,
-            _subscriptions: subscriptions,
+            preview: None,
             bounds: None,
         };
         if let Some(job) = prepared {
@@ -133,15 +85,8 @@ impl WallpaperEditor {
         editor
     }
 
-    fn adjustments(&self, cx: &App) -> WallpaperAdjustments {
-        WallpaperAdjustments {
-            blur: self.blur.read(cx).value().end().round() as u8,
-            mask: self.mask.read(cx).value().end().round() as u8,
-            chrome_opacity: self.chrome_opacity.read(cx).value().end().round() as u8,
-            interface_opacity: self.opacity_preview.or(self.saved.adjustments.interface_opacity),
-            ..self.saved.adjustments
-        }
-        .normalized()
+    fn adjustments(&self) -> WallpaperAdjustments {
+        self.preview.unwrap_or(self.saved.adjustments).normalized()
     }
 
     fn load(
@@ -151,7 +96,7 @@ impl WallpaperEditor {
         window: &mut Window,
         cx: &mut Context<SettingsView>,
     ) {
-        let target = self.target(window, cx);
+        let target = self.target(window);
         let follow_colors = reason == Load::Follow || self.saved.adjustments.follow_colors;
         self.error = None;
         self.loading = Some((
@@ -238,13 +183,13 @@ impl WallpaperEditor {
         }));
     }
 
-    fn target(&self, window: &Window, cx: &App) -> WallpaperTarget {
-        WallpaperTarget::new(window, self.blur.read(cx).value().end().round() as u8)
+    fn target(&self, window: &Window) -> WallpaperTarget {
+        WallpaperTarget::new(window, self.adjustments().blur)
     }
 
     fn update_frame(&mut self, window: &mut Window, cx: &mut Context<SettingsView>) {
         let Some(frame) = &self.displayed else { return };
-        let target = self.target(window, cx);
+        let target = self.target(window);
         self.render_error = None;
         if frame.matches(target) || self.rendering.is_some() {
             return;
@@ -258,7 +203,7 @@ impl WallpaperEditor {
             let _ = view.update_in(cx, |view, window, cx| {
                 let editor = &mut view.wallpaper;
                 editor.rendering = None;
-                let current = editor.target(window, cx);
+                let current = editor.target(window);
                 match result {
                     Ok(frame) if frame.matches(current) => {
                         WallpaperFrame::replace(&mut editor.displayed, Some(frame), cx);
@@ -339,16 +284,6 @@ impl WallpaperEditor {
         SettingRow::new(LABEL, control).render(cx)
     }
 
-    pub(crate) fn sync_opacity_slider(&self, palette: Palette, window: &mut Window, cx: &mut App) {
-        if self.expanded && self.opacity_preview.is_none() {
-            let value = f32::from(self.adjustments(cx).interface_opacity(palette.is_dark()));
-            if self.opacity.read(cx).value().end() != value {
-                self.opacity
-                    .update(cx, |slider, cx| slider.set_value(value, window, cx));
-            }
-        }
-    }
-
     pub(super) fn palette(&self, base: Palette) -> Option<Palette> {
         self.displayed.as_ref()?.source.palette(base)
     }
@@ -390,45 +325,75 @@ impl WallpaperEditor {
     pub(super) fn adjustment_rows(
         &self,
         palette: Palette,
+        narrow: bool,
         cx: &Context<SettingsView>,
     ) -> Option<[Div; 5]> {
         if !self.expanded || self.displayed.is_none() {
             return None;
         }
-        let row = |label: &'static str, slider: &Entity<SliderState>, value: String| {
-            let control = div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .w(rems(23.))
-                .max_w_full()
-                .child(
-                    div().flex_1().min_w_0().px_1().child(
-                        Slider::new(slider)
-                            .accessibility_label(label)
-                            .bg(rgb(palette.primary_fill())),
-                    ),
-                )
-                .child(div().w(rems(3.)).text_right().text_sm().child(value));
-            SettingRow::new(label, control).render(cx)
+        let values = self.saved.adjustments;
+        let row = |title: &'static str,
+                   range: std::ops::RangeInclusive<u8>,
+                   value: u8,
+                   set: fn(&mut WallpaperAdjustments, u8)| {
+            let minimum = *range.start();
+            let suffix = if title == BLUR { "" } else { "%" };
+            let slider = ui_nsh_widgets::settings::Range {
+                title,
+                values: range.map(|n| format!("{n}{suffix}")).collect(),
+                selected: usize::from(value.saturating_sub(minimum)),
+                reset: None,
+                stacked: narrow,
+            };
+            crate::host::range(slider, minimum, cx, move |view, event, window, cx| {
+                use crate::host::Adjustment;
+                match event {
+                    Adjustment::Preview(value) => {
+                        view.wallpaper.preview = value.map(|n| {
+                            let mut draft = view.wallpaper.saved.adjustments;
+                            set(&mut draft, n);
+                            draft
+                        });
+                    }
+                    Adjustment::Save(value) => {
+                        view.wallpaper.preview = None;
+                        view.edit_settings(window, cx, |s| set(&mut s.wallpaper.adjustments, value));
+                        view.sync_wallpaper(window, cx);
+                    }
+                }
+                if title == BLUR {
+                    view.wallpaper.update_frame(window, cx);
+                }
+                window.refresh();
+                cx.notify();
+            })
         };
-        let values = self.adjustments(cx);
-        let divider = settings_switch("chrome-divider", CHROME_DIVIDER, values.chrome_divider, cx)
-            .on_change(cx.listener(|view, &checked, window, cx| {
-                view.edit_settings(window, cx, |s| s.wallpaper.adjustments.chrome_divider = checked);
+        let mut form = crate::Form::default();
+        form.bind(
+            crate::Row::new(CHROME_DIVIDER, crate::Control::Toggle(values.chrome_divider)),
+            cx,
+            |view, i, window, cx| {
+                view.edit_settings(window, cx, |s| s.wallpaper.adjustments.chrome_divider = i != 0);
                 view.sync_wallpaper(window, cx);
                 window.refresh();
-            }));
+            },
+        );
         Some([
-            row(BLUR, &self.blur, values.blur.to_string()),
-            row(MASK, &self.mask, format!("{}%", values.mask)),
+            row(BLUR, WallpaperAdjustments::BLUR, values.blur, |a, v| a.blur = v),
+            row(MASK, WallpaperAdjustments::MASK, values.mask, |a, v| a.mask = v),
             row(
                 OPACITY,
-                &self.opacity,
-                format!("{}%", values.interface_opacity(palette.is_dark())),
+                WallpaperAdjustments::OPACITY,
+                values.interface_opacity(palette.is_dark()),
+                |a, v| a.interface_opacity = Some(v),
             ),
-            row(CHROME_OPACITY, &self.chrome_opacity, format!("{}%", values.chrome_opacity)),
-            SettingRow::new(CHROME_DIVIDER, divider).render(cx),
+            row(
+                CHROME_OPACITY,
+                WallpaperAdjustments::OPACITY,
+                values.chrome_opacity,
+                |a, v| a.chrome_opacity = v,
+            ),
+            form.render("chrome-divider", None, None, false),
         ])
     }
 }
@@ -436,7 +401,7 @@ impl WallpaperEditor {
 impl SettingsView {
     pub fn wallpaper(&self, cx: &App) -> Option<(&WallpaperFrame, WallpaperAdjustments)> {
         let frame = self.wallpaper.displayed.as_ref()?;
-        let mut adjustments = self.wallpaper.adjustments(cx);
+        let mut adjustments = self.wallpaper.adjustments();
         self.preview_wallpaper(&mut adjustments, cx);
         Some((frame, adjustments))
     }
@@ -475,15 +440,6 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn save_adjustments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let adjustments = self.wallpaper.adjustments(cx);
-        if self.settings.wallpaper.adjustments == adjustments {
-            return;
-        }
-        self.edit_settings(window, cx, |s| s.wallpaper.adjustments = adjustments);
-        self.sync_wallpaper(window, cx);
-    }
-
     pub(crate) fn wallpaper_changed(&self) -> bool {
         self.wallpaper.saved != self.settings.wallpaper
     }
@@ -496,24 +452,12 @@ impl SettingsView {
             *editor = WallpaperEditor::new(saved.clone(), None, window, cx);
             window.refresh();
         } else {
-            let values = saved.adjustments;
-            editor.saved.adjustments = values;
+            let blur = editor.adjustments().blur;
+            editor.preview = None;
+            editor.saved.adjustments = saved.adjustments;
             editor.prepare_colors(window, cx);
-            let current = editor.adjustments(cx);
-            if values.blur != current.blur {
-                editor
-                    .blur
-                    .update(cx, |slider, cx| slider.set_value(f32::from(values.blur), window, cx));
+            if blur != editor.adjustments().blur {
                 editor.update_frame(window, cx);
-            }
-            for (slider, value) in [
-                (&editor.mask, values.mask),
-                (&editor.chrome_opacity, values.chrome_opacity),
-            ] {
-                let value = f32::from(value);
-                if slider.read(cx).value().end() != value {
-                    slider.update(cx, |slider, cx| slider.set_value(value, window, cx));
-                }
             }
         }
     }

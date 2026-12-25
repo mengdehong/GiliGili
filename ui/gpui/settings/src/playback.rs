@@ -2,7 +2,7 @@ use ui_core::services::DataWork;
 
 use app_core::{history::PlaybackSettings, system_media::MediaTrackButtons};
 use gpui_kit::{
-    AnyElement, App, Context, Div, Window,
+    AnyElement, Context, Div, Window,
     assets::IconName,
     component::{
         Disableable, Sizable,
@@ -12,7 +12,7 @@ use gpui_kit::{
     prelude::*,
     rems,
 };
-use media_core::playback::{DEFAULT_RATES, HoldRate, PlayerOptions};
+use media_core::playback::{DEFAULT_RATES, HoldRate, PlayerOptions, Volume};
 
 use ui_core::playlist::END_BEHAVIORS;
 
@@ -24,15 +24,13 @@ use crate::{
 
 use crate::ui::settings::{
     CONTROL_HEIGHT, CONTROL_RADIUS, SettingRow, action_flow, control_border, row_inset, hint,
-    settings_switch,
 };
 
 use super::{
     Card,
-    watching::{Detail, Row, WatchRows, render_row},
-    controls::{
-        choice, nested_rows, numeric_input, removable_chip, segmented, toggle_chip, toggle_group,
-    },
+    watching::{Detail, WatchRows},
+    Form, Row, Control,
+    controls::{numeric_input, removable_chip},
 };
 
 pub(super) const SPEED: &str = "倍速";
@@ -76,71 +74,50 @@ type MediaFlag = fn(&mut MediaPrefs) -> &mut bool;
 
 fn mini_player_controls<V: 'static>(
     media: &MediaPrefs,
-    palette: Palette,
     cx: &Context<V>,
     toggle: fn(&mut V, MediaFlag, &mut Window, &mut Context<V>),
-) -> Div {
-    let chip = |id: &'static str, label, selected, field: MediaFlag| {
-        toggle_chip(id, label, label, selected, palette)
-            .w(rems(8.))
-            .debug_selector(move || label.to_owned())
-            .on_click(cx.listener(move |view, _, window, cx| toggle(view, field, window, cx)))
-    };
-    toggle_group()
-        .child(chip("home-mini-player", HOME_MINI, media.home_mini_player, |m| {
-            &mut m.home_mini_player
-        }))
-        .child(chip("scroll-mini-player", SCROLL_MINI, media.scroll_mini_player, |m| {
-            &mut m.scroll_mini_player
-        }))
+) -> Form {
+    let mut form = Form::default();
+    let mut row = Row::new(
+        MINI_PLAYER,
+        Control::Checks(vec![
+            (HOME_MINI, media.home_mini_player),
+            (SCROLL_MINI, media.scroll_mini_player),
+        ]),
+    );
+    row.help = "返回首页时可在小窗继续播放视频或直播，关闭续播会停止当前小窗播放。滚动时，视频移出一半后悬浮，滚回视频时收起。";
+    form.bind(row, cx, move |view, i, window, cx| {
+        let field: MediaFlag = if i == 0 {
+            |m| &mut m.home_mini_player
+        } else {
+            |m| &mut m.scroll_mini_player
+        };
+        toggle(view, field, window, cx);
+    });
+    form
 }
 
-fn system_media_children(
-    enabled: bool,
-    controls: impl FnOnce() -> [SettingRow; 2],
-    cx: &App,
-) -> Option<Div> {
-    enabled.then(|| nested_rows(controls(), cx))
+const PRIVATE: &str = "隐藏封面与标题";
+const BUTTONS: &str = "媒体键「上一曲 / 下一曲」";
+fn system_media_children(options: SystemMedia) -> Option<[Row; 2]> {
+    if !options.enabled {
+        return None;
+    }
+    let mut privacy = Row::new(PRIVATE, Control::Toggle(options.hide_metadata));
+    privacy.nested = true;
+    let mut behavior = Row::new(
+        BUTTONS,
+        Control::Choice {
+            labels: vec!["切换选集".into(), "快进快退".into()],
+            selected: Some(usize::from(options.track_buttons == MediaTrackButtons::Seek)),
+        },
+    );
+    behavior.nested = true;
+    behavior.help = "没有播放队列时自动转为快进快退";
+    Some([privacy, behavior])
 }
 
 impl SettingsView {
-    fn playback_layout_row(&self, cx: &Context<Self>) -> Row {
-        let mut layouts = self.settings.media.layouts;
-        let controls = LAYOUT_FIELDS.map(|(id, label, field)| {
-            div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap_2()
-                .child(div().text_sm().child(label))
-                .child(
-                    choice(
-                        id,
-                        label,
-                        LAYOUTS.map(layout_choice),
-                        layout_choice(*field(&mut layouts)),
-                        move |view, layout, window, cx| {
-                            view.edit_settings(window, cx, |settings| {
-                                *field(&mut settings.media.layouts) = layout
-                            })
-                        },
-                        cx,
-                    )
-                    .dropdown(rems(5.5)),
-                )
-        });
-        (
-            Card::PlaybackBehavior,
-            LAYOUT_TITLE,
-            "下次打开播放页时生效",
-            action_flow()
-                .max_w_full()
-                .justify_end()
-                .children(controls)
-                .into_any_element(),
-        )
-    }
-
     pub(super) fn playback_rows(&self, rows: &mut WatchRows, palette: Palette, cx: &Context<Self>) {
         let store = cx.global::<LocalHistory>().store();
         let options = store
@@ -165,92 +142,98 @@ impl SettingsView {
             return;
         }
         let card = Card::PlaybackBehavior;
-        rows.add(self.playback_layout_row(cx), cx);
-        let mini_player_row = (
-            card,
-            MINI_PLAYER,
-            "返回首页时可在小窗继续播放视频或直播，关闭续播会停止当前小窗播放。滚动时，视频移出一半后悬浮，滚回视频时收起。",
-            mini_player_controls(&self.settings.media, palette, cx, |view, field, window, cx| {
-                view.edit_settings(window, cx, |settings| {
-                    let enabled = field(&mut settings.media);
-                    *enabled = !*enabled;
-                });
-            })
-            .into_any_element(),
-        );
+        let mut form = Form::default();
+        if rows.matches(card, LAYOUT_TITLE) {
+            let mut layouts = self.settings.media.layouts;
+            form.pickers(
+                LAYOUT_TITLE,
+                "下次打开播放页时生效",
+                LAYOUT_FIELDS.map(|(_, label, field)| (label, *field(&mut layouts))),
+                |_| {
+                    LAYOUTS
+                        .map(layout_choice)
+                        .map(|(layout, label)| (layout, label.to_owned()))
+                        .to_vec()
+                },
+                cx,
+                |view, i, layout, window, cx| {
+                    let field = LAYOUT_FIELDS[i].2;
+                    view.edit_settings(window, cx, |s| *field(&mut s.media.layouts) = layout);
+                },
+            );
+        }
         let playback_settings =
             store.and_then(|store| store.playback_settings().map_err(|error| error.to_string()));
-        let seek_row = match playback_settings {
-            Ok(settings) => self.seek_row(settings, cx),
-            Err(error) => (
-                Card::PlaybackBehavior,
-                "单次快进 / 快退",
-                "",
-                ui::notice(palette, "无法读取快进 / 快退设置", Some(&error)).into_any_element(),
-            ),
-        };
-        let options = match options {
-            Ok(options) => options,
-            Err(error) => {
-                rows.extend([mini_player_row, seek_row], cx);
-                rows.add(
+        if let Ok(options) = &options {
+            let autoplay = "进入详情页自动播放";
+            if rows.matches(card, autoplay) {
+                form.bind(
+                    crate::Row::new(autoplay, crate::Control::Toggle(options.autoplay)),
+                    cx,
+                    |view, i, _, cx| {
+                        view.edit_player_options(cx, |o| o.autoplay = i != 0);
+                    },
+                );
+            }
+            if rows.matches(card, "播完后")
+                && let Some(current) =
+                    END_BEHAVIORS.iter().copied().find(|(v, _)| *v == options.end_behavior)
+            {
+                form.picker("播完后", "", END_BEHAVIORS, current, cx, |view, value, _, cx| {
+                    view.edit_player_options(cx, |o| o.end_behavior = value);
+                });
+            }
+        }
+        if rows.matches(card, MINI_PLAYER) {
+            form.append(mini_player_controls(&self.settings.media, cx, |view, field, window, cx| {
+                view.edit_settings(window, cx, |s| {
+                    let value = field(&mut s.media);
+                    *value = !*value;
+                });
+            }));
+        }
+        rows.form(card, "playback-options", form);
+        if let Ok(options) = &options {
+            self.speed_rows(rows, options, cx);
+        }
+        let seek = "单次快进 / 快退";
+        if rows.matches(card, seek) {
+            match playback_settings {
+                Ok(settings) => {
+                    let mut form = Form::default();
+                    form.choice(
+                        seek,
+                        "双击画面两侧与快进、快退快捷键共用",
+                        [(5, "5 秒"), (10, "10 秒"), (15, "15 秒")],
+                        settings.seek_seconds,
+                        cx,
+                        |view, value, _, cx| view.save_seek_seconds(value, cx),
+                    );
+                    rows.form(card, "seek", form);
+                }
+                Err(error) => rows.add(
                     (
                         card,
-                        "播放器偏好",
+                        seek,
                         "",
-                        ui::notice(palette, "无法读取播放器偏好", Some(&error)).into_any_element(),
+                        ui::notice(palette, "无法读取快进 / 快退设置", Some(&error)).into_any_element(),
                     ),
                     cx,
-                );
-                rows.interaction_details(|| [self.volume_limit_row(cx), self.balance_row(cx)], cx);
-                return;
+                ),
             }
-        };
-        let flag = |label: &'static str, value, field: PlayerFlag| {
-            (
-                card,
-                label,
-                "",
-                settings_switch(label, label, value, cx)
-                    .on_change(cx.listener(move |view, &checked, _, cx| {
-                        view.edit_player_options(cx, |options| *field(options) = checked);
-                    }))
-                    .into_any_element(),
-            )
-        };
-        rows.add(flag("进入详情页自动播放", options.autoplay, |o| &mut o.autoplay), cx);
-        if let Some(current) = END_BEHAVIORS
-            .iter()
-            .copied()
-            .find(|(value, _)| *value == options.end_behavior)
-        {
+        }
+        if let Err(error) = &options {
             rows.add(
                 (
-                    Card::PlaybackBehavior,
-                    "播完后",
+                    card,
+                    "播放器偏好",
                     "",
-                    choice(
-                        "playback-end-behavior",
-                        "播完后",
-                        END_BEHAVIORS,
-                        current,
-                        |view, value, _, cx| {
-                            view.edit_player_options(cx, |options| options.end_behavior = value);
-                        },
-                        cx,
-                    )
-                    .into_any_element(),
+                    ui::notice(palette, "无法读取播放器偏好", Some(error)).into_any_element(),
                 ),
                 cx,
             );
         }
-        rows.add(mini_player_row, cx);
-        self.speed_rows(rows, &options, cx);
-        rows.add(seek_row, cx);
-        rows.interaction_details(
-            || self.interaction_rows(&options, palette, cx).into_iter().flatten(),
-            cx,
-        );
+        rows.interaction_details(|| self.interaction_rows(options.as_ref().ok(), cx), cx);
     }
 
     pub(super) fn interaction_settings(&self, palette: Palette, cx: &Context<Self>) -> Div {
@@ -258,85 +241,93 @@ impl SettingsView {
             .global::<LocalHistory>()
             .store()
             .and_then(|store| store.player_options().map_err(|e| e.to_string()));
-        let [fullscreen, controls] = match options {
-            Ok(options) => self.interaction_rows(&options, palette, cx),
-            Err(error) => [
-                vec![(
-                    Card::PlaybackBehavior,
-                    "播放器偏好",
-                    "",
-                    ui::notice(palette, "无法读取播放器偏好", Some(&error)).into_any_element(),
-                )],
-                vec![self.volume_limit_row(cx), self.balance_row(cx)],
-            ],
-        };
-        let group = |title, rows: Vec<Row>| {
-            ui::settings::section(title, None, rows.into_iter().map(|row| render_row(row, cx)), cx)
+        let [fullscreen, controls] = self.interaction_rows(options.as_ref().ok(), cx);
+        let narrow = self.narrow();
+        let top = match options {
+            Ok(_) => fullscreen.render("fullscreen", Some("全屏"), None, narrow),
+            Err(error) => ui::settings::section(
+                "全屏",
+                None,
+                [ui::notice(palette, "无法读取播放器偏好", Some(&error))],
+                cx,
+            ),
         };
         div()
             .flex()
             .flex_col()
             .gap(ui::settings::SECTION_GAP)
-            .child(group("全屏", fullscreen))
-            .child(group("控件与窗口", controls))
+            .child(top)
+            .child(controls.render("interaction", Some("控件与窗口"), None, narrow))
     }
 
-    fn balance_row(&self, cx: &Context<Self>) -> Row {
-        const LABEL: &str = "自动平衡视频音量";
-        (
-            Card::PlaybackBehavior,
-            LABEL,
-            "使用视频响度信息，减少切换时的音量落差",
-            self.settings_toggle(
-                "volume-balance",
-                LABEL,
-                self.settings.media.volume.balance,
-                |settings| &mut settings.media.volume.balance,
-                cx,
-            )
-            .into_any_element(),
-        )
-    }
-
-    fn interaction_rows(
-        &self,
-        options: &PlayerOptions,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> [Vec<Row>; 2] {
-        let card = Card::PlaybackBehavior;
-        let flag = |label: &'static str, value, field: PlayerFlag| {
-            (
-                card,
-                label,
-                "",
-                settings_switch(label, label, value, cx)
-                    .on_change(cx.listener(move |view, &checked, _, cx| {
-                        view.edit_player_options(cx, |options| *field(options) = checked);
-                    }))
-                    .into_any_element(),
-            )
+    fn interaction_rows(&self, options: Option<&PlayerOptions>, cx: &Context<Self>) -> [Form; 2] {
+        let mut fullscreen = Form::default();
+        let mut controls = Form::default();
+        let flag = |form: &mut Form, title, checked, field: PlayerFlag| {
+            form.bind(Row::new(title, Control::Toggle(checked)), cx, move |view, i, _, cx| {
+                view.edit_player_options(cx, |options| *field(options) = i != 0);
+            });
         };
-        let [buttons, progress] = self.control_rows(options, palette, cx);
-        let fullscreen = vec![
-            flag("开始播放时进入全屏", options.enter_fullscreen, |o| {
-                &mut o.enter_fullscreen
-            }),
-            flag("播放结束时退出全屏", options.exit_fullscreen, |o| {
-                &mut o.exit_fullscreen
-            }),
-            buttons,
-        ];
-        let controls = vec![
-            progress,
-            self.volume_limit_row(cx),
-            self.balance_row(cx),
+        if let Some(options) = options {
             flag(
+                &mut fullscreen,
+                "开始播放时进入全屏",
+                options.enter_fullscreen,
+                |o| &mut o.enter_fullscreen,
+            );
+            flag(&mut fullscreen, "播放结束时退出全屏", options.exit_fullscreen, |o| {
+                &mut o.exit_fullscreen
+            });
+            fullscreen.bind(
+                Row::new(
+                    "全屏附加按钮",
+                    Control::Checks(vec![
+                        ("互动", options.show_interactions),
+                        ("截图", options.show_screenshot),
+                    ]),
+                ),
+                cx,
+                |view, i, _, cx| {
+                    view.edit_player_options(cx, |o| {
+                        let show = if i == 0 {
+                            &mut o.show_interactions
+                        } else {
+                            &mut o.show_screenshot
+                        };
+                        *show = !*show;
+                    });
+                },
+            );
+            controls.choice(
+                "控件收起时的进度条",
+                "",
+                ui_core::playlist::PROGRESS_STYLES.iter().copied(),
+                options.progress_style,
+                cx,
+                |view, style, _, cx| {
+                    view.edit_player_options(cx, |o| o.progress_style = style);
+                },
+            );
+        }
+        let volume = self.settings.media.volume;
+        controls.step(
+            "最高音量",
+            volume.limit,
+            Volume::LIMIT_RANGE,
+            format!("{}%", volume.limit),
+            cx,
+            |view, next, window, cx| view.edit_settings(window, cx, |s| s.media.volume.limit = next),
+        );
+        controls.toggle("自动平衡视频音量", volume.balance, |s| &mut s.media.volume.balance, cx);
+        controls.help("使用视频响度信息，减少切换时的音量落差");
+        if let Some(options) = options {
+            flag(
+                &mut controls,
                 "最小化时暂停，恢复窗口后继续播放（仅音频除外）",
                 options.pause_hidden,
                 |o| &mut o.pause_hidden,
-            ),
-        ];
+            );
+        }
         [fullscreen, controls]
     }
 
@@ -347,204 +338,82 @@ impl SettingsView {
         cx: &Context<Self>,
     ) {
         const ENABLED: &str = "接入系统媒体控制";
-        const PRIVATE: &str = "隐藏封面与标题";
         const DISCONNECT: &str = "音频设备断开时自动暂停";
-        const BUTTONS: &str = "媒体键「上一曲 / 下一曲」";
         let card = Card::SystemMedia;
-        rows.add(
-            (
-                card,
-                DISCONNECT,
-                if cfg!(target_os = "linux") {
-                    "当前仅在 macOS 和 Windows 上支持断开检测"
-                } else {
-                    ""
-                },
-                self.settings_toggle(
-                    "audio-disconnect-pause",
-                    DISCONNECT,
-                    options.pause_on_disconnect,
-                    |settings| &mut settings.media.system_media.pause_on_disconnect,
-                    cx,
-                )
-                .disabled(cfg!(target_os = "linux"))
-                .into_any_element(),
-            ),
-            cx,
-        );
-        if ![ENABLED, PRIVATE, BUTTONS]
+        let mut form = crate::Form::default();
+        if rows.matches(card, DISCONNECT) {
+            let mut row =
+                crate::Row::new(DISCONNECT, crate::Control::Toggle(options.pause_on_disconnect));
+            if cfg!(target_os = "linux") {
+                row.enabled = false;
+                row.help = "当前仅在 macOS 和 Windows 上支持断开检测";
+            }
+            form.bind(row, cx, |view, i, window, cx| {
+                view.edit_settings(window, cx, |s| s.media.system_media.pause_on_disconnect = i != 0)
+            });
+        }
+        let show = [ENABLED, PRIVATE, BUTTONS]
             .iter()
-            .any(|title| rows.matches(card, title))
-        {
-            return;
+            .any(|title| rows.matches(card, title));
+        if show {
+            form.toggle(ENABLED, options.enabled, |s| &mut s.media.system_media.enabled, cx);
+            form.help("在控制中心与锁屏显示播放状态，支持键盘媒体键及耳机按键控制");
         }
-        let header = render_row(
-            (
-                card,
-                ENABLED,
-                "在控制中心与锁屏显示播放状态，支持键盘媒体键及耳机按键控制",
-                self.settings_toggle(
-                    "system-media-enabled",
-                    ENABLED,
-                    options.enabled,
-                    |settings| &mut settings.media.system_media.enabled,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            cx,
-        );
-        rows.push(card, header);
-        let controls = || {
-            let privacy = self.settings_toggle(
-                "system-media-privacy",
-                PRIVATE,
-                options.hide_metadata,
-                |settings| &mut settings.media.system_media.hide_metadata,
-                cx,
-            );
-            let behavior = segmented(
-                "system-media-track-buttons",
-                [
-                    (MediaTrackButtons::Episodes, "切换选集"),
-                    (MediaTrackButtons::Seek, "快进快退"),
-                ],
-                options.track_buttons,
-                |view, value, window, cx| {
-                    view.edit_settings(window, cx, |settings| {
-                        settings.media.system_media.track_buttons = value
-                    });
-                },
-                cx,
-            );
-            [
-                SettingRow::new(PRIVATE, privacy),
-                SettingRow::new(BUTTONS, behavior).help("没有播放队列时自动转为快进快退"),
-            ]
-        };
-        if let Some(children) = system_media_children(options.enabled, controls, cx) {
-            rows.push(card, children.id("system-media-children"));
+        if show && let Some([privacy, buttons]) = system_media_children(options) {
+            form.bind(privacy, cx, |view, i, window, cx| {
+                view.edit_settings(window, cx, |s| s.media.system_media.hide_metadata = i != 0)
+            });
+            form.bind(buttons, cx, |view, i, window, cx| {
+                view.edit_settings(window, cx, |s| {
+                    s.media.system_media.track_buttons = if i == 0 {
+                        MediaTrackButtons::Episodes
+                    } else {
+                        MediaTrackButtons::Seek
+                    }
+                })
+            });
         }
-    }
-
-    fn seek_row(&self, settings: PlaybackSettings, cx: &Context<Self>) -> Row {
-        (
-            Card::PlaybackBehavior,
-            "单次快进 / 快退",
-            "双击画面两侧与快进、快退快捷键共用",
-            segmented(
-                "seek-seconds",
-                [(5, "5 秒"), (10, "10 秒"), (15, "15 秒")],
-                settings.seek_seconds,
-                |view, seek_seconds, _, cx| view.save_seek_seconds(seek_seconds, cx),
-                cx,
-            )
-            .into_any_element(),
-        )
-    }
-
-    fn control_rows(&self, options: &PlayerOptions, palette: Palette, cx: &Context<Self>) -> [Row; 2] {
-        let buttons: [(_, _, _, _, PlayerFlag); 2] = [
-            (
-                "fullscreen-interactions",
-                "互动",
-                "全屏显示互动按钮",
-                options.show_interactions,
-                |o| &mut o.show_interactions,
-            ),
-            (
-                "fullscreen-screenshot",
-                "截图",
-                "全屏显示截图按钮",
-                options.show_screenshot,
-                |o| &mut o.show_screenshot,
-            ),
-        ];
-        [
-            (
-                Card::PlaybackBehavior,
-                "全屏附加按钮",
-                "",
-                toggle_group()
-                    .gap_2()
-                    .children(buttons.map(|(id, label, name, selected, field)| {
-                        toggle_chip(id, label, name, selected, palette).w(rems(5.)).on_click(
-                            cx.listener(move |view, _, _, cx| {
-                                view.edit_player_options(cx, |options| {
-                                    let enabled = field(options);
-                                    *enabled = !*enabled;
-                                });
-                            }),
-                        )
-                    }))
-                    .into_any_element(),
-            ),
-            (
-                Card::PlaybackBehavior,
-                "控件收起时的进度条",
-                "",
-                segmented(
-                    "player-progress-style",
-                    ui_core::playlist::PROGRESS_STYLES,
-                    options.progress_style,
-                    |view, style, _, cx| {
-                        view.edit_player_options(cx, |o| o.progress_style = style);
-                    },
-                    cx,
-                )
-                .into_any_element(),
-            ),
-        ]
+        rows.form(card, "system-media", form);
     }
 
     fn speed_rows(&self, rows: &mut WatchRows, options: &PlayerOptions, cx: &Context<Self>) {
         let card = Card::PlaybackBehavior;
-        let rate_width = rems(9.);
+        if !rows.matches(card, SPEED) {
+            return;
+        }
         let hold_label = |hold| match hold {
             HoldRate::Double => "当前倍速翻倍".into(),
             HoldRate::Fixed(rate) => rate_label(rate),
         };
-        let default = choice(
-            "default-player-rate",
+        let mut form = crate::Form::default();
+        form.picker(
             "默认倍速",
-            options.rates.iter().map(|&rate| (rate, rate_label(rate))),
+            "",
+            options.rates.iter().map(|&r| (r, rate_label(r))),
             (options.video.rate, rate_label(options.video.rate)),
-            |view, rate, _, cx| {
-                view.edit_player_options(cx, |o| o.video.rate = rate);
-            },
             cx,
-        )
-        .dropdown(rate_width);
-        let hold = choice(
-            "player-hold-rate",
+            |view, value, _, cx| {
+                view.edit_player_options(cx, |o| o.video.rate = value);
+            },
+        );
+        form.picker(
             "长按倍速",
+            "",
             std::iter::once(HoldRate::Double)
                 .chain(options.rates.iter().copied().map(HoldRate::Fixed))
-                .map(|value| (value, hold_label(value))),
+                .map(|v| (v, hold_label(v))),
             (options.hold_rate, hold_label(options.hold_rate)),
+            cx,
             |view, value, _, cx| {
                 view.edit_player_options(cx, |o| o.hold_rate = value);
             },
-            cx,
-        )
-        .dropdown(rate_width);
+        );
         let direct = !rows.query.is_empty()
             && (CUSTOM_RATE_TITLE.contains(rows.query) || "恢复默认倍速列表".contains(rows.query));
-        let controls = action_flow()
-            .max_w_full()
-            .justify_end()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_sm()
-                    .child("默认")
-                    .child(default),
-            )
-            .child(div().flex().items_center().gap_2().text_sm().child("长按").child(hold))
-            .when(!direct, |controls| controls.child(rows.toggle(Detail::Rates, cx)));
-        rows.add((card, SPEED, "", controls.into_any_element()), cx);
+        if !direct {
+            rows.disclosure(&mut form, Detail::Rates, cx);
+        }
+        rows.form(card, "rates", form);
         if rows.matches(card, SPEED) && (direct || rows.expanded(Detail::Rates, cx)) {
             let (add, list) = self.custom_rates(options, cx);
             rows.push(
@@ -704,68 +573,57 @@ mod tests {
 }
 
 #[cfg(all(test, debug_assertions))]
-mod interaction_tests {
+pub(crate) mod interaction_tests {
     use super::*;
-    use gpui_kit::{Modifiers, TestAppContext, TestDispatcher, component::Root, px};
+    use gpui_kit::{Modifiers, TestAppContext, component::Root, px};
+
+    #[test]
+    fn media_children_are_indented_and_collapse_with_the_parent() {
+        let mut options = MediaPrefs::default().system_media;
+        options.enabled = true;
+        let rows = system_media_children(options).unwrap();
+        assert!(rows.iter().all(|row| row.nested));
+        assert_eq!(rows.map(|row| row.title), [PRIVATE, BUTTONS]);
+        options.enabled = false;
+        assert!(system_media_children(options).is_none());
+    }
 
     #[derive(Default)]
     struct Controls(MediaPrefs);
 
     impl Render for Controls {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let chips = mini_player_controls(
-                &self.0,
-                Palette::for_theme(&Default::default(), window),
-                cx,
-                |view, field, _, cx| {
-                    let value = field(&mut view.0);
-                    *value = !*value;
-                    cx.notify();
-                },
-            );
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let chips = mini_player_controls(&self.0, cx, |view, field, _, cx| {
+                let value = field(&mut view.0);
+                *value = !*value;
+                cx.notify();
+            });
             div()
                 .w(px(600.))
-                .child(chips)
-                .child(SettingRow::new("父项", div()).render(cx))
-                .children(system_media_children(
-                    self.0.system_media.enabled,
-                    || [SettingRow::new("封面", div()), SettingRow::new("媒体键", div())],
-                    cx,
-                ))
+                .child(chips.render("mini", None, None, false).debug_selector(|| "mini".into()))
         }
     }
 
-    #[test]
-    fn mini_player_triggers_are_independent_and_media_children_collapse() {
-        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
-        app.update(gpui_kit::init);
+    pub(crate) fn mini_player_triggers_are_independent(
+        app: &mut TestAppContext,
+    ) -> Result<(), &'static str> {
         let controls = app.update(|cx| cx.new(|_| Controls::default()));
         let (_, cx) = app.add_window_view(|window, cx| Root::new(controls.clone(), window, cx));
         cx.run_until_parked();
         let state = |view: &Controls| (view.0.home_mini_player, view.0.scroll_mini_player);
         let (home, scroll) = cx.read(|cx| state(controls.read(cx)));
-        for (title, expected) in [
-            (HOME_MINI, (!home, scroll)),
-            (SCROLL_MINI, (!home, !scroll)),
-            (HOME_MINI, (home, !scroll)),
-            (SCROLL_MINI, (home, scroll)),
+        for (x, expected) in [
+            (490., (!home, scroll)),
+            (550., (!home, !scroll)),
+            (490., (home, !scroll)),
+            (550., (home, scroll)),
         ] {
-            let point = cx.debug_bounds(title).unwrap().center();
+            let mut point = cx.debug_bounds("mini").ok_or("mini")?.center();
+            point.x = px(x);
             cx.simulate_click(point, Modifiers::default());
             cx.run_until_parked();
-            assert_eq!(cx.read(|cx| state(controls.read(cx))), expected);
+            assert_eq!(cx.read(|cx| state(controls.read(cx))), expected, "x={x}");
         }
-        let parent = cx.debug_bounds("父项").unwrap();
-        for title in ["封面", "媒体键"] {
-            assert!(cx.debug_bounds(title).unwrap().origin.x > parent.origin.x);
-        }
-        controls.update(cx, |view, cx| {
-            view.0.system_media.enabled = false;
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("父项").is_some());
-        assert!(cx.debug_bounds("封面").is_none());
-        assert!(cx.debug_bounds("媒体键").is_none());
+        Ok(())
     }
 }
