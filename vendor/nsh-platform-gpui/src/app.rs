@@ -447,6 +447,11 @@ impl AppView {
     #[expect(missing_docs)]
     pub fn fit_content_height(mut self, window: &Window) -> Self {
         self.fit_height = true;
+        self.hosted(window)
+    }
+
+    #[expect(missing_docs)]
+    pub fn hosted(mut self, window: &Window) -> Self {
         self.focus = self.focus.clone().tab_stop(false);
         let options = self.options.get_mut();
         options.context = options
@@ -488,6 +493,17 @@ impl AppView {
     pub fn send_host_event(&self, name: &str, value: nsh_core::JsonValue) -> Result<(), String> {
         self.host().send(name, value)?;
         self.surface.schedule_pump();
+        Ok(())
+    }
+
+    #[expect(missing_docs)]
+    pub fn send_host_event_now(
+        &self,
+        name: &str,
+        value: nsh_core::JsonValue,
+    ) -> Result<(), String> {
+        self.host().send(name, value)?;
+        self.surface.pump();
         Ok(())
     }
 
@@ -875,7 +891,7 @@ impl AppView {
 
     fn tab(&self, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.tabbed.set(true);
-        if self.fit_height
+        if self.surface.is_hosted()
             && !self.focus.is_focused(window)
             && crate::native::focused_component(&self.surface)
                 .is_some_and(|id| !crate::native::focusable(&self.surface, id))
@@ -1074,6 +1090,7 @@ impl Render for AppView {
         }
         let surface = SurfaceElement {
             surface: self.surface.clone(),
+            fit_height: self.fit_height,
             focus: self.focus.clone(),
             view: cx.entity().downgrade(),
         };

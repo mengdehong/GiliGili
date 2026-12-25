@@ -52,8 +52,8 @@ fn gesture_phase(phase: TouchPhase) -> GesturePhase {
 /// content that cannot take the focus leaves it where the host put it (an
 /// editor next to an embedded surface keeps its caret, #1926); with nothing
 /// focused, or on a focusable view, the surface takes it.
-fn takes_focus(focused: bool, other: bool, focusable: impl FnOnce() -> bool) -> bool {
-    !focused && (!other || focusable())
+fn takes_focus(focused: bool, require_target: bool, focusable: impl FnOnce() -> bool) -> bool {
+    !focused && (!require_target || focusable())
 }
 
 /// Whether `position` (window coordinates) is the surface's: on its hitbox,
@@ -195,7 +195,8 @@ pub(crate) fn install<V: gpui::EntityInputHandler>(
             return;
         }
         let (x, y) = root_point(&s, e.position);
-        if takes_focus(f.is_focused(window), window.focused(cx).is_some(), || {
+        let require_target = s.is_hosted() || window.focused(cx).is_some();
+        if takes_focus(f.is_focused(window), require_target, || {
             crate::input::focusable_at(&s, x, y)
         }) {
             window.focus(&f, cx);

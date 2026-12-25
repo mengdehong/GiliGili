@@ -278,7 +278,7 @@ pub(crate) fn part(s: &ViewState) -> Part {
     let a = &s.props.accessibility;
     // `visibility: hidden` takes the subtree out, as a browser does: what
     // is not drawn is not read either, nor part of a name.
-    if s.concealed || s.style.hidden || a.hidden {
+    if s.projected || s.concealed || s.style.hidden || a.hidden {
         return Part::Hidden;
     }
     match role_for(a, s.kind, is_pressable(s.events)) {

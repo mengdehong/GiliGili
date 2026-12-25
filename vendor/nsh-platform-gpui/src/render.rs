@@ -812,6 +812,7 @@ pub(crate) fn draw_children(
 /// surface's view tree.
 pub(crate) struct SurfaceElement {
     pub(crate) surface: Rc<Surface>,
+    pub(crate) fit_height: bool,
     pub(crate) focus: gpui::FocusHandle,
     pub(crate) view: gpui::WeakEntity<crate::app::AppView>,
 }
@@ -838,7 +839,7 @@ impl Element for SurfaceElement {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = gpui::Style::default();
         style.size.width = gpui::relative(1.0).into();
-        if self.surface.host_font.borrow().is_some() {
+        if self.fit_height {
             let surface = self.surface.clone();
             style.flex_shrink = 0.;
             if let Some(width) = surface.measure_width.get() {
@@ -888,6 +889,9 @@ impl Element for SurfaceElement {
             f32::from(bounds.size.height),
             window.scale_factor(),
         );
+        if !self.fit_height && surface.is_hosted() {
+            surface.prepare_hosted();
+        }
         crate::system::window_prepaint(surface, window, cx);
         let start = std::time::Instant::now();
         if surface.wants_frames() {

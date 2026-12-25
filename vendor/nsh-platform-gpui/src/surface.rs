@@ -477,7 +477,7 @@ impl Surface {
     /// Starts `config`'s app, replacing what ran.
     pub(crate) fn start(self: &Rc<Self>, config: EngineConfig) {
         self.stop();
-        if self.host_font.borrow().is_some() && matches!(config.app, nsh_engine::App::Rust(_)) {
+        if self.is_hosted() && matches!(config.app, nsh_engine::App::Rust(_)) {
             self.launch.replace(Some(config));
             return;
         }
@@ -654,7 +654,7 @@ impl Surface {
         });
     }
 
-    fn pump(self: &Rc<Self>) {
+    pub(crate) fn pump(self: &Rc<Self>) {
         self.scheduled.set(false);
         let due = self
             .embedded
@@ -684,13 +684,21 @@ impl Surface {
             .get()
             .map_or(1., |height| height.0.max(1.));
         self.resized(width, height, scale);
+        self.prepare_hosted();
+        self.content_height.get().map_or(height, |value| value.0)
+    }
+
+    pub(crate) fn is_hosted(&self) -> bool {
+        self.host_font.borrow().is_some()
+    }
+
+    pub(crate) fn prepare_hosted(self: &Rc<Self>) {
         if let Some(config) = self.launch.take() {
             self.start_engine(config);
             self.pump();
         } else if self.scheduled.get() {
             self.pump();
         }
-        self.content_height.get().map_or(height, |value| value.0)
     }
 
     /// Sends an event to JS.
