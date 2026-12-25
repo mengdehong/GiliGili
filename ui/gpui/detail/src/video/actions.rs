@@ -26,7 +26,7 @@ use ui_core::accounts::VideoIdentity;
 use ui_core::snapshot::Load;
 use ui_core::accounts::AccountChanges;
 
-use super::{ActionSite, DetailView, Panel, PanelOrigin};
+use super::{ActionSite, ActiveLoad, DetailView, Panel, PanelOrigin};
 pub(super) use reactions::Reaction;
 use reactions::{ReactionEffect, ReactionState, TripleFeedback};
 
@@ -36,7 +36,7 @@ enum Viewer {
     Guest,
     Signed {
         mid: NonZeroU64,
-        state: Load<Relation>,
+        state: ActiveLoad<Relation>,
     },
     Failed(RequestError),
 }
@@ -46,7 +46,6 @@ pub(super) struct ActionState {
     viewer: Viewer,
     account_revision: u64,
     owner_follow: OwnerFollow,
-    relation_request: Option<Task<()>>,
     change_request: Option<PendingChange>,
     reactions: ReactionState,
 }
@@ -293,7 +292,7 @@ impl DetailView {
         self.refresh_season_follow(false, cx);
         if self.tools.actions.account_revision != AccountChanges::revision(cx, Purpose::Main) {
             self.cancel_triple_hold(cx);
-            if matches!(self.tools.panel, Some(Panel::Folders(_) | Panel::Coins(_)))
+            if matches!(self.tools.panel(), Some(Panel::Folders(_) | Panel::Coins(_)))
                 && self.video_panel_has_focus(window, cx)
             {
                 self.dismiss_video_panel(window, cx);
@@ -309,14 +308,13 @@ impl DetailView {
         let revision = AccountChanges::revision(cx, Purpose::Main);
         if self.tools.actions.account_revision != revision {
             self.tools.actions.account_revision = revision;
-            self.tools.actions.relation_request = None;
             self.tools.actions.viewer = Viewer::Guest;
             self.tools.actions.owner_follow.account_changed();
             self.tools.actions.reactions = ReactionState::default();
             if let Some(change) = &mut self.tools.actions.change_request {
                 change.reaction = None;
             }
-            if matches!(self.tools.panel, Some(Panel::Folders(_) | Panel::Coins(_))) {
+            if matches!(self.tools.panel(), Some(Panel::Folders(_) | Panel::Coins(_))) {
                 self.tools.close_panel();
             }
             cx.notify();
@@ -324,7 +322,6 @@ impl DetailView {
         if self.video_target().is_none() || self.tools.actions.change_request.is_some() {
             return;
         }
-        self.tools.actions.relation_request = None;
         match VideoIdentity::selected(&self.api) {
             Ok(Some(identity)) => self.load_video_relation(identity, cx),
             Ok(None) => self.tools.actions.viewer = Viewer::Guest,
@@ -334,7 +331,7 @@ impl DetailView {
     }
 
     pub(super) fn refresh_coin_relation(&mut self, identity: VideoIdentity, cx: &mut Context<Self>) {
-        if !matches!(self.tools.actions.viewer, Viewer::Signed { mid, state: Load::Loading } if mid == identity.mid())
+        if !matches!(self.tools.actions.viewer, Viewer::Signed { mid, state: ActiveLoad::Loading { .. } } if mid == identity.mid())
         {
             self.load_video_relation(identity, cx);
         }
@@ -345,12 +342,11 @@ impl DetailView {
             return;
         };
         let mid = identity.mid();
-        self.tools.actions.viewer = Viewer::Signed { mid, state: Load::Loading };
         let api = self.api.clone();
         let episode = self.bangumi_episode();
         let collection = self.collection_id();
         self.load_owner_following(mid, cx);
-        self.tools.actions.relation_request = Some(cx.spawn(async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn_read(Priority::Interactive, async move {
@@ -368,18 +364,22 @@ impl DetailView {
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                view.tools.actions.relation_request = None;
                 view.tools.actions.viewer = Viewer::Signed { mid, state: result.into() };
                 cx.notify();
             });
-        }));
+        });
+        self.tools.actions.viewer = Viewer::Signed { mid, state: ActiveLoad::Loading { _task: task } };
         cx.notify();
     }
 
     pub(super) fn relation(&self) -> Option<Relation> {
-        match self.tools.actions.viewer {
-            Viewer::Signed { state: Load::Ready(relation), .. } => Some(relation),
-            _ => None,
+        match &self.tools.actions.viewer {
+            Viewer::Signed { state: ActiveLoad::Ready(relation), .. } => Some(*relation),
+            Viewer::Guest
+            | Viewer::Failed(_)
+            | Viewer::Signed { state: ActiveLoad::Loading { .. } | ActiveLoad::Failed(_), .. } => {
+                None
+            }
         }
     }
 
@@ -483,16 +483,18 @@ impl DetailView {
             return self.show_video_error("主账号已切换，请重新选择。", cx);
         }
         let previous = match &self.tools.actions.viewer {
-            Viewer::Signed { mid: loaded, state: Load::Ready(relation) } if *loaded == mid => {
+            Viewer::Signed { mid: loaded, state: ActiveLoad::Ready(relation) } if *loaded == mid => {
                 Some(*relation)
             }
-            _ => None,
+            Viewer::Guest
+            | Viewer::Failed(_)
+            | Viewer::Signed { .. } => None,
         };
         let season_change = matches!(change, Change::SeasonSubscription(_));
         if (previous.is_none() && change.needs_relation())
             || (season_change && previous.and_then(|relation| relation.season_favored).is_none())
         {
-            if !matches!(self.tools.actions.viewer, Viewer::Signed { mid: loaded, state: Load::Loading } if loaded == mid)
+            if !matches!(self.tools.actions.viewer, Viewer::Signed { mid: loaded, state: ActiveLoad::Loading { .. } } if loaded == mid)
             {
                 self.load_video_relation(identity, cx);
             }
@@ -570,7 +572,7 @@ impl DetailView {
                             }
                             if same_account {
                                 view.tools.actions.viewer =
-                                    Viewer::Signed { mid, state: Load::Ready(after) };
+                                    Viewer::Signed { mid, state: ActiveLoad::Ready(after) };
                             }
                         }
                         if receipt.relation.is_none() || !same_account {

@@ -39,6 +39,14 @@ struct D3d11Fbo {
     texture: *mut c_void,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RedrawState {
+    #[default]
+    Clean,
+    Dirty,
+    Backpressure,
+}
+
 pub(super) struct D3d11Renderer<'mpv> {
     render: RenderContext<'mpv>,
     device: ID3D11Device,
@@ -46,7 +54,7 @@ pub(super) struct D3d11Renderer<'mpv> {
     output: Output,
     layout: Option<([u32; 2], i64, bool)>,
     pub(super) max_size: u32,
-    redraw: bool,
+    redraw: RedrawState,
 }
 
 enum Output {
@@ -109,7 +117,7 @@ impl<'mpv> D3d11Renderer<'mpv> {
             output,
             layout: None,
             max_size,
-            redraw: false,
+            redraw: RedrawState::Clean,
         })
     }
 
@@ -126,7 +134,7 @@ impl<'mpv> D3d11Renderer<'mpv> {
     }
 
     pub(super) fn needs_retry(&self) -> bool {
-        self.redraw
+        self.redraw == RedrawState::Backpressure
     }
 
     pub(super) fn import_failed(&self) -> bool {
@@ -134,7 +142,10 @@ impl<'mpv> D3d11Renderer<'mpv> {
     }
 
     pub(super) fn redraw(&mut self) {
-        self.redraw = true;
+        self.redraw = match self.redraw {
+            RedrawState::Clean | RedrawState::Dirty => RedrawState::Dirty,
+            RedrawState::Backpressure => RedrawState::Backpressure,
+        };
     }
 
     pub(super) fn context_mut(&mut self) -> &mut RenderContext<'mpv> {
@@ -162,10 +173,13 @@ impl<'mpv> D3d11Renderer<'mpv> {
         {
             eprintln!("视频共享失败（{reason}），已切换到 D3D11 像素输出");
             self.output = Output::Pixels(None);
-            self.redraw = true;
+            self.redraw = RedrawState::Dirty;
         }
         let has_frame = self.render.has_frame();
-        if !has_frame && !self.redraw && self.layout.is_none_or(|previous| previous == layout) {
+        if !has_frame
+            && self.redraw == RedrawState::Clean
+            && self.layout.is_none_or(|previous| previous == layout)
+        {
             return Ok(None);
         }
 
@@ -195,7 +209,7 @@ impl<'mpv> D3d11Renderer<'mpv> {
                     if has_frame {
                         draw(&self.render, None)?;
                     }
-                    self.redraw = true;
+                    self.redraw = RedrawState::Backpressure;
                     return Ok(None);
                 }
                 Err(error) => Err(error),
@@ -203,16 +217,17 @@ impl<'mpv> D3d11Renderer<'mpv> {
             match frame {
                 Ok(frame) => {
                     self.layout = Some(layout);
-                    self.redraw = false;
+                    self.redraw = RedrawState::Clean;
                     return Ok(Some(frame));
                 }
                 Err(error) => {
                     eprintln!("视频共享失败（{error}），已切换到 D3D11 像素输出");
                     self.output = Output::Pixels(None);
                     if pq {
-                        self.redraw = true;
+                        self.redraw = RedrawState::Backpressure;
                         return Ok(None);
                     }
+                    self.redraw = RedrawState::Dirty;
                 }
             }
         }
@@ -232,7 +247,7 @@ impl<'mpv> D3d11Renderer<'mpv> {
         draw(&self.render, Some(&pixels.texture))?;
         let image = read_pixels(&self.context, &pixels.texture, &pixels.staging, size, false)?;
         self.layout = Some(layout);
-        self.redraw = false;
+        self.redraw = RedrawState::Clean;
         Ok(Some(Frame::Pixels(image)))
     }
 

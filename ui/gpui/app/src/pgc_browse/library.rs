@@ -132,34 +132,54 @@ impl Default for PgcLibrary {
 
 #[derive(Default)]
 struct FollowList {
-    snapshot: Option<FollowSnapshot>,
+    load: FollowLoad,
     cover_revision: u64,
-    cache_revision: Option<u64>,
-    fetch: Option<FollowFetch>,
-    loaded_at: Option<Instant>,
-    revalidate: bool,
-    error: Option<RequestError>,
     writes: BTreeMap<NonZeroU64, FollowWrite>,
     notice: Option<String>,
-    unapplied: Vec<FollowChange>,
 }
 
-enum FollowSnapshot {
-    PendingHistory(FollowLibrary),
-    HistoryReady(FollowLibrary),
+enum StagedRefresh {
+    LoadingHistory { _fetch: FollowFetch },
+    NeedsRevalidate,
+    HistoryFailed,
 }
 
-impl FollowSnapshot {
-    fn library(&self) -> &FollowLibrary {
-        match self {
-            Self::PendingHistory(library) | Self::HistoryReady(library) => library,
-        }
-    }
+#[derive(Default)]
+enum ReadyRefresh {
+    #[default]
+    Idle,
+    NeedsRevalidate,
+    Fetching { _fetch: FollowFetch },
+}
 
-    fn library_mut(&mut self) -> &mut FollowLibrary {
-        match self {
-            Self::PendingHistory(library) | Self::HistoryReady(library) => library,
-        }
+enum FollowLoad {
+    Empty {
+        unapplied: Vec<FollowChange>,
+    },
+    Failed {
+        error: RequestError,
+        unapplied: Vec<FollowChange>,
+    },
+    LoadingList {
+        _fetch: FollowFetch,
+        unapplied: Vec<FollowChange>,
+    },
+    Staged {
+        library: FollowLibrary,
+        refresh: StagedRefresh,
+        unapplied: Vec<FollowChange>,
+    },
+    Ready {
+        library: FollowLibrary,
+        cache_revision: Option<u64>,
+        loaded_at: Option<Instant>,
+        refresh: ReadyRefresh,
+    },
+}
+
+impl Default for FollowLoad {
+    fn default() -> Self {
+        Self::Empty { unapplied: Vec::new() }
     }
 }
 
@@ -171,16 +191,179 @@ enum ContinueWatching<'a> {
 
 impl FollowList {
     fn library(&self) -> Option<&FollowLibrary> {
-        self.snapshot.as_ref().map(FollowSnapshot::library)
+        match &self.load {
+            FollowLoad::Empty { .. }
+            | FollowLoad::Failed { .. }
+            | FollowLoad::LoadingList { .. } => None,
+            FollowLoad::Staged { library, .. } | FollowLoad::Ready { library, .. } => Some(library),
+        }
+    }
+
+    fn library_mut(&mut self) -> Option<&mut FollowLibrary> {
+        match &mut self.load {
+            FollowLoad::Empty { .. }
+            | FollowLoad::Failed { .. }
+            | FollowLoad::LoadingList { .. } => None,
+            FollowLoad::Staged { library, .. } | FollowLoad::Ready { library, .. } => Some(library),
+        }
+    }
+
+    fn is_fetching(&self) -> bool {
+        match &self.load {
+            FollowLoad::LoadingList { .. }
+            | FollowLoad::Staged { refresh: StagedRefresh::LoadingHistory { .. }, .. }
+            | FollowLoad::Ready { refresh: ReadyRefresh::Fetching { .. }, .. } => true,
+            FollowLoad::Empty { .. }
+            | FollowLoad::Failed { .. }
+            | FollowLoad::Staged {
+                refresh: StagedRefresh::NeedsRevalidate | StagedRefresh::HistoryFailed,
+                ..
+            }
+            | FollowLoad::Ready {
+                refresh: ReadyRefresh::Idle | ReadyRefresh::NeedsRevalidate,
+                ..
+            } => false,
+        }
+    }
+
+    fn needs_revalidate(&self) -> bool {
+        match &self.load {
+            FollowLoad::Staged { refresh: StagedRefresh::NeedsRevalidate, .. }
+            | FollowLoad::Ready { refresh: ReadyRefresh::NeedsRevalidate, .. } => true,
+            FollowLoad::Empty { .. }
+            | FollowLoad::Failed { .. }
+            | FollowLoad::LoadingList { .. }
+            | FollowLoad::Staged {
+                refresh: StagedRefresh::LoadingHistory { .. } | StagedRefresh::HistoryFailed,
+                ..
+            }
+            | FollowLoad::Ready {
+                refresh: ReadyRefresh::Idle | ReadyRefresh::Fetching { .. },
+                ..
+            } => false,
+        }
+    }
+
+    fn mark_revalidate(&mut self) {
+        match &mut self.load {
+            FollowLoad::Staged { refresh, .. } => {
+                if !matches!(refresh, StagedRefresh::LoadingHistory { .. }) {
+                    *refresh = StagedRefresh::NeedsRevalidate;
+                }
+            }
+            FollowLoad::Ready { refresh, .. } => {
+                if !matches!(refresh, ReadyRefresh::Fetching { .. }) {
+                    *refresh = ReadyRefresh::NeedsRevalidate;
+                }
+            }
+            FollowLoad::Empty { .. }
+            | FollowLoad::Failed { .. }
+            | FollowLoad::LoadingList { .. } => {}
+        }
+    }
+
+    fn cancel_fetch(&mut self, mark_revalidate: bool) {
+        self.load = match std::mem::take(&mut self.load) {
+            FollowLoad::LoadingList { unapplied, .. } => FollowLoad::Empty { unapplied },
+            FollowLoad::Staged { library, refresh, unapplied } => {
+                let refresh = match refresh {
+                    StagedRefresh::LoadingHistory { .. } => StagedRefresh::NeedsRevalidate,
+                    StagedRefresh::NeedsRevalidate => StagedRefresh::NeedsRevalidate,
+                    StagedRefresh::HistoryFailed => {
+                        if mark_revalidate {
+                            StagedRefresh::NeedsRevalidate
+                        } else {
+                            StagedRefresh::HistoryFailed
+                        }
+                    }
+                };
+                FollowLoad::Staged { library, refresh, unapplied }
+            }
+            FollowLoad::Ready { library, cache_revision, loaded_at, refresh } => {
+                let refresh = match refresh {
+                    ReadyRefresh::Fetching { .. } => {
+                        if mark_revalidate {
+                            ReadyRefresh::NeedsRevalidate
+                        } else {
+                            ReadyRefresh::Idle
+                        }
+                    }
+                    ReadyRefresh::NeedsRevalidate => ReadyRefresh::NeedsRevalidate,
+                    ReadyRefresh::Idle => {
+                        if mark_revalidate {
+                            ReadyRefresh::NeedsRevalidate
+                        } else {
+                            ReadyRefresh::Idle
+                        }
+                    }
+                };
+                FollowLoad::Ready { library, cache_revision, loaded_at, refresh }
+            }
+            other @ (FollowLoad::Empty { .. } | FollowLoad::Failed { .. }) => other,
+        };
+    }
+
+    fn start_fetch(&mut self, fetch: FollowFetch) {
+        self.load = match std::mem::take(&mut self.load) {
+            FollowLoad::Empty { unapplied }
+            | FollowLoad::Failed { unapplied, .. }
+            | FollowLoad::LoadingList { unapplied, .. } => {
+                FollowLoad::LoadingList { _fetch: fetch, unapplied }
+            }
+            FollowLoad::Staged { library, unapplied, .. } => FollowLoad::Staged {
+                library,
+                refresh: StagedRefresh::LoadingHistory { _fetch: fetch },
+                unapplied,
+            },
+            FollowLoad::Ready { library, cache_revision, loaded_at, .. } => FollowLoad::Ready {
+                library,
+                cache_revision,
+                loaded_at,
+                refresh: ReadyRefresh::Fetching { _fetch: fetch },
+            },
+        };
+    }
+
+    fn abort_fetch(&mut self, error: Option<RequestError>) {
+        self.load = match std::mem::take(&mut self.load) {
+            FollowLoad::LoadingList { unapplied, .. } => match error {
+                Some(error) => FollowLoad::Failed { error, unapplied },
+                None => FollowLoad::Empty { unapplied },
+            },
+            FollowLoad::Staged { library, unapplied, .. } => FollowLoad::Staged {
+                library,
+                refresh: StagedRefresh::NeedsRevalidate,
+                unapplied,
+            },
+            FollowLoad::Ready { library, cache_revision, loaded_at, .. } => FollowLoad::Ready {
+                library,
+                cache_revision,
+                loaded_at,
+                refresh: ReadyRefresh::Idle,
+            },
+            other @ (FollowLoad::Empty { .. } | FollowLoad::Failed { .. }) => other,
+        };
+    }
+
+    fn push_unapplied(&mut self, change: FollowChange) {
+        let unapplied = match &mut self.load {
+            FollowLoad::Empty { unapplied }
+            | FollowLoad::Failed { unapplied, .. }
+            | FollowLoad::LoadingList { unapplied, .. }
+            | FollowLoad::Staged { unapplied, .. } => unapplied,
+            FollowLoad::Ready { .. } => return,
+        };
+        unapplied.retain(|prior| prior.id != change.id);
+        unapplied.push(change);
     }
 
     fn continue_watching(&self, logged_in: bool) -> ContinueWatching<'_> {
-        self.continue_watching_state(self.fetch.is_some(), logged_in)
+        self.continue_watching_state(self.is_fetching(), logged_in)
     }
 
     fn continue_watching_state(&self, loading: bool, logged_in: bool) -> ContinueWatching<'_> {
-        match &self.snapshot {
-            Some(FollowSnapshot::HistoryReady(library)) => {
+        match &self.load {
+            FollowLoad::Ready { library, .. } => {
                 let items = library.continue_watching();
                 if items.is_empty() {
                     ContinueWatching::Hidden
@@ -188,7 +371,7 @@ impl FollowList {
                     ContinueWatching::Ready(items)
                 }
             }
-            Some(FollowSnapshot::PendingHistory(library)) if loading => {
+            FollowLoad::Staged { library, .. } if loading => {
                 let count = library
                     .select(FollowFilter::Watching, false, FollowSort::LastWatched)
                     .len()
@@ -199,16 +382,39 @@ impl FollowList {
                     ContinueWatching::Loading(count)
                 }
             }
-            None if loading && logged_in => ContinueWatching::Loading(FollowLibrary::CONTINUE_LIMIT),
-            _ => ContinueWatching::Hidden,
+            FollowLoad::Empty { .. } | FollowLoad::LoadingList { .. } if loading && logged_in => {
+                ContinueWatching::Loading(FollowLibrary::CONTINUE_LIMIT)
+            }
+            FollowLoad::Empty { .. }
+            | FollowLoad::Failed { .. }
+            | FollowLoad::LoadingList { .. }
+            | FollowLoad::Staged { .. } => ContinueWatching::Hidden,
         }
     }
 
     fn stage(&mut self, library: FollowLibrary) -> Option<FollowLibrary> {
-        if matches!(self.snapshot, Some(FollowSnapshot::HistoryReady(_))) {
+        if matches!(self.load, FollowLoad::Ready { .. }) {
             return Some(library);
         }
-        self.replace_snapshot(Some(FollowSnapshot::PendingHistory(library)));
+        self.load = match std::mem::take(&mut self.load) {
+            FollowLoad::LoadingList { _fetch, unapplied } => FollowLoad::Staged {
+                library,
+                refresh: StagedRefresh::LoadingHistory { _fetch },
+                unapplied,
+            },
+            FollowLoad::Staged { refresh, unapplied, .. } => {
+                FollowLoad::Staged { library, refresh, unapplied }
+            }
+            FollowLoad::Empty { unapplied } | FollowLoad::Failed { unapplied, .. } => {
+                FollowLoad::Staged {
+                    library,
+                    refresh: StagedRefresh::NeedsRevalidate,
+                    unapplied,
+                }
+            }
+            FollowLoad::Ready { .. } => unreachable!(),
+        };
+        self.cover_revision = self.cover_revision.wrapping_add(1);
         None
     }
 
@@ -227,20 +433,34 @@ impl FollowList {
                 .and_then(|library| (library.account == uid).then_some(library))
         });
         let mut hydrated = false;
-        if self.snapshot.is_none()
+        if self.library().is_none()
             && let Some(cached) = cached
         {
             self.hydrate(cached, revision);
             hydrated = true;
         }
-        let fresh_in_memory =
-            !forced && self.loaded_at.is_some_and(|at| at.elapsed() < FOLLOW_POLICY.fresh_for);
+        let fresh_in_memory = !forced
+            && match &self.load {
+                FollowLoad::Ready { loaded_at: Some(at), .. } => {
+                    at.elapsed() < FOLLOW_POLICY.fresh_for
+                }
+                FollowLoad::Empty { .. }
+                | FollowLoad::Failed { .. }
+                | FollowLoad::LoadingList { .. }
+                | FollowLoad::Staged { .. }
+                | FollowLoad::Ready { loaded_at: None, .. } => false,
+            };
         (hydrated, fetch && !fresh_in_memory)
     }
 
     fn hydrate(&mut self, library: FollowLibrary, revision: u64) {
-        self.cache_revision = Some(revision);
-        self.replace_snapshot(Some(FollowSnapshot::HistoryReady(library)));
+        self.load = FollowLoad::Ready {
+            library,
+            cache_revision: Some(revision),
+            loaded_at: None,
+            refresh: ReadyRefresh::Idle,
+        };
+        self.cover_revision = self.cover_revision.wrapping_add(1);
     }
 
     fn finish_history(
@@ -249,64 +469,107 @@ impl FollowList {
         replacement: Option<FollowLibrary>,
         history: FollowWatchHistory,
     ) -> bool {
-        let Some(mut library) = replacement.or_else(|| match self.snapshot.take() {
-            Some(FollowSnapshot::PendingHistory(library)) => Some(library),
-            snapshot => {
-                self.snapshot = snapshot;
-                None
+        let (mut library, mut unapplied, previous_ready) = match std::mem::take(&mut self.load) {
+            FollowLoad::Ready {
+                library: current,
+                cache_revision,
+                loaded_at,
+                ..
+            } => {
+                let Some(next) = replacement else {
+                    self.load = FollowLoad::Ready {
+                        library: current,
+                        cache_revision,
+                        loaded_at,
+                        refresh: ReadyRefresh::Idle,
+                    };
+                    return false;
+                };
+                (next, Vec::new(), Some((current, cache_revision, loaded_at)))
             }
-        }) else {
-            return false;
+            FollowLoad::Staged { library, unapplied, .. } => {
+                (replacement.unwrap_or(library), unapplied, None)
+            }
+            other => {
+                self.load = other;
+                return false;
+            }
         };
         library.merge_history(history);
         if library.history_error.is_none() {
-            for change in std::mem::take(&mut self.unapplied) {
+            for change in std::mem::take(&mut unapplied) {
                 change.apply(kind, &mut library);
             }
         }
-        if let Some(FollowSnapshot::HistoryReady(current)) = &mut self.snapshot {
-            if library.history_error.is_some() {
+        if let Some((current, cache_revision, loaded_at)) = previous_ready {
+            if library.history_error.is_some()
+                || (current.account == library.account && current.items == library.items)
+            {
+                self.load = FollowLoad::Ready {
+                    library: current,
+                    cache_revision,
+                    loaded_at,
+                    refresh: ReadyRefresh::Idle,
+                };
                 return false;
             }
-            if current.account == library.account && current.items == library.items {
-                return false;
-            }
+            self.load = FollowLoad::Ready {
+                library,
+                cache_revision,
+                loaded_at,
+                refresh: ReadyRefresh::Idle,
+            };
+            self.cover_revision = self.cover_revision.wrapping_add(1);
+            return true;
         }
-        let snapshot = if library.history_error.is_none() {
-            FollowSnapshot::HistoryReady(library)
+        self.load = if library.history_error.is_none() {
+            FollowLoad::Ready {
+                library,
+                cache_revision: None,
+                loaded_at: None,
+                refresh: ReadyRefresh::Idle,
+            }
         } else {
-            FollowSnapshot::PendingHistory(library)
+            FollowLoad::Staged {
+                library,
+                refresh: StagedRefresh::HistoryFailed,
+                unapplied,
+            }
         };
-        self.replace_snapshot(Some(snapshot));
+        self.cover_revision = self.cover_revision.wrapping_add(1);
         true
     }
 
-    fn persist(&self, store: &dyn SnapshotStore, kind: BrowseKind, revision: u64) {
-        if self.cache_revision != Some(revision) {
-            return;
+    fn mark_fresh(&mut self, revision: u64) {
+        if let FollowLoad::Ready { cache_revision, loaded_at, refresh, .. } = &mut self.load {
+            *cache_revision = Some(revision);
+            *loaded_at = Some(Instant::now());
+            *refresh = ReadyRefresh::Idle;
         }
-        let Some(FollowSnapshot::HistoryReady(library)) = &self.snapshot else {
+    }
+
+    fn persist(&self, store: &dyn SnapshotStore, kind: BrowseKind, revision: u64) {
+        let FollowLoad::Ready { library, cache_revision, .. } = &self.load else {
             return;
         };
+        if *cache_revision != Some(revision) {
+            return;
+        }
         if self.writes.is_empty() {
             snapshots::follows(kind, library.account).write_at(store, revision, library);
             return;
         }
         let mut library = library.clone();
         for item in &mut library.items {
-            if let Some(FollowWrite::Undo { previous, .. } | FollowWrite::Saving { previous }) =
-                self.writes.get(&item.id)
+            if let Some(
+                FollowWrite::Undo { previous, .. } | FollowWrite::Saving { previous, .. },
+            ) = self.writes.get(&item.id)
             {
                 item.status = *previous;
             }
         }
         library.items.retain(|item| item.status != FollowStatus::Unfollowed);
         snapshots::follows(kind, library.account).write_at(store, revision, &library);
-    }
-
-    fn replace_snapshot(&mut self, snapshot: Option<FollowSnapshot>) {
-        self.snapshot = snapshot;
-        self.cover_revision = self.cover_revision.wrapping_add(1);
     }
 }
 
@@ -332,7 +595,7 @@ struct FollowUpdate {
 
 enum FollowWrite {
     Undo { previous: FollowStatus, _timer: Task<()> },
-    Saving { previous: FollowStatus },
+    Saving { previous: FollowStatus, _task: Task<()> },
 }
 
 #[derive(Clone, Copy)]
@@ -344,7 +607,7 @@ pub(super) enum FollowAction {
 
 impl PgcLibrary {
     pub(super) fn refreshing(&self, kind: BrowseKind) -> bool {
-        self.list(kind).fetch.is_some()
+        self.list(kind).is_fetching()
     }
 
     fn list(&self, kind: BrowseKind) -> &FollowList {
@@ -382,8 +645,8 @@ impl PgcLibrary {
 
     pub(super) fn invalidate_reads(&mut self) {
         for list in [&mut self.anime, &mut self.film] {
-            if list.fetch.take().is_some() {
-                list.revalidate = true;
+            if list.is_fetching() {
+                list.cancel_fetch(true);
             }
         }
     }
@@ -415,9 +678,14 @@ impl MainView {
             if list.writes.contains_key(&change.id) {
                 continue;
             }
-            let (hydrated, changed) = match &mut list.snapshot {
-                Some(FollowSnapshot::HistoryReady(library)) => (false, change.apply(kind, library)),
-                _ if persist => {
+            let (hydrated, changed) = match &mut list.load {
+                FollowLoad::Ready { library, .. } => (false, change.apply(kind, library)),
+                FollowLoad::Empty { .. }
+                | FollowLoad::Failed { .. }
+                | FollowLoad::LoadingList { .. }
+                | FollowLoad::Staged { .. }
+                    if persist =>
+                {
                     let cached = snapshots::follows(kind, change.account)
                         .read(api.snapshots())
                         .into_value()
@@ -429,10 +697,13 @@ impl MainView {
                         (false, false)
                     }
                 }
-                _ => (false, false),
+                FollowLoad::Empty { .. }
+                | FollowLoad::Failed { .. }
+                | FollowLoad::LoadingList { .. }
+                | FollowLoad::Staged { .. } => (false, false),
             };
             if hydrated || changed {
-                list.fetch = None;
+                list.cancel_fetch(false);
                 if changed {
                     list.cover_revision = list.cover_revision.wrapping_add(1);
                     if persist {
@@ -440,11 +711,8 @@ impl MainView {
                     }
                 }
                 cx.notify();
-            } else if !matches!(list.snapshot, Some(FollowSnapshot::HistoryReady(_)))
-                && change.kind == Some(kind)
-            {
-                list.unapplied.retain(|prior| prior.id != change.id);
-                list.unapplied.push(change.clone());
+            } else if !matches!(list.load, FollowLoad::Ready { .. }) && change.kind == Some(kind) {
+                list.push_unapplied(change.clone());
                 self.load_follow_library(kind, false, cx);
             }
         }
@@ -458,10 +726,12 @@ impl MainView {
     ) {
         let list = self.pgc_library.list_mut(kind);
         if !list.writes.is_empty() {
-            list.revalidate |= refresh;
+            if refresh {
+                list.mark_revalidate();
+            }
             return;
         }
-        if !refresh && list.fetch.is_some() {
+        if !refresh && list.is_fetching() {
             return;
         }
         let api = crate::application(cx);
@@ -472,8 +742,15 @@ impl MainView {
                 return;
             }
             Err(error) => {
-                if list.snapshot.is_none() {
-                    list.error = Some(error);
+                if list.library().is_none() {
+                    let unapplied = match std::mem::take(&mut list.load) {
+                        FollowLoad::Empty { unapplied }
+                        | FollowLoad::Failed { unapplied, .. }
+                        | FollowLoad::LoadingList { unapplied, .. }
+                        | FollowLoad::Staged { unapplied, .. } => unapplied,
+                        FollowLoad::Ready { .. } => Vec::new(),
+                    };
+                    list.load = FollowLoad::Failed { error, unapplied };
                     cx.notify();
                 }
                 return;
@@ -483,7 +760,8 @@ impl MainView {
         if list.library().is_some_and(|library| library.account != uid) {
             *list = FollowList::default();
         }
-        let (hydrated, fetch) = list.begin(api.snapshots(), kind, uid, refresh || list.revalidate);
+        let forced = refresh || list.needs_revalidate();
+        let (hydrated, fetch) = list.begin(api.snapshots(), kind, uid, forced);
         if hydrated {
             cx.notify();
         }
@@ -491,7 +769,6 @@ impl MainView {
             return;
         }
 
-        list.error = None;
         let cancel = Arc::new(AtomicBool::new(false));
         let is_cancelled = cancel.clone();
         let persist_revision = api.snapshots().revision();
@@ -513,15 +790,16 @@ impl MainView {
                 .await;
             let (identity, library) = match result {
                 Ok(Some(loaded)) => loaded,
-                result => {
+                Ok(None) => {
                     let _ = view.update(cx, |view, cx| {
-                        let list = view.pgc_library.list_mut(kind);
-                        list.fetch = None;
-                        if let Err(error) = result
-                            && !matches!(list.snapshot, Some(FollowSnapshot::HistoryReady(_)))
-                        {
-                            list.error = Some(error);
-                        }
+                        view.pgc_library.list_mut(kind).abort_fetch(None);
+                        cx.notify();
+                    });
+                    return;
+                }
+                Err(error) => {
+                    let _ = view.update(cx, |view, cx| {
+                        view.pgc_library.list_mut(kind).abort_fetch(Some(error));
                         cx.notify();
                     });
                     return;
@@ -552,20 +830,18 @@ impl MainView {
                 .await;
             let _ = view.update(cx, |view, cx| {
                 let list = view.pgc_library.list_mut(kind);
-                list.fetch = None;
                 let complete = history.is_complete();
                 list.finish_history(kind, replacement, history);
                 if complete {
-                    list.cache_revision = Some(persist_revision);
-                    list.loaded_at = Some(Instant::now());
-                    list.revalidate = false;
+                    list.mark_fresh(persist_revision);
                     list.persist(api.snapshots(), kind, persist_revision);
                 }
                 cx.notify();
             });
         });
-        list.fetch = Some(FollowFetch { cancel, _task: task });
-        if list.snapshot.is_none() {
+        let notify = list.library().is_none();
+        list.start_fetch(FollowFetch { cancel, _task: task });
+        if notify {
             cx.notify();
         }
     }
@@ -593,7 +869,7 @@ impl MainView {
         match action {
             FollowAction::Resume => {
                 let resume = item.resume(account);
-                list.revalidate = true;
+                list.mark_revalidate();
                 self.load_season(SeasonLink::Season(id), None, SeasonOpen::Resume(resume), window, cx);
             }
             FollowAction::Episodes => {
@@ -604,7 +880,7 @@ impl MainView {
                 if next == previous || list.writes.contains_key(&id) {
                     return;
                 }
-                list.fetch = None;
+                list.cancel_fetch(false);
                 list.notice = None;
                 let update = FollowUpdate {
                     kind,
@@ -632,8 +908,8 @@ impl MainView {
     }
 
     fn update_follow_status(list: &mut FollowList, id: NonZeroU64, status: FollowStatus) {
-        if let Some(snapshot) = &mut list.snapshot
-            && let Some(item) = snapshot.library_mut().items.iter_mut().find(|item| item.id == id)
+        if let Some(library) = list.library_mut()
+            && let Some(item) = library.items.iter_mut().find(|item| item.id == id)
             && item.status != status
         {
             item.status = status;
@@ -650,13 +926,9 @@ impl MainView {
             next,
             persist_revision,
         } = update;
-        self.pgc_library
-            .list_mut(kind)
-            .writes
-            .insert(id, FollowWrite::Saving { previous });
         let revision = self.pgc_library.revision;
         let api = crate::application(cx);
-        cx.spawn(async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             let request = api.clone();
             let result = cx
                 .background_executor()
@@ -695,9 +967,9 @@ impl MainView {
                     Ok(()) => {
                         Self::update_follow_status(list, id, next);
                         if next == FollowStatus::Unfollowed
-                            && let Some(snapshot) = &mut list.snapshot
+                            && let Some(library) = list.library_mut()
                         {
-                            snapshot.library_mut().items.retain(|item| item.id != id);
+                            library.items.retain(|item| item.id != id);
                         }
                         list.persist(api.snapshots(), kind, persist_revision);
                     }
@@ -707,13 +979,16 @@ impl MainView {
                         list.notice = Some(format!("{label}状态保存失败。{error}"));
                     }
                 }
-                if list.revalidate && list.writes.is_empty() {
+                if list.needs_revalidate() && list.writes.is_empty() {
                     view.load_follow_library(kind, true, cx);
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        });
+        self.pgc_library
+            .list_mut(kind)
+            .writes
+            .insert(id, FollowWrite::Saving { previous, _task: task });
         cx.notify();
     }
 
@@ -723,7 +998,7 @@ impl MainView {
             && let Some(FollowWrite::Undo { previous, .. }) = list.writes.remove(&id)
         {
             Self::update_follow_status(list, id, previous);
-            if list.revalidate && list.writes.is_empty() {
+            if list.needs_revalidate() && list.writes.is_empty() {
                 self.load_follow_library(kind, true, cx);
             }
             cx.notify();
@@ -809,8 +1084,8 @@ impl MainView {
         cx: &Context<Self>,
     ) -> Div {
         let list = self.pgc_library.list(kind);
-        let message = if let Some(error) = &list.error {
-            Some(
+        let message = match &list.load {
+            FollowLoad::Failed { error, .. } => Some(
                 ui::notice(
                     palette,
                     &format!("{}加载失败", follow_label(kind)),
@@ -821,11 +1096,11 @@ impl MainView {
                         view.load_follow_library(kind, true, cx);
                     }),
                 )),
-            )
-        } else if list.fetch.is_some() && list.snapshot.is_none() {
-            Some(ui::notice(palette, &format!("正在更新{}…", follow_label(kind)), None))
-        } else if list.snapshot.is_none() {
-            Some(
+            ),
+            FollowLoad::LoadingList { .. } => {
+                Some(ui::notice(palette, &format!("正在更新{}…", follow_label(kind)), None))
+            }
+            FollowLoad::Empty { .. } => Some(
                 ui::notice(palette, &format!("登录主账号后查看{}", follow_label(kind)), None).child(
                     ui::button("follow-sign-in", "账号与登录", true).on_click(cx.listener(
                         |view, _, window, cx| {
@@ -833,16 +1108,16 @@ impl MainView {
                         },
                     )),
                 ),
-            )
-        } else if !has_items {
-            let label = if self.pgc_library.updates_only {
-                "没有未看的连载更新"
-            } else {
-                "这个状态下暂无作品"
-            };
-            Some(ui::notice(palette, label, None))
-        } else {
-            None
+            ),
+            FollowLoad::Staged { .. } | FollowLoad::Ready { .. } if !has_items => {
+                let label = if self.pgc_library.updates_only {
+                    "没有未看的连载更新"
+                } else {
+                    "这个状态下暂无作品"
+                };
+                Some(ui::notice(palette, label, None))
+            }
+            FollowLoad::Staged { .. } | FollowLoad::Ready { .. } => None,
         };
         BrowseSections::tabbed(self.follow_controls(kind, palette, cx), palette)
             .render()
@@ -1485,12 +1760,12 @@ mod tests {
         let mut original = FollowList::default();
         let pending = original.stage(library(&[1, 2]));
         original.finish_history(kind, pending, history(Ok(&[(1, 10), (2, 20)]), &[1, 2]));
-        original.cache_revision = Some(0);
+        original.mark_fresh(0);
         original.persist(&store, kind, 0);
 
         let mut reopened = FollowList::default();
         assert_eq!(reopened.begin(&store, kind, library(&[]).account, false), (true, true));
-        assert!(matches!(reopened.snapshot, Some(FollowSnapshot::HistoryReady(_))));
+        assert!(matches!(reopened.load, FollowLoad::Ready { .. }));
         assert_eq!(continue_ids(&reopened), [2, 1]);
         let revision = reopened.cover_revision;
         let next = reopened.stage(library(&[1, 2]));
@@ -1512,7 +1787,7 @@ mod tests {
         let mut list = FollowList::default();
         let pending = list.stage(library(&[1, 2]));
         list.finish_history(kind, pending, history(Ok(&[(1, 10), (2, 20)]), &[1, 2]));
-        list.cache_revision = Some(0);
+        list.mark_fresh(0);
         list.persist(&store, kind, 0);
         let change =
             FollowChange::new(library(&[]).account, NonZeroU64::MIN, FollowStatus::Plan, Some(kind));
@@ -1590,5 +1865,20 @@ mod tests {
         let viewport = Bounds::new(point(px(0.), px(10.)), size(px(240.), px(300.)));
         let visible = visible_rail_posters(rail, viewport, 4, px(120.), px(10.));
         assert_eq!(visible, 1..3);
+    }
+
+    #[test]
+    fn cancelling_history_fetch_while_staged_marks_list_for_revalidation() {
+        let mut list = FollowList::default();
+        let cancel = Arc::new(AtomicBool::new(false));
+        list.start_fetch(FollowFetch { cancel: cancel.clone(), _task: Task::ready(()) });
+        assert!(list.stage(library(&[1, 2])).is_none());
+        assert!(list.is_fetching());
+        assert!(!list.needs_revalidate());
+
+        list.cancel_fetch(false);
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(!list.is_fetching());
+        assert!(list.needs_revalidate());
     }
 }

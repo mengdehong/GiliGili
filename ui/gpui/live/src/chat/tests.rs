@@ -208,3 +208,40 @@ fn exiting_theater_with_the_keyboard_restores_the_cursor() {
         assert!(cx.is_cursor_visible());
     });
 }
+
+#[test]
+fn like_delivery_queues_clicks_during_send_and_advances_confirmation_generation() {
+    let mut likes = Likes::default();
+    assert_eq!(likes.pending_count(), 0);
+    assert!(matches!(likes.delivery, LikeDelivery::Idle));
+
+    likes.record_click(|| Task::ready(()));
+    likes.record_click(|| Task::ready(()));
+    assert_eq!(likes.pending_count(), 2);
+    assert!(matches!(likes.delivery, LikeDelivery::Debouncing { pending: 2, .. }));
+
+    assert_eq!(likes.begin_send(|_| Task::ready(())), Some(2));
+    assert_eq!(likes.pending_count(), 2);
+    assert!(matches!(
+        likes.delivery,
+        LikeDelivery::Sending { sending: 2, queued_pending: 0, .. }
+    ));
+
+    likes.record_click(|| Task::ready(()));
+    assert_eq!(likes.pending_count(), 3);
+    assert!(matches!(
+        likes.delivery,
+        LikeDelivery::Sending { sending: 2, queued_pending: 1, .. }
+    ));
+
+    likes.finish_send(Some(Task::ready(())), || Task::ready(()));
+    assert_eq!(likes.confirmed.as_ref().map(|b| (b.value, b.generation)), Some((2, 0)));
+    assert_eq!(likes.pending_count(), 1);
+    assert!(matches!(likes.delivery, LikeDelivery::Debouncing { pending: 1, .. }));
+
+    assert_eq!(likes.begin_send(|_| Task::ready(())), Some(1));
+    likes.finish_send(Some(Task::ready(())), || Task::ready(()));
+    assert_eq!(likes.confirmed.as_ref().map(|b| (b.value, b.generation)), Some((1, 1)));
+    assert_eq!(likes.pending_count(), 0);
+    assert!(matches!(likes.delivery, LikeDelivery::Idle));
+}

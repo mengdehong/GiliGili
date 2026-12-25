@@ -4,7 +4,6 @@ use super::*;
 pub(super) struct Search {
     pub(super) draft: Signal<String>,
     pub(super) term: Signal<String>,
-    pub(super) editing: Signal<bool>,
     previous: Stored<Option<Key>>,
     pending: Stored<bool>,
     pub(super) reveal: Task,
@@ -15,7 +14,6 @@ impl Search {
         Self {
             draft: signal(String::new()),
             term: signal(String::new()),
-            editing: signal(false),
             previous: stored(None),
             pending: stored(false),
             reveal: Task::new(),
@@ -43,21 +41,23 @@ impl Manager {
     }
 
     pub(super) fn start_search(self) {
-        if self.busy.get_untracked() {
+        if self.work.get_untracked().is_busy() {
             return;
         }
         self.filter.draft.set(self.filter.term.get_untracked());
-        self.filter.editing.set(true);
+        self.modal.set(ManagerModal::Search);
     }
 
     pub(super) fn cancel_search(self) {
-        self.filter.editing.set(false);
+        if matches!(self.modal.get_untracked(), ManagerModal::Search) {
+            self.modal.set(ManagerModal::None);
+        }
         dismiss_keyboard();
     }
 
     pub(super) fn filter_by(self, text: &str) {
         self.cancel_search();
-        if self.busy.get_untracked() {
+        if self.work.get_untracked().is_busy() {
             return;
         }
         let term: String = text.trim().chars().take(80).collect();
@@ -83,7 +83,7 @@ impl Manager {
         self.hidden_complete.replace(Vec::new());
         self.other_rows.replace(Vec::new());
         self.counts.set((0, 0));
-        self.loading.set(true);
+        self.work.set(ManagerWork::InitialLoading);
         self.refresh();
     }
 

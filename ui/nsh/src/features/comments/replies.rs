@@ -61,7 +61,7 @@ impl Focus {
 
 const FILL_PAGES: u8 = 12;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Request {
     Reset,
     Page(NonZeroU32),
@@ -73,6 +73,45 @@ impl Request {
         match self {
             Self::Reset => NonZeroU32::MIN,
             Self::Page(page) | Self::Fill(page, _) => page,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum PanelPhase {
+    Idle,
+    Loading(Request),
+    Failed { request: Request, message: String },
+    Closed,
+}
+
+impl PanelPhase {
+    fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading(_))
+    }
+
+    fn is_non_fill_loading(&self) -> bool {
+        match self {
+            Self::Loading(request) => !matches!(request, Request::Fill(..)),
+            Self::Idle | Self::Failed { .. } | Self::Closed => false,
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        matches!(self, Self::Closed)
+    }
+
+    fn error(&self) -> Option<&str> {
+        match self {
+            Self::Failed { message, .. } => Some(message.as_str()),
+            Self::Idle | Self::Loading(_) | Self::Closed => None,
+        }
+    }
+
+    fn retry_request(&self) -> Request {
+        match self {
+            Self::Loading(request) | Self::Failed { request, .. } => *request,
+            Self::Idle | Self::Closed => Request::Reset,
         }
     }
 }
@@ -98,9 +137,7 @@ pub(super) struct Panel {
     previous: Signal<Option<NonZeroU32>>,
     next: Signal<Option<NonZeroU32>>,
     focus: Signal<Focus>,
-    loading: Signal<bool>,
-    error: Signal<Option<String>>,
-    pending: Stored<Request>,
+    phase: Signal<PanelPhase>,
     request: Task,
     pub(super) list: ElementRef,
     overlay: bool,
@@ -113,7 +150,6 @@ pub(super) struct Panel {
     location: Signal<Location>,
     reader: ElementRef,
     scroll: Stored<ScrollEvent>,
-    closed: Signal<bool>,
     epoch: u64,
 }
 
@@ -144,9 +180,7 @@ impl Panel {
             previous: signal(None),
             next: signal(None),
             focus: signal(Focus::Row(root_id)),
-            loading: signal(false),
-            error: signal(None),
-            pending: stored(Request::Reset),
+            phase: signal(PanelPhase::Idle),
             request: Task::new(),
             overlay,
             list: if overlay { element_ref() } else { list },
@@ -166,19 +200,26 @@ impl Panel {
             location: signal(Location::Ordinary),
             reader: element_ref(),
             scroll: stored(ScrollEvent::default()),
-            closed: signal(false),
             epoch: shell.identity_epoch.get_untracked(),
         };
         effect(move || {
             if this.shell.identity_epoch.get() != this.epoch {
                 this.request.cancel();
-                this.loading.set(false);
-                this.error
-                    .set(Some("评论账号已变更，请关闭后重新打开回复".into()));
-            } else if lifecycle() == Lifecycle::Background && this.loading.get_untracked() {
+                let request = this.phase.with_untracked(PanelPhase::retry_request);
+                if !this.phase.with_untracked(PanelPhase::is_closed) {
+                    this.phase.set(PanelPhase::Failed {
+                        request,
+                        message: "评论账号已变更，请关闭后重新打开回复".into(),
+                    });
+                }
+            } else if lifecycle() == Lifecycle::Background
+                && let PanelPhase::Loading(request) = this.phase.get_untracked()
+            {
                 this.request.cancel();
-                this.loading.set(false);
-                this.error.set(Some("读取已暂停，可重试继续".into()));
+                this.phase.set(PanelPhase::Failed {
+                    request,
+                    message: "读取已暂停，可重试继续".into(),
+                });
             }
         });
         if only_text || parent.root.is_some_and(|root| root != parent.id) {
@@ -189,10 +230,10 @@ impl Panel {
 
     pub(super) fn load(self) {
         if !self.only_text {
-            self.fetch(self.pending.get());
+            self.fetch(self.phase.with_untracked(PanelPhase::retry_request));
             spawn(async move {
                 next_frame().await;
-                if !self.closed.get_untracked() {
+                if !self.phase.with_untracked(PanelPhase::is_closed) {
                     self.reveal();
                 }
             });
@@ -213,24 +254,25 @@ impl Panel {
 
     pub(super) fn cancel(self) {
         self.format.cancel();
-        self.closed.set(true);
+        self.phase.set(PanelPhase::Closed);
         self.request.cancel();
-        self.loading.set(false);
     }
 
     fn fetch(self, request: Request) {
-        if self.loading.get_untracked()
-            || self.closed.get_untracked()
+        if self
+            .phase
+            .with_untracked(|p| p.is_loading() || p.is_closed())
             || lifecycle() == Lifecycle::Background
         {
             return;
         }
         if self.shell.identity_epoch.get_untracked() != self.epoch {
-            self.error
-                .set(Some("评论账号已变更，请关闭后重新打开回复".into()));
+            self.phase.set(PanelPhase::Failed {
+                request,
+                message: "评论账号已变更，请关闭后重新打开回复".into(),
+            });
             return;
         }
-        self.pending.replace(request);
         let page = request.page();
         let looking = matches!(request, Request::Reset)
             || (self.location.get_untracked() == Location::More
@@ -241,22 +283,26 @@ impl Panel {
         } else {
             Priority::Interactive
         };
-        self.loading.set(true);
-        self.error.set(None);
+        self.phase.set(PanelPhase::Loading(request));
         let display = self.discussion.display.get();
         self.shell.load(
             self.request,
             priority,
             move |app| display.replies(app, self.topic, self.root_id, page, target),
             move |result| {
-                self.loading.set(false);
-                if self.closed.get_untracked()
+                if self.phase.with_untracked(PanelPhase::is_closed)
                     || self.shell.identity_epoch.get_untracked() != self.epoch
                 {
                     return;
                 }
-                if let Err(error) = result.and_then(|batch| self.receive(request, batch)) {
-                    self.failed(error);
+                self.phase.set(PanelPhase::Idle);
+                match result {
+                    Ok(batch) => {
+                        if let Err((retry_request, error)) = self.receive(request, batch) {
+                            self.failed(retry_request, error);
+                        }
+                    }
+                    Err(error) => self.failed(request, error),
                 }
             },
         );
@@ -266,7 +312,7 @@ impl Panel {
         if pages == 0
             || self.order.get_untracked() == Order::Time
             || self.context.get_untracked().is_some()
-            || self.error.get_untracked().is_some()
+            || self.phase.with_untracked(|p| p.error().is_some())
             || self.location.get_untracked() == Location::More
         {
             return;
@@ -277,14 +323,16 @@ impl Panel {
     }
 
     fn stop_fill(self) {
-        if matches!(self.pending.get(), Request::Fill(..)) {
+        if matches!(
+            self.phase.get_untracked(),
+            PanelPhase::Loading(Request::Fill(..))
+        ) {
             self.request.cancel();
-            self.loading.set(false);
-            self.error.set(None);
+            self.phase.set(PanelPhase::Idle);
         }
     }
 
-    fn receive(self, request: Request, batch: Batch) -> Result<(), RequestError> {
+    fn receive(self, request: Request, batch: Batch) -> Result<(), (Request, RequestError)> {
         let reset = matches!(request, Request::Reset);
         let focused = self.focus.get_untracked();
         let incoming = if !reset && matches!(focused, Focus::Previous | Focus::Next | Focus::Retry)
@@ -303,18 +351,20 @@ impl Panel {
             Vec::new(),
             batch.pages.iter().flat_map(|(_, page)| page.items.iter()),
         );
-        self.thread.with(|thread| {
-            for (number, replies) in batch.pages {
-                if (reset && number == request.page()) || thread.is_none() {
-                    let mut new = Thread::new(number, replies)?;
-                    new.ordered(self.order.get_untracked() != Order::Time);
-                    *thread = Some(new);
-                } else if let Some(thread) = thread {
-                    thread.receive(number, replies)?;
+        self.thread
+            .with(|thread| {
+                for (number, replies) in batch.pages {
+                    if (reset && number == request.page()) || thread.is_none() {
+                        let mut new = Thread::new(number, replies)?;
+                        new.ordered(self.order.get_untracked() != Order::Time);
+                        *thread = Some(new);
+                    } else if let Some(thread) = thread {
+                        thread.receive(number, replies)?;
+                    }
                 }
-            }
-            Ok::<_, RequestError>(())
-        })?;
+                Ok::<_, RequestError>(())
+            })
+            .map_err(|error| (request, error))?;
         if reset || batch.location != Location::Ordinary {
             self.location.set(batch.location);
         }
@@ -325,9 +375,8 @@ impl Panel {
         if let Some(error) = batch.paused
             && let Some(page) = self.next.get_untracked()
         {
-            self.pending.replace(Request::Page(page));
             self.focus.set(Focus::Retry);
-            return Err(error);
+            return Err((Request::Page(page), error));
         }
         if batch.location == Location::More {
             self.focus.set(Focus::Next);
@@ -357,22 +406,21 @@ impl Panel {
         Ok(())
     }
 
-    fn failed(self, error: RequestError) {
+    fn failed(self, request: Request, error: RequestError) {
         log::warn!(
             "reply page {} failed ({})",
-            self.pending.get().page(),
+            request.page(),
             error.diagnostic()
         );
         let message = match error {
             RequestError::Unavailable(_)
-                if self.loaded.get_untracked() > 0
-                    && !matches!(self.pending.get(), Request::Reset) =>
+                if self.loaded.get_untracked() > 0 && !matches!(request, Request::Reset) =>
             {
                 "暂时无法加载更多回复".to_owned()
             }
             _ => describe(&error),
         };
-        self.error.set(Some(message));
+        self.phase.set(PanelPhase::Failed { request, message });
         if matches!(
             self.focus.get_untracked(),
             Focus::Next | Focus::Previous | Focus::Retry
@@ -633,7 +681,7 @@ impl Panel {
                 self.stop_fill();
                 self.fetch(Request::Reset);
             }
-            Focus::Retry => self.fetch(self.pending.get()),
+            Focus::Retry => self.fetch(self.phase.with_untracked(PanelPhase::retry_request)),
             Focus::Row(id) => {
                 if let Some(row) = self.comment(id) {
                     self.expand(row);
@@ -653,7 +701,8 @@ impl Panel {
                     }
                     Action::Context => {
                         self.stop_fill();
-                        if self.loading.get_untracked() || self.with_parent(&row, |_| ()).is_none()
+                        if self.phase.with_untracked(PanelPhase::is_loading)
+                            || self.with_parent(&row, |_| ()).is_none()
                         {
                             return;
                         }
@@ -687,7 +736,8 @@ impl Panel {
     }
 
     pub(super) fn key(self, key: &str) {
-        if self.closed.get_untracked() || lifecycle() == Lifecycle::Background {
+        if self.phase.with_untracked(PanelPhase::is_closed) || lifecycle() == Lifecycle::Background
+        {
             return;
         }
         self.shell.note_key_event(key);
@@ -730,9 +780,8 @@ impl Panel {
             && self.order.get_untracked() == Order::Time;
         let next = !context
             && untracked(|| self.has_more())
-            && self.error.get_untracked().is_none()
-            && !self.loading.get_untracked();
-        let retry = !context && self.error.get_untracked().is_some();
+            && self.phase.with_untracked(|p| matches!(p, PanelPhase::Idle));
+        let retry = !context && self.phase.with_untracked(|p| p.error().is_some());
         let controls = if context {
             Focus::Close
         } else {

@@ -23,27 +23,48 @@ pub fn publish_follow_change(cx: &mut App, change: FollowChange, snapshot_revisi
     cx.set_global(FollowSnapshotChanged { change, revision: snapshot_revision });
 }
 
+#[derive(Default)]
+enum Revalidate {
+    #[default]
+    Fresh,
+    Retained,
+    RefreshingFresh {
+        _task: Task<()>,
+    },
+    RefreshingRetained {
+        _task: Task<()>,
+    },
+}
+
 pub struct SnapshotRead<T> {
     pub read: Read<T>,
-    retained: bool,
-    refresh: Option<Task<()>>,
+    revalidate: Revalidate,
 }
 
 impl<T> Default for SnapshotRead<T> {
     fn default() -> Self {
-        Self { read: Read::Idle, refresh: None, retained: false }
+        Self { read: Read::Idle, revalidate: Revalidate::Fresh }
     }
 }
 
 impl<T> SnapshotRead<T> {
     pub fn loading(&self) -> bool {
-        self.refresh.is_some() || matches!(self.read, Read::Loading { .. })
+        match (&self.read, &self.revalidate) {
+            (Read::Loading { .. }, _)
+            | (_, Revalidate::RefreshingFresh { .. } | Revalidate::RefreshingRetained { .. }) => {
+                true
+            }
+            (
+                Read::Idle | Read::Ready(_) | Read::Failed(_),
+                Revalidate::Fresh | Revalidate::Retained,
+            ) => false,
+        }
     }
 
     pub fn ready(&self) -> Option<&T> {
         match &self.read {
             Read::Ready(value) => Some(value),
-            _ => None,
+            Read::Idle | Read::Loading { .. } | Read::Failed(_) => None,
         }
     }
 
@@ -53,7 +74,9 @@ impl<T> SnapshotRead<T> {
         lookup: impl FnOnce() -> SnapshotLookup<V>,
         hydrate: impl FnOnce(V) -> T,
     ) -> (bool, bool) {
-        if self.loading() || mode == LoadMode::Open && self.retained && self.ready().is_some() {
+        let retained_ready =
+            mode == LoadMode::Open && matches!(self.revalidate, Revalidate::Retained) && self.ready().is_some();
+        if self.loading() || retained_ready {
             return (false, false);
         }
         let (value, fetch) = mode.plan(lookup);
@@ -67,11 +90,18 @@ impl<T> SnapshotRead<T> {
 
     pub fn retain_until_refresh(&mut self) {
         self.cancel();
-        self.retained = self.ready().is_some();
+        self.revalidate = if self.ready().is_some() {
+            Revalidate::Retained
+        } else {
+            Revalidate::Fresh
+        };
     }
 
     pub fn cancel(&mut self) {
-        self.refresh = None;
+        self.revalidate = match std::mem::take(&mut self.revalidate) {
+            Revalidate::Fresh | Revalidate::RefreshingFresh { .. } => Revalidate::Fresh,
+            Revalidate::Retained | Revalidate::RefreshingRetained { .. } => Revalidate::Retained,
+        };
         if matches!(self.read, Read::Loading { .. }) {
             self.read = Read::Idle;
         }
@@ -79,9 +109,17 @@ impl<T> SnapshotRead<T> {
 
     pub fn track(&mut self, task: Task<()>) -> bool {
         if self.ready().is_some() {
-            self.refresh = Some(task);
+            self.revalidate = match std::mem::take(&mut self.revalidate) {
+                Revalidate::Fresh | Revalidate::RefreshingFresh { .. } => {
+                    Revalidate::RefreshingFresh { _task: task }
+                }
+                Revalidate::Retained | Revalidate::RefreshingRetained { .. } => {
+                    Revalidate::RefreshingRetained { _task: task }
+                }
+            };
             false
         } else {
+            self.revalidate = Revalidate::Fresh;
             self.read = Read::Loading { _task: task };
             true
         }
@@ -90,10 +128,13 @@ impl<T> SnapshotRead<T> {
 
 impl<T: PartialEq> SnapshotRead<T> {
     pub fn finish(&mut self, result: Result<T, RequestError>) -> bool {
-        self.refresh = None;
-        if result.is_ok() {
-            self.retained = false;
-        }
+        self.revalidate = match (std::mem::take(&mut self.revalidate), result.is_ok()) {
+            (_, true) => Revalidate::Fresh,
+            (Revalidate::Fresh | Revalidate::RefreshingFresh { .. }, false) => Revalidate::Fresh,
+            (Revalidate::Retained | Revalidate::RefreshingRetained { .. }, false) => {
+                Revalidate::Retained
+            }
+        };
         match result {
             Ok(value) if self.ready() == Some(&value) => false,
             Err(_) if self.ready().is_some() => false,
@@ -164,14 +205,16 @@ impl AppendPage {
     pub fn available(&self) -> Option<NonZeroU32> {
         match self {
             Self::Available(page) => Some(*page),
-            _ => None,
+            Self::Loading { .. } | Self::Failed { .. } | Self::LoginRequired | Self::Finished => {
+                None
+            }
         }
     }
 
     pub fn page_to_load(&self) -> Option<NonZeroU32> {
         match self {
-            Self::Failed { page, .. } => Some(*page),
-            _ => self.available(),
+            Self::Available(page) | Self::Failed { page, .. } => Some(*page),
+            Self::Loading { .. } | Self::LoginRequired | Self::Finished => None,
         }
     }
 
@@ -179,5 +222,33 @@ impl AppendPage {
         page.checked_add(1)
             .filter(|_| has_next)
             .map_or(Self::Finished, Self::Available)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_snapshot_survives_failed_refresh_and_clears_on_success() {
+        let mut snapshot = SnapshotRead::<u32>::default();
+        assert!(snapshot.finish(Ok(1)));
+        snapshot.retain_until_refresh();
+
+        assert_eq!(snapshot.begin(LoadMode::Open, || SnapshotLookup::Miss, |v: u32| v), (false, false));
+
+        assert_eq!(snapshot.begin(LoadMode::Refresh, || SnapshotLookup::Miss, |v: u32| v), (false, true));
+        assert!(!snapshot.track(Task::ready(())));
+        assert!(snapshot.loading());
+
+        assert!(!snapshot.finish(Err(RequestError::Unavailable("offline".into()))));
+        assert!(!snapshot.loading());
+        assert_eq!(snapshot.ready(), Some(&1));
+        assert_eq!(snapshot.begin(LoadMode::Open, || SnapshotLookup::Miss, |v: u32| v), (false, false));
+
+        assert!(!snapshot.track(Task::ready(())));
+        assert!(snapshot.finish(Ok(2)));
+        assert_eq!(snapshot.ready(), Some(&2));
+        assert_eq!(snapshot.begin(LoadMode::Open, || SnapshotLookup::Miss, |v: u32| v), (false, true));
     }
 }

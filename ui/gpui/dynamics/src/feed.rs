@@ -1204,13 +1204,13 @@ mod tests {
 
         let mut detail = Body::Post(
             super::super::DetailTarget::Dynamic(id),
-            super::super::Load::Ready(post(10).into()),
+            super::super::Read::Ready(post(10).into()),
             Default::default(),
         );
         detail.update_post(post(11).id, |_| panic!("other posts do not affect this detail"));
         detail.update_post(id, |post| post.stats_mut().comments += 1);
         assert!(
-            matches!(detail, Body::Post(_, super::super::Load::Ready(post), _) if post.stats.comments == 1)
+            matches!(detail, Body::Post(_, super::super::Read::Ready(post), _) if post.stats.comments == 1)
         );
     }
 

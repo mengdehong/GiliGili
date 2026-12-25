@@ -33,7 +33,7 @@ use ui_core::{
     accounts::VideoIdentity,
     actions::OpenSpace,
     preferences::feed::Filters,
-    snapshot::Load,
+    snapshot::{Load, Read},
     design::{ActionLeading, VideoActionLayout},
     shortcuts::Shortcut,
 };
@@ -78,6 +78,31 @@ fn video_metadata_text(
     ])
 }
 
+pub(super) enum ActiveLoad<T> {
+    Loading { _task: Task<()> },
+    Ready(T),
+    Failed(RequestError),
+}
+
+impl<T> From<Result<T, RequestError>> for ActiveLoad<T> {
+    fn from(result: Result<T, RequestError>) -> Self {
+        match result {
+            Ok(value) => Self::Ready(value),
+            Err(error) => Self::Failed(error),
+        }
+    }
+}
+
+struct OpenPanel {
+    panel: Panel,
+    origin: PanelOrigin,
+}
+
+struct CopyFeedback {
+    id: &'static str,
+    _expiry: Task<()>,
+}
+
 struct OnlineViewers {
     cid: NonZeroU64,
     total: Option<String>,
@@ -88,25 +113,20 @@ struct OnlineViewers {
 pub(super) struct VideoTools {
     pub(super) load_secondary_content: bool,
     online_viewers: Option<OnlineViewers>,
-    tags: Option<Load<Vec<Tag>>>,
+    tags: Read<Vec<Tag>>,
     tags_expanded: bool,
-    tags_request: Option<Task<()>>,
-    panel: Option<Panel>,
-    panel_origin: Option<PanelOrigin>,
+    panel: Option<OpenPanel>,
     panel_focus: OnceCell<FocusHandle>,
     panel_close: OnceCell<FocusHandle>,
     action_buttons: OnceCell<ActionButtons>,
     fullscreen_buttons: OnceCell<ActionButtons>,
     action_layout: Rc<Cell<Option<PanelLayout>>>,
-    panel_request: Option<Task<()>>,
     folder_create_request: Option<Task<()>>,
     panel_revision: usize,
     cover_request: Option<Task<()>>,
-    copied_id: Option<&'static str>,
-    copy_feedback: Option<Task<()>>,
+    copy_feedback: Option<CopyFeedback>,
     error: Option<String>,
-    related: Option<Load<Vec<VideoCard>>>,
-    related_request: Option<Task<()>>,
+    related: Read<Vec<VideoCard>>,
     finished_recommendations_warmed: bool,
     actions: ActionState,
 }
@@ -114,13 +134,21 @@ pub(super) struct VideoTools {
 impl VideoTools {
     pub(super) fn history_related(&self) -> Option<Vec<VideoCard>> {
         match &self.related {
-            Some(Load::Ready(cards)) => Some(cards.clone()),
-            _ => None,
+            Read::Ready(cards) => Some(cards.clone()),
+            Read::Idle | Read::Loading { .. } | Read::Failed(_) => None,
         }
     }
 
     pub(super) fn set_history_related(&mut self, cards: Vec<VideoCard>) {
-        self.related = Some(Load::Ready(cards));
+        self.related = Read::Ready(cards);
+    }
+
+    fn panel(&self) -> Option<&Panel> {
+        self.panel.as_ref().map(|open| &open.panel)
+    }
+
+    fn panel_mut(&mut self) -> Option<&mut Panel> {
+        self.panel.as_mut().map(|open| &mut open.panel)
     }
 
     pub(super) fn panel_open(&self) -> bool {
@@ -129,10 +157,8 @@ impl VideoTools {
 
     pub(super) fn close_panel(&mut self) {
         self.panel_revision = self.panel_revision.wrapping_add(1);
-        self.panel_request = None;
         self.tags_expanded = false;
         self.panel = None;
-        self.panel_origin = None;
     }
 }
 
@@ -548,18 +574,17 @@ impl DetailView {
                         },
                     )))
             })
-            .children(self.tools.tags.as_ref().map(|tags| {
-                match tags {
-                    Load::Loading => self.video_caption("正在读取标签…"),
-                    Load::Failed(error) => {
-                        button_row().child(self.video_caption(&error.to_string())).child(
-                            self.video_button("retry-tags", "重试标签", false)
-                                .on_click(cx.listener(|view, _, _, cx| view.load_video_tags(cx))),
-                        )
-                    }
-                    Load::Ready(tags) => self.video_tags(tags, cx),
-                }
-            }))
+            .children(match &self.tools.tags {
+                Read::Idle => None,
+                Read::Loading { .. } => Some(self.video_caption("正在读取标签…")),
+                Read::Failed(error) => Some(
+                    button_row().child(self.video_caption(&error.to_string())).child(
+                        self.video_button("retry-tags", "重试标签", false)
+                            .on_click(cx.listener(|view, _, _, cx| view.load_video_tags(cx))),
+                    ),
+                ),
+                Read::Ready(tags) => Some(self.video_tags(tags, cx)),
+            })
             .child(
                 button_row()
                     .border_t_1()
@@ -668,16 +693,15 @@ impl DetailView {
             let privacy_changed = self.recommendations.privacy_changed(recommendations);
             self.recommendations = recommendations;
             self.episode_queue.cancel_related();
-            if !privacy_changed || !matches!(self.tools.related, Some(Load::Ready(_))) {
+            if !privacy_changed || !matches!(self.tools.related, Read::Ready(_)) {
                 self.reset_related_videos();
             }
         }
         if self.metadata_identity != playback {
             self.metadata_identity = playback;
             self.tools.online_viewers = None;
-            self.tools.tags = None;
-            self.tools.tags_request = None;
-            if matches!(self.tools.panel, Some(Panel::Details)) {
+            self.tools.tags = Read::Idle;
+            if matches!(self.tools.panel(), Some(Panel::Details)) {
                 self.load_video_tags(cx);
             }
         }
@@ -688,7 +712,7 @@ impl DetailView {
         let selection = match &self.detail {
             Load::Ready(video)
                 if visible
-                    && matches!(self.tools.panel, Some(Panel::Details))
+                    && matches!(self.tools.panel(), Some(Panel::Details))
                     && self.playback_kind().is_online() =>
             {
                 self.interaction
@@ -763,10 +787,9 @@ impl DetailView {
             return;
         };
         self.tools.tags_expanded = false;
-        self.tools.tags = Some(Load::Loading);
         let api = self.api.clone();
         let identity = ui_core::feed::BrowseIdentity::playback(cx);
-        self.tools.tags_request = Some(cx.spawn(async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             let tags = cx
                 .background_executor()
                 .spawn_read(Priority::Background, async move {
@@ -774,11 +797,11 @@ impl DetailView {
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                view.tools.tags = Some(tags.into());
-                view.tools.tags_request = None;
+                view.tools.tags = tags.into();
                 cx.notify();
             });
-        }));
+        });
+        self.tools.tags = Read::Loading { _task: task };
         cx.notify();
     }
 
@@ -804,7 +827,11 @@ impl DetailView {
         value: &str,
         cx: &Context<Self>,
     ) -> Button {
-        let copied = self.tools.copied_id == Some(id);
+        let copied = self
+            .tools
+            .copy_feedback
+            .as_ref()
+            .is_some_and(|feedback| feedback.id == id);
         let value = value.to_owned();
         Button::new(id)
             .ghost()
@@ -827,15 +854,16 @@ impl DetailView {
             .when(!copied, |button| button.child(video_icon("copy", 13.)))
             .on_click(cx.listener(move |view, _, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-                view.tools.copied_id = Some(id);
-                view.tools.copy_feedback = Some(cx.spawn(async move |view, cx| {
-                    cx.background_executor().timer(Duration::from_millis(950)).await;
-                    let _ = view.update(cx, |view, cx| {
-                        view.tools.copied_id = None;
-                        view.tools.copy_feedback = None;
-                        cx.notify();
-                    });
-                }));
+                view.tools.copy_feedback = Some(CopyFeedback {
+                    id,
+                    _expiry: cx.spawn(async move |view, cx| {
+                        cx.background_executor().timer(Duration::from_millis(950)).await;
+                        let _ = view.update(cx, |view, cx| {
+                            view.tools.copy_feedback = None;
+                            cx.notify();
+                        });
+                    }),
+                });
                 cx.notify();
             }))
     }

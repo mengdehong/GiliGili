@@ -26,7 +26,7 @@ pub(super) struct Menu {
 
 impl Manager {
     pub(super) fn offer(self, selected: Option<Key>) {
-        if self.busy.get_untracked() || !self.active.get_untracked() {
+        if self.work.get_untracked().is_busy() || !self.active.get_untracked() {
             return;
         }
         if let Some(key) = &selected {
@@ -158,25 +158,31 @@ impl Manager {
                 choices.push(Choice::new("刷新离线任务", "暂无已完成的内容", false));
             }
         }
-        self.menu.replace(Some(Menu {
-            queue,
-            actions,
-            selected,
-        }));
         self.picker.set(title, choices, None);
-        self.picking.set(true);
+        self.modal
+            .set(ManagerModal::ActionMenu(Rc::new(RefCell::new(Some(
+                Menu {
+                    queue,
+                    actions,
+                    selected,
+                },
+            )))));
     }
 
     pub(super) fn dismiss(self) {
-        self.picking.set(false);
-        self.menu.replace(None);
+        if matches!(self.modal.get_untracked(), ManagerModal::ActionMenu(_)) {
+            self.modal.set(ManagerModal::None);
+        }
     }
 
     pub(super) fn choose(self, index: usize) {
-        let Some(menu) = self.menu.replace(None) else {
+        let ManagerModal::ActionMenu(slot) = self.modal.get_untracked() else {
             return;
         };
-        self.picking.set(false);
+        self.modal.set(ManagerModal::None);
+        let Some(menu) = slot.borrow_mut().take() else {
+            return;
+        };
         let Some(action) = menu.actions.get(index).copied() else {
             return;
         };
@@ -193,7 +199,8 @@ impl Manager {
             }
             Action::ClearPositions => {
                 self.confirm_action.set(false);
-                self.confirmation.set(Some(Confirmation::ClearPositions));
+                self.modal
+                    .set(ManagerModal::Confirm(Confirmation::ClearPositions));
             }
             Action::UpdateInfo => {
                 if let Some(key) = menu.selected {

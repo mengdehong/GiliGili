@@ -37,7 +37,7 @@ impl Confirm {
             if lifecycle() == Lifecycle::Background
                 || b.search.get()
                 || b.sheet.get().is_some()
-                || b.detail.current.get().is_some()
+                || b.detail.is_open()
                 || b.gallery.visible()
                 || !b.shell.keys.get()
             {
@@ -72,7 +72,7 @@ impl Confirm {
             && b.shell.keys.get_untracked()
             && !b.search.get_untracked()
             && b.sheet.get_untracked().is_none()
-            && b.detail.current.get_untracked().is_none()
+            && !b.detail.is_open_untracked()
             && untracked(lifecycle) != Lifecycle::Background
             && b.rows
                 .with(|r| r.items.get(i).is_some_and(|card| Rc::ptr_eq(&pinned, card))))

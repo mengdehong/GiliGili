@@ -305,20 +305,22 @@ impl LiveView {
     pub(crate) fn room_like_button(&self, cx: &Context<Self>) -> Div {
         let palette = self.palette;
         let state = &self.chat.session;
-        let count = state.likes.pending.saturating_add(state.likes.sending);
+        let count = state.likes.pending_count();
         let like_label = if count > 0 {
             format!("点赞 ×{count}")
         } else {
             "点赞".into()
         };
-        let confirmed_likes = state.likes.confirmed.as_ref().map(|(count, _)| {
-            let count = self.chat_caption(format!("+{count}")).text_color(rgb(palette.accent));
+        let confirmed_likes = state.likes.confirmed.as_ref().map(|badge| {
+            let count = self
+                .chat_caption(format!("+{}", badge.value))
+                .text_color(rgb(palette.accent));
             if cx.reduce_motion() {
                 count.into_any_element()
             } else {
                 count
                     .with_animation(
-                        ("live-like-confirmation", state.likes.confirmation_id),
+                        ("live-like-confirmation", badge.generation),
                         Animation::new(LIKE_CONFIRMATION_DURATION),
                         |count, progress| count.opacity(1. - progress * progress),
                     )

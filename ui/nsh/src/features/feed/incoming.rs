@@ -152,7 +152,7 @@ impl Inbox {
         b.search.set(false);
         b.sheet.set(None);
         b.history.back();
-        if b.detail.current.get_untracked().is_some() {
+        if b.detail.is_open_untracked() {
             b.detail
                 .follow_incoming(target, move |route, path| b.open_grid(route, path));
         } else {

@@ -393,7 +393,7 @@ impl Menu {
                             self.directory
                                 .selected
                                 .update(|selected| selected.retain(|id| !removed_ids.contains(id)));
-                            if b.count.get_untracked() == 0 && b.rows.with(|r| r.next.is_none()) {
+                            if b.count.get_untracked() == 0 && b.rows.with(|r| !r.tail.has_more()) {
                                 self.directory.finish_batch();
                             }
                             if removed > 0 { removed } else { count }

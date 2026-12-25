@@ -47,7 +47,7 @@ impl RelationsView {
             (OwnRelationsTab::Following, "my-following", "关注", self.counts.0),
             (OwnRelationsTab::Fans, "my-fans", "粉丝", self.counts.1),
         ];
-        let busy = self.editing;
+        let busy = self.edit.is_editing();
         let tabs = underline_tabs("my-relation-tabs").children(tabs.map(|(tab, id, label, count)| {
             underline_tab(id, label, self.panel == Some(tab.into()), self.palette)
                 .gap_1()
@@ -120,7 +120,7 @@ impl RelationsView {
 
     fn feed_batch_button(&self, id: &'static str, cx: &Context<Self>) -> Button {
         batch_button(id, self.selection.is_active(), self.palette, cx)
-            .disabled(self.editing)
+            .disabled(self.edit.is_editing())
             .on_click(cx.listener(|view, _, _, cx| {
                 view.set_connection_menu(None, cx);
                 view.selection.toggle();
@@ -161,7 +161,7 @@ impl RelationsView {
             .label(label.to_owned())
             .dropdown_caret(true)
             .accessibility_label(format!("关注分组：{label}"))
-            .disabled(self.editing)
+            .disabled(self.edit.is_editing())
             .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, _| {
                 let menu = options.iter().fold(menu, |menu, (filter, label)| {
                     let view = view.clone();
@@ -202,7 +202,7 @@ impl RelationsView {
     fn following_order(&self, cx: &Context<Self>) -> impl IntoElement {
         let orders = [(FollowOrder::Recent, "最近关注"), (FollowOrder::Frequent, "最常访问")];
         segmented_filter("my-following-order")
-            .children(orders.map(|(_, label)| Tab::new().label(label).disabled(self.editing)))
+            .children(orders.map(|(_, label)| Tab::new().label(label).disabled(self.edit.is_editing())))
             .selected_index(usize::from(self.order == FollowOrder::Frequent))
             .on_click(
                 cx.listener(move |view, &index: &usize, _, cx| view.change_order(orders[index].0, cx)),
@@ -211,7 +211,7 @@ impl RelationsView {
 
     fn fans_filter(&self, cx: &Context<Self>) -> impl IntoElement {
         segmented_filter("my-fans-filter")
-            .children(["全部", "互相关注"].map(|label| Tab::new().label(label).disabled(self.editing)))
+            .children(["全部", "互相关注"].map(|label| Tab::new().label(label).disabled(self.edit.is_editing())))
             .selected_index(usize::from(self.connections.mutual_only))
             .on_click(cx.listener(|view, &index: &usize, _, cx| view.set_mutual_filter(index == 1, cx)))
     }
@@ -262,7 +262,7 @@ impl RelationsView {
     ) -> AnyElement {
         let uid = user.uid;
         let open = cx.listener(move |_, _, _, cx| cx.emit(RelationsEvent::OpenSpace(uid)));
-        let busy = self.editing;
+        let busy = self.edit.is_editing();
         let blacklist = panel == Panel::Blacklist;
         let card = if blacklist {
             let uid_label = format!("UID {uid}");
@@ -371,7 +371,7 @@ impl RelationsView {
         let uid = user.uid;
         let staged = self.connections.staged(uid);
         let relation = &user.relationship;
-        let busy = self.editing;
+        let busy = self.edit.is_editing();
         if relation.blocked() {
             return self.connection_badge("已拉黑", false).into_any_element();
         }
@@ -444,7 +444,7 @@ impl RelationsView {
             )
             .on_open_change(move |&opened, window, cx| {
                 let _ = view.update(cx, |view, cx| {
-                    if opened && !view.editing {
+                    if opened && !view.edit.is_editing() {
                         view.set_connection_menu(Some(uid), cx);
                     } else if !opened && view.connections.menu == Some(uid) {
                         view.set_connection_menu(None, cx);
@@ -466,7 +466,7 @@ impl RelationsView {
             .filter(|group| group.is_custom())
             .collect();
         let special = relation.special();
-        let busy = self.editing;
+        let busy = self.edit.is_editing();
         let divider = || div().border_t_1().border_color(self.palette.panel_border());
         let group_picker = match &self.groups {
             Read::Ready(options) => column()
@@ -577,7 +577,7 @@ impl RelationsView {
         let name = user.name.clone();
         let followed = user.relationship.follows();
         let blocked = user.relationship.blocked();
-        let busy = self.editing || self.connections.staged(uid).is_some();
+        let busy = self.edit.is_editing() || self.connections.staged(uid).is_some();
         let view = cx.weak_entity();
         move |menu, _, _| {
             let message_name = name.clone();
@@ -661,10 +661,16 @@ impl RelationsView {
         };
         let bar = self
             .selection
-            .batch_bar(candidates, self.editing, self.palette, |view| &mut view.selection, cx)?
+            .batch_bar(
+                candidates,
+                self.edit.is_editing(),
+                self.palette,
+                |view| &mut view.selection,
+                cx,
+            )?
             .remove(
                 batch_remove("remove-selected-users", label, self.palette, cx)
-                    .disabled(self.editing || self.selection.is_empty())
+                    .disabled(self.edit.is_editing() || self.selection.is_empty())
                     .on_click(cx.listener(move |view, _, window, cx| {
                         let targets = view.selection.targets();
                         view.confirm_relationship_change(
@@ -700,7 +706,7 @@ impl RelationsView {
         let view = cx.weak_entity();
         batch_action("move-connections", IconName::FolderCog, "批量移动分组")
             .dropdown_caret(true)
-            .disabled(self.editing || self.selection.is_empty() || !ready)
+            .disabled(self.edit.is_editing() || self.selection.is_empty() || !ready)
             .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, _| {
                 groups.iter().fold(menu, |menu, (id, label)| {
                     let id = *id;

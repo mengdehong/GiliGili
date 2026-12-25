@@ -29,13 +29,70 @@ struct Shared {
     wake: Condvar,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum QueueLifecycle {
+    Background,
+    Foreground { updating: Option<Key> },
+    Shutdown,
+}
+
+impl QueueLifecycle {
+    fn is_foreground(&self) -> bool {
+        matches!(self, Self::Foreground { .. })
+    }
+
+    fn is_shutdown(&self) -> bool {
+        matches!(self, Self::Shutdown)
+    }
+
+    fn is_updating(&self, key: &Key) -> bool {
+        match self {
+            Self::Foreground { updating } => updating.as_ref() == Some(key),
+            Self::Background | Self::Shutdown => false,
+        }
+    }
+
+    fn set_foreground(&mut self, foreground: bool) {
+        match (&mut *self, foreground) {
+            (Self::Shutdown, _) => {}
+            (Self::Background, true) => *self = Self::Foreground { updating: None },
+            (Self::Foreground { .. }, true) => {}
+            (Self::Foreground { .. } | Self::Background, false) => *self = Self::Background,
+        }
+    }
+
+    fn begin_update(&mut self, key: Key) -> Result<(), RequestError> {
+        match self {
+            Self::Foreground { updating: None } => {
+                *self = Self::Foreground {
+                    updating: Some(key),
+                };
+                Ok(())
+            }
+            Self::Foreground { updating: Some(_) } => {
+                Err(failure("已有更新正在进行，请稍后重试。"))
+            }
+            Self::Background | Self::Shutdown => Err(failure("请在前台更新离线信息。")),
+        }
+    }
+
+    fn end_update(&mut self) {
+        match self {
+            Self::Foreground { updating } => *updating = None,
+            Self::Background | Self::Shutdown => {}
+        }
+    }
+
+    fn shutdown(&mut self) {
+        *self = Self::Shutdown;
+    }
+}
+
 struct Queue {
     store: Box<dyn QueueStore>,
     scheduler: Scheduler,
-    foreground: bool,
-    shutdown: bool,
+    lifecycle: QueueLifecycle,
     notice: Option<String>,
-    updating: Option<Key>,
 }
 
 /// Reserve only the affected entry. Never hold the queue lock over HTTP.
@@ -45,7 +102,7 @@ struct UpdateGuard<'a>(&'a Shared);
 impl Drop for UpdateGuard<'_> {
     fn drop(&mut self) {
         if let Ok(mut queue) = self.0.lock() {
-            queue.updating = None;
+            queue.lifecycle.end_update();
         }
     }
 }
@@ -129,16 +186,19 @@ fn queue_error(message: String) -> RequestError {
 impl Shared {
     fn start_update(&self, key: &Key) -> Result<(Entry, UpdateGuard<'_>), RequestError> {
         let mut queue = self.lock()?;
-        if !queue.foreground || queue.shutdown {
+        if !queue.lifecycle.is_foreground() {
             return Err(failure("请在前台更新离线信息。"));
         }
-        if queue.updating.is_some() {
+        if matches!(
+            queue.lifecycle,
+            QueueLifecycle::Foreground { updating: Some(_) }
+        ) {
             return Err(failure("已有更新正在进行，请稍后重试。"));
         }
         let entry = Scheduler::refresh_entries(queue.store.as_ref(), std::slice::from_ref(key))
             .pop()
             .ok_or_else(|| failure("任务尚未完成或已删除。"))?;
-        queue.updating = Some(key.clone());
+        queue.lifecycle.begin_update(key.clone())?;
         Ok((entry, UpdateGuard(self)))
     }
 
@@ -152,9 +212,8 @@ impl Shared {
 impl Drop for Owner {
     fn drop(&mut self) {
         if let Ok(mut queue) = self.shared.state.lock() {
-            queue.foreground = false;
             let _ = pause_all(&mut queue);
-            queue.shutdown = true;
+            queue.lifecycle.shutdown();
         }
         self.shared.wake.notify_all();
     }
@@ -197,10 +256,8 @@ impl Downloads {
         let mut queue = Queue {
             store,
             scheduler: Scheduler::default(),
-            foreground: false,
-            shutdown: false,
+            lifecycle: QueueLifecycle::Background,
             notice: None,
-            updating: None,
         };
         pause_all(&mut queue).map_err(queue_error)?;
         let shared = Arc::new(Shared {
@@ -275,7 +332,7 @@ impl Downloads {
 
     pub fn set_foreground(&self, foreground: bool) -> Result<(), RequestError> {
         let mut queue = self.0.shared.lock()?;
-        queue.foreground = foreground;
+        queue.lifecycle.set_foreground(foreground);
         if !foreground {
             pause_all(&mut queue).map_err(queue_error)?;
         }
@@ -286,7 +343,7 @@ impl Downloads {
 
     pub fn set_paused(&self, paused: bool) -> Result<(), RequestError> {
         let mut queue = self.0.shared.lock()?;
-        if !paused && !queue.foreground {
+        if !paused && !queue.lifecycle.is_foreground() {
             return Err(failure("请返回应用前台后继续下载。"));
         }
         let Queue {
@@ -321,7 +378,7 @@ impl Downloads {
 
     pub fn resume(&self, key: &Key) -> Result<(), RequestError> {
         let mut queue = self.0.shared.lock()?;
-        if !queue.foreground {
+        if !queue.lifecycle.is_foreground() {
             return Err(failure("请返回应用前台后继续下载。"));
         }
         let state = queue
@@ -353,7 +410,7 @@ impl Downloads {
 
     pub fn remove(&self, key: &Key) -> Result<(), RequestError> {
         let mut queue = self.0.shared.lock()?;
-        if queue.updating.as_ref() == Some(key) {
+        if queue.lifecycle.is_updating(key) {
             return Err(failure("正在更新这条视频的离线数据，请稍后再试。"));
         }
         let Queue {
@@ -482,10 +539,10 @@ fn run(shared: Arc<Shared>, app: Application) {
                 return;
             };
             loop {
-                if queue.shutdown {
+                if queue.lifecycle.is_shutdown() {
                     return;
                 }
-                if queue.foreground {
+                if queue.lifecycle.is_foreground() {
                     let Queue {
                         scheduler, store, ..
                     } = &mut *queue;
@@ -494,7 +551,7 @@ fn run(shared: Arc<Shared>, app: Application) {
                         Ok(None) => {}
                         Err(message) => {
                             queue.notice = Some(safe_error(message));
-                            queue.foreground = false;
+                            queue.lifecycle.set_foreground(false);
                         }
                     }
                 }
@@ -522,9 +579,9 @@ fn run(shared: Arc<Shared>, app: Application) {
         } = &mut *queue;
         if let Err(message) = scheduler.finish(store.as_mut(), &key, result) {
             queue.notice = Some(safe_error(message));
-            queue.foreground = false;
+            queue.lifecycle.set_foreground(false);
         }
-        if cancelled.load(Ordering::Relaxed) && queue.shutdown {
+        if cancelled.load(Ordering::Relaxed) && queue.lifecycle.is_shutdown() {
             return;
         }
     }
@@ -604,10 +661,8 @@ mod tests {
             state: Mutex::new(Queue {
                 store: Box::new(store),
                 scheduler: Scheduler::default(),
-                foreground: true,
-                shutdown: false,
+                lifecycle: QueueLifecycle::Foreground { updating: None },
                 notice: None,
-                updating: None,
             }),
             wake: Condvar::new(),
         };
@@ -617,16 +672,45 @@ mod tests {
         {
             let mut queue = shared.lock().unwrap();
             queue.store.replace(entry).unwrap();
-            queue.foreground = false;
+            queue.lifecycle.set_foreground(false);
         }
         assert!(shared.start_update(&key).is_err());
-        shared.lock().unwrap().foreground = true;
+        shared.lock().unwrap().lifecycle.set_foreground(true);
         let (_, guard) = shared.start_update(&key).unwrap();
         assert!(shared.start_update(&key).is_err());
-        assert_eq!(shared.lock().unwrap().updating.as_ref(), Some(&key));
+        assert!(shared.lock().unwrap().lifecycle.is_updating(&key));
         drop(guard);
         let (saved, _guard) = shared.start_update(&key).unwrap();
         assert_eq!(saved.position_ms, 1350);
+    }
+
+    #[test]
+    fn queue_lifecycle_enforces_foreground_updating_and_terminal_shutdown() {
+        let key = Key {
+            bvid: episode().bvid,
+            cid: episode().cid,
+            kind: Kind::Video,
+        };
+        let mut lifecycle = QueueLifecycle::Background;
+        assert!(!lifecycle.is_foreground());
+        assert!(lifecycle.begin_update(key.clone()).is_err());
+
+        lifecycle.set_foreground(true);
+        assert!(lifecycle.is_foreground());
+        assert!(lifecycle.begin_update(key.clone()).is_ok());
+        assert!(lifecycle.is_updating(&key));
+        assert!(lifecycle.begin_update(key.clone()).is_err());
+
+        lifecycle.set_foreground(false);
+        assert!(!lifecycle.is_foreground());
+        assert!(!lifecycle.is_updating(&key));
+
+        lifecycle.shutdown();
+        assert!(lifecycle.is_shutdown());
+        lifecycle.set_foreground(true);
+        assert!(lifecycle.is_shutdown());
+        assert!(!lifecycle.is_foreground());
+        assert!(lifecycle.begin_update(key).is_err());
     }
 
     #[test]
@@ -721,10 +805,8 @@ mod tests {
         let mut queue = Queue {
             store: Box::new(store),
             scheduler: Scheduler::default(),
-            foreground: true,
-            shutdown: false,
+            lifecycle: QueueLifecycle::Foreground { updating: None },
             notice: None,
-            updating: None,
         };
         let (_, cancelled) = queue
             .scheduler
@@ -775,10 +857,8 @@ mod tests {
         let mut queue = Queue {
             store: Box::new(store),
             scheduler: Scheduler::default(),
-            foreground: false,
-            shutdown: false,
+            lifecycle: QueueLifecycle::Background,
             notice: None,
-            updating: None,
         };
         pause_all(&mut queue).unwrap();
         queue

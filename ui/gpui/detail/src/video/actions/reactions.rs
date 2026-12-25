@@ -30,7 +30,8 @@ use ui_kit::ui::{
 
 use super::super::{button_row, video_icon};
 use super::{
-    ActionSite, Change, DetailView, Load, Panel, PanelOrigin, PendingReaction, Viewer, adjusted_count,
+    ActionSite, ActiveLoad, Change, DetailView, Panel, PanelOrigin, PendingReaction, Viewer,
+    adjusted_count,
 };
 use hold::HoldState;
 pub(super) use motion::ReactionEffect;
@@ -181,8 +182,13 @@ impl ReactionState {
 impl DetailView {
     fn reaction_load_error(&self) -> Option<&RequestError> {
         match &self.tools.actions.viewer {
-            Viewer::Failed(error) | Viewer::Signed { state: Load::Failed(error), .. } => Some(error),
-            _ => None,
+            Viewer::Failed(error) | Viewer::Signed { state: ActiveLoad::Failed(error), .. } => {
+                Some(error)
+            }
+            Viewer::Guest
+            | Viewer::Signed { state: ActiveLoad::Loading { .. } | ActiveLoad::Ready(_), .. } => {
+                None
+            }
         }
     }
 

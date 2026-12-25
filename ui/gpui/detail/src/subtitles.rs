@@ -24,18 +24,38 @@ use media_output::{Backend, Command, Player};
 
 use super::DetailView;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct TrackId(u64);
+
+#[derive(Default)]
+enum CatalogState {
+    #[default]
+    Idle,
+    Loading {
+        _task: Task<()>,
+    },
+    Ready,
+    Failed(String),
+}
+
+enum TrackLoad {
+    Idle,
+    Loading { _task: Task<()> },
+    Ready(SubtitleFile),
+    Failed(String),
+}
+
 #[derive(Default)]
 pub(super) struct Subtitles {
     video: Option<(Bvid, NonZeroU64)>,
+    next_track_id: u64,
     tracks: Vec<Track>,
     selection: Selection,
-    previous: Option<usize>,
+    previous: Option<TrackId>,
     list: Option<list::SubtitleList>,
-    active: Option<usize>,
+    active: Option<TrackId>,
     revision: u64,
-    pending: Option<(usize, Task<()>)>,
-    catalog: Option<Task<()>>,
-    catalog_error: Option<String>,
+    catalog: CatalogState,
     dialog: Option<Task<()>>,
     notice: Option<String>,
     drag: Option<Drag>,
@@ -46,13 +66,14 @@ enum Selection {
     #[default]
     Default,
     Off,
-    Track(usize),
+    Track(TrackId),
 }
 
 struct Track {
+    id: TrackId,
     label: String,
     source: TrackSource,
-    file: Option<SubtitleFile>,
+    load: TrackLoad,
 }
 
 #[derive(Clone)]
@@ -68,6 +89,13 @@ impl Track {
             TrackSource::Online(track) => track.automatic,
             TrackSource::Cached(track) => track.automatic,
             TrackSource::Local => false,
+        }
+    }
+
+    fn file(&self) -> Option<&SubtitleFile> {
+        match &self.load {
+            TrackLoad::Ready(file) => Some(file),
+            TrackLoad::Idle | TrackLoad::Loading { .. } | TrackLoad::Failed(_) => None,
         }
     }
 
@@ -106,70 +134,159 @@ struct Drag {
 }
 
 impl Subtitles {
-    fn add_tracks(&mut self, tracks: impl Iterator<Item = Track>) {
-        let start = self.tracks.len();
-        self.tracks.extend(tracks);
-        self.tracks[start..].sort_by_cached_key(|track| {
-            (language_order(&track.label), track.automatic(), track.label.to_lowercase())
+    fn allocate_track_id(&mut self) -> TrackId {
+        self.next_track_id += 1;
+        TrackId(self.next_track_id)
+    }
+
+    fn track(&self, id: TrackId) -> Option<&Track> {
+        self.tracks.iter().find(|track| track.id == id)
+    }
+
+    fn track_mut(&mut self, id: TrackId) -> Option<&mut Track> {
+        self.tracks.iter_mut().find(|track| track.id == id)
+    }
+
+    fn has_loading_track(&self) -> bool {
+        self.tracks
+            .iter()
+            .any(|track| matches!(track.load, TrackLoad::Loading { .. }))
+    }
+
+    fn is_loading_track(&self, id: TrackId) -> bool {
+        self.track(id)
+            .is_some_and(|track| matches!(track.load, TrackLoad::Loading { .. }))
+    }
+
+    fn cancel_other_loads(&mut self, keep: Option<TrackId>) {
+        for track in &mut self.tracks {
+            if Some(track.id) != keep && matches!(track.load, TrackLoad::Loading { .. }) {
+                track.load = TrackLoad::Idle;
+            }
+        }
+    }
+
+    fn retry_track(&mut self, id: TrackId) {
+        if let Some(track) = self.track_mut(id)
+            && matches!(track.load, TrackLoad::Failed(_))
+        {
+            track.load = TrackLoad::Idle;
+        }
+    }
+
+    fn push_local_track(&mut self, label: String, file: SubtitleFile) -> TrackId {
+        let id = self.allocate_track_id();
+        self.tracks.push(Track {
+            id,
+            label,
+            source: TrackSource::Local,
+            load: TrackLoad::Ready(file),
+        });
+        id
+    }
+
+    fn add_tracks(&mut self, tracks: impl Iterator<Item = (String, TrackSource, TrackLoad)>) {
+        for (label, source, load) in tracks {
+            let id = self.allocate_track_id();
+            self.tracks.push(Track { id, label, source, load });
+        }
+        self.tracks.sort_by_cached_key(|track| match &track.source {
+            TrackSource::Local => (true, u8::MAX, false, String::new()),
+            TrackSource::Online(_) | TrackSource::Cached(_) => (
+                false,
+                language_order(&track.label),
+                track.automatic(),
+                track.label.to_lowercase(),
+            ),
         });
     }
 
     fn replace_cached(&mut self, tracks: &[Subtitle]) {
-        let mut old = std::mem::take(&mut self.tracks);
-        let locals =
-            old.split_off(old.partition_point(|track| matches!(track.source, TrackSource::Cached(_))));
-        self.add_tracks(tracks.iter().cloned().map(|mut track| {
+        let mut old_cached = Vec::new();
+        let mut locals = Vec::new();
+        for track in std::mem::take(&mut self.tracks) {
+            match track.source {
+                TrackSource::Cached(_) => old_cached.push(track),
+                TrackSource::Local | TrackSource::Online(_) => locals.push(track),
+            }
+        }
+        let mut next = Vec::with_capacity(tracks.len() + locals.len());
+        for track in tracks {
+            let mut track = track.clone();
             let (label, automatic) = track_label(&track.label, track.automatic);
             track.automatic = automatic;
-            Track {
+            let reused = old_cached
+                .iter()
+                .position(|old| old.label == label && old.automatic() == automatic)
+                .map(|index| old_cached.remove(index).id);
+            let id = reused.unwrap_or_else(|| self.allocate_track_id());
+            next.push(Track {
+                id,
                 label: label.to_owned(),
                 source: TrackSource::Cached(track),
-                file: None,
-            }
-        }));
-        let cached = self.tracks.len();
-        self.tracks.extend(locals);
-        let remap = |index: usize| {
-            let Some(previous) = old.get(index) else {
-                return Some(cached + (index - old.len()));
-            };
-            self.tracks[..cached].iter().position(|track| {
-                track.label == previous.label && track.automatic() == previous.automatic()
-            })
-        };
-        self.pending = None;
-        self.notice = None;
-        self.previous = self.previous.and_then(remap);
-        if let Selection::Track(index) = self.selection {
-            self.selection = remap(index).map_or(Selection::Off, Selection::Track);
+                load: TrackLoad::Idle,
+            });
         }
-        if self.tracks.is_empty() {
+        next.sort_by_cached_key(|track| {
+            (language_order(&track.label), track.automatic(), track.label.to_lowercase())
+        });
+        next.extend(locals);
+        self.tracks = next;
+        self.notice = None;
+        self.previous = self.previous.filter(|&id| self.track(id).is_some());
+        self.active = self.active.filter(|&id| self.track(id).is_some());
+        if let Selection::Track(id) = self.selection
+            && self.track(id).is_none()
+        {
+            self.selection = Selection::Off;
+        }
+        if let Some(first) = self.tracks.first().map(|track| track.id) {
+            let missing_list_track = self
+                .list
+                .as_ref()
+                .is_some_and(|list| self.track(list.track).is_none());
+            if let Some(list) = &mut self.list {
+                if missing_list_track {
+                    list.track = first;
+                }
+                list.reset();
+            }
+        } else {
             self.list = None;
-        } else if let Some(list) = &mut self.list {
-            list.index = remap(list.index).unwrap_or(0);
-            list.reset();
         }
     }
 
-    fn preferred_track(&self) -> Option<usize> {
+    fn preferred_track(&self) -> Option<TrackId> {
         self.list
             .as_ref()
-            .map(|list| list.index)
-            .or(self.previous)
-            .or_else(|| (!self.tracks.is_empty()).then_some(0))
+            .map(|list| list.track)
+            .filter(|&id| self.track(id).is_some())
+            .or_else(|| self.previous.filter(|&id| self.track(id).is_some()))
+            .or_else(|| self.tracks.first().map(|track| track.id))
     }
 
     pub(super) fn take_detached(&mut self) -> Self {
-        if self.catalog.is_some() {
-            return Self::default();
+        let catalog = match &self.catalog {
+            CatalogState::Loading { .. } => return Self::default(),
+            CatalogState::Idle => CatalogState::Idle,
+            CatalogState::Ready => CatalogState::Ready,
+            CatalogState::Failed(error) => CatalogState::Failed(error.clone()),
+        };
+        let mut tracks = std::mem::take(&mut self.tracks);
+        for track in &mut tracks {
+            if matches!(track.load, TrackLoad::Loading { .. }) {
+                track.load = TrackLoad::Idle;
+            }
         }
         Self {
             video: self.video.clone(),
-            tracks: std::mem::take(&mut self.tracks),
+            next_track_id: self.next_track_id,
+            tracks,
             selection: self.selection,
             previous: self.previous,
             active: self.active.take(),
             revision: self.revision,
+            catalog,
             ..Self::default()
         }
     }
@@ -180,7 +297,11 @@ impl Subtitles {
 
     pub(super) fn restore(&self, player: &dyn Player) {
         if self.revision != 0 {
-            let file = self.active.and_then(|index| self.tracks[index].file.clone());
+            let file = self
+                .active
+                .and_then(|id| self.track(id))
+                .and_then(Track::file)
+                .cloned();
             player.send(Command::SetSubtitle { file, revision: self.revision });
         }
     }
@@ -216,29 +337,33 @@ impl DetailView {
         }
         let api = self.api.clone();
         let bvid = bvid.clone();
-        self.subtitles.catalog = Some(cx.spawn(async move |view, cx| {
-            let tracks = cx
-                .background_executor()
-                .spawn_read(Priority::Interactive, async move {
-                    let account = api.playback_account()?;
-                    api.subtitles()
-                        .subtitle_tracks(&bvid, aid, cid, account.cookie.as_ref())
-                })
-                .await;
-            let _ = view.update(cx, |view, cx| {
-                view.subtitles.catalog = None;
-                match tracks {
-                    Ok(tracks) => view.subtitles.add_tracks(tracks.into_iter().map(|track| Track {
-                        label: track.label.clone(),
-                        source: TrackSource::Online(track),
-                        file: None,
-                    })),
-                    Err(error) => view.subtitles.catalog_error = Some(error.to_string()),
-                }
-                view.sync_subtitles(cx);
-                cx.notify();
-            });
-        }));
+        self.subtitles.catalog = CatalogState::Loading {
+            _task: cx.spawn(async move |view, cx| {
+                let tracks = cx
+                    .background_executor()
+                    .spawn_read(Priority::Interactive, async move {
+                        let account = api.playback_account()?;
+                        api.subtitles()
+                            .subtitle_tracks(&bvid, aid, cid, account.cookie.as_ref())
+                    })
+                    .await;
+                let _ = view.update(cx, |view, cx| {
+                    match tracks {
+                        Ok(tracks) => {
+                            view.subtitles.catalog = CatalogState::Ready;
+                            view.subtitles.add_tracks(tracks.into_iter().map(|track| {
+                                (track.label.clone(), TrackSource::Online(track), TrackLoad::Idle)
+                            }));
+                        }
+                        Err(error) => {
+                            view.subtitles.catalog = CatalogState::Failed(error.to_string());
+                        }
+                    }
+                    view.sync_subtitles(cx);
+                    cx.notify();
+                });
+            }),
+        };
     }
 
     pub(super) fn refresh_cached_subtitles(&mut self, cx: &mut Context<Self>) {
@@ -249,92 +374,107 @@ impl DetailView {
             self.apply_subtitle(None, cx);
         }
         if let Some(cached) = self.mode.cached() {
+            self.subtitles.catalog = CatalogState::Ready;
             self.subtitles.replace_cached(&cached.info.subtitles);
             self.sync_subtitles(cx);
         }
     }
 
-    fn subtitle_target(&self) -> Option<usize> {
+    fn subtitle_target(&self) -> Option<TrackId> {
         match self.subtitles.selection {
             Selection::Off => None,
-            Selection::Track(index) => Some(index),
-            Selection::Default => self.options.subtitles.policy.select(
-                self.subtitles.tracks.iter().map(Track::automatic),
-                self.player_volume().level == 0,
-            ),
+            Selection::Track(id) => self.subtitles.track(id).map(|track| track.id),
+            Selection::Default => self
+                .options
+                .subtitles
+                .policy
+                .select(
+                    self.subtitles.tracks.iter().map(Track::automatic),
+                    self.player_volume().level == 0,
+                )
+                .and_then(|index| self.subtitles.tracks.get(index))
+                .map(|track| track.id),
         }
     }
 
     pub(super) fn sync_subtitles(&mut self, cx: &mut Context<Self>) {
         let target = self.subtitle_target();
-        if let Some(index) = target {
-            self.subtitles.previous = Some(index);
+        if let Some(id) = target {
+            self.subtitles.previous = Some(id);
             if let Some(list) = &mut self.subtitles.list {
-                list.select(index);
+                list.select(id);
             }
         } else if self.subtitles.active.is_some() {
             self.apply_subtitle(None, cx);
         }
-        let requested = target.or_else(|| self.subtitles.list.as_ref().map(|list| list.index));
-        if self
-            .subtitles
-            .pending
-            .as_ref()
-            .is_some_and(|(index, _)| Some(*index) == requested)
-        {
+        let requested = target.or_else(|| {
+            self.subtitles
+                .list
+                .as_ref()
+                .map(|list| list.track)
+                .filter(|&id| self.subtitles.track(id).is_some())
+        });
+        self.subtitles.cancel_other_loads(requested);
+        let Some(id) = requested else { return };
+        let Some(track) = self.subtitles.track(id) else {
             return;
-        }
-        self.subtitles.pending = None;
-        let Some(index) = requested else { return };
-        let track = &self.subtitles.tracks[index];
-        if let Some(file) = track.file.clone() {
-            if target.is_some() && target != self.subtitles.active {
-                self.apply_subtitle(target, cx);
+        };
+        let source = match &track.load {
+            TrackLoad::Loading { .. } | TrackLoad::Failed(_) => return,
+            TrackLoad::Ready(file) => {
+                let file = file.clone();
+                if target.is_some() && target != self.subtitles.active {
+                    self.apply_subtitle(target, cx);
+                }
+                if let Some(list) = &mut self.subtitles.list {
+                    list.load(file, cx);
+                }
+                return;
             }
-            if let Some(list) = &mut self.subtitles.list {
-                list.load(file, cx);
-            }
-            return;
-        }
-        let source = track.source.clone();
+            TrackLoad::Idle => track.source.clone(),
+        };
         let Some((bvid, _)) = self.subtitles.video.clone() else {
             return;
         };
         let api = self.api.clone();
         let backend = ui_core::services::playback_backend(cx);
-        self.subtitles.pending = Some((
-            index,
-            cx.spawn(async move |view, cx| {
-                let result = cx
-                    .background_executor()
-                    .spawn_read(Priority::Interactive, async move {
-                        let vtt = match source {
-                            TrackSource::Cached(track) => track.vtt,
-                            TrackSource::Online(track) => api
-                                .subtitles()
-                                .subtitle_text(&bvid, &track, SubtitleFormat::WebVtt)
-                                .map_err(|error| error.to_string())?,
-                            TrackSource::Local => unreachable!(),
-                        };
-                        backend.prepare_vtt(&vtt).map_err(|error| error.to_string())
-                    })
-                    .await;
-                let _ = view.update(cx, |view, cx| {
-                    view.subtitles.pending = None;
-                    match result {
-                        Ok(file) => {
-                            view.subtitles.tracks[index].file = Some(file);
-                            view.sync_subtitles(cx);
-                            cx.notify();
-                        }
-                        Err(error) => {
-                            view.subtitles.notice = Some(format!("字幕加载失败。{error}"));
-                            cx.notify();
-                        }
+        let task = cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn_read(Priority::Interactive, async move {
+                    let vtt = match source {
+                        TrackSource::Cached(track) => track.vtt,
+                        TrackSource::Online(track) => api
+                            .subtitles()
+                            .subtitle_text(&bvid, &track, SubtitleFormat::WebVtt)
+                            .map_err(|error| error.to_string())?,
+                        TrackSource::Local => unreachable!(),
+                    };
+                    backend.prepare_vtt(&vtt).map_err(|error| error.to_string())
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                let Some(track) = view.subtitles.track_mut(id) else {
+                    return;
+                };
+                match result {
+                    Ok(file) => {
+                        track.load = TrackLoad::Ready(file);
+                        view.sync_subtitles(cx);
+                        cx.notify();
                     }
-                });
-            }),
-        ));
+                    Err(error) => {
+                        let notice = format!("字幕加载失败。{error}");
+                        track.load = TrackLoad::Failed(error);
+                        view.subtitles.notice = Some(notice);
+                        cx.notify();
+                    }
+                }
+            });
+        });
+        if let Some(track) = self.subtitles.track_mut(id) {
+            track.load = TrackLoad::Loading { _task: task };
+        }
     }
 
     pub(super) fn captions_available(&self) -> bool {
@@ -344,15 +484,17 @@ impl DetailView {
     pub(super) fn captions_menu_state(&self) -> Option<bool> {
         self.captions_available().then_some(
             self.subtitles.active.is_some()
-                || self.subtitles.pending.is_some() && self.subtitle_target().is_some(),
+                || self
+                    .subtitle_target()
+                    .is_some_and(|id| self.subtitles.is_loading_track(id)),
         )
     }
 
     pub(super) fn toggle_captions(&mut self, cx: &mut Context<Self>) {
         let selection = if self.captions_menu_state() == Some(true) {
             Selection::Off
-        } else if let Some(index) = self.subtitles.preferred_track() {
-            Selection::Track(index)
+        } else if let Some(id) = self.subtitles.preferred_track() {
+            Selection::Track(id)
         } else {
             return;
         };
@@ -362,6 +504,9 @@ impl DetailView {
     fn select_subtitle(&mut self, selection: Selection, cx: &mut Context<Self>) {
         self.subtitles.selection = selection;
         self.subtitles.notice = None;
+        if let Selection::Track(id) = selection {
+            self.subtitles.retry_track(id);
+        }
         if let Some(active) = self.playback.active()
             && self
                 .subtitles
@@ -374,8 +519,8 @@ impl DetailView {
         cx.notify();
     }
 
-    fn apply_subtitle(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
-        self.subtitles.active = index;
+    fn apply_subtitle(&mut self, id: Option<TrackId>, cx: &mut Context<Self>) {
+        self.subtitles.active = id;
         self.subtitles.revision = self.subtitles.revision.wrapping_add(1);
         if let Some(active) = self.playback.active() {
             self.subtitles.restore(active.player.as_ref());
@@ -417,10 +562,9 @@ impl DetailView {
             let _ = view.update(cx, |view, cx| {
                 view.subtitles.dialog = None;
                 match result {
-                    Some(Ok(track)) => {
-                        let index = view.subtitles.tracks.len();
-                        view.subtitles.tracks.push(track);
-                        view.select_subtitle(Selection::Track(index), cx);
+                    Some(Ok((label, file))) => {
+                        let id = view.subtitles.push_local_track(label, file);
+                        view.select_subtitle(Selection::Track(id), cx);
                     }
                     Some(Err(error)) => view.subtitles.notice = Some(format!("字幕加载失败。{error}")),
                     None => {}
@@ -432,12 +576,12 @@ impl DetailView {
 
     fn export_subtitle(
         &mut self,
-        index: usize,
+        id: TrackId,
         format: SubtitleFormat,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(Track { source: TrackSource::Online(track), .. }) = self.subtitles.tracks.get(index)
+        let Some(Track { source: TrackSource::Online(track), .. }) = self.subtitles.track(id)
         else {
             return;
         };
@@ -505,7 +649,11 @@ impl DetailView {
     }
 }
 
-fn local_track(path: PathBuf, api: &Application, backend: &dyn Backend) -> Result<Track, String> {
+fn local_track(
+    path: PathBuf,
+    api: &Application,
+    backend: &dyn Backend,
+) -> Result<(String, SubtitleFile), String> {
     let extension = path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -534,11 +682,7 @@ fn local_track(path: PathBuf, api: &Application, backend: &dyn Backend) -> Resul
         }
         _ => return Err("请选择 VTT、SRT、ASS、SSA 或哔哩哔哩 JSON 字幕。".into()),
     };
-    Ok(Track {
-        label,
-        source: TrackSource::Local,
-        file: Some(file),
-    })
+    Ok((label, file))
 }
 
 fn save_export(path: &Path, data: &str) -> std::io::Result<()> {
@@ -565,20 +709,43 @@ mod tests {
     fn refreshed_cache_preserves_the_selected_source_and_local_imports() {
         let mut state = Subtitles::default();
         state.replace_cached(&[cached("中文（自动生成）"), cached("英语")]);
-        state.selection = Selection::Track(0);
-        state.tracks.push(Track {
-            label: "本地".into(),
-            source: TrackSource::Local,
-            file: None,
-        });
-        state.previous = Some(2);
+        let auto_zh = state.tracks[0].id;
+        state.selection = Selection::Track(auto_zh);
+        let local = state.push_local_track("本地".into(), SubtitleFile::Local(PathBuf::from("a.vtt")));
+        state.previous = Some(local);
         state.replace_cached(&[cached("中文"), cached("中文（自动生成）"), cached("英语")]);
-        assert!(state.selection == Selection::Track(1));
-        assert_eq!(state.previous, Some(3));
+        assert!(state.selection == Selection::Track(auto_zh));
+        assert_eq!(state.tracks[1].id, auto_zh);
+        assert_eq!(state.previous, Some(local));
+        assert_eq!(state.tracks[3].id, local);
         state.replace_cached(&[cached("中文")]);
         assert!(state.selection == Selection::Off);
-        assert_eq!(state.previous, Some(1));
+        assert_eq!(state.previous, Some(local));
+        assert_eq!(state.tracks[1].id, local);
         assert!(matches!(state.tracks[1].source, TrackSource::Local));
+    }
+
+    #[test]
+    fn track_ids_remain_stable_when_add_tracks_sorts_before_local_imports() {
+        let mut state = Subtitles::default();
+        let local = state.push_local_track("本地.vtt".into(), SubtitleFile::Local(PathBuf::from("local.vtt")));
+        state.selection = Selection::Track(local);
+        state.previous = Some(local);
+        state.active = Some(local);
+
+        state.add_tracks([
+            ("英语".to_owned(), TrackSource::Cached(cached("英语")), TrackLoad::Idle),
+            ("中文".to_owned(), TrackSource::Cached(cached("中文")), TrackLoad::Idle),
+        ].into_iter());
+
+        assert_eq!(state.tracks.len(), 3);
+        assert_eq!(state.tracks[0].label, "中文");
+        assert_eq!(state.tracks[1].label, "英语");
+        assert_eq!(state.tracks[2].id, local);
+        assert!(state.selection == Selection::Track(local));
+        assert_eq!(state.previous, Some(local));
+        assert_eq!(state.active, Some(local));
+        assert_eq!(state.track(local).map(|track| track.label.as_str()), Some("本地.vtt"));
     }
 
     #[test]

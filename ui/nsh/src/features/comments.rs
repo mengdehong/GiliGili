@@ -9,6 +9,7 @@ pub(super) use large_screen::Interaction;
 pub(super) use toolbar::Tool;
 
 use super::rich::Links;
+use crate::kit::paging::{EpochGate, TailState};
 use app_core::{
     accounts::Identity,
     comments::{Comment, Sort},
@@ -85,29 +86,61 @@ impl Links {
 
 use ui_nsh_widgets::comments::{Action as CardAction, Card, Status, status as comment_status};
 
+#[derive(Clone)]
+enum DiscussionLoad {
+    Idle,
+    LoadingInitial,
+    FailedInitial(String),
+    Ready(TailState<Cursor>),
+}
+
+impl DiscussionLoad {
+    fn is_loading(&self) -> bool {
+        match self {
+            Self::LoadingInitial => true,
+            Self::Ready(tail) => tail.is_loading(),
+            Self::Idle | Self::FailedInitial(_) => false,
+        }
+    }
+
+    fn is_paused(&self) -> bool {
+        match self {
+            Self::Ready(tail) => tail.is_paused(),
+            Self::Idle | Self::LoadingInitial | Self::FailedInitial(_) => false,
+        }
+    }
+
+    fn error(&self) -> Option<&str> {
+        match self {
+            Self::FailedInitial(message) => Some(message.as_str()),
+            Self::Ready(tail) => tail.error(),
+            Self::Idle | Self::LoadingInitial => None,
+        }
+    }
+
+    fn is_failed(&self) -> bool {
+        self.error().is_some()
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Discussion {
     shell: Shell,
     topic: Option<Topic>,
     display: Stored<mobile_client::replies::Display>,
-    paused: Signal<bool>,
     pub sort: Signal<Sort>,
     rows: Signal<Vec<Arc<Comment>>>,
     links: Links,
     pub anchor: Stored<Option<CommentAnchor>>,
     located: Signal<Option<bool>>,
-    error: Stored<String>,
-    next: Stored<Option<Cursor>>,
+    load: Signal<DiscussionLoad>,
     sent: Signal<SentComments>,
     mine: Signal<bool>,
     unavailable: Signal<bool>,
-    pending_append: Stored<bool>,
     request: Task,
-    loading: Signal<bool>,
-    pub failed: Signal<bool>,
     replying: Signal<Option<Arc<Comment>>>,
     thread: Signal<Option<replies::Panel>>,
-    epoch: Stored<u64>,
+    epoch: EpochGate,
     bound: Signal<Option<Topic>>,
     total: Signal<Option<u64>>,
     phone: phone::Controls,
@@ -123,25 +156,20 @@ impl Discussion {
                     .with_untracked(|prefs| prefs.comments.clone()),
                 description: None,
             }),
-            paused: signal(false),
             topic,
             links,
             anchor: stored(None),
             located: signal(None),
-            error: stored(String::new()),
             sort: signal(Sort::Hot),
             rows: signal_with(Vec::new(), SignalEquals::Never),
-            next: stored(None),
+            load: signal_with(DiscussionLoad::Idle, SignalEquals::Never),
             sent: signal_with(SentComments::default(), SignalEquals::Never),
             mine: signal(false),
             unavailable: signal(false),
-            pending_append: stored(false),
             request: Task::new(),
-            loading: signal(false),
-            failed: signal(false),
             replying: signal(None),
             thread: signal_with(None, SignalEquals::Never),
-            epoch: stored(shell.identity_epoch.get_untracked()),
+            epoch: EpochGate::new(shell.identity_epoch.get_untracked()),
             bound: signal_with(None, SignalEquals::Never),
             total: signal(None),
             phone: phone::Controls::new(),
@@ -149,9 +177,10 @@ impl Discussion {
         if topic.is_some_and(Topic::is_video) {
             effect(move || {
                 let epoch = shell.identity_epoch.get();
-                if this.epoch.replace(epoch) != epoch {
-                    let active = this.loading.get_untracked()
-                        || this.failed.get_untracked()
+                if this.epoch.observe(epoch) {
+                    let active = this
+                        .load
+                        .with_untracked(|s| s.is_loading() || s.is_failed())
                         || this.bound.get_untracked().is_some();
                     this.close_replies();
                     this.phone.clear();
@@ -166,6 +195,10 @@ impl Discussion {
             });
         }
         this
+    }
+
+    pub(super) fn has_failed_untracked(self) -> bool {
+        self.load.with_untracked(DiscussionLoad::is_failed)
     }
 
     pub(super) fn with_video(self, video: &app_core::VideoDetail) -> Self {
@@ -235,20 +268,23 @@ impl Discussion {
     }
     fn list_status(self, focused: impl Fn(usize) -> bool + Copy + 'static) -> impl IntoElement {
         dynamic(move || {
-            let state = if self.loading.get() {
-                Status::Loading
-            } else if self.failed.get() {
-                let message = self.error.get();
-                Status::Error(if message.is_empty() {
-                    "评论暂时不可用".to_owned()
-                } else {
-                    message
-                })
-            } else if !self.paused.get() && self.rows.with(Vec::is_empty) {
-                Status::Empty
-            } else {
-                return None;
-            };
+            let state = self.load.with(|load| match load {
+                DiscussionLoad::LoadingInitial
+                | DiscussionLoad::Ready(TailState::LoadingMore(_)) => Some(Status::Loading),
+                DiscussionLoad::FailedInitial(message)
+                | DiscussionLoad::Ready(TailState::LoadMoreFailed { message, .. }) => {
+                    Some(Status::Error(if message.is_empty() {
+                        "评论暂时不可用".to_owned()
+                    } else {
+                        message.clone()
+                    }))
+                }
+                DiscussionLoad::Ready(TailState::Paused(_)) => None,
+                DiscussionLoad::Idle
+                | DiscussionLoad::Ready(TailState::Exhausted | TailState::Ready(_)) => {
+                    self.rows.with(Vec::is_empty).then_some(Status::Empty)
+                }
+            })?;
             Some(comment_status(
                 self.shell.ui_ctx,
                 state,
@@ -271,21 +307,24 @@ impl Discussion {
     }
 
     fn more(self) {
-        if !self.paused.get_untracked() {
+        if !self.load.with_untracked(DiscussionLoad::is_paused) {
             self.load(true)
         }
     }
 
     fn continuation(self, focused: impl Fn(usize) -> bool + Copy + 'static) -> impl IntoElement {
-        when(self.paused, move || {
-            Notice::Empty.action(
-                self.shell.ui_ctx,
-                "本页没有符合条件的评论",
-                "继续加载",
-                move || focused(self.rows.with_untracked(Vec::len)),
-                move || self.load(true),
-            )
-        })
+        when(
+            move || self.load.with(DiscussionLoad::is_paused),
+            move || {
+                Notice::Empty.action(
+                    self.shell.ui_ctx,
+                    "本页没有符合条件的评论",
+                    "继续加载",
+                    move || focused(self.rows.with_untracked(Vec::len)),
+                    move || self.load(true),
+                )
+            },
+        )
     }
 
     pub(super) fn row_anchor(self, index: usize) -> Option<CommentAnchor> {
@@ -305,18 +344,42 @@ impl Discussion {
     }
 
     pub(super) fn len(self) -> usize {
-        self.rows.with_untracked(Vec::len) + usize::from(self.paused.get_untracked())
+        self.rows.with_untracked(Vec::len)
+            + usize::from(self.load.with_untracked(DiscussionLoad::is_paused))
     }
 
     pub(super) fn show(self) {
-        if self.len() == 0 && !self.loading.get_untracked() && !self.paused.get_untracked() {
+        if self.len() == 0
+            && !self
+                .load
+                .with_untracked(|s| s.is_loading() || s.is_paused())
+        {
             self.load(false);
         }
     }
 
     pub(super) fn retry(self) {
-        let append = self.pending_append.get();
-        self.failed.set(false);
+        let append = self.load.with_untracked(|load| match load {
+            DiscussionLoad::Ready(TailState::LoadMoreFailed { .. }) => true,
+            DiscussionLoad::Idle
+            | DiscussionLoad::LoadingInitial
+            | DiscussionLoad::FailedInitial(_)
+            | DiscussionLoad::Ready(
+                TailState::Exhausted
+                | TailState::Ready(_)
+                | TailState::Paused(_)
+                | TailState::LoadingMore(_),
+            ) => false,
+        });
+        if append {
+            self.load.update(|load| {
+                if let DiscussionLoad::Ready(tail) = load
+                    && let Some(cursor) = tail.cursor().cloned()
+                {
+                    *tail = TailState::Ready(cursor);
+                }
+            });
+        }
         self.load(append);
     }
 
@@ -357,35 +420,36 @@ impl Discussion {
     }
 
     fn load(self, append: bool) {
-        if append
-            && (self.loading.get_untracked()
-                || self.failed.get_untracked()
-                || self.next.get().is_none())
-        {
-            return;
-        }
         let Some(topic) = self.topic else { return };
-        if self.epoch.get() != self.shell.identity_epoch.get_untracked() {
+        if !self
+            .epoch
+            .matches(self.shell.identity_epoch.get_untracked())
+        {
             self.rows.set(vec![]);
-            self.failed.set(true);
+            self.load.set(DiscussionLoad::FailedInitial(String::new()));
             return;
         }
-        self.paused.set(false);
-        self.failed.set(false);
-        self.loading.set(true);
-        self.pending_append.replace(append);
-        if !append {
+        let cursor = if append {
+            let mut next = None;
+            self.load.update(|load| {
+                if let DiscussionLoad::Ready(tail) = load
+                    && !tail.is_failed()
+                {
+                    next = tail.begin_append();
+                }
+            });
+            let Some(cursor) = next else {
+                return;
+            };
+            cursor
+        } else {
             if self.in_replies() {
                 self.close_replies();
             }
             self.located.set(None);
             self.unavailable.set(false);
-            self.next.replace(None);
             self.rows.set(vec![]);
-        }
-        let reader = self.bound.get_untracked().and_then(Topic::expected);
-        let epoch = self.epoch.get();
-        let cursor = self.next.get().unwrap_or_else(|| {
+            self.load.set(DiscussionLoad::LoadingInitial);
             if self.mine.get_untracked() {
                 Cursor::Mine {
                     roots: self.sent.with_untracked(|sent| sent.roots().into()),
@@ -397,7 +461,9 @@ impl Discussion {
                     offset: None,
                 }
             }
-        });
+        };
+        let reader = self.bound.get_untracked().and_then(Topic::expected);
+        let epoch = self.epoch.current();
         let anchor = self.anchor.get();
         let display = self.display.get();
         self.shell.load(
@@ -410,10 +476,9 @@ impl Discussion {
                     .map(|page| (bound, page))
             },
             move |result| {
-                self.loading.set(false);
                 if epoch != self.shell.identity_epoch.get_untracked() {
                     self.rows.set(vec![]);
-                    self.failed.set(true);
+                    self.load.set(DiscussionLoad::FailedInitial(String::new()));
                     return;
                 }
                 match result {
@@ -429,7 +494,7 @@ impl Discussion {
                         if page.located.is_some() {
                             self.located.set(page.located);
                         }
-                        let before = self.len();
+                        let before = self.rows.with_untracked(Vec::len);
                         self.rows.update(|rows| {
                             let mut seen: HashSet<_> = rows.iter().map(|row| row.id).collect();
                             rows.extend(
@@ -440,16 +505,29 @@ impl Discussion {
                                     .map(Arc::new),
                             );
                         });
-                        let count = self.len();
-                        self.next.replace(page.next.filter(|_| count < 1000));
-                        self.paused
-                            .set(count == before && self.next.get().is_some());
+                        let count = self.rows.with_untracked(Vec::len);
+                        let next = page.next.filter(|_| count < 1000);
+                        let paused = count == before && next.is_some();
+                        let mut tail = TailState::Exhausted;
+                        tail.finish_append(next, paused);
+                        self.load.set(DiscussionLoad::Ready(tail));
                         log::info!("comments loaded items={count}");
                     }
                     Err(error) => {
                         log::warn!("comments: {}", error.diagnostic());
-                        self.error.replace(describe(&error));
-                        self.failed.set(true);
+                        let message = describe(&error);
+                        if append {
+                            self.load.update(|load| match load {
+                                DiscussionLoad::Ready(tail) => tail.fail_append(message),
+                                DiscussionLoad::Idle
+                                | DiscussionLoad::LoadingInitial
+                                | DiscussionLoad::FailedInitial(_) => {
+                                    *load = DiscussionLoad::FailedInitial(message);
+                                }
+                            });
+                        } else {
+                            self.load.set(DiscussionLoad::FailedInitial(message));
+                        }
                     }
                 }
             },
@@ -470,7 +548,9 @@ impl Discussion {
     }
 
     pub(super) fn open(self, index: usize) {
-        if index == self.rows.with_untracked(Vec::len) && self.paused.get_untracked() {
+        if index == self.rows.with_untracked(Vec::len)
+            && self.load.with_untracked(DiscussionLoad::is_paused)
+        {
             self.load(true);
             return;
         }

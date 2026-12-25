@@ -13,7 +13,7 @@ use gpui_kit::{
     AppContext, Context, Entity, SharedString, Window, base::input::InputState, component::WindowExt,
 };
 
-use ui_core::snapshot::Load;
+use ui_core::snapshot::Read;
 use ui_comments::{CommentCountChanged, CommentsView};
 use ui_core::services::LocalHistory;
 use ui_kit::ui::{
@@ -39,7 +39,7 @@ impl ReactionKind {
 }
 
 pub(super) enum Panel {
-    Folded(Load<Vec<PostSnapshot>>),
+    Folded(Read<Vec<PostSnapshot>>),
     Report {
         id: DynamicId,
         author: Person,
@@ -49,7 +49,7 @@ pub(super) enum Panel {
     Vote {
         post: DynamicId,
         vote: NonZeroU64,
-        details: Load<Vote>,
+        details: Read<Vote>,
         selected: BTreeSet<NonZeroU64>,
     },
 }
@@ -112,7 +112,7 @@ impl DynamicsView {
     }
 
     pub(super) fn ensure_detail_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Body::Post(_, Load::Ready(post), _) = &self.body else {
+        let Body::Post(_, Read::Ready(post), _) = &self.body else {
             return;
         };
         if post.comments_closed || post.comment_subject.is_none() {
@@ -190,7 +190,7 @@ impl DynamicsView {
     }
 
     pub(super) fn select_discussion(&mut self, tab: DiscussionTab, cx: &mut Context<Self>) {
-        let Body::Post(_, Load::Ready(_), discussion) = &mut self.body else {
+        let Body::Post(_, Read::Ready(_), discussion) = &mut self.body else {
             return;
         };
         if discussion.active != tab {
@@ -219,7 +219,7 @@ impl DynamicsView {
             .signed_in()
             .and_then(|writer| writer.session.access_key())
             .map(str::to_owned);
-        let Body::Post(_, Load::Ready(post), discussion) = &mut self.body else {
+        let Body::Post(_, Read::Ready(post), discussion) = &mut self.body else {
             return;
         };
         let id = post.id;
@@ -273,10 +273,9 @@ impl DynamicsView {
             cx.emit(DynamicsEvent::Open(Screen::Post(DetailTarget::Dynamic(*id))));
             return;
         }
-        self.show_panel(Panel::Folded(Load::Loading), cx);
         let api = self.api.clone();
         let cookie = self.cookie();
-        self.panel_request = Some(cx.spawn(async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -289,15 +288,17 @@ impl DynamicsView {
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                view.panel_request.take();
-                view.panel = Some(Panel::Folded(
-                    result
-                        .map(|posts| posts.into_iter().map(PostSnapshot::from).collect())
-                        .into(),
-                ));
-                cx.notify();
+                if matches!(view.panel, Some(Panel::Folded(_))) {
+                    view.panel = Some(Panel::Folded(
+                        result
+                            .map(|posts| posts.into_iter().map(PostSnapshot::from).collect())
+                            .into(),
+                    ));
+                    cx.notify();
+                }
             });
-        }));
+        });
+        self.show_panel(Panel::Folded(Read::Loading { _task: task }), cx);
     }
 
     pub(super) fn share_post(&mut self, post: &Post, cx: &mut Context<Self>) {
@@ -414,11 +415,10 @@ impl DynamicsView {
             self.retain_posts(|post| post.id != id);
             if let Body::Post(target, post, discussion) = &mut self.body
                 && (*target == DetailTarget::Dynamic(id)
-                    || matches!(post, Load::Ready(post) if post.id == id))
+                    || matches!(post, Read::Ready(post) if post.id == id))
             {
-                self.request.take();
                 *discussion = Default::default();
-                *post = Load::Failed(RequestError::Unavailable("动态已删除。".into()));
+                *post = Read::Failed(RequestError::Unavailable("动态已删除。".into()));
             }
             return;
         }
@@ -437,7 +437,7 @@ impl DynamicsView {
             _ => {}
         });
         if matches!(update, PostUpdate::Like(_))
-            && let Body::Post(_, Load::Ready(post), discussion) = &mut self.body
+            && let Body::Post(_, Read::Ready(post), discussion) = &mut self.body
             && post.id == id
         {
             *discussion.reactions_mut(ReactionKind::Likes) = Default::default();
@@ -516,7 +516,7 @@ impl DynamicsView {
                 )
             },
             move |view, (), _, cx| {
-                if let Body::Topic { details: Load::Ready(details), .. } = &mut view.body {
+                if let Body::Topic { details: Read::Ready(details), .. } = &mut view.body {
                     if let Some(liked) = liked
                         && details.liked != liked
                     {
@@ -543,7 +543,7 @@ impl DynamicsView {
             Panel::Vote {
                 post,
                 vote,
-                details: Load::Loading,
+                details: Read::Idle,
                 selected: BTreeSet::new(),
             },
             cx,
@@ -552,32 +552,33 @@ impl DynamicsView {
     }
 
     pub(super) fn load_vote(&mut self, cx: &mut Context<Self>) {
-        let Some(Panel::Vote { vote, details, .. }) = &mut self.panel else {
+        let Some(Panel::Vote { vote, .. }) = &self.panel else {
             return;
         };
         let vote = *vote;
-        *details = Load::Loading;
         let api = self.api.clone();
         let cookie = self.cookie();
-        self.panel_request = Some(cx.spawn(async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { api.dynamic_feed().dynamic_vote(vote, cookie.as_ref()) })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                view.panel_request.take();
                 if let Some(Panel::Vote { details, selected, .. }) = &mut view.panel {
                     selected.clear();
                     *details = result.into();
                 }
                 cx.notify();
             });
-        }));
+        });
+        if let Some(Panel::Vote { details, .. }) = &mut self.panel {
+            *details = Read::Loading { _task: task };
+        }
         cx.notify();
     }
 
     pub(super) fn toggle_choice(&mut self, id: NonZeroU64, cx: &mut Context<Self>) {
-        if let Some(Panel::Vote { details: Load::Ready(vote), selected, .. }) = &mut self.panel {
+        if let Some(Panel::Vote { details: Read::Ready(vote), selected, .. }) = &mut self.panel {
             if selected.remove(&id) {
                 cx.notify();
                 return;
@@ -597,7 +598,7 @@ impl DynamicsView {
             post,
             vote,
             selected,
-            details: Load::Ready(details),
+            details: Read::Ready(details),
         }) = &self.panel
         else {
             return;

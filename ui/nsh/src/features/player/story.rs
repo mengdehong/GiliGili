@@ -67,16 +67,99 @@ struct Panel {
     rows: Vec<Row>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum PromptStatus {
+    Active,
+    Submitting,
+    Failed(String),
+}
+
+#[derive(Clone, PartialEq)]
+enum StoryState {
+    Idle,
+    RestoringPrompt {
+        stage: Stage,
+        selected: usize,
+    },
+    Prompt {
+        panel: Arc<Panel>,
+        focus: usize,
+        remaining: Option<u64>,
+        status: PromptStatus,
+    },
+}
+
+impl StoryState {
+    fn is_restoring(&self) -> bool {
+        matches!(self, Self::RestoringPrompt { .. })
+    }
+
+    fn is_prompt(&self) -> bool {
+        matches!(self, Self::Prompt { .. })
+    }
+
+    fn panel(&self) -> Option<Arc<Panel>> {
+        match self {
+            Self::Prompt { panel, .. } => Some(panel.clone()),
+            Self::Idle | Self::RestoringPrompt { .. } => None,
+        }
+    }
+
+    fn is_submitting(&self) -> bool {
+        matches!(
+            self,
+            Self::Prompt {
+                status: PromptStatus::Submitting,
+                ..
+            }
+        )
+    }
+
+    fn error(&self) -> Option<&str> {
+        match self {
+            Self::Prompt {
+                status: PromptStatus::Failed(message),
+                ..
+            } => Some(message.as_str()),
+            Self::Idle
+            | Self::RestoringPrompt { .. }
+            | Self::Prompt {
+                status: PromptStatus::Active | PromptStatus::Submitting,
+                ..
+            } => None,
+        }
+    }
+
+    fn focus_index(&self) -> usize {
+        match self {
+            Self::Prompt { focus, .. } => *focus,
+            Self::RestoringPrompt { selected, .. } => *selected,
+            Self::Idle => 0,
+        }
+    }
+
+    fn remaining(&self) -> Option<u64> {
+        match self {
+            Self::Prompt {
+                remaining,
+                status: PromptStatus::Active,
+                ..
+            } => *remaining,
+            Self::Idle
+            | Self::RestoringPrompt { .. }
+            | Self::Prompt {
+                status: PromptStatus::Submitting | PromptStatus::Failed(_),
+                ..
+            } => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Story {
     pub title: Signal<Option<String>>,
     trail: Stored<VecDeque<Decision>>,
-    restore: Stored<Option<(Stage, usize)>>,
-    panel: Signal<Option<Arc<Panel>>>,
-    focus: Signal<usize>,
-    remaining: Signal<Option<u64>>,
-    busy: Signal<bool>,
-    error: Signal<Option<String>>,
+    state: Signal<StoryState>,
     list: ElementRef,
     reveal: Task,
     automatic: Stored<u8>,
@@ -84,15 +167,15 @@ pub(super) struct Story {
 
 impl Story {
     pub fn new(previous: Option<&Bookmark>) -> Self {
+        let initial = previous
+            .and_then(|p| p.prompt)
+            .map_or(StoryState::Idle, |(stage, selected)| {
+                StoryState::RestoringPrompt { stage, selected }
+            });
         Self {
             title: signal(None),
             trail: stored(previous.map(|p| p.trail.clone()).unwrap_or_default()),
-            restore: stored(previous.and_then(|p| p.prompt)),
-            panel: signal(None),
-            focus: signal(0),
-            remaining: signal(None),
-            busy: signal(false),
-            error: signal(None),
+            state: signal(initial),
             list: element_ref(),
             reveal: Task::new(),
             automatic: stored(0),
@@ -100,39 +183,47 @@ impl Story {
     }
 
     pub fn restoring(self) -> bool {
-        self.restore.with(|value| value.is_some())
+        self.state.with_untracked(StoryState::is_restoring)
     }
 
     pub fn open(self) -> bool {
-        self.panel.with_untracked(Option::is_some)
+        self.state.with_untracked(StoryState::is_prompt)
     }
 
     pub fn close_panel(self) {
-        self.panel.set(None);
+        self.state.update(|state| match state {
+            StoryState::Prompt { .. } => *state = StoryState::Idle,
+            StoryState::Idle | StoryState::RestoringPrompt { .. } => {}
+        });
     }
 
     pub fn bookmark(self) -> Bookmark {
         Bookmark {
             trail: self.trail.get(),
-            prompt: self
-                .panel
-                .with_untracked(|p| p.as_ref().map(|p| (p.stage, self.focus.get_untracked()))),
+            prompt: self.state.with_untracked(|state| match state {
+                StoryState::Idle => None,
+                StoryState::RestoringPrompt { stage, selected } => Some((*stage, *selected)),
+                StoryState::Prompt { panel, focus, .. } => Some((panel.stage, *focus)),
+            }),
         }
     }
 
     pub fn restart(self) {
         self.trail.with(VecDeque::clear);
-        self.restore.replace(None);
+        self.state.update(|state| match state {
+            StoryState::RestoringPrompt { .. } => *state = StoryState::Idle,
+            StoryState::Idle | StoryState::Prompt { .. } => {}
+        });
         self.automatic.replace(0);
     }
 
     pub fn clear(self) {
         self.reveal.cancel();
-        self.panel.set(None);
+        self.state.update(|state| match state {
+            StoryState::Prompt { .. } => *state = StoryState::Idle,
+            StoryState::Idle | StoryState::RestoringPrompt { .. } => {}
+        });
         self.title.set(None);
-        self.remaining.set(None);
-        self.busy.set(false);
-        self.error.set(None);
     }
 
     fn record(self, decision: Decision) {
@@ -145,7 +236,11 @@ impl Story {
     }
 
     fn focus(self, index: usize) {
-        self.focus.set(index);
+        self.state.update(|state| {
+            if let StoryState::Prompt { focus, .. } = state {
+                *focus = index;
+            }
+        });
         self.reveal.start(async move {
             next_frame().await;
             if self.open() {
@@ -193,12 +288,16 @@ impl Player {
         {
             return true;
         }
-        let previous = story.panel.get_untracked();
-        if story.busy.get_untracked()
-            || story.error.with_untracked(Option::is_some)
-            || previous
-                .as_ref()
-                .is_some_and(|p| p.stage.action() != Action::Countdown)
+        let current = story.state.get_untracked();
+        if let StoryState::Prompt {
+            panel,
+            status: prompt_status,
+            ..
+        } = &current
+            && (matches!(
+                prompt_status,
+                PromptStatus::Submitting | PromptStatus::Failed(_)
+            ) || panel.stage.action() != Action::Countdown)
         {
             if status.playing {
                 self.video.command("pause", Value::Null);
@@ -211,7 +310,13 @@ impl Player {
         };
         let position = status.position_ms as f64 / 1000.;
         let ended = matches!(status.state, NativeState::Ended { .. });
-        let restore = story.restore.replace(None);
+        let restore = match &current {
+            StoryState::RestoringPrompt { stage, selected } => {
+                story.state.set(StoryState::Idle);
+                Some((*stage, *selected))
+            }
+            StoryState::Idle | StoryState::Prompt { .. } => None,
+        };
         let stage = restore.map(|p| p.0).or_else(|| {
             scene
                 .prompt(position, status.duration_ms as f64 / 1000., ended)
@@ -219,20 +324,29 @@ impl Player {
                 .or_else(|| (ended && !self.has_neighbor(true)).then_some(Stage::Finished))
         });
         let Some(stage) = stage else {
-            if previous.is_some() {
+            if current.is_prompt() {
                 if self.surface.get_untracked() == PlayerSurface::Story {
                     self.set_surface(PlayerSurface::None);
                 } else {
-                    story.panel.set(None);
+                    story.close_panel();
                 }
             }
             return false;
         };
-        story.remaining.set(stage.remaining(position));
-        if previous
-            .as_ref()
-            .is_some_and(|p| p.session == status.id && p.stage == stage)
+        let remaining = stage.remaining(position);
+        if let StoryState::Prompt { panel, .. } = &current
+            && panel.session == status.id
+            && panel.stage == stage
         {
+            story.state.update(|state| {
+                if let StoryState::Prompt {
+                    remaining: current_remaining,
+                    ..
+                } = state
+                {
+                    *current_remaining = remaining;
+                }
+            });
             return true;
         }
         self.set_surface(PlayerSurface::Story);
@@ -288,7 +402,12 @@ impl Player {
             question: question.into(),
             rows,
         });
-        story.panel.set(Some(panel.clone()));
+        story.state.set(StoryState::Prompt {
+            panel: panel.clone(),
+            focus,
+            remaining,
+            status: PromptStatus::Active,
+        });
         story.focus(focus);
         match stage.action() {
             Action::Automatic(index) => {
@@ -296,7 +415,11 @@ impl Player {
                 // cause an unlimited burst of requests.
                 if status.position_ms < 1000 && story.automatic.get() >= 12 {
                     self.video.command("pause", Value::Null);
-                    story.error.set(Some("连续跳转过多，请确认是否继续".into()));
+                    story.state.update(|state| {
+                        if let StoryState::Prompt { status, .. } = state {
+                            *status = PromptStatus::Failed("连续跳转过多，请确认是否继续".into());
+                        }
+                    });
                 } else {
                     let count = if status.position_ms < 1000 {
                         story.automatic.get() + 1
@@ -314,24 +437,35 @@ impl Player {
     }
 
     pub(super) fn cancel_story_request(self) -> bool {
-        if !self.story.busy.get_untracked() {
+        if !self.story.state.with_untracked(StoryState::is_submitting) {
             return false;
         }
         self.request.cancel();
-        self.story.error.set(Some("已取消加载，可重新选择".into()));
-        self.story.busy.set(false);
-        self.story.focus(self.story.focus.get_untracked());
+        let focus = self.story.state.with_untracked(StoryState::focus_index);
+        self.story.state.update(|state| {
+            if let StoryState::Prompt { status, .. } = state {
+                *status = PromptStatus::Failed("已取消加载，可重新选择".into());
+            }
+        });
+        self.story.focus(focus);
         true
     }
 
     fn choose_story(self, panel: &Panel, pick: Pick, automatic: bool) {
         let story = self.story;
-        if story.busy.get_untracked()
-            || self.session_id() != Some(panel.session)
-            || !story
-                .panel
-                .with_untracked(|p| p.as_ref().is_some_and(|p| p.stage == panel.stage))
-        {
+        let valid = story.state.with_untracked(|state| match state {
+            StoryState::Prompt {
+                panel: current,
+                status,
+                ..
+            } => {
+                !matches!(status, PromptStatus::Submitting)
+                    && self.session_id() == Some(panel.session)
+                    && current.stage == panel.stage
+            }
+            StoryState::Idle | StoryState::RestoringPrompt { .. } => false,
+        });
+        if !valid {
             return;
         }
         if !automatic {
@@ -359,8 +493,11 @@ impl Player {
             .preferences
             .with_untracked(|p| p.streams(&self.shell.codecs.get()));
         let detail = self.detail.get();
-        story.busy.set(true);
-        story.error.set(None);
+        story.state.update(|state| {
+            if let StoryState::Prompt { status, .. } = state {
+                *status = PromptStatus::Submitting;
+            }
+        });
         self.video.command("pause", Value::Null);
         let start = prior.as_ref().map_or(Duration::ZERO, |p| p.position);
         let target = prior.as_ref().map(|p| p.clip.clone());
@@ -389,7 +526,9 @@ impl Player {
                 Ok((playback, source))
             },
             move |result| {
-                if self.session_id() != Some(origin) || !story.busy.get_untracked() {
+                if self.session_id() != Some(origin)
+                    || !story.state.with_untracked(StoryState::is_submitting)
+                {
                     return;
                 }
                 match result {
@@ -398,7 +537,12 @@ impl Player {
                             Pick::Follow(_) if !automatic => story.record(decision),
                             Pick::Previous => {
                                 story.trail.with(VecDeque::pop_back);
-                                story.restore.replace(prior.map(|p| (p.stage, p.selected)));
+                                if let Some(prior) = prior {
+                                    story.state.set(StoryState::RestoringPrompt {
+                                        stage: prior.stage,
+                                        selected: prior.selected,
+                                    });
+                                }
                             }
                             Pick::Restart => story.restart(),
                             _ => {}
@@ -417,10 +561,14 @@ impl Player {
                     Err(error) => {
                         log::warn!("story: {}", error.diagnostic());
                         let text = describe(&error);
-                        story
-                            .error
-                            .set(Some(format!("{}，可重新选择", text.trim_end_matches('。'))));
-                        story.busy.set(false);
+                        story.state.update(|state| {
+                            if let StoryState::Prompt { status, .. } = state {
+                                *status = PromptStatus::Failed(format!(
+                                    "{}，可重新选择",
+                                    text.trim_end_matches('。')
+                                ));
+                            }
+                        });
                         story.focus(selected);
                     }
                 }
@@ -430,34 +578,113 @@ impl Player {
 
     pub(super) fn story_key(self, key: &str) -> bool {
         let story = self.story;
-        let Some(panel) = story.panel.get_untracked() else {
-            // While seeking back to a question, an early confirmation must
-            // not unpause the old answer or move focus to the player tools.
-            return story.restoring() && !self.has_error_untracked();
-        };
-        if story.busy.get_untracked() {
-            return true;
-        }
-        let i = story.focus.get_untracked();
-        let last = panel.rows.len().saturating_sub(1);
-        match step_key(key, false) {
-            "up" | "left" => story.focus(i.saturating_sub(1)),
-            "down" | "right" => story.focus((i + 1).min(last)),
-            "pageUp" => story.focus(i.saturating_sub(4)),
-            "pageDown" => story.focus((i + 4).min(last)),
-            "ok" => {
-                if let Some(row) = panel.rows.get(i) {
-                    self.choose_story(&panel, row.pick, false);
+        match story.state.get_untracked() {
+            StoryState::Idle => false,
+            StoryState::RestoringPrompt { .. } => !self.has_error_untracked(),
+            StoryState::Prompt {
+                status: PromptStatus::Submitting,
+                ..
+            } => true,
+            StoryState::Prompt {
+                panel,
+                focus: i,
+                status,
+                ..
+            } => {
+                let last = panel.rows.len().saturating_sub(1);
+                match step_key(key, false) {
+                    "up" | "left" => story.focus(i.saturating_sub(1)),
+                    "down" | "right" => story.focus((i + 1).min(last)),
+                    "pageUp" => story.focus(i.saturating_sub(4)),
+                    "pageDown" => story.focus((i + 4).min(last)),
+                    "ok" => {
+                        if let Some(row) = panel.rows.get(i) {
+                            self.choose_story(&panel, row.pick, false);
+                        }
+                    }
+                    "toggle" | "play" | "pause"
+                        if panel.stage.action() == Action::Countdown
+                            && matches!(status, PromptStatus::Active) =>
+                    {
+                        self.video.command(key, Value::Null);
+                    }
+                    _ => {}
                 }
+                true
             }
-            "toggle" | "play" | "pause"
-                if panel.stage.action() == Action::Countdown
-                    && story.error.get_untracked().is_none() =>
-            {
-                self.video.command(key, Value::Null);
-            }
-            _ => {}
         }
-        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_panel() -> Arc<Panel> {
+        Arc::new(Panel {
+            session: 9,
+            stage: Stage::Finished,
+            question: "本段已结束".into(),
+            rows: vec![
+                Row {
+                    pick: Pick::Replay,
+                    label: "重播本段".into(),
+                },
+                Row {
+                    pick: Pick::Restart,
+                    label: "从头开始".into(),
+                },
+            ],
+        })
+    }
+
+    #[test]
+    fn story_state_separates_idle_restoring_and_prompt_statuses() {
+        let idle = StoryState::Idle;
+        assert!(!idle.is_restoring());
+        assert!(!idle.is_prompt());
+        assert!(!idle.is_submitting());
+        assert!(idle.panel().is_none());
+        assert_eq!(idle.error(), None);
+
+        let restoring = StoryState::RestoringPrompt {
+            stage: Stage::Finished,
+            selected: 1,
+        };
+        assert!(restoring.is_restoring());
+        assert!(!restoring.is_prompt());
+        assert_eq!(restoring.focus_index(), 1);
+        assert!(restoring.panel().is_none());
+
+        let panel = sample_panel();
+        let active = StoryState::Prompt {
+            panel: panel.clone(),
+            focus: 0,
+            remaining: Some(5),
+            status: PromptStatus::Active,
+        };
+        assert!(active.is_prompt());
+        assert!(!active.is_submitting());
+        assert_eq!(active.remaining(), Some(5));
+        assert_eq!(active.error(), None);
+
+        let submitting = StoryState::Prompt {
+            panel: panel.clone(),
+            focus: 0,
+            remaining: Some(5),
+            status: PromptStatus::Submitting,
+        };
+        assert!(submitting.is_submitting());
+        assert_eq!(submitting.remaining(), None);
+
+        let failed = StoryState::Prompt {
+            panel,
+            focus: 1,
+            remaining: Some(5),
+            status: PromptStatus::Failed("加载失败".into()),
+        };
+        assert!(!failed.is_submitting());
+        assert_eq!(failed.remaining(), None);
+        assert_eq!(failed.error(), Some("加载失败"));
     }
 }

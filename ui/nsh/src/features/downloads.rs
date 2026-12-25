@@ -5,7 +5,11 @@ use large_screen::Section;
 mod menu;
 mod rows;
 
-use std::time::{Duration, Instant};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 use ui_nsh_widgets::downloads::{Filter, filters};
 
 use app_core::offline::Key;
@@ -54,11 +58,60 @@ enum Operation {
     ClearCompleted(Vec<Key>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ManagerWork {
+    InitialLoading,
+    Idle,
+    Operating,
+    UpdatingMetadata,
+}
+
+impl ManagerWork {
+    fn is_loading(self) -> bool {
+        matches!(self, Self::InitialLoading)
+    }
+
+    fn is_busy(self) -> bool {
+        matches!(self, Self::Operating | Self::UpdatingMetadata)
+    }
+
+    fn is_updating(self) -> bool {
+        matches!(self, Self::UpdatingMetadata)
+    }
+}
+
+#[derive(Clone)]
+enum ManagerModal {
+    None,
+    Search,
+    ActionMenu(Rc<RefCell<Option<Menu>>>),
+    Confirm(Confirmation),
+}
+
+impl PartialEq for ManagerModal {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::None, Self::None) | (Self::Search, Self::Search) => true,
+            (Self::ActionMenu(a), Self::ActionMenu(b)) => Rc::ptr_eq(a, b),
+            (Self::Confirm(a), Self::Confirm(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl ManagerModal {
+    fn is_open(&self) -> bool {
+        match self {
+            Self::None => false,
+            Self::Search | Self::ActionMenu(_) | Self::Confirm(_) => true,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Manager {
     nav: detail::Navigation,
-    menu: Stored<Option<Menu>>,
-    picking: Signal<bool>,
+    modal: Signal<ManagerModal>,
     picker: Picker,
     rail: PageRail,
     shell: Shell,
@@ -75,11 +128,8 @@ struct Manager {
     focus: Signal<Focus>,
     error: Signal<Option<String>>,
     operation_note: Signal<Option<String>>,
-    updating: Stored<bool>,
+    work: Signal<ManagerWork>,
     update: Task,
-    loading: Signal<bool>,
-    busy: Signal<bool>,
-    confirmation: Signal<Option<Confirmation>>,
     confirm_action: Signal<bool>,
     list: ElementRef,
     read: Task,
@@ -95,13 +145,12 @@ pub(super) fn page(
     nav: detail::Navigation,
     close: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
-    let busy = signal(false);
+    let work = signal(ManagerWork::InitialLoading);
     let manager = Manager {
-        rail: PageRail::new(Some(browser), Primary::Mine, move || busy.get()),
+        rail: PageRail::new(Some(browser), Primary::Mine, move || work.get().is_busy()),
         shell,
         nav,
-        menu: stored(None),
-        picking: signal(false),
+        modal: signal(ManagerModal::None),
         picker: Picker::for_shell(shell),
         service: stored(shell.client.get().downloads()),
         phase: signal(Filter::All),
@@ -116,11 +165,8 @@ pub(super) fn page(
         focus: signal(Focus::Back),
         error: signal(None),
         operation_note: signal(None),
-        updating: stored(false),
+        work,
         update: Task::new(),
-        loading: signal(true),
-        busy,
-        confirmation: signal(None),
         confirm_action: signal(false),
         list: element_ref(),
         read: Task::new(),
@@ -254,7 +300,7 @@ pub(super) fn page(
                             ))
                             .child((shell.family == UiFamily::Phone).then(|| {
                                 filters(ctx, manager.phase, move |phase| {
-                                    if manager.busy.get_untracked()
+                                    if manager.work.get_untracked().is_busy()
                                         || manager.phase.get_untracked() == phase
                                     {
                                         return;
@@ -274,7 +320,7 @@ pub(super) fn page(
                                     .pr(move || px(ctx.get().overscan_padding().right))
                                     .pb(move || px(ctx.get().overscan_padding().bottom))
                                     .child(dynamic(move || {
-                                        if manager.loading.get() && empty.get() {
+                                        if manager.work.get().is_loading() && empty.get() {
                                             return Notice::Loading
                                                 .panel(ctx, "正在读取离线任务", None)
                                                 .into_element();
@@ -313,27 +359,27 @@ pub(super) fn page(
                     ),
                 ),
         )
-        .child(when(manager.filter.editing, move || {
-            manager.search_dialog()
+        .child(dynamic(move || match manager.modal.get() {
+            ManagerModal::None => None,
+            ManagerModal::Search => Some(manager.search_dialog().into_element()),
+            ManagerModal::ActionMenu(_) => Some(
+                manager
+                    .picker
+                    .view(
+                        move || manager.dismiss(),
+                        move |index| manager.choose(index),
+                    )
+                    .into_element(),
+            ),
+            ManagerModal::Confirm(confirmation) => {
+                Some(manager.dialog(confirmation).into_element())
+            }
         }))
-        .child(when(
-            move || manager.picking.get(),
-            move || {
-                manager.picker.view(
-                    move || manager.dismiss(),
-                    move |index| manager.choose(index),
-                )
-            },
-        ))
-        .child(when(
-            move || manager.confirmation.get().is_some(),
-            move || manager.dialog(),
-        ))
 }
 
 impl Manager {
     fn activate_empty(self) {
-        if self.loading.get_untracked() {
+        if self.work.get_untracked().is_loading() {
             return;
         }
         if self.filtered() && self.message().is_none() {
@@ -384,7 +430,7 @@ impl Manager {
                     ButtonVariant::Outlined,
                     move || self.focused(&Focus::Empty),
                     || false,
-                    move || !self.busy.get(),
+                    move || !self.work.get().is_busy(),
                     move || self.activate_empty(),
                 )
                 .test_id("downloads-empty-action"),
@@ -396,7 +442,7 @@ impl Manager {
     }
 
     fn modal(self) -> bool {
-        self.filter.editing.get() || self.picking.get() || self.confirmation.get().is_some()
+        self.modal.with(ManagerModal::is_open)
     }
 
     fn focused(self, focus: &Focus) -> bool {
@@ -410,12 +456,12 @@ impl Manager {
     }
 
     fn refresh(self) {
-        if self.busy.get_untracked() || !self.active.get_untracked() {
+        if self.work.get_untracked().is_busy() || !self.active.get_untracked() {
             return;
         }
         self.stop_poll();
         let Some(service) = self.service.get() else {
-            self.loading.set(false);
+            self.work.set(ManagerWork::Idle);
             self.error
                 .set(Some("离线队列暂时不可用，请重新打开应用".into()));
             return;
@@ -430,7 +476,9 @@ impl Manager {
                 if self.filter.term.get_untracked() != term {
                     return;
                 }
-                self.loading.set(false);
+                if self.work.get_untracked().is_loading() {
+                    self.work.set(ManagerWork::Idle);
+                }
                 if !self.active.get_untracked() {
                     return;
                 }
@@ -495,10 +543,10 @@ impl Manager {
                     .map_or(Focus::Empty, |row| Focus::Row(row.key.clone(), action)),
             );
         }
-        if let Some(Confirmation::Remove(key)) = self.confirmation.get_untracked()
+        if let ManagerModal::Confirm(Confirmation::Remove(key)) = self.modal.get_untracked()
             && !snapshot.rows.iter().any(|row| row.key == key)
         {
-            self.confirmation.set(None);
+            self.modal.set(ManagerModal::None);
         }
         self.error.set(
             snapshot
@@ -522,14 +570,13 @@ impl Manager {
         let Some(service) = self.service.get() else {
             return;
         };
-        if !self.active.get_untracked() || self.busy.get_untracked() {
+        if !self.active.get_untracked() || self.work.get_untracked().is_busy() {
             return;
         }
         self.stop_poll();
         self.read.cancel();
         self.error.set(None);
-        self.busy.set(true);
-        self.updating.replace(true);
+        self.work.set(ManagerWork::UpdatingMetadata);
         self.operation_note
             .set(Some("正在更新本集字幕和分段信息…".into()));
         self.shell.load(
@@ -537,8 +584,7 @@ impl Manager {
             Priority::Background,
             move |_| service.update_play_info(&key),
             move |result| {
-                self.updating.replace(false);
-                self.busy.set(false);
+                self.work.set(ManagerWork::Idle);
                 self.operation_note.set(Some(match result {
                     Ok(saved) => format!(
                         "本集已更新  ·  {} 条字幕轨道  ·  {} 个章节",
@@ -552,15 +598,15 @@ impl Manager {
     }
 
     fn cancel_update(self) {
-        if self.updating.replace(false) {
+        if self.work.get_untracked().is_updating() {
             self.update.cancel();
-            self.busy.set(false);
+            self.work.set(ManagerWork::Idle);
             self.operation_note.set(None);
         }
     }
 
     fn operate(self, operation: Operation) {
-        if self.busy.get_untracked() || !self.active.get_untracked() {
+        if self.work.get_untracked().is_busy() || !self.active.get_untracked() {
             return;
         }
         let Some(service) = self.service.get() else {
@@ -568,7 +614,7 @@ impl Manager {
         };
         self.stop_poll();
         self.read.cancel();
-        self.busy.set(true);
+        self.work.set(ManagerWork::Operating);
         self.error.set(None);
         self.operation_note.set(None);
         let client = self.shell.client.get();
@@ -585,8 +631,10 @@ impl Manager {
                     Operation::ClearPositions => service.clear_positions(),
                 })
                 .await;
-            self.busy.set(false);
-            self.confirmation.set(None);
+            self.work.set(ManagerWork::Idle);
+            if matches!(self.modal.get_untracked(), ManagerModal::Confirm(_)) {
+                self.modal.set(ManagerModal::None);
+            }
             if result.is_err() {
                 self.operation_note
                     .set(Some("操作未完成，请检查应用状态与剩余空间后重试".into()));
@@ -596,7 +644,7 @@ impl Manager {
     }
 
     fn primary(self, key: Key) {
-        if self.busy.get_untracked() {
+        if self.work.get_untracked().is_busy() {
             return;
         }
         let state = self.rows.with_untracked(|rows| {
@@ -615,23 +663,30 @@ impl Manager {
     }
 
     fn confirm(self, key: Key) {
-        if self.busy.get_untracked() {
+        if self.work.get_untracked().is_busy() {
             return;
         }
         self.focus.set(Focus::Row(key.clone(), true));
         self.confirm_action.set(false);
-        self.confirmation.set(Some(Confirmation::Remove(key)));
+        self.modal
+            .set(ManagerModal::Confirm(Confirmation::Remove(key)));
     }
 
     fn accept(self) {
-        match self.confirmation.get_untracked() {
-            Some(Confirmation::ClearCompleted(keys)) => {
+        match self.modal.get_untracked() {
+            ManagerModal::Confirm(Confirmation::ClearCompleted(keys)) => {
                 self.operate(Operation::ClearCompleted(keys))
             }
-            Some(Confirmation::Remove(key)) => self.operate(Operation::Remove(key)),
-            Some(Confirmation::Resume) => self.operate(Operation::SetPaused(false)),
-            Some(Confirmation::ClearPositions) => self.operate(Operation::ClearPositions),
-            None => {}
+            ManagerModal::Confirm(Confirmation::Remove(key)) => {
+                self.operate(Operation::Remove(key))
+            }
+            ManagerModal::Confirm(Confirmation::Resume) => {
+                self.operate(Operation::SetPaused(false))
+            }
+            ManagerModal::Confirm(Confirmation::ClearPositions) => {
+                self.operate(Operation::ClearPositions)
+            }
+            ManagerModal::None | ManagerModal::Search | ManagerModal::ActionMenu(_) => {}
         }
     }
 
@@ -639,19 +694,20 @@ impl Manager {
         if self.rail.key("back", false) {
             return;
         }
-        if self.filter.editing.get_untracked() {
-            self.cancel_search();
-        } else if self.picking.get_untracked() {
-            self.dismiss();
-        } else if self.confirmation.get_untracked().is_some() {
-            self.confirmation.set(None);
-        } else if self.filtered() {
-            self.filter_by("");
-        } else {
-            self.stop_poll();
-            self.read.cancel();
-            self.cancel_update();
-            close();
+        match self.modal.get_untracked() {
+            ManagerModal::Search => self.cancel_search(),
+            ManagerModal::ActionMenu(_) => self.dismiss(),
+            ManagerModal::Confirm(_) => self.modal.set(ManagerModal::None),
+            ManagerModal::None => {
+                if self.filtered() {
+                    self.filter_by("");
+                } else {
+                    self.stop_poll();
+                    self.read.cancel();
+                    self.cancel_update();
+                    close();
+                }
+            }
         }
     }
 
@@ -661,22 +717,25 @@ impl Manager {
             self.back(close);
             return;
         }
-        if self.filter.editing.get_untracked() {
-            if matches!(key, "ok" | "down") {
-                self.filter_by(&self.filter.draft.get_untracked());
+        match self.modal.get_untracked() {
+            ManagerModal::Search => {
+                if matches!(key, "ok" | "down") {
+                    self.filter_by(&self.filter.draft.get_untracked());
+                }
+                return;
             }
-            return;
-        }
-        if self.picking.get_untracked() {
-            self.picker
-                .key(key, move || self.dismiss(), move |index| self.choose(index));
-            return;
-        }
-        if self.confirmation.get_untracked().is_some() {
-            confirmation_key(key, self.confirm_action, move |yes| {
-                self.finish_confirmation(yes)
-            });
-            return;
+            ManagerModal::ActionMenu(_) => {
+                self.picker
+                    .key(key, move || self.dismiss(), move |index| self.choose(index));
+                return;
+            }
+            ManagerModal::Confirm(_) => {
+                confirmation_key(key, self.confirm_action, move |yes| {
+                    self.finish_confirmation(yes)
+                });
+                return;
+            }
+            ManagerModal::None => {}
         }
         let focus = self.focus.get_untracked();
         if self.rail.key(key, focus == Focus::Back) {
@@ -743,42 +802,39 @@ impl Manager {
         if yes {
             self.accept()
         } else {
-            self.confirmation.set(None)
+            self.modal.set(ManagerModal::None)
         }
     }
 
-    fn dialog(self) -> impl IntoElement {
-        let (title, message, action) = match self.confirmation.get_untracked() {
-            Some(Confirmation::ClearCompleted(_)) => (
+    fn dialog(self, confirmation: Confirmation) -> impl IntoElement {
+        let destructive = !matches!(confirmation, Confirmation::Resume);
+        let (title, message, action) = match confirmation {
+            Confirmation::ClearCompleted(_) => (
                 "清除已完成的下载？",
                 "将删除已完成的媒体文件和对应离线进度。此操作无法撤销。",
                 "清除",
             ),
-            Some(Confirmation::Resume) => (
+            Confirmation::Resume => (
                 "继续全部已暂停任务？",
                 "应用在前台时会依次继续下载，可能消耗流量。失败的任务需单独重试。",
                 "继续",
             ),
-            Some(Confirmation::ClearPositions) => (
+            Confirmation::ClearPositions => (
                 "清空离线播放进度？",
                 "会清空此设备所有离线音频和视频的进度。下载文件、账号观看历史和云端记录将保留。",
                 "清空",
             ),
-            Some(Confirmation::Remove(key)) if key.kind == app_core::offline::Kind::Audio => (
+            Confirmation::Remove(key) if key.kind == app_core::offline::Kind::Audio => (
                 "删除这条离线音频？",
                 "将删除音频文件和对应进度，保留同一分集的视频下载。此操作无法撤销。",
                 "删除",
             ),
-            _ => (
+            Confirmation::Remove(_) => (
                 "删除此离线视频？",
                 "已下载的媒体和相关离线数据会一并删除。此操作无法撤销。",
                 "删除",
             ),
         };
-        let destructive = !matches!(
-            self.confirmation.get_untracked(),
-            Some(Confirmation::Resume)
-        );
         confirmation_dialog(
             self.shell,
             title,
@@ -786,7 +842,7 @@ impl Manager {
             action,
             destructive,
             self.confirm_action,
-            move || !self.busy.get(),
+            move || !self.work.get().is_busy(),
             move |yes| self.finish_confirmation(yes),
         )
     }

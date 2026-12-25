@@ -742,7 +742,7 @@ impl CommentsView {
         cx: &mut Context<Self>,
     ) {
         let editor = destination.editor();
-        if self.request.is_some()
+        if self.request_in_flight()
             || self.thread_request.is_some()
             || self.work.is_some()
             || self.composers[editor].picture_import.is_some()
@@ -961,7 +961,7 @@ impl CommentsView {
                 return false;
             }
         } else if (matches!(self.panel, Panel::Comments) || self.inline_thread().is_some())
-            && let Load::Ready(page) = &mut self.page
+            && let Some(page) = self.page.page_mut()
         {
             if !page.items.iter().any(|row| row.id == id) {
                 let index = page.items.iter().take_while(|row| row.pin.is_some()).count();

@@ -46,29 +46,137 @@ pub(super) struct SessionSlot {
 #[derive(Default)]
 struct State {
     active: Option<Session>,
-    native: bool,
+    native_owner: Option<ThreadId>,
     stopping: Vec<JoinHandle<()>>,
+}
+
+enum WorkerActivity {
+    IdleWarm,
+    Queued(Job),
+    Running {
+        reporter: Arc<Reporter>,
+        next: Option<Job>,
+    },
 }
 
 struct Session {
     config: WorkerConfig,
-    reporter: Option<Arc<Reporter>>,
-    pending: Option<Job>,
+    activity: WorkerActivity,
     worker: JoinHandle<()>,
 }
 
 impl Session {
+    fn is_busy(&self) -> bool {
+        match &self.activity {
+            WorkerActivity::IdleWarm => false,
+            WorkerActivity::Queued(_) | WorkerActivity::Running { .. } => true,
+        }
+    }
+
     fn owns(&self, reporter: &Arc<Reporter>) -> bool {
-        self.reporter
-            .as_ref()
-            .is_some_and(|active| Arc::ptr_eq(active, reporter))
+        match &self.activity {
+            WorkerActivity::IdleWarm => false,
+            WorkerActivity::Queued(job) => Arc::ptr_eq(&job.reporter, reporter),
+            WorkerActivity::Running { reporter: current, next } => {
+                Arc::ptr_eq(current, reporter)
+                    || next.as_ref().is_some_and(|job| Arc::ptr_eq(&job.reporter, reporter))
+            }
+        }
+    }
+
+    fn has_pending_job(&self) -> bool {
+        match &self.activity {
+            WorkerActivity::Queued(_) | WorkerActivity::Running { next: Some(_), .. } => true,
+            WorkerActivity::IdleWarm | WorkerActivity::Running { next: None, .. } => false,
+        }
     }
 
     fn cancel(&mut self) {
-        if let Some(reporter) = self.reporter.take() {
-            reporter.discard();
-            self.pending = None;
+        let was_running = match std::mem::replace(&mut self.activity, WorkerActivity::IdleWarm) {
+            WorkerActivity::IdleWarm => false,
+            WorkerActivity::Queued(job) => {
+                job.reporter.discard();
+                true
+            }
+            WorkerActivity::Running { reporter, next } => {
+                reporter.discard();
+                if let Some(job) = next {
+                    job.reporter.discard();
+                }
+                true
+            }
+        };
+        if was_running {
             self.worker.thread().unpark();
+        }
+    }
+
+    fn enqueue(&mut self, job: Job) {
+        let mode_switch = job.options.mode_switch;
+        let was_running = matches!(self.activity, WorkerActivity::Running { .. });
+        self.cancel();
+        self.activity = if was_running && mode_switch {
+            let reporter = job.reporter.clone();
+            WorkerActivity::Running { reporter, next: Some(job) }
+        } else {
+            WorkerActivity::Queued(job)
+        };
+    }
+
+    fn take_mode_switch(&mut self) -> Option<Job> {
+        match &mut self.activity {
+            WorkerActivity::Running { next, .. } => next.take_if(|job| job.options.mode_switch),
+            WorkerActivity::IdleWarm | WorkerActivity::Queued(_) => None,
+        }
+    }
+
+    fn take_next(&mut self) -> Option<Job> {
+        let job = match std::mem::replace(&mut self.activity, WorkerActivity::IdleWarm) {
+            WorkerActivity::Queued(job) => Some(job),
+            WorkerActivity::Running { next, .. } => next,
+            WorkerActivity::IdleWarm => None,
+        };
+        if let Some(job) = job {
+            self.activity = WorkerActivity::Running {
+                reporter: job.reporter.clone(),
+                next: None,
+            };
+            Some(job)
+        } else {
+            None
+        }
+    }
+
+    fn fail_current(&mut self, message: String) {
+        let reporter = match std::mem::replace(&mut self.activity, WorkerActivity::IdleWarm) {
+            WorkerActivity::IdleWarm => None,
+            WorkerActivity::Queued(job) => Some(job.reporter),
+            WorkerActivity::Running { reporter, next } => {
+                if let Some(job) = next {
+                    job.reporter.close();
+                }
+                Some(reporter)
+            }
+        };
+        if let Some(reporter) = reporter {
+            reporter.publish(
+                Some(Status { phase: Phase::Failed(message), ..Status::default() }),
+                None,
+            );
+            reporter.close();
+        }
+    }
+
+    fn close_current(&mut self) {
+        match std::mem::replace(&mut self.activity, WorkerActivity::IdleWarm) {
+            WorkerActivity::IdleWarm => {}
+            WorkerActivity::Queued(job) => job.reporter.close(),
+            WorkerActivity::Running { reporter, next } => {
+                reporter.close();
+                if let Some(job) = next {
+                    job.reporter.close();
+                }
+            }
         }
     }
 }
@@ -106,7 +214,7 @@ impl SessionSlot {
     ) -> io::Result<Thread> {
         let mut state = self.lock();
         if let Some(session) = &mut state.active {
-            if job.is_none() && session.reporter.is_some() {
+            if job.is_none() && session.is_busy() {
                 return Ok(session.worker.thread().clone());
             }
             if session.config.compatible(&config) {
@@ -114,9 +222,7 @@ impl SessionSlot {
                     if let Some(trace) = config.trace {
                         trace.mark(StartupStage::WorkerReused);
                     }
-                    session.cancel();
-                    session.reporter = Some(job.reporter.clone());
-                    session.pending = Some(job);
+                    session.enqueue(job);
                     self.changed.notify_all();
                 }
                 return Ok(session.worker.thread().clone());
@@ -131,13 +237,7 @@ impl SessionSlot {
             if let Err(message) = super::run(&slot, init) {
                 let mut state = slot.lock();
                 if let Some(session) = state.worker(thread::current().id()) {
-                    if let Some(reporter) = session.reporter.take() {
-                        reporter.publish(
-                            Some(Status { phase: Phase::Failed(message), ..Status::default() }),
-                            None,
-                        );
-                        reporter.close();
-                    }
+                    session.fail_current(message);
                     state.retire();
                 }
             }
@@ -146,8 +246,7 @@ impl SessionSlot {
         state.retire();
         state.active = Some(Session {
             config,
-            reporter: job.as_ref().map(|job| job.reporter.clone()),
-            pending: job,
+            activity: job.map_or(WorkerActivity::IdleWarm, WorkerActivity::Queued),
             worker,
         });
         self.changed.notify_all();
@@ -158,18 +257,19 @@ impl SessionSlot {
         let id = thread::current().id();
         let mut state = self
             .changed
-            .wait_while(self.lock(), |state| state.native && state.worker(id).is_some())
+            .wait_while(self.lock(), |state| {
+                state.native_owner.is_some() && state.worker(id).is_some()
+            })
             .unwrap_or_else(PoisonError::into_inner);
         state.worker(id)?;
-        state.native = true;
-        Some(NativeSession(self))
+        state.native_owner = Some(id);
+        Some(NativeSession { slot: self, owner: id })
     }
 
     pub(super) fn take_mode_switch(&self) -> Option<Job> {
         self.lock()
             .worker(thread::current().id())?
-            .pending
-            .take_if(|job| job.options.mode_switch)
+            .take_mode_switch()
     }
 
     pub(super) fn next(&self) -> Option<Job> {
@@ -177,10 +277,12 @@ impl SessionSlot {
         let (mut state, _) = self
             .changed
             .wait_timeout_while(self.lock(), IDLE_TIMEOUT, |state| {
-                state.worker(id).is_some_and(|session| session.pending.is_none())
+                state
+                    .worker(id)
+                    .is_some_and(|session| !session.has_pending_job())
             })
             .unwrap_or_else(PoisonError::into_inner);
-        let job = state.worker(id)?.pending.take();
+        let job = state.worker(id)?.take_next();
         if job.is_none() {
             state.retire();
         }
@@ -213,7 +315,11 @@ impl SessionSlot {
     pub(super) fn wait_for_stopped(&self) {
         let stopping = {
             let mut state = self.lock();
-            if state.active.as_ref().is_some_and(|session| session.reporter.is_none()) {
+            if state
+                .active
+                .as_ref()
+                .is_some_and(|session| !session.is_busy())
+            {
                 state.retire();
                 self.changed.notify_all();
             }
@@ -225,19 +331,22 @@ impl SessionSlot {
     }
 }
 
-struct NativeSession<'a>(&'a SessionSlot);
+struct NativeSession<'a> {
+    slot: &'a SessionSlot,
+    owner: ThreadId,
+}
 
 impl Drop for NativeSession<'_> {
     fn drop(&mut self) {
-        let mut state = self.0.lock();
-        state.native = false;
-        if let Some(session) = state.worker(thread::current().id()) {
-            if let Some(reporter) = session.reporter.take() {
-                reporter.close();
-            }
+        let mut state = self.slot.lock();
+        if state.native_owner == Some(self.owner) {
+            state.native_owner = None;
+        }
+        if let Some(session) = state.worker(self.owner) {
+            session.close_current();
             state.retire();
         }
-        self.0.changed.notify_all();
+        self.slot.changed.notify_all();
     }
 }
 
@@ -255,7 +364,7 @@ mod tests {
         let backend = MpvBackend::default();
         let video = video();
         let slot = backend.sessions.get(0);
-        slot.lock().native = true;
+        slot.lock().native_owner = Some(thread::current().id());
         let start = |seconds| {
             let mut options = video_options(true);
             options.output.buffer.seconds = seconds;
@@ -276,7 +385,7 @@ mod tests {
                 let _ = joined.send(());
             });
             let retired = result.recv_timeout(Duration::from_secs(3));
-            slot.lock().native = false;
+            slot.lock().native_owner = None;
             slot.changed.notify_all();
             assert!(retired.is_ok());
         });

@@ -25,7 +25,7 @@ use ui_core::danmaku::{CloudRules, Matcher, RuleSync};
 
 use ui_core::{
     preferences::danmaku::{BlockType, Numeric, Prefs, Rule},
-    snapshot::Load,
+    snapshot::{Load, Read},
 };
 use ui_kit::ui::player::danmaku::{
     Cue, Occurrence, Overlay, Style, Timeline, VideoInteraction, VideoMask, VideoOverlay,
@@ -202,29 +202,82 @@ enum DefaultsFeedback {
     Failed(String),
 }
 
+#[derive(Default)]
+enum IndexState {
+    #[default]
+    Idle,
+    Loading {
+        previous: Option<Index>,
+        _task: Task<()>,
+    },
+    Ready(Index),
+    Failed,
+}
+
+impl IndexState {
+    fn index(&self) -> Option<&Index> {
+        match self {
+            Self::Ready(index) => Some(index),
+            Self::Loading { previous, .. } => previous.as_ref(),
+            Self::Idle | Self::Failed => None,
+        }
+    }
+
+    fn take_ready(&mut self) -> Option<Index> {
+        match std::mem::take(self) {
+            Self::Ready(index) | Self::Loading { previous: Some(index), .. } => Some(index),
+            Self::Idle | Self::Loading { previous: None, .. } | Self::Failed => None,
+        }
+    }
+}
+
+#[derive(Default)]
+enum CachedLoad {
+    #[default]
+    Idle,
+    Loading {
+        _task: Task<()>,
+    },
+    Ready,
+}
+
+struct OnlineDanmaku {
+    video: Video,
+    account: Result<Account, String>,
+    membership: Read<bool>,
+    index: IndexState,
+    pages: BTreeMap<u64, PageData>,
+    mask: Mask,
+    sent: HashMap<Id, Danmaku>,
+    recalled: HashSet<Id>,
+    liked: HashSet<(Id, Id)>,
+}
+
+#[derive(Default)]
+enum DanmakuSource {
+    #[default]
+    Unbound,
+    Online(Box<OnlineDanmaku>),
+    Cached {
+        video: Video,
+        pages: BTreeMap<u64, PageData>,
+        count: usize,
+        load: CachedLoad,
+    },
+}
+
 pub(super) struct DanmakuState {
     prefs: Prefs,
     quick: Option<QuickSettings>,
     defaults_feedback: Option<DefaultsFeedback>,
     prefs_error: Option<String>,
     filter: Filter,
-    video: Option<Video>,
-    account: Result<Account, String>,
-    membership: Option<Load<bool>>,
-    membership_request: Option<Task<()>>,
+    source: DanmakuSource,
     list: Option<List>,
     composer: Option<Composer>,
-    pages: BTreeMap<u64, PageData>,
-    index: Option<Load<Index>>,
-    index_request: Option<Task<()>>,
-    cached_count: Option<usize>,
-    sent: HashMap<Id, Danmaku>,
-    recalled: HashSet<Id>,
-    liked: HashSet<(Id, Id)>,
     timeline_page: Option<u64>,
     cues: Arc<Vec<Cue>>,
     overlay: Entity<Overlay>,
-    mask: Mask,
     write: Option<Task<()>>,
     send_confirmation: Option<Task<()>>,
     notice: Option<String>,
@@ -236,7 +289,10 @@ impl DanmakuState {
     }
 
     pub(super) fn cached_count(&self) -> usize {
-        self.cached_count.unwrap_or_default()
+        match &self.source {
+            DanmakuSource::Cached { count, .. } => *count,
+            DanmakuSource::Unbound | DanmakuSource::Online(_) => 0,
+        }
     }
 
     pub(super) fn is_enabled(&self) -> bool {
@@ -254,23 +310,12 @@ impl DanmakuState {
             quick: None,
             defaults_feedback: None,
             prefs_error: None,
-            video: None,
-            account: Ok(Account { session: None, buvid: None }),
-            membership: None,
-            membership_request: None,
+            source: DanmakuSource::Unbound,
             list: None,
             composer: None,
-            pages: BTreeMap::new(),
-            index: None,
-            index_request: None,
-            cached_count: None,
-            sent: HashMap::new(),
-            recalled: HashSet::new(),
-            liked: HashSet::new(),
             timeline_page: None,
             cues: Arc::default(),
             overlay: cx.new(|_| Overlay::default()),
-            mask: Mask::default(),
             write: None,
             send_confirmation: None,
             notice: None,
@@ -282,7 +327,7 @@ impl DanmakuState {
     }
 
     pub(super) fn release_overlay(&mut self, cx: &mut Context<DetailView>) {
-        self.mask = Mask::default();
+        self.clear_mask();
         self.timeline_page = None;
         self.cues = Arc::default();
         self.overlay = cx.new(|_| Overlay::default());
@@ -292,6 +337,56 @@ impl DanmakuState {
         let quick = self.quick.take();
         *self = Self::new(std::mem::take(&mut self.prefs), cx);
         self.quick = quick;
+    }
+
+    fn video(&self) -> Option<&Video> {
+        match &self.source {
+            DanmakuSource::Unbound => None,
+            DanmakuSource::Online(online) => Some(&online.video),
+            DanmakuSource::Cached { video, .. } => Some(video),
+        }
+    }
+
+    fn pages(&self) -> Option<&BTreeMap<u64, PageData>> {
+        match &self.source {
+            DanmakuSource::Unbound => None,
+            DanmakuSource::Online(online) => Some(&online.pages),
+            DanmakuSource::Cached { pages, .. } => Some(pages),
+        }
+    }
+
+    fn index(&self) -> Option<&Index> {
+        match &self.source {
+            DanmakuSource::Online(online) => online.index.index(),
+            DanmakuSource::Unbound | DanmakuSource::Cached { .. } => None,
+        }
+    }
+
+    fn index_failed(&self) -> bool {
+        match &self.source {
+            DanmakuSource::Online(online) => matches!(online.index, IndexState::Failed),
+            DanmakuSource::Unbound | DanmakuSource::Cached { .. } => false,
+        }
+    }
+
+    fn membership(&self) -> Option<&Read<bool>> {
+        match &self.source {
+            DanmakuSource::Online(online) => Some(&online.membership),
+            DanmakuSource::Unbound | DanmakuSource::Cached { .. } => None,
+        }
+    }
+
+    fn account(&self) -> Option<&Result<Account, String>> {
+        match &self.source {
+            DanmakuSource::Online(online) => Some(&online.account),
+            DanmakuSource::Unbound | DanmakuSource::Cached { .. } => None,
+        }
+    }
+
+    fn clear_mask(&mut self) {
+        if let DanmakuSource::Online(online) = &mut self.source {
+            online.mask = Mask::default();
+        }
     }
 
     fn quick(&self) -> Option<&QuickSettings> {
@@ -323,17 +418,20 @@ impl DanmakuState {
     }
 
     fn uid(&self) -> Option<Id> {
-        self.account.as_ref().ok().and_then(Account::uid)
+        self.account()?.as_ref().ok().and_then(Account::uid)
     }
 
     fn refresh_account(&mut self, api: &app_core::Application) -> bool {
-        let previous = self.uid();
-        self.account = Account::selected(api);
-        if self.uid() == previous {
+        let DanmakuSource::Online(online) = &mut self.source else {
+            return false;
+        };
+        let previous = online.account.as_ref().ok().and_then(Account::uid);
+        online.account = Account::selected(api);
+        let current = online.account.as_ref().ok().and_then(Account::uid);
+        if current == previous {
             return false;
         }
-        self.membership_request.take();
-        self.membership = None;
+        online.membership = Read::Idle;
         if let Some(composer) = &mut self.composer {
             composer.clear_vip_color();
         }
@@ -356,7 +454,7 @@ impl DanmakuState {
             quick.defaults.retain_differences(&self.prefs);
         }
         if !self.avoid_subjects() {
-            self.mask = Mask::default();
+            self.clear_mask();
         }
         if rebuild {
             self.rebuild_cues();
@@ -364,10 +462,10 @@ impl DanmakuState {
     }
 
     fn has_closed_danmaku(&self) -> bool {
-        matches!(self.index, Some(Load::Ready(Index { closed: true, .. })))
+        self.index().is_some_and(|index| index.closed)
             || self
                 .timeline_page
-                .and_then(|page| self.pages.get(&page))
+                .and_then(|page| self.pages()?.get(&page))
                 .is_some_and(|page| page.closed)
     }
 
@@ -375,9 +473,11 @@ impl DanmakuState {
         let Some(page) = self.timeline_page else {
             return;
         };
+        let Some(pages) = self.pages() else {
+            return;
+        };
         let uid = self.uid().map(UserHash::from_uid);
-        let rows = self
-            .pages
+        let rows = pages
             .range(page.saturating_sub(1)..=page + 1)
             .flat_map(|(_, page)| page.rows.iter());
         let cues = danmaku_core::group_rows(
@@ -427,7 +527,7 @@ impl DanmakuState {
 impl DetailView {
     #[cfg(feature = "memory-soak")]
     pub fn playing_sample(&self, cid: NonZeroU64, cx: &App) -> bool {
-        self.danmaku.video.as_ref().is_some_and(|video| video.cid == cid)
+        self.danmaku.video().is_some_and(|video| video.cid == cid)
             && !self.danmaku.cues.is_empty()
             && !self.frame.read(cx).waiting_for_first_paint()
             && self.playback.active().is_some_and(|active| {
@@ -508,16 +608,40 @@ impl DetailView {
             aid: video.detail.aid(),
             cid: self.interaction.active_cid().unwrap_or(start.cid),
         };
-        if self.danmaku.video.as_ref() != Some(&video) {
+        let cached = self.playback_kind().uses_cached_danmaku();
+        let same = match &self.danmaku.source {
+            DanmakuSource::Online(online) if !cached => online.video == video,
+            DanmakuSource::Cached { video: current, .. } if cached => current == &video,
+            DanmakuSource::Unbound | DanmakuSource::Online(_) | DanmakuSource::Cached { .. } => {
+                false
+            }
+        };
+        if !same {
             self.danmaku.reset(cx);
             if self.danmaku.quick.as_ref().is_some_and(|quick| quick.video != video) {
                 self.danmaku.quick = None;
             }
-            self.danmaku.video = Some(video.clone());
-            if self.playback_kind().supports_online_danmaku() {
+            self.danmaku.source = if cached {
+                DanmakuSource::Cached {
+                    video: video.clone(),
+                    pages: BTreeMap::new(),
+                    count: 0,
+                    load: CachedLoad::Idle,
+                }
+            } else {
                 RuleSync::on_video(cx);
-                self.danmaku.refresh_account(&self.api);
-            }
+                DanmakuSource::Online(Box::new(OnlineDanmaku {
+                    video: video.clone(),
+                    account: Account::selected(&self.api),
+                    membership: Read::Idle,
+                    index: IndexState::Idle,
+                    pages: BTreeMap::new(),
+                    mask: Mask::default(),
+                    sent: HashMap::new(),
+                    recalled: HashSet::new(),
+                    liked: HashSet::new(),
+                }))
+            };
         }
         Some(video)
     }
@@ -541,14 +665,22 @@ impl DetailView {
 
     pub(super) fn start_danmaku(&mut self, position: Duration, cx: &mut Context<Self>) {
         if self.bind_danmaku(cx).is_some() {
-            if self.playback_kind().uses_cached_danmaku() {
-                if self.danmaku.cached_count.is_none() && self.danmaku.index_request.is_none() {
+            match &self.danmaku.source {
+                DanmakuSource::Cached { load: CachedLoad::Idle, .. } => {
                     self.load_cached_danmaku(cx);
                 }
-            } else if self.sidebar_tab == Some(super::episodes::SidebarTab::Danmaku)
-                && self.danmaku.list.is_none()
-            {
-                self.open_danmaku_list(segment_index(position), cx);
+                DanmakuSource::Online(_)
+                    if self.sidebar_tab == Some(super::episodes::SidebarTab::Danmaku)
+                        && self.danmaku.list.is_none() =>
+                {
+                    self.open_danmaku_list(segment_index(position), cx);
+                }
+                DanmakuSource::Unbound
+                | DanmakuSource::Online(_)
+                | DanmakuSource::Cached {
+                    load: CachedLoad::Loading { .. } | CachedLoad::Ready,
+                    ..
+                } => {}
             }
             if self.danmaku.prefs.enabled {
                 self.danmaku_at(position, None, cx);
@@ -583,26 +715,36 @@ impl DetailView {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                view.danmaku.index_request.take();
-                view.danmaku.cached_count = Some(pages.values().map(Vec::len).sum());
-                view.danmaku.pages = pages
-                    .into_iter()
-                    .map(|(index, rows)| {
-                        (
-                            index,
-                            PageData {
-                                rows: Arc::new(rows),
-                                closed: false,
-                                fetch: Fetch::Ready,
-                            },
-                        )
-                    })
-                    .collect();
-                view.danmaku.rebuild_cues();
-                cx.notify();
+                if let DanmakuSource::Cached {
+                    pages: target_pages,
+                    count,
+                    load,
+                    ..
+                } = &mut view.danmaku.source
+                {
+                    *count = pages.values().map(Vec::len).sum();
+                    *target_pages = pages
+                        .into_iter()
+                        .map(|(index, rows)| {
+                            (
+                                index,
+                                PageData {
+                                    rows: Arc::new(rows),
+                                    closed: false,
+                                    fetch: Fetch::Ready,
+                                },
+                            )
+                        })
+                        .collect();
+                    *load = CachedLoad::Ready;
+                    view.danmaku.rebuild_cues();
+                    cx.notify();
+                }
             });
         });
-        self.danmaku.index_request = Some(task);
+        if let DanmakuSource::Cached { load, .. } = &mut self.danmaku.source {
+            *load = CachedLoad::Loading { _task: task };
+        }
     }
 
     pub(super) fn refresh_playback_danmaku(
@@ -658,25 +800,23 @@ impl DetailView {
     }
 
     fn fetch_danmaku_segment(&mut self, index: u64, request: SegmentRequest, cx: &mut Context<Self>) {
-        if !self.playback_kind().supports_online_danmaku() {
-            return;
-        }
-        let Some(video) = self.danmaku.video.clone() else {
+        let DanmakuSource::Online(online) = &mut self.danmaku.source else {
             return;
         };
+        let video = online.video.clone();
+        let cookie = online.account.as_ref().ok().and_then(Account::cookie);
         let prefetch = request == SegmentRequest::Prefetch;
-        let page = self.danmaku.pages.entry(index).or_default();
+        let page = online.pages.entry(index).or_default();
         match &mut page.fetch {
             Fetch::Loading { demanded, .. } => {
                 *demanded |= !prefetch;
                 return;
             }
             Fetch::Idle => {}
-            Fetch::Failed { prefetch: true, .. } if !prefetch => {}
-            _ if request == SegmentRequest::Refresh => {}
-            _ => return,
+            Fetch::Failed { prefetch: true } if !prefetch => {}
+            Fetch::Ready | Fetch::Failed { .. } if request == SegmentRequest::Refresh => {}
+            Fetch::Ready | Fetch::Failed { .. } => return,
         }
-        let cookie = self.danmaku.account.as_ref().ok().and_then(Account::cookie);
         let api = self.api.clone();
         let task = cx.spawn(async move |view, cx| {
             let result = cx
@@ -687,63 +827,76 @@ impl DetailView {
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                let state = &mut view.danmaku;
-                let Some(page) = state.pages.get_mut(&index) else {
-                    return;
-                };
-                let retry = prefetch
-                    && result.is_err()
-                    && matches!(page.fetch, Fetch::Loading { demanded: true, .. });
-                page.fetch = match result {
-                    Ok(Some(segment)) => {
-                        let mut rows = segment.comments;
-                        rows.retain(|row| !state.recalled.contains(&row.id));
-                        let mut seen: HashSet<_> = rows.iter().map(|row| row.id).collect();
-                        rows.extend(
-                            state
-                                .sent
-                                .values()
-                                .filter(|row| {
-                                    segment_index(row.position) == index && seen.insert(row.id)
-                                })
-                                .cloned(),
-                        );
-                        rows.sort_by_key(|row| row.position);
-                        page.rows = Arc::new(rows);
-                        page.closed = segment.closed;
-                        Fetch::Ready
-                    }
-                    Ok(None) => Fetch::Ready,
-                    Err(_) => Fetch::Failed { prefetch },
+                let retry = {
+                    let DanmakuSource::Online(online) = &mut view.danmaku.source else {
+                        return;
+                    };
+                    let Some(page) = online.pages.get_mut(&index) else {
+                        return;
+                    };
+                    let retry = prefetch
+                        && result.is_err()
+                        && matches!(page.fetch, Fetch::Loading { demanded: true, .. });
+                    page.fetch = match result {
+                        Ok(Some(segment)) => {
+                            let mut rows = segment.comments;
+                            rows.retain(|row| !online.recalled.contains(&row.id));
+                            let mut seen: HashSet<_> = rows.iter().map(|row| row.id).collect();
+                            rows.extend(
+                                online
+                                    .sent
+                                    .values()
+                                    .filter(|row| {
+                                        segment_index(row.position) == index && seen.insert(row.id)
+                                    })
+                                    .cloned(),
+                            );
+                            rows.sort_by_key(|row| row.position);
+                            page.rows = Arc::new(rows);
+                            page.closed = segment.closed;
+                            Fetch::Ready
+                        }
+                        Ok(None) => Fetch::Ready,
+                        Err(_) => Fetch::Failed { prefetch },
+                    };
+                    retry
                 };
                 if retry {
                     view.fetch_danmaku_segment(index, SegmentRequest::Load, cx);
                     return;
                 }
-                if state.timeline_page.is_some_and(|page| page.abs_diff(index) <= 1) {
-                    state.rebuild_cues();
+                if view
+                    .danmaku
+                    .timeline_page
+                    .is_some_and(|page| page.abs_diff(index) <= 1)
+                {
+                    view.danmaku.rebuild_cues();
                 }
                 cx.notify();
             });
         });
-        page.fetch = Fetch::Loading { _task: task, demanded: !prefetch };
+        if let DanmakuSource::Online(online) = &mut self.danmaku.source {
+            online.pages.entry(index).or_default().fetch =
+                Fetch::Loading { _task: task, demanded: !prefetch };
+        }
         cx.notify();
     }
 
     fn fetch_danmaku_index(&mut self, refresh: bool, cx: &mut Context<Self>) {
-        if !self.playback_kind().supports_online_danmaku()
-            || self.danmaku.index_request.is_some()
-            || (!refresh && self.danmaku.index.is_some())
-        {
-            return;
-        }
-        let Some(video) = self.danmaku.video.clone() else {
+        let DanmakuSource::Online(online) = &mut self.danmaku.source else {
             return;
         };
+        match online.index {
+            IndexState::Loading { .. } => return,
+            IndexState::Ready(_) | IndexState::Failed if !refresh => return,
+            IndexState::Idle | IndexState::Ready(_) | IndexState::Failed => {}
+        }
+        let video = online.video.clone();
         let Some(aid) = video.aid else { return };
-        let cookie = self.danmaku.account.as_ref().ok().and_then(Account::cookie);
+        let cookie = online.account.as_ref().ok().and_then(Account::cookie);
+        let previous = online.index.take_ready();
         let api = self.api.clone();
-        self.danmaku.index_request = Some(cx.spawn(async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn_read(Priority::Interactive, async move {
@@ -752,11 +905,18 @@ impl DetailView {
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                view.danmaku.index_request.take();
-                view.danmaku.index = Some(result.into());
-                cx.notify();
+                if let DanmakuSource::Online(online) = &mut view.danmaku.source {
+                    online.index = match result {
+                        Ok(data) => IndexState::Ready(data),
+                        Err(_) => IndexState::Failed,
+                    };
+                    cx.notify();
+                }
             });
-        }));
+        });
+        if let DanmakuSource::Online(online) = &mut self.danmaku.source {
+            online.index = IndexState::Loading { previous, _task: task };
+        }
         cx.notify();
     }
 
@@ -825,7 +985,10 @@ impl DetailView {
                     seek_revision: status.seek_revision,
                     interaction: interaction.map(Self::danmaku_interaction),
                     mask: state.avoid_subjects().then(|| VideoMask {
-                        segments: state.mask.segments(),
+                        segments: match &state.source {
+                            DanmakuSource::Online(online) => online.mask.segments(),
+                            DanmakuSource::Unbound | DanmakuSource::Cached { .. } => [None, None],
+                        },
                         rotation: self.video_options().rotation,
                     }),
                 },

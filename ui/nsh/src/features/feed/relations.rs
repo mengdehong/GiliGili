@@ -34,7 +34,7 @@ impl Follows {
                 uid,
                 route.clone(),
                 b.revision.get(),
-                b.detail.current.with(Option::is_some),
+                b.detail.is_open(),
             );
             if scope.with(|old| old.as_ref() != Some(&key)) {
                 scope.replace(Some(key));
@@ -43,7 +43,7 @@ impl Follows {
             }
             self.request.cancel();
             let Some(owner) = uid else { return };
-            if self.busy.get().is_some() || b.detail.current.get().is_some() {
+            if self.busy.get().is_some() || b.detail.is_open() {
                 return;
             }
             let end = if matches!(route, Browse::Search(_)) {

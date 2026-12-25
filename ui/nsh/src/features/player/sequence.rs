@@ -12,14 +12,12 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(in crate::features) struct Playlist {
     pub queue: Stored<Option<Queue>>,
-    pub transfer: Stored<Option<Transfer>>,
 }
 
 impl Playlist {
     pub(in crate::features) fn new() -> Self {
         Self {
             queue: stored(None),
-            transfer: stored(None),
         }
     }
 
@@ -325,17 +323,17 @@ impl Player {
 
     fn transfer_to(self, target: Target, intent: Intent) {
         self.persist();
-        self.playlist.transfer.replace(Some(Transfer {
+        let transfer = Transfer {
             state: self.checkpoint(),
             full: self.is_fullscreen_untracked(),
             locked: self.is_locked_untracked(),
             intent,
             pause_by: self.shell.sleep.deadline(),
-        }));
+        };
         self.session.set(SessionState::Idle);
         self.stall.cancel();
         self.video.command("pause", Value::Null);
-        self.replace.with(|replace| replace(target));
+        self.replace.with(|replace| replace(target, Some(transfer)));
     }
 }
 

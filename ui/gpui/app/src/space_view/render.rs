@@ -21,7 +21,7 @@ use gpui_kit::{
     black, px, rgb, transparent_black, white,
 };
 
-use ui_core::snapshot::{Load, Read};
+use ui_core::snapshot::Read;
 use ui_library::relations_view::OwnRelationsTab;
 use ui_core::actions::ShareMessage;
 use ui_kit::{
@@ -39,8 +39,8 @@ use ui_kit::{
 
 use ui_core::space::upload_sections;
 use super::{
-    AccountSection, FeedTab, Content, Mode, Panel, PlaylistPreparation, SpaceEvent, SpaceSubpage,
-    SpaceView, search_label,
+    AccountSection, Content, FeedTab, Mode, Panel, PlaylistPreparation, ProfileState, SpaceEvent,
+    SpaceSubpage, SpaceView, search_label,
 };
 
 const AVATAR_SIZE: f32 = 56.;
@@ -59,8 +59,10 @@ impl Render for SpaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let feed = matches!(self.panel, Panel::Dynamics { .. });
         let page = match &self.profile {
-            Load::Loading => ui::notice(self.palette, "正在加载用户空间…", None),
-            Load::Failed(error) => ui::request_notice(
+            ProfileState::Idle | ProfileState::Loading { .. } => {
+                ui::notice(self.palette, "正在加载用户空间…", None)
+            }
+            ProfileState::Failed { error, .. } => ui::request_notice(
                 self.palette,
                 "用户空间加载失败",
                 error,
@@ -68,7 +70,7 @@ impl Render for SpaceView {
                     .label("重试")
                     .on_click(cx.listener(|view, _, window, cx| view.activate(window, cx))),
             ),
-            Load::Ready(profile) => self.profile_page(profile, window, cx),
+            ProfileState::Ready { profile, .. } => self.profile_page(profile, window, cx),
         };
         let page = div()
             .id("user-space")
@@ -243,7 +245,7 @@ impl SpaceView {
                     .children(controls.map(|row| row.ml_auto())),
             )
             .when(self.unavailable_tab, |view| view.child(self.muted("此用户空间未开放该栏目")))
-            .children(self.profile_notice.as_ref().map(|error| self.muted(error.to_string())))
+            .children(self.profile.notice().map(|error| self.muted(error.to_string())))
             .child(about)
     }
 
@@ -589,8 +591,8 @@ impl SpaceView {
 
     pub fn media_sections(&self, window: &Window, cx: &Context<Self>) -> (Div, Option<Div>) {
         let profile = match &self.profile {
-            Load::Loading => None,
-            Load::Failed(error) => {
+            ProfileState::Idle | ProfileState::Loading { .. } => None,
+            ProfileState::Failed { error, .. } => {
                 return (
                     self.muted(error.to_string()).child(
                         Button::new("retry-media-profile")
@@ -602,7 +604,7 @@ impl SpaceView {
                     None,
                 );
             }
-            Load::Ready(profile) => Some(profile),
+            ProfileState::Ready { profile, .. } => Some(profile),
         };
         let header = if let Some(profile) = profile {
             self.header(profile, Header::Media, window, cx)
@@ -698,9 +700,7 @@ impl SpaceView {
             return (header, Some(div().child(section.child(self.muted("暂无内容")))));
         }
         let section = section.child(rail.items(cx, move |view, index, width, cx| {
-            let Load::Ready(profile) = &view.profile else {
-                return None;
-            };
+            let profile = view.profile.ready()?;
             let (_, page) = profile.previews.iter().find(|(key, _)| *key == kind)?;
             let item = page.items.get(index)?;
             let metadata = item.video_metadata.as_ref();
@@ -1160,10 +1160,10 @@ impl SpaceView {
                     let clickable = !matches!(target, ItemTarget::None);
                     let collection = matches!(target, ItemTarget::Collection(_));
                     let share = share_card(kind, item);
-                    let creator = match (kind, &self.profile) {
+                    let creator = match (kind, self.profile.ready()) {
                         (
                             ContentKind::AllUploads | ContentKind::Videos | ContentKind::ChargingVideos,
-                            Load::Ready(profile),
+                            Some(profile),
                         ) => VideoCreator::known(Some(profile.uid), &profile.name),
                         _ => None,
                     };

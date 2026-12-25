@@ -32,7 +32,7 @@ impl Manager {
     }
 
     fn switch(self, section: Section) {
-        if self.busy.get_untracked() || self.section.get_untracked() == Some(section) {
+        if self.work.get_untracked().is_busy() || self.section.get_untracked() == Some(section) {
             return;
         }
         self.filter.reveal.cancel();
@@ -69,7 +69,7 @@ impl Manager {
                 if let Some(target) = target {
                     self.focus.set(Focus::Row(target, false));
                     self.list.scroll_to_offset(px(0.), false);
-                } else if !self.loading.get_untracked() {
+                } else if !self.work.get_untracked().is_loading() {
                     self.focus.set(Focus::Empty);
                 }
             }

@@ -30,7 +30,7 @@ use kit::{
     tabs::{ScrollableTabs, TabItem, swipe_tabs},
 };
 use navigation::{Bookmark, GridLink};
-pub(super) use navigation::{Navigation, ReturnPath};
+pub(super) use navigation::{DetailRoute, LaunchMode, Navigation, ReturnPath};
 use player::{FullscreenDrawerTab, Player};
 use tokens::{ControlScale, TypeScale};
 
@@ -145,48 +145,83 @@ impl Workspace {
 
 pub(super) fn page(
     shell: Shell,
-    link: Target,
+    route: DetailRoute,
     nav: Navigation,
     grid_link: impl Fn(catalog::Browse, ReturnPath) + 'static,
     browser: Option<feed::Browser>,
 ) -> View {
     let grid_link: GridLink = stored(std::rc::Rc::new(grid_link));
-    let previous = nav.take();
+    let (link, launch, skip_progress) = match route {
+        DetailRoute::Closed => return view(),
+        DetailRoute::Restoring {
+            target,
+            previous,
+            skip_progress,
+        } => match previous.take() {
+            Some(navigation::Previous::Article(location)) => {
+                let source = location.document.source;
+                return article::page(shell, source, nav, grid_link, Some(location));
+            }
+            Some(navigation::Previous::Video(resume)) => {
+                let resume = *resume;
+                return crate::kit::transition::page(shell.ui_ctx)
+                    .absolute()
+                    .inset_0()
+                    .bg(tokens::BG)
+                    .test_id("detail")
+                    .child(
+                        Details::new(
+                            shell,
+                            resume.data.clone(),
+                            nav,
+                            grid_link,
+                            browser,
+                            Some(resume),
+                            LaunchMode::Fresh {
+                                start_audio: false,
+                                follow: None,
+                            },
+                        )
+                        .render(),
+                    );
+            }
+            None => (
+                target,
+                LaunchMode::Fresh {
+                    start_audio: false,
+                    follow: None,
+                },
+                skip_progress,
+            ),
+        },
+        DetailRoute::Open {
+            target,
+            launch,
+            queue,
+            skip_progress,
+        } => {
+            if let Some(queue) = queue.borrow_mut().take() {
+                nav.playlist.queue.replace(Some(queue));
+            }
+            (target, launch, skip_progress)
+        }
+    };
     if let Target::Reading(source) = link {
-        let restore = match previous {
-            Some(navigation::Previous::Article(location)) => Some(location),
-            _ => None,
-        };
-        return article::page(shell, source, nav, grid_link, restore);
-    }
-    if let Some(navigation::Previous::Video(resume)) = previous {
-        let resume = *resume;
-        return crate::kit::transition::page(shell.ui_ctx)
-            .absolute()
-            .inset_0()
-            .bg(tokens::BG)
-            .test_id("detail")
-            .child(
-                Details::new(
-                    shell,
-                    resume.data.clone(),
-                    nav,
-                    grid_link,
-                    browser,
-                    Some(resume),
-                )
-                .render(),
-            );
+        return article::page(shell, source, nav, grid_link, None);
     }
     let request = Task::new();
     let loading = signal_with(None, SignalEquals::Never);
     let target = stored(link);
-    let follow = nav.take_follow();
+    let follow = match &launch {
+        LaunchMode::Fresh { follow, .. } => *follow,
+        LaunchMode::Transfer(_) => None,
+    };
+    let launch = stored(Some(launch));
     let load = move || {
         loading.set(None);
         let link = target.get();
         let queue = shell.client.get().downloads();
-        let remember = !nav.skip_progress() && shell.preferences.with_untracked(|p| p.remember());
+        let remember = !skip_progress && shell.preferences.with_untracked(|p| p.remember());
         shell.load(
             request,
             Priority::Playback,
@@ -252,7 +287,11 @@ pub(super) fn page(
         .test_id("detail")
         .child(dynamic(move || match loading.get() {
             Some(Ok(data)) => untracked(|| {
-                Details::new(shell, data, nav, grid_link, browser, None)
+                let launch = launch.replace(None).unwrap_or(LaunchMode::Fresh {
+                    start_audio: false,
+                    follow: None,
+                });
+                Details::new(shell, data, nav, grid_link, browser, None, launch)
                     .render()
                     .into_element()
             }),
@@ -351,22 +390,31 @@ impl Details {
         grid_link: GridLink,
         browser: Option<feed::Browser>,
         resume: Option<Bookmark>,
+        launch: LaunchMode,
     ) -> Self {
         let data = stored(detail);
         let related = signal_with(Vec::new(), SignalEquals::Never);
         let locator = locator::Locator::new(shell);
+        let (start_audio, transfer) = match launch {
+            LaunchMode::Fresh { start_audio, .. } => (start_audio, None),
+            LaunchMode::Transfer(slot) => (false, slot.borrow_mut().take()),
+        };
         let player = Player::new(
             shell,
             data,
             player::Launch {
                 playlist: nav.playlist,
-                start_audio: nav.take_audio_start(),
+                start_audio,
+                transfer,
                 opened_from_drawer: nav.opened_from_drawer(),
                 returning: resume.as_ref().map(|s| s.player.clone()),
                 drawer: resume.as_ref().and_then(|s| s.drawer),
             },
             computed(move || locator.visible()),
-            move |target| nav.replace(target),
+            move |target, transfer| match transfer {
+                Some(transfer) => nav.replace_with_transfer(target, transfer),
+                None => nav.replace(target),
+            },
             related,
         );
         let workspace = match shell.family {
@@ -637,7 +685,7 @@ impl Details {
         if let Some(resume) = resume {
             this.restore(resume);
         } else if comments_enabled
-            && let Some(Target::Comment(_, anchor)) = nav.current.get_untracked()
+            && let Some(Target::Comment(_, anchor)) = nav.current_target_untracked()
         {
             this.tab.set(Tab::Comments);
             this.focus.set(Focus::Row(0));
@@ -1196,7 +1244,7 @@ impl Details {
             }
             "ok" | "down"
                 if backing == Tab::Comments
-                    && self.discussion.failed.get_untracked()
+                    && self.discussion.has_failed_untracked()
                     && (count == 0 || (key == "down" && at + 1 == count)) =>
             {
                 return self.discussion.retry();
@@ -1406,7 +1454,7 @@ impl Details {
             }
             (Focus::CommentTool(tool), "ok") => return self.comment_tool(tool, false),
             (Focus::CommentTool(_), "down" | "pageDown") if n > 0 => Focus::Row(0),
-            (Focus::CommentTool(_), "down") if self.discussion.failed.get_untracked() => {
+            (Focus::CommentTool(_), "down") if self.discussion.has_failed_untracked() => {
                 return self.discussion.retry();
             }
             (Focus::Tab(_), "down") if n > 0 => {

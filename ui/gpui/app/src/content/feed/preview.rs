@@ -53,7 +53,7 @@ impl MainView {
         }
         if matches
             || !window.is_window_active()
-            || self.background_playback.is_some()
+            || self.background_playback().is_some()
             || SuspendedPlayback::has_entry(cx)
         {
             return;

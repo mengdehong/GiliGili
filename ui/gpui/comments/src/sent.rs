@@ -6,7 +6,6 @@ use app_core::{
     history::{sent_comment_anchors, SentComments},
 };
 use gpui_kit::{Context, Task, Window};
-use ui_core::snapshot::Load;
 
 use super::{CommentsView, Id, Panel, Thread, ThreadTarget};
 
@@ -117,7 +116,7 @@ impl CommentsView {
         let roots = self.sent.index.roots();
         let mut current = HashMap::new();
         if !self.sent.active()
-            && let Load::Ready(page) = &self.page
+            && let Some(page) = self.page.page()
         {
             for row in &page.items {
                 if roots.contains(&row.id) {

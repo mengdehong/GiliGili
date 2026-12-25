@@ -74,8 +74,7 @@ impl MainView {
     }
 
     pub(crate) fn embedded_player(&self) -> Option<&BackgroundPlayback> {
-        self.background_playback
-            .as_ref()
+        self.background_playback()
             .filter(|playback| playback.embedded_focus().is_some())
     }
 
@@ -93,8 +92,7 @@ impl MainView {
 
     fn restore_background_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((visit_id, route)) = self
-            .background_playback
-            .as_ref()
+            .background_playback()
             .map(|playback| (playback.visit_id, playback.route.clone()))
         else {
             return;

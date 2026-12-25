@@ -108,7 +108,7 @@ impl CommentsView {
             CommentCommand::Reply => idle && self.keyboard.row().is_some(),
             CommentCommand::Like => {
                 idle && self.keyboard.row().is_some()
-                    && self.request.is_none()
+                    && !self.request_in_flight()
                     && self.thread_request.is_none()
             }
             CommentCommand::ToggleReplies => {
@@ -184,7 +184,7 @@ impl CommentsView {
         let advance = self.keyboard.advancing.filter(|section| {
             !lost_row
                 && match section {
-                    Section::Feed => self.request.is_none(),
+                    Section::Feed => !self.request_in_flight(),
                     Section::Replies(_) => self.thread_request.is_none(),
                 }
         });
@@ -310,9 +310,9 @@ impl CommentsView {
         if let Some(section) = more {
             if self.work.is_none() && !self.sync_reader(cx) {
                 match section {
-                    Section::Feed if self.request.is_none() => self.load_page(false, cx),
+                    Section::Feed if !self.request_in_flight() => self.load_page(false, cx),
                     Section::Replies(_) if self.thread_request.is_none() => self.load_thread(cx),
-                    _ => {}
+                    Section::Feed | Section::Replies(_) => {}
                 }
                 self.keyboard.advancing = Some(section);
             }

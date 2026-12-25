@@ -271,27 +271,158 @@ impl Schedule {
 }
 
 #[derive(Default)]
+enum HeadState {
+    #[default]
+    Unloaded,
+    Loaded {
+        head: (usize, bool),
+        freshness: HeadFreshness,
+    },
+}
+
+enum HeadFreshness {
+    Current,
+    Retained,
+    QueryChanged,
+    RefreshingCurrent { _task: Task<()> },
+    RefreshingRetained { _task: Task<()> },
+    RefreshingQuery { _task: Task<()> },
+}
+
+impl HeadFreshness {
+    fn is_refreshing(&self) -> bool {
+        match self {
+            Self::RefreshingCurrent { .. }
+            | Self::RefreshingRetained { .. }
+            | Self::RefreshingQuery { .. } => true,
+            Self::Current | Self::Retained | Self::QueryChanged => false,
+        }
+    }
+
+    fn is_query_changed(&self) -> bool {
+        match self {
+            Self::QueryChanged | Self::RefreshingQuery { .. } => true,
+            Self::Current
+            | Self::Retained
+            | Self::RefreshingCurrent { .. }
+            | Self::RefreshingRetained { .. } => false,
+        }
+    }
+}
+
+#[derive(Default)]
 struct PagedCards {
     cards: Vec<PgcCard>,
-    head: Option<(usize, bool)>,
-    query_changed: bool,
-    retained: bool,
+    head: HeadState,
     status: AppendPage,
-    refresh: Option<Task<()>>,
 }
 
 impl PagedCards {
+    fn is_loaded(&self) -> bool {
+        matches!(self.head, HeadState::Loaded { .. })
+    }
+
+    fn is_refreshing(&self) -> bool {
+        match &self.head {
+            HeadState::Unloaded => false,
+            HeadState::Loaded { freshness, .. } => freshness.is_refreshing(),
+        }
+    }
+
+    fn is_query_changed(&self) -> bool {
+        match &self.head {
+            HeadState::Unloaded => false,
+            HeadState::Loaded { freshness, .. } => freshness.is_query_changed(),
+        }
+    }
+
+    fn is_retained(&self) -> bool {
+        match &self.head {
+            HeadState::Unloaded => false,
+            HeadState::Loaded { freshness, .. } => matches!(freshness, HeadFreshness::Retained),
+        }
+    }
+
     fn retain_until_refresh(&mut self) {
-        self.refresh = None;
         self.status.cancel();
-        self.retained = self.head.is_some() && !self.query_changed;
+        if let HeadState::Loaded { freshness, .. } = &mut self.head {
+            *freshness = match std::mem::replace(freshness, HeadFreshness::Current) {
+                HeadFreshness::Current
+                | HeadFreshness::Retained
+                | HeadFreshness::RefreshingCurrent { .. }
+                | HeadFreshness::RefreshingRetained { .. } => HeadFreshness::Retained,
+                HeadFreshness::QueryChanged | HeadFreshness::RefreshingQuery { .. } => {
+                    HeadFreshness::QueryChanged
+                }
+            };
+        }
+    }
+
+    fn mark_query_changed(&mut self) {
+        if let HeadState::Loaded { freshness, .. } = &mut self.head {
+            *freshness = HeadFreshness::QueryChanged;
+        }
+        if matches!(self.status, AppendPage::Loading { .. }) {
+            self.status = AppendPage::Finished;
+        }
+    }
+
+    fn track_head_load(&mut self, task: Task<()>) -> bool {
+        match &mut self.head {
+            HeadState::Unloaded => {
+                self.status = AppendPage::Loading { page: NonZeroU32::MIN, _task: task };
+                true
+            }
+            HeadState::Loaded { freshness, .. } => {
+                *freshness = match std::mem::replace(freshness, HeadFreshness::Current) {
+                    HeadFreshness::Current | HeadFreshness::RefreshingCurrent { .. } => {
+                        HeadFreshness::RefreshingCurrent { _task: task }
+                    }
+                    HeadFreshness::Retained | HeadFreshness::RefreshingRetained { .. } => {
+                        HeadFreshness::RefreshingRetained { _task: task }
+                    }
+                    HeadFreshness::QueryChanged | HeadFreshness::RefreshingQuery { .. } => {
+                        HeadFreshness::RefreshingQuery { _task: task }
+                    }
+                };
+                false
+            }
+        }
+    }
+
+    fn finish_refresh(&mut self) -> bool {
+        match &mut self.head {
+            HeadState::Unloaded => false,
+            HeadState::Loaded { freshness, .. } => {
+                match std::mem::replace(freshness, HeadFreshness::Current) {
+                    HeadFreshness::RefreshingCurrent { .. } => {
+                        *freshness = HeadFreshness::Current;
+                        true
+                    }
+                    HeadFreshness::RefreshingRetained { .. } => {
+                        *freshness = HeadFreshness::Retained;
+                        true
+                    }
+                    HeadFreshness::RefreshingQuery { .. } => {
+                        *freshness = HeadFreshness::QueryChanged;
+                        true
+                    }
+                    other @ (HeadFreshness::Current
+                    | HeadFreshness::Retained
+                    | HeadFreshness::QueryChanged) => {
+                        *freshness = other;
+                        false
+                    }
+                }
+            }
+        }
     }
 
     fn replace_head(&mut self, page: CardPage, covers: Option<&mut CoverReveal>) -> bool {
         let head = (page.cards.len(), page.has_next);
-        if !self.retained
-            && !self.query_changed
-            && self.head == Some(head)
+        if let HeadState::Loaded { head: current, freshness } = &self.head
+            && matches!(freshness, HeadFreshness::Current | HeadFreshness::RefreshingCurrent { .. })
+            && *current == head
             && self.cards.get(..head.0) == Some(page.cards.as_slice())
         {
             return false;
@@ -300,9 +431,7 @@ impl PagedCards {
             retain_posters(covers, &self.cards, &page.cards);
         }
         self.cards = page.cards;
-        self.head = Some(head);
-        self.retained = false;
-        self.query_changed = false;
+        self.head = HeadState::Loaded { head, freshness: HeadFreshness::Current };
         self.status = AppendPage::after(NonZeroU32::MIN, page.has_next);
         true
     }
@@ -711,7 +840,7 @@ impl MainView {
         let Some(page) = cards
             .status
             .page_to_load()
-            .filter(|_| cards.refresh.is_none() && !cards.query_changed)
+            .filter(|_| !cards.is_refreshing() && !cards.is_query_changed())
         else {
             return;
         };
@@ -766,12 +895,12 @@ impl MainView {
         };
         let cards = state.cards(list);
         if mode == LoadMode::Open
-            && (cards.refresh.is_some()
-                || cards.retained && !cards.query_changed
+            && (cards.is_refreshing()
+                || cards.is_retained()
                 || matches!(&request, CardRequest::Index(_, filters) if !filters.is_default())
-                    && cards.head.is_some()
-                    && !cards.query_changed
-                || cards.head.is_none() && matches!(cards.status, AppendPage::Loading { .. }))
+                    && cards.is_loaded()
+                    && !cards.is_query_changed()
+                || !cards.is_loaded() && matches!(cards.status, AppendPage::Loading { .. }))
         {
             return;
         }
@@ -785,7 +914,7 @@ impl MainView {
                 .map_or(SnapshotLookup::Miss, |_| request.read_snapshot(api.snapshots(), uid))
         });
         let priority = Priority::page(cached.is_some() && mode == LoadMode::Open);
-        if (state.cards(list).head.is_none() || state.cards(list).query_changed)
+        if (!state.cards(list).is_loaded() || state.cards(list).is_query_changed())
             && let Some(page) = cached
         {
             state.cards_mut(list).replace_head(page, None);
@@ -820,7 +949,7 @@ impl MainView {
                     CardList::Index => &mut index.cards,
                     CardList::Follows => unreachable!(),
                 };
-                if cards.refresh.take().is_some() {
+                if cards.finish_refresh() {
                     cx.notify();
                 }
                 match result {
@@ -833,7 +962,7 @@ impl MainView {
                             cx.notify();
                         }
                     }
-                    Err(error) if cards.head.is_none() => {
+                    Err(error) if !cards.is_loaded() => {
                         cards.status = AppendPage::Failed { page: NonZeroU32::MIN, error };
                         cx.notify();
                     }
@@ -841,11 +970,7 @@ impl MainView {
                 }
             });
         });
-        let cards = state.cards_mut(list);
-        if cards.head.is_some() {
-            cards.refresh = Some(task);
-        } else {
-            cards.status = AppendPage::Loading { page: NonZeroU32::MIN, _task: task };
+        if state.cards_mut(list).track_head_load(task) {
             cx.notify();
         }
     }
@@ -912,11 +1037,7 @@ impl MainView {
                 let first = state.index.filters.ready().is_none() && result.is_ok();
                 state.index.filters.finish(result);
                 if query_changed {
-                    state.index.cards.query_changed = true;
-                    state.index.cards.refresh = None;
-                    if matches!(state.index.cards.status, AppendPage::Loading { .. }) {
-                        state.index.cards.status = AppendPage::Finished;
-                    }
+                    state.index.cards.mark_query_changed();
                 }
                 drop(state);
                 if first || query_changed {
@@ -1042,8 +1163,8 @@ impl MainView {
             Mode::Cards(list) => {
                 let cards = state.cards(list);
                 list == CardList::Index && state.index.filters.loading()
-                    || cards.refresh.is_some()
-                    || cards.head.is_none() && matches!(cards.status, AppendPage::Loading { .. })
+                    || cards.is_refreshing()
+                    || !cards.is_loaded() && matches!(cards.status, AppendPage::Loading { .. })
             }
         }
     }
@@ -1354,7 +1475,7 @@ impl MainView {
             .gap_3()
             .when(!empty, |section| section.child(cards))
             .children(footer);
-        let Some(next) = state.status.available().filter(|_| !state.query_changed) else {
+        let Some(next) = state.status.available().filter(|_| !state.is_query_changed()) else {
             return body;
         };
         let category = (list == CardList::Index).then(|| pgc.index_category(kind));

@@ -28,7 +28,7 @@ use crate::{
 };
 
 pub(crate) use inactive::InactiveRoute;
-pub(crate) use returning::PlaybackReturn;
+pub(crate) use returning::{PlaybackCoordinator, PosterCapture};
 pub(crate) use snapshots::{PageSnapshot, PageSnapshotCache};
 pub(crate) use ui_core::navigation::{
     Destination, HomeTab, Library, MessageTab, MineTab, Page, PrimaryNavigationPosition, VisitKey,

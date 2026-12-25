@@ -185,7 +185,7 @@ impl MainView {
             && window.is_window_active()
             && window.is_window_hovered()
             && !self.browse_resize.pressed()
-            && self.background_playback.is_none()
+            && self.background_playback().is_none()
             && !SuspendedPlayback::has_entry(cx)
     }
 

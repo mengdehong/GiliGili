@@ -14,18 +14,18 @@ impl Player {
         detail: Stored<Arc<Detail>>,
         launch: Launch,
         locator_open: Memo<bool>,
-        replace: impl Fn(mobile_client::catalog::Target) + 'static,
+        replace: impl Fn(mobile_client::catalog::Target, Option<Transfer>) + 'static,
         related: Signal<Vec<Card>>,
     ) -> Self {
         let Launch {
             playlist,
             start_audio,
+            transfer,
             opened_from_drawer,
             returning,
             drawer,
         } = launch;
         let prefs = shell.preferences.get_untracked();
-        let transfer = playlist.transfer.replace(None);
         let listen = start_audio && shell.online_audio;
         let options = returning
             .as_ref()

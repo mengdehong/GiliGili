@@ -114,7 +114,7 @@ impl RelationsView {
         run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Button {
         let button = ui::button(id, label, primary);
-        if enabled && !self.editing {
+        if enabled && !self.edit.is_editing() {
             button.on_click(cx.listener(move |view, _, window, cx| run(view, window, cx)))
         } else {
             button.disabled(true)
@@ -143,7 +143,7 @@ impl RelationsView {
         .filter(|(panel, _, _, _)| *panel != Panel::Mutual || (self.viewer.is_some() && !self.is_own()))
         .map(move |(panel, id, label, count)| {
             banner_metric(id, label, count, cx)
-                .disabled(self.editing)
+                .disabled(self.edit.is_editing())
                 .on_click(window.listener_for(entity, move |view, _, _, cx| {
                     view.select_panel(panel, cx);
                 }))
@@ -160,7 +160,7 @@ impl RelationsView {
                     .small()
                     .outline()
                     .label("取消关注")
-                    .disabled(self.editing)
+                    .disabled(self.edit.is_editing())
                     .on_click(window.listener_for(entity, |view, _, window, cx| {
                         view.change_relationship("取消关注", Unfollow, window, cx);
                     })),
@@ -171,7 +171,7 @@ impl RelationsView {
                     .primary()
                     .icon(IconName::Plus)
                     .label("关注")
-                    .disabled(self.editing)
+                    .disabled(self.edit.is_editing())
                     .on_click(window.listener_for(entity, |view, _, window, cx| {
                         view.change_relationship("关注", Follow, window, cx);
                     })),
@@ -184,7 +184,7 @@ impl RelationsView {
                     .small()
                     .outline()
                     .label("私信")
-                    .disabled(self.editing)
+                    .disabled(self.edit.is_editing())
                     .on_click(window.listener_for(entity, |view, _, window, cx| {
                         window.dispatch_action(
                             Box::new(ui_core::actions::MessageUser(view.uid, view.name.clone())),
@@ -203,7 +203,7 @@ impl RelationsView {
     ) -> PopupMenu {
         use RelationshipChange::{Block, RemoveFan, Unblock};
 
-        let disabled = self.editing;
+        let disabled = self.edit.is_editing();
         let list_item = |panel, label| {
             PopupMenuItem::new(label)
                 .checked(self.panel == Some(panel))
@@ -415,7 +415,7 @@ impl RelationsView {
             let id = group.id;
             let name = group.name.clone();
             let remove_name = name.clone();
-            let busy = self.editing;
+            let busy = self.edit.is_editing();
             let moves = [
                 ("上移", IconName::ArrowUp, index.checked_sub(1)),
                 ("下移", IconName::ArrowDown, (index + 1 < groups.len()).then_some(index + 1)),
@@ -483,7 +483,7 @@ impl RelationsView {
         let mut body = column().when(count > 0, |body| {
             body.child(self.user_card_grid(panel, feed, count, window, cx))
         });
-        if !self.editing
+        if !self.edit.is_editing()
             && let Some(request) = feed.next_request()
         {
             let scope = feed.scope.clone();
@@ -616,7 +616,7 @@ impl RelationsView {
             } else {
                 ui::button((id, uid.get()), label, false)
             };
-            button.disabled(self.editing)
+            button.disabled(self.edit.is_editing())
         };
         let actions = match panel {
             Panel::Following if self.is_own() => Some(
@@ -729,12 +729,14 @@ impl RelationsView {
     }
 
     fn feedback(&self) -> Option<Div> {
-        if let Some(count) = self.batch_size {
-            Some(self.muted(&format!("正在排队提交 {count} 项操作…")))
-        } else if self.editing {
-            Some(self.muted("正在提交操作…"))
-        } else {
-            self.notice.as_ref().map(|notice| self.muted(notice))
+        match &self.edit {
+            super::EditState::Batch { count, .. } => {
+                Some(self.muted(&format!("正在排队提交 {count} 项操作…")))
+            }
+            super::EditState::Single { .. } => Some(self.muted("正在提交操作…")),
+            super::EditState::Idle | super::EditState::Confirming { .. } => {
+                self.notice.as_ref().map(|notice| self.muted(notice))
+            }
         }
     }
 

@@ -95,13 +95,77 @@ fn matches_range(response: &Response, range: Range<u64>, total: u64) -> bool {
             .is_none_or(|size| size == range.end - range.start)
 }
 
+enum PartState {
+    Pending,
+    Downloading {
+        lane: usize,
+        started: Instant,
+    },
+    Raced {
+        lanes: Vec<usize>,
+    },
+    Complete,
+}
+
+impl PartState {
+    fn is_pending(&self) -> bool {
+        match self {
+            Self::Pending => true,
+            Self::Downloading { .. } | Self::Raced { .. } | Self::Complete => false,
+        }
+    }
+
+    fn can_race(&self, lane: usize, now: Instant) -> bool {
+        match *self {
+            Self::Downloading { lane: active, started } => {
+                active != lane && now.duration_since(started) >= RACE_AFTER
+            }
+            Self::Pending | Self::Raced { .. } | Self::Complete => false,
+        }
+    }
+
+    fn assign(&mut self, lane: usize, now: Instant) {
+        match std::mem::replace(self, Self::Pending) {
+            Self::Pending => *self = Self::Downloading { lane, started: now },
+            Self::Downloading { lane: first, .. } => {
+                *self = Self::Raced { lanes: vec![first, lane] };
+            }
+            Self::Raced { mut lanes } => {
+                lanes.push(lane);
+                *self = Self::Raced { lanes };
+            }
+            Self::Complete => *self = Self::Complete,
+        }
+    }
+
+    fn release(&mut self, lane: usize, now: Instant) {
+        match std::mem::replace(self, Self::Pending) {
+            Self::Pending => {}
+            Self::Downloading { lane: active, started } => {
+                if active != lane {
+                    *self = Self::Downloading { lane: active, started };
+                }
+            }
+            Self::Raced { mut lanes } => {
+                lanes.retain(|&active| active != lane);
+                match lanes.as_slice() {
+                    [] => *self = Self::Pending,
+                    [remaining] => {
+                        *self = Self::Downloading { lane: *remaining, started: now };
+                    }
+                    _ => *self = Self::Raced { lanes },
+                }
+            }
+            Self::Complete => *self = Self::Complete,
+        }
+    }
+}
+
 struct Part {
     path: PathBuf,
     range: Range<u64>,
     file: Option<File>,
-    active: Vec<usize>,
-    started: Instant,
-    raced: bool,
+    state: PartState,
     complete: Arc<AtomicBool>,
 }
 
@@ -122,6 +186,7 @@ impl Part {
         self.range.start += bytes.len() as u64;
         if self.range.is_empty() {
             self.file = None;
+            self.state = PartState::Complete;
             self.complete.store(true, Ordering::Relaxed);
         }
         Ok(bytes.len() as u64)
@@ -192,9 +257,7 @@ pub(super) fn download(
                 path,
                 range: start + len..end,
                 file: None,
-                active: Vec::new(),
-                started: Instant::now(),
-                raced: false,
+                state: PartState::Pending,
                 complete: Arc::default(),
             });
         }
@@ -208,55 +271,95 @@ pub(super) fn download(
     assemble(package, cache, output, cancelled)
 }
 
+enum LaneState {
+    Active {
+        ready_at: Instant,
+        failures: usize,
+    },
+    Unsupported,
+    Failed(String),
+}
+
 struct Lane {
     window: Window,
     active: usize,
-    failures: usize,
-    ready: Option<Instant>,
+    state: LaneState,
 }
 
 impl Lane {
-    fn new() -> Self {
+    fn new(now: Instant) -> Self {
         Self {
             window: Window { limit: 1, successes: 0 },
             active: 0,
-            failures: 0,
-            ready: Some(Instant::now()),
+            state: LaneState::Active { ready_at: now, failures: 0 },
         }
     }
 
-    fn retry(&mut self, delay: Option<Duration>) {
+    fn is_available(&self) -> bool {
+        match self.state {
+            LaneState::Active { .. } => true,
+            LaneState::Unsupported | LaneState::Failed(_) => false,
+        }
+    }
+
+    fn can_schedule(&self, now: Instant) -> bool {
+        match self.state {
+            LaneState::Active { ready_at, .. } => self.active < self.window.limit && ready_at <= now,
+            LaneState::Unsupported | LaneState::Failed(_) => false,
+        }
+    }
+
+    fn record_complete(&mut self) {
+        self.window.record(true);
+        match &mut self.state {
+            LaneState::Active { failures, .. } => *failures = 0,
+            LaneState::Unsupported | LaneState::Failed(_) => {}
+        }
+    }
+
+    fn mark_unsupported(&mut self) {
+        match self.state {
+            LaneState::Active { .. } => self.state = LaneState::Unsupported,
+            LaneState::Unsupported | LaneState::Failed(_) => {}
+        }
+    }
+
+    fn mark_failed(&mut self, source_name: &str, message: &str) {
+        match self.state {
+            LaneState::Active { .. } => {
+                self.state = LaneState::Failed(format!("{source_name}：{message}"));
+            }
+            LaneState::Unsupported | LaneState::Failed(_) => {}
+        }
+    }
+
+    fn retry(&mut self, source_name: &str, delay: Option<Duration>, now: Instant) {
         self.window.record(false);
-        self.failures += 1;
-        if self.failures >= ATTEMPTS || delay.is_some_and(|d| d > Duration::from_secs(30)) {
-            self.ready = None;
-        } else if let Some(ready) = &mut self.ready {
-            let backoff = Duration::from_millis(500 << (self.failures - 1));
-            *ready = (*ready).max(Instant::now() + backoff.max(delay.unwrap_or_default()));
+        match &mut self.state {
+            LaneState::Active { ready_at, failures } => {
+                *failures += 1;
+                if *failures >= ATTEMPTS || delay.is_some_and(|d| d > Duration::from_secs(30)) {
+                    self.state =
+                        LaneState::Failed(format!("{source_name}：下载中断，请稍后重试。"));
+                } else {
+                    let backoff = Duration::from_millis(500 << (*failures - 1));
+                    *ready_at = (*ready_at).max(now + backoff.max(delay.unwrap_or_default()));
+                }
+            }
+            LaneState::Unsupported | LaneState::Failed(_) => {}
         }
     }
 }
 
-fn assignment(lanes: &[Lane], parts: &[Part]) -> Option<(usize, usize)> {
-    let now = Instant::now();
-    let pending = parts
-        .iter()
-        .position(|part| !part.range.is_empty() && part.active.is_empty());
+fn assignment(lanes: &[Lane], parts: &[Part], now: Instant) -> Option<(usize, usize)> {
+    let pending = parts.iter().position(|part| part.state.is_pending());
     lanes
         .iter()
         .enumerate()
-        .filter(|(_, lane)| {
-            lane.active < lane.window.limit && lane.ready.is_some_and(|ready| ready <= now)
-        })
+        .filter(|(_, lane)| lane.can_schedule(now))
         .filter_map(|(source, _)| {
-            let index = pending.or_else(|| {
-                parts.iter().position(|part| {
-                    !part.range.is_empty()
-                        && !part.raced
-                        && !part.active.contains(&source)
-                        && now.duration_since(part.started) >= RACE_AFTER
-                })
-            })?;
+            let index = pending
+                .or_else(|| parts.iter().position(|part| part.state.can_race(source, now)))?;
             Some((source, index))
         })
         .min_by_key(|&(source, _)| lanes[source].active)
@@ -271,12 +374,10 @@ fn transfer(
     open: impl Fn(&Source, &str, Duration) -> Result<Response, String> + Send + Sync + 'static,
     mut received: u64,
 ) -> Result<Option<Transfer>, DownloadError> {
-    let mut lanes: Vec<_> = sources.iter().map(|_| Lane::new()).collect();
-    let mut single = Vec::new();
-    let mut failures = Vec::new();
+    let mut schedule = Instant::now();
+    let mut lanes: Vec<_> = sources.iter().map(|_| Lane::new(schedule)).collect();
     let open = Arc::new(open);
     let (tx, rx) = mpsc::sync_channel(WORKERS);
-    let mut schedule = Instant::now();
     loop {
         if cancelled() {
             return Ok(Some(Transfer::Finished(DownloadOutcome::Cancelled)));
@@ -286,17 +387,13 @@ fn transfer(
         }
         let mut running = lanes.iter().map(|lane| lane.active).sum::<usize>();
         while running < WORKERS && Instant::now() >= schedule {
-            let Some((i, j)) = assignment(&lanes, &parts) else {
-                schedule = Instant::now() + CANCEL_INTERVAL;
+            let now = Instant::now();
+            let Some((i, j)) = assignment(&lanes, &parts, now) else {
+                schedule = now + CANCEL_INTERVAL;
                 break;
             };
             let part = &mut parts[j];
-            if part.active.is_empty() {
-                part.started = Instant::now();
-            } else {
-                part.raced = true;
-            }
-            part.active.push(i);
+            part.state.assign(i, now);
             lanes[i].active += 1;
             running += 1;
             let range = part.range.clone();
@@ -320,7 +417,16 @@ fn transfer(
                 let _ = tx.send((i, j, Event::Done(result)));
             })?;
         }
-        if running == 0 && lanes.iter().all(|lane| lane.ready.is_none()) {
+        if running == 0 && lanes.iter().all(|lane| !lane.is_available()) {
+            let mut single = Vec::new();
+            let mut failures = Vec::new();
+            for (index, lane) in lanes.iter().enumerate() {
+                match &lane.state {
+                    LaneState::Unsupported => single.push(index),
+                    LaneState::Failed(message) => failures.push(message.as_str()),
+                    LaneState::Active { .. } => {}
+                }
+            }
             if !single.is_empty() {
                 return Ok(Some(Transfer::Single(single)));
             }
@@ -341,32 +447,17 @@ fn transfer(
             }
             Event::Done(result) => result,
         };
-        schedule = Instant::now();
-        part.active.retain(|&source| source != i);
+        let now = Instant::now();
+        schedule = now;
+        part.state.release(i, now);
         let lane = &mut lanes[i];
         lane.active -= 1;
         match result {
-            Attempt::Complete => {
-                lane.window.record(true);
-                lane.failures = 0;
-            }
+            Attempt::Complete => lane.record_complete(),
             Attempt::Superseded => {}
-            Attempt::Unsupported => {
-                lane.ready = None;
-                if !single.contains(&i) {
-                    single.push(i);
-                }
-            }
-            Attempt::Failed(message) => {
-                lane.ready = None;
-                failures.push(format!("{}：{message}", sources[i].name()));
-            }
-            Attempt::Retry(delay) => {
-                lane.retry(delay);
-                if lane.ready.is_none() {
-                    failures.push(format!("{}：下载中断，请稍后重试。", sources[i].name()));
-                }
-            }
+            Attempt::Unsupported => lane.mark_unsupported(),
+            Attempt::Failed(message) => lane.mark_failed(sources[i].name(), &message),
+            Attempt::Retry(delay) => lane.retry(sources[i].name(), delay, now),
         }
     }
 }

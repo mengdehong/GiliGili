@@ -81,7 +81,9 @@ impl Controls {
 impl Discussion {
     fn can_write(self, login: impl Fn()) -> Option<Identity> {
         if self.phone.busy.get_untracked()
-            || self.epoch.get() != self.shell.identity_epoch.get_untracked()
+            || !self
+                .epoch
+                .matches(self.shell.identity_epoch.get_untracked())
         {
             return None;
         }
@@ -137,7 +139,7 @@ impl Discussion {
         let Some(reader) = self.can_write(login) else {
             return;
         };
-        let epoch = self.epoch.get();
+        let epoch = self.epoch.current();
         let client = self.shell.client.get();
         self.phone.busy.set(true);
         self.phone.dismiss_feedback();
@@ -182,7 +184,7 @@ impl Discussion {
         });
     }
     fn check_visibility(self, topic: Topic, reader: Identity, anchor: CommentAnchor) {
-        let epoch = self.epoch.get();
+        let epoch = self.epoch.current();
         let client = self.shell.client.get();
         let current = move || {
             self.shell.identity_epoch.get_untracked() == epoch

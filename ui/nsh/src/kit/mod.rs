@@ -25,6 +25,7 @@ pub mod controls;
 pub mod focus;
 pub mod media;
 pub mod navigation;
+pub mod paging;
 pub(crate) mod picker;
 pub mod player_chrome;
 pub mod search;

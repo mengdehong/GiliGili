@@ -38,7 +38,7 @@ use media_core::playback::{Phase, Status};
 use ui_core::{notes::Page as NotesPage, qr};
 
 use ui_kit::ui::player::vod;
-use ui_core::snapshot::Load;
+use ui_core::snapshot::{Load, Read};
 use ui_core::accounts::AccountChanges;
 use ui_core::services::LocalHistory;
 use ui_core::actions::OpenContentLink;
@@ -47,8 +47,8 @@ use ui_kit::gallery::{VideoCardMenu, VideoCreator};
 use ui_kit::ui::{self, theme::Palette};
 
 use super::{
-    ActionSite, Change, DetailView, OpenRelated, VideoIdentity, actions::Reaction, button_row, fade_in,
-    finished::MAX_FINISHED_RECOMMENDATIONS, video_icon,
+    ActionSite, ActiveLoad, Change, DetailView, OpenPanel, OpenRelated, VideoIdentity,
+    actions::Reaction, button_row, fade_in, finished::MAX_FINISHED_RECOMMENDATIONS, video_icon,
 };
 use crate::{
     Progress, RelatedAction, SeasonEvent, episodes::SidebarRow, join_metadata,
@@ -61,12 +61,12 @@ pub(super) enum Panel {
     Coins(CoinPicker),
     Folders(FolderPicker),
     Share(Share),
-    Notes(Load<NotesPage>),
+    Notes(ActiveLoad<NotesPage>),
 }
 
 pub(super) struct CoinPicker {
     also_like: bool,
-    balance: Load<Option<CoinBalance>>,
+    balance: ActiveLoad<Option<CoinBalance>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -87,7 +87,7 @@ impl CoinPicker {
                 remaining: CoinAmount::LIMIT.saturating_sub(submitted),
             };
         }
-        if matches!(self.balance, Load::Ready(Some(balance)) if !balance.covers(amount)) {
+        if matches!(self.balance, ActiveLoad::Ready(Some(balance)) if !balance.covers(amount)) {
             return CoinChoice::Insufficient;
         }
         CoinChoice::Available
@@ -248,7 +248,7 @@ impl Share {
 }
 
 pub(super) struct FolderPicker {
-    selection: Load<FolderSelection>,
+    selection: ActiveLoad<FolderSelection>,
     query: Entity<InputState>,
     _events: Subscription,
     editor: Option<FolderEditor>,
@@ -312,16 +312,15 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(origin) = origin.or_else(|| self.tools.panel_origin.take()) else {
+        let Some(origin) = origin.or_else(|| self.tools.panel.take().map(|open| open.origin)) else {
             return;
         };
         self.tools.close_panel();
-        if matches!(panel, Panel::Details) && self.tools.tags.is_none() {
+        if matches!(panel, Panel::Details) && matches!(self.tools.tags, Read::Idle) {
             self.load_video_tags(cx);
         }
         let has_close_button = !matches!(panel, Panel::Details | Panel::Coins(_) | Panel::Folders(_));
-        self.tools.panel = Some(panel);
-        self.tools.panel_origin = Some(origin);
+        self.tools.panel = Some(OpenPanel { panel, origin });
         self.tools.error = None;
         let focus = if has_close_button {
             &self.tools.panel_close
@@ -341,8 +340,8 @@ impl DetailView {
     }
 
     pub(super) fn video_panel_at(&self, site: ActionSite) -> Option<&Panel> {
-        let origin = self.tools.panel_origin.as_ref()?;
-        self.tools.panel.as_ref().filter(|_| origin.site == site)
+        let open = self.tools.panel.as_ref()?;
+        (open.origin.site == site).then_some(&open.panel)
     }
 
     pub(super) fn video_panel_has_focus(&self, window: &Window, cx: &Context<Self>) -> bool {
@@ -358,7 +357,10 @@ impl DetailView {
     }
 
     pub(crate) fn has_action_popover_open(&self) -> bool {
-        matches!(self.tools.panel, Some(Panel::Coins(_) | Panel::Folders(_) | Panel::Share(_)))
+        matches!(
+            self.tools.panel(),
+            Some(Panel::Coins(_) | Panel::Folders(_) | Panel::Share(_))
+        )
     }
 
     pub(crate) fn video_panel_region(
@@ -410,27 +412,26 @@ impl DetailView {
             .id("video-actions")
     }
 
-    fn request_panel<T: Send + Unpin + 'static>(
-        &mut self,
+    fn spawn_panel_load<T: Send + Unpin + 'static>(
+        &self,
         cx: &mut Context<Self>,
         request: impl FnOnce(Application) -> Result<T, RequestError> + Send + 'static,
-        finish: impl FnOnce(&mut Panel, Load<T>) + 'static,
-    ) {
+        finish: impl FnOnce(&mut Panel, ActiveLoad<T>) + 'static,
+    ) -> ActiveLoad<T> {
         let api = self.api.clone();
-        self.tools.panel_request = Some(cx.spawn(async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             let data = cx
                 .background_executor()
                 .spawn_read(Priority::Interactive, async move { request(api) })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                view.tools.panel_request = None;
-                if let Some(panel) = &mut view.tools.panel {
+                if let Some(panel) = view.tools.panel_mut() {
                     finish(panel, data.into());
                 }
                 cx.notify();
             });
-        }));
-        cx.notify();
+        });
+        ActiveLoad::Loading { _task: task }
     }
 
     pub(crate) fn video_panel(&self, site: ActionSite, cx: &Context<Self>) -> Option<AnyElement> {
@@ -472,13 +473,13 @@ impl DetailView {
         ))
     }
 
-    fn panel_load<T>(&self, data: &Load<T>, loading: &str, ready: impl FnOnce(&T) -> Div) -> Div {
+    fn panel_load<T>(&self, data: &ActiveLoad<T>, loading: &str, ready: impl FnOnce(&T) -> Div) -> Div {
         match data {
-            Load::Loading => self.video_caption(loading),
-            Load::Failed(error) => self
+            ActiveLoad::Loading { .. } => self.video_caption(loading),
+            ActiveLoad::Failed(error) => self
                 .video_caption(&error.to_string())
                 .text_color(rgb(self.palette.accent)),
-            Load::Ready(data) => ready(data),
+            ActiveLoad::Ready(data) => ready(data),
         }
     }
 
@@ -586,7 +587,7 @@ impl DetailView {
     }
 
     pub(crate) fn ensure_related_videos(&mut self, cx: &mut Context<Self>) {
-        if self.tools.related.is_some() || self.playback_kind() != crate::PlaybackKind::Vod {
+        if !matches!(self.tools.related, Read::Idle) || self.playback_kind() != crate::PlaybackKind::Vod {
             return;
         }
         self.load_related_videos(cx);
@@ -600,8 +601,7 @@ impl DetailView {
         let identity = ui_core::feed::BrowseIdentity::recommendations(cx);
         let filters = self.related_filters.clone();
         let local = ui_core::feed::local_blocks(cx);
-        self.tools.related = Some(Load::Loading);
-        self.tools.related_request = Some(cx.spawn(async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             let data = cx
                 .background_executor()
                 .spawn_read(Priority::Interactive, async move {
@@ -609,17 +609,16 @@ impl DetailView {
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                view.tools.related_request.take();
-                view.tools.related = Some(data.into());
+                view.tools.related = data.into();
                 view.warm_finished_recommendations(cx);
                 cx.notify();
             });
-        }));
+        });
+        self.tools.related = Read::Loading { _task: task };
     }
 
     pub(crate) fn reset_related_videos(&mut self) {
-        self.tools.related_request = None;
-        self.tools.related = None;
+        self.tools.related = Read::Idle;
         self.tools.finished_recommendations_warmed = false;
     }
 
@@ -635,10 +634,10 @@ impl DetailView {
         if status.phase != Phase::Ended && !near_playback_end(status, progress) {
             return;
         }
-        if self.tools.related.is_none() && self.tools.load_secondary_content {
+        if matches!(self.tools.related, Read::Idle) && self.tools.load_secondary_content {
             self.ensure_related_videos(cx);
         }
-        let Some(Load::Ready(cards)) = &self.tools.related else {
+        let Read::Ready(cards) = &self.tools.related else {
             return;
         };
         for url in cards
@@ -653,8 +652,8 @@ impl DetailView {
 
     pub(crate) fn related_cards(&self) -> &[VideoCard] {
         match &self.tools.related {
-            Some(Load::Ready(cards)) if self.playback_kind() == crate::PlaybackKind::Vod => cards,
-            _ => &[],
+            Read::Ready(cards) if self.playback_kind() == crate::PlaybackKind::Vod => cards,
+            Read::Idle | Read::Loading { .. } | Read::Ready(_) | Read::Failed(_) => &[],
         }
     }
 
@@ -717,7 +716,7 @@ impl DetailView {
     }
 
     pub fn hide_blocked_related_creator(&mut self, creator: NonZeroU64, cx: &mut Context<Self>) {
-        if let Some(Load::Ready(cards)) = &mut self.tools.related {
+        if let Read::Ready(cards) = &mut self.tools.related {
             cards.retain(|card| card.owner_id != Some(creator));
             self.tools.finished_recommendations_warmed = false;
             self.warm_finished_recommendations(cx);
@@ -749,10 +748,11 @@ impl DetailView {
         if self.mode.season().is_some() {
             return self.season_related(site, window, cx);
         }
-        Some(match self.tools.related.as_ref()? {
-            Load::Loading => related_loading(site, || ui::related_cover(None, window), cx),
-            Load::Ready(cards) => self.related_video_cards(cards, site, window, cx),
-            Load::Failed(error) => ui::request_notice(
+        Some(match &self.tools.related {
+            Read::Idle => return None,
+            Read::Loading { .. } => related_loading(site, || ui::related_cover(None, window), cx),
+            Read::Ready(cards) => self.related_video_cards(cards, site, window, cx),
+            Read::Failed(error) => ui::request_notice(
                 site.palette(self.palette),
                 "相关推荐加载失败",
                 error,
@@ -980,13 +980,7 @@ impl DetailView {
         if self.relation().is_none() {
             self.refresh_coin_relation(identity, cx);
         }
-        self.show_video_panel(
-            Panel::Coins(CoinPicker { also_like: true, balance: Load::Loading }),
-            Some(origin),
-            window,
-            cx,
-        );
-        self.request_panel(
+        let balance = self.spawn_panel_load(
             cx,
             move |api| Ok(api.own_space_client(mid)?.summary()?.coin_balance),
             |panel, balance| {
@@ -994,6 +988,12 @@ impl DetailView {
                     picker.balance = balance;
                 }
             },
+        );
+        self.show_video_panel(
+            Panel::Coins(CoinPicker { also_like: true, balance }),
+            Some(origin),
+            window,
+            cx,
         );
     }
 
@@ -1086,9 +1086,9 @@ impl DetailView {
                 .on_click(cx.listener(move |view, _, window, cx| view.submit_coins(amount, window, cx)))
         });
         let balance_text = match &picker.balance {
-            Load::Ready(Some(balance)) => format!("余额 {balance}"),
-            Load::Loading => "余额查询中…".to_owned(),
-            _ => "余额暂不可用".to_owned(),
+            ActiveLoad::Ready(Some(balance)) => format!("余额 {balance}"),
+            ActiveLoad::Loading { .. } => "余额查询中…".to_owned(),
+            ActiveLoad::Ready(None) | ActiveLoad::Failed(_) => "余额暂不可用".to_owned(),
         };
         div()
             .id("video-coin-options")
@@ -1119,7 +1119,7 @@ impl DetailView {
                                 .label("同时点赞视频")
                                 .checked(picker.also_like)
                                 .on_change(cx.listener(|view, checked: &bool, _, cx| {
-                                    if let Some(Panel::Coins(picker)) = &mut view.tools.panel {
+                                    if let Some(Panel::Coins(picker)) = view.tools.panel_mut() {
                                         picker.also_like = *checked;
                                         cx.notify();
                                     }
@@ -1142,7 +1142,7 @@ impl DetailView {
     }
 
     fn submit_coins(&mut self, amount: CoinAmount, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(Panel::Coins(picker)), Some(relation)) = (&self.tools.panel, self.relation()) else {
+        let (Some(Panel::Coins(picker)), Some(relation)) = (self.tools.panel(), self.relation()) else {
             return;
         };
         if self.video_busy() {
@@ -1194,19 +1194,7 @@ impl DetailView {
             InputEvent::PressEnter { .. } => view.apply_video_folders(true, window, cx),
             _ => {}
         });
-        self.show_video_panel(
-            Panel::Folders(FolderPicker {
-                selection: Load::Loading,
-                query,
-                _events: events,
-                editor: None,
-                error: None,
-            }),
-            Some(origin),
-            window,
-            cx,
-        );
-        self.request_panel(
+        let selection = self.spawn_panel_load(
             cx,
             move |api| {
                 let folders = api.video_actions().video_folders(&target, &identity.account())?;
@@ -1222,6 +1210,18 @@ impl DetailView {
                     picker.selection = data;
                 }
             },
+        );
+        self.show_video_panel(
+            Panel::Folders(FolderPicker {
+                selection,
+                query,
+                _events: events,
+                editor: None,
+                error: None,
+            }),
+            Some(origin),
+            window,
+            cx,
         );
     }
 
@@ -1289,16 +1289,16 @@ impl DetailView {
 
     fn folder_options(&self, picker: &FolderPicker, cx: &Context<Self>) -> Stateful<Div> {
         let busy = self.video_busy();
-        let searchable = matches!(&picker.selection, Load::Ready(selection) if selection.searchable());
+        let searchable = matches!(&picker.selection, ActiveLoad::Ready(selection) if selection.searchable());
         let query = if searchable {
             picker.query.read(cx).value()
         } else {
             Default::default()
         };
         let (rows, changes, ready) = match &picker.selection {
-            Load::Loading => (self.video_caption("正在加载收藏夹…"), 0, false),
-            Load::Failed(error) => (self.video_caption(&error.to_string()), 0, false),
-            Load::Ready(selection) => {
+            ActiveLoad::Loading { .. } => (self.video_caption("正在加载收藏夹…"), 0, false),
+            ActiveLoad::Failed(error) => (self.video_caption(&error.to_string()), 0, false),
+            ActiveLoad::Ready(selection) => {
                 (self.folder_rows(selection, &query, cx), selection.changed_count(), true)
             }
         };
@@ -1361,7 +1361,7 @@ impl DetailView {
                                 .disabled(busy)
                                 .on_click(cx.listener(
                                     |view, _, _, cx| {
-                                        if let Some(Panel::Folders(picker)) = &mut view.tools.panel
+                                        if let Some(Panel::Folders(picker)) = view.tools.panel_mut()
                                             && let Some(editor) = &mut picker.editor
                                         {
                                             editor.public = !editor.public;
@@ -1491,8 +1491,8 @@ impl DetailView {
                 )
                 .on_change(cx.listener(move |view, checked: &bool, _, cx| {
                     if !view.video_busy()
-                        && let Some(Panel::Folders(picker)) = &mut view.tools.panel
-                        && let Load::Ready(selection) = &mut picker.selection
+                        && let Some(Panel::Folders(picker)) = view.tools.panel_mut()
+                        && let ActiveLoad::Ready(selection) = &mut picker.selection
                     {
                         if *checked {
                             selection.selected.insert(id);
@@ -1506,7 +1506,7 @@ impl DetailView {
     }
 
     fn edit_video_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Panel::Folders(picker)) = &mut self.tools.panel else {
+        let Some(Panel::Folders(picker)) = self.tools.panel_mut() else {
             return;
         };
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("新建收藏夹名称…"));
@@ -1529,10 +1529,10 @@ impl DetailView {
         if self.video_busy() {
             return;
         }
-        let Some(Panel::Folders(picker)) = &mut self.tools.panel else {
+        let Some(Panel::Folders(picker)) = self.tools.panel_mut() else {
             return;
         };
-        let (Load::Ready(selection), Some(editor)) = (&picker.selection, &picker.editor) else {
+        let (ActiveLoad::Ready(selection), Some(editor)) = (&picker.selection, &picker.editor) else {
             return;
         };
         let title = editor.title.read(cx).value().trim().to_owned();
@@ -1566,8 +1566,8 @@ impl DetailView {
                 view.tools.folder_create_request = None;
                 if account == AccountChanges::revision(cx, app_core::accounts::Purpose::Main) {
                     if view.tools.panel_revision == revision
-                        && let Some(Panel::Folders(picker)) = &mut view.tools.panel
-                        && let Load::Ready(selection) = &mut picker.selection
+                        && let Some(Panel::Folders(picker)) = view.tools.panel_mut()
+                        && let ActiveLoad::Ready(selection) = &mut picker.selection
                     {
                         match result {
                             Ok(folder) => {
@@ -1608,10 +1608,10 @@ impl DetailView {
         if self.video_busy() {
             return;
         }
-        let Some(Panel::Folders(picker)) = &mut self.tools.panel else {
+        let Some(Panel::Folders(picker)) = self.tools.panel_mut() else {
             return;
         };
-        let Load::Ready(selection) = &mut picker.selection else {
+        let ActiveLoad::Ready(selection) = &mut picker.selection else {
             return;
         };
         if picker.editor.is_some() {
@@ -1706,8 +1706,7 @@ impl DetailView {
         };
         if let Some(link) = link {
             self.tools.close_panel();
-            self.tools.panel = Some(Panel::Share(Share::new(link)));
-            self.tools.panel_origin = Some(origin);
+            self.tools.panel = Some(OpenPanel { panel: Panel::Share(Share::new(link)), origin });
             window.focus(self.tools.panel_focus.get_or_init(|| cx.focus_handle()), cx);
             cx.notify();
         }
@@ -1720,7 +1719,7 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) {
         if let Some(link) = self.share_link(part, position)
-            && let Some(Panel::Share(share)) = &mut self.tools.panel
+            && let Some(Panel::Share(share)) = self.tools.panel_mut()
         {
             let show_code = share.code.is_some();
             *share = Share::new(ShareLink::Video(link));
@@ -1792,14 +1791,14 @@ impl DetailView {
                 .gap_1()
                 .child(row("copy-link", copy_label, IconName::Link2).on_click(cx.listener(
                     move |view, event, window, cx| {
-                        let Some(Panel::Share(share)) = &mut view.tools.panel else {
+                        let Some(Panel::Share(share)) = view.tools.panel_mut() else {
                             return;
                         };
                         cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                         share.copy_feedback = Some(cx.spawn(async move |view, cx| {
                             cx.background_executor().timer(Duration::from_millis(950)).await;
                             let _ = view.update(cx, |view, cx| {
-                                if let Some(Panel::Share(share)) = &mut view.tools.panel {
+                                if let Some(Panel::Share(share)) = view.tools.panel_mut() {
                                     share.copy_feedback = None;
                                     cx.notify();
                                 }
@@ -1857,7 +1856,7 @@ impl DetailView {
                     row("share-qr-code", "二维码分享", IconName::QrCode)
                         .aria_expanded(share.code.is_some())
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            if let Some(Panel::Share(share)) = &mut view.tools.panel {
+                            if let Some(Panel::Share(share)) = view.tools.panel_mut() {
                                 share.toggle_code();
                                 cx.notify();
                             }
@@ -1888,8 +1887,7 @@ impl DetailView {
         let Some(video) = self.video() else { return };
         let Some(target) = video.target() else { return };
         let owner = video.owner_id;
-        self.show_video_panel(Panel::Notes(Load::Loading), origin, window, cx);
-        self.request_panel(
+        let notes = self.spawn_panel_load(
             cx,
             move |api| {
                 api.video_notes(&target, owner, page)
@@ -1897,9 +1895,10 @@ impl DetailView {
             },
             move |panel, data| *panel = Panel::Notes(data),
         );
+        self.show_video_panel(Panel::Notes(notes), origin, window, cx);
     }
 
-    fn video_notes(&self, notes: &Load<NotesPage>, cx: &Context<Self>) -> Div {
+    fn video_notes(&self, notes: &ActiveLoad<NotesPage>, cx: &Context<Self>) -> Div {
         let hover = self.palette.hover_fill();
         let editor = self
             .video()
@@ -2005,7 +2004,7 @@ mod tests {
     fn coin_cards_distinguish_quota_from_fractional_balance() {
         let picker = CoinPicker {
             also_like: true,
-            balance: Load::Ready(CoinBalance::new(1.9)),
+            balance: ActiveLoad::Ready(CoinBalance::new(1.9)),
         };
         assert_eq!(picker.choice(None, CoinAmount::One), CoinChoice::Waiting);
         assert_eq!(picker.choice(Some(0), CoinAmount::One), CoinChoice::Available);
@@ -2016,7 +2015,7 @@ mod tests {
 
     #[test]
     fn an_unavailable_balance_does_not_override_the_video_quota() {
-        let picker = CoinPicker { also_like: false, balance: Load::Ready(None) };
+        let picker = CoinPicker { also_like: false, balance: ActiveLoad::Ready(None) };
         assert_eq!(picker.choice(Some(0), CoinAmount::Two), CoinChoice::Available);
         assert_eq!(picker.choice(Some(1), CoinAmount::Two), CoinChoice::Limit { remaining: 1 });
     }

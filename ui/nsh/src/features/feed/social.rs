@@ -550,7 +550,8 @@ pub(super) fn topics(route: &Browse) -> bool {
 impl Browser {
     fn view_social(self, query: Query, focus: Focus) {
         let route = Browse::Social(query);
-        if self.route.get_untracked() == route && self.error.get_untracked().is_none() {
+        if self.route.get_untracked() == route && self.load.with_untracked(|l| l.error().is_none())
+        {
             self.focus.set(focus);
             self.anchor.replace(0);
             self.list.scroll_to_offset(px(0.), true);
@@ -577,7 +578,7 @@ impl Browser {
         let Some(mut order) = self.rows.with(|rows| rows.order.clone()) else {
             return;
         };
-        if order.selected == Some(sort) && self.error.get_untracked().is_none() {
+        if order.selected == Some(sort) && self.load.with_untracked(|l| l.error().is_none()) {
             self.list.scroll_to_offset(px(0.), true);
             return;
         }

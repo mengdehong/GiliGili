@@ -5,7 +5,7 @@ use app_core::{
     dynamics::{Person, Segment, Topic},
 };
 use gpui_kit::{
-    AnyElement, AppContext, Context, Div, Entity, FocusHandle, ObjectFit, Subscription, Task, Window,
+    AnyElement, AppContext, Context, Div, Entity, FocusHandle, ObjectFit, Subscription, Window,
     assets::IconName,
     base::input::{InputEvent, InputState},
     component::{
@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 
 use super::{ComposeMode, ComposerView, caption, flow, icon_button};
-use ui_core::snapshot::Load;
+use ui_core::snapshot::Read;
 use ui_kit::ui;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -72,8 +72,7 @@ enum Choices {
 pub(super) struct Picker {
     kind: Kind,
     input: Option<Entity<InputState>>,
-    choices: Load<Choices>,
-    lookup: Option<Task<()>>,
+    choices: Read<Choices>,
     _input_events: Option<Subscription>,
 }
 
@@ -128,8 +127,7 @@ impl ComposerView {
         self.picker = Some(Picker {
             kind,
             input,
-            choices: Load::Loading,
-            lookup: None,
+            choices: Read::Idle,
             _input_events: input_events,
         });
         self.lookup_picker(cx);
@@ -147,8 +145,7 @@ impl ComposerView {
         let kind = picker.kind;
         let api = self.api.clone();
         let cookie = self.cookie.clone();
-        picker.choices = Load::Loading;
-        picker.lookup = Some(cx.spawn(async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -171,11 +168,13 @@ impl ComposerView {
                 let Some(picker) = view.picker.as_mut().filter(|picker| picker.kind == kind) else {
                     return;
                 };
-                picker.lookup.take();
                 picker.choices = result.into();
                 cx.notify();
             });
-        }));
+        });
+        if let Some(picker) = &mut self.picker {
+            picker.choices = Read::Loading { _task: task };
+        }
         cx.notify();
     }
 
@@ -239,8 +238,8 @@ impl Picker {
                 )
             })
             .child(match &self.choices {
-                Load::Loading => caption("正在加载…", palette).into_any_element(),
-                Load::Failed(error) => flow()
+                Read::Idle | Read::Loading { .. } => caption("正在加载…", palette).into_any_element(),
+                Read::Failed(error) => flow()
                     .child(caption(&error.to_string(), palette))
                     .child(
                         Button::new("dynamic-picker-retry")
@@ -250,7 +249,7 @@ impl Picker {
                             .on_click(cx.listener(|view, _, _, cx| view.lookup_picker(cx))),
                     )
                     .into_any_element(),
-                Load::Ready(choices) => self.render_choices(choices, prime, view, cx),
+                Read::Ready(choices) => self.render_choices(choices, prime, view, cx),
             })
     }
 

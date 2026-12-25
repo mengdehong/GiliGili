@@ -8,12 +8,12 @@ use ui_kit::ui::{
     inline_text::{ImageSource, InlineImage, InlineText},
 };
 
-use super::{Chat, Load, MessagesView};
+use super::{Chat, MessagesView, Read};
 
 impl Chat {
     fn emote_url(&self, token: &str) -> Option<&str> {
         self.history_emotes.get(token).map(String::as_str).or_else(|| {
-            let Some(Load::Ready(emotes)) = &self.emotes else {
+            let Read::Ready(emotes) = &self.emotes else {
                 return None;
             };
             emotes

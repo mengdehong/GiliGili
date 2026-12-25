@@ -226,11 +226,10 @@ impl Header {
         if self.owner.replace(Some(uid)) != Some(uid) {
             self.data.set(Profile::default());
         }
-        b.error.set(None);
-        b.retry.replace(Load::Refresh);
-        b.loading.set(true);
-        b.refreshing
-            .set(mode == Load::Refresh && b.count.get_untracked() > 0);
+        b.load.set(FeedLoad::Loading {
+            mode: Load::Refresh,
+            refreshing: mode == Load::Refresh && b.count.get_untracked() > 0,
+        });
         b.shell.load(
             b.request,
             Priority::Interactive,
@@ -253,9 +252,11 @@ impl Header {
                     Err(e) => {
                         self.failed(&e);
                         if q.at.shelf == Shelf::Overview {
-                            b.error.set(Some(describe(&e)));
-                            b.refreshing.set(false);
-                            b.loading.set(false);
+                            b.load.set(FeedLoad::Failed {
+                                mode: Load::Refresh,
+                                message: describe(&e),
+                                needs_sign_in: false,
+                            });
                             return;
                         }
                         q.at.shelf = Shelf::Videos;
@@ -268,8 +269,7 @@ impl Header {
                     && shelf == Shelf::Overview
                 {
                     b.display(creator::overview(profile).into(), mode);
-                    b.refreshing.set(false);
-                    b.loading.set(false);
+                    b.load.set(FeedLoad::Idle);
                 } else {
                     b.fetch(Load::Open);
                 }

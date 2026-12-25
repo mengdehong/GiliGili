@@ -37,7 +37,7 @@ use url::Url;
 use ui_core::{
     accounts::AccountChanges,
     feed::local_blocks,
-    snapshot::{Load, LoadMode},
+    snapshot::{LoadMode, Read},
 };
 use ui_account::login_and_resume;
 use ui_comments::CommentsView;
@@ -460,15 +460,15 @@ enum Body {
     User(Person, Listing),
     Topic {
         topic: Topic,
-        details: Load<TopicDetail>,
+        details: Read<TopicDetail>,
         listing: Listing,
     },
     Folded(Topic, Listing),
-    Post(DetailTarget, Load<PostSnapshot>, Discussion),
+    Post(DetailTarget, Read<PostSnapshot>, Discussion),
     Topics {
         query: Entity<InputState>,
         keyword: String,
-        results: Load<Vec<Topic>>,
+        results: Read<Vec<Topic>>,
     },
 }
 
@@ -504,7 +504,7 @@ impl Body {
     }
 
     fn update_post(&mut self, id: DynamicId, mut update: impl FnMut(&mut PostSnapshot)) {
-        if let Self::Post(_, Load::Ready(post), _) = self {
+        if let Self::Post(_, Read::Ready(post), _) = self {
             if post.id == id {
                 update(post);
             }
@@ -518,7 +518,7 @@ impl Body {
     }
 
     fn for_each_post(&mut self, mut visit: impl FnMut(&mut PostSnapshot)) {
-        if let Self::Post(_, Load::Ready(post), _) = self {
+        if let Self::Post(_, Read::Ready(post), _) = self {
             visit(post);
         } else {
             self.for_each_listing(|listing| {
@@ -559,8 +559,6 @@ pub struct DynamicsView {
     composer_chrome: ResolveComposerChrome,
     comments: Option<InlineComments>,
     panel: Option<Panel>,
-    request: Option<Task<()>>,
-    panel_request: Option<Task<()>>,
     work: Option<Task<()>>,
     visibility_check: Option<Task<()>>,
     expanded: HashSet<DynamicId>,
@@ -619,7 +617,7 @@ impl DynamicsView {
                 let id = person.id;
                 Body::User(person, Listing::new(Source::User(id)))
             }
-            Screen::Post(target) => Body::Post(target, Load::Loading, Discussion::default()),
+            Screen::Post(target) => Body::Post(target, Read::Idle, Discussion::default()),
             Screen::Topics(text) => {
                 let query = cx.new(|cx| {
                     InputState::new(window, cx)
@@ -635,13 +633,13 @@ impl DynamicsView {
                 Body::Topics {
                     query,
                     keyword: String::new(),
-                    results: Load::Loading,
+                    results: Read::Idle,
                 }
             }
             Screen::Topic(topic) => Body::Topic {
                 listing: Listing::new(Source::Topic { id: topic.id, sort: None }),
                 topic,
-                details: Load::Loading,
+                details: Read::Idle,
             },
             Screen::FoldedTopic { topic, sort } => {
                 let listing = Listing::new(Source::FoldedTopic { id: topic.id, sort });
@@ -662,8 +660,6 @@ impl DynamicsView {
             composer_chrome,
             comments: None,
             panel: None,
-            request: None,
-            panel_request: None,
             work: None,
             visibility_check: None,
             expanded: HashSet::new(),
@@ -923,8 +919,8 @@ impl DynamicsView {
             return;
         }
         let initial = match &mut self.body {
-            Body::Post(_, post, _) => matches!(post, Load::Loading) && self.request.is_none(),
-            Body::Topics { results, .. } => matches!(results, Load::Loading) && self.request.is_none(),
+            Body::Post(_, post, _) => matches!(post, Read::Idle),
+            Body::Topics { results, .. } => matches!(results, Read::Idle),
             body => body
                 .listing_mut()
                 .is_some_and(|listing| !listing.posts.loaded && listing.posts.request.is_none()),
@@ -937,7 +933,7 @@ impl DynamicsView {
 
     fn visible_comments(&self) -> Option<&InlineComments> {
         match &self.body {
-            Body::Post(_, Load::Ready(_), discussion)
+            Body::Post(_, Read::Ready(_), discussion)
                 if discussion.active == DiscussionTab::Comments =>
             {
                 self.comments.as_ref()
@@ -1013,14 +1009,12 @@ impl DynamicsView {
         let api = self.api.clone();
         let cookie = self.cookie();
         self.expanded.clear();
-        self.request.take();
         match &mut self.body {
             Body::Post(target, state, discussion) => {
                 let target = *target;
-                *state = Load::Loading;
                 discussion.likes = Pages::default();
                 discussion.reposts = Pages::default();
-                self.request = Some(cx.spawn(async move |view, cx| {
+                let task = cx.spawn(async move |view, cx| {
                     let result = cx
                         .background_executor()
                         .spawn_read(Priority::Interactive, async move {
@@ -1028,7 +1022,6 @@ impl DynamicsView {
                         })
                         .await;
                     let _ = view.update(cx, |view, cx| {
-                        view.request.take();
                         if let Body::Post(_, state, discussion) = &mut view.body {
                             if let Ok(post) = &result
                                 && discussion.post != Some(post.id)
@@ -1042,11 +1035,12 @@ impl DynamicsView {
                         }
                         cx.notify();
                     });
-                }));
+                });
+                *state = Read::Loading { _task: task };
             }
-            Body::Topic { topic, .. } => {
+            Body::Topic { topic, details, .. } => {
                 let id = topic.id;
-                self.request = Some(cx.spawn(async move |view, cx| {
+                let task = cx.spawn(async move |view, cx| {
                     let result = cx
                         .background_executor()
                         .spawn_read(Priority::Interactive, async move {
@@ -1054,7 +1048,6 @@ impl DynamicsView {
                         })
                         .await;
                     let _ = view.update(cx, |view, cx| {
-                        view.request.take();
                         if let Body::Topic { topic, details, .. } = &mut view.body {
                             if let Ok(detail) = &result {
                                 *topic = detail.topic.clone();
@@ -1063,11 +1056,12 @@ impl DynamicsView {
                         }
                         cx.notify();
                     });
-                }));
+                });
+                *details = Read::Loading { _task: task };
                 self.load_feed(false, cx);
             }
             Body::Topics { .. } => self.search_topics(Duration::ZERO, cx),
-            _ => self.load_feed(false, cx),
+            Body::Feed(_) | Body::User(..) | Body::Folded(..) => self.load_feed(false, cx),
         }
         cx.notify();
     }
@@ -1296,7 +1290,7 @@ impl DynamicsView {
     }
 
     fn search_topics(&mut self, delay: Duration, cx: &mut Context<Self>) {
-        let Body::Topics { query, keyword, results } = &mut self.body else {
+        let Body::Topics { query, keyword, .. } = &mut self.body else {
             return;
         };
         let phrase = query.read(cx).value().trim().to_owned();
@@ -1304,11 +1298,10 @@ impl DynamicsView {
             return;
         }
         *keyword = phrase.clone();
-        *results = Load::Loading;
         self.scroll.set_offset(Default::default());
         let api = self.api.clone();
         let cookie = self.cookie();
-        self.request = Some(cx.spawn(async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
             }
@@ -1320,13 +1313,15 @@ impl DynamicsView {
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                view.request.take();
                 if let Body::Topics { results, .. } = &mut view.body {
                     *results = result.into();
                 }
                 cx.notify();
             });
-        }));
+        });
+        if let Body::Topics { results, .. } = &mut self.body {
+            *results = Read::Loading { _task: task };
+        }
         cx.notify();
     }
 
@@ -1479,7 +1474,7 @@ impl DynamicsView {
 
     fn update_post(&mut self, id: DynamicId, mut update: impl FnMut(&mut PostSnapshot)) {
         self.body.update_post(id, &mut update);
-        if let Some(Panel::Folded(Load::Ready(posts))) = &mut self.panel {
+        if let Some(Panel::Folded(Read::Ready(posts))) = &mut self.panel {
             for post in posts {
                 if post.id == id {
                     update(post);
@@ -1490,13 +1485,12 @@ impl DynamicsView {
 
     fn retain_posts(&mut self, mut keep: impl FnMut(&Post) -> bool) {
         self.body.retain_posts(&mut keep);
-        if let Some(Panel::Folded(Load::Ready(posts))) = &mut self.panel {
+        if let Some(Panel::Folded(Read::Ready(posts))) = &mut self.panel {
             posts.retain(|post| keep(post));
         }
     }
 
     fn close_panel(&mut self) {
-        self.panel_request.take();
         if matches!(self.panel.take(), Some(Panel::Folded(_)))
             && !matches!(self.body, Body::Post(..))
         {

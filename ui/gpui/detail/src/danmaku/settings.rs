@@ -367,8 +367,8 @@ impl DetailView {
                             }
                             match (previous_avoidance, view.danmaku.avoid_subjects()) {
                                 (false, true) => view.update_danmaku(cx),
-                                (true, false) => view.danmaku.mask = Default::default(),
-                                _ => {}
+                                (true, false) => view.danmaku.clear_mask(),
+                                (false, false) | (true, true) => {}
                             }
                             view.danmaku_defaults_changed(cx);
                         }

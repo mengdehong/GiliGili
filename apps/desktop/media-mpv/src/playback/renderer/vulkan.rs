@@ -114,6 +114,14 @@ impl Slot {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RedrawState {
+    #[default]
+    Clean,
+    Dirty,
+    Backpressure,
+}
+
 pub(super) struct NativeRenderer<'mpv> {
     context: RenderContext<'mpv>,
     config: Config,
@@ -125,7 +133,7 @@ pub(super) struct NativeRenderer<'mpv> {
     feedback: Arc<ImportFeedback>,
     raw: Option<Arc<ImportFeedback>>,
     hdr: bool,
-    redraw: bool,
+    redraw: RedrawState,
     layout: Option<([u32; 2], i64, bool, bool)>,
     pub(super) max_size: u32,
     pub(super) compute: bool,
@@ -187,7 +195,7 @@ impl<'mpv> NativeRenderer<'mpv> {
             feedback: Default::default(),
             raw: direct_yuv.then(Arc::default),
             hdr: target.is_some_and(|t| t.hdr),
-            redraw: false,
+            redraw: RedrawState::Clean,
             layout: None,
             max_size: config.max_size,
             compute: config.compute,
@@ -218,11 +226,14 @@ impl<'mpv> NativeRenderer<'mpv> {
     }
 
     pub(super) fn needs_retry(&self) -> bool {
-        self.redraw
+        self.redraw == RedrawState::Backpressure
     }
 
     pub(super) fn redraw(&mut self) {
-        self.redraw = true;
+        self.redraw = match self.redraw {
+            RedrawState::Clean | RedrawState::Dirty => RedrawState::Dirty,
+            RedrawState::Backpressure => RedrawState::Backpressure,
+        };
     }
 
     pub(super) fn context_mut(&mut self) -> &mut RenderContext<'mpv> {
@@ -419,13 +430,12 @@ impl<'mpv> NativeRenderer<'mpv> {
         let layout = (size, rotation, mirrored, direct);
         let has_frame = self.context.has_frame();
         if !has_frame
-            && !self.redraw
+            && self.redraw == RedrawState::Clean
             && !self.import_failed()
             && self.layout.is_none_or(|last| last == layout)
         {
             return Ok(None);
         }
-        self.redraw = false;
         self.layout = Some(layout);
         if let Some(reason) = self.raw.as_ref().and_then(|raw| raw.failure()) {
             eprintln!("原始帧导入失败（{reason}），切换到 Vulkan 处理后共享");
@@ -437,12 +447,15 @@ impl<'mpv> NativeRenderer<'mpv> {
                 reason.to_owned()
             } else {
                 match self.shared(size, presentation.range, direct, pq, mirrored) {
-                    Ok(Some(frame)) => return Ok(Some(frame)),
+                    Ok(Some(frame)) => {
+                        self.redraw = RedrawState::Clean;
+                        return Ok(Some(frame));
+                    }
                     Ok(None) => {
                         if has_frame {
                             self.context.skip_frame()?;
                         }
-                        self.redraw = true;
+                        self.redraw = RedrawState::Backpressure;
                         return Ok(None);
                     }
                     Err(e) => e,
@@ -452,9 +465,10 @@ impl<'mpv> NativeRenderer<'mpv> {
             self.shared_enabled = false;
             self.trim();
             if pq || presentation.range == VideoRange::Pq {
-                self.redraw = true;
+                self.redraw = RedrawState::Backpressure;
                 return Ok(None);
             }
+            self.redraw = RedrawState::Dirty;
         }
         let mut pixels = vec![0; size[0] as usize * size[1] as usize * 4];
         let mut out = Output {
@@ -469,7 +483,9 @@ impl<'mpv> NativeRenderer<'mpv> {
         if !out.pixels.is_null() {
             return Err("Vulkan 读取视频像素失败".into());
         }
-        Ok(Some(Frame::Pixels(image(size, pixels, BufferFormat::Rgba8Unorm, None)?)))
+        let frame = image(size, pixels, BufferFormat::Rgba8Unorm, None)?;
+        self.redraw = RedrawState::Clean;
+        Ok(Some(Frame::Pixels(frame)))
     }
 
     pub(super) fn capture(&self, frame: &Shared) -> Result<BgraImage, String> {

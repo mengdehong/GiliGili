@@ -34,7 +34,7 @@ use gpui_kit::{
 use url::Url;
 
 use super::{
-    CommentsView, Id, Pagination, Panel, Thread, ThreadMode,
+    CommentsView, Id, Panel, Thread, ThreadMode,
     compose::{Destination, Editor, MAX_PICTURES, Picker, SendOrigin, emote_url},
     format,
     sent::{Filter, Sent},
@@ -138,7 +138,7 @@ impl Render for CommentsView {
         }
         let local_frame = self.scroll.page_frame.is_none().then(|| self.scroll.latch.frame());
         self.scroll.frame = self.scroll.page_frame.clone().or_else(|| local_frame.clone());
-        if self.source.is_none() {
+        if self.content.source().is_none() {
             return self
                 .section(can_toggle_replies, window, cx)
                 .when_some(local_frame, |section, frame| frame.observe(section))
@@ -152,7 +152,7 @@ impl Render for CommentsView {
             .min_h_0()
             .px(PAGE_PADDING)
             .py_5();
-        let title = match self.source {
+        let title = match self.content.source() {
             Some(Source::Episode(_) | Source::Season(_) | Source::Media(_)) => "番剧",
             Some(Source::Article(_)) => "专栏",
             _ => "动态",
@@ -173,7 +173,7 @@ impl Render for CommentsView {
                     .label("打开原内容")
                     .on_click(move |_, _, cx| browser::open(url.as_str(), cx)),
             )
-            .when_some(self.source.and_then(bangumi_source), |header, source| {
+            .when_some(self.content.source().and_then(bangumi_source), |header, source| {
                 header.child(
                     Button::new("cache-bangumi")
                         .secondary()
@@ -193,8 +193,10 @@ impl Render for CommentsView {
             });
 
         let body = match &self.content {
-            Load::Loading => ui::notice(self.palette, "正在加载内容…", None).into_any_element(),
-            Load::Failed(error) => self
+            super::ContentPhase::Pending(_) | super::ContentPhase::Resolving { .. } => {
+                ui::notice(self.palette, "正在加载内容…", None).into_any_element()
+            }
+            super::ContentPhase::Failed { error, .. } => self
                 .request_notice(
                     "内容加载失败",
                     error,
@@ -206,9 +208,9 @@ impl Render for CommentsView {
                     cx,
                 )
                 .into_any_element(),
-            Load::Ready(content) => {
+            super::ContentPhase::Ready { source, content } => {
                 let bangumi = matches!(
-                    self.source,
+                    source,
                     Some(Source::Episode(_) | Source::Season(_) | Source::Media(_))
                 );
                 div()
@@ -261,9 +263,7 @@ impl Render for CommentsView {
                                 px(30. * scale),
                                 cx,
                                 |view, index, cx| {
-                                    let Load::Ready(content) = &view.content else {
-                                        return None;
-                                    };
+                                    let content = view.content()?;
                                     let (episode, title) = content.episodes.get(index)?;
                                     let episode = *episode;
                                     Some(
@@ -273,7 +273,9 @@ impl Render for CommentsView {
                                             .min_w_0()
                                             .tooltip(title.clone())
                                             .child(div().min_w_0().truncate().child(title.clone()))
-                                            .selected(view.source == Some(Source::Episode(episode)))
+                                            .selected(
+                                                view.content.source() == Some(Source::Episode(episode)),
+                                            )
                                             .disabled(view.work.is_some())
                                             .on_click(cx.listener(move |view, _, window, cx| {
                                                 view.switch_episode(episode, window, cx);
@@ -325,7 +327,7 @@ impl CommentsView {
         if self.resizable_width && self.scroll.presentation == super::CommentsPresentation::Page {
             return width.max(px(1.));
         }
-        let width = if self.source.is_none() {
+        let width = if self.content.source().is_none() {
             width
         } else {
             width - PAGE_PADDING.to_pixels(window.rem_size()) * 2.
@@ -335,7 +337,7 @@ impl CommentsView {
 
     fn switch_episode(&mut self, episode: Id, window: &mut Window, cx: &mut Context<Self>) {
         let source = Source::Episode(episode);
-        if self.source == Some(source) {
+        if self.content.source() == Some(source) {
             return;
         }
         let url = match Url::parse(&format!("https://www.bilibili.com/bangumi/play/ep{episode}")) {
@@ -345,11 +347,10 @@ impl CommentsView {
                 return;
             }
         };
-        self.source = Some(source);
         self.download_panel = None;
         self.url = url;
-        self.content = Load::Loading;
-        self.page = Load::Loading;
+        self.content = super::ContentPhase::Pending(source);
+        self.page = super::PageState::Idle;
         self.panel = Panel::Comments;
         self.clear_selection();
         self.keyboard.reset();
@@ -357,7 +358,6 @@ impl CommentsView {
         self.notice = None;
         self.row_notice = None;
         self.episodes_open = false;
-        self.request.take();
         self.thread_request.take();
         self.sent = Sent::default();
         self.checks.clear();
@@ -575,19 +575,27 @@ impl CommentsView {
             }
             Filter::Ready(_) | Filter::Failed => None,
             Filter::Off => match &self.page {
-                Load::Loading if self.player_pane.is_some() => Some(
-                    ui::player::shell::loading_row(
-                        div().size(rem(AVATAR_SIZE)).rounded_full(),
-                        [0.24, 0.68],
-                        cx,
+                super::PageState::Idle
+                | super::PageState::LoadingInitial { .. }
+                | super::PageState::LoadingAnchor { .. }
+                    if self.player_pane.is_some() =>
+                {
+                    Some(
+                        ui::player::shell::loading_row(
+                            div().size(rem(AVATAR_SIZE)).rounded_full(),
+                            [0.24, 0.68],
+                            cx,
+                        )
+                        .py(rem(COMMENT_PADDING))
+                        .into_any_element(),
                     )
-                    .py(rem(COMMENT_PADDING))
-                    .into_any_element(),
-                ),
-                Load::Loading => {
+                }
+                super::PageState::Idle
+                | super::PageState::LoadingInitial { .. }
+                | super::PageState::LoadingAnchor { .. } => {
                     Some(ui::notice(self.palette, "正在加载评论…", None).into_any_element())
                 }
-                Load::Failed(error) => Some(
+                super::PageState::Failed(error) => Some(
                     self.request_notice(
                         "评论加载失败",
                         error,
@@ -600,7 +608,7 @@ impl CommentsView {
                     )
                     .into_any_element(),
                 ),
-                Load::Ready(page) if count == 0 => Some(
+                super::PageState::Ready { page, .. } if count == 0 => Some(
                     ui::notice(
                         self.palette,
                         if page.items.is_empty() {
@@ -612,7 +620,7 @@ impl CommentsView {
                     )
                     .into_any_element(),
                 ),
-                Load::Ready(_) => None,
+                super::PageState::Ready { .. } => None,
             },
         };
         let rows = div()
@@ -638,7 +646,7 @@ impl CommentsView {
                 rows.child(self.more_button(
                     "reload-cached-comments",
                     "重新加载评论",
-                    self.request.is_some(),
+                    self.request_in_flight(),
                     |view, cx| {
                         if !view.sync_reader(cx) {
                             view.load_page(true, cx);
@@ -650,18 +658,23 @@ impl CommentsView {
         let Some(offset) = self.next_offset() else {
             return rows.into_any_element();
         };
-        let rows = match &self.pagination {
-            Pagination::Failed(error) => {
+        let super::PageState::Ready { append, .. } = &self.page else {
+            return rows.into_any_element();
+        };
+        let rows = match append {
+            super::AppendState::Failed(error) => {
                 rows.child(self.request_notice("更多评论加载失败", error, Self::append_page, cx))
             }
-            Pagination::Manual => rows.child(self.more_button(
+            super::AppendState::Manual => rows.child(self.more_button(
                 "more-comments",
                 "加载更多评论",
                 false,
                 Self::append_page,
                 cx,
             )),
-            _ if self.request.is_some() => rows.child(
+            super::AppendState::Loading { .. }
+            | super::AppendState::Refreshing { .. }
+            | super::AppendState::Locating { .. } => rows.child(
                 div()
                     .pt_2()
                     .text_center()
@@ -669,7 +682,7 @@ impl CommentsView {
                     .text_color(rgb(self.palette.muted))
                     .child("正在加载更多评论…"),
             ),
-            _ if self.prefetch_offset().is_some() => {
+            super::AppendState::Automatic if self.prefetch_offset().is_some() => {
                 let owner = cx.weak_entity();
                 let offset = offset.to_owned();
                 let subject = self.subject();
@@ -685,7 +698,7 @@ impl CommentsView {
                     });
                 })
             }
-            _ => rows,
+            super::AppendState::Automatic | super::AppendState::RefreshFailed => rows,
         };
         rows.into_any_element()
     }
@@ -1214,7 +1227,7 @@ impl CommentsView {
                 })
                 .into_any_element()
         };
-        let busy = self.work.is_some() || self.request.is_some() || self.thread_request.is_some();
+        let busy = self.work.is_some() || self.request_in_flight() || self.thread_request.is_some();
         let vote = |target, label, key, icon| {
             let previous = row.vote;
             let active = previous == target;
@@ -1767,7 +1780,7 @@ impl CommentsView {
                     } else {
                         "发表评论"
                     },
-                    busy || self.request.is_some()
+                    busy || self.request_in_flight()
                         || self.thread_request.is_some()
                         || composer.picture_import.is_some(),
                 )

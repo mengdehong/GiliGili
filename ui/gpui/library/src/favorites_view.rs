@@ -47,7 +47,7 @@ use reorder::OrderList;
 
 use ui_core::accounts::VideoIdentity;
 
-use ui_core::snapshot::{LoadMode, Read, publish_follow_change};
+use ui_core::snapshot::{LoadMode, publish_follow_change};
 use ui_core::accounts::AccountChanges;
 use ui_core::incognito::Incognito;
 use ui_kit::ui::{self, ConfirmAction, Palette, page::MediaLayout};
@@ -282,6 +282,61 @@ struct RemovedResource {
     undone: Cell<bool>,
 }
 
+#[derive(Default)]
+enum PageState {
+    #[default]
+    Idle,
+    Loading {
+        _task: Task<()>,
+    },
+    Ready {
+        page: Page,
+        refresh: Option<Task<()>>,
+    },
+    Failed(RequestError),
+}
+
+impl PageState {
+    fn ready(page: Page) -> Self {
+        Self::Ready { page, refresh: None }
+    }
+
+    fn from_result(result: Result<Page, RequestError>) -> Self {
+        match result {
+            Ok(page) => Self::ready(page),
+            Err(error) => Self::Failed(error),
+        }
+    }
+
+    fn page(&self) -> Option<&Page> {
+        match self {
+            Self::Ready { page, .. } => Some(page),
+            Self::Idle | Self::Loading { .. } | Self::Failed(_) => None,
+        }
+    }
+
+    fn page_mut(&mut self) -> Option<&mut Page> {
+        match self {
+            Self::Ready { page, .. } => Some(page),
+            Self::Idle | Self::Loading { .. } | Self::Failed(_) => None,
+        }
+    }
+
+    fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading { .. })
+    }
+
+    fn is_refreshing(&self) -> bool {
+        matches!(self, Self::Ready { refresh: Some(_), .. })
+    }
+
+    fn cancel_refresh(&mut self) {
+        if let Self::Ready { refresh, .. } = self {
+            *refresh = None;
+        }
+    }
+}
+
 pub struct FavoritesView {
     directory: Option<Directory>,
     reset_input: bool,
@@ -298,7 +353,6 @@ pub struct FavoritesView {
     search_delay: Option<Task<()>>,
     folders: Vec<Folder>,
     folder_refresh: Option<Task<()>>,
-    page_refresh: Option<Task<()>>,
     content_revision: u64,
     details: CollectionDetails,
     layout: MediaLayout,
@@ -309,7 +363,7 @@ pub struct FavoritesView {
     work: Option<Task<()>>,
     pending_removals: HashMap<(NonZeroU64, ResourceId), Task<()>>,
     pending_undos: HashMap<(NonZeroU64, ResourceId), Task<()>>,
-    data: Read<Page>,
+    data: PageState,
     panel: Option<Panel>,
     palette: Palette,
     width: f32,
@@ -450,7 +504,6 @@ impl FavoritesView {
             search_delay: None,
             folders: Vec::new(),
             folder_refresh: None,
-            page_refresh: None,
             content_revision: 0,
             details: CollectionDetails::default(),
             layout: options.layout,
@@ -461,7 +514,7 @@ impl FavoritesView {
             work: None,
             pending_removals: HashMap::new(),
             pending_undos: HashMap::new(),
-            data: Read::Idle,
+            data: PageState::Idle,
             panel: None,
             palette: Palette::LIGHT,
             width: 720.,
@@ -528,7 +581,7 @@ impl FavoritesView {
         if !self.busy()
             && self.pending_removals.is_empty()
             && self.pending_undos.is_empty()
-            && self.page_refresh.is_none()
+            && !self.data.is_refreshing()
             && self.batch_selection.is_none()
             && let Some(id) = self.current_folder()
             && self
@@ -536,7 +589,7 @@ impl FavoritesView {
                 .as_ref()
                 .and_then(|directory| directory.loaded)
                 .is_some_and(|at| at.elapsed() >= snapshots::LIBRARY_FRESH)
-            && matches!(&self.data, Read::Ready(Page::Resources(resources)) if resources.items.len() <= PAGE_SIZE as usize && !matches!(resources.next, Append::Loading { .. }))
+            && matches!(self.data.page(), Some(Page::Resources(resources)) if resources.items.len() <= PAGE_SIZE as usize && !matches!(resources.next, Append::Loading { .. }))
             && self.scroll.offset().y == gpui_kit::Pixels::ZERO
             && let Ok(Some(reader)) = VideoIdentity::selected(&ui_core::services::application(cx))
             && self.uid == Some(reader.mid())
@@ -580,7 +633,7 @@ impl FavoritesView {
     }
 
     fn busy(&self) -> bool {
-        matches!(self.data, Read::Loading { .. }) || self.work.is_some()
+        self.data.is_loading() || self.work.is_some()
     }
 
     pub(super) fn is_resource_pending(&self, folder: NonZeroU64, id: ResourceId) -> bool {
@@ -678,7 +731,7 @@ impl FavoritesView {
         let reverse = self.reversed();
         let viewing = self.folder_id() == Some(folder) && !self.searching_all();
         let removed = if viewing
-            && let Read::Ready(Page::Resources(resources)) = &mut self.data
+            && let Some(Page::Resources(resources)) = self.data.page_mut()
         {
             let removed = resources.remove(ids, reverse);
             if let Some(selection) = &mut self.batch_selection {
@@ -711,7 +764,7 @@ impl FavoritesView {
         if self.tab != tab {
             return;
         }
-        if let Read::Ready(Page::Entries { items, .. }) = &mut self.data {
+        if let Some(Page::Entries { items, .. }) = self.data.page_mut() {
             items.retain(|entry| !entry.action.as_ref().is_some_and(&predicate));
         }
     }
@@ -739,7 +792,7 @@ impl FavoritesView {
     }
 
     pub fn refreshing(&self) -> bool {
-        matches!(self.data, Read::Loading { .. }) || self.page_refresh.is_some()
+        self.data.is_loading() || self.data.is_refreshing()
     }
 
     pub fn can_refresh(&self) -> bool {
@@ -850,7 +903,7 @@ impl FavoritesView {
     }
 
     fn load_with_folders(&mut self, mode: LoadMode, cx: &mut Context<Self>) {
-        self.page_refresh = None;
+        self.data.cancel_refresh();
         self.scroll.set_offset(Default::default());
         let api = ui_core::services::application(cx);
         if let Some(directory) = &mut self.directory {
@@ -867,7 +920,7 @@ impl FavoritesView {
                 self.uid = None;
                 self.folders.clear();
                 self.details = CollectionDetails::default();
-                self.data = Read::Failed(error);
+                self.data = PageState::Failed(error);
                 cx.notify();
                 return;
             }
@@ -964,7 +1017,7 @@ impl FavoritesView {
                         }
                     }
                     Err(error) if !silent => {
-                        view.data = Read::Failed(error);
+                        view.data = PageState::Failed(error);
                         cx.notify();
                     }
                     Err(_) => {
@@ -976,7 +1029,7 @@ impl FavoritesView {
         if silent {
             self.folder_refresh = Some(task);
         } else {
-            self.data = Read::Loading { _task: task };
+            self.data = PageState::Loading { _task: task };
             cx.notify();
         }
     }
@@ -988,7 +1041,7 @@ impl FavoritesView {
         identity: Option<Arc<VideoIdentity>>,
         cx: &mut Context<Self>,
     ) {
-        self.page_refresh = None;
+        self.data.cancel_refresh();
         let location = self.location.clone();
         let category = self.tab.category(self.follow, self.notes);
         let source = self.source();
@@ -998,7 +1051,7 @@ impl FavoritesView {
             matches!(location, Location::Detail { id, origin: DetailOrigin::Subscription, .. } if directory.subscriptions.iter().any(|entry| entry.id == id))
         });
         if directory && category.is_none() && identity.is_some() && source.is_none() {
-            self.data = Read::Ready(Page::Resources(Resources::default()));
+            self.data = PageState::ready(Page::Resources(Resources::default()));
             cx.notify();
             return;
         }
@@ -1079,19 +1132,17 @@ impl FavoritesView {
                     view.refresh_account(cx);
                     return;
                 }
-                view.data = result
-                    .map(|(folders, details, data)| {
-                        if let Some(folders) = folders {
-                            view.folders = folders;
-                        }
-                        view.details = details;
-                        data
-                    })
-                    .into();
+                view.data = PageState::from_result(result.map(|(folders, details, data)| {
+                    if let Some(folders) = folders {
+                        view.folders = folders;
+                    }
+                    view.details = details;
+                    data
+                }));
                 cx.notify();
             });
         });
-        self.data = Read::Loading { _task: task };
+        self.data = PageState::Loading { _task: task };
         cx.notify();
     }
 
@@ -1315,8 +1366,8 @@ impl FavoritesView {
     }
 
     fn set_resource_selection(&mut self, id: ResourceId, checked: bool, cx: &mut Context<Self>) {
-        let (Some(selection), Read::Ready(Page::Resources(resources))) =
-            (&mut self.batch_selection, &self.data)
+        let (Some(selection), Some(Page::Resources(resources))) =
+            (&mut self.batch_selection, self.data.page())
         else {
             return;
         };
@@ -1537,7 +1588,7 @@ impl FavoritesView {
                             && view.order == receipt.order
                             && view.reversed() == receipt.reverse;
                         if same_view
-                            && let Read::Ready(Page::Resources(resources)) = &mut view.data
+                            && let Some(Page::Resources(resources)) = view.data.page_mut()
                         {
                             resources.restore(receipt.index, receipt.item.clone());
                             if let Some(selection) = &mut view.batch_selection {

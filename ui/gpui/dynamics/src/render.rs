@@ -24,7 +24,7 @@ use gpui_kit::{
     px, rgb,
 };
 
-use ui_core::snapshot::Load;
+use ui_core::snapshot::Read;
 use ui_core::playback::ListPlayback;
 use ui_kit::ui::{
     self,
@@ -166,7 +166,7 @@ impl Render for DynamicsView {
         let max_width = px(self.reading_width());
         let virtualized = panel.is_none()
             && (self.body.listing().is_some()
-                || matches!(&self.body, Body::Post(_, Load::Ready(_), discussion)
+                || matches!(&self.body, Body::Post(_, Read::Ready(_), discussion)
                 if matches!(discussion.active, DiscussionTab::Reactions(_))));
         let scroll = if panel.is_some() {
             &self.panel_scroll
@@ -412,7 +412,7 @@ impl DynamicsView {
                     .is_some_and(|feedback| feedback.read(cx).active()),
                 feed.active.loading_head(),
             ),
-            Body::Topics { .. } => (false, self.request.is_some()),
+            Body::Topics { results, .. } => (false, matches!(results, Read::Loading { .. })),
             _ => (false, false),
         }
     }
@@ -509,27 +509,27 @@ impl DynamicsView {
                 .child(self.listing(&feed.active.listing, cx)),
             Body::User(_, listing) | Body::Folded(_, listing) => self.listing(listing, cx),
             Body::Post(_, post, discussion) => match post {
-                Load::Loading => ui::notice(self.palette, "正在加载动态…", None)
+                Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载动态…", None)
                     .mx(ui::rem(DETAIL_GUTTER))
                     .my_3(),
-                Load::Ready(_) if matches!(discussion.active, DiscussionTab::Reactions(_)) => {
+                Read::Ready(_) if matches!(discussion.active, DiscussionTab::Reactions(_)) => {
                     self.reaction_list(discussion, cx)
                 }
-                Load::Ready(post) => div()
+                Read::Ready(post) => div()
                     .child(div().px(ui::rem(DETAIL_GUTTER)).child(self.post_card(post, true, cx)))
                     .child(self.discussion(post, comments, cx)),
-                Load::Failed(error) => {
+                Read::Failed(error) => {
                     ui::request_notice(self.palette, "无法打开动态", error, self.refresh_button(cx))
                         .mx(ui::rem(DETAIL_GUTTER))
                         .my_3()
                 }
             },
             Body::Topics { results, keyword, .. } => match results {
-                Load::Loading => ui::notice(self.palette, "正在加载话题…", None),
-                Load::Failed(error) => {
+                Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载话题…", None),
+                Read::Failed(error) => {
                     ui::request_notice(self.palette, "无法加载话题", error, self.refresh_button(cx))
                 }
-                Load::Ready(items) if items.is_empty() => ui::notice(
+                Read::Ready(items) if items.is_empty() => ui::notice(
                     self.palette,
                     if keyword.is_empty() {
                         "暂无热门话题"
@@ -538,7 +538,7 @@ impl DynamicsView {
                     },
                     None,
                 ),
-                Load::Ready(items) => {
+                Read::Ready(items) => {
                     let columns = if self.width >= 560. * self.scale { 2 } else { 1 };
                     self.section()
                         .p_4()
@@ -574,9 +574,9 @@ impl DynamicsView {
             Body::Topic { details, listing, .. } => {
                 let busy = self.work.is_some();
                 let section = match details {
-                    Load::Loading => self.muted("正在加载话题信息…"),
-                    Load::Failed(error) => self.muted(error.to_string()),
-                    Load::Ready(detail) => {
+                    Read::Idle | Read::Loading { .. } => self.muted("正在加载话题信息…"),
+                    Read::Failed(error) => self.muted(error.to_string()),
+                    Read::Ready(detail) => {
                         let like = detail.topic.clone();
                         let favorite = detail.topic.clone();
                         let share = detail.topic.url();
@@ -665,7 +665,7 @@ impl DynamicsView {
     }
 
     pub(super) fn discussion_tabs(&self, owner: &Entity<Self>) -> Option<AnyElement> {
-        let Body::Post(_, Load::Ready(post), discussion) = &self.body else {
+        let Body::Post(_, Read::Ready(post), discussion) = &self.body else {
             return None;
         };
         let tabs = [
@@ -791,7 +791,7 @@ impl DynamicsView {
             state.splice(stable..previous, count - stable);
         }
         ui::virtual_list("dynamic-reactions", state, cx, move |view, index, cx| {
-            let Body::Post(_, Load::Ready(post), discussion) = &view.body else {
+            let Body::Post(_, Read::Ready(post), discussion) = &view.body else {
                 return None;
             };
             let people = discussion.reactions(kind);

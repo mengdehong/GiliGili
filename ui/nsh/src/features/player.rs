@@ -1043,18 +1043,20 @@ pub(super) struct DrawerBookmark {
 pub(super) struct Launch {
     pub playlist: Playlist,
     pub start_audio: bool,
+    pub transfer: Option<Transfer>,
     pub opened_from_drawer: bool,
     pub returning: Option<Checkpoint>,
     pub drawer: Option<DrawerBookmark>,
 }
 
 type ExitCallback = Stored<Option<Rc<dyn Fn()>>>;
+type ReplaceCallback = Stored<Rc<dyn Fn(mobile_client::catalog::Target, Option<Transfer>)>>;
 
 #[derive(Clone, Copy)]
 pub(super) struct Player {
     shell: Shell,
     playlist: Playlist,
-    replace: Stored<Rc<dyn Fn(mobile_client::catalog::Target)>>,
+    replace: ReplaceCallback,
     detail: Stored<Arc<Detail>>,
     offline: Option<Kind>,
     mode: Signal<Mode>,

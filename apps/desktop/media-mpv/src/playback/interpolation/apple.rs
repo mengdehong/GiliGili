@@ -119,11 +119,35 @@ unsafe extern "C" fn generate(
     result.ok().flatten().unwrap_or(ptr::null_mut())
 }
 
+struct CallbackGuard<'a> {
+    mpv: &'a Mpv,
+    register: Register,
+}
+
+impl<'a> CallbackGuard<'a> {
+    fn register(mpv: &'a Mpv, register: Register, pipeline: &Mutex<Pipeline<Apple>>) -> Self {
+        unsafe {
+            register(
+                mpv.ctx.as_ptr(),
+                ptr::from_ref(pipeline).cast_mut().cast(),
+                Some(generate),
+            )
+        };
+        Self { mpv, register }
+    }
+}
+
+impl Drop for CallbackGuard<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.register)(self.mpv.ctx.as_ptr(), ptr::null_mut(), None) };
+    }
+}
+
 pub(in crate::playback) struct Session<'a> {
     mpv: &'a Mpv,
     register: Option<Register>,
+    registration: Option<CallbackGuard<'a>>,
     pipeline: Box<Mutex<Pipeline<Apple>>>,
-    active: bool,
     pub(in crate::playback) prefs: Interpolation,
 }
 
@@ -133,13 +157,14 @@ impl<'a> Session<'a> {
         Self {
             mpv,
             register,
+            registration: None,
             pipeline: Box::default(),
-            active: false,
             prefs,
         }
     }
 
     pub(in crate::playback) fn reset(&mut self) {
+        self.registration = None;
         *self.pipeline.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Pipeline::default();
     }
 
@@ -161,29 +186,16 @@ impl<'a> Session<'a> {
             let report = pipeline.update(self.prefs, video, speed, playing, stats, available);
             (report, pipeline.fps.is_some())
         };
-        if active != self.active
-            && let Some(register) = self.register
-        {
-            unsafe {
-                register(
-                    self.mpv.ctx.as_ptr(),
-                    ptr::from_ref(&*self.pipeline).cast_mut().cast(),
-                    active.then_some(generate),
-                )
-            };
-            self.active = active;
+        if active {
+            if self.registration.is_none()
+                && let Some(register) = self.register
+            {
+                self.registration = Some(CallbackGuard::register(self.mpv, register, &self.pipeline));
+            }
+        } else {
+            self.registration = None;
         }
         report
-    }
-}
-
-impl Drop for Session<'_> {
-    fn drop(&mut self) {
-        if self.active
-            && let Some(register) = self.register
-        {
-            unsafe { register(self.mpv.ctx.as_ptr(), ptr::null_mut(), None) };
-        }
     }
 }
 

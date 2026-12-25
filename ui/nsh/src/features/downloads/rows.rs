@@ -72,7 +72,7 @@ impl Manager {
             },
             move |action| {
                 self.shell.note_touch_input();
-                if !self.busy.get_untracked() {
+                if !self.work.get_untracked().is_busy() {
                     self.queue_action(action);
                 }
             },
@@ -97,7 +97,7 @@ impl Manager {
             }
         };
         self.confirm_action.set(false);
-        self.confirmation.set(Some(confirmation));
+        self.modal.set(ManagerModal::Confirm(confirmation));
     }
 
     pub(super) fn list(self) -> impl IntoElement {

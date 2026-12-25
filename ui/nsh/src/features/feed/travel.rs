@@ -32,6 +32,10 @@ impl Browser {
         stack.with(|s| !s.is_empty())
     }
     pub(super) fn travel(self, forward: bool) -> bool {
+        self.travel_with(forward, None)
+    }
+
+    pub(super) fn travel_with(self, forward: bool, video: Option<detail::ReturnPath>) -> bool {
         let (from, to) = if forward {
             (self.forward, self.previous)
         } else {
@@ -47,7 +51,7 @@ impl Browser {
                     stack,
                     Origin {
                         grid: current,
-                        video: self.departed.replace(None),
+                        video: video.or_else(|| self.departed.replace(None)),
                     },
                 )
             });
