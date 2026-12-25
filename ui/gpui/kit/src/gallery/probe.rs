@@ -58,6 +58,9 @@ pub fn reference(cx: &App) -> bool {
 
 #[derive(Default)]
 struct Regions {
+    require_titles: bool,
+    invalid_title: bool,
+    titles: Vec<gpui::EntityId>,
     frame: Option<Instant>,
     hosts: Vec<(ElementId, gpui::EntityId)>,
 }
@@ -71,9 +74,23 @@ pub(crate) fn enter_region(region: &(ElementId, gpui::EntityId), window: &gpui::
     let regions = cx.global_mut::<Regions>();
     if regions.frame.replace(window.frame_time()) != Some(window.frame_time()) {
         regions.hosts.clear();
+        regions.titles.clear();
+        regions.invalid_title = false;
     }
     if !regions.hosts.contains(region) {
         regions.hosts.push(region.clone());
+    }
+}
+
+pub(crate) fn paint_title(window: &gpui::Window, cx: &mut App, painted: bool) {
+    if !cx.has_global::<Regions>() {
+        return;
+    }
+    let regions = cx.global_mut::<Regions>();
+    regions.invalid_title |= !painted || regions.frame != Some(window.frame_time());
+    let id = window.current_view();
+    if !regions.titles.contains(&id) {
+        regions.titles.push(id);
     }
 }
 
@@ -103,12 +120,29 @@ impl<T: Clone + 'static> Grid<T> {
         cx.global_mut::<Self>().regions = Some(Vec::new());
     }
 
+    pub fn begin_titles(reference: bool, cx: &mut App) {
+        Self::begin_regions(reference, cx);
+        cx.global_mut::<Regions>().require_titles = true;
+    }
+
     pub fn region_count(cx: &App) -> usize {
         cx.global::<Self>().regions.as_ref().map_or(0, Vec::len)
     }
 
     pub fn take(cx: &mut App) -> Option<(Vec<Item<T>>, bool)> {
+        let bad_title = cx.try_global::<Regions>().is_some_and(|regions| {
+            regions.require_titles
+                && (regions.invalid_title
+                    || if reference(cx) {
+                        !regions.titles.is_empty()
+                    } else {
+                        cx.global::<Self>().regions.as_ref().is_none_or(|hosts| {
+                            hosts.is_empty() || hosts.iter().any(|(_, id)| !regions.titles.contains(id))
+                        })
+                    })
+        });
         let grid = cx.global_mut::<Self>();
+        grid.wrong_renderer |= bad_title;
         (!grid.items.is_empty())
             .then(|| (std::mem::take(&mut grid.items), std::mem::take(&mut grid.wrong_renderer)))
     }

@@ -10,6 +10,24 @@ pub struct TitleMetrics {
     pub single_line: bool,
 }
 
+pub fn tile_title(
+    title: Text,
+    metrics: impl Fn() -> TitleMetrics + Copy + 'static,
+    weight: FontWeight,
+    color: impl IntoReactive<AdaptiveColor>,
+) -> Text {
+    title
+        .number_of_lines(2)
+        .h(move || {
+            let metrics = metrics();
+            px(metrics.line_height * if metrics.single_line { 1. } else { 2. })
+        })
+        .line_height(move || px(metrics().line_height))
+        .font_weight(weight)
+        .text_size(move || px(metrics().size))
+        .text_color(color)
+}
+
 pub fn tile_caption(
     title: impl IntoReactive<SharedString>,
     metrics: impl Fn() -> TitleMetrics + Copy + 'static,
@@ -19,18 +37,7 @@ pub fn tile_caption(
 ) -> View {
     view()
         .w_full()
-        .child(
-            text(title)
-                .number_of_lines(2)
-                .h(move || {
-                    let metrics = metrics();
-                    px(metrics.line_height * if metrics.single_line { 1. } else { 2. })
-                })
-                .line_height(move || px(metrics().line_height))
-                .font_weight(weight)
-                .text_size(move || px(metrics().size))
-                .text_color(color),
-        )
+        .child(tile_title(text(title), metrics, weight, color))
         .child(metadata)
 }
 

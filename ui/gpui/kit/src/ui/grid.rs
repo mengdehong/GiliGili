@@ -1,6 +1,6 @@
 mod keyboard;
 mod region;
-pub use region::{CardFocus, Region};
+pub use region::{CardFocus, Region, TileTitle};
 
 use std::{cell::Cell, ops::Range, rc::Rc};
 

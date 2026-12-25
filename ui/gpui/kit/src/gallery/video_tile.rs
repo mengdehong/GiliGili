@@ -257,6 +257,18 @@ impl VideoTile {
         opacity: f32,
     ) -> Button {
         let title = title.into();
+        self.play_button_with_title(cover, &title, title.clone(), height, palette, opacity)
+    }
+
+    pub fn play_button_with_title(
+        self,
+        cover: impl IntoElement,
+        title: &str,
+        label: impl IntoElement,
+        height: Pixels,
+        palette: Palette,
+        opacity: f32,
+    ) -> Button {
         Button::new("play-card")
             .ghost()
             .p_0()
@@ -272,7 +284,7 @@ impl VideoTile {
                         .group_hover("play-card", move |title| {
                             title.text_color(rgb(palette.panel_accent()))
                         })
-                        .child(title),
+                        .child(label),
                 ),
             )
     }

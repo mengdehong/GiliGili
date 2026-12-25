@@ -335,3 +335,71 @@ fn hosted_grid_keeps_tab_order_activation_and_focus_by_item_through_reflow() {
         page.update(cx, |page, _| assert_eq!(page.opened, [2, 3]));
     }
 }
+
+#[test]
+fn hosted_grid_draws_nsh_content_in_the_native_control_in_the_first_frame() {
+    use nsh_platform_gpui::ContentSlot;
+
+    #[nsh_core::prelude::component]
+    fn Projected() -> impl nsh_core::prelude::IntoElement {
+        use nsh_core::prelude::*;
+        view()
+            .w_full()
+            .h(px(60.))
+            .child(native("host").w_full().h(px(60.)))
+            .child(
+                view()
+                    .native_id("label")
+                    .absolute()
+                    .w_full()
+                    .top_0()
+                    .child(text("桌面标题").number_of_lines(2).line_height(px(16.))),
+            )
+    }
+
+    struct Input(ContentSlot, Rc<Cell<bool>>);
+    impl NativeComponent for Input {
+        fn set_prop(&mut self, _: &str, _: Option<&JsonValue>, _: &mut Window, _: &mut App) {}
+        fn render(&mut self, _: &mut Window, _: &mut App) -> Option<AnyElement> {
+            let Input(slot, painted) = self;
+            let slot = slot.clone();
+            let painted = painted.clone();
+            Some(
+                div()
+                    .pt(px(13.))
+                    .child(
+                        gpui::canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, cx| {
+                                assert_eq!(bounds.top(), px(17.));
+                                painted.set(slot.paint(bounds, None, window, cx));
+                            },
+                        )
+                        .w_full()
+                        .h(px(35.)),
+                    )
+                    .into_any_element(),
+            )
+        }
+    }
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(gpui_kit::init);
+    let cx = app.add_empty_window();
+    let painted = Rc::new(Cell::new(false));
+    cx.draw(point(px(4.), px(4.)), size(px(215.), px(60.)), |window, cx| {
+        let painted = painted.clone();
+        cx.new(|cx| {
+            let host = AppView::new(AppOptions::default(), window, cx).fit_content_height(window);
+            let slot = ContentSlot::new("label");
+            host.bind_slot(&slot);
+            host.register_component(
+                "host",
+                Rc::new(move |_| Box::new(Input(slot.clone(), painted.clone()))),
+            );
+            host.load(nsh_platform_gpui::App::Rust(Root::of::<Projected>()));
+            host
+        })
+        .into_any_element()
+    });
+    assert!(painted.get());
+}
