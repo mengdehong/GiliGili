@@ -1832,13 +1832,16 @@ impl MainView {
                     view.update(cx, |feed, cx| feed.activate(cx));
                 }
                 match view.playback_route() {
-                    Some(Route::Detail { view, .. }) => {
-                        view.update(cx, |player, cx| player.focus_player(window, cx));
+                    Some(Route::Detail { view: detail, .. }) => {
+                        detail.update(cx, |player, cx| player.focus_player(window, cx));
                     }
-                    Some(Route::Live { view, .. }) => {
-                        view.update(cx, |player, cx| player.focus_player(window, cx));
+                    Some(Route::Live { view: live, .. }) => {
+                        live.update(cx, |player, cx| player.focus_player(window, cx));
                     }
                     _ => {}
+                }
+                if window.focused(cx).is_none() || view.focus.is_focused(window) {
+                    view.focus_playback_page_on_pointer(window, cx);
                 }
             }),
         ]);
@@ -2469,6 +2472,12 @@ impl Render for MainView {
                 .line_height(px(22. * self.settings.scale()))
                 .key_context(self.shortcut_context(audio.as_ref().is_some_and(|a| a.episodes.is_some())))
                 .track_focus(&self.focus)
+                .on_any_mouse_down(cx.listener(|view, _, window, cx| {
+                    if !window.default_prevented() && view.focus_playback_page_on_pointer(window, cx)
+                    {
+                        window.prevent_default();
+                    }
+                }))
                 .on_drop(cx.listener(|view, paths: &ExternalPaths, window, cx| {
                     if let [path] = paths.paths() {
                         view.open_local_video(path.clone(), window, cx);
@@ -2503,6 +2512,8 @@ impl Render for MainView {
                 .when(audio.is_some(), |workspace| {
                     workspace.capture_key_up(cx.listener(Self::background_audio_key_up))
                 })
+                .on_key_down(cx.listener(Self::playback_fallback_key_down))
+                .on_key_up(cx.listener(Self::playback_fallback_key_up))
                 .on_modifiers_changed(cx.listener(|view, event: &ModifiersChangedEvent, window, cx| {
                     view.guide_modifiers(event.modifiers, window, cx);
                     if event.modifiers.modified() {

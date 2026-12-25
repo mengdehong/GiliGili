@@ -155,6 +155,17 @@ pub fn focus_after_pointer(event: &ClickEvent, stage: &FocusHandle, window: &mut
     }
 }
 
+pub fn keep_player_focus_on_pointer(
+    stage: FocusHandle,
+) -> impl Fn(&gpui_kit::MouseDownEvent, &mut Window, &mut App) + 'static {
+    move |_, window, cx| {
+        if !window.default_prevented() {
+            window.focus(&stage, cx);
+            window.prevent_default();
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct PressedKeys {
     x11: HashMap<String, KeyPress>,
@@ -455,5 +466,183 @@ mod tests {
 
         popover.push(context("Input"));
         assert_eq!(PlaybackSpace::for_focus(&popover), PlaybackSpace::PassThrough);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn pointer_clicks_on_chrome_and_lists_keep_player_focus_without_blocking_inputs() {
+        use std::{cell::Cell, rc::Rc};
+
+        use gpui_kit::{
+            Context, Entity, Focusable, Modifiers, Render,
+            component::{
+                Root,
+                button::Button,
+                input::{Input, InputState},
+            },
+            div,
+            prelude::*,
+            px,
+            test::TestWindowExt,
+        };
+
+        struct Page {
+            workspace_focus: FocusHandle,
+            player_focus: FocusHandle,
+            list_focus: FocusHandle,
+            popover_focus: FocusHandle,
+            input: Entity<InputState>,
+            clicks: Rc<Cell<usize>>,
+        }
+
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let clicks = self.clicks.clone();
+                div()
+                    .id("workspace")
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .track_focus(&self.workspace_focus)
+                    .on_any_mouse_down(keep_player_focus_on_pointer(self.player_focus.clone()))
+                    .child(
+                        div()
+                            .debug_selector(|| "titlebar".into())
+                            .h(px(36.))
+                            .w_full(),
+                    )
+                    .child(
+                        div()
+                            .id("player")
+                            .h(px(80.))
+                            .w_full()
+                            .track_focus(&self.player_focus),
+                    )
+                    .child(
+                        div()
+                            .id("list-pane")
+                            .flex_1()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .p_2()
+                            .track_focus(&self.list_focus)
+                            .on_any_mouse_down(keep_player_focus_on_pointer(
+                                self.player_focus.clone(),
+                            ))
+                            .child(
+                                Button::new("list-action")
+                                    .label("点赞")
+                                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                            )
+                            .child(Input::new(&self.input).id("comment-input"))
+                            .child(
+                                div()
+                                    .id("nested-popover")
+                                    .debug_selector(|| "nested-popover".into())
+                                    .h(px(28.))
+                                    .w_full()
+                                    .track_focus(&self.popover_focus),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "comment-body".into())
+                                    .h(px(40.))
+                                    .w_full(),
+                            ),
+                    )
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let workspace_focus = app.update(|cx| cx.focus_handle());
+        let player_focus = app.update(|cx| cx.focus_handle());
+        let list_focus = app.update(|cx| cx.focus_handle());
+        let popover_focus = app.update(|cx| cx.focus_handle());
+        let clicks = Rc::new(Cell::new(0));
+        let mut field = None;
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let input = cx.new(|cx| InputState::new(window, cx));
+            field = Some(input.clone());
+            let page = cx.new(|_| Page {
+                workspace_focus: workspace_focus.clone(),
+                player_focus: player_focus.clone(),
+                list_focus: list_focus.clone(),
+                popover_focus: popover_focus.clone(),
+                input,
+                clicks: clicks.clone(),
+            });
+            Root::new(page, window, cx)
+        });
+        cx.run_until_parked();
+        let field = field.unwrap();
+        let input_focus = cx.update(|_, cx| field.read(cx).focus_handle(cx));
+        cx.update(|window, cx| {
+            window.focus(&player_focus, cx);
+            window.render_frame(cx);
+            assert!(player_focus.is_focused(window));
+        });
+        let titlebar = cx.debug_bounds("titlebar").unwrap().center();
+        let nested_popover = cx.debug_bounds("nested-popover").unwrap().center();
+        let comment_body = cx.debug_bounds("comment-body").unwrap().center();
+
+        cx.simulate_click(titlebar, Modifiers::default());
+        cx.update(|window, _| {
+            assert!(player_focus.is_focused(window));
+            assert!(!workspace_focus.is_focused(window));
+        });
+
+        cx.simulate_click(comment_body, Modifiers::default());
+        cx.update(|window, _| {
+            assert!(player_focus.is_focused(window));
+            assert!(!list_focus.is_focused(window));
+        });
+
+        cx.simulate_click(nested_popover, Modifiers::default());
+        cx.update(|window, _| {
+            assert!(popover_focus.is_focused(window));
+            assert!(!player_focus.is_focused(window));
+        });
+
+        cx.simulate_click(comment_body, Modifiers::default());
+        cx.update(|window, _| {
+            assert!(player_focus.is_focused(window));
+            assert!(!popover_focus.is_focused(window));
+        });
+
+        cx.update(|window, cx| {
+            window.click("list-action", cx);
+            assert_eq!(clicks.get(), 1);
+            assert!(player_focus.is_focused(window));
+            assert!(!list_focus.is_focused(window));
+
+            window.click("comment-input", cx);
+            assert!(input_focus.is_focused(window));
+            assert!(!player_focus.is_focused(window));
+        });
+
+        cx.simulate_click(comment_body, Modifiers::default());
+        cx.update(|window, _| {
+            assert!(player_focus.is_focused(window));
+            assert!(!input_focus.is_focused(window));
+        });
+
+        cx.update(|window, cx| {
+            window.click("comment-input", cx);
+            assert!(input_focus.is_focused(window));
+        });
+
+        cx.simulate_click(titlebar, Modifiers::default());
+        cx.update(|window, _| {
+            assert!(player_focus.is_focused(window));
+            assert!(!input_focus.is_focused(window));
+        });
+
+        cx.update(|window, cx| {
+            window.focus(&list_focus, cx);
+            assert!(list_focus.is_focused(window));
+        });
     }
 }

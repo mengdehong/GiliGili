@@ -1,11 +1,11 @@
 use ui_kit::ui::player::overlay::PlayerControls;
-use gpui_kit::{App, Context, ScrollEvent, Window, component::WindowExt};
+use gpui_kit::{Context, ScrollEvent, Window, component::WindowExt};
 
-use ui_core::shortcuts::Shortcut;
+use ui_core::shortcuts::{Shortcut, ShortcutBindings};
 use ui_kit::ui::player::{
     danmaku_hint,
     frame::save_png,
-    input::{FullscreenMode, ScrollAction, scroll_action},
+    input::{FullscreenMode, ScrollAction, editing_input, playback_character, scroll_action},
     volume::{STEP, VolumeAction},
 };
 
@@ -124,12 +124,23 @@ impl LiveView {
         false
     }
 
-    pub(super) fn shortcut_region(&self, shortcut: Shortcut, window: &Window, cx: &App) -> bool {
-        self.focus.is_focused(window)
-            || self.controls_focus.contains_focused(window, cx)
-            || matches!(shortcut, Shortcut::Theater | Shortcut::PlayerSidebar)
-                && self.expanded(window)
-                && self.chat_region().contains_focused(window, cx)
+    pub fn on_key_down(
+        &mut self,
+        event: &gpui_kit::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.player_window.in_pip() || editing_input(window) {
+            return;
+        }
+        let Some(shortcut) = ShortcutBindings::resolve(&event.keystroke, cx) else {
+            return;
+        };
+        if self.handle_playback_key(shortcut, event, window, cx)
+            || playback_character(&event.keystroke)
+        {
+            cx.stop_propagation();
+        }
     }
 
     pub fn handle_playback_key(
@@ -242,10 +253,7 @@ impl LiveView {
     }
 
     pub fn shortcut_available(&self, shortcut: Shortcut, window: &Window, cx: &gpui_kit::App) -> bool {
-        if ui_kit::ui::player::input::editing_input(window)
-            || (shortcut != Shortcut::PlayPause && !self.shortcut_region(shortcut, window, cx))
-            || self.player_window.in_pip()
-        {
+        if editing_input(window) || self.player_window.in_pip() {
             return false;
         }
         if self.controls_locked && !shortcut.allowed_while_locked() {

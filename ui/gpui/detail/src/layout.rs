@@ -689,17 +689,28 @@ impl DetailView {
         ];
         ui::page::underline_tabs("video-content-tabs")
             .track_focus(&self.narrow_tabs_focus)
+            .when(!self.player_window.in_pip(), |tabs| {
+                tabs.on_any_mouse_down(player::input::keep_player_focus_on_pointer(
+                    self.focus.clone(),
+                ))
+            })
             .font_features(ui::tabular_numbers())
             .children(labels.map(|(tab, id, label)| {
                 let owner = owner.clone();
                 ui::page::underline_tab(id, label, self.narrow_content_tab == tab, self.palette)
                     .px_0()
                     .mr_3()
-                    .on_click(move |_, window, cx| {
+                    .on_click(move |event, window, cx| {
                         let _ = owner.update(cx, |view, cx| {
                             if view.narrow_content_tab != tab {
                                 view.narrow_content_tab = tab;
-                                window.focus(&view.narrow_tabs_focus, cx);
+                                if matches!(event, gpui_kit::ClickEvent::Mouse(_)) {
+                                    if !view.player_window.in_pip() {
+                                        window.focus(&view.focus, cx);
+                                    }
+                                } else {
+                                    window.focus(&view.narrow_tabs_focus, cx);
+                                }
                                 cx.notify();
                             }
                         });

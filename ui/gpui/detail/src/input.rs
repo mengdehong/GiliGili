@@ -260,7 +260,7 @@ impl DetailView {
             .capture_playback_space_up(event, self.player_window.in_pip(), window, cx);
     }
 
-    pub(super) fn on_key_down(
+    pub fn on_key_down(
         &mut self,
         event: &gpui_kit::KeyDownEvent,
         window: &mut Window,
@@ -802,7 +802,7 @@ impl DetailView {
         window: &Window,
         cx: &gpui_kit::App,
     ) -> Option<PlayerPane> {
-        let pane = self.keyboard_pane(window, cx)?;
+        let pane = self.keyboard_pane(window, cx).unwrap_or(PlayerPane::Player);
         let contexts = window.context_stack();
         if !accepts_shortcut_focus(self.control_menu.active(), shortcut, &contexts) {
             return None;
@@ -1075,6 +1075,28 @@ mod tests {
         assert!(pane.permits_playback_shortcut(Shortcut::Theater, true));
         assert!(!pane.permits_playback_shortcut(Shortcut::Theater, false));
         assert!(!pane.permits_playback_shortcut(Shortcut::SeekForward, true));
+    }
+
+    #[test]
+    fn window_chrome_focus_allows_player_shortcuts_until_overlay_or_input_opens() {
+        let mut stack = vec![KeyContext::parse("Global PlayerPage").unwrap()];
+        for shortcut in [
+            Shortcut::VolumeUp,
+            Shortcut::VolumeDown,
+            Shortcut::SeekBackward,
+            Shortcut::SeekForward,
+            Shortcut::PlayPause,
+            Shortcut::Mute,
+        ] {
+            assert!(accepts_shortcut_focus(None, Some(shortcut), &stack));
+        }
+        for overlay in ["Input", "Modal", "Dialog", "PopupMenu", "PopoverContent", "Sheet", "AppMenuBar"]
+        {
+            stack.push(KeyContext::parse(overlay).unwrap());
+            assert!(!accepts_shortcut_focus(None, Some(Shortcut::VolumeUp), &stack));
+            assert!(!accepts_shortcut_focus(None, Some(Shortcut::SeekForward), &stack));
+            stack.pop();
+        }
     }
 
     fn precise_scroll(source: ScrollSource, touch_phase: TouchPhase, x: f32, y: f32) -> ScrollEvent {

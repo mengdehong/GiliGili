@@ -79,6 +79,69 @@ impl MainView {
         }
     }
 
+    pub(crate) fn focus_playback_page_on_pointer(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self.history.current() {
+            Route::Detail { view, .. } if view.read(cx).can_focus_player() => {
+                view.update(cx, |view, cx| window.focus(view.keyboard_focus(), cx));
+                true
+            }
+            Route::Live { view, .. } if view.read(cx).can_focus_player() => {
+                view.update(cx, |view, cx| window.focus(view.keyboard_focus(), cx));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn playback_fallback_key_down(
+        &mut self,
+        event: &gpui_kit::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        if shortcuts::ShortcutBindings::resolve(&event.keystroke, cx) == Some(Shortcut::PlayPause)
+            && !self.focus.is_focused(window)
+        {
+            return;
+        }
+        match self.history.current().clone() {
+            Route::Detail { view, .. } if !shortcuts::has_context(window, "VideoPage") => {
+                view.update(cx, |view, cx| view.on_key_down(event, window, cx));
+            }
+            Route::Live { view, .. } if !shortcuts::has_context(window, "LivePage") => {
+                view.update(cx, |view, cx| view.on_key_down(event, window, cx));
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn playback_fallback_key_up(
+        &mut self,
+        event: &gpui_kit::KeyUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handled = match self.history.current().clone() {
+            Route::Detail { view, .. } if !shortcuts::has_context(window, "VideoPage") => {
+                view.update(cx, |view, cx| view.on_key_up(event, window, cx))
+            }
+            Route::Live { view, .. } if !shortcuts::has_context(window, "LivePage") => {
+                view.update(cx, |view, _| view.on_key_up(event))
+            }
+            _ => false,
+        };
+        if handled {
+            cx.stop_propagation();
+        }
+    }
+
     pub(crate) fn focus_page_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.focus_settings_search(window, cx) {
             return;

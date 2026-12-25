@@ -1008,6 +1008,10 @@ impl LiveView {
         &self.focus
     }
 
+    pub fn can_focus_player(&self) -> bool {
+        !self.audio_only && !self.player_window.in_pip()
+    }
+
     fn can_open_pip(&self, window: &Window) -> bool {
         !self.audio_only
             && self.surface != PlaybackSurface::Embedded

@@ -70,6 +70,11 @@ impl LiveView {
             .id("live-interaction-region")
             .key_context("PlayerInteraction")
             .track_focus(&self.interaction_focus)
+            .when(self.can_focus_player(), |region| {
+                region.on_any_mouse_down(player::input::keep_player_focus_on_pointer(
+                    self.focus.clone(),
+                ))
+            })
             .focus_visible(|region| region.border_1().border_color(rgb(palette.accent)))
             .min_w_0()
             .children((self.title_placement == PlaybackTitlePlacement::Page).then(|| {

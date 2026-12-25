@@ -552,6 +552,11 @@ impl MainView {
             .h(px(BOTTOM_HEIGHT * scale))
             .border_t_1()
             .track_focus(&self.bottom_navigation_focus)
+            .on_any_mouse_down(cx.listener(|view, _, window, cx| {
+                if !window.default_prevented() && view.focus_playback_page_on_pointer(window, cx) {
+                    window.prevent_default();
+                }
+            }))
             .children(
                 destinations
                     .into_iter()

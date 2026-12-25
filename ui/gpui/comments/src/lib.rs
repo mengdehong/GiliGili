@@ -279,7 +279,7 @@ pub struct CommentsView {
     shortcut_hints: ui_kit::ui::keycaps::FixedHints,
     keyboard: KeyboardList,
     feed_layout: feed::FeedLayout,
-    player_pane: bool,
+    player_pane: Option<FocusHandle>,
     resizable_width: bool,
     api: Application,
     source: Option<Source>,
@@ -426,7 +426,7 @@ impl CommentsView {
             keyboard: KeyboardList::new(&keyboard_focus, window, cx),
             feed_layout: feed::FeedLayout::default(),
             keyboard_focus,
-            player_pane: false,
+            player_pane: None,
             resizable_width: false,
             api: application(cx),
             source,
@@ -676,9 +676,9 @@ impl CommentsView {
         self.resizable_width = true;
     }
 
-    pub fn as_player_pane(mut self) -> Self {
+    pub fn as_player_pane(mut self, player_focus: FocusHandle) -> Self {
         self.set_resizable_width();
-        self.player_pane = true;
+        self.player_pane = Some(player_focus);
         self
     }
 

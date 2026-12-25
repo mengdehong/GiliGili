@@ -20,7 +20,7 @@ use ui_kit::ui::player::{MiniPlayerContent, frame::render_frame};
 
 use ui_core::actions::ShareMessage;
 use ui_core::preferences::media::{CdnKind, LiveDisplay, SuperChatDisplay};
-use ui_core::shortcuts::{Shortcut, ShortcutBindings};
+use ui_core::shortcuts::Shortcut;
 use ui_kit::ui::player::shutdown;
 use ui_kit::ui::{
     self, Palette,
@@ -56,19 +56,22 @@ impl Render for LiveView {
         let expanded = fullscreen || theater;
         let palette = self.palette;
         self.sync_control_visibility(false, window, cx);
+        let hidden =
+            !self.controls_shown(window) && !self.controls_locked && self.focus.is_focused(window);
+        let mut root_context = gpui_kit::KeyContext::default();
+        root_context.add("LivePage");
+        if hidden {
+            root_context.add(HIDDEN_CONTROLS);
+        }
         let root = div()
             .id("live-room")
-            .when(
-                !self.controls_shown(window) && !self.controls_locked && self.focus.is_focused(window),
-                |root| {
-                    root.key_context(HIDDEN_CONTROLS).on_action(cx.listener(
-                        |view, action: &FullscreenTab, window, cx| {
-                            view.show_controls(window, cx);
-                            focus_revealed_controls(action.0, window, cx);
-                        },
-                    ))
-                },
-            )
+            .key_context(root_context)
+            .when(hidden, |root| {
+                root.on_action(cx.listener(|view, action: &FullscreenTab, window, cx| {
+                    view.show_controls(window, cx);
+                    focus_revealed_controls(action.0, window, cx);
+                }))
+            })
             .capture_key_down(cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
                 if view.pressed_keys.capture_playback_space_down(
                     event,
@@ -88,20 +91,7 @@ impl Render for LiveView {
                 );
             }))
             .on_key_down(cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
-                if view.player_window.in_pip() || player::input::editing_input(window) {
-                    return;
-                }
-                let Some(shortcut) = ShortcutBindings::resolve(&event.keystroke, cx) else {
-                    return;
-                };
-                if !view.shortcut_region(shortcut, window, cx) {
-                    return;
-                }
-                if view.handle_playback_key(shortcut, event, window, cx)
-                    || player::input::playback_character(&event.keystroke)
-                {
-                    cx.stop_propagation();
-                }
+                view.on_key_down(event, window, cx);
             }))
             .on_key_up(cx.listener(|view, event, _, cx| {
                 if view.on_key_up(event) {
@@ -256,6 +246,11 @@ impl LiveView {
         div()
             .id("live-chat-region")
             .track_focus(self.chat_region())
+            .when(self.can_focus_player(), |region| {
+                region.on_any_mouse_down(player::input::keep_player_focus_on_pointer(
+                    self.focus.clone(),
+                ))
+            })
             .key_context("LiveChat")
             .bg(self.palette.surface_fill())
             .border_1()

@@ -1714,6 +1714,10 @@ impl DetailView {
         &self.focus
     }
 
+    pub fn can_focus_player(&self) -> bool {
+        !self.player_window.in_pip()
+    }
+
     pub fn is_theater(&self, window: &Window) -> bool {
         self.layout.is_theater() && self.theater_available(window)
     }
@@ -2689,7 +2693,7 @@ impl DetailView {
                     ) == Some(NarrowContentTab::Comments))
                     .then(|| view.narrow_content_tabs(count, owner.clone()).into_any_element())
                 });
-                comments.as_player_pane()
+                comments.as_player_pane(self.focus.clone())
             });
             let mut count = view.read(cx).total_count();
             cx.observe(&view, move |view, comments, cx| {
@@ -2772,6 +2776,9 @@ impl DetailView {
     fn seek_to_timestamp(&mut self, seconds: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.seek_to_time(Duration::from_secs(seconds), window, cx);
         self.scroll.set_offset(Default::default());
+        if self.can_focus_player() {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
     }
 

@@ -1681,6 +1681,11 @@ impl DetailView {
         }
         rail.key_context("RightSidebar PlayerLists")
             .track_focus(&self.episodes_focus)
+            .when(!self.player_window.in_pip(), |rail| {
+                rail.on_any_mouse_down(ui_kit::ui::player::input::keep_player_focus_on_pointer(
+                    self.focus.clone(),
+                ))
+            })
             .anchor_scroll(Some(self.rail_scroll(cx).1.clone()))
             .on_action(cx.listener(|view, command: &SidebarCommand, window, cx| {
                 view.keyboard_sidebar_action(*command, window, cx);

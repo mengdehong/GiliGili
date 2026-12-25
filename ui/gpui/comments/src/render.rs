@@ -482,7 +482,7 @@ impl CommentsView {
         });
         let mut key_context = KeyContext::default();
         key_context.add("CommentList");
-        if self.player_pane {
+        if self.player_pane.is_some() {
             key_context.add("PlayerLists");
         }
         if can_toggle_replies {
@@ -506,6 +506,11 @@ impl CommentsView {
             .id("comment-section")
             .key_context(key_context)
             .track_focus(&self.keyboard_focus)
+            .when_some(self.player_pane.clone(), |section, player| {
+                section.on_any_mouse_down(ui_kit::ui::player::input::keep_player_focus_on_pointer(
+                    player,
+                ))
+            })
             .on_action(cx.listener(|view, command: &CommentCommand, window, cx| {
                 view.keyboard_command(*command, window, cx);
             }))
@@ -570,7 +575,7 @@ impl CommentsView {
             }
             Filter::Ready(_) | Filter::Failed => None,
             Filter::Off => match &self.page {
-                Load::Loading if self.player_pane => Some(
+                Load::Loading if self.player_pane.is_some() => Some(
                     ui::player::shell::loading_row(
                         div().size(rem(AVATAR_SIZE)).rounded_full(),
                         [0.24, 0.68],

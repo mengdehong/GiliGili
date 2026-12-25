@@ -320,7 +320,7 @@ impl CommentsView {
             self.keyboard.advancing = None;
             self.keyboard.select(row, true);
             cx.notify();
-        } else if !forward && self.player_pane {
+        } else if !forward && self.player_pane.is_some() {
             window.dispatch_action(Box::new(MovePlayerPane::Up), cx);
         }
     }
