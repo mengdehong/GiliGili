@@ -7,7 +7,12 @@ MOBILE=${GILIGILI_APPLE_ROOT:-$ROOT/.mobile}
 NSH=$(cat scripts/mobile/nsh.rev)
 NSH_DIR=${GILIGILI_NSH_DIR:-$ROOT/.mobile/build/sources/nsh}
 RUST=1.100.0
-APP=io.github.giligili.tv
+OS=${GILIGILI_APPLE_PLATFORM:-tvos}
+case "$OS" in
+    tvos) APP=io.github.giligili.tv; runtime_name=tvOS; model=Apple-TV-4K-4th-generation-1080p; device_id=tv-id;;
+    ios) APP=io.github.giligili.ios; runtime_name=iOS; model=iPhone-17; device_id=ios-id;;
+    *) echo "Unknown platform: $OS" >&2; exit 1;;
+esac
 SIM=$MOBILE/runtime/Devices
 WORK=$MOBILE/build/tvos/project
 
@@ -16,7 +21,8 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 [[ "$MOBILE" = /* && "$MOBILE" != / && "$MOBILE" != "$HOME" ]] || fail 'Specify a dedicated absolute directory'
 export RUSTUP_HOME="$MOBILE/toolchains/rustup" CARGO_HOME="$MOBILE/toolchains/cargo" CARGO_TARGET_DIR="$MOBILE/build/tvos/target"
 export HOME="$MOBILE/runtime/home" TMPDIR="$MOBILE/tmp"
-export RUSTUP_TOOLCHAIN=$RUST CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" TVOS_DEPLOYMENT_TARGET=18.0
+export RUSTUP_TOOLCHAIN=$RUST CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+if [[ $OS == ios ]]; then export IPHONEOS_DEPLOYMENT_TARGET=18.0; else export TVOS_DEPLOYMENT_TARGET=18.0; fi
 export GIT_TERMINAL_PROMPT=0 CARGO_PROFILE_DEV_STRIP=none
 BIN="$RUSTUP_HOME/toolchains/$RUST-aarch64-apple-darwin/bin"
 export PATH="$BIN:/opt/homebrew/bin:$PATH"
@@ -45,7 +51,7 @@ setup() {
     if [[ ! -x "$BIN/cargo" ]]; then
         rustup toolchain install "$RUST" --profile minimal --component clippy,rustfmt
     fi
-    rustup target add --toolchain "$RUST" aarch64-apple-tvos-sim aarch64-apple-tvos
+    rustup target add --toolchain "$RUST" aarch64-apple-tvos-sim aarch64-apple-tvos aarch64-apple-ios-sim aarch64-apple-ios
     cargo --version
 }
 
@@ -92,6 +98,7 @@ with tempfile.TemporaryDirectory(dir=work, prefix=".stage-") as temp:
             skipped.add("build")
         return skipped
     for name in trees:
+        (tmp / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(root / name, tmp / name, copy_function=stage_file,
                         ignore=skip_outputs)
     for name in trees:
@@ -105,35 +112,60 @@ PYTHON
 }
 
 bundle_path() {
-    printf '%s/dist/GiliGili-tvos-%s-%s.app\n' "$ROOT" "$1" "$2"
+    printf '%s/dist/GiliGili-%s-%s-%s.app\n' "$ROOT" "$OS" "$1" "$2"
 }
 
 build() {
     local variant=$1 target=$2 sdk triple platform swift release="" bundle
     local -a opts
-    case "$target" in
-        simulator) sdk=appletvsimulator; triple=aarch64-apple-tvos-sim; platform=AppleTVSimulator; swift=arm64-apple-tvos18.0-simulator;;
-        device) sdk=appletvos; triple=aarch64-apple-tvos; platform=AppleTVOS; swift=arm64-apple-tvos18.0;;
+    case "$OS-$target" in
+        ios-simulator) sdk=iphonesimulator; triple=aarch64-apple-ios-sim; platform=iPhoneSimulator; swift=arm64-apple-ios18.0-simulator;;
+        ios-device) sdk=iphoneos; triple=aarch64-apple-ios; platform=iPhoneOS; swift=arm64-apple-ios18.0;;
+        tvos-simulator) sdk=appletvsimulator; triple=aarch64-apple-tvos-sim; platform=AppleTVSimulator; swift=arm64-apple-tvos18.0-simulator;;
+        tvos-device) sdk=appletvos; triple=aarch64-apple-tvos; platform=AppleTVOS; swift=arm64-apple-tvos18.0;;
         *) fail 'Use simulator or device';;
     esac
     case "$variant" in
-        release) release=--release; opts=(-O);;
+        release) release=--release; opts=(-Osize -whole-module-optimization); export CARGO_PROFILE_RELEASE_OPT_LEVEL=s;;
         debug) opts=(-Onone -D GILIGILI_TESTS);;
         *) fail 'Use debug or release';;
     esac
+    if [[ $target == simulator ]]; then
+        local entitlements="$MOBILE/build/tvos/$OS-simulator.plist"
+        plutil -create xml1 "$entitlements"
+        plutil -insert application-identifier -string "GILIGILI01.$APP" "$entitlements"
+        opts+=(-Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker "$entitlements")
+    fi
     stage
     SDKROOT=$(xcrun --sdk "$sdk" --show-sdk-path)
     export SDKROOT
     (cd "$WORK/apps/mobile" && cargo build -p giligili-tvos --target "$triple" --locked $release)
+    local arch="$OS-arm64" libraries="$MOBILE/build/tvos/$triple.libs"
+    if [[ $target == simulator ]]; then arch="${arch}_x86_64-simulator"
+    elif [[ $OS == tvos ]]; then arch=tvos-arm64_arm64e; fi
+    python3 scripts/mobile/mpv-apple.py "$MOBILE/build/mpv" "$arch" > "$libraries"
+    local -a media=()
+    while IFS= read -r file; do media+=("$file"); done < "$libraries"
+    cargo rustc --manifest-path apps/mobile/mpv/Cargo.toml --locked --target "$triple" --crate-type staticlib $release
     bundle=$(bundle_path "$variant" "$target")
     mkdir -p "$bundle"
     plutil -replace CFBundleSupportedPlatforms.0 -string "$platform" -o "$bundle/Info.plist" apps/tvos/Info.plist
+    if [[ $OS == ios ]]; then
+        plutil -replace CFBundleIdentifier -string "$APP" "$bundle/Info.plist"
+        plutil -replace UIDeviceFamily -json '[1,2]' "$bundle/Info.plist"
+        plutil -insert UISupportedInterfaceOrientations -json '["UIInterfaceOrientationPortrait","UIInterfaceOrientationLandscapeRight","UIInterfaceOrientationLandscapeLeft"]' "$bundle/Info.plist"
+    fi
     xcrun --sdk "$sdk" swiftc -target "$swift" -swift-version 5 "${opts[@]}" -parse-as-library \
-        -import-objc-header apps/tvos/Bridge.h apps/tvos/Sources/*.swift "$CARGO_TARGET_DIR/$triple/$variant/libgili_tv.a" \
+        -import-objc-header apps/tvos/Bridge.h apps/tvos/Sources/*.swift apps/tvos/Tests/MpvTest.swift "$CARGO_TARGET_DIR/$triple/$variant/libgili_tv.a" \
+        "$CARGO_TARGET_DIR/$triple/$variant/libgili_mpv.a" "${media[@]}" \
+        -framework Metal -framework MetalKit -framework AVFoundation -framework AudioToolbox -framework CoreAudio \
+        -framework CoreVideo -framework CoreMedia -framework VideoToolbox -framework OpenGLES -framework Accelerate \
+        -lbz2 -lexpat -lresolv -lxml2 -lz -lc++ \
         -framework SystemConfiguration -framework Security -framework CoreFoundation -framework Network \
         -framework CoreText -framework ImageIO -framework IOSurface -framework UIKit -framework QuartzCore \
-        -framework CoreGraphics -framework Foundation -lobjc -liconv -Xlinker -dead_strip -o "$bundle/GiliGili"
+        -framework CoreGraphics -framework Foundation -lobjc -liconv -Xlinker -dead_strip -Xlinker -dead_strip_dylibs -o "$bundle/GiliGili"
     apps/tvos/Brand/build "$sdk" "$bundle"
+    if [[ $variant == release ]]; then xcrun strip "$bundle/GiliGili"; fi
     if [[ "$target" == simulator ]]; then
         codesign --force --sign - --timestamp=none "$bundle"
         codesign --verify --strict "$bundle"
@@ -148,23 +180,46 @@ simctl() { xcrun simctl --set "$SIM" "$@"; }
 
 boot() {
     local runtime id
-    if [[ ! -s "$MOBILE/runtime/tv-id" ]]; then
-        runtime=$(simctl list runtimes -j | python3 -c 'import json,sys; print(next(r["identifier"] for r in reversed(json.load(sys.stdin)["runtimes"]) if r["isAvailable"] and "tvOS" in r["identifier"]))')
-        simctl create 'GiliGili tvOS' "${GILIGILI_TV_MODEL:-com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-4th-generation-1080p}" "$runtime" >"$MOBILE/runtime/tv-id"
+    if [[ ! -s "$MOBILE/runtime/$device_id" ]]; then
+        runtime=$(simctl list runtimes -j | python3 -c 'import json,sys; print(next(r["identifier"] for r in reversed(json.load(sys.stdin)["runtimes"]) if r["isAvailable"] and sys.argv[1] in r["identifier"]))' "$runtime_name")
+        simctl create "GiliGili $runtime_name" "${GILIGILI_TV_MODEL:-com.apple.CoreSimulator.SimDeviceType.$model}" "$runtime" >"$MOBILE/runtime/$device_id"
     fi
-    id=$(cat "$MOBILE/runtime/tv-id")
+    id=$(cat "$MOBILE/runtime/$device_id")
     simctl bootstatus "$id" -b
 }
 
 install() {
     boot
     local id
-    id=$(cat "$MOBILE/runtime/tv-id")
+    id=$(cat "$MOBILE/runtime/$device_id")
     simctl install "$id" "$(bundle_path "$1" simulator)"
     simctl launch --terminate-running-process "$id" "$APP"
 }
 
+playback_test() (
+    local out bundle id
+    out=$(mktemp -d "$TMPDIR/playback.XXXXXX")
+    bundle="$out/Playback.app"
+    ditto "$(bundle_path debug simulator)" "$bundle"
+    ffmpeg -nostdin -loglevel error -f lavfi -i testsrc2=size=640x360:rate=30 -t 10 -an -c:v libx264 -g 30 -threads 2 -movflags +faststart "$bundle/video.mp4"
+    ffmpeg -nostdin -loglevel error -f lavfi -i anullsrc=r=48000:cl=stereo -t 10 -c:a aac -movflags +faststart "$bundle/audio.m4a"
+    plutil -replace CFBundleIdentifier -string "$APP.playback" "$bundle/Info.plist"
+    codesign --force --sign - --timestamp=none "$bundle"
+    boot
+    id=$(cat "$MOBILE/runtime/$device_id")
+    simctl install "$id" "$bundle"
+    trap 'simctl uninstall "$id" "$APP.playback" >/dev/null 2>&1 || true' EXIT
+    SIMCTL_CHILD_GILIGILI_MPV_TEST=1 simctl launch --terminate-running-process --stderr="$out/results" "$id" "$APP.playback"
+    for _ in {1..45}; do
+        if grep -Eq '^\[mpv-test\] (passed|failed)|Terminating app due to' "$out/results" 2>/dev/null; then break; fi
+        sleep 1
+    done
+    grep '^\[mpv-test\]' "$out/results" || fail "No response, see $out/results"
+    grep -q '^\[mpv-test\] passed$' "$out/results"
+)
+
 output_test() (
+    [[ $OS == tvos ]] || fail "The audio output control requires tvOS"
     # An isolated, silent tvOS 26+ simulator control for host audio failures.
     command -v ffmpeg >/dev/null || fail 'Install ffmpeg with libx264 for output-test'
     local out bundle id executable=OutputTest app=io.github.giligili.output
@@ -185,7 +240,7 @@ output_test() (
         -warnings-as-errors -parse-as-library apps/tvos/Tests/OutputTest.swift -o "$bundle/$executable"
     codesign --force --sign - --timestamp=none "$bundle"
     boot
-    id=$(cat "$MOBILE/runtime/tv-id")
+    id=$(cat "$MOBILE/runtime/$device_id")
     simctl install "$id" "$bundle"
     trap 'simctl uninstall "$id" "$app" >/dev/null 2>&1 || true' EXIT
     simctl launch --terminate-running-process --stderr="$out/results" "$id" "$app"
@@ -210,12 +265,13 @@ media_tests() {
 
 ui_tests() (
     local variant=$1 runtime id bundle
+    [[ $OS == tvos ]] || fail "The remote UI test requires tvOS"
     [[ $variant == debug || $variant == release ]] || fail 'Use debug or release'
     bundle=$(bundle_path "$variant" simulator)
     [[ -f "$bundle/GiliGili" ]] || fail 'Build the simulator app first'
     # xcodebuild does not discover the private simctl set. Only target
     # the disposable simulator returned by this invocation.
-    runtime=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; print(next(r["identifier"] for r in reversed(json.load(sys.stdin)["runtimes"]) if r["isAvailable"] and "tvOS" in r["identifier"]))')
+    runtime=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; print(next(r["identifier"] for r in reversed(json.load(sys.stdin)["runtimes"]) if r["isAvailable"] and sys.argv[1] in r["identifier"]))' "$runtime_name")
     id=$(xcrun simctl create "GiliGili NSH UI $(uuidgen)" "${GILIGILI_TV_MODEL:-com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-4th-generation-1080p}" "$runtime")
     [[ $id =~ ^[A-Fa-f0-9-]{36}$ ]] || fail 'No simulator created'
     trap 'xcrun simctl shutdown "$id" >/dev/null 2>&1 || true; xcrun simctl delete "$id"' EXIT
@@ -226,6 +282,7 @@ ui_tests() (
 
 case "${1:-help}" in
     setup) setup;;
+    playback-test) playback_test;;
     output-test) output_test;;
     media-test) media_tests;;
     ui-test) ui_tests "${2:-debug}";;
@@ -233,18 +290,21 @@ case "${1:-help}" in
     check)
         stage
         cd "$WORK/apps/mobile"
-        for triple in aarch64-apple-tvos aarch64-apple-tvos-sim; do
-            if [[ "$triple" = *-sim ]]; then
-                SDKROOT=$(xcrun --sdk appletvsimulator --show-sdk-path)
-            else
-                SDKROOT=$(xcrun --sdk appletvos --show-sdk-path)
-            fi
+        for triple in "aarch64-apple-$OS" "aarch64-apple-$OS-sim"; do
+            case "$triple" in
+                *-ios-sim) sdk=iphonesimulator;;
+                *-ios) sdk=iphoneos;;
+                *-tvos-sim) sdk=appletvsimulator;;
+                *-tvos) sdk=appletvos;;
+            esac
+            SDKROOT=$(xcrun --sdk "$sdk" --show-sdk-path)
             export SDKROOT
+            cargo clippy --manifest-path "$ROOT/apps/mobile/mpv/Cargo.toml" --locked --target "$triple" --no-deps -- -D warnings
             cargo clippy --locked --target "$triple" --no-deps -p giligili-tvos -p native-overlay -- -D warnings
         done
         ;;
     boot) boot;;
     install) install "${2:-debug}";;
-    stop) simctl shutdown "$(cat "$MOBILE/runtime/tv-id")";;
-    *) echo 'scripts/mobile/tvos setup | build [debug|release] [simulator|device] | check | media-test | output-test | ui-test [debug|release] | boot | install [debug|release] | stop';;
+    stop) simctl shutdown "$(cat "$MOBILE/runtime/$device_id")";;
+    *) echo 'GILIGILI_APPLE_PLATFORM=ios|tvos scripts/mobile/tvos setup | playback-test | build [debug|release] [simulator|device] | check | media-test | output-test | ui-test [debug|release] | boot | install [debug|release] | stop';;
 esac

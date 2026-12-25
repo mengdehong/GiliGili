@@ -1,5 +1,8 @@
-#![cfg(target_os = "tvos")]
+#![cfg(any(target_os = "ios", target_os = "tvos"))]
 
+mod credentials;
+#[cfg(target_os = "ios")]
+mod documents;
 mod video;
 pub use native_overlay::{giligili_plan_comments, picture::giligili_picture_size};
 
@@ -61,26 +64,31 @@ pub unsafe extern "C" fn giligili_install(
     let mut options = SurfaceOptions::default();
     options.support_dir = Some(base.join("runtime"));
     options.limits = nsh_engine::Limits::standalone();
-    const TV_UI_SCALE: f64 = 1.85;
+    const TV: bool = cfg!(target_os = "tvos");
+    const UI_SCALE: f64 = if TV { 1.85 } else { 1.0 };
     let bounds = parent.bounds();
     let min_side = bounds.size.width.min(bounds.size.height);
     let smallest_width_dp = if min_side.is_finite() && min_side > 0.0 {
-        (min_side / TV_UI_SCALE).round() as u32
+        (min_side / UI_SCALE).round() as u32
     } else {
         584
     };
     let view = AppView::new(mtm, bounds, options);
     let host = view.host();
     let params = json!({
-        "tv": true,
-        "device_kind": "apple_tv",
+        "tv": TV,
+        "device_kind": if TV { "apple_tv" } else { "handheld" },
         "smallest_width_dp": smallest_width_dp,
         "files": base.join("library"),
         "cache": base.join("cache"),
-        "secure_storage": false,
+        "secure_storage": credentials::install(),
         "offline": false,
-        "system_menu": true,
-        "fullscreen_input": true,
+        "audio_disconnect": true,
+        "playback_tuning": true,
+        "caption_drag": true,
+        "clipboard": !TV,
+        "system_menu": TV,
+        "fullscreen_input": TV,
     });
     let environment = params.clone();
     if host.send("giligili.environment", params).is_err() {
@@ -102,19 +110,36 @@ pub unsafe extern "C" fn giligili_install(
         }
         call.resolve(Value::Null);
     });
-    host.handle("giligili.secure", |call| call.resolve(Value::Bool(false)));
+    #[cfg(target_os = "ios")]
+    {
+        let id = std::ptr::from_ref(parent) as usize;
+        host.handle("giligili.exportSettings", move |call| {
+            documents::export(id, call)
+        });
+    }
+    host.handle("giligili.secure", |call| {
+        unsafe extern "C" {
+            fn giligili_account_privacy(active: bool);
+        }
+        unsafe { giligili_account_privacy(call.data().as_bool().unwrap_or(false)) };
+        call.resolve(Value::String("privacy-shield".into()));
+    });
     for method in ["giligili.fullscreen", "giligili.finish"] {
         host.handle(method, |call| call.resolve(Value::Null));
     }
-    view.set_ui_scale(TV_UI_SCALE as f32);
+    view.set_ui_scale(UI_SCALE as f32);
     view.set_font_scale(Some(1.0));
     view.register_component("giligili.video", Rc::new(video::make));
     parent.addSubview(view.view());
     view.run(Root::of::<ui_nsh::App>()
-        .app_id("io.github.giligili.tv")
+        .app_id(if TV { "io.github.giligili.tv" } else { "io.github.giligili.ios" })
         .appearance(Appearance::Dark)
         .capabilities_json(r#"{
-          "host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.keyUp","giligili.shortcut","giligili.codecs","giligili.fullscreen","giligili.finish","giligili.secure","giligili.canBack"],
+          "host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.keyUp","giligili.shortcut","giligili.codecs","giligili.fullscreen","giligili.finish","giligili.secure","giligili.exportSettings","giligili.canBack"],
+          "picker":true,
+          "clipboard":true,
+          "webview":{"hosts":[]},
+          "openUrl":{"schemes":["https"]},
           "network":{"hosts":["hdslb.com","*.hdslb.com"]}
         }"#));
     Box::into_raw(Box::new(view))
@@ -135,7 +160,10 @@ pub unsafe extern "C" fn giligili_key(host: *mut AppView, key: *const c_char) {
             "okUp" => ("giligili.keyUp", "ok"),
             "rightUp" => ("giligili.keyUp", "right"),
             "cancelKeys" => ("giligili.keyUp", "cancel"),
-            _ => ("giligili.key", key),
+            _ => match key.strip_prefix("shortcut:") {
+                Some(chord) => ("giligili.shortcut", chord),
+                None => ("giligili.key", key),
+            },
         };
         let _ = view.host().send(event, Value::String(value.to_owned()));
     }

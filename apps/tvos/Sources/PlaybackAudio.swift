@@ -97,7 +97,7 @@ final class PlaybackAudio {
     }
 }
 
-#if os(tvOS)
+#if os(tvOS) || os(iOS)
 import AVFAudio
 import Dispatch
 

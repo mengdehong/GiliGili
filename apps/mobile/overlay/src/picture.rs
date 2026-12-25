@@ -37,7 +37,7 @@ pub extern "system" fn Java_io_github_giligili_VideoSurface_pictureSize(
     picture_size(index, width, height, source_width, source_height) as i64
 }
 
-#[cfg(target_os = "tvos")]
+#[cfg(any(target_os = "ios", target_os = "tvos"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn giligili_picture_size(
     index: u32,

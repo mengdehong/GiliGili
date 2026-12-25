@@ -9,7 +9,11 @@ final class Keyboard {
     static String chord(KeyEvent event) {
         int code = event.getKeyCode();
         if (event.hasModifiers(KeyEvent.META_ALT_ON)) {
-            return code == KeyEvent.KEYCODE_DPAD_LEFT ? "alt-left" : null;
+            return switch(code) {
+                case KeyEvent.KEYCODE_DPAD_LEFT -> "alt-left";
+                case KeyEvent.KEYCODE_DPAD_RIGHT -> "alt-right";
+                default -> null;
+            };
         }
         if (event.hasModifiers(KeyEvent.META_CTRL_ON)) {
             return switch (code) {
@@ -24,15 +28,14 @@ final class Keyboard {
                 default -> null;
             };
         }
-        if (event.hasModifiers(KeyEvent.META_SHIFT_ON)) {
+        boolean shift = event.hasModifiers(KeyEvent.META_SHIFT_ON);
+        if ((shift || event.hasNoModifiers()) && code >= KeyEvent.KEYCODE_A && code <= KeyEvent.KEYCODE_Z) {
+            return (shift ? "shift-" : "") + (char) ('a' + code - KeyEvent.KEYCODE_A);
+        }
+        if (shift) {
             return switch (code) {
                 case KeyEvent.KEYCODE_SLASH -> "shift-/";
                 case KeyEvent.KEYCODE_DPAD_RIGHT -> "shift-right";
-                case KeyEvent.KEYCODE_Q -> "shift-q";
-                case KeyEvent.KEYCODE_R -> "shift-r";
-                case KeyEvent.KEYCODE_I -> "shift-i";
-                case KeyEvent.KEYCODE_C -> "shift-c";
-                case KeyEvent.KEYCODE_L -> "shift-l";
                 default -> null;
             };
         }
@@ -44,10 +47,7 @@ final class Keyboard {
             return Integer.toString(code - KeyEvent.KEYCODE_NUMPAD_0);
         }
         return switch (code) {
-            case KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_C, KeyEvent.KEYCODE_D, KeyEvent.KEYCODE_F, KeyEvent.KEYCODE_L,
-                 KeyEvent.KEYCODE_M, KeyEvent.KEYCODE_O, KeyEvent.KEYCODE_P,
-                 KeyEvent.KEYCODE_U, KeyEvent.KEYCODE_Z ->
-                    Character.toString((char) ('a' + code - KeyEvent.KEYCODE_A));
+            case KeyEvent.KEYCODE_SLASH -> "/";
             case KeyEvent.KEYCODE_COMMA -> ",";
             case KeyEvent.KEYCODE_PERIOD -> ".";
             case KeyEvent.KEYCODE_LEFT_BRACKET -> "[";

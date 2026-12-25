@@ -55,7 +55,10 @@ final class SystemPlayback {
             }
         }, handler);
         session.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
-        session.setActive(true);
+    }
+
+    void setActive(boolean active) {
+        if (session.isActive() != active) session.setActive(active);
     }
 
     @SuppressWarnings("deprecation")

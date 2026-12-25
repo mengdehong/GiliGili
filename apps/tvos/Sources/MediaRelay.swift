@@ -13,6 +13,10 @@ struct GiliGiliVideoSource: Equatable, Sendable {
     let playing: Bool
     let speed: Float
     let muted: Bool
+    let pauseOnDisconnect: Bool
+    let stepMs: Int64
+    let buffer: [String: Int]?
+    let volumeGainDb: Double
     let limit: Int64
     let expectedDuration: Double
     let preview: Bool
@@ -51,12 +55,23 @@ struct GiliGiliVideoSource: Equatable, Sendable {
         preview = map["preview"] as? Bool ?? false
         playing = map["playing"] as? Bool ?? true
         muted = map["muted"] as? Bool ?? false
+        pauseOnDisconnect = map["pauseOnDisconnect"] as? Bool ?? true
+        let step = Self.number(map["skipSeconds"]) ?? 10
+        stepMs = (1...60).contains(step) && step.rounded() == step ? Int64(step) * 1000 : 10_000
         let rate = Self.number(map["speed"]) ?? 1
         guard (0.25...4).contains(rate) else { throw GiliGiliMediaFailure.invalid }
         speed = Float(rate)
         let mime = (map["videoMimeType"] as? String ?? map["mimeType"] as? String ?? "").lowercased()
         hls = mime.contains("mpegurl") || video[0].pathExtension.lowercased() == "m3u8"
         live = map["live"] as? Bool ?? false
+        volumeGainDb = live ? 0 : min(12, max(-96, Self.number(map["volumeGainDb"]) ?? 0))
+        if let options = map["buffer"] as? [String: Any],
+           let mib = Self.number(options["mib"]), (8...128).contains(mib), mib.rounded() == mib,
+           let seconds = Self.number(options["seconds"]), (3...90).contains(seconds), seconds.rounded() == seconds {
+            buffer = ["mib": Int(mib), "seconds": Int(seconds)]
+        } else {
+            buffer = nil
+        }
         guard !hls || audio.isEmpty else { throw GiliGiliMediaFailure.format }
         guard !live || (hls && limit == 0 && position == 0 && rate == 1) else { throw GiliGiliMediaFailure.format }
     }
@@ -65,6 +80,11 @@ struct GiliGiliVideoSource: Equatable, Sendable {
         id == other.id && video == other.video && audio == other.audio && referer == other.referer
             && userAgent == other.userAgent && limit == other.limit && hls == other.hls && live == other.live
             && preview == other.preview && expectedDuration == other.expectedDuration
+            && buffer == other.buffer && volumeGainDb == other.volumeGainDb
+    }
+
+    func adjustedVolume(_ volume: Float) -> Float {
+        Float(min(1, Double(volume) * pow(10, volumeGainDb / 20)))
     }
 
     func acceptsDuration(_ seconds: Double) -> Bool {
@@ -344,6 +364,14 @@ final class GiliGiliMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sen
                 peer.range = value
             }
         }
+        #if GILIGILI_TESTS && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["GILIGILI_MPV_TEST"] == "1", let url = resources[path]?.url,
+           url.host == "fixture.invalid", let local = Bundle.main.url(forResource: url.lastPathComponent, withExtension: nil),
+           let data = try? Data(contentsOf: local, options: .mappedIfSafe) {
+            serve(peer, bytes: data, type: url.pathExtension == "m4a" ? "audio/mp4" : "video/mp4")
+            return
+        }
+        #endif
         if let data = documents[path] {
             let type = path.hasSuffix(".m3u8") ? "application/vnd.apple.mpegurl" : (path.hasSuffix("audio-init.mp4") ? "audio/mp4" : "video/mp4")
             serve(peer, bytes:data, type:type)

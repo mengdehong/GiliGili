@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "gili-mpv"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(not(any(target_os = "ios", target_os = "tvos")))'.dependencies]
+jni = "0.21.1"
+
+[dependencies]
+libmpv2 = "7.0.1"
+libmpv2-sys = "4.0.1"
+media-core = { path = "../../../shared/media-core", features = ["session"] }
+media-mpv = { path = "../../../shared/media-mpv" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[patch.crates-io]
+libmpv2-sys = { path = "../../../vendor/libmpv2-sys" }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

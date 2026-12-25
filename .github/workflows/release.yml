@@ -6,7 +6,7 @@ on:
       target:
         description: Build target (auto builds mobile on feat/nsh-mobile, desktop elsewhere)
         type: choice
-        options: [auto, mobile, android, tvos, desktop, linux, windows, macos, all]
+        options: [auto, mobile, android, ios, tvos, desktop, linux, windows, macos, all]
         default: auto
       android_abi:
         description: Android APK architecture
@@ -59,14 +59,14 @@ jobs:
   apple:
     name: ${{ matrix.platform }} / arm64 (unsigned)
     if: >-
-      inputs.target == 'tvos' || inputs.target == 'mobile' || inputs.target == 'all' ||
+      inputs.target == 'ios' || inputs.target == 'tvos' || inputs.target == 'mobile' || inputs.target == 'all' ||
       (inputs.target == 'auto' && github.ref_name == 'feat/nsh-mobile')
     runs-on: macos-26
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        platform: [tvos]
+        platform: ${{ fromJSON(inputs.target == 'ios' && '["ios"]' || inputs.target == 'tvos' && '["tvos"]' || '["ios","tvos"]') }}
     env:
       GILIGILI_APPLE_PLATFORM: ${{ matrix.platform }}
       ARTIFACT_NAME: GiliGili-${{ matrix.platform }}-release-device.app.zip
