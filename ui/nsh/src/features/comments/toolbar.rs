@@ -1,5 +1,6 @@
 use super::*;
-use kit::controls::{icon_button, pill_button};
+use crate::policy::UiContext;
+use kit::controls::{pill_button, render_icon_button};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::features) enum Tool {
@@ -8,12 +9,51 @@ pub(in crate::features) enum Tool {
     Refresh,
 }
 
+pub(super) fn sort_button(
+    ctx: Memo<UiContext>,
+    title: &'static str,
+    focused: impl Fn() -> bool + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
+    if ctx.get_untracked().is_tv() {
+        return pill_button(ctx, None, title, focused, active, press);
+    }
+    kit::focus::focus_ring_only(
+        view()
+            .h(px(26.))
+            .px(px(8.))
+            .items_center()
+            .justify_center()
+            .role(AccessibilityRole::Button)
+            .label(title)
+            .on_press(press)
+            .child(text(title).text_size(px(12.5)).text_color(move || {
+                if active() {
+                    tokens::INK.rgba()
+                } else {
+                    tokens::MUTED.rgba()
+                }
+            })),
+        ctx,
+        focused,
+        5.,
+    )
+    .bg(move || {
+        if active() {
+            tokens::INK.rgba().opacity(0.12)
+        } else {
+            tokens::transparent()
+        }
+    })
+    .active(|v| v.opacity(0.75))
+}
+
 impl Discussion {
-    pub(in crate::features) fn title(self, video: &app_core::VideoDetail) -> String {
+    pub(in crate::features) fn title(self, label: &str) -> String {
         self.total
             .get()
-            .or_else(|| video.stats.as_ref().and_then(|s| s.replies))
-            .map_or_else(|| "评论".into(), |n| format!("评论 {}", number(n)))
+            .map_or_else(|| label.to_owned(), |n| format!("{label} · {}", number(n)))
     }
 
     pub(in crate::features) fn selected(self) -> Tool {
@@ -64,11 +104,11 @@ impl Discussion {
             self.shell.note_touch_input();
             press(tool);
         };
+        let compact = !ctx.get_untracked().is_tv();
         let filter = move |tool, title: &'static str, id: &'static str| {
             let active = move || self.selected() == tool;
-            pill_button(
+            sort_button(
                 ctx,
-                None,
                 title,
                 move || focus() == Some(tool),
                 active,
@@ -81,22 +121,52 @@ impl Discussion {
             .flex_none()
             .flex_row()
             .items_center()
-            .px(px(tokens::space::SM))
+            .px(px(12.))
+            .when(compact, |v| {
+                v.py(px(7.))
+                    .border_b(move || px(1. / pixel_ratio().max(1.)))
+                    .border_color(tokens::BORDER)
+            })
             .gap(px(tokens::space::XS))
-            .child(filter(Tool::Sort(Sort::Hot), "热门", "comment-sort-hot"))
-            .child(filter(Tool::Sort(Sort::New), "最新", "comment-sort-new"))
-            .child(when(
-                move || self.sent.with(|sent| !sent.is_empty()),
-                move || filter(Tool::Mine, "我的", "comment-mine"),
-            ))
-            .child(view().flex_1())
             .child(
-                icon_button(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .when(compact, |group| {
+                        group.p(px(2.)).rounded(px(7.)).bg(tokens::hairline)
+                    })
+                    .when(!compact, |group| group.gap(px(tokens::space::XS)))
+                    .child(filter(Tool::Sort(Sort::Hot), "热门", "comment-sort-hot"))
+                    .child(filter(Tool::Sort(Sort::New), "最新", "comment-sort-new"))
+                    .child(when(
+                        move || self.sent.with(|sent| !sent.is_empty()),
+                        move || filter(Tool::Mine, "我的", "comment-mine"),
+                    )),
+            )
+            .child(
+                label(
+                    move || {
+                        if self.mine.get() {
+                            String::new()
+                        } else {
+                            self.total.get().map(number).unwrap_or_default()
+                        }
+                    },
+                    if compact { 12. } else { 16. },
+                    tokens::MUTED,
+                )
+                .min_w_0()
+                .flex_1(),
+            )
+            .child(
+                render_icon_button(
                     ctx,
                     REFRESH,
                     "刷新评论",
+                    compact.then_some(30.),
                     move || focus() == Some(Tool::Refresh),
                     || false,
+                    || true,
                     move || tap(Tool::Refresh),
                 )
                 .test_id("comment-refresh"),

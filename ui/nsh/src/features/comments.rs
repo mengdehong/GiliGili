@@ -46,6 +46,42 @@ fn comment_label(row: &Comment) -> &str {
 }
 
 impl Links {
+    fn reply_preview(
+        self,
+        author: &str,
+        message: &str,
+        emotes: &std::collections::BTreeMap<String, app_core::comments::Emote>,
+        font: f32,
+    ) -> Text {
+        let (prefix, message) = message
+            .strip_prefix("回复 @")
+            .or_else(|| message.strip_prefix("回复@"))
+            .and_then(|rest| rest.split_once(['：', ':']))
+            .filter(|(name, _)| !name.is_empty() && name.chars().count() <= 32)
+            .map_or_else(
+                || (format!("{author}："), message),
+                |(name, body)| (format!("{author} 回复 @{name}："), body.trim_start()),
+            );
+        let mut body = prose::Prose::preview(message, emotes);
+        for run in &mut body.runs {
+            if let prose::Run::Emote { large, .. } = run {
+                *large = false;
+            }
+        }
+        text("")
+            .text_size(px(font))
+            .child(
+                text(prefix)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(0x90b8d5)),
+            )
+            .child(
+                self.prose(&body, font)
+                    .line_height(px(font * 1.42))
+                    .text_color(rgb(0xd2d6dc)),
+            )
+    }
+
     fn comment_text(self, row: &Comment, font: f32) -> Text {
         if row.folded || row.emotes.is_empty() {
             text(comment_label(row).to_owned())
@@ -78,9 +114,9 @@ pub(super) struct Discussion {
     loading: Signal<bool>,
     pub failed: Signal<bool>,
     replying: Signal<Option<Arc<Comment>>>,
-    thread: Stored<Option<replies::Panel>>,
+    thread: Signal<Option<replies::Panel>>,
     epoch: Stored<u64>,
-    bound: Stored<Option<Topic>>,
+    bound: Signal<Option<Topic>>,
     total: Signal<Option<u64>>,
     phone: phone::Controls,
 }
@@ -112,9 +148,9 @@ impl Discussion {
             loading: signal(false),
             failed: signal(false),
             replying: signal(None),
-            thread: stored(None),
+            thread: signal_with(None, SignalEquals::Never),
             epoch: stored(shell.identity_epoch.get_untracked()),
-            bound: stored(None),
+            bound: signal_with(None, SignalEquals::Never),
             total: signal(None),
             phone: phone::Controls::new(),
         };
@@ -124,10 +160,10 @@ impl Discussion {
                 if this.epoch.replace(epoch) != epoch {
                     let active = this.loading.get_untracked()
                         || this.failed.get_untracked()
-                        || this.bound.get().is_some();
+                        || this.bound.get_untracked().is_some();
                     this.close_replies();
                     this.phone.clear();
-                    this.bound.replace(None);
+                    this.bound.set(None);
                     this.sent.set(SentComments::default());
                     this.mine.set(false);
                     this.total.set(None);
@@ -140,7 +176,10 @@ impl Discussion {
         this
     }
 
-    pub(super) fn with_description(self, text: &str) -> Self {
+    pub(super) fn with_video(self, video: &app_core::VideoDetail) -> Self {
+        self.total
+            .set(video.stats.as_ref().and_then(|stats| stats.replies));
+        let text = video.description.as_str();
         self.display.with(|d| d.description = Some(Arc::from(text)));
         self
     }
@@ -186,7 +225,7 @@ impl Discussion {
 
     pub(super) fn current_anchor(self) -> Option<CommentAnchor> {
         self.thread
-            .get()
+            .get_untracked()
             .map(|thread| thread.anchor())
             .or_else(|| self.anchor.get())
     }
@@ -262,12 +301,15 @@ impl Discussion {
         self.loading.set(true);
         self.pending_append.replace(append);
         if !append {
+            if self.in_replies() {
+                self.close_replies();
+            }
             self.located.set(None);
             self.unavailable.set(false);
             self.next.replace(None);
             self.rows.set(vec![]);
         }
-        let reader = self.bound.get().and_then(Topic::expected);
+        let reader = self.bound.get_untracked().and_then(Topic::expected);
         let epoch = self.epoch.get();
         let cursor = self.next.get().unwrap_or_else(|| {
             if self.mine.get_untracked() {
@@ -302,7 +344,7 @@ impl Discussion {
                 }
                 match result {
                     Ok((bound, page)) => {
-                        self.bound.replace(Some(bound));
+                        self.bound.set(Some(bound));
                         Self::observe(self.sent, bound, page.sent, page.items.iter());
                         if page.unavailable {
                             self.unavailable.set(true);
@@ -360,6 +402,9 @@ impl Discussion {
         }
         if let Some(comment) = self.rows.with_untracked(|rows| rows.get(index).cloned()) {
             self.phone.back(false);
+            if self.in_replies() {
+                self.close_replies();
+            }
             self.replying.set(Some(comment));
         }
     }
@@ -368,16 +413,18 @@ impl Discussion {
         if key == "back" && self.phone.back(self.replying.get_untracked().is_some()) {
             return true;
         }
-        if let Some(panel) = self.thread.get() {
-            panel.key(step_key(key, false), move || self.close_replies());
+        if let Some(panel) = self.thread.get_untracked() {
+            panel.key(step_key(key, false));
             return true;
         }
         false
     }
 
     pub(super) fn close_replies(self) {
-        if let Some(panel) = self.thread.replace(None) {
+        if let Some(panel) = self.thread.get_untracked() {
             panel.cancel();
+            self.thread.set(None);
+            panel.restore();
         }
         self.phone.sheet.clear();
         self.replying.set(None);
@@ -387,13 +434,22 @@ impl Discussion {
         self.replying.with(Option::is_some)
     }
 
-    pub(super) fn replies(self) -> impl IntoElement {
-        self.layer(move |panel| panel.view(move || self.close_replies()))
+    pub(super) fn reading(self) -> bool {
+        self.thread.get().is_some_and(|panel| panel.reading())
     }
 
-    fn layer(self, render: impl Fn(replies::Panel) -> View + Copy + 'static) -> impl IntoElement {
+    pub(super) fn replies(self, list: ElementRef) -> impl IntoElement {
+        self.layer(list, false, || {})
+    }
+
+    fn layer(
+        self,
+        list: ElementRef,
+        writable: bool,
+        login: impl Fn() + Copy + 'static,
+    ) -> impl IntoElement {
         dynamic(move || {
-            let topic = self.bound.get().or(self.topic)?;
+            let topic = self.bound.get_untracked().or(self.topic)?;
             self.replying.get().map(|root| {
                 untracked(|| {
                     let target = if self.mine.get_untracked() {
@@ -404,16 +460,26 @@ impl Discussion {
                             .filter(|a| a.root == Some(root.id) && a.id != root.id)
                             .map(|a| a.id)
                     };
-                    let panel = replies::Panel::new(self, topic, root, target);
-                    self.thread.replace(Some(panel));
+                    let panel = replies::Panel::new(
+                        self,
+                        topic,
+                        list,
+                        root,
+                        target,
+                        writable.then(|| std::rc::Rc::new(login) as _),
+                    );
+                    self.thread.set(Some(panel));
                     cleanup(move || {
-                        self.thread.replace(None);
+                        if self
+                            .thread
+                            .get_untracked()
+                            .is_some_and(|p| p.list == panel.list)
+                        {
+                            self.thread.set(None);
+                        }
                     });
-                    view()
-                        .absolute()
-                        .inset_0()
-                        .test_id("comment-replies")
-                        .child(render(panel))
+                    panel.load();
+                    panel.reader()
                 })
             })
         })

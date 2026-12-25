@@ -10,7 +10,7 @@ use nsh_testing::{Headless, windowed_root};
 use serde_json::json;
 use std::{num::NonZeroU64, time::Duration};
 
-fn video() -> VideoDetail {
+pub(in crate::features::comments) fn video() -> VideoDetail {
     VideoDetail {
         bvid: Bvid::parse("BV1B7411m7LV").unwrap(),
         aid: Some(NonZeroU64::MIN),
@@ -31,7 +31,7 @@ fn video() -> VideoDetail {
         playback: Ok(()),
     }
 }
-fn item() -> Comment {
+pub(in crate::features::comments) fn item() -> Comment {
     let emotes: std::collections::BTreeMap<_, _> = [(
         "[赞]".into(),
         Emote {
@@ -82,6 +82,13 @@ fn Fixture() -> impl IntoElement {
         let d = Discussion::new(shell, Some(topic), Links::new(shell, true, || {}));
         let panel = element_ref();
         let selected = signal("准备");
+        on_host_event("giligili.testLatest", move |_| {
+            d.sort.set(Sort::New);
+            let mut row = item();
+            row.previews.clear();
+            row.message = "长评论".repeat(100);
+            d.rows.set(vec![Arc::new(row)]);
+        });
         on_host_event("giligili.testSent", move |_| {
             d.changed(&mobile_client::replies::Change::Posted {
                 row: Some(Box::new(item())),
@@ -93,21 +100,21 @@ fn Fixture() -> impl IntoElement {
             Priority::Interactive,
             move |app| topic.bind(app, None),
             move |result| {
-                d.bound.replace(Some(result.unwrap()));
+                d.bound.set(Some(result.unwrap()));
                 d.total.set(Some(12000));
                 d.rows.set(vec![Arc::new(item())]);
             },
         );
         view()
             .size_full()
-            .child(text(move || d.title(&video)))
+            .child(text(move || d.title("评论")))
             .child(text(move || selected.get()))
             .child(
                 view()
                     .test_id("switch-account")
                     .h(px(40.))
                     .on_press(move || {
-                        d.bound.replace(None);
+                        d.bound.set(None);
                         shell.identity_epoch.set(1);
                     })
                     .child(text("切换账号")),
@@ -153,7 +160,7 @@ fn phone_comments_keep_guest_actions_local_and_reset_draft_on_account_change() -
     for text in [
         "热门",
         "最新",
-        "评论 1.2万",
+        "评论 · 1.2万",
         "UP",
         "通栏评论正文\u{fffc}",
         "用户：一条预览\u{fffc}",
@@ -161,7 +168,8 @@ fn phone_comments_keep_guest_actions_local_and_reset_draft_on_account_change() -
     ] {
         assert!(ui.shows(text), "{text}");
     }
-    assert!(!ui.shows("热门评论"));
+    assert!(ui.shows("1.2万"));
+    assert!(!ui.shows("热门评论 · 1.2万"));
     assert!(ui.screen().id("id:comment-mine").is_err());
     assert!(!ui.shows("0 赞"));
     for id in [
@@ -170,11 +178,19 @@ fn phone_comments_keep_guest_actions_local_and_reset_draft_on_account_change() -
         "id:comment-thread-1",
         "id:comment-like-1",
         "id:comment-dislike-1",
+        "id:comment-more-1",
         "id:comment-input",
     ] {
         let layout = ui.screen().layout(id)?.ok_or(id)?;
         assert!(!layout.hidden && !layout.clipped, "{id}");
     }
+    let refresh = ui.screen().layout("id:comment-refresh")?.unwrap().bounds;
+    let sort = ui.screen().layout("id:comment-sort-new")?.unwrap().bounds;
+    assert_eq!(refresh.size.height.0, 30.);
+    assert_eq!(refresh.size.height.0, sort.size.height.0 + 4.);
+    let like = ui.screen().layout("id:comment-like-1")?.unwrap().bounds;
+    let thread = ui.screen().layout("id:comment-thread-1")?.unwrap().bounds;
+    assert!(like.origin.y.0 + like.size.height.0 <= thread.origin.y.0);
     ui.press("id:comment-thread-1")?;
     assert!(ui.shows("打开回复"));
     ui.press("id:comment-like-1")?;
@@ -184,6 +200,15 @@ fn phone_comments_keep_guest_actions_local_and_reset_draft_on_account_change() -
             .accessibility_state("id:comment-like-1")?
             .selected
     );
+    ui.send_host_event("giligili.testLatest", json!(true))?;
+    assert!(ui.shows("1.2万"));
+    assert!(!ui.shows("最新评论 · 1.2万"));
+    assert!(ui.shows("评论 · 1.2万"));
+    assert!(ui.shows("查看 9 条回复"));
+    ui.press("id:comment-expand-1")?;
+    assert!(ui.shows("收起"));
+    ui.press("id:comment-expand-1")?;
+    assert!(ui.shows("展开全文"));
     ui.type_text("id:comment-input", "草稿")?;
     assert!(!ui.screen().accessibility_state("id:comment-send")?.disabled);
     ui.send_host_event("giligili.testSent", json!(true))?;
@@ -191,7 +216,7 @@ fn phone_comments_keep_guest_actions_local_and_reset_draft_on_account_change() -
     assert!(!mine.hidden && !mine.clipped);
     ui.press("id:switch-account")?;
     assert!(ui.screen().id("id:comment-mine").is_err());
-    assert!(ui.screen().accessibility_state("id:comment-send")?.disabled);
+    assert!(ui.screen().id("id:comment-send").is_err());
     Ok(())
 }
 

@@ -1,9 +1,10 @@
 use crate::kit::status::Notice;
 mod composer;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 pub(super) use composer::Controls;
 
+use super::replies::{Action, Panel};
 use super::*;
 use app_core::comments::Vote;
 use mobile_client::replies::Edit;
@@ -28,9 +29,10 @@ fn relative(posted: u64, now: u64) -> String {
 impl Discussion {
     pub(in crate::features) fn phone_replies(
         self,
+        list: ElementRef,
         login: impl Fn() + Copy + 'static,
     ) -> impl IntoElement {
-        self.layer(move |panel| panel.phone_view(self, login))
+        self.layer(list, true, login)
     }
 
     pub(in crate::features) fn phone_view(
@@ -46,33 +48,25 @@ impl Discussion {
             .min_h_0()
             .child(self.status())
             .child(
-                list(
-                    move || self.rows.with(Vec::len),
-                    move |at| {
-                        view().w_full().child(dynamic(move || {
-                            let index = at.index();
-                            let row = self.rows.with(|rows| rows.get(index).cloned())?;
-                            let pinned = index == 0 && self.located.get() == Some(true);
-                            Some(untracked(|| {
-                                self.flat_row(
-                                    &row,
-                                    None,
-                                    pinned,
-                                    move || {
-                                        kit::focus::shows_focus(self.shell.policy(), focused(index))
-                                    },
-                                    move || press(index),
-                                    login,
-                                )
-                                .test_id(&format!("comment-{index}"))
-                            }))
-                        }))
-                    },
-                )
+                self.discussion_list(panel, move |row, index, pinned| {
+                    self.flat_row(
+                        &row,
+                        None,
+                        pinned,
+                        move || {
+                            !self.in_replies()
+                                && kit::focus::shows_focus(self.shell.policy(), focused(index))
+                        },
+                        move || press(index),
+                        login,
+                    )
+                    .test_id(&format!("comment-{index}"))
+                })
                 .element_ref(&panel)
+                .min_h_0()
+                .overflow_hidden()
                 .flex_1()
-                .estimated_item_size(px(154.))
-                .on_load_more(move || self.more()),
+                .estimated_item_size(px(154.)),
             )
             .child(self.continuation(focused))
             .child(when(self.loading, move || {
@@ -96,19 +90,46 @@ impl Discussion {
                 },
                 move || Notice::Empty.inline(self.shell.ui_ctx, "暂无评论"),
             ))
-            .child(self.composer(None, login))
+            .child(when(
+                move || self.inline(panel).is_none(),
+                move || self.composer(None, login),
+            ))
+            .child(self.reply_editor(panel))
     }
 
     pub(super) fn flat_row(
         self,
         row: &Comment,
-        root: Option<std::num::NonZeroU64>,
+        panel: Option<Panel>,
         pinned: bool,
         focused: impl Fn() -> bool + Copy + 'static,
         press: impl Fn() + Copy + 'static,
         login: impl Fn() + Copy + 'static,
     ) -> View {
         let id = row.id;
+        let root = panel.map(|p| p.root_id);
+        let child = root.is_some_and(|root| root != id);
+        let writable = panel.is_none_or(Panel::writable);
+        let ctx = self.shell.ui_ctx;
+        let scale = tokens::TypeScale::for_distance(ctx.get_untracked().distance);
+        let body = scale.body.max(15.);
+        let meta_size = if self.shell.tv {
+            scale.meta
+        } else {
+            scale.meta.min(12.)
+        };
+        let action = move |node, target| {
+            if let Some(panel) = panel {
+                kit::focus::focus_ring_only(
+                    node,
+                    ctx,
+                    move || panel.action_focused(id, target),
+                    tokens::radius::SM,
+                )
+            } else {
+                node
+            }
+        };
         let vote = row.vote;
         let likes = row.likes;
         let author = row.author.name.clone();
@@ -120,13 +141,32 @@ impl Discussion {
                 .unwrap_or_default()
                 .as_secs(),
         );
+        let posted = match row
+            .ip_location
+            .as_deref()
+            .map(str::trim)
+            .filter(|ip| !ip.is_empty())
+        {
+            Some(ip) if posted.is_empty() => ip.to_owned(),
+            Some(ip) => format!("{posted} · {ip}"),
+            None => posted,
+        };
+        let lines = if root == Some(id) { 0 } else { self.lines() };
+        let folded = row.folded;
+        let line_height = body * 1.45;
+        let expandable = signal(lines > 0 && self.folded(row));
+        let expanded = signal(false);
         let photos = if row.folded {
             vec![]
         } else {
             prose::pictures(row)
         };
         let meta = [
-            pinned.then_some("指定评论"),
+            pinned.then_some(if child {
+                "指定回复"
+            } else {
+                "指定评论"
+            }),
             row.pin.is_some().then_some("置顶"),
             row.author_liked.then_some("UP 主觉得很赞"),
             row.commercial.then_some("推广"),
@@ -143,7 +183,7 @@ impl Discussion {
         view()
             .w_full()
             .px(px(14.))
-            .pt(px(12.))
+            .pt(px(13.))
             .flex_row()
             .gap(px(10.))
             .bg(move || {
@@ -153,18 +193,18 @@ impl Discussion {
                     transparent()
                 }
             })
-            .child(
-                view()
-                    .on_press(press)
-                    .child(rich::avatar(row.author.avatar.as_deref(), 32.)),
-            )
+            .child(view().on_press(press).child(rich::avatar(
+                row.author.avatar.as_deref(),
+                if child { body * 1.8 } else { body * 2.15 },
+            )))
             .child(
                 view()
                     .flex_1()
                     .min_w_0()
                     .child(
                         view()
-                            .gap(px(5.))
+                            .gap(px(3.))
+                            .active(|s| s.opacity(0.7))
                             .role(AccessibilityRole::Button)
                             .label(format!("{}，{}", author, comment_label(row)))
                             .on_press(press)
@@ -174,7 +214,8 @@ impl Discussion {
                                     .items_center()
                                     .gap(px(6.))
                                     .child(
-                                        label(author.clone(), 13., 0xc1c6ce)
+                                        label(author.clone(), scale.label, tokens::INK)
+                                            .font_weight(FontWeight::MEDIUM)
                                             .min_w_0()
                                             .flex_shrink(1.),
                                     )
@@ -182,23 +223,66 @@ impl Discussion {
                                         view()
                                             .rounded(px(3.))
                                             .px(px(3.))
-                                            .bg(move || ACCENT.rgba().opacity(0.14))
-                                            .child(label("UP", 11., ACCENT))
-                                    }))
-                                    .child(view().flex_1())
-                                    .child(label(posted, 11., 0x9299a4).flex_none()),
+                                            .bg(ACCENT.rgba().opacity(0.14))
+                                            .child(label("UP", scale.badge, ACCENT))
+                                    })),
                             )
-                            .child((!meta.is_empty()).then(|| label(meta, 12., ACCENT)))
-                            .child(
-                                self.links
-                                    .comment_text(row, 15.)
-                                    .text_color(rgb(0xffffff))
-                                    .line_height(px(21.75))
-                                    .number_of_lines(self.lines()),
-                            ),
+                            .child((!posted.is_empty()).then(|| label(posted, meta_size, MUTED)))
+                            .child((!meta.is_empty()).then(|| label(meta, meta_size, ACCENT))),
                     )
-                    .child((!photos.is_empty()).then(|| self.links.gallery_grid(&photos, 72.)))
+                    .child(panel.and_then(|p| p.quote(row)))
                     .child(
+                        view().pt(px(8.)).on_press(press).child(
+                            self.links
+                                .comment_text(row, body)
+                                .text_color(tokens::INK)
+                                .line_height(px(line_height))
+                                .when(!folded && lines > 0, |text| {
+                                    text.on_layout(move |bounds: &Bounds<Points>| {
+                                        if !expanded.get_untracked() {
+                                            expandable.set(
+                                                bounds.size.height.0 + 1.
+                                                    >= line_height * lines as f32,
+                                            );
+                                        }
+                                    })
+                                })
+                                .number_of_lines(move || if expanded.get() { 0 } else { lines }),
+                        ),
+                    )
+                    .child(when(expandable, move || {
+                        view()
+                            .test_id(&format!("comment-expand-{id}"))
+                            .role(AccessibilityRole::Button)
+                            .h(px(32.))
+                            .justify_center()
+                            .on_press(move || {
+                                if folded {
+                                    press()
+                                } else {
+                                    expanded.update(|v| *v = !*v)
+                                }
+                            })
+                            .child(label(
+                                move || {
+                                    if expanded.get() {
+                                        "收起"
+                                    } else {
+                                        "展开全文"
+                                    }
+                                },
+                                scale.label,
+                                ACCENT,
+                            ))
+                    }))
+                    .child(
+                        (!photos.is_empty())
+                            .then(|| self.links.gallery_grid(&photos, 76.).my(px(9.))),
+                    )
+                    .child((!writable).then(|| {
+                        label(format!("{} 赞", number(likes)), meta_size, MUTED).my(px(7.))
+                    }))
+                    .child(writable.then(|| {
                         view()
                             .flex_row()
                             .items_center()
@@ -216,41 +300,47 @@ impl Discussion {
                                     move |(button, glyph, title, kind)| {
                                         let selected = vote == button;
                                         let tint = if selected { ACCENT } else { MUTED };
-                                        view()
-                                            .test_id(&format!("comment-{kind}-{id}"))
-                                            .h(px(40.))
-                                            .min_w(px(48.))
-                                            .pr(px(14.))
-                                            .flex_row()
-                                            .items_center()
-                                            .gap(px(4.))
-                                            .role(AccessibilityRole::Button)
-                                            .label(if selected {
-                                                format!("取消{title}")
+                                        action(
+                                            view()
+                                                .test_id(&format!("comment-{kind}-{id}"))
+                                                .h(px(40.))
+                                                .min_w(px(40.))
+                                                .pr(px(20.))
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(4.))
+                                                .role(AccessibilityRole::Button)
+                                                .label(if selected {
+                                                    format!("取消{title}")
+                                                } else {
+                                                    title.to_owned()
+                                                })
+                                                .accessibility_state(move || selection(selected))
+                                                .on_press(move || {
+                                                    self.write(
+                                                        Edit::Vote {
+                                                            id,
+                                                            previous: vote,
+                                                            button,
+                                                        },
+                                                        None,
+                                                        login,
+                                                    )
+                                                })
+                                                .child(icon(glyph, 16., move || tint.rgba()))
+                                                .child((button == Vote::Like && likes > 0).then(
+                                                    || label(number(likes), meta_size, tint),
+                                                )),
+                                            if button == Vote::Like {
+                                                Action::Like
                                             } else {
-                                                title.to_owned()
-                                            })
-                                            .accessibility_state(move || selection(selected))
-                                            .on_press(move || {
-                                                self.write(
-                                                    Edit::Vote {
-                                                        id,
-                                                        previous: vote,
-                                                        button,
-                                                    },
-                                                    None,
-                                                    login,
-                                                )
-                                            })
-                                            .child(icon(glyph, 17., move || tint.rgba()))
-                                            .child(
-                                                (button == Vote::Like && likes > 0)
-                                                    .then(|| label(number(likes), 12., tint)),
-                                            )
+                                                Action::Dislike
+                                            },
+                                        )
                                     },
                                 ),
                             )
-                            .child(
+                            .child(action(
                                 view()
                                     .test_id(&format!("comment-reply-{id}"))
                                     .h(px(40.))
@@ -259,33 +349,57 @@ impl Discussion {
                                     .role(AccessibilityRole::Button)
                                     .label("回复")
                                     .on_press(move || self.reply(root, id, author.clone(), login))
-                                    .child(label("回复", 13., MUTED)),
-                            ),
-                    )
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .child(icon(CHAT, 16., || MUTED.rgba())),
+                                Action::Reply,
+                            ))
+                            .child(view().flex_1())
+                            .child({
+                                let uid = row.author.id;
+                                let name = row.author.name.clone();
+                                let title = if preview {
+                                    "查看回复"
+                                } else {
+                                    "查看全文"
+                                };
+                                view()
+                                    .test_id(&format!("comment-more-{id}"))
+                                    .size(px(40.))
+                                    .items_center()
+                                    .justify_center()
+                                    .role(AccessibilityRole::Button)
+                                    .label("更多操作")
+                                    .on_press(move || {
+                                        self.links.content_menu(
+                                            &[],
+                                            uid.map(|uid| (uid, name.as_str())),
+                                            &photos,
+                                            Some((title, std::rc::Rc::new(press))),
+                                        );
+                                    })
+                                    .child(icon(MORE_HORIZ, 19., || MUTED.rgba()))
+                            })
+                    }))
                     .child(preview.then(|| {
                         view()
                             .test_id(&format!("comment-thread-{id}"))
-                            .mb(px(10.))
-                            .p(px(9.))
-                            .gap(px(5.))
-                            .rounded(px(5.))
-                            .bg(rgb(0xffffff).opacity(0.04))
+                            .mt(px(6.))
+                            .px(px(10.))
+                            .py(px(8.))
+                            .rounded(px(8.))
+                            .bg(tokens::hairline)
+                            .gap(px(6.))
+                            .active(|s| s.opacity(0.7))
                             .role(AccessibilityRole::Button)
                             .label("查看回复")
                             .on_press(press)
                             .children(row.previews.iter().take(2).map(|r| {
-                                let preview = if r.emotes.is_empty() {
-                                    text(format!("{}：{}", r.author, r.message))
-                                } else {
-                                    let mut body = prose::Prose::preview(&r.message, &r.emotes);
-                                    body.runs
-                                        .insert(0, prose::Run::Text(format!("{}：", r.author)));
-                                    self.links.prose(&body, 13.)
-                                };
-                                preview
-                                    .text_color(rgb(0xc9cdd4))
-                                    .text_size(px(13.))
-                                    .line_height(px(19.))
+                                self.links
+                                    .reply_preview(&r.author, &r.message, &r.emotes, 13.)
+                                    .text_color(tokens::INK)
+                                    .line_height(px(18.5))
                                     .number_of_lines(2)
                             }))
                             .child(
@@ -297,6 +411,8 @@ impl Discussion {
                                             "定位我的回复".into()
                                         } else if row.reply_count == 0 {
                                             "定位指定回复".into()
+                                        } else if row.previews.is_empty() {
+                                            format!("查看 {} 条回复", number(row.reply_count))
                                         } else {
                                             format!("共 {} 条回复", number(row.reply_count))
                                         },
@@ -306,7 +422,12 @@ impl Discussion {
                                     .child(icon(CHEVRON_RIGHT, 14., || ACCENT.rgba())),
                             )
                     }))
-                    .child(view().h(px(0.5)).bg(rgb(0xffffff).opacity(0.06))),
+                    .child(
+                        view()
+                            .h(move || px(1. / pixel_ratio().max(1.)))
+                            .mt(px(12.))
+                            .bg(tokens::BORDER),
+                    ),
             )
     }
 }

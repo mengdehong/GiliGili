@@ -1,7 +1,9 @@
 use std::{
+    collections::HashSet,
     num::{NonZeroU32, NonZeroU64},
     sync::Arc,
 };
+use ui_model::comments::{DEFAULT_FOLD_DEPTH, ReplyRow, ThreadMode, reply_rows};
 
 use app_core::{
     Application, RequestError, VideoDetail,
@@ -477,6 +479,8 @@ fn validate(root: NonZeroU64, replies: &Replies) -> Result<(), RequestError> {
 
 pub struct Thread {
     window: ReplyWindow,
+    open: HashSet<NonZeroU64>,
+    ordered: bool,
 }
 
 impl Thread {
@@ -484,6 +488,8 @@ impl Thread {
         validate(replies.root.id, &replies)?;
         Ok(Self {
             window: ReplyWindow::new(page, replies),
+            open: HashSet::new(),
+            ordered: false,
         })
     }
 
@@ -493,7 +499,10 @@ impl Thread {
             return Err(RequestError::Unavailable("回复分页已变更，请重试。".into()));
         }
         let root = incoming.root.clone();
-        self.window.extend(page, incoming, false);
+        self.window.extend(page, incoming, self.ordered);
+        if !self.ordered {
+            self.open.retain(|id| self.window.contains(*id));
+        }
         self.window.replies.root = root;
         Ok(())
     }
@@ -507,10 +516,44 @@ impl Thread {
     pub fn next(&self) -> Option<NonZeroU32> {
         self.window.replies.next
     }
-    pub fn rows(&self, sort: Sort) -> Vec<Comment> {
-        let mut rows = self.window.replies.items.clone();
-        sort.sort_replies(&mut rows);
-        rows
+    pub fn items(&self) -> &[Comment] {
+        &self.window.replies.items
+    }
+    pub fn ordered(&mut self, ordered: bool) {
+        self.ordered = ordered;
+        if !ordered {
+            self.window.limit_to_first_window();
+            self.open.retain(|id| self.window.contains(*id));
+        }
+    }
+
+    pub fn is_open(&self, id: NonZeroU64) -> bool {
+        self.open.contains(&id)
+    }
+
+    pub fn toggle(&mut self, id: NonZeroU64) {
+        if !self.open.remove(&id) && self.window.contains(id) {
+            self.open.insert(id);
+        }
+    }
+
+    pub fn reveal(&mut self, id: NonZeroU64) {
+        let depth = usize::from(DEFAULT_FOLD_DEPTH);
+        let path = self.rows(Sort::New, ThreadMode::Context(id));
+        if depth > 0 && path.len() > depth {
+            self.open.insert(path[depth - 1].id);
+        }
+    }
+
+    pub fn rows(&self, sort: Sort, mode: ThreadMode) -> Vec<ReplyRow> {
+        reply_rows(
+            &self.window.replies,
+            sort,
+            mode,
+            usize::from(DEFAULT_FOLD_DEPTH),
+            &self.open,
+            |_| true,
+        )
     }
 }
 
@@ -690,6 +733,60 @@ mod tests {
     }
 
     #[test]
+    fn time_order_keeps_older_replies_before_new_pages() {
+        let mut thread = Thread::new(NonZeroU32::MIN, page(1)).unwrap();
+        thread
+            .receive(NonZeroU32::new(2).unwrap(), page(2))
+            .unwrap();
+        let rows = thread.rows(Sort::New, ThreadMode::List);
+        assert_eq!(rows.first().unwrap().id, id(120));
+        assert_eq!(rows.last().unwrap().id, id(159));
+    }
+
+    #[test]
+    fn tree_folds_deep_replies_until_their_branch_is_opened() {
+        let mut data = page(1);
+        data.items.truncate(5);
+        for (i, item) in data.items.iter_mut().enumerate() {
+            item.parent = Some(if i == 0 { id(1) } else { id(item.id.get() - 1) });
+        }
+        let mut thread = Thread::new(NonZeroU32::MIN, data).unwrap();
+        let rows = thread.rows(Sort::New, ThreadMode::Tree);
+        assert_eq!(rows.len(), 3);
+        assert!(rows[2].branch);
+        thread.toggle(id(122));
+        assert_eq!(thread.rows(Sort::New, ThreadMode::Tree).len(), 5);
+        thread.toggle(id(122));
+        assert_eq!(thread.rows(Sort::New, ThreadMode::Tree).len(), 3);
+        thread.reveal(id(124));
+        assert!(thread.is_open(id(122)));
+        assert_eq!(thread.rows(Sort::New, ThreadMode::Tree)[4].id, id(124));
+    }
+
+    #[test]
+    fn ordered_replies_keep_ancestors_and_top_votes_across_window_edges() {
+        let mut thread = Thread::new(NonZeroU32::MIN, page(1)).unwrap();
+        for number in 2..=13 {
+            thread
+                .receive(NonZeroU32::new(number).unwrap(), page(number))
+                .unwrap();
+        }
+        thread.ordered(true);
+        let mut first = page(1);
+        first.items[0].likes = 10_000;
+        thread.receive(NonZeroU32::MIN, first).unwrap();
+        let mut last = page(14);
+        last.items[0].parent = Some(id(120));
+        thread.receive(NonZeroU32::new(14).unwrap(), last).unwrap();
+        assert_eq!(thread.rows(Sort::New, ThreadMode::Tree)[1].id, id(380));
+        assert_eq!(thread.rows(Sort::Hot, ThreadMode::List)[0].id, id(120));
+        assert_eq!(thread.items().len(), 280);
+        thread.ordered(false);
+        assert_eq!(thread.items().len(), 240);
+        assert_eq!(thread.next(), NonZeroU32::new(13));
+    }
+
+    #[test]
     fn replies_share_the_bounded_window_and_restore_preceding_pages() {
         let mut thread = Thread::new(NonZeroU32::MIN, page(1)).unwrap();
         for number in 2..=14 {
@@ -697,7 +794,7 @@ mod tests {
                 .receive(NonZeroU32::new(number).unwrap(), page(number))
                 .unwrap();
         }
-        assert_eq!(thread.rows(Sort::New).len(), 240);
+        assert_eq!(thread.rows(Sort::New, ThreadMode::List).len(), 240);
         assert_eq!(thread.previous().unwrap().get(), 2);
         thread
             .receive(NonZeroU32::new(2).unwrap(), page(2))
@@ -717,11 +814,12 @@ mod tests {
         let mut incoming = page(1);
         incoming.items.push(incoming.items[0].clone());
         let mut thread = Thread::new(NonZeroU32::MIN, incoming).unwrap();
-        assert_eq!(thread.rows(Sort::New).len(), 20);
-        let hot = thread.rows(Sort::Hot);
+        assert_eq!(thread.rows(Sort::New, ThreadMode::List).len(), 20);
+        let hot = thread.rows(Sort::Hot, ThreadMode::List);
         assert!(
             hot.windows(2)
-                .all(|pair| Sort::Hot.reply_order(&pair[0]) <= Sort::Hot.reply_order(&pair[1]))
+                .all(|pair| Sort::Hot.reply_order(&thread.items()[pair[0].index])
+                    <= Sort::Hot.reply_order(&thread.items()[pair[1].index]))
         );
         let mut wrong = page(2);
         wrong.root.id = id(2);
@@ -729,6 +827,6 @@ mod tests {
         let mut wrong = page(2);
         wrong.items[0].root = Some(id(2));
         assert!(thread.receive(NonZeroU32::new(2).unwrap(), wrong).is_err());
-        assert_eq!(thread.rows(Sort::New).len(), 20);
+        assert_eq!(thread.rows(Sort::New, ThreadMode::List).len(), 20);
     }
 }

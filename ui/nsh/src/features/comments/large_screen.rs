@@ -18,7 +18,10 @@ impl Discussion {
     ) -> View {
         self.phone.panel.replace(panel);
         kit::focus::focus_ring_only(
-            self.composer(None, login),
+            view().child(when(
+                move || self.inline(panel).is_none(),
+                move || self.composer(None, login),
+            )),
             self.shell.ui_ctx,
             focused,
             tokens::radius::SM,
@@ -27,36 +30,28 @@ impl Discussion {
 
     pub(in crate::features) fn workspace_replies(
         self,
+        list: ElementRef,
         writable: bool,
         login: impl Fn() + Copy + 'static,
     ) -> impl IntoElement {
-        self.layer(move |panel| {
-            let editor = writable.then(|| panel.editor(self, login));
-            view()
-                .size_full()
-                .child(
-                    view()
-                        .flex_1()
-                        .min_h_0()
-                        .child(panel.view(move || self.close_replies())),
-                )
-                .child(editor)
-        })
+        self.layer(list, writable, login)
     }
 
     pub(in crate::features) fn view(
         self,
+        panel: ElementRef,
         attach: impl FnOnce(List) -> List,
         focused: impl Fn(usize) -> bool + Copy + 'static,
         press: impl Fn(usize) + Copy + 'static,
     ) -> View {
-        self.conversation(attach, focused, move |row, index, pinned| {
+        self.conversation(panel, attach, focused, move |row, index, pinned| {
             self.card(row, index, pinned, focused, press)
         })
     }
 
     fn conversation(
         self,
+        panel: ElementRef,
         attach: impl FnOnce(List) -> List,
         focused: impl Fn(usize) -> bool + Copy + 'static,
         render: impl Fn(Arc<Comment>, usize, bool) -> View + Copy + 'static,
@@ -65,24 +60,14 @@ impl Discussion {
             .flex_1()
             .child(self.status())
             .child(
-                attach(list(
-                    move || self.rows.with(Vec::len),
-                    move |at| {
-                        view().w_full().child(dynamic(move || {
-                            let index = at.index();
-                            let row = self.rows.with(|rows| rows.get(index).cloned())?;
-                            let pinned = index == 0 && self.located.get() == Some(true);
-                            Some(untracked(|| render(row, index, pinned)))
-                        }))
-                    },
-                ))
-                .flex_1()
-                .content_padding(px(tokens::space::SM))
-                .row_gap(px(tokens::space::XS))
-                .estimated_item_size(px(116.))
-                .on_load_more(move || self.more()),
+                attach(self.discussion_list(panel, render))
+                    .flex_1()
+                    .content_padding(px(tokens::space::SM))
+                    .row_gap(px(tokens::space::XS))
+                    .estimated_item_size(px(116.)),
             )
             .child(self.continuation(focused))
+            .child(self.reply_editor(panel))
             .child(when(self.loading, move || {
                 Notice::Loading.inline(self.shell.ui_ctx, "正在加载评论…")
             }))
@@ -157,7 +142,8 @@ impl Discussion {
             None
         };
         let ctx = self.shell.ui_ctx;
-        let is_focused = move || kit::focus::shows_focus(ctx.get(), focused(index));
+        let is_focused =
+            move || !self.in_replies() && kit::focus::shows_focus(ctx.get(), focused(index));
         view()
             .w_full()
             .rounded(px(tokens::radius::SM))
@@ -260,6 +246,7 @@ impl Discussion {
 
     pub(in crate::features) fn workspace_conversation(
         self,
+        panel: ElementRef,
         attach: impl FnOnce(List) -> List,
         focused: impl Fn(usize) -> bool + Copy + 'static,
         press: impl Fn(usize) + Copy + 'static,
@@ -269,7 +256,7 @@ impl Discussion {
         let ctx = self.shell.ui_ctx;
         let scale = tokens::TypeScale::for_distance(ctx.get_untracked().distance);
         let writable = self.topic.is_some_and(Topic::phone_interactions);
-        self.conversation(attach, focused, move |row, index, pinned| {
+        self.conversation(panel, attach, focused, move |row, index, pinned| {
             let up = row.author.id.is_some() && row.author.id == self.topic.and_then(Topic::owner);
             let badges = badges(&row);
             let meta = [
@@ -377,6 +364,10 @@ impl Discussion {
                             .child(
                                 self.links
                                     .comment_text(&row, scale.body)
+                                    .max_w(move || {
+                                        px(ui_model::design::COMMENT_BODY_WIDTH
+                                            * ctx.get().rail_scale())
+                                    })
                                     .line_height(px(scale.body * 1.45))
                                     .number_of_lines(self.lines()),
                             ),
@@ -428,7 +419,7 @@ impl Discussion {
             kit::focus::focus_chrome(
                 item,
                 ctx,
-                move || focused(index),
+                move || !self.in_replies() && focused(index),
                 || false,
                 tokens::radius::SM,
             )

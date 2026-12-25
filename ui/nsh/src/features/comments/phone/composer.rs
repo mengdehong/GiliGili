@@ -90,7 +90,7 @@ impl Discussion {
         {
             return None;
         }
-        match self.bound.get().and_then(Topic::expected) {
+        match self.bound.get_untracked().and_then(Topic::expected) {
             Some(reader @ Identity::Saved(_)) => Some(reader),
             Some(Identity::Guest) => {
                 login();
@@ -114,7 +114,23 @@ impl Discussion {
         }
         let draft = self.phone.draft(root.is_some());
         draft.target.set(Some((root.unwrap_or(id), id, author)));
-        draft.input.focus();
+        if root.is_none() && self.in_replies() {
+            self.close_replies();
+            self.phone.owner.run(move || {
+                spawn(async move {
+                    next_frame().await;
+                    if !self.in_replies()
+                        && draft
+                            .target
+                            .with_untracked(|target| target.as_ref().is_some_and(|t| t.1 == id))
+                    {
+                        draft.input.focus();
+                    }
+                });
+            });
+        } else {
+            draft.input.focus();
+        }
     }
     pub(in crate::features::comments) fn write(
         self,
@@ -246,7 +262,7 @@ impl Discussion {
             }
             _ => {}
         });
-        if let Some(panel) = self.thread.get() {
+        if let Some(panel) = self.thread.get_untracked() {
             panel.apply(change);
         }
     }
@@ -258,7 +274,6 @@ impl Discussion {
         root: Option<NonZeroU64>,
         login: impl Fn() + Copy + 'static,
     ) -> View {
-        let desktop = self.shell.family == crate::policy::UiFamily::LargeScreen;
         let draft = self.phone.draft(root.is_some());
         let send = move |s: &str| {
             if s.trim().is_empty() {
@@ -283,9 +298,20 @@ impl Discussion {
         let ready = move || !busy.get() && draft.text.with(|s| !s.trim().is_empty());
         view()
             .flex_none()
-            .bg(if desktop { BG } else { BAR })
-            .px(px(if desktop { 4. } else { 12. }))
-            .py(px(if desktop { 3. } else { 7. }))
+            .bg(BG)
+            .border_t(move || px(1. / pixel_ratio().max(1.)))
+            .border_t_color(tokens::hairline)
+            .px(px(12.))
+            .pt(px(9.))
+            .pb(move || {
+                let ctx = self.shell.policy();
+                px(9.
+                    + if ctx.is_tablet() {
+                        ctx.safe_area.bottom.min(20.)
+                    } else {
+                        0.
+                    })
+            })
             .gap(px(4.))
             .child(when(
                 move || feedback.with(|s| !s.is_empty()),
@@ -316,7 +342,7 @@ impl Discussion {
                                     })
                                 },
                                 13.,
-                                ACCENT,
+                                MUTED,
                             )
                             .flex_1(),
                         )
@@ -324,76 +350,91 @@ impl Discussion {
                 },
             ))
             .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        nsh_core::element::input()
-                            .element_ref(&draft.input)
-                            .test_id(if root.is_some() {
-                                "reply-input"
-                            } else {
-                                "comment-input"
+                nsh_core::element::input()
+                    .element_ref(&draft.input)
+                    .test_id(if root.is_some() {
+                        "reply-input"
+                    } else {
+                        "comment-input"
+                    })
+                    .w_full()
+                    .multiline(!self.shell.tv)
+                    .min_h(px(38.))
+                    .max_h(px(100.))
+                    .py(px(8.))
+                    .px(px(11.))
+                    .rounded(px(8.))
+                    .border(move || px(1. / pixel_ratio().max(1.)))
+                    .border_color(move || {
+                        if draft.focused.get() {
+                            ACCENT.rgba()
+                        } else {
+                            tokens::hairline_strong()
+                        }
+                    })
+                    .bg(tokens::CHROME)
+                    .text_color(PRIMARY)
+                    .text_size(px(if self.shell.tv { 17. } else { 14. }))
+                    .max_length(1000)
+                    .placeholder(move || {
+                        if matches!(
+                            self.bound.get().and_then(Topic::expected),
+                            Some(Identity::Guest)
+                        ) {
+                            "登录后发表评论".to_owned()
+                        } else if draft.target.with(Option::is_some) {
+                            "输入回复…".to_owned()
+                        } else if root.is_some() {
+                            self.replying.with(|row| {
+                                row.as_ref().map_or_else(
+                                    || "回复评论…".to_owned(),
+                                    |r| format!("回复 @{}…", r.author.name),
+                                )
                             })
-                            .min_w_0()
-                            .flex_1()
-                            .h(px(38.))
-                            .px(px(12.))
-                            .rounded(px(if desktop { 5. } else { 12. }))
-                            .when(desktop, |field| {
-                                field.border_1().border_color(move || {
-                                    if draft.focused.get() {
-                                        ACCENT.rgba()
-                                    } else {
-                                        tokens::BORDER.rgba()
-                                    }
-                                })
-                            })
-                            .bg(if desktop { BG } else { RAISED })
-                            .text_color(PRIMARY)
-                            .text_size(px(if self.shell.tv { 17. } else { 14. }))
-                            .max_length(1000)
-                            .placeholder(if root.is_some() {
-                                "回复评论…"
-                            } else if desktop {
-                                "写评论…"
-                            } else {
-                                "发一条友善的评论…"
-                            })
-                            .placeholder_color(Hsla::from(MUTED.rgba()))
-                            .return_key_type(ReturnKeyType::Send)
-                            .disabled(move || busy.get())
-                            .value(move || draft.text.get())
-                            .on_focus(move || draft.focused.set(true))
-                            .on_blur(move || draft.focused.set(false))
-                            .on_change(move |s: &str| {
-                                draft.text.set(s.to_owned());
-                                self.phone.dismiss_feedback();
-                            })
-                            .on_submit(send),
-                    )
-                    .child(
-                        view()
-                            .h(px(38.))
-                            .min_w(px(44.))
-                            .items_center()
-                            .justify_center()
-                            .role(AccessibilityRole::Button)
-                            .label("发送")
-                            .test_id(if root.is_some() {
+                        } else {
+                            "发一条友善的评论…".to_owned()
+                        }
+                    })
+                    .placeholder_color(Hsla::from(MUTED.rgba()))
+                    .return_key_type(ReturnKeyType::Send)
+                    .disabled(move || busy.get())
+                    .value(move || draft.text.get())
+                    .on_focus(move || draft.focused.set(true))
+                    .on_blur(move || draft.focused.set(false))
+                    .on_change(move |s: &str| {
+                        draft.text.set(s.to_owned());
+                        self.phone.dismiss_feedback();
+                    })
+                    .on_submit(send),
+            )
+            .child(when(
+                move || {
+                    draft.focused.get()
+                        || draft.text.with(|s| !s.is_empty())
+                        || draft.target.with(Option::is_some)
+                },
+                move || {
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(12.))
+                        .pt(px(2.))
+                        .child(view().flex_1())
+                        .child(label(
+                            move || draft.text.with(|s| format!("{}/1000", s.chars().count())),
+                            12.,
+                            MUTED,
+                        ))
+                        .child(crate::kit::controls::send_button(
+                            if root.is_some() {
                                 "reply-send"
                             } else {
                                 "comment-send"
-                            })
-                            .disabled(move || !ready())
-                            .on_press(move || send(&draft.text.get_untracked()))
-                            .child(
-                                text("发送").text_size(px(14.)).text_color(move || {
-                                    (if ready() { ACCENT } else { MUTED }).rgba()
-                                }),
-                            ),
-                    ),
-            )
+                            },
+                            ready,
+                            move || send(&draft.text.get_untracked()),
+                        ))
+                },
+            ))
     }
 }
