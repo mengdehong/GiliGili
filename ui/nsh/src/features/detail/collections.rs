@@ -160,33 +160,20 @@ impl Details {
                         if plain {
                             return view()
                                 .flex_1()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(8.))
                                 .bind_test_id(move || format!("collection-text-{}", at.index()))
-                                .child(label(move || format!("{:02}", at.index()), 13., MUTED))
-                                .child(
-                                    text(move || episode().map_or_else(String::new, |v| v.title))
-                                        .text_color(move || {
-                                            if active() {
-                                                ACCENT.rgba()
-                                            } else {
-                                                PRIMARY.rgba()
-                                            }
-                                        })
-                                        .flex_1()
-                                        .number_of_lines(1)
-                                        .text_size(px(14.)),
-                                )
-                                .child(label(
-                                    move || {
-                                        episode()
-                                            .and_then(|v| v.duration)
-                                            .map_or_else(String::new, |d| clock(d.as_secs()))
-                                    },
-                                    12.,
-                                    MUTED,
-                                ));
+                                .child(dynamic(move || {
+                                    let v = episode()?;
+                                    Some(
+                                        widgets::Episode {
+                                            number: format!("{:02}", at.index()),
+                                            title: v.title,
+                                            duration: v.duration.map(|d| clock(d.as_secs())),
+                                            selected: active(),
+                                            ..Default::default()
+                                        }
+                                        .render(1.),
+                                    )
+                                }));
                         }
                         if large {
                             let cover = VideoCover::new(self.shell.ui_ctx, move || {

@@ -8,31 +8,13 @@ use gpui_kit::{
 
 use super::{ActionSite, Change, DetailView, motion::fraction};
 
-const HOLD: Duration = Duration::from_millis(1100);
-const TAP: Duration = Duration::from_millis(300);
+use ui_nsh_widgets::detail::{HOLD, TAP, Release, release_for};
 const REWIND: Duration = Duration::from_millis(160);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HoldInput {
     Pointer(ActionSite),
     Key,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Release {
-    Like,
-    Triple,
-    Cancel,
-}
-
-fn release_for(elapsed: Duration) -> Release {
-    if elapsed >= HOLD {
-        Release::Triple
-    } else if elapsed < TAP {
-        Release::Like
-    } else {
-        Release::Cancel
-    }
 }
 
 struct Press {

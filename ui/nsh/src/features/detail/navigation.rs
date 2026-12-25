@@ -402,6 +402,21 @@ impl Details {
         }
     }
 
+    pub(super) fn search_tag(self, term: String) {
+        if let Some(previous) = self.bookmark(self.focus.get_untracked()) {
+            let mut path = self.nav.path.replace(ReturnPath::default());
+            path.push(Previous::Video(Box::new(previous)));
+            self.nav.current.set(None);
+            self.grid_link.get()(
+                catalog::Browse::Search(mobile_client::search::Query {
+                    term,
+                    ..Default::default()
+                }),
+                path,
+            );
+        }
+    }
+
     pub(super) fn open_author(self) {
         if let Some(author) = self.author()
             && let Some(previous) = self.bookmark(Focus::Author)

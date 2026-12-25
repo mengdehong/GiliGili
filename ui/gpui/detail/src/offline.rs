@@ -580,16 +580,16 @@ impl DetailView {
                     CachedList::Danmaku => "弹幕列表",
                     CachedList::Subtitles => "字幕列表",
                 };
-                ui::chip(label, label, selected == tab, self.palette).on_click(cx.listener(
-                    move |view, _, _, cx| {
+                super::video::tab_button(label, label, selected == tab, self.palette).on_click(
+                    cx.listener(move |view, _, _, cx| {
                         view.sidebar_tab = match tab {
                             CachedList::Playlist => None,
                             CachedList::Danmaku => Some(SidebarTab::Danmaku),
                             CachedList::Subtitles => Some(SidebarTab::Subtitles),
                         };
                         cx.notify();
-                    },
-                ))
+                    }),
+                )
             }),
         );
         let scale = ui::scale(window);
@@ -734,7 +734,9 @@ impl DetailView {
     }
 
     fn local_badge(&self, label: &'static str) -> Div {
-        ui::badge(self.palette, label, Some(self.palette.info), true)
+        div()
+            .flex_none()
+            .child(super::video::Face::Badge(label).fitted("offline-badge", self.palette))
     }
 
     fn local_disclosure(&self, panel: LocalPanel, info: &LocalInfo, cx: &Context<Self>) -> Button {
@@ -811,12 +813,9 @@ impl DetailView {
     }
 
     fn information_caption(&self, text: String) -> Div {
-        ui::caption(self.palette)
+        div()
             .min_w_0()
-            .text_sm()
-            .text_color(rgb(self.palette.meta))
-            .font_features(ui::tabular_numbers())
-            .child(text)
+            .child(super::video::Face::Metadata(text, None).surface("offline-info", self.palette))
     }
 }
 

@@ -71,14 +71,7 @@ pub(super) struct CoinPicker {
     balance: Load<Option<CoinBalance>>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum CoinChoice {
-    Waiting,
-    Available,
-    Insufficient,
-    Limit { remaining: u8 },
-}
-
+use ui_nsh_widgets::detail::CoinChoice;
 impl CoinPicker {
     fn choice(&self, submitted: Option<u8>, amount: CoinAmount) -> CoinChoice {
         let Some(submitted) = submitted else {
@@ -866,14 +859,6 @@ impl DetailView {
         let options = [CoinAmount::One, CoinAmount::Two].map(|amount| {
             let count = amount.count();
             let choice = picker.choice(submitted, amount);
-            let subtitle = match (&choice, amount) {
-                (CoinChoice::Waiting, _) => "正在确认额度…",
-                (CoinChoice::Limit { remaining: 1 }, _) => "还可补投 1 枚",
-                (CoinChoice::Limit { .. }, _) => "已达投币上限",
-                (CoinChoice::Insufficient, _) => "余额不足",
-                (CoinChoice::Available, CoinAmount::One) => "小小心意",
-                (CoinChoice::Available, CoinAmount::Two) => "大力支持 · 推荐",
-            };
             let enabled =
                 !self.video_busy() && matches!(choice, CoinChoice::Available | CoinChoice::Insufficient);
             SurfaceButton::new(("coin-amount", count as usize))
@@ -893,15 +878,12 @@ impl DetailView {
                 })
                 .disabled(!enabled)
                 .when(!enabled || choice == CoinChoice::Insufficient, |card| card.opacity(0.5))
+                .accessibility_label(format!("{count} 枚 · {}", choice.subtitle(count)))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(video_icon("coins", 18.))
-                        .child(format!("{count} 枚")),
+                        .w_full()
+                        .child(super::Face::Coin(choice, count).surface("detail-coin", self.palette)),
                 )
-                .child(div().text_xs().text_color(rgb(self.palette.muted)).child(subtitle))
                 .on_click(cx.listener(move |view, _, window, cx| view.submit_coins(amount, window, cx)))
         });
         let balance_text = match &picker.balance {

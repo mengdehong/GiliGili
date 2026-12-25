@@ -353,7 +353,7 @@ impl DetailView {
                                 episode_tab.map_or("选集", |(_, label)| label).into()
                             }
                         };
-                        ui::chip(tab.id(), label, tab == selected, palette)
+                        super::video::tab_button(tab.id(), label, tab == selected, palette)
                             .flex_none()
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.player_sidebar.tab = tab;
