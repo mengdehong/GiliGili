@@ -106,6 +106,7 @@ pub(crate) struct ViewState {
     pub(crate) events: EventMask,
     /// Touch, accessibility and test properties.
     pub(crate) props: Box<ViewProps>,
+    pub(crate) projected: bool,
     /// States to report (`TrackStates`), and the current ones.
     pub(crate) tracked: u16,
     /// Current interaction states (pressed, hovered, focused).
@@ -147,6 +148,7 @@ impl ViewState {
             anim: AnimValues::default(),
             events: EventMask::default(),
             props: Box::default(),
+            projected: false,
             tracked: 0,
             states: 0,
             shift: (0.0, 0.0),

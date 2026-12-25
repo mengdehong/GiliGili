@@ -53,6 +53,7 @@ mod rt;
 mod scroll;
 mod selectable_view;
 mod shader;
+mod slot;
 mod stats;
 mod surface;
 #[cfg(feature = "dev")]
@@ -68,6 +69,7 @@ mod window;
 #[cfg(all(test, feature = "shot"))]
 mod tests;
 
+pub use crate::slot::ContentSlot;
 pub use gpui;
 pub use nsh_base::{Theme, ThemeError};
 pub use nsh_core::{

@@ -214,6 +214,7 @@ impl Mounter {
             }
             MountItem::Remove { id } => {
                 if let Some(view) = self.get(*id) {
+                    surface.slots.remove(&view);
                     crate::input::removed(surface, &view);
                     crate::key_focus::detached(surface, &view);
                     crate::text_input::removing(surface, &view);
@@ -427,6 +428,8 @@ impl Mounter {
             }
             MountItem::ViewProps { id, props } => {
                 let Some(view) = &self.get(*id) else { return };
+                let projected = surface.slots.assign(view, props.native_id.as_deref());
+                view.state_mut().projected = projected;
                 view.state_mut().props = props.clone();
                 crate::input::props_changed(surface, view);
                 crate::access::props_changed(view);

@@ -118,6 +118,7 @@ pub(crate) struct DrawCx<'a> {
     /// The root view's overlays shown beyond it are left out: a layer of
     /// their own draws them over the window ([`crate::beyond`]).
     pub(crate) skip_beyond: bool,
+    pub(crate) host_ink: Option<Hsla>,
 }
 
 impl<'a> DrawCx<'a> {
@@ -145,6 +146,7 @@ impl<'a> DrawCx<'a> {
             drawn: Vec::new(),
             measured: None,
             skip_beyond: false,
+            host_ink: None,
         }
     }
 
@@ -659,7 +661,8 @@ pub(crate) fn border_quad(
 /// ([`crate::view::ViewState::child_matrix`]).
 pub(crate) fn draw_view(cx: &mut DrawCx<'_>, view: &NshView, parent: Mat4, local: Mat4) {
     let state = view.state();
-    if state.style.hidden
+    if state.projected
+        || state.style.hidden
         || state.concealed
         || (cx.skip_beyond && state.props.beyond_root && state.props.overlay_anchor.is_some())
     {

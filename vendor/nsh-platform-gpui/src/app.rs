@@ -479,6 +479,17 @@ impl AppView {
     }
 
     #[expect(missing_docs)]
+    pub fn label_ellipsis(self, suffix: &'static str) -> Self {
+        self.surface.label_ellipsis.set(suffix);
+        self
+    }
+
+    #[expect(missing_docs)]
+    pub fn bind_slot(&self, slot: &crate::ContentSlot) {
+        slot.bind(&self.surface);
+    }
+
+    #[expect(missing_docs)]
     pub fn measure_components_at(&self, width: gpui::Pixels) {
         self.surface
             .measure_width

@@ -414,7 +414,8 @@ struct Fonts {
 #[derive(Clone, Debug)]
 struct HostLabel {
     text: SharedString,
-    font: Font,
+    runs: Vec<TextRun>,
+    ink: gpui::Hsla,
     size: gpui::Pixels,
     height: gpui::Pixels,
     width: Option<gpui::Pixels>,
@@ -422,15 +423,16 @@ struct HostLabel {
 }
 
 impl HostLabel {
-    fn run(&self, color: gpui::Hsla) -> TextRun {
-        TextRun {
-            len: self.text.len(),
-            font: self.font.clone(),
-            color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
+    fn runs(&self, color: gpui::Hsla) -> std::borrow::Cow<'_, [TextRun]> {
+        let mut runs = std::borrow::Cow::Borrowed(self.runs.as_slice());
+        if color != self.ink {
+            for run in runs.to_mut() {
+                if run.color == self.ink {
+                    run.color = color;
+                }
+            }
         }
+        runs
     }
 
     fn lines(
@@ -442,7 +444,7 @@ impl HostLabel {
             .shape_text(
                 self.text.clone(),
                 self.size,
-                &[self.run(color)],
+                &self.runs(color),
                 self.width,
                 self.clamp,
             )
@@ -451,7 +453,7 @@ impl HostLabel {
 
     fn measure(&self, system: &WindowTextSystem) -> Option<Size<Points>> {
         let mut measured = gpui::size(px(0.), px(0.));
-        for line in self.lines(system, gpui::black())? {
+        for line in self.lines(system, self.ink)? {
             let size = line.size(self.height);
             measured.width = measured.width.max(size.width).ceil();
             measured.height += size.height;
@@ -496,6 +498,7 @@ pub(crate) struct GpuiTextEngine {
     system: Arc<TextSystem>,
     shaper: RefCell<WindowTextSystem>,
     host: Option<(Font, f32)>,
+    pub(crate) ellipsis: &'static str,
     /// Lines shaped since the shaper was made.
     shaped: Cell<u32>,
     /// The family `fontFamily` unset stands for, as given.
@@ -511,6 +514,7 @@ impl GpuiTextEngine {
         GpuiTextEngine {
             shaper: RefCell::new(WindowTextSystem::new(system.clone())),
             host: None,
+            ellipsis: "…",
             system,
             shaped: Cell::new(0),
             ui: family,
@@ -534,10 +538,15 @@ impl GpuiTextEngine {
     fn host_label(&self, p: &Prepared, width: Option<Points>) -> Option<HostLabel> {
         let (host, _) = self.host.as_ref()?;
         let t = &p.text;
-        let [span] = t.spans.as_slice() else {
+        let style = &t.spans.first()?.style;
+        if t.spans.iter().skip(1).any(|span| {
+            ResolvedTextStyle {
+                color: style.color,
+                ..span.style
+            } != *style
+        }) {
             return None;
-        };
-        let style = &span.style;
+        }
         if t.max_lines == 0
             || t.ellipsize != EllipsizeMode::Tail
             || t.is_selectable()
@@ -564,45 +573,69 @@ impl GpuiTextEngine {
         }
         let limit = t.max_lines as usize;
         let width = width.map(|width| px(width.0.max(0.)));
+        let mut end = 0;
+        let mut offset = 0;
+        let mut chars = t.text.chars();
+        let mut runs = Vec::with_capacity(t.spans.len());
+        for span in &t.spans {
+            let start = end;
+            if t.spans.len() == 1 {
+                end = t.text.len();
+            } else {
+                while offset < span.end {
+                    let ch = chars.next()?;
+                    end += ch.len_utf8();
+                    offset += ch.len_utf16() as u32;
+                }
+                if offset != span.end {
+                    return None;
+                }
+            }
+            runs.push(TextRun {
+                len: end - start,
+                font: font.clone(),
+                color: crate::render::hsla(span.style.color),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            });
+        }
         let mut label = HostLabel {
             text: SharedString::from(t.text.clone()),
-            font,
+            runs,
+            ink: crate::render::hsla(t.paragraph_strut_or_first().color),
             size: px(*size),
             height: px(p.spans.first()?.line_height),
             width: width.filter(|_| limit > 1),
             clamp: (limit > 1).then_some(limit),
         };
         if let Some(width) = width {
-            let run = label.run(gpui::black());
             if limit == 1
                 && self
                     .shaper
                     .borrow()
-                    .shape_text(
-                        label.text.clone(),
-                        label.size,
-                        std::slice::from_ref(&run),
-                        None,
-                        None,
-                    )
+                    .shape_text(label.text.clone(), label.size, &label.runs, None, None)
                     .ok()?
                     .iter()
                     .all(|line| line.size(label.height).width <= width)
             {
                 return Some(label);
             }
-            label.text = self
+            let (text, runs) = self
                 .system
-                .line_wrapper(label.font.clone(), label.size)
+                .line_wrapper(font, label.size)
                 .truncate_wrapped_line(
                     label.text,
                     width,
                     limit,
-                    "…",
-                    &[run],
+                    self.ellipsis,
+                    &label.runs,
                     gpui::TruncateFrom::End,
-                )
-                .0;
+                );
+            label.text = text;
+            if let std::borrow::Cow::Owned(runs) = runs {
+                label.runs = runs;
+            }
         }
         Some(label)
     }
@@ -2912,7 +2945,9 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
         && host.draw(
             cx,
             cx.map(ox, oy),
-            cx.color(animated.unwrap_or(style(0).color)),
+            cx.host_ink.unwrap_or_else(|| {
+                cx.color(animated.unwrap_or_else(|| text.paragraph_strut_or_first().color))
+            }),
         )
     {
         return;
@@ -4979,6 +5014,41 @@ pub(crate) mod tests {
 
     /// Spans ending after multi-byte characters (UTF-16 offsets) map to
     /// character boundaries.
+    #[test]
+    fn hosted_title_keeps_colored_ranges_and_truncates_with_the_control_suffix() {
+        let Some(engine) = engine() else { return };
+        let mut engine = engine.with_host(Some((gpui::font(ui_family_for(&system())), 18.)));
+        let base = plain(14.);
+        let marked = ResolvedTextStyle {
+            color: Color(0xe41f_32ff),
+            ..base
+        };
+        let mut title = text(&[
+            ("🎬中", base),
+            ("高亮", marked),
+            (" 一段足够长的中文标题 ABC DEF XYZ 1234567890", base),
+        ]);
+        title.max_lines = 2;
+        title.paragraph_strut = Some(base);
+        let prepared = engine.prepare(&title);
+        let label = engine
+            .host_label(&prepared, Some(Points(90.)))
+            .expect("host label");
+        assert!(label.text.ends_with('…'));
+        engine.ellipsis = "...";
+        let label = engine.host_label(&prepared, Some(Points(90.))).unwrap();
+        assert!(label.text.ends_with("..."));
+        let runs = label.runs(gpui::white());
+        assert_eq!(runs[0].len, "🎬中".len());
+        assert_eq!(runs[0].color, gpui::white());
+        assert_eq!(runs[1].len, "高亮".len());
+        assert_eq!(runs[1].color, crate::render::hsla(marked.color));
+        assert_eq!(
+            runs.iter().map(|run| run.len).sum::<usize>(),
+            label.text.len()
+        );
+    }
+
     #[test]
     fn multi_byte_spans() {
         let Some(engine) = engine() else {

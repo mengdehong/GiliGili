@@ -181,6 +181,7 @@ pub(crate) struct Surface {
     /// The views by node id (the mounter's, readable while it applies a
     /// batch).
     views: Rc<crate::mount::Views>,
+    pub(crate) slots: crate::slot::Slots,
     /// The native animation graph.
     pub(crate) anim: RefCell<UiAnimation>,
     /// Stacks, screens and modals.
@@ -212,6 +213,7 @@ pub(crate) struct Surface {
     pub(crate) measure_width: Cell<Option<f32>>,
     pub(crate) overflow_visible: Cell<bool>,
     pub(crate) host_font: RefCell<Option<(gpui::Font, f32)>>,
+    pub(crate) label_ellipsis: Cell<&'static str>,
     pub(crate) host_style: RefCell<Option<gpui::TextStyleRefinement>>,
     /// Where the surface was drawn last, in window coordinates (points):
     /// input arrives in window coordinates.
@@ -341,6 +343,7 @@ impl Surface {
             root: root.clone(),
             content_height: Cell::new(None),
             views: mounter.views.clone(),
+            slots: Default::default(),
             mounter: RefCell::new(mounter),
             anim: RefCell::new(UiAnimation::default()),
             nav: RefCell::default(),
@@ -361,6 +364,7 @@ impl Surface {
             measure_width: Cell::new(None),
             overflow_visible: Cell::new(false),
             host_font: RefCell::new(None),
+            label_ellipsis: Cell::new("…"),
             host_style: RefCell::new(None),
             origin: Cell::new((0.0, 0.0)),
             invalid: Cell::new(false),
@@ -513,7 +517,8 @@ impl Surface {
         };
         let tokens = self.host_tokens();
         if host.is_some() && matches!(config.app, nsh_engine::App::Rust(_)) {
-            let text = GpuiTextEngine::new(text_system, family).with_host(host);
+            let mut text = GpuiTextEngine::new(text_system, family).with_host(host);
+            text.ellipsis = self.label_ellipsis.get();
             if let Some(mut engine) = LocalEngine::start_with(config, text, sink, |control| {
                 if tokens.is_some() {
                     control.set_tokens(tokens);
