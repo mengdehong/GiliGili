@@ -60,14 +60,15 @@ pub(super) fn kind(scope: Scope) -> Kind {
 impl Editor {
     pub(super) fn block_item(self, kind: Kind, add: bool) {
         let Some(scope) = kind.scope(self) else {
-            self.account_open.set(true);
+            self.open_overlay(Overlay::Account);
             return;
         };
         if add {
             self.edit_text(Setting::AddBlock(kind));
         } else {
+            self.close_overlay();
             self.feed.show_hidden(scope);
-            self.feed_open.set(true);
+            self.open_overlay(Overlay::Feed);
         }
     }
 

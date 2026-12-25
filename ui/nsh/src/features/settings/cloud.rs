@@ -9,7 +9,6 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 pub(super) struct Panel {
-    pub(super) open: Signal<bool>,
     picker: Picker,
     source: Stored<Option<Arc<CloudRules>>>,
     actions: Stored<Vec<Action>>,
@@ -27,7 +26,6 @@ enum Action {
 impl Panel {
     pub(super) fn new(shell: Shell) -> Self {
         Self {
-            open: signal(false),
             picker: Picker::for_shell(shell).searchable("搜索规则内容或用户标识"),
             source: stored(None),
             actions: stored(Vec::new()),
@@ -36,11 +34,7 @@ impl Panel {
         }
     }
 
-    pub(super) fn close(self) {
-        if !self.open.get_untracked() {
-            return;
-        }
-        self.open.set(false);
+    pub(super) fn reset(self) {
         self.confirm.set(None);
         self.source.replace(None);
         self.actions.replace(Vec::new());
@@ -98,7 +92,6 @@ impl Panel {
         self.source.replace(Some(cloud));
         self.actions.replace(actions);
         self.picker.set(setting.title(), entries, None);
-        self.open.set(true);
         true
     }
 }
@@ -112,7 +105,7 @@ impl Editor {
             self.focus_item(Setting::CloudSync);
             self.highlight.set(Some(Setting::CloudSync));
         } else if state.guest() {
-            self.account_open.set(true);
+            self.open_overlay(Overlay::Account);
         } else if state.busy() {
             self.message.set(state.summary());
         } else if setting == Setting::CloudRefresh || state.rules.with_untracked(Option::is_none) {
@@ -120,7 +113,10 @@ impl Editor {
             self.shell.refresh_cloud(true);
         } else if let Some(cloud) = state.rules.get_untracked() {
             self.message.set(String::new());
-            if !self.cloud.show(setting, &prefs, cloud) {
+            self.close_overlay();
+            if self.cloud.show(setting, &prefs, cloud) {
+                self.open_overlay(Overlay::Cloud);
+            } else {
                 self.message.set(
                     if setting == Setting::CloudUpload {
                         "暂无本机规则"
@@ -140,7 +136,7 @@ impl Editor {
         if self.cloud.confirm.get_untracked().is_some() {
             self.cloud.confirm.set(None);
         } else {
-            self.cloud.close();
+            self.close_overlay();
         }
     }
 
@@ -158,14 +154,14 @@ impl Editor {
             .rules
             .with_untracked(|r| r.as_ref().is_some_and(|r| Arc::ptr_eq(r, &source)))
         {
-            panel.close();
+            self.close_overlay();
             self.message.set("规则已变化，请重新选择".into());
             return;
         }
         let action = panel.actions.with(|actions| actions.get(index).cloned());
         match action {
             Some(Action::Unavailable(reason)) => {
-                panel.close();
+                self.close_overlay();
                 self.message.set(reason.into());
             }
             Some(Action::Change(_)) if panel.confirm.get_untracked() != Some(index) => {
@@ -173,14 +169,14 @@ impl Editor {
                 panel.confirm.set(Some(index));
             }
             Some(Action::Change(change)) => {
-                panel.close();
+                self.close_overlay();
                 self.shell.change_cloud(source, change);
             }
             Some(Action::Copy(rule)) => {
                 let client = self.shell.client.get();
                 let expected = self.shell.preferences.with_untracked(|p| p.danmaku.clone());
                 self.busy.set(true);
-                panel.close();
+                self.close_overlay();
                 self.save.start(async move {
                     let result = client.edit_comment_rule(expected, None, Some(rule)).await;
                     self.busy.set(false);

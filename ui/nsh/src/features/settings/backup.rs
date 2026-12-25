@@ -3,7 +3,7 @@ use crate::kit::sheet::confirmation_dialog;
 use mobile_client::backup::{self, Operation};
 use nsh_core::picker::{FilePickRequest, PickedStatus};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Confirm {
     Cache,
     SearchHistory,
@@ -37,10 +37,14 @@ impl Panel {
     }
 
     pub(super) fn clear(self) {
-        self.candidate.replace(None);
+        self.clear_candidate();
         self.address.set(String::new());
         self.user.set(String::new());
         self.set_password("");
+    }
+
+    pub(super) fn clear_candidate(self) {
+        self.candidate.replace(None);
     }
 
     fn set_password(self, value: &str) {
@@ -96,7 +100,7 @@ impl Panel {
 impl Editor {
     pub(super) fn ask(self, confirm: Confirm) {
         self.yes.set(false);
-        self.confirm.set(Some(confirm));
+        self.open_overlay(Overlay::Confirm(confirm));
     }
 
     pub(super) fn confirm_dialog(self, confirm: Confirm) -> View {
@@ -178,19 +182,24 @@ impl Editor {
     }
 
     pub(super) fn confirm_action(self, yes: bool) {
-        let action = self.confirm.get_untracked();
-        self.confirm.set(None);
+        if self.busy.get_untracked() {
+            return;
+        }
+        let Some(Overlay::Confirm(action)) = self.overlay.get_untracked() else {
+            return;
+        };
         let candidate = self.backup.candidate.replace(None);
-        if !yes || self.busy.get_untracked() {
+        self.close_overlay();
+        if !yes {
             return;
         }
         match action {
-            Some(Confirm::Block(scope, uid)) => self.confirm_block(scope, uid),
-            Some(Confirm::Cache) => self.clear_cache(),
-            Some(Confirm::SearchHistory) => self.clear_search_history(),
-            Some(Confirm::Wallpaper | Confirm::Font) => {
+            Confirm::Block(scope, uid) => self.confirm_block(scope, uid),
+            Confirm::Cache => self.clear_cache(),
+            Confirm::SearchHistory => self.clear_search_history(),
+            Confirm::Wallpaper | Confirm::Font => {
                 let mut next = self.shell.preferences.get_untracked();
-                if action == Some(Confirm::Wallpaper) {
+                if action == Confirm::Wallpaper {
                     next.visuals.clear_wallpaper();
                     self.focus_item(Setting::Visual(Visual::Wallpaper));
                 } else {
@@ -199,17 +208,17 @@ impl Editor {
                 }
                 self.persist(next);
             }
-            Some(Confirm::Bindings) => {
+            Confirm::Bindings => {
                 let mut next = self.shell.preferences.get_untracked();
                 next.shortcuts = Default::default();
                 self.persist_then(next, move || self.message.set("已恢复默认快捷键".into()));
             }
-            Some(Confirm::Reset) => {
+            Confirm::Reset => {
                 let defaults = self.shell.preferences.with_untracked(backup::reset);
                 self.persist_then(defaults, move || self.message.set("已重置".into()));
             }
-            Some(Confirm::Upload) => self.webdav(Operation::Upload),
-            Some(Confirm::Restore) => {
+            Confirm::Upload => self.webdav(Operation::Upload),
+            Confirm::Restore => {
                 if let Some((expected, next)) = candidate
                     && self.shell.preferences.with_untracked(|p| *p == expected)
                 {
@@ -218,11 +227,11 @@ impl Editor {
                     self.message.set("设置已变化，请重新选择备份".into());
                 }
             }
-            None => {}
         }
     }
 
     fn prepared(self, expected: Preferences, next: Preferences) {
+        self.close_overlay();
         self.backup.candidate.replace(Some((expected, next)));
         self.ask(Confirm::Restore);
     }

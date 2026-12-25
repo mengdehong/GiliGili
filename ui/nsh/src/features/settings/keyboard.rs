@@ -74,14 +74,12 @@ pub(super) fn value(p: &Preferences, action: Shortcut) -> String {
 
 #[derive(Clone, Copy)]
 pub(super) struct Panel {
-    pub(super) open: Signal<Option<Shortcut>>,
     picker: Picker,
 }
 
 impl Panel {
     pub(super) fn new(shell: Shell) -> Self {
         Self {
-            open: signal(None),
             picker: Picker::for_shell(shell),
         }
     }
@@ -115,11 +113,13 @@ impl Editor {
             rows,
             Some(index),
         );
-        self.keyboard.open.set(Some(action));
+        self.open_overlay(Overlay::Keyboard(action));
     }
 
     pub(super) fn capture(self, key: &str) {
-        if self.keyboard.open.get_untracked().is_some() && lifecycle() != Lifecycle::Background {
+        if matches!(self.overlay.get_untracked(), Some(Overlay::Keyboard(_)))
+            && lifecycle() != Lifecycle::Background
+        {
             self.shell.note_key_input();
             self.save_key(Edit::Bind(key));
         }
@@ -129,7 +129,7 @@ impl Editor {
         if self.busy.get_untracked() {
             return;
         }
-        let Some(action) = self.keyboard.open.get_untracked() else {
+        let Some(Overlay::Keyboard(action)) = self.overlay.get_untracked() else {
             return;
         };
         let mut next = self.shell.preferences.get_untracked();
@@ -137,7 +137,7 @@ impl Editor {
             self.bind(action, Some(reason));
             return;
         }
-        self.persist_then(next, move || self.keyboard.open.set(None));
+        self.persist_then(next, move || self.close_overlay());
     }
 
     fn pick_key(self, index: usize) {
@@ -155,7 +155,7 @@ impl Editor {
     pub(super) fn binding_key(self, key: &str) {
         self.keyboard.picker.key(
             key,
-            move || self.keyboard.open.set(None),
+            move || self.dismiss_overlay(),
             move |i| self.pick_key(i),
         );
     }
@@ -163,10 +163,7 @@ impl Editor {
     pub(super) fn binding_picker(self) -> View {
         self.keyboard
             .picker
-            .view(
-                move || self.keyboard.open.set(None),
-                move |i| self.pick_key(i),
-            )
+            .view(move || self.dismiss_overlay(), move |i| self.pick_key(i))
             .test_id("settings-bind")
     }
 }

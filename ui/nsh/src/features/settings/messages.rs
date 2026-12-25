@@ -103,7 +103,6 @@ pub(super) struct Panel {
     data: Signal<Option<Result<Arc<Snapshot>, RequestError>>>,
     load: Task,
     pub(super) picker: Picker,
-    pub(super) open: Signal<Option<Item>>,
     remove: Signal<Option<String>>,
     yes: Signal<bool>,
 }
@@ -114,7 +113,6 @@ impl Panel {
             data: signal_with(None, SignalEquals::Never),
             load: Task::new(),
             picker: Picker::for_shell(shell),
-            open: signal(None),
             remove: signal(None),
             yes: signal(false),
         }
@@ -169,12 +167,9 @@ impl Panel {
             .unwrap_or(0)
     }
 
-    fn close(self) {
-        if self.open.get_untracked().is_some() {
-            self.open.set(None);
-            self.remove.set(None);
-            self.picker.set("", Vec::new(), None);
-        }
+    pub(super) fn reset(self) {
+        self.remove.set(None);
+        self.picker.set("", Vec::new(), None);
     }
 }
 
@@ -190,9 +185,26 @@ impl Editor {
     fn load_messages(self, category: Category) {
         let panel = self.messages;
         panel.load.cancel();
-        panel.close();
-        if self.text.setting.get_untracked() == Some(Message(Item::Add)) {
-            self.close_text();
+        panel.reset();
+        match self.overlay.get_untracked() {
+            Some(Overlay::Messages(_) | Overlay::Text(Setting::Message(Item::Add))) => {
+                self.close_overlay();
+            }
+            Some(
+                Overlay::Picker(_)
+                | Overlay::Navigation
+                | Overlay::Confirm(_)
+                | Overlay::Folders
+                | Overlay::Cloud
+                | Overlay::Keyboard(_)
+                | Overlay::Shortcuts
+                | Overlay::Account
+                | Overlay::Text(_)
+                | Overlay::Search
+                | Overlay::Rules
+                | Overlay::Feed,
+            )
+            | None => {}
         }
         panel.data.set(None);
         let (section, fallback) = match category {
@@ -232,7 +244,7 @@ impl Editor {
                 .data
                 .with_untracked(|data| matches!(data, Some(Err(e)) if e.needs_sign_in()))
             {
-                self.account_open.set(true);
+                self.open_overlay(Overlay::Account);
             } else {
                 self.message.set(String::new());
                 self.load_messages(self.category.get_untracked());
@@ -254,8 +266,9 @@ impl Editor {
                     .into_iter()
                     .map(|(value, label)| Choice::new(label, "", chosen == value))
                     .collect();
+                self.close_overlay();
                 panel.picker.set(item.info().1, entries, None);
-                panel.open.set(Some(item));
+                self.open_overlay(Overlay::Messages(item));
             }
             Item::Words => {
                 let Some(words) = state.keywords() else {
@@ -265,6 +278,7 @@ impl Editor {
                     self.message.set("暂无消息屏蔽词".into());
                     return;
                 }
+                self.close_overlay();
                 panel.picker.set(
                     item.info().1,
                     words
@@ -274,7 +288,7 @@ impl Editor {
                         .collect(),
                     None,
                 );
-                panel.open.set(Some(item));
+                self.open_overlay(Overlay::Messages(item));
             }
             Item::Add => self.edit_text(Message(item)),
             _ => {}
@@ -296,7 +310,10 @@ impl Editor {
             return;
         }
         let panel = self.messages;
-        panel.close();
+        panel.reset();
+        if matches!(self.overlay.get_untracked(), Some(Overlay::Messages(_))) {
+            self.close_overlay();
+        }
         self.busy.set(true);
         self.message.set(String::new());
         self.text.error.set(String::new());
@@ -309,7 +326,9 @@ impl Editor {
             if epoch != self.shell.identity_epoch.get_untracked()
                 || page != self.category.get_untracked()
             {
-                self.close_text();
+                if self.overlay.get_untracked() == Some(Overlay::Text(Message(Item::Add))) {
+                    self.close_overlay();
+                }
                 return;
             }
             match result {
@@ -323,7 +342,7 @@ impl Editor {
                     } else {
                         "保存失败，请刷新后重试"
                     };
-                    if self.text.setting.get_untracked().is_some() {
+                    if matches!(self.overlay.get_untracked(), Some(Overlay::Text(_))) {
                         self.text.error.set(reason.into());
                     } else {
                         self.message.set(reason.into());
@@ -334,17 +353,23 @@ impl Editor {
     }
 
     fn choose_message(self, index: usize) {
+        if self.busy.get_untracked() {
+            return;
+        }
         let panel = self.messages;
         let Some(snapshot) = panel.current() else {
             return;
         };
-        match panel.open.get_untracked() {
-            Some(Item::Audience(key)) => {
+        let Some(Overlay::Messages(item)) = self.overlay.get_untracked() else {
+            return;
+        };
+        match item {
+            Item::Audience(key) => {
                 let Some(&(value, _)) = labels::AUDIENCES.get(index) else {
                     return;
                 };
                 if snapshot.audience(key) == Some(value) {
-                    panel.close();
+                    self.close_overlay();
                 } else {
                     self.write_message(
                         snapshot,
@@ -352,17 +377,20 @@ impl Editor {
                     );
                 }
             }
-            Some(Item::Words) => {
+            Item::Words => {
                 if let Some(text) = snapshot.keywords().and_then(|w| w.words.get(index)) {
                     panel.yes.set(false);
                     panel.remove.set(Some(text.clone()));
                 }
             }
-            _ => {}
+            Item::Toggle(_) | Item::Add | Item::Refresh | Item::RefreshWords => {}
         }
     }
 
     fn remove_word(self, yes: bool) {
+        if self.busy.get_untracked() {
+            return;
+        }
         let word = self.messages.remove.get_untracked();
         self.messages.remove.set(None);
         if yes
@@ -374,10 +402,13 @@ impl Editor {
     }
 
     pub(super) fn message_back(self) {
+        if self.busy.get_untracked() {
+            return;
+        }
         if self.messages.remove.get_untracked().is_some() {
             self.remove_word(false);
         } else {
-            self.messages.close();
+            self.close_overlay();
         }
     }
 

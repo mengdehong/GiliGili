@@ -2,6 +2,192 @@ import UIKit
 @preconcurrency import AVFoundation
 import Foundation
 
+private final class ManagedTask: Sendable {
+    private let task: Task<Void, Never>
+
+    init(_ task: Task<Void, Never>) {
+        self.task = task
+    }
+
+    func cancel() {
+        task.cancel()
+    }
+
+    deinit {
+        task.cancel()
+    }
+}
+
+private enum FirstFrame: Equatable {
+    case pending
+    case rendered(ms: Int64)
+
+    var isRendered: Bool {
+        switch self {
+        case .pending: return false
+        case .rendered: return true
+        }
+    }
+
+    var milliseconds: Int64 {
+        switch self {
+        case .pending: return -1
+        case .rendered(let ms): return ms
+        }
+    }
+}
+
+private enum AVSeekState: Equatable {
+    case awaitingReady
+    case seeking(revision: Int, target: Int64)
+    case idle
+
+    var isPending: Bool {
+        switch self {
+        case .awaitingReady, .seeking: return true
+        case .idle: return false
+        }
+    }
+}
+
+private enum EngineRunState {
+    case running(heldSpeed: Float?, stallWatchdog: ManagedTask?)
+    case ended
+
+    var isEnded: Bool {
+        switch self {
+        case .running: return false
+        case .ended: return true
+        }
+    }
+
+    var heldSpeed: Float? {
+        switch self {
+        case .running(let heldSpeed, _): return heldSpeed
+        case .ended: return nil
+        }
+    }
+}
+
+private struct RetryState {
+    var candidate = 0
+    var retries = 0
+    var attempted: Set<Int> = []
+    var fallbackComposition = false
+    var useAVPlayer = false
+
+    mutating func resetForNewSource() {
+        candidate = 0
+        retries = 0
+        attempted.removeAll()
+        fallbackComposition = false
+        useAVPlayer = false
+    }
+
+    mutating func resetForManualRetry() {
+        candidate = 0
+        retries = 0
+        attempted.removeAll()
+    }
+}
+
+private final class PreparationSession {
+    let token: Int
+    let relay: GiliGiliMediaRelay
+    let openedAt: TimeInterval
+    var openingTrack: MediaTrack?
+    var assets: [AVURLAsset] = []
+    var task: ManagedTask?
+    var watchdog: ManagedTask?
+
+    init(token: Int, relay: GiliGiliMediaRelay, openedAt: TimeInterval, openingTrack: MediaTrack?, watchdog: ManagedTask) {
+        self.token = token
+        self.relay = relay
+        self.openedAt = openedAt
+        self.openingTrack = openingTrack
+        self.watchdog = watchdog
+    }
+}
+
+private struct RetryBackoffSession {
+    let token: Int
+    let category: String
+    let task: ManagedTask
+}
+
+private final class MpvSession {
+    let token: Int
+    let relay: GiliGiliMediaRelay
+    let mpv: MpvPlayback
+    let openedAt: TimeInterval
+    var firstFrame: FirstFrame = .pending
+    var runState: EngineRunState = .running(heldSpeed: nil, stallWatchdog: nil)
+    var watchdog: ManagedTask?
+
+    init(token: Int, relay: GiliGiliMediaRelay, mpv: MpvPlayback, openedAt: TimeInterval, watchdog: ManagedTask?) {
+        self.token = token
+        self.relay = relay
+        self.mpv = mpv
+        self.openedAt = openedAt
+        self.watchdog = watchdog
+    }
+}
+
+private final class AVPlayerSession {
+    let token: Int
+    let relay: GiliGiliMediaRelay
+    let player: AVPlayer
+    let openedAt: TimeInterval
+    let indexedDuration: Double?
+    var assets: [AVURLAsset]
+    var firstFrame: FirstFrame = .pending
+    var seek: AVSeekState = .awaitingReady
+    var runState: EngineRunState = .running(heldSpeed: nil, stallWatchdog: nil)
+    var watchdog: ManagedTask?
+    var progress: Any?
+    var observations: [NSKeyValueObservation] = []
+    var itemNotifications: [NSObjectProtocol] = []
+
+    init(token: Int, relay: GiliGiliMediaRelay, player: AVPlayer, assets: [AVURLAsset],
+         openedAt: TimeInterval, indexedDuration: Double?, watchdog: ManagedTask?) {
+        self.token = token
+        self.relay = relay
+        self.player = player
+        self.assets = assets
+        self.openedAt = openedAt
+        self.indexedDuration = indexedDuration
+        self.watchdog = watchdog
+    }
+}
+
+private enum EngineSession {
+    case mpv(MpvSession)
+    case avPlayer(AVPlayerSession)
+
+    var token: Int {
+        switch self {
+        case .mpv(let session): return session.token
+        case .avPlayer(let session): return session.token
+        }
+    }
+
+    var isEnded: Bool {
+        switch self {
+        case .mpv(let session): return session.runState.isEnded
+        case .avPlayer(let session): return session.runState.isEnded
+        }
+    }
+}
+
+private enum PlaybackState {
+    case idle
+    case preparing(PreparationSession)
+    case retryBackoff(RetryBackoffSession)
+    case active(EngineSession)
+    case failed(category: String, message: String)
+    case disposed
+}
+
 @MainActor
 final class GiliGiliVideoSurface: UIView {
     private let videoLayer = AVPlayerLayer(player: nil)
@@ -9,50 +195,38 @@ final class GiliGiliVideoSurface: UIView {
     private var pictureTransform = CGAffineTransform.identity
     private let emitEvent: (String, [String: Any]) -> Void
     private var source: GiliGiliVideoSource?
-    private var player: AVPlayer?
-    private var mpv: MpvPlayback?
-    private var useAVPlayer = false
-    private var hasPlayer: Bool { mpv != nil || player != nil }
-    private var playing: Bool { mpv?.playing ?? (player?.timeControlStatus == .playing) }
     private let overlay = GiliGiliVideoOverlay(frame: .zero)
     private var showDanmaku = true
     private var showSubtitles = true
-    private var relay: GiliGiliMediaRelay?
-    private var assets: [AVURLAsset] = []
-    private var preparation: Task<Void, Never>?
-    private var observations: [NSKeyValueObservation] = []
     private var notifications: [NSObjectProtocol] = []
-    private var itemNotifications: [NSObjectProtocol] = []
-    private var watchdog: Task<Void, Never>?
-    private var stallWatchdog: Task<Void, Never>?
-    private var seekRevision = 0
-    private var pendingSeek = false
-    private var progress: Any?
+    private var state: PlaybackState = .idle
+    private var retry = RetryState()
     private var generation = 0
-    private var candidate = 0
-    private var retries = 0
-    private var openingTrack: MediaTrack?
-    private var indexedDuration: Double?
-    private var fallbackComposition = false
-    private var attempted: Set<Int> = []
+    private var seekRevision = 0
     private var position: Int64 = 0
     private var duration: Int64 = 0
     private var desiredPlaying = false
-    private var ended = false
     #if GILIGILI_TESTS
     private var loggedAnimating = false
     #endif
-    private var firstFrame = false
-    private var firstFrameMs: Int64 = -1
-    private var openedAt: TimeInterval = 0
     private var speed: Float = 1
-    private var heldSpeed: Float?
     private var volume: Float = 1
     private var muted = false
-    private var disposed = false
     private var foreground = UIApplication.shared.applicationState == .active
-    private var failure: String?
-    private var errorCategory = ""
+
+    private var isDisposed: Bool {
+        switch state {
+        case .disposed: return true
+        case .idle, .preparing, .retryBackoff, .active, .failed: return false
+        }
+    }
+
+    private var hasPlayer: Bool {
+        switch state {
+        case .active: return true
+        case .idle, .preparing, .retryBackoff, .failed, .disposed: return false
+        }
+    }
 
     init(emit: @escaping (String, [String: Any]) -> Void) {
         emitEvent = emit
@@ -72,7 +246,7 @@ final class GiliGiliVideoSurface: UIView {
         })
         notifications.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                guard let self, !self.disposed else { return }
+                guard let self, !self.isDisposed else { return }
                 self.foreground = true
                 self.open()
             }
@@ -85,24 +259,22 @@ final class GiliGiliVideoSurface: UIView {
             let lost = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
             if lost {
                 Task { @MainActor in
-                    guard let self, self.source?.pauseOnDisconnect == true else { return }
+                    guard let self, !self.isDisposed, self.source?.pauseOnDisconnect == true else { return }
                     self.pause()
                 }
             }
         })
         notifications.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                guard let self, !self.disposed else { return }
+                guard let self, !self.isDisposed else { return }
                 self.desiredPlaying = false
-                self.releasePlayback()
+                self.releasePlaybackPreservingFailure()
                 self.open()
             }
         })
         notifications.append(center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                guard let self, !self.disposed else { return }
-                self.desiredPlaying = false
-                self.releasePlayback()
+                guard let self, !self.isDisposed else { return }
                 self.reportFailure("memory", "内存不足，播放已暂停，请重试。")
             }
         })
@@ -111,17 +283,36 @@ final class GiliGiliVideoSurface: UIView {
     required init?(coder: NSCoder) { nil }
 
     deinit {
-        for observer in notifications + itemNotifications { NotificationCenter.default.removeObserver(observer) }
-        if let mpv { Task { @MainActor in mpv.close() } }
-        preparation?.cancel()
-        watchdog?.cancel()
-        stallWatchdog?.cancel()
-        relay?.stop()
+        for observer in notifications { NotificationCenter.default.removeObserver(observer) }
+        switch state {
+        case .idle, .failed, .disposed:
+            break
+        case .retryBackoff(let backoff):
+            backoff.task.cancel()
+        case .preparing(let prep):
+            prep.task?.cancel()
+            prep.watchdog?.cancel()
+            for asset in prep.assets { asset.cancelLoading() }
+            prep.relay.stop()
+        case .active(.mpv(let session)):
+            session.watchdog?.cancel()
+            if case .running(_, let stallWatchdog) = session.runState { stallWatchdog?.cancel() }
+            let mpv = session.mpv
+            Task { @MainActor in mpv.close() }
+            session.relay.stop()
+        case .active(.avPlayer(let session)):
+            session.watchdog?.cancel()
+            if case .running(_, let stallWatchdog) = session.runState { stallWatchdog?.cancel() }
+            if let progress = session.progress { session.player.removeTimeObserver(progress) }
+            for observer in session.itemNotifications { NotificationCenter.default.removeObserver(observer) }
+            for asset in session.assets { asset.cancelLoading() }
+            session.relay.stop()
+        }
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { releasePlayback() } else { open(); updateOverlay() }
+        if window == nil { releasePlaybackPreservingFailure() } else { open(); updateOverlay() }
     }
 
     override var isHidden: Bool { didSet { updateOverlay() } }
@@ -133,8 +324,16 @@ final class GiliGiliVideoSurface: UIView {
             guard n.isFinite, n > 0, n <= 32768 else { return 0 }
             return UInt32(n.rounded())
         }
-        var sourceSize = mpv?.size ?? player?.currentItem?.presentationSize ?? .zero
-        if mpv != nil && sourceSize == .zero { sourceSize = CGSize(width: 16, height: 9) }
+        let sourceSize: CGSize
+        switch state {
+        case .active(.mpv(let session)):
+            let size = session.mpv.size
+            sourceSize = size == .zero ? CGSize(width: 16, height: 9) : size
+        case .active(.avPlayer(let session)):
+            sourceSize = session.player.currentItem?.presentationSize ?? .zero
+        case .idle, .preparing, .retryBackoff, .failed, .disposed:
+            sourceSize = .zero
+        }
         let swapsAxes = pictureTransform.a == 0
         let size = giligili_picture_size(pictureFit, pixels(bounds.width * scale), pixels(bounds.height * scale),
                                     pixels(swapsAxes ? sourceSize.height : sourceSize.width),
@@ -149,7 +348,8 @@ final class GiliGiliVideoSurface: UIView {
         videoLayer.bounds = CGRect(x: 0, y: 0, width: swapsAxes ? height : width, height: swapsAxes ? width : height)
         videoLayer.position = CGPoint(x: rect.midX, y: rect.midY)
         videoLayer.setAffineTransform(pictureTransform)
-        if let metal = mpv?.layer {
+        if case .active(.mpv(let session)) = state {
+            let metal = session.mpv.layer
             metal.bounds = videoLayer.bounds
             metal.position = videoLayer.position
             metal.setAffineTransform(pictureTransform)
@@ -183,7 +383,7 @@ final class GiliGiliVideoSurface: UIView {
     }
 
     func setProp(_ name: String, value: Any?) {
-        guard !disposed else { return }
+        guard !isDisposed else { return }
         switch name {
         case "volume":
             setVolume(value)
@@ -219,7 +419,7 @@ final class GiliGiliVideoSurface: UIView {
         default: return
         }
         guard let value, !(value is NSNull) else {
-            releasePlayback()
+            transition(to: .idle)
             source = nil
             overlay.setSessionID(-1)
             return
@@ -229,30 +429,21 @@ final class GiliGiliVideoSurface: UIView {
             if source?.sameMedia(next) == true {
                 let muteChanged = source?.muted != next.muted
                 source = next
-                if muteChanged && muted != next.muted { muted = next.muted; applyPlayback(); status() }
+                if muteChanged && muted != next.muted { muted = next.muted; applyPlayback(); emitStatus() }
                 return
             }
-            releasePlayback()
+            transition(to: .idle)
             source = next
             overlay.setSessionID(next.id)
-            candidate = 0
-            retries = 0
-            attempted.removeAll()
-            fallbackComposition = false
-            useAVPlayer = false
+            retry.resetForNewSource()
             position = next.limit > 0 && next.position >= next.limit ? 0 : next.position
             duration = 0
             speed = next.speed
             muted = next.muted
             desiredPlaying = next.playing && foreground
-            failure = nil
-            errorCategory = ""
-            ended = false
-            firstFrame = false
-            firstFrameMs = -1
             open()
         } catch {
-            releasePlayback()
+            transition(to: .idle)
             source = nil
             overlay.setSessionID(-1)
             var status = emptyStatus(id: (value as? [String: Any])?["id"] as? NSNumber ?? 0)
@@ -264,58 +455,98 @@ final class GiliGiliVideoSurface: UIView {
     }
 
     func command(_ name: String, value: Any?) {
-        guard !disposed, let source else { return }
+        guard !isDisposed, let source else { return }
         if source.live && ["seek", "forward", "rewind", "rate", "hold"].contains(name) { return }
         switch name {
         case "statistics":
             if let request = value as? NSNumber { statistics(request) }
         case "play":
             desiredPlaying = foreground
-            if failure != nil { failure = nil; errorCategory = ""; candidate = 0; retries = 0; attempted.removeAll() }
-            if ended {
-                ended = false
-                if source.live { releasePlayback() } else { seek(0) }
+            switch state {
+            case .idle:
+                open()
+            case .retryBackoff:
+                transition(to: .idle)
+                open()
+            case .failed:
+                retry.resetForManualRetry()
+                transition(to: .idle)
+                open()
+            case .preparing:
+                emitStatus()
+            case .active(let engine):
+                if engine.isEnded {
+                    if source.live {
+                        transition(to: .idle)
+                        open()
+                    } else {
+                        seek(0)
+                        applyPlayback()
+                    }
+                } else {
+                    applyPlayback()
+                }
+            case .disposed:
+                return
             }
-            open()
-            applyPlayback()
         case "pause": pause()
         case "toggle": command(desiredPlaying ? "pause" : "play", value: nil)
-        case "stop": desiredPlaying = false; releasePlayback(); status()
+        case "stop":
+            desiredPlaying = false
+            releasePlaybackPreservingFailure()
+            emitStatus()
         case "seek": if let n = GiliGiliVideoSource.number(value), n >= 0 { seek(Int64(min(n, Double(Int64.max / 2)))) }
         case "forward": seek(currentPosition() + source.stepMs)
         case "rewind": seek(max(0, currentPosition() - source.stepMs))
         case "rate":
             if let n = GiliGiliVideoSource.number(value), (0.25...4).contains(n) {
-                heldSpeed = nil
+                clearHeldSpeed()
                 speed = Float(n)
                 applyPlayback()
-                status()
+                emitStatus()
             }
         case "hold":
             guard let n = GiliGiliVideoSource.number(value) else { return }
-            if n == 0 {
-                guard heldSpeed != nil else { return }
-                heldSpeed = nil
-            } else {
-                guard (0.25...4).contains(n), desiredPlaying, foreground, !ended, !pendingSeek,
-                      playing else { return }
-                heldSpeed = Float(n)
+            switch state {
+            case .active(.mpv(let session)):
+                guard case .running(let currentHeld, let stall) = session.runState else { return }
+                if n == 0 {
+                    guard currentHeld != nil else { return }
+                    session.runState = .running(heldSpeed: nil, stallWatchdog: stall)
+                } else {
+                    guard (0.25...4).contains(n), desiredPlaying, foreground, session.mpv.playing else { return }
+                    session.runState = .running(heldSpeed: Float(n), stallWatchdog: stall)
+                }
+                applyPlayback()
+                emitStatus()
+            case .active(.avPlayer(let session)):
+                guard case .running(let currentHeld, let stall) = session.runState else { return }
+                let nextHeld: Float?
+                if n == 0 {
+                    guard currentHeld != nil else { return }
+                    nextHeld = nil
+                } else {
+                    guard (0.25...4).contains(n), desiredPlaying, foreground, !session.seek.isPending,
+                          session.player.timeControlStatus == .playing else { return }
+                    nextHeld = Float(n)
+                }
+                session.runState = .running(heldSpeed: nextHeld, stallWatchdog: stall)
+                if desiredPlaying, foreground, !session.seek.isPending, session.player.timeControlStatus != .paused {
+                    session.player.rate = nextHeld ?? speed
+                }
+                emitStatus()
+            case .idle, .preparing, .retryBackoff, .failed, .disposed:
+                return
             }
-            if mpv != nil { applyPlayback() }
-            else if desiredPlaying, foreground, !ended, !pendingSeek, player?.timeControlStatus != .paused {
-                player?.rate = heldSpeed ?? speed
-            }
-            status()
         case "volume": setVolume(value)
-        case "mute": muted = value as? Bool ?? true; applyPlayback(); status()
+        case "mute": muted = value as? Bool ?? true; applyPlayback(); emitStatus()
         default: break
         }
     }
 
     func dispose() {
-        guard !disposed else { return }
-        disposed = true
-        releasePlayback()
+        guard !isDisposed else { return }
+        transition(to: .disposed)
         overlay.dispose()
         for observer in notifications { NotificationCenter.default.removeObserver(observer) }
         notifications.removeAll()
@@ -323,88 +554,105 @@ final class GiliGiliVideoSurface: UIView {
     }
 
     private func suspend() {
-        guard !disposed else { return }
+        guard !isDisposed else { return }
         foreground = false
         desiredPlaying = false
-        releasePlayback()
-        status()
+        releasePlaybackPreservingFailure()
+        emitStatus()
     }
 
     private func pause() {
-        heldSpeed = nil
+        guard !isDisposed else { return }
+        clearHeldSpeed()
         desiredPlaying = false
-        if source?.live == true { releasePlayback(); status(); return }
-        if mpv != nil { applyPlayback(); status(); return }
-        player?.pause()
-        updateAudio()
-        updateProgress()
-        status()
+        if source?.live == true {
+            releasePlaybackPreservingFailure()
+            emitStatus()
+            return
+        }
+        switch state {
+        case .active(.mpv):
+            applyPlayback()
+            emitStatus()
+        case .active(.avPlayer(let session)):
+            session.player.pause()
+            updateAudio()
+            updateProgress()
+            emitStatus()
+        case .idle, .preparing, .retryBackoff, .failed:
+            updateAudio()
+            emitStatus()
+        case .disposed:
+            return
+        }
+    }
+
+    private func clearHeldSpeed() {
+        switch state {
+        case .active(.mpv(let session)):
+            if case .running(_, let stall) = session.runState {
+                session.runState = .running(heldSpeed: nil, stallWatchdog: stall)
+            }
+        case .active(.avPlayer(let session)):
+            if case .running(_, let stall) = session.runState {
+                session.runState = .running(heldSpeed: nil, stallWatchdog: stall)
+            }
+        case .idle, .preparing, .retryBackoff, .failed, .disposed:
+            break
+        }
+    }
+
+    private func currentPreparation(token: Int) -> PreparationSession? {
+        guard generation == token, case .preparing(let prep) = state, prep.token == token else { return nil }
+        return prep
+    }
+
+    private func currentAVPlayer(token: Int) -> AVPlayerSession? {
+        guard generation == token, case .active(.avPlayer(let session)) = state, session.token == token else { return nil }
+        return session
     }
 
     private func open() {
-        guard !disposed, foreground, window != nil, let source, !hasPlayer, preparation == nil, failure == nil else { return }
-        if source.live && !desiredPlaying { status(); return }
+        guard case .idle = state, foreground, window != nil, let source else { return }
+        if source.live && !desiredPlaying { emitStatus(); return }
         generation += 1
         let token = generation
-        let selected = candidate
-        indexedDuration = nil
-        attempted.insert(selected)
-        firstFrame = false
-        firstFrameMs = -1
-        ended = false
-        openedAt = ProcessInfo.processInfo.systemUptime
-        openingTrack = .video
+        let selected = retry.candidate
+        retry.attempted.insert(selected)
+        let openedAt = ProcessInfo.processInfo.systemUptime
         let server = GiliGiliMediaRelay(source: source)
-        relay = server
-        watchdog = Task { @MainActor [weak self] in
+        let watchdog = ManagedTask(Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 10_000_000_000)
-            guard let self, !Task.isCancelled, self.generation == token, !self.disposed else { return }
-            if self.mpv != nil {
-                #if GILIGILI_TESTS
-                fputs("[giligili] mpv startup timeout\n", stderr)
-                #endif
-                self.retryWithAVPlayer()
-                return
-            }
-            if self.player?.currentItem?.status != .readyToPlay || (!self.firstFrame && self.desiredPlaying) {
-                self.failed(category: "timeout")
-            }
-        }
-        preparation = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            self.handleStartupTimeout(token: token)
+        })
+        let prep = PreparationSession(token: token, relay: server, openedAt: openedAt, openingTrack: .video, watchdog: watchdog)
+        state = .preparing(prep)
+        prep.task = ManagedTask(Task { @MainActor [weak self] in
             do {
                 let base = try await server.start()
                 try Task.checkCancellation()
-                guard let self, self.generation == token, !self.disposed else { server.stop(); return }
-                if !self.useAVPlayer && source.limit == 0 && !source.preview, let mpv = MpvPlayback() {
-                    self.preparation = nil
-                    self.mpv = mpv
-                    self.layer.insertSublayer(mpv.layer, above: self.videoLayer)
-                    self.setNeedsLayout()
-                    self.layoutIfNeeded()
-                    self.overlay.attach(nil, mpv: mpv)
-                    self.updateOverlay()
-                    let started = mpv.start(source: source, server: server, base: base, candidate: selected,
-                                            position: self.position, speed: self.speed, volume: self.muted ? 0 : self.volume) { [weak self] in
-                        guard let self, self.generation == token, !self.disposed else { return }
-                        self.receivePlayback()
-                    }
-                    guard started else { self.retryWithAVPlayer(); return }
-                    self.applyPlayback()
-                    self.status()
+                guard let self, let current = self.currentPreparation(token: token) else {
+                    server.stop()
                     return
                 }
-                if source.indexable && !self.fallbackComposition {
+                if !self.retry.useAVPlayer && source.limit == 0 && !source.preview, let mpv = MpvPlayback() {
+                    self.activateMpv(from: current, mpv: mpv, source: source, base: base, selected: selected)
+                    return
+                }
+                if source.indexable && !self.retry.fallbackComposition {
                     do {
-                        let (playlist, actual, duration) = try await server.indexedVOD(base:base,candidate:selected)
+                        let (playlist, actual, duration) = try await server.indexedVOD(base: base, candidate: selected)
                         try Task.checkCancellation()
-                        guard self.generation == token, !self.disposed else { server.stop(); return }
-                        self.indexedDuration = duration
-                        self.candidate = actual
-                        self.attempted.insert(actual)
-                        self.openingTrack = nil
-                        self.preparation = nil
+                        guard self.currentPreparation(token: token) != nil else {
+                            server.stop()
+                            return
+                        }
+                        self.retry.candidate = actual
+                        self.retry.attempted.insert(actual)
+                        current.openingTrack = nil
                         #if GILIGILI_TESTS
-                        fputs("[giligili] indexed candidate=\(actual) duration=\(Int(duration*1000))\n",stderr)
+                        fputs("[giligili] indexed candidate=\(actual) duration=\(Int(duration * 1000))\n", stderr)
                         #endif
                         #if GILIGILI_TESTS && targetEnvironment(simulator)
                         // Isolate display and input tests from a headless Mac
@@ -413,33 +661,36 @@ final class GiliGiliVideoSurface: UIView {
                         if source.muted && ProcessInfo.processInfo.environment["GILIGILI_VIDEO_ONLY"] == "1" {
                             fputs("[giligili] simulator diagnostic: video-only VOD\n", stderr)
                             let video = playlist.deletingLastPathComponent().appendingPathComponent("video.m3u8")
-                            self.install(item: AVPlayerItem(url: video), token: token)
+                            self.installAVPlayer(from: current, item: AVPlayerItem(url: video), indexedDuration: duration)
                             return
                         }
                         #endif
-                        self.install(item: AVPlayerItem(url:playlist), token:token)
+                        self.installAVPlayer(from: current, item: AVPlayerItem(url: playlist), indexedDuration: duration)
                         return
                     } catch is CancellationError {
                         throw CancellationError()
                     } catch {
                         try Task.checkCancellation()
-                        guard self.generation == token, !self.disposed else { server.stop(); return }
+                        guard self.currentPreparation(token: token) != nil else {
+                            server.stop()
+                            return
+                        }
                         #if GILIGILI_TESTS
-                        fputs("[giligili] composition fallback=\(error as? GiliGiliMediaFailure == .network ? "network" : "index")\n",stderr)
+                        fputs("[giligili] composition fallback=\(error as? GiliGiliMediaFailure == .network ? "network" : "index")\n", stderr)
                         #endif
                     }
                 }
                 let audioCount = max(1, source.audio.count)
                 let videoURL = server.localURL(base: base, track: "video", index: selected / audioCount)
                 let videoAsset = AVURLAsset(url: videoURL)
-                self.assets = [videoAsset]
+                current.assets = [videoAsset]
                 let item: AVPlayerItem
                 if source.audio.isEmpty {
                     item = AVPlayerItem(asset: videoAsset)
                 } else {
                     let audioURL = server.localURL(base: base, track: "audio", index: selected % audioCount)
                     let audioAsset = AVURLAsset(url: audioURL)
-                    self.assets.append(audioAsset)
+                    current.assets.append(audioAsset)
                     async let pendingAudio = audioAsset.loadTracks(withMediaType: .audio)
                     guard let video = try await videoAsset.loadTracks(withMediaType: .video).first else {
                         throw GiliGiliMediaFailure.format
@@ -447,17 +698,23 @@ final class GiliGiliVideoSurface: UIView {
                     let videoRange = try await video.load(.timeRange)
                     let transform = try await video.load(.preferredTransform)
                     try Task.checkCancellation()
-                    guard self.generation == token, !self.disposed else { server.stop(); return }
-                    self.openingTrack = .audio
+                    guard self.currentPreparation(token: token) != nil else {
+                        server.stop()
+                        return
+                    }
+                    current.openingTrack = .audio
                     guard let audio = try await pendingAudio.first else { throw GiliGiliMediaFailure.format }
                     let audioRange = try await audio.load(.timeRange)
                     try Task.checkCancellation()
-                    guard self.generation == token, !self.disposed else { server.stop(); return }
-                    self.openingTrack = nil
+                    guard self.currentPreparation(token: token) != nil else {
+                        server.stop()
+                        return
+                    }
+                    current.openingTrack = nil
                     let origin = CMTimeMinimum(videoRange.start, audioRange.start)
                     let end = CMTimeMinimum(CMTimeRangeGetEnd(videoRange), CMTimeRangeGetEnd(audioRange))
                     let length = CMTimeSubtract(end, origin).seconds
-                    let mismatch = abs(videoRange.duration.seconds-audioRange.duration.seconds)
+                    let mismatch = abs(videoRange.duration.seconds - audioRange.duration.seconds)
                     guard length.isFinite, length > 0,
                           mismatch.isFinite, mismatch <= max(1, length * 0.01),
                           source.acceptsDuration(length),
@@ -473,35 +730,91 @@ final class GiliGiliVideoSurface: UIView {
                     item = AVPlayerItem(asset: composition.asset)
                 }
                 try Task.checkCancellation()
-                guard self.generation == token, !self.disposed else { server.stop(); return }
-                self.preparation = nil
-                self.install(item: item, token: token)
+                guard self.currentPreparation(token: token) != nil else {
+                    server.stop()
+                    return
+                }
+                self.installAVPlayer(from: current, item: item, indexedDuration: nil)
             } catch is CancellationError {
                 server.stop()
             } catch {
-                guard let self, self.generation == token, !self.disposed else { server.stop(); return }
-                self.preparation = nil
+                guard let self, self.currentPreparation(token: token) != nil else {
+                    server.stop()
+                    return
+                }
                 self.failed(category: error is GiliGiliMediaFailure ? "format" : "network")
             }
-        }
-        status()
+        })
+        emitStatus()
     }
 
-    private func install(item: AVPlayerItem, token: Int) {
+    private func handleStartupTimeout(token: Int) {
+        guard generation == token else { return }
+        switch state {
+        case .preparing(let prep):
+            guard prep.token == token else { return }
+            failed(category: "timeout")
+        case .active(.mpv(let session)):
+            guard session.token == token else { return }
+            #if GILIGILI_TESTS
+            fputs("[giligili] mpv startup timeout\n", stderr)
+            #endif
+            retryWithAVPlayer()
+        case .active(.avPlayer(let session)):
+            guard session.token == token else { return }
+            if session.player.currentItem?.status != .readyToPlay || (!session.firstFrame.isRendered && desiredPlaying) {
+                failed(category: "timeout")
+            }
+        case .idle, .retryBackoff, .failed, .disposed:
+            return
+        }
+    }
+
+    private func activateMpv(from prep: PreparationSession, mpv: MpvPlayback, source: GiliGiliVideoSource,
+                             base: URL, selected: Int) {
+        let token = prep.token
+        let watchdog = prep.watchdog
+        prep.watchdog = nil
+        prep.task = nil
+        let session = MpvSession(token: token, relay: prep.relay, mpv: mpv, openedAt: prep.openedAt, watchdog: watchdog)
+        state = .active(.mpv(session))
+        layer.insertSublayer(mpv.layer, above: videoLayer)
+        setNeedsLayout()
+        layoutIfNeeded()
+        overlay.attach(nil, mpv: mpv)
+        updateOverlay()
+        let started = mpv.start(source: source, server: prep.relay, base: base, candidate: selected,
+                                position: position, speed: speed, volume: muted ? 0 : volume) { [weak self] in
+            guard let self else { return }
+            self.receivePlayback(token: token)
+        }
+        guard started else { retryWithAVPlayer(); return }
+        applyPlayback()
+        emitStatus()
+    }
+
+    private func installAVPlayer(from prep: PreparationSession, item: AVPlayerItem, indexedDuration: Double?) {
         guard let source else { return }
+        let token = prep.token
+        let watchdog = prep.watchdog
+        prep.watchdog = nil
+        let assets = prep.assets
+        prep.assets.removeAll()
+        prep.task = nil
         if source.limit > 0 { item.forwardPlaybackEndTime = CMTime(value: source.limit, timescale: 1000) }
         item.preferredForwardBufferDuration = Double(source.buffer?["seconds"] ?? 8)
         let player = AVPlayer(playerItem: item)
         player.automaticallyWaitsToMinimizeStalling = true
         player.allowsExternalPlayback = false
-        self.player = player
-        pendingSeek = true
+        let session = AVPlayerSession(token: token, relay: prep.relay, player: player, assets: assets,
+                                      openedAt: prep.openedAt, indexedDuration: indexedDuration, watchdog: watchdog)
+        state = .active(.avPlayer(session))
         videoLayer.player = player
         overlay.attach(player)
         updateOverlay()
-        observations.append(item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+        session.observations.append(item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             Task { @MainActor in
-                guard let self, self.generation == token, !self.disposed else { return }
+                guard let self, let active = self.currentAVPlayer(token: token) else { return }
                 if item.status == .failed {
                     let category = GiliGiliVideoSurface.classifyPlaybackError(item.error)
                     #if GILIGILI_TESTS
@@ -514,63 +827,69 @@ final class GiliGiliVideoSurface: UIView {
                     return
                 }
                 if item.status == .readyToPlay {
-                    if source.live {
-                        self.pendingSeek = false
-                        self.applyPlayback()
-                    } else {
-                        self.duration = self.milliseconds(item.duration)
-                        if let expected = self.indexedDuration,
-                           self.duration > 0 && abs(expected * 1000 - Double(self.duration)) > 1000 {
-                            self.failed(category: "duration")
-                            return
+                    if case .awaitingReady = active.seek {
+                        if source.live {
+                            active.seek = .idle
+                            self.applyPlayback()
+                            self.latchAVPlayerFirstFrameIfReady()
+                        } else {
+                            self.duration = self.milliseconds(item.duration)
+                            if let expected = active.indexedDuration,
+                               self.duration > 0 && abs(expected * 1000 - Double(self.duration)) > 1000 {
+                                self.failed(category: "duration")
+                                return
+                            }
+                            self.seek(self.position)
                         }
-                        self.seek(self.position)
                     }
                 }
-                self.status()
+                self.emitStatus()
             }
         })
-        observations.append(item.observe(\.duration, options: [.new]) { [weak self] item, _ in
+        session.observations.append(item.observe(\.duration, options: [.new]) { [weak self] item, _ in
             let value = item.duration
             Task { @MainActor in
-                guard let self, self.generation == token, !self.disposed else { return }
+                guard let self, self.currentAVPlayer(token: token) != nil else { return }
                 let known = self.milliseconds(value)
-                if known > 0 { self.duration = known; self.status() }
+                if known > 0 { self.duration = known; self.emitStatus() }
             }
         })
-        observations.append(item.observe(\.presentationSize, options: [.new]) { [weak self] _, _ in
+        session.observations.append(item.observe(\.presentationSize, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in
-                guard let self, self.generation == token, !self.disposed else { return }
+                guard let self, self.currentAVPlayer(token: token) != nil else { return }
                 self.setNeedsLayout()
-                self.status()
+                self.latchAVPlayerFirstFrameIfReady()
+                self.emitStatus()
             }
         })
-        observations.append(player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+        session.observations.append(player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in
-                guard let self, self.generation == token, !self.disposed else { return }
+                guard let self, self.currentAVPlayer(token: token) != nil else { return }
                 self.updateProgress()
-                self.status()
+                self.latchAVPlayerFirstFrameIfReady()
+                self.emitStatus()
             }
         })
-        observations.append(videoLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
+        session.observations.append(videoLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
             let ready = layer.isReadyForDisplay
             Task { @MainActor in
-                guard let self, self.generation == token, !self.disposed, ready else { return }
+                guard let self, self.currentAVPlayer(token: token) != nil, ready else { return }
                 self.setNeedsLayout()
-                self.status()
+                self.latchAVPlayerFirstFrameIfReady()
+                self.emitStatus()
             }
         })
-        itemNotifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+        session.itemNotifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.generation == token, !self.disposed else { return }
-                self.ended = true
+                guard let self, let active = self.currentAVPlayer(token: token) else { return }
+                active.runState = .ended
                 self.desiredPlaying = false
                 self.updateAudio()
                 self.updateProgress()
-                self.status()
+                self.emitStatus()
             }
         })
-        itemNotifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] note in
+        session.itemNotifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] note in
             let rawError = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             let category = GiliGiliVideoSurface.classifyPlaybackError(rawError)
             #if GILIGILI_TESTS
@@ -582,42 +901,61 @@ final class GiliGiliVideoSurface: UIView {
             fputs("[giligili] play failed posix=\(error?.domain == NSPOSIXErrorDomain) code=\(error?.code ?? 0) underlying=\(cause?.code ?? 0) status=\(status ?? 0) category=\(category)\n", stderr)
             #endif
             Task { @MainActor in
-                guard let self, self.generation == token, !self.disposed else { return }
+                guard let self, self.currentAVPlayer(token: token) != nil else { return }
                 self.failed(category: category)
             }
         })
         applyPlayback()
-        status()
+        latchAVPlayerFirstFrameIfReady()
+        emitStatus()
     }
 
-    private func receivePlayback() {
-        guard let mpv, let source else { return }
+    private func latchAVPlayerFirstFrameIfReady() {
+        guard case .active(.avPlayer(let session)) = state,
+              case .pending = session.firstFrame,
+              !session.seek.isPending,
+              videoLayer.isReadyForDisplay else { return }
+        let size = session.player.currentItem?.presentationSize ?? .zero
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
+        let elapsed = max(0, Int64((ProcessInfo.processInfo.systemUptime - session.openedAt) * 1000))
+        session.firstFrame = .rendered(ms: elapsed)
+        if session.player.currentItem?.status == .readyToPlay {
+            session.watchdog?.cancel()
+            session.watchdog = nil
+        }
+    }
+
+    private func receivePlayback(token: Int) {
+        guard case .active(.mpv(let session)) = state,
+              session.token == token,
+              generation == token,
+              let source else { return }
+        let mpv = session.mpv
         if mpv.phase == "failed" || (!source.live && mpv.duration > 0 && !source.acceptsDuration(Double(mpv.duration) / 1000)) {
             retryWithAVPlayer()
             return
         }
-        if mpv.firstFrame && !firstFrame {
-            firstFrame = true
-            firstFrameMs = Int64((ProcessInfo.processInfo.systemUptime - openedAt) * 1000)
-            watchdog?.cancel()
-            watchdog = nil
+        if mpv.firstFrame, case .pending = session.firstFrame {
+            let elapsed = max(0, Int64((ProcessInfo.processInfo.systemUptime - session.openedAt) * 1000))
+            session.firstFrame = .rendered(ms: elapsed)
+            session.watchdog?.cancel()
+            session.watchdog = nil
         }
         if mpv.duration > 0 { duration = mpv.duration }
-        pendingSeek = mpv.seeking
         if mpv.phase == "ended" {
-            ended = true
+            session.runState = .ended
             desiredPlaying = false
             updateAudio()
         }
-        updateStallWatchdog(waiting: mpv.phase == "buffering" && firstFrame)
+        updateStallWatchdog(waiting: !session.runState.isEnded && mpv.phase == "buffering" && session.firstFrame.isRendered)
         if mpv.resized { setNeedsLayout() }
         overlay.clockChanged()
-        status()
+        emitStatus()
     }
 
     private func retryWithAVPlayer() {
-        useAVPlayer = true
-        releasePlayback()
+        retry.useAVPlayer = true
+        transition(to: .idle)
         open()
     }
 
@@ -626,26 +964,61 @@ final class GiliGiliVideoSurface: UIView {
         if let source, source.limit > 0 { target = min(target, source.limit) }
         if duration > 0 { target = min(target, duration) }
         position = target
-        ended = false
-        if let mpv {
-            pendingSeek = true
-            mpv.seek(target)
-            status()
+        switch state {
+        case .active(.mpv(let session)):
+            if case .ended = session.runState {
+                session.runState = .running(heldSpeed: nil, stallWatchdog: nil)
+            }
+            session.mpv.seek(target)
+            emitStatus()
+        case .active(.avPlayer(let session)):
+            if case .ended = session.runState {
+                session.runState = .running(heldSpeed: nil, stallWatchdog: nil)
+            }
+            switch session.seek {
+            case .awaitingReady:
+                if session.player.currentItem?.status == .readyToPlay {
+                    startAVSeek(session: session, target: target)
+                } else {
+                    emitStatus()
+                }
+            case .seeking, .idle:
+                startAVSeek(session: session, target: target)
+            }
+        case .idle, .preparing, .retryBackoff, .failed:
+            emitStatus()
+        case .disposed:
             return
         }
-        guard let player else { status(); return }
-        let token = generation
+    }
+
+    private func startAVSeek(session: AVPlayerSession, target: Int64) {
+        let token = session.token
         seekRevision += 1
         let revision = seekRevision
-        pendingSeek = true
-        player.seek(to: CMTime(value: target, timescale: 1000), toleranceBefore: .zero, toleranceAfter: CMTime(value: 50, timescale: 1000)) { [weak self] finished in
+        session.seek = .seeking(revision: revision, target: target)
+        session.player.seek(
+            to: CMTime(value: target, timescale: 1000),
+            toleranceBefore: .zero,
+            toleranceAfter: CMTime(value: 50, timescale: 1000)
+        ) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.generation == token, self.seekRevision == revision, !self.disposed, finished else { return }
-                self.pendingSeek = false
-                self.applyPlayback()
-                self.status()
+                guard let self else { return }
+                self.completeAVSeek(token: token, revision: revision)
             }
         }
+    }
+
+    private func completeAVSeek(token: Int, revision: Int) {
+        guard case .active(.avPlayer(let session)) = state,
+              session.token == token,
+              generation == token,
+              case .seeking(let activeRevision, _) = session.seek,
+              activeRevision == revision else { return }
+        session.seek = .idle
+        applyPlayback()
+        latchAVPlayerFirstFrameIfReady()
+        emitStatus()
     }
 
     private func setVolume(_ value: Any?) {
@@ -654,11 +1027,17 @@ final class GiliGiliVideoSurface: UIView {
         guard next != volume else { return }
         let edge = (volume == 0) != (next == 0)
         volume = next
-        if mpv != nil { applyPlayback(); status(); return }
-        guard let player else { return }
-        player.volume = source?.adjustedVolume(volume) ?? volume
-        player.isMuted = muted || volume == 0
-        if edge && !muted { applyPlayback(); status() }
+        switch state {
+        case .active(.mpv):
+            applyPlayback()
+            emitStatus()
+        case .active(.avPlayer(let session)):
+            session.player.volume = source?.adjustedVolume(volume) ?? volume
+            session.player.isMuted = muted || volume == 0
+            if edge && !muted { applyPlayback(); emitStatus() }
+        case .idle, .preparing, .retryBackoff, .failed, .disposed:
+            return
+        }
     }
 
     private nonisolated static func classifyPlaybackError(_ error: Error?) -> String {
@@ -668,163 +1047,287 @@ final class GiliGiliVideoSurface: UIView {
     }
 
     private func applyPlayback() {
-        if let mpv {
+        switch state {
+        case .active(.mpv(let session)):
             let ready = updateAudio()
-            mpv.apply(play: desiredPlaying && foreground && !ended && (ready || PlaybackAudio.shared.isActive(for: self)),
-                      speed: heldSpeed ?? speed, volume: muted ? 0 : volume)
+            let shouldPlay = desiredPlaying && foreground && !session.runState.isEnded
+                && (ready || PlaybackAudio.shared.isActive(for: self))
+            session.mpv.apply(
+                play: shouldPlay,
+                speed: session.runState.heldSpeed ?? speed,
+                volume: muted ? 0 : volume
+            )
             overlay.clockChanged()
+        case .active(.avPlayer(let session)):
+            session.player.volume = source?.adjustedVolume(volume) ?? volume
+            session.player.isMuted = muted || volume == 0
+            let ready = updateAudio()
+            let canPlay = desiredPlaying && foreground && !session.runState.isEnded && !session.seek.isPending
+            if ready && canPlay {
+                session.player.playImmediately(atRate: session.runState.heldSpeed ?? speed)
+            } else if !(canPlay && PlaybackAudio.shared.isActive(for: self)) {
+                session.player.pause()
+            }
+            updateProgress()
+        case .idle, .preparing, .retryBackoff, .failed, .disposed:
             return
         }
-        guard let player else { return }
-        player.volume = source?.adjustedVolume(volume) ?? volume
-        player.isMuted = muted || volume == 0
-        let ready = updateAudio()
-        if ready && desiredPlaying && foreground && !ended && !pendingSeek {
-            player.playImmediately(atRate: heldSpeed ?? speed)
-        } else if !(desiredPlaying && foreground && !ended && !pendingSeek && PlaybackAudio.shared.isActive(for: self)) {
-            player.pause()
+    }
+
+    private func isActive(token: Int) -> Bool {
+        guard generation == token else { return false }
+        switch state {
+        case .active(let engine): return engine.token == token
+        case .idle, .preparing, .retryBackoff, .failed, .disposed: return false
         }
-        updateProgress()
     }
 
     @discardableResult
     private func updateAudio() -> Bool {
         let audio = PlaybackAudio.shared
-        guard desiredPlaying, foreground, !ended, hasPlayer else {
+        let token: Int
+        switch state {
+        case .active(let engine) where !engine.isEnded:
+            token = engine.token
+        case .active, .idle, .preparing, .retryBackoff, .failed, .disposed:
             audio.deactivate(self)
             return false
         }
-        let token = generation
+        guard desiredPlaying, foreground else {
+            audio.deactivate(self)
+            return false
+        }
         return audio.activate(self, mixing: muted || volume == 0) { [weak self] ready in
-            guard let self, self.generation == token, !self.disposed else { return }
+            guard let self, self.isActive(token: token) else { return }
             if ready {
                 self.applyPlayback()
-                self.status()
+                self.emitStatus()
             } else {
-                self.releasePlayback()
                 self.reportFailure("audio_session", "无法启用音频输出，请检查声音设备后重试。")
             }
         }
     }
 
-    private func updateStallWatchdog(waiting: Bool) {
+    private func nextRunState(_ current: EngineRunState, token: Int, waiting: Bool) -> EngineRunState {
+        guard case .running(let heldSpeed, let existing) = current else { return current }
         if waiting && desiredPlaying && foreground {
-            if stallWatchdog == nil {
-                let token = generation
-                let before = currentPosition()
-                stallWatchdog = Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: 20_000_000_000)
-                    guard let self, !Task.isCancelled, self.generation == token, !self.disposed else { return }
-                    self.stallWatchdog = nil
-                    guard self.desiredPlaying, self.currentPosition() <= before + 250 else { return }
-                    if self.mpv?.phase == "buffering" { self.retryWithAVPlayer() }
-                    else if self.player?.timeControlStatus == .waitingToPlayAtSpecifiedRate { self.failed(category: "timeout") }
-                }
+            if existing != nil { return current }
+            let before = currentPosition()
+            let task = ManagedTask(Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                self.handleStallTimeout(token: token, before: before)
+            })
+            return .running(heldSpeed: heldSpeed, stallWatchdog: task)
+        }
+        return existing == nil ? current : .running(heldSpeed: heldSpeed, stallWatchdog: nil)
+    }
+
+    private func updateStallWatchdog(waiting: Bool) {
+        switch state {
+        case .active(.mpv(let session)):
+            session.runState = nextRunState(session.runState, token: session.token, waiting: waiting)
+        case .active(.avPlayer(let session)):
+            session.runState = nextRunState(session.runState, token: session.token, waiting: waiting)
+        case .idle, .preparing, .retryBackoff, .failed, .disposed:
+            return
+        }
+    }
+
+    private func handleStallTimeout(token: Int, before: Int64) {
+        guard generation == token else { return }
+        switch state {
+        case .active(.mpv(let session)):
+            guard session.token == token, case .running(let heldSpeed, _) = session.runState else { return }
+            session.runState = .running(heldSpeed: heldSpeed, stallWatchdog: nil)
+            guard desiredPlaying, currentPosition() <= before + 250 else { return }
+            if session.mpv.phase == "buffering" { retryWithAVPlayer() }
+        case .active(.avPlayer(let session)):
+            guard session.token == token, case .running(let heldSpeed, _) = session.runState else { return }
+            session.runState = .running(heldSpeed: heldSpeed, stallWatchdog: nil)
+            guard desiredPlaying, currentPosition() <= before + 250 else { return }
+            if session.player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                failed(category: "timeout")
             }
-        } else { stallWatchdog?.cancel(); stallWatchdog = nil }
+        case .idle, .preparing, .retryBackoff, .failed, .disposed:
+            return
+        }
     }
 
     private func updateProgress() {
-        guard let player else { return }
-        updateStallWatchdog(waiting: player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
-        if source?.live != true && player.timeControlStatus == .playing && foreground && progress == nil {
-            progress = player.addPeriodicTimeObserver(forInterval: CMTime(value: 500, timescale: 1000), queue: .main) { [weak self] _ in
+        guard case .active(.avPlayer(let session)) = state else { return }
+        let token = session.token
+        let waiting = !session.runState.isEnded && session.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        updateStallWatchdog(waiting: waiting)
+        if source?.live != true && !session.runState.isEnded && session.player.timeControlStatus == .playing && foreground && session.progress == nil {
+            session.progress = session.player.addPeriodicTimeObserver(forInterval: CMTime(value: 500, timescale: 1000), queue: .main) { [weak self] _ in
                 Task { @MainActor in
-                    guard let self, !self.disposed else { return }
+                    guard let self, let active = self.currentAVPlayer(token: token) else { return }
                     if let source = self.source, source.limit > 0, self.currentPosition() >= source.limit {
-                        self.ended = true
+                        active.runState = .ended
                         self.desiredPlaying = false
-                        self.player?.pause()
+                        active.player.pause()
                         self.updateAudio()
                         self.updateProgress()
                     }
-                    self.status()
+                    self.latchAVPlayerFirstFrameIfReady()
+                    self.emitStatus()
                 }
             }
-        } else if player.timeControlStatus != .playing || !foreground {
-            if let progress { player.removeTimeObserver(progress); self.progress = nil }
+        } else if session.runState.isEnded || session.player.timeControlStatus != .playing || !foreground {
+            if let progress = session.progress {
+                session.player.removeTimeObserver(progress)
+                session.progress = nil
+            }
         }
     }
 
     private func failed(category: String) {
         guard let source else { return }
         let play = desiredPlaying
-        let retryComposition = indexedDuration != nil && !firstFrame && !fallbackComposition
+        let failedTrack: MediaTrack?
+        let retryComposition: Bool
+        switch state {
+        case .preparing(let prep):
+            failedTrack = prep.openingTrack
+            retryComposition = false
+        case .active(.avPlayer(let session)):
+            failedTrack = nil
+            retryComposition = session.indexedDuration != nil && !session.firstFrame.isRendered && !retry.fallbackComposition
+        case .active(.mpv), .idle, .retryBackoff, .failed, .disposed:
+            failedTrack = nil
+            retryComposition = false
+        }
         #if GILIGILI_TESTS
-        fputs("[giligili] attempt=\(candidate) track=\(openingTrack?.rawValue ?? "combined") category=\(category)\n", stderr)
+        fputs("[giligili] attempt=\(retry.candidate) track=\(failedTrack?.rawValue ?? "combined") category=\(category)\n", stderr)
         #endif
-        releasePlayback()
-        errorCategory = category
         if category == "audio_output" {
             reportFailure(category, "音频输出设备暂不可用，请检查输出设备后重试。")
             return
         }
-        if retryComposition { fallbackComposition = true }
-        let alternative = retryComposition ? candidate : source.alternative(to:candidate, failed:openingTrack, excluding:attempted)
-        if foreground && window != nil && retries < 3, let next = alternative {
-            candidate = next
-            retries += 1
-            desiredPlaying = play
+        if retryComposition { retry.fallbackComposition = true }
+        let alternative = retryComposition
+            ? retry.candidate
+            : source.alternative(to: retry.candidate, failed: failedTrack, excluding: retry.attempted)
+        if foreground && window != nil && retry.retries < 3, let next = alternative {
+            teardownCurrentState()
+            generation += 1
             let token = generation
-            let delay = UInt64(250_000_000) << (retries - 1)
-            preparation = Task { @MainActor [weak self] in
+            retry.candidate = next
+            retry.retries += 1
+            desiredPlaying = play
+            let delay = UInt64(250_000_000) << (retry.retries - 1)
+            let task = ManagedTask(Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: delay)
-                guard let self, !Task.isCancelled, self.generation == token, !self.disposed else { return }
-                self.preparation = nil
-                self.open()
-            }
-            status()
+                guard let self, !Task.isCancelled else { return }
+                self.finishRetryBackoff(token: token)
+            })
+            state = .retryBackoff(RetryBackoffSession(token: token, category: category, task: task))
+            updateOverlay()
+            emitStatus()
         } else {
             reportFailure(category, category == "decoder" ? "设备不支持此编码，请切换画质。" : "播放失败，请重试或切换画质。")
         }
     }
 
+    private func finishRetryBackoff(token: Int) {
+        guard case .retryBackoff(let backoff) = state, backoff.token == token, generation == token else { return }
+        state = .idle
+        open()
+    }
+
     private func reportFailure(_ category: String, _ message: String) {
-        failure = message
-        errorCategory = category
         desiredPlaying = false
-        status()
+        transition(to: .failed(category: category, message: message))
+        emitStatus()
     }
 
-    private func releasePlayback() {
-        heldSpeed = nil
+    private func releasePlaybackPreservingFailure() {
+        switch state {
+        case .failed, .disposed:
+            return
+        case .idle, .preparing, .retryBackoff, .active:
+            transition(to: .idle)
+        }
+    }
+
+    private func transition(to next: PlaybackState) {
+        teardownCurrentState()
         generation += 1
-        preparation?.cancel()
-        preparation = nil
-        watchdog?.cancel()
-        watchdog = nil
-        stallWatchdog?.cancel()
-        stallWatchdog = nil
-        if let mpv {
-            position = currentPosition()
-            mpv.close()
-            self.mpv = nil
-        }
-        if let player {
-            if !pendingSeek { position = currentPosition() }
-            let known = milliseconds(player.currentItem?.duration ?? .zero)
-            if known > 0 { duration = known }
-        }
-        pendingSeek = false
-        if let progress, let player { player.removeTimeObserver(progress) }
-        progress = nil
-        observations.removeAll()
-        overlay.setActive(false)
-        overlay.attach(nil)
-        player?.pause()
-        player?.replaceCurrentItem(with: nil)
-        videoLayer.player = nil
-        player = nil
-        for asset in assets { asset.cancelLoading() }
-        assets.removeAll()
-        relay?.stop()
-        relay = nil
-        PlaybackAudio.shared.deactivate(self)
-        for observer in itemNotifications { NotificationCenter.default.removeObserver(observer) }
-        itemNotifications.removeAll()
+        state = next
+        updateOverlay()
     }
 
-    private func currentPosition() -> Int64 { pendingSeek ? position : mpv?.position ?? player.map { milliseconds($0.currentTime()) } ?? position }
+    private func teardownCurrentState() {
+        switch state {
+        case .idle, .failed, .disposed:
+            break
+        case .retryBackoff(let backoff):
+            backoff.task.cancel()
+        case .preparing(let prep):
+            prep.task?.cancel()
+            prep.task = nil
+            prep.watchdog?.cancel()
+            prep.watchdog = nil
+            for asset in prep.assets { asset.cancelLoading() }
+            prep.assets.removeAll()
+            prep.relay.stop()
+        case .active(.mpv(let session)):
+            position = currentPosition()
+            session.watchdog?.cancel()
+            session.watchdog = nil
+            session.runState = .ended
+            session.mpv.close()
+            overlay.setActive(false)
+            overlay.attach(nil)
+            session.relay.stop()
+            PlaybackAudio.shared.deactivate(self)
+        case .active(.avPlayer(let session)):
+            if !session.seek.isPending { position = currentPosition() }
+            let known = milliseconds(session.player.currentItem?.duration ?? .zero)
+            if known > 0 { duration = known }
+            session.watchdog?.cancel()
+            session.watchdog = nil
+            session.runState = .ended
+            if let progress = session.progress {
+                session.player.removeTimeObserver(progress)
+                session.progress = nil
+            }
+            session.observations.removeAll()
+            overlay.setActive(false)
+            overlay.attach(nil)
+            session.player.pause()
+            session.player.replaceCurrentItem(with: nil)
+            videoLayer.player = nil
+            for asset in session.assets { asset.cancelLoading() }
+            session.assets.removeAll()
+            session.relay.stop()
+            PlaybackAudio.shared.deactivate(self)
+            for observer in session.itemNotifications {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            session.itemNotifications.removeAll()
+        }
+    }
+
+    private func currentPosition() -> Int64 {
+        switch state {
+        case .active(.mpv(let session)):
+            return session.mpv.position
+        case .active(.avPlayer(let session)):
+            switch session.seek {
+            case .awaitingReady:
+                return position
+            case .seeking(_, let target):
+                return target
+            case .idle:
+                return milliseconds(session.player.currentTime())
+            }
+        case .idle, .preparing, .retryBackoff, .failed, .disposed:
+            return position
+        }
+    }
+
     private func milliseconds(_ time: CMTime) -> Int64 {
         let value = time.seconds * 1000
         return value.isFinite && value > 0 ? Int64(min(value, Double(Int64.max / 2))) : 0
@@ -862,32 +1365,132 @@ final class GiliGiliVideoSurface: UIView {
 
     private func statistics(_ request: NSNumber) {
         guard let source, foreground, window != nil else { return }
-        let item = player?.currentItem
         var data: [String: Any] = [
-            "request": request, "id": source.id, "candidate": candidate, "retries": retries
+            "request": request, "id": source.id, "candidate": retry.candidate, "retries": retry.retries
         ]
-        if firstFrame && firstFrameMs >= 0 { data["firstFrameMs"] = firstFrameMs }
-        let size = mpv?.size ?? item?.presentationSize ?? .zero
-        if size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 {
-            data["videoOutput"] = mpv == nil ? "playerLayer" : "metal"
-            data["width"] = Int(min(size.width, 65536))
-            data["height"] = Int(min(size.height, 65536))
-        }
-        let position = currentPosition()
-        if let end = bufferedThrough(item, position: position) { data["bufferMs"] = end - position }
-        if let dropped = droppedFrames(item) { data["droppedFrames"] = dropped }
-        if let mpv {
+        switch state {
+        case .active(.mpv(let session)):
+            if case .rendered(let ms) = session.firstFrame { data["firstFrameMs"] = ms }
+            let size = session.mpv.size
+            if size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 {
+                data["videoOutput"] = "metal"
+                data["width"] = Int(min(size.width, 65536))
+                data["height"] = Int(min(size.height, 65536))
+            }
             for field in ["decoder", "videoCodec", "audioCodec", "sourceFps", "primaries", "range", "channels",
                           "sampleRate", "videoBitrate", "audioBitrate", "bitDepth", "bufferMs", "droppedFrames"] {
-                data[field] = mpv.facts[field]
+                data[field] = session.mpv.facts[field]
             }
             data["engine"] = "mpv"
+        case .active(.avPlayer(let session)):
+            if case .rendered(let ms) = session.firstFrame { data["firstFrameMs"] = ms }
+            let item = session.player.currentItem
+            let size = item?.presentationSize ?? .zero
+            if size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 {
+                data["videoOutput"] = "playerLayer"
+                data["width"] = Int(min(size.width, 65536))
+                data["height"] = Int(min(size.height, 65536))
+            }
+            let current = currentPosition()
+            if let end = bufferedThrough(item, position: current) { data["bufferMs"] = end - current }
+            if let dropped = droppedFrames(item) { data["droppedFrames"] = dropped }
+        case .idle, .preparing, .retryBackoff, .failed, .disposed:
+            break
         }
         emitEvent("statistics", data)
     }
 
-    private func status() {
-        guard !disposed, let source else { return }
+    private func statusPayload(for source: GiliGiliVideoSource) -> [String: Any]? {
+        var data = emptyStatus(id: NSNumber(value: source.id))
+        let known = source.limit > 0 ? min(duration, source.limit) : duration
+        let current = currentPosition()
+        let size: CGSize
+        let firstFrame: FirstFrame
+        let released: Bool
+        let isPlaying: Bool
+        let errorCategory: String
+        switch state {
+        case .disposed:
+            return nil
+        case .idle:
+            data["phase"] = source.live && !desiredPlaying ? "paused" : "loading"
+            isPlaying = false
+            released = true
+            size = .zero
+            firstFrame = .pending
+            errorCategory = ""
+        case .preparing:
+            data["phase"] = "loading"
+            isPlaying = false
+            released = false
+            size = .zero
+            firstFrame = .pending
+            errorCategory = ""
+        case .retryBackoff(let backoff):
+            data["phase"] = "loading"
+            isPlaying = false
+            released = false
+            size = .zero
+            firstFrame = .pending
+            errorCategory = backoff.category
+        case .active(.mpv(let session)):
+            let mpv = session.mpv
+            let ended = session.runState.isEnded
+            isPlaying = !ended && mpv.playing
+            released = false
+            size = mpv.size
+            firstFrame = session.firstFrame
+            errorCategory = ""
+            data["engine"] = "mpv"
+            data["decoder"] = mpv.facts["decoder"]
+            data["droppedFrames"] = mpv.facts["droppedFrames"]
+            data["speed"] = Double(mpv.speed)
+            data["bufferedMs"] = (mpv.facts["bufferEnd"] as? NSNumber)?.int64Value ?? 0
+            data["phase"] = ended ? "ended" : !firstFrame.isRendered ? "loading" :
+                mpv.seeking || mpv.phase == "buffering" ? "buffering" : "ready"
+        case .active(.avPlayer(let session)):
+            let item = session.player.currentItem
+            let ended = session.runState.isEnded
+            isPlaying = !ended && session.player.timeControlStatus == .playing
+            released = false
+            size = item?.presentationSize ?? .zero
+            firstFrame = session.firstFrame
+            errorCategory = ""
+            if isPlaying { data["speed"] = Double(session.player.rate) }
+            data["bufferedMs"] = bufferedThrough(item, position: current) ?? 0
+            if let dropped = droppedFrames(item) { data["droppedFrames"] = dropped }
+            data["phase"] = ended ? "ended" :
+                item?.status == .readyToPlay ? (session.player.timeControlStatus == .waitingToPlayAtSpecifiedRate ? "buffering" : "ready") : "loading"
+        case .failed(let category, let message):
+            data["phase"] = "error"
+            data["error"] = message
+            isPlaying = false
+            released = true
+            size = .zero
+            firstFrame = .pending
+            errorCategory = category
+        }
+        data["requested"] = desiredPlaying
+        data["playing"] = isPlaying
+        data["muted"] = muted || volume == 0
+        data["positionMs"] = known > 0 ? min(known, current) : current
+        data["durationMs"] = known
+        data["width"] = size.width.isFinite && size.width > 0 ? Int(min(size.width, 65536)) : 0
+        data["height"] = size.height.isFinite && size.height > 0 ? Int(min(size.height, 65536)) : 0
+        data["firstFrame"] = firstFrame.isRendered
+        data["firstFrameMs"] = firstFrame.milliseconds
+        data["foreground"] = foreground
+        data["released"] = released
+        data["candidate"] = retry.candidate
+        data["retries"] = retry.retries
+        data["overlayAnimating"] = overlay.isAnimating
+        data["overlayLayers"] = overlay.visibleLayerCount
+        data["errorCategory"] = errorCategory
+        return data
+    }
+
+    private func emitStatus() {
+        guard let source, let data = statusPayload(for: source) else { return }
         #if GILIGILI_TESTS
         let animating = overlay.isAnimating
         if animating != loggedAnimating {
@@ -895,47 +1498,6 @@ final class GiliGiliVideoSurface: UIView {
             fputs("[giligili] overlay animating=\(animating) layers=\(overlay.visibleLayerCount)\n", stderr)
         }
         #endif
-        var data = emptyStatus(id: NSNumber(value: source.id))
-        let item = player?.currentItem
-        let playing = !ended && self.playing
-        data["phase"] = failure != nil ? "error" : ended ? "ended" :
-            item?.status == .readyToPlay ? (player?.timeControlStatus == .waitingToPlayAtSpecifiedRate ? "buffering" : "ready") : "loading"
-        if let mpv {
-            data["engine"] = "mpv"
-            data["decoder"] = mpv.facts["decoder"]
-            data["droppedFrames"] = mpv.facts["droppedFrames"]
-            data["speed"] = Double(mpv.speed)
-            data["phase"] = ended ? "ended" : !firstFrame ? "loading" :
-                mpv.seeking || mpv.phase == "buffering" ? "buffering" : "ready"
-        }
-        if source.live && failure == nil && !ended && !desiredPlaying && !hasPlayer { data["phase"] = "paused" }
-        data["requested"] = desiredPlaying
-        data["playing"] = playing
-        if playing, let player { data["speed"] = Double(player.rate) }
-        data["muted"] = muted || volume == 0
-        let known = source.limit > 0 ? min(duration, source.limit) : duration
-        let current = currentPosition()
-        data["positionMs"] = known > 0 ? min(known, current) : current
-        data["durationMs"] = known
-        data["bufferedMs"] = (mpv?.facts["bufferEnd"] as? NSNumber)?.int64Value ?? bufferedThrough(item, position: current) ?? 0
-        let size = mpv?.size ?? item?.presentationSize ?? .zero
-        if mpv == nil, !firstFrame, !pendingSeek, videoLayer.isReadyForDisplay, size.width > 0, size.height > 0 {
-            firstFrame = true
-            firstFrameMs = Int64((ProcessInfo.processInfo.systemUptime - openedAt) * 1000)
-        }
-        data["width"] = size.width.isFinite && size.width > 0 ? Int(min(size.width, 65536)) : 0
-        data["height"] = size.height.isFinite && size.height > 0 ? Int(min(size.height, 65536)) : 0
-        data["firstFrame"] = firstFrame
-        data["firstFrameMs"] = firstFrameMs
-        data["foreground"] = foreground
-        data["released"] = !hasPlayer && preparation == nil
-        data["candidate"] = candidate
-        data["retries"] = retries
-        data["overlayAnimating"] = overlay.isAnimating
-        data["overlayLayers"] = overlay.visibleLayerCount
-        data["errorCategory"] = errorCategory
-        if let dropped = droppedFrames(item) { data["droppedFrames"] = dropped }
-        if let failure { data["error"] = failure }
         emitEvent("status", data)
     }
 }

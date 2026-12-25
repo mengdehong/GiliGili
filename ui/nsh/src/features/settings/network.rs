@@ -77,7 +77,6 @@ impl Editor {
             return;
         }
         if setting == Setting::Proxy && index == 2 {
-            self.picker.set(None);
             return self.edit_text(setting);
         }
         let next = setting.apply(&self.shell.preferences.get_untracked(), index);

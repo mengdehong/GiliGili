@@ -88,7 +88,6 @@ impl Hit {
 
 #[derive(Clone, Copy)]
 pub(super) struct Search {
-    pub(super) open: Signal<bool>,
     query: Signal<String>,
     results: Signal<Vec<Hit>>,
     selected: Signal<Option<usize>>,
@@ -100,7 +99,6 @@ pub(super) struct Search {
 impl Search {
     pub(super) fn new() -> Self {
         Self {
-            open: signal(false),
             query: signal(String::new()),
             results: signal(vec![]),
             selected: signal(None),
@@ -108,6 +106,11 @@ impl Search {
             list: element_ref(),
             reveal: Task::new(),
         }
+    }
+
+    pub(super) fn reset(self) {
+        self.field.blur();
+        dismiss_keyboard();
     }
 }
 
@@ -168,14 +171,15 @@ impl Editor {
             return;
         }
         self.focus.set(FocusArea::Search);
-        self.search.open.set(true);
+        self.open_overlay(Overlay::Search);
         self.find("");
     }
 
     pub(super) fn close_search(self) {
-        self.search.field.blur();
-        dismiss_keyboard();
-        self.search.open.set(false);
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.close_overlay();
         self.focus.set(FocusArea::Search);
     }
 

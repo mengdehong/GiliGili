@@ -94,6 +94,102 @@ impl Tool {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QualityState {
+    Committed(live::Quality),
+    Downgrading {
+        committed: live::Quality,
+        target: live::Quality,
+        session: i64,
+        previous_quality: u32,
+    },
+}
+
+impl QualityState {
+    fn new(policy: live::Quality) -> Self {
+        Self::Committed(policy)
+    }
+
+    fn committed(self) -> live::Quality {
+        match self {
+            Self::Committed(policy)
+            | Self::Downgrading {
+                committed: policy, ..
+            } => policy,
+        }
+    }
+
+    fn pending_target(self) -> Option<live::Quality> {
+        match self {
+            Self::Committed(_) => None,
+            Self::Downgrading { target, .. } => Some(target),
+        }
+    }
+
+    fn set(&mut self, policy: live::Quality) {
+        *self = Self::Committed(policy);
+    }
+
+    fn cancel_downgrade(&mut self) {
+        *self = Self::Committed(self.committed());
+    }
+
+    fn grace(&mut self, now: Instant) -> Option<Duration> {
+        match self {
+            Self::Committed(policy) => policy.grace(now),
+            Self::Downgrading { .. } => None,
+        }
+    }
+
+    fn begin_downgrade(&mut self, session: i64, stream: &Playback) -> Option<live::Quality> {
+        let Self::Committed(committed) = *self else {
+            return None;
+        };
+        let target = committed.lower(stream)?;
+        *self = Self::Downgrading {
+            committed,
+            target,
+            session,
+            previous_quality: stream.quality(),
+        };
+        self.pending_target()
+    }
+
+    fn finish_downgrade<T>(
+        &mut self,
+        session: i64,
+        allow_commit: bool,
+        candidate: Option<(T, live::Quality, u32)>,
+    ) -> Option<T> {
+        let Self::Downgrading {
+            committed,
+            session: pending_session,
+            previous_quality,
+            ..
+        } = *self
+        else {
+            return None;
+        };
+        if pending_session != session {
+            return None;
+        }
+        if !allow_commit {
+            *self = Self::Committed(committed);
+            return None;
+        }
+        let Some((resolved, next_policy, next_quality)) = candidate else {
+            *self = Self::Committed(committed);
+            return None;
+        };
+        if next_quality >= previous_quality {
+            *self = Self::Committed(committed);
+            return None;
+        }
+        *self = Self::Committed(next_policy);
+        Some(resolved)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Room {
     shell: Shell,
@@ -103,7 +199,7 @@ struct Room {
     original: NonZeroU64,
     request: Task,
     stall: Task,
-    policy: Stored<live::Quality>,
+    policy: Stored<QualityState>,
     error: Signal<Option<String>>,
     loading: Signal<bool>,
     playback: Stored<Option<Playback>>,
@@ -164,13 +260,13 @@ pub(super) fn page(
         original: room,
         request: Task::new(),
         stall: Task::new(),
-        policy: stored(
+        policy: stored(QualityState::new(
             saved
                 .live_quality
                 .code()
                 .map(live::Quality::fixed)
                 .unwrap_or_default(),
-        ),
+        )),
         error: signal(None),
         loading: signal(true),
         playback: stored(None),
@@ -340,6 +436,7 @@ impl Room {
             self.pause_on_open.replace(true);
         } else {
             self.request.cancel();
+            self.policy.with(QualityState::cancel_downgrade);
             self.video.command("pause", Value::Null);
         }
         self.notify("定时结束，已暂停".into());
@@ -366,7 +463,8 @@ impl Room {
         self.more_open.set(false);
         self.levels.clear();
         self.stall.cancel();
-        let policy = self.policy.get();
+        self.policy.with(QualityState::cancel_downgrade);
+        let policy = self.policy.with(|state| state.committed());
         self.hide.cancel();
         self.clear_hint.cancel();
         self.hint.set(String::new());
@@ -423,7 +521,7 @@ impl Room {
                             self.chat.room.set(Some(info.id));
                         }
                         let actual = catalog.label();
-                        self.policy.replace(data.policy);
+                        self.policy.with(|state| state.set(data.policy));
                         if data.policy.requested() != policy.requested() {
                             self.notify(format!("已选择设备支持的画质 · {actual}"));
                         } else if policy
@@ -462,14 +560,12 @@ impl Room {
         {
             return;
         }
-        let policy = self.policy.get();
-        let Some((next, previous)) = self.playback.with(|catalog| {
+        let Some(next) = self.playback.with(|catalog| {
             let stream = catalog.as_ref()?;
-            Some((policy.lower(stream)?, stream.quality()))
+            self.policy.with(|state| state.begin_downgrade(id, stream))
         }) else {
             return;
         };
-        self.policy.replace(next);
         let room = self.room.get_untracked();
         let codecs = shell
             .preferences
@@ -480,28 +576,26 @@ impl Room {
             Priority::Playback,
             move |app| live::room(app, room, next, &codecs, flv),
             move |result| {
-                if self.menu.get_untracked()
-                    || shell.in_pip.get_untracked()
-                    || !self.status.with_untracked(|s| s.id == id && s.requested)
-                {
-                    self.policy.replace(policy);
-                    return;
-                }
-                let Ok(live::Room {
-                    playback: Some(stream),
-                    policy,
-                    ..
-                }) = result
+                let allow_commit = !self.menu.get_untracked()
+                    && !self.more_open.get_untracked()
+                    && !shell.in_pip.get_untracked()
+                    && self.status.with_untracked(|s| s.id == id && s.requested);
+                let candidate = result.ok().and_then(
+                    |live::Room {
+                         playback, policy, ..
+                     }| {
+                        let stream = playback?;
+                        let format = stream.preferred(shell.flv)?;
+                        let quality = stream.quality();
+                        Some(((stream, format), policy, quality))
+                    },
+                );
+                let Some((stream, format)) = self
+                    .policy
+                    .with(|state| state.finish_downgrade(id, allow_commit, candidate))
                 else {
                     return;
                 };
-                let Some(format) = stream.preferred(shell.flv) else {
-                    return;
-                };
-                if stream.quality() >= previous {
-                    return;
-                }
-                self.policy.replace(policy);
                 let actual = stream.label();
                 self.notify(format!("直播频繁缓冲，已切至{actual}"));
                 self.quality.set(actual);
@@ -514,6 +608,7 @@ impl Room {
 
     fn start(self, format: Transport, line: usize, play: bool) {
         self.stall.cancel();
+        self.policy.with(QualityState::cancel_downgrade);
         let source = self
             .playback
             .with(|catalog| catalog.as_ref()?.source(format).ok()?.prefer_line(line));
@@ -615,9 +710,12 @@ impl Room {
             if next.error_category == "decoder"
                 && !self.shell.in_pip.get_untracked()
                 && !self.menu.get_untracked()
-                && let Some(lower) = self.playback.with(|p| self.policy.get().lower(p.as_ref()?))
+                && let Some(lower) = self.playback.with(|p| {
+                    self.policy
+                        .with(|state| state.committed().lower(p.as_ref()?))
+                })
             {
-                self.policy.replace(lower);
+                self.policy.with(|state| state.set(lower));
                 self.load(true);
                 self.notify("无法解码，正在尝试较低画质".into());
                 return;
@@ -732,20 +830,17 @@ impl Room {
         let mut rows = vec![];
         self.playback.with(|catalog| {
             if let Some(catalog) = catalog {
+                let committed = self.policy.with(|state| state.committed());
                 for (id, label) in catalog.qualities() {
                     settings.push(Setting::Quality(*id));
                     rows.push((
                         label.clone(),
                         "画质".into(),
-                        !self.policy.get().automatic() && *id == catalog.quality(),
+                        !committed.automatic() && *id == catalog.quality(),
                     ));
                 }
                 settings.push(Setting::Automatic);
-                rows.push((
-                    "自动".into(),
-                    "画质与兼容性".into(),
-                    self.policy.get().automatic(),
-                ));
+                rows.push(("自动".into(), "画质与兼容性".into(), committed.automatic()));
                 for format in catalog.transports() {
                     if format == Transport::Flv && !self.shell.flv {
                         continue;
@@ -921,18 +1016,19 @@ impl Room {
                 self.reveal();
             }
             Setting::Automatic => {
-                self.policy.replace(live::Quality::default());
+                self.policy
+                    .with(|state| state.set(live::Quality::default()));
                 self.active.set(None);
                 self.load(play);
             }
             Setting::Quality(q) => {
-                self.policy.replace(live::Quality::fixed(q));
+                self.policy.with(|state| state.set(live::Quality::fixed(q)));
                 self.load(play);
             }
             Setting::Format(format, line) => {
                 self.request.cancel();
                 if let Some(q) = self.playback.with(|p| p.as_ref().map(Playback::quality)) {
-                    self.policy.replace(live::Quality::fixed(q));
+                    self.policy.with(|state| state.set(live::Quality::fixed(q)));
                 }
                 self.alternate.replace(true);
                 self.start(format, line, play);
@@ -1017,6 +1113,7 @@ impl Room {
     /// Explicitly stop the native decoder, clear `source` to `Null`, and cancel tasks on exit.
     fn leave(self) {
         self.request.cancel();
+        self.policy.with(QualityState::cancel_downgrade);
         self.stall.cancel();
         self.hide.cancel();
         self.clear_hint.cancel();
@@ -1842,5 +1939,115 @@ mod tests {
             ..Status::default()
         };
         assert!(!decoder_err.is_audio_output_error());
+    }
+
+    fn sample_playback(quality: u32) -> Playback {
+        use app_core::streams::{Codec, LiveStream};
+        use media_core::source::{Media, MediaCandidate};
+
+        Playback::from_stream(
+            LiveStream::new(
+                quality,
+                vec![
+                    (10000, "原画".into()),
+                    (250, "超清".into()),
+                    (80, "流畅".into()),
+                ],
+                Media {
+                    audio_key: None,
+                    volume: None,
+                    candidates: vec![MediaCandidate {
+                        url: "https://a.invalid/main.m3u8".into(),
+                        audio: None,
+                    }],
+                    referer: "https://live.bilibili.com/42".into(),
+                },
+            ),
+            &[Codec::Avc],
+        )
+    }
+
+    #[test]
+    fn live_quality_downgrade_keeps_committed_policy_until_lower_stream_succeeds() {
+        let stream_10k = sample_playback(10000);
+        let initial = live::Quality::default();
+        let mut state = QualityState::new(initial);
+
+        let target = state.begin_downgrade(7, &stream_10k).unwrap();
+        assert_eq!(target.requested(), Some(250));
+        assert_eq!(state.committed(), initial);
+        assert_eq!(state.pending_target(), Some(target));
+        assert_eq!(state.grace(Instant::now()), None);
+        assert_eq!(state.begin_downgrade(7, &stream_10k), None);
+
+        assert!(state.finish_downgrade::<()>(7, true, None).is_none());
+        assert_eq!(state.committed(), initial);
+        assert_eq!(state.pending_target(), None);
+        assert!(state.grace(Instant::now()).is_some());
+
+        let retried = state.begin_downgrade(7, &stream_10k).unwrap();
+        assert_eq!(retried.requested(), Some(250));
+    }
+
+    #[test]
+    fn live_quality_downgrade_rolls_back_on_non_lower_quality_and_disallowed_commit() {
+        let stream_10k = sample_playback(10000);
+        let initial = live::Quality::default();
+        let mut state = QualityState::new(initial);
+
+        let target = state.begin_downgrade(11, &stream_10k).unwrap();
+        assert!(
+            state
+                .finish_downgrade(11, true, Some(((), target, 10000)))
+                .is_none()
+        );
+        assert_eq!(state.committed(), initial);
+        assert_eq!(state.pending_target(), None);
+
+        let target = state.begin_downgrade(11, &stream_10k).unwrap();
+        assert_eq!(target.requested(), Some(250));
+        assert!(
+            state
+                .finish_downgrade(11, false, Some(((), target, 250)))
+                .is_none()
+        );
+        assert_eq!(state.committed(), initial);
+
+        let target = state.begin_downgrade(11, &stream_10k).unwrap();
+        assert_eq!(target.requested(), Some(250));
+        assert_eq!(
+            state.finish_downgrade(11, true, Some((Transport::Hls, target, 250))),
+            Some(Transport::Hls)
+        );
+        assert_eq!(state.committed(), target);
+        assert_eq!(state.pending_target(), None);
+
+        let stream_250 = sample_playback(250);
+        let second = state.begin_downgrade(12, &stream_250).unwrap();
+        assert_eq!(second.requested(), Some(80));
+    }
+
+    #[test]
+    fn live_quality_downgrade_ignores_stale_session_and_manual_override() {
+        let stream_10k = sample_playback(10000);
+        let initial = live::Quality::default();
+        let mut state = QualityState::new(initial);
+
+        let target = state.begin_downgrade(20, &stream_10k).unwrap();
+        assert!(
+            state
+                .finish_downgrade(19, true, Some(((), target, 250)))
+                .is_none()
+        );
+        assert_eq!(state.pending_target(), Some(target));
+
+        let manual = live::Quality::fixed(400);
+        state.set(manual);
+        assert!(
+            state
+                .finish_downgrade(20, true, Some(((), target, 250)))
+                .is_none()
+        );
+        assert_eq!(state.committed(), manual);
     }
 }
