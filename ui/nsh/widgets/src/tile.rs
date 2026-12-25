@@ -173,32 +173,50 @@ pub struct FinishedStyle {
 }
 
 impl FinishedStyle {
+    pub fn labels(
+        title: impl IntoReactive<SharedString>,
+        metadata: impl IntoReactive<SharedString>,
+        [title_size, metadata_size]: [f32; 2],
+        [title_line, metadata_line]: [f32; 2],
+    ) -> (Text, Text) {
+        let title = tile_title(
+            text(title),
+            move || TitleMetrics {
+                size: title_size,
+                line_height: title_line,
+                single_line: false,
+            },
+            FontWeight::NORMAL,
+            rgb(0xffffff),
+        );
+        let metadata = text(metadata)
+            .number_of_lines(1)
+            .text_size(px(metadata_size))
+            .text_color(rgb(0xffffff).opacity(0.66))
+            .h(px(metadata_line))
+            .line_height(px(metadata_line));
+        (title, metadata)
+    }
+
     pub fn tile(
         self,
         cover: impl IntoElement,
         title: impl IntoReactive<SharedString>,
         metadata: impl IntoReactive<SharedString>,
     ) -> View {
+        let (title, metadata) = Self::labels(
+            title,
+            metadata,
+            [12.25, 10.5],
+            [self.title_line, self.metadata_line],
+        );
         video_tile().child(cover).child(
-            tile_caption(
-                title,
-                move || TitleMetrics {
-                    size: 12.25,
-                    line_height: self.title_line,
-                    single_line: false,
-                },
-                FontWeight::NORMAL,
-                rgb(0xffffff),
-                text(metadata)
-                    .number_of_lines(1)
-                    .text_size(px(10.5))
-                    .text_color(rgb(0xffffff).opacity(0.66))
-                    .h(px(self.metadata_line))
-                    .line_height(px(self.metadata_line))
-                    .mr(px(20.)),
-            )
-            .px(px(7.))
-            .py(px(3.5)),
+            view()
+                .w_full()
+                .child(title)
+                .child(metadata.mr(px(20.)))
+                .px(px(7.))
+                .py(px(3.5)),
         )
     }
 }

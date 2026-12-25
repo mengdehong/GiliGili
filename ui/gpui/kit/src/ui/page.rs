@@ -444,7 +444,7 @@ pub enum MediaLayout {
     Grid,
 }
 
-const GRID_TITLE_LINE: f32 = 22.;
+pub(crate) const GRID_TITLE_LINE: f32 = 22.;
 
 impl MediaLayout {
     pub fn switch<V: 'static>(

@@ -380,6 +380,7 @@ impl MainView {
             );
             let card = if compact {
                 let metrics = ui::MediaRow::new(width / scale, scale);
+                let (title, subtitle) = slot.row_labels(title, &subtitle, palette, MediaLayout::List);
                 div()
                     .id(("offline", index))
                     .w(px(width))
@@ -404,7 +405,7 @@ impl MainView {
                                     .text_sm()
                                     .font_weight(palette.title_weight())
                                     .line_clamp(2)
-                                    .child(title.to_owned()),
+                                    .child(title),
                             )
                             .child(ui::caption(palette).text_xs().truncate().child(subtitle)),
                     )

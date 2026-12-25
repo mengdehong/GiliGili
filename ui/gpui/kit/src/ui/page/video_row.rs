@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, Div, ElementId, IntoElement, SharedString, Stateful, Window,
+    AnyElement, App, Div, ElementId, IntoElement, SharedString, Stateful, Window,
     component::{Disableable, checkbox::Checkbox},
     div,
     prelude::*,
@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use super::{MediaLayout, ROW, RowActions, interactive_row_with_hover};
 use crate::gallery::CardMenu;
-use crate::ui::{MediaRow, Palette, browse::CONTROL_HEIGHT, tabular_numbers};
+use crate::ui::{MediaRow, Palette, browse::CONTROL_HEIGHT, grid::TileTitle, tabular_numbers};
 
 type SelectionHandler = dyn Fn(&bool, &mut Window, &mut App);
 
@@ -55,8 +55,12 @@ struct VideoCaption {
     region: bool,
     layout: MediaLayout,
     palette: Palette,
+    #[cfg(feature = "playback-test")]
     title: String,
+    #[cfg(feature = "playback-test")]
     subtitle: String,
+    title_label: AnyElement,
+    subtitle_label: Option<AnyElement>,
     natural_title: bool,
     more: Option<Stateful<Div>>,
 }
@@ -64,12 +68,12 @@ struct VideoCaption {
 impl gpui_kit::RenderOnce for VideoCaption {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let menu = self.more.is_some();
-        let empty = self.subtitle.is_empty();
+        let empty = self.subtitle_label.is_none();
         #[cfg(feature = "playback-test")]
         let target = crate::gallery::probe::RowTarget {
             id: self.id,
-            title: self.title.clone(),
-            subtitle: self.subtitle.clone(),
+            title: self.title,
+            subtitle: self.subtitle,
             layout: self.layout,
             menu,
         };
@@ -80,10 +84,10 @@ impl gpui_kit::RenderOnce for VideoCaption {
         let title = div()
             .text_sm()
             .font_weight(self.palette.title_weight())
-            .child(self.title);
+            .child(self.title_label);
         let subtitle = VideoRow::caption(self.palette, self.layout)
             .text_xs()
-            .child(self.subtitle);
+            .children(self.subtitle_label);
         let text = div()
             .min_w_0()
             .flex_1()
@@ -177,6 +181,17 @@ impl VideoRow {
     }
 
     pub fn content(&self, title: &str, subtitle: &str, cover: Option<Div>) -> Stateful<Div> {
+        self.content_in_region(&TileTitle::default(), title, subtitle, cover)
+    }
+
+    pub fn content_in_region(
+        &self,
+        slot: &TileTitle,
+        title: &str,
+        subtitle: &str,
+        cover: Option<Div>,
+    ) -> Stateful<Div> {
+        let (title_label, subtitle_label) = slot.row_labels(title, subtitle, self.palette, self.layout);
         let content = div().id("video-row-content").flex().flex_1().min_w_0();
         let content = match self.layout {
             MediaLayout::List => content.items_center().gap_3(),
@@ -203,8 +218,12 @@ impl VideoRow {
                 region: self.region,
                 layout: self.layout,
                 palette: self.palette,
+                #[cfg(feature = "playback-test")]
                 title: title.to_owned(),
+                #[cfg(feature = "playback-test")]
                 subtitle: subtitle.to_owned(),
+                title_label,
+                subtitle_label: (!subtitle.is_empty()).then_some(subtitle_label),
                 natural_title: self.natural_title,
                 more: self.menu.as_ref().map(CardMenu::more),
             })

@@ -223,7 +223,7 @@ impl CardGrid {
 
     pub fn region_items<
         V: 'static,
-        F: Fn(&mut V, usize, &gpui_kit::Context<V>) -> Option<AnyElement> + 'static,
+        F: Fn(&mut V, usize, &mut TileTitle, &gpui_kit::Context<V>) -> Option<AnyElement> + 'static,
     >(
         self,
         region: Region,
@@ -239,9 +239,13 @@ impl CardGrid {
             }
             owner
                 .update(cx, |view, cx| {
-                    rows.render_cards(region.clone(), Some(rows.bounds.size.width), |index, _| {
-                        item(view, index, cx).unwrap_or_else(|| div().into_any_element())
-                    })
+                    rows.render_content(
+                        region.clone(),
+                        Some(rows.bounds.size.width),
+                        |index, _, slot| {
+                            item(view, index, slot, cx).unwrap_or_else(|| div().into_any_element())
+                        },
+                    )
                 })
                 .unwrap_or_default()
         })
@@ -329,7 +333,12 @@ impl Mounted {
 impl RenderOnce for Host {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let text = window.text_style();
-        let Labels { captions, slots } = self.titles;
+        let Labels { mut captions, slots } = self.titles;
+        if matches!(self.layout, Layout::Rail { .. }) {
+            for caption in captions.values_mut() {
+                caption.snap_lines(window);
+            }
+        }
         let scene = Scene {
             horizontal: matches!(self.layout, Layout::Rail { .. }),
             measure_width: match self.layout {

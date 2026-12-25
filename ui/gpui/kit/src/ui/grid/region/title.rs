@@ -1,6 +1,13 @@
 use nsh_platform_gpui::ContentSlot;
 
 use super::*;
+use crate::ui::page::{MediaLayout, GRID_TITLE_LINE};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum PairLayout {
+    Rail,
+    Row(MediaLayout),
+}
 
 #[derive(Clone, PartialEq)]
 pub(super) enum Caption {
@@ -13,7 +20,13 @@ pub(super) enum Caption {
         line: f32,
         single: bool,
     },
-    Rail {
+    Finished {
+        title: String,
+        metadata: String,
+        lines: [f32; 2],
+    },
+    Pair {
+        layout: PairLayout,
         title: String,
         subtitle: String,
         weight: u16,
@@ -27,6 +40,7 @@ pub(super) struct RailMetrics {
     lines: [f32; 2],
     weight: u16,
     menu: f32,
+    grid_line: f32,
 }
 
 impl RailMetrics {
@@ -41,6 +55,7 @@ impl RailMetrics {
             lines,
             weight: text.font_weight.0 as u16,
             menu: crate::ui::rem(22.).to_pixels(rem).into(),
+            grid_line: window.pixel_snap(crate::ui::rem(GRID_TITLE_LINE).to_pixels(rem)).into(),
         }
     }
 }
@@ -54,6 +69,16 @@ fn name(index: usize, secondary: bool) -> String {
 }
 
 impl Caption {
+    pub(super) fn snap_lines(&mut self, window: &Window) {
+        if let Self::Finished { lines, .. } = self {
+            *lines = lines.map(|height| {
+                window
+                    .pixel_snap(crate::ui::rem(height).to_pixels(window.rem_size()))
+                    .into()
+            });
+        }
+    }
+
     pub(super) fn content(&self, index: usize) -> nsh_core::element::View {
         use nsh_core::prelude::*;
         let frame = || {
@@ -100,16 +125,32 @@ impl Caption {
                     rgb(0),
                 ))
             }
-            Self::Rail { title, subtitle, weight, wallpaper } => {
+            Self::Finished { title, metadata, lines } => {
+                let metrics = engine_context::<RailMetrics>().unwrap_or_default();
+                let (title, metadata) = ui_nsh_widgets::FinishedStyle::labels(
+                    title.clone(),
+                    metadata.clone(),
+                    metrics.sizes,
+                    *lines,
+                );
+                let secondary = frame().native_id(&name(index, true));
+                frame().child(primary.child(title)).child(secondary.child(metadata))
+            }
+            Self::Pair { title, subtitle, weight, wallpaper, layout } => {
                 let metrics = engine_context::<RailMetrics>().unwrap_or_default();
                 let style = ui_nsh_widgets::RailStyle {
                     title_size: metrics.sizes[0],
-                    title_lines: 1,
+                    title_lines: if *layout == PairLayout::Rail { 1 } else { 2 },
                     title_weight: Some(*weight),
                     subtitle_size: metrics.sizes[1],
                     gap: 0.,
                 };
-                let title = style.title(title.clone(), rgb(0)).line_height(px(metrics.lines[0]));
+                let line = if *layout == PairLayout::Row(MediaLayout::Grid) {
+                    metrics.grid_line
+                } else {
+                    metrics.lines[0]
+                };
+                let title = style.title(title.clone(), rgb(0)).line_height(px(line));
                 let subtitle = style
                     .subtitle(subtitle.clone(), rgb(0))
                     .font_weight(if *wallpaper {
@@ -118,12 +159,13 @@ impl Caption {
                         FontWeight(metrics.weight)
                     })
                     .line_height(px(metrics.lines[1]));
-                frame().child(primary.child(title)).child(
-                    frame()
-                        .native_id(&name(index, true))
-                        .pr(px(metrics.menu))
-                        .child(subtitle),
-                )
+                let secondary = frame().native_id(&name(index, true));
+                let secondary = if *layout == PairLayout::Rail {
+                    secondary.pr(px(metrics.menu))
+                } else {
+                    secondary
+                };
+                frame().child(primary.child(title)).child(secondary.child(subtitle))
             }
         }
     }
@@ -182,33 +224,103 @@ impl TileTitle {
         subtitle: String,
         palette: Palette,
     ) -> (AnyElement, AnyElement) {
+        self.pair(title, subtitle, PairLayout::Rail, palette)
+    }
+
+    pub fn row_labels(
+        &self,
+        title: &str,
+        subtitle: &str,
+        palette: Palette,
+        layout: MediaLayout,
+    ) -> (AnyElement, AnyElement) {
+        self.pair(title.to_owned(), subtitle.to_owned(), PairLayout::Row(layout), palette)
+    }
+
+    pub fn finished_labels(
+        &self,
+        title: &str,
+        metadata: String,
+        lines: [f32; 2],
+    ) -> (AnyElement, AnyElement) {
+        let Some(labels) = &self.labels else {
+            return (title.to_owned().into_any_element(), metadata.into_any_element());
+        };
+        let mut labels = labels.borrow_mut();
+        let empty = metadata.is_empty();
+        labels
+            .captions
+            .insert(self.index, Caption::Finished { title: title.to_owned(), metadata, lines });
+        labels.measured_pair(self.index, empty)
+    }
+
+    fn pair(
+        &self,
+        title: String,
+        subtitle: String,
+        layout: PairLayout,
+        palette: Palette,
+    ) -> (AnyElement, AnyElement) {
         let Some(labels) = &self.labels else {
             return (title.into_any_element(), subtitle.into_any_element());
         };
         let mut labels = labels.borrow_mut();
+        let empty = subtitle.is_empty();
         labels.captions.insert(
             self.index,
-            Caption::Rail {
+            Caption::Pair {
                 title,
                 subtitle,
+                layout,
                 weight: palette.title_weight().0 as u16,
                 wallpaper: palette.has_wallpaper(),
             },
         );
-        (labels.slot(self.index, false, true), labels.slot(self.index, true, true))
+        if layout == PairLayout::Rail {
+            return (labels.slot(self.index, false, true), labels.slot(self.index, true, true));
+        }
+        labels.measured_pair(self.index, empty)
     }
 }
 
 impl Labels {
+    fn measured_pair(&mut self, index: usize, empty: bool) -> (AnyElement, AnyElement) {
+        let primary = self.measured(index, false);
+        let secondary = if empty {
+            div().into_any_element()
+        } else {
+            self.measured(index, true)
+        };
+        (primary, secondary)
+    }
+
+    fn measured(&mut self, index: usize, secondary: bool) -> AnyElement {
+        let slot = ContentSlot::new(name(index, secondary));
+        self.slots.push(slot.clone());
+        slot.label(move |_painted, _window, _cx| {
+            #[cfg(feature = "playback-test")]
+            crate::gallery::probe::paint_title(_window, _cx, (!secondary).then_some(index), _painted);
+        })
+        .into_any_element()
+    }
+
     fn slot(&mut self, index: usize, secondary: bool, single: bool) -> AnyElement {
         let slot = ContentSlot::new(name(index, secondary));
         self.slots.push(slot.clone());
-        Label { slot, single }.into_any_element()
+        Label {
+            slot,
+            single,
+            #[cfg(feature = "playback-test")]
+            index: (!secondary).then_some(index),
+        }
+        .into_any_element()
     }
 }
 
 #[derive(IntoElement)]
 struct Label {
+    #[cfg(feature = "playback-test")]
+    index: Option<usize>,
     slot: ContentSlot,
     single: bool,
 }
@@ -221,7 +333,7 @@ impl RenderOnce for Label {
             move |bounds, _, window, cx| {
                 let _painted = self.slot.paint(bounds, Some(ink), window, cx);
                 #[cfg(feature = "playback-test")]
-                crate::gallery::probe::paint_title(window, cx, _painted);
+                crate::gallery::probe::paint_title(window, cx, self.index, _painted);
             },
         )
         .size_full()

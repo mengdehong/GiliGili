@@ -348,7 +348,7 @@ mod tests {
                 let region = Region::new("previews", cx);
                 div()
                     .w(px(650.))
-                    .child(rail.region_items(region, cx, |_, index, width, _, _| {
+                    .child(rail.region_items(region, cx, |_, index, width, slot, _| {
                         let row = VideoRow::new(
                             ("preview", index),
                             MediaLayout::List,
@@ -363,7 +363,7 @@ mod tests {
                             |_, _, _| {},
                         )));
                         let subtitle = if index == 0 { "" } else { "作者" };
-                        let content = row.content(&format!("视频 {index}"), subtitle, None);
+                        let content = row.content_in_region(slot, &format!("视频 {index}"), subtitle, None);
                         Some(row.render(content).w(px(width)).flex_none().into_any_element())
                     }))
             }
@@ -374,7 +374,7 @@ mod tests {
             let mut app = TestAppContext::build(TestDispatcher::new(0), None);
             app.update(gpui_kit::init);
             let (_, cx) = app.add_window_view(|window, cx| {
-                Grid::<RowTarget>::begin_regions(reference, cx);
+                Grid::<RowTarget>::begin_titles(reference, cx);
                 let page = cx.new(|_| Page(ScrollHandle::new()));
                 Root::new(page, window, cx)
             });

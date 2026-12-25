@@ -536,6 +536,107 @@ fn hosted_grid_updates_titles_and_visible_rows_in_the_same_view_before_paint() {
         });
     }
 }
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn hosted_grid_measures_compact_labels_inside_the_remaining_row_width() {
+    use crate::ui::page::MediaLayout;
+    use gpui_kit::{Context, Render};
+
+    struct Compact {
+        width: f32,
+    }
+
+    impl Render for Compact {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let region = Region::new("compact", cx);
+            let width = self.width;
+            let cards = (0..2).map(|i| {
+                let slot = region.title(i);
+                let text = match i {
+                    0 if width < 320. => "",
+                    0 => "Short",
+                    _ => "A long 标题 AV 0123456789，需要换行 when the cover and the menu occupy the same row.",
+                };
+                let metadata = "Creator name and playback status that must fit on a single line";
+                let (title, status) = slot.row_labels(text, metadata, Palette::DARK, MediaLayout::List);
+                div()
+                    .flex()
+                    .items_center()
+                    .w(px(width))
+                    .flex_none()
+                    .p_2()
+                    .child(div().w(px(121.)).h(px(63.)).flex_none())
+                    .child(Grid::track_region(div(), &i, None, false, false, cx)
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_sm().font_weight(Palette::DARK.title_weight()).line_clamp(2).child(title))
+                        .child(div().text_xs().truncate().child(status)))
+                    .child(div().w(px(40.)).flex_none())
+                    .into_any_element()
+            }).collect::<Vec<_>>();
+            let row = div().w(px(2. * width + 13.)).flex_none().flex().gap_x(px(13.));
+            div().flex().flex_col().child(if region.is_reference() {
+                row.children(cards)
+            } else {
+                row.child(region.rail(px(0.), width, None, 13., cards))
+            })
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    let system = gpui_renderer_wgpu::CosmicTextSystem::new("sans-serif");
+    #[cfg(target_os = "macos")]
+    let system = gpui_platform_macos::AppleTextSystem::new();
+    let mut app = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, Arc::new(system));
+    app.update(gpui_kit::init);
+    let (page, cx) = app.add_window_view(|_, cx| {
+        Grid::<usize>::begin_titles(true, cx);
+        Compact { width: 360. }
+    });
+    for width in [362., 441.5, 356.25, 356.75, 317., 362.] {
+        let mut baseline = None;
+        for reference in [true, false] {
+            page.update(cx, |page, cx| {
+                page.width = width;
+                Grid::<usize>::begin_titles(reference, cx);
+                cx.notify();
+            });
+            let sample = cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let (items, wrong) = Grid::<usize>::take(cx).unwrap();
+                assert!(!wrong, "width={width}");
+                assert_eq!(items.len(), 2);
+                let bounds = items
+                    .iter()
+                    .flat_map(|item| item.bounds.iter().copied())
+                    .collect::<Vec<_>>();
+                let scene = window.rendered_scene();
+                let glyphs = scene
+                    .monochrome_sprites
+                    .iter()
+                    .map(|s| (s.bounds, s.color))
+                    .chain(scene.subpixel_sprites.iter().map(|s| (s.bounds, s.color)))
+                    .collect::<Vec<_>>();
+                assert!(!glyphs.is_empty());
+                assert!(bounds[0].size.height < bounds[2].size.height);
+                (bounds, glyphs)
+            });
+            if reference {
+                baseline = Some(sample);
+            } else {
+                let (bounds, glyphs) = baseline.take().unwrap();
+                assert_eq!(bounds, sample.0, "width={width}");
+                assert_eq!(glyphs.len(), sample.1.len(), "width={width}");
+                for (index, (left, right)) in glyphs.iter().zip(&sample.1).enumerate() {
+                    assert_eq!(left, right, "width={width} glyph={index}");
+                }
+            }
+        }
+    }
+}
 
 #[test]
 fn centered_rail_preserves_the_menu_icon_on_an_odd_device_pixel() {

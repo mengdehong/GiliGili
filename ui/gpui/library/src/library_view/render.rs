@@ -25,7 +25,7 @@ use ui_kit::{
     ui::{
         self, AuthGateEmptyState,
         browse::{CONTROL_HEIGHT, FilterBar},
-        grid::Region,
+        grid::{Region, TileTitle},
         page::*,
         settings::settings_switch,
     },
@@ -546,9 +546,9 @@ impl LibraryView {
                         entries.items.len(),
                         height,
                         cx,
-                        move |view, index, cx| {
+                        move |view, index, slot, cx| {
                             let item = view.entries()?.items.get(index)?;
-                            Some(view.entry(index, item, metrics, None, cx).into_any_element())
+                            Some(view.entry(index, item, metrics, None, slot, cx).into_any_element())
                         },
                     ));
                 }
@@ -579,12 +579,12 @@ impl LibraryView {
                                     indices.len(),
                                     height,
                                     cx,
-                                    move |view, position, cx| {
+                                    move |view, position, slot, cx| {
                                         let entries = view.entries()?;
                                         let index = *entries.history.groups[group].get(position)?;
                                         let item = entries.items.get(index)?;
                                         Some(
-                                            view.entry(index, item, metrics, Some(group), cx)
+                                            view.entry(index, item, metrics, Some(group), slot, cx)
                                                 .into_any_element(),
                                         )
                                     },
@@ -601,6 +601,7 @@ impl LibraryView {
         item: &ListItem,
         metrics: ui::MediaRow,
         group: Option<usize>,
+        slot: &TileTitle,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let grid = self.layout == MediaLayout::Grid;
@@ -647,7 +648,7 @@ impl LibraryView {
         } else {
             &entry_subtitle(item)
         };
-        let content = row.content(&title, subtitle, Some(cover));
+        let content = row.content_in_region(slot, &title, subtitle, Some(cover));
         let content = if self.selection.is_some() {
             content
         } else {

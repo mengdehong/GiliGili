@@ -129,7 +129,7 @@ async fn capture(
     cx: &mut AsyncWindowContext,
 ) -> Result<snapshot::Layout<Item>> {
     view.update_in(cx, |_, window, cx| {
-        Grid::begin_regions(reference, cx);
+        Grid::begin_titles(reference, cx);
         cx.set_global(LibraryTools::default());
         window.refresh();
         cx.notify();

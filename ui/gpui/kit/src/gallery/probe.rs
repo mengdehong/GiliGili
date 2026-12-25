@@ -1,4 +1,8 @@
-use std::{num::NonZeroU64, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    num::NonZeroU64,
+    time::Instant,
+};
 
 use gpui_kit::{App, Bounds, Div, ElementId, Pixels};
 
@@ -57,15 +61,48 @@ pub fn reference(cx: &App) -> bool {
 }
 
 #[derive(Default)]
+struct Painted {
+    failed: bool,
+    titles: HashSet<usize>,
+}
+
+#[derive(Default)]
 struct Regions {
     require_titles: bool,
-    invalid_title: bool,
-    titles: Vec<gpui::EntityId>,
+    painted: HashMap<gpui::EntityId, Painted>,
     frame: Option<Instant>,
     hosts: Vec<(ElementId, gpui::EntityId)>,
 }
 
 impl gpui::Global for Regions {}
+
+pub fn begin_surfaces(reference: bool, cx: &mut App) {
+    cx.set_global(Reference(reference));
+    cx.set_global(Regions::default());
+}
+
+fn current_host<'a>(window: &gpui::Window, cx: &'a App) -> Option<&'a (ElementId, gpui::EntityId)> {
+    cx.try_global::<Regions>()
+        .filter(|regions| regions.frame == Some(window.frame_time()))
+        .and_then(|regions| regions.hosts.iter().find(|(_, id)| *id == window.current_view()))
+}
+
+pub fn current_region(window: &gpui::Window, cx: &App) -> Option<gpui::EntityId> {
+    current_host(window, cx).map(|(_, id)| *id)
+}
+
+pub fn painted_titles(views: &[gpui::EntityId], count: usize, cx: &App) -> bool {
+    let [host] = views else {
+        return false;
+    };
+    cx.try_global::<Regions>()
+        .and_then(|regions| regions.painted.get(host))
+        .is_some_and(|painted| {
+            !painted.failed
+                && painted.titles.len() == count
+                && (0..count).all(|i| painted.titles.contains(&i))
+        })
+}
 
 pub(crate) fn enter_region(region: &(ElementId, gpui::EntityId), window: &gpui::Window, cx: &mut App) {
     if !cx.has_global::<Regions>() {
@@ -74,23 +111,22 @@ pub(crate) fn enter_region(region: &(ElementId, gpui::EntityId), window: &gpui::
     let regions = cx.global_mut::<Regions>();
     if regions.frame.replace(window.frame_time()) != Some(window.frame_time()) {
         regions.hosts.clear();
-        regions.titles.clear();
-        regions.invalid_title = false;
+        regions.painted.clear();
     }
     if !regions.hosts.contains(region) {
         regions.hosts.push(region.clone());
     }
 }
 
-pub(crate) fn paint_title(window: &gpui::Window, cx: &mut App, painted: bool) {
+pub(crate) fn paint_title(window: &gpui::Window, cx: &mut App, index: Option<usize>, ok: bool) {
     if !cx.has_global::<Regions>() {
         return;
     }
     let regions = cx.global_mut::<Regions>();
-    regions.invalid_title |= !painted || regions.frame != Some(window.frame_time());
-    let id = window.current_view();
-    if !regions.titles.contains(&id) {
-        regions.titles.push(id);
+    let painted = regions.painted.entry(window.current_view()).or_default();
+    painted.failed |= !ok || regions.frame != Some(window.frame_time());
+    if let Some(index) = index {
+        painted.titles.insert(index);
     }
 }
 
@@ -132,14 +168,19 @@ impl<T: Clone + 'static> Grid<T> {
     pub fn take(cx: &mut App) -> Option<(Vec<Item<T>>, bool)> {
         let bad_title = cx.try_global::<Regions>().is_some_and(|regions| {
             regions.require_titles
-                && (regions.invalid_title
-                    || if reference(cx) {
-                        !regions.titles.is_empty()
-                    } else {
-                        cx.global::<Self>().regions.as_ref().is_none_or(|hosts| {
-                            hosts.is_empty() || hosts.iter().any(|(_, id)| !regions.titles.contains(id))
-                        })
+                && if reference(cx) {
+                    !regions.painted.is_empty()
+                } else {
+                    cx.global::<Self>().regions.as_ref().is_none_or(|hosts| {
+                        hosts.is_empty()
+                            || hosts.iter().any(|(_, id)| {
+                                regions
+                                    .painted
+                                    .get(id)
+                                    .is_none_or(|painted| painted.failed || painted.titles.is_empty())
+                            })
                     })
+                }
         });
         let grid = cx.global_mut::<Self>();
         grid.wrong_renderer |= bad_title;
@@ -185,11 +226,7 @@ impl<T: Clone + 'static> Grid<T> {
         let target = target.clone();
         let reference = reference(cx);
         element.on_children_prepainted(move |bounds, window, cx| {
-            let host = cx
-                .try_global::<Regions>()
-                .filter(|regions| regions.frame == Some(window.frame_time()))
-                .and_then(|regions| regions.hosts.iter().find(|(_, id)| *id == window.current_view()))
-                .cloned();
+            let host = current_host(window, cx).cloned();
             let grid = cx.global_mut::<Self>();
             if grid.frame.replace(window.frame_time()) != Some(window.frame_time()) {
                 grid.items.clear();
