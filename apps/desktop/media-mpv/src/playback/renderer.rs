@@ -204,9 +204,7 @@ impl<'mpv> Renderer<'mpv> {
                 }
                 let sr = &mut self.super_resolution;
                 let rotated = rotation.rem_euclid(360) != 0;
-                let backend = if (mirrored && cfg!(target_os = "windows"))
-                    || (!cfg!(target_os = "macos") && rotated)
-                {
+                let backend = if !cfg!(target_os = "macos") && rotated {
                     FrameBackend::Pixels
                 } else {
                     renderer.backend()
@@ -271,7 +269,7 @@ impl<'mpv> Renderer<'mpv> {
         if !mirrored {
             return Ok(frame);
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         if matches!(&frame, Some(Frame::Shared(_))) {
             return Ok(frame);
         }

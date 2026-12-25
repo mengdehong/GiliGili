@@ -37,11 +37,6 @@ impl RenderedFrame {
     }
 
     fn atlas_image(self) -> Option<Arc<RenderImage>> {
-        #[cfg(target_os = "macos")]
-        if matches!(self.shared, Some(SharedFrame::CoreVideo(_))) {
-            return None;
-        }
-        #[cfg(target_os = "linux")]
         if self.shared.is_some() {
             return None;
         }
