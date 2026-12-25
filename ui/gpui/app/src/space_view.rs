@@ -1559,4 +1559,62 @@ mod tests {
             assert!(matches!(mine_profile_plan(&store, other, LoadMode::Open), (None, true)));
         }
     }
+
+    #[test]
+    fn profile_state_recovers_from_failed_refresh_and_resets_cleanly_on_account_switch() {
+        let uid = NonZeroU64::MIN;
+        let sample = |name: &str| Profile {
+            uid,
+            name: name.into(),
+            avatar: None,
+            banner: None,
+            description: String::new(),
+            level: None,
+            following: None,
+            followers: None,
+            tabs: Vec::new(),
+            default_tab: None,
+            previews: Vec::new(),
+            live: None,
+            reservations: Vec::new(),
+            medals_visible: false,
+        };
+
+        let mut state = ProfileState::Idle;
+        assert!(!state.is_refreshing());
+
+        state.start_request(Task::ready(()));
+        assert!(state.is_refreshing());
+        state.fail(RequestError::Unavailable("offline".into()));
+        assert!(state.is_refreshing());
+        state.finish_request();
+        assert!(!state.is_refreshing());
+        assert!(state.ready().is_none());
+
+        state.start_request(Task::ready(()));
+        assert!(state.is_refreshing());
+        state.install(sample("A"));
+        assert!(state.is_refreshing());
+        state.finish_request();
+        assert!(!state.is_refreshing());
+        assert_eq!(state.ready().map(|p| p.name.as_str()), Some("A"));
+
+        state.start_request(Task::ready(()));
+        state.fail(RequestError::Retryable("timeout".into()));
+        state.finish_request();
+        assert!(!state.is_refreshing());
+        assert!(state.notice().is_some());
+        assert_eq!(state.ready().map(|p| p.name.as_str()), Some("A"));
+
+        state.start_request(Task::ready(()));
+        state = ProfileState::Idle;
+        assert!(!state.is_refreshing());
+        assert!(state.ready().is_none());
+        assert!(state.notice().is_none());
+        state.start_request(Task::ready(()));
+        state.install(sample("B"));
+        state.finish_request();
+        assert!(!state.is_refreshing());
+        assert_eq!(state.ready().map(|p| p.name.as_str()), Some("B"));
+    }
 }

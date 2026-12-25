@@ -361,5 +361,22 @@ final class PlaybackLifecycleTest {
                 || MpvPlayer.EngineState.shouldResumeAfterRetire(MpvPlayer.EngineState.Released.INSTANCE, 3, 3)) {
             throw new AssertionError("non-awaiting engine state must reject stale retire");
         }
+
+        MpvPlayer.EngineState.Running opening = new MpvPlayer.EngineState.Running(9, false);
+        if (opening.queueOrDispatchSeek(500) || opening.queueOrDispatchSeek(1200)
+                || opening.revision != 0 || !Long.valueOf(1200L).equals(opening.pendingSeekMs)) {
+            throw new AssertionError("pre-load seeks must coalesce without dispatching");
+        }
+        if (opening.markLoadedAndTakeSeek("buffering") != null || opening.loaded) {
+            throw new AssertionError("buffering phase must not flush pre-load seek");
+        }
+        Long dispatched = opening.markLoadedAndTakeSeek("playing");
+        if (!Long.valueOf(1200L).equals(dispatched) || !opening.loaded
+                || opening.pendingSeekMs != null || opening.revision != 1) {
+            throw new AssertionError("first ready phase must flush latest pre-load seek");
+        }
+        if (!opening.queueOrDispatchSeek(2400) || opening.revision != 2) {
+            throw new AssertionError("post-load seek must dispatch immediately");
+        }
     }
 }

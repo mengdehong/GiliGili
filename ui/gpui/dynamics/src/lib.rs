@@ -541,6 +541,21 @@ impl Body {
             }
         });
     }
+
+    fn reset_inactive(&mut self) {
+        match self {
+            Self::Post(_, state, _) => *state = Read::Idle,
+            Self::Topic { details, listing, .. } => {
+                *details = Read::Idle;
+                *listing = Listing::new(listing.source);
+            }
+            Self::Topics { results, .. } => *results = Read::Idle,
+            Self::User(_, listing) | Self::Folded(_, listing) => {
+                *listing = Listing::new(listing.source);
+            }
+            Self::Feed(_) => {}
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -865,6 +880,8 @@ impl DynamicsView {
         if active {
             self.refresh(cx);
         } else {
+            self.expanded.clear();
+            self.body.reset_inactive();
             cx.notify();
         }
     }
@@ -1495,6 +1512,68 @@ impl DynamicsView {
             && !matches!(self.body, Body::Post(..))
         {
             self.comments = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    #[test]
+    fn inactive_dynamics_body_resets_read_and_listing_on_account_change() {
+        struct DropFlag(Arc<AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let app = gpui_kit::TestAppContext::build(gpui_kit::TestDispatcher::new(0), None);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let flag = DropFlag(cancelled.clone());
+        let task = app.background_spawn(async move {
+            let _keep = flag;
+            std::future::pending::<()>().await;
+        });
+        let mut body = Body::Post(
+            DetailTarget::Dynamic(DynamicId(NonZeroU64::MIN)),
+            Read::Loading { _task: task },
+            Discussion::default(),
+        );
+        assert!(!cancelled.load(Ordering::SeqCst));
+        body.reset_inactive();
+        app.run_until_parked();
+        assert!(cancelled.load(Ordering::SeqCst));
+        assert!(matches!(body, Body::Post(_, Read::Idle, _)));
+
+        let mut topic_body = Body::Topic {
+            topic: Topic {
+                id: NonZeroU64::MIN,
+                name: "t".into(),
+            },
+            details: Read::Failed(RequestError::Unavailable("stale".into())),
+            listing: Listing::new(Source::Topic {
+                id: NonZeroU64::MIN,
+                sort: None,
+            }),
+        };
+        if let Some(listing) = topic_body.listing_mut() {
+            listing.posts.loaded = true;
+            listing.posts.request = Some(Task::ready(()));
+        }
+        topic_body.reset_inactive();
+        match topic_body {
+            Body::Topic { details, listing, .. } => {
+                assert!(matches!(details, Read::Idle));
+                assert!(!listing.posts.loaded);
+                assert!(listing.posts.request.is_none());
+            }
+            _ => unreachable!(),
         }
     }
 }

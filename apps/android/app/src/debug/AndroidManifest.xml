@@ -2,5 +2,11 @@
     <application>
         <!-- Empty, private instrumentation host. It cannot initialize the NSH client. -->
         <activity android:name="android.app.Activity" android:exported="false" />
+        <activity android:name="io.github.giligili.PipHostActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true" />
     </application>
 </manifest>

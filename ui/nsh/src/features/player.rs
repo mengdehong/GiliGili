@@ -756,6 +756,26 @@ impl SessionState {
             Self::Active { .. } | Self::Failed { .. } => false,
         }
     }
+
+    fn request_play_before_open(&mut self, toggle: bool) -> bool {
+        match self {
+            Self::CheckingResume { pause_on_open } => {
+                *pause_on_open = toggle && !*pause_on_open;
+                true
+            }
+            Self::Resolving {
+                autoplay,
+                pause_on_open,
+                ..
+            } => {
+                let next_play = if toggle { !*autoplay } else { true };
+                *autoplay = next_play;
+                *pause_on_open = !next_play;
+                true
+            }
+            Self::Idle | Self::Active { .. } | Self::Failed { .. } => false,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -1958,5 +1978,58 @@ mod tests {
         assert!(state.is_failed());
         assert!(!state.request_pause_before_open());
         assert_eq!(state.position_ms(), 12_000);
+    }
+
+    #[test]
+    fn rapid_clip_replacement_play_toggle_and_seek_projection_never_lock_up() {
+        let mut state = SessionState::CheckingResume {
+            pause_on_open: false,
+        };
+        assert!(state.request_pause_before_open());
+        assert!(state.pause_on_open());
+        assert!(state.request_play_before_open(false));
+        assert!(!state.pause_on_open());
+        assert!(state.request_play_before_open(true));
+        assert!(state.pause_on_open());
+        assert!(state.request_play_before_open(true));
+        assert!(!state.pause_on_open());
+
+        state = SessionState::Resolving {
+            clip: Clip::from(NonZeroU32::MIN),
+            position_ms: 0,
+            autoplay: true,
+            pause_on_open: false,
+        };
+        assert!(state.is_requested());
+        assert!(state.request_pause_before_open());
+        assert!(!state.is_requested());
+        assert!(state.request_play_before_open(true));
+        assert!(state.is_requested());
+        assert!(!state.pause_on_open());
+
+        state = SessionState::Idle;
+        assert!(!state.pause_on_open());
+        state = SessionState::Resolving {
+            clip: Clip::from(NonZeroU32::new(2).unwrap()),
+            position_ms: 0,
+            autoplay: true,
+            pause_on_open: false,
+        };
+        assert!(state.is_requested());
+        assert!(!state.pause_on_open());
+
+        let now = Instant::now();
+        let mut seek = PendingSeek {
+            target: 30_000,
+            requested: now,
+        };
+        assert_eq!(seek.projected(5_000, now + Duration::from_millis(100)), 30_000);
+        seek = PendingSeek {
+            target: 90_000,
+            requested: now + Duration::from_millis(120),
+        };
+        assert_eq!(seek.projected(30_000, now + Duration::from_millis(200)), 90_000);
+        assert_eq!(seek.projected(89_700, now + Duration::from_millis(250)), 89_700);
+        assert_eq!(seek.projected(40_000, now + Duration::from_secs(4)), 40_000);
     }
 }

@@ -1443,4 +1443,28 @@ mod tests {
         assert_eq!(relay.exhausted(true), Some(RouteTrack::Audio));
         server.join().unwrap();
     }
+
+    #[test]
+    fn cancel_pending_during_weak_network_retries_recovers_without_leaking_exhaustion() {
+        let (relay, listener) = fixture(&["slow", "backup"]);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            let held = request(&listener, "slow", "bytes=0-");
+            started_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(VOD_TIMEOUT);
+            drop(held);
+            partial(request(&listener, "slow", "bytes=0-"), 0, "same", "0123456789");
+        });
+        let url = relay.candidate().url;
+        let first = thread::spawn(move || get(&url, "bytes=0-").status());
+        started_rx.recv_timeout(VOD_TIMEOUT).unwrap();
+        relay.cancel_pending();
+        assert_eq!(first.join().unwrap(), StatusCode::CONFLICT);
+        assert_eq!(relay.exhausted(false), None);
+        release_tx.send(()).unwrap();
+        assert_eq!(get(&relay.candidate().url, "bytes=0-").text().unwrap(), "0123456789");
+        assert_eq!(relay.exhausted(false), None);
+        server.join().unwrap();
+    }
 }

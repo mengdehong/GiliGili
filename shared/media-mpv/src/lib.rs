@@ -146,10 +146,12 @@ impl OutputMode {
 enum OpenPhase<'a, F> {
     AwaitingStartFile {
         check_audio: bool,
+        pending_seek: Option<f64>,
     },
     Preparing {
         check_audio: bool,
         pending_frame: Option<F>,
+        pending_seek: Option<f64>,
     },
     AttachingAudioFallback {
         add: AudioAdd<'a>,
@@ -160,7 +162,7 @@ enum OpenPhase<'a, F> {
 
 impl<'a, F> OpenPhase<'a, F> {
     fn new(check_audio: bool) -> Self {
-        Self::AwaitingStartFile { check_audio }
+        Self::AwaitingStartFile { check_audio, pending_seek: None }
     }
 
     fn is_awaiting_start_file(&self) -> bool {
@@ -172,12 +174,28 @@ impl<'a, F> OpenPhase<'a, F> {
 
     fn on_start_file(&mut self) {
         match std::mem::replace(self, Self::Running) {
-            Self::AwaitingStartFile { check_audio } => {
-                *self = Self::Preparing { check_audio, pending_frame: None };
+            Self::AwaitingStartFile { check_audio, pending_seek } => {
+                *self = Self::Preparing { check_audio, pending_frame: None, pending_seek };
             }
             other @ (Self::Preparing { .. }
             | Self::AttachingAudioFallback { .. }
             | Self::Running) => *self = other,
+        }
+    }
+
+    fn defer_seek(&mut self, position: f64) {
+        match self {
+            Self::AwaitingStartFile { pending_seek, .. }
+            | Self::Preparing { pending_seek, .. } => *pending_seek = Some(position),
+            Self::AttachingAudioFallback { .. } | Self::Running => {}
+        }
+    }
+
+    fn take_pending_seek(&mut self) -> Option<f64> {
+        match self {
+            Self::AwaitingStartFile { pending_seek, .. }
+            | Self::Preparing { pending_seek, .. } => pending_seek.take(),
+            Self::AttachingAudioFallback { .. } | Self::Running => None,
         }
     }
 
@@ -223,7 +241,11 @@ impl<'a, F> OpenPhase<'a, F> {
     fn finish_audio_fallback(&mut self, attached: bool) {
         match std::mem::replace(self, Self::Running) {
             Self::AttachingAudioFallback { pending_frame, .. } => {
-                *self = Self::Preparing { check_audio: !attached, pending_frame };
+                *self = Self::Preparing {
+                    check_audio: !attached,
+                    pending_frame,
+                    pending_seek: None,
+                };
             }
             other @ (Self::AwaitingStartFile { .. }
             | Self::Preparing { .. }
@@ -787,7 +809,11 @@ impl<V: VideoOutput> Playback<'_, V> {
                 stream.begin_seek(position, revision, self.seeks.received.unwrap_or_else(Instant::now));
                 open.discard_pending_frame();
                 self.discard_frames(measurements);
-                mpv.command("seek", &[&position.to_string(), "absolute+exact"])?;
+                if stream.loaded() {
+                    mpv.command("seek", &[&position.to_string(), "absolute+exact"])?;
+                } else {
+                    open.defer_seek(position);
+                }
                 if matches!(command, Command::Replay { .. }) {
                     self.pause.set_paused(mpv, false)?;
                 }
@@ -1022,7 +1048,6 @@ fn play_url<V: VideoOutput>(
             return Ok(PlayOutcome::Finished);
         }
 
-        stream.begin_poll();
         let mut reconfigured = false;
         let mut properties = PropertyChanges::default();
         let active = !playback.pause.is_suspended();
@@ -1053,6 +1078,10 @@ fn play_url<V: VideoOutput>(
                         trace.mark(StartupStage::MpvFileLoaded);
                     }
                     stream.observe(StreamEvent::Loaded);
+                    if let Some(position) = open.take_pending_seek() {
+                        mpv.command("seek", &[&position.to_string(), "absolute+exact"])
+                            .map_err(stream_error)?;
+                    }
                     reconfigured = true;
                 }
                 Event::VideoReconfig => {
@@ -1232,7 +1261,7 @@ fn play_url<V: VideoOutput>(
                 OpenPhase::AwaitingStartFile { .. } => {
                     stream.prepare(elapsed, false, audio_available)
                 }
-                OpenPhase::Preparing { check_audio, pending_frame } => {
+                OpenPhase::Preparing { check_audio, pending_frame, .. } => {
                     if stream.waiting_for_playback()
                         && std::mem::take(check_audio)
                         && !audio_available()

@@ -79,12 +79,32 @@ final class MpvPlayer extends SimpleBasePlayer implements SurfaceHolder.Callback
         final class Running implements EngineState {
             final long handle;
             boolean nativePaused;
+            boolean loaded;
+            Long pendingSeekMs;
             long revision;
             Running(long handle, boolean nativePaused) {
                 this.handle = handle;
                 this.nativePaused = nativePaused;
             }
             @Override public Kind kind() { return Kind.RUNNING; }
+            boolean queueOrDispatchSeek(long ms) {
+                if (loaded) {
+                    revision++;
+                    return true;
+                }
+                pendingSeekMs = ms;
+                return false;
+            }
+            Long markLoadedAndTakeSeek(String phase) {
+                if (loaded || !("playing".equals(phase) || "paused".equals(phase) || "ended".equals(phase))) {
+                    return null;
+                }
+                loaded = true;
+                Long target = pendingSeekMs;
+                pendingSeekMs = null;
+                if (target != null) revision++;
+                return target;
+            }
         }
         record Failed(PlaybackException error) implements EngineState {
             @Override public Kind kind() { return Kind.FAILED; }
@@ -346,6 +366,19 @@ final class MpvPlayer extends SimpleBasePlayer implements SurfaceHolder.Callback
                 String phase = value.getString("phase");
                 if ("failed".equals(phase)) { fail(); return; }
                 first |= value.optBoolean("frame");
+                Long deferredSeek = running.markLoadedAndTakeSeek(phase);
+                if (deferredSeek != null) {
+                    position = deferredSeek;
+                    state = STATE_BUFFERING;
+                    control(running.handle, SEEK, deferredSeek);
+                    invalidateState();
+                    main.postDelayed(refresh, 16);
+                    return;
+                }
+                if (running.pendingSeekMs != null) {
+                    if (engine instanceof EngineState.Running) main.postDelayed(refresh, 16);
+                    return;
+                }
                 if (value.optLong("revision") >= running.revision) {
                     snapshot = value;
                     position = Math.max(0, value.optLong("position"));
@@ -404,8 +437,9 @@ final class MpvPlayer extends SimpleBasePlayer implements SurfaceHolder.Callback
         position = Math.max(0, ms);
         state = STATE_BUFFERING;
         if (engine instanceof EngineState.Running running) {
-            running.revision++;
-            control(running.handle, SEEK, position);
+            if (running.queueOrDispatchSeek(position)) {
+                control(running.handle, SEEK, position);
+            }
             main.removeCallbacks(refresh);
             main.post(refresh);
         }
@@ -439,8 +473,9 @@ final class MpvPlayer extends SimpleBasePlayer implements SurfaceHolder.Callback
         output = output.withoutSurface();
         switch (engine.kind()) {
             case RUNNING -> {
-                position = getCurrentPosition();
-                long old = ((EngineState.Running) engine).handle;
+                EngineState.Running running = (EngineState.Running) engine;
+                position = running.pendingSeekMs != null ? running.pendingSeekMs : getCurrentPosition();
+                long old = running.handle;
                 engine = EngineState.Prepared.INSTANCE;
                 CompletableFuture<Void> closing = EngineState.closeAsync(
                         () -> control(old, CLOSE, 0),

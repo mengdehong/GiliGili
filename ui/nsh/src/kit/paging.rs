@@ -355,4 +355,31 @@ mod tests {
         assert!(page.items().is_empty());
         assert_eq!(page.error(), Some("sign in"));
     }
+
+    #[test]
+    fn page_state_double_refresh_and_account_reset_never_wedge_or_swallow_reloads() {
+        let mut page: PageState<u32, u32> = PageState::Idle;
+        page.begin_refresh();
+        assert!(page.is_loading());
+        page.complete_replace(vec![10, 20], Some(2), false);
+        assert_eq!(page.items(), &[10, 20]);
+
+        page.begin_refresh();
+        assert!(page.is_refreshing());
+        page.begin_refresh();
+        assert!(page.is_refreshing());
+        page.complete_replace(vec![30, 40], None, false);
+        assert!(!page.is_loading());
+        assert!(!page.is_refreshing());
+        assert_eq!(page.items(), &[30, 40]);
+
+        for epoch in 1..=4u32 {
+            page = PageState::Idle;
+            page.begin_refresh();
+            assert!(page.is_loading());
+            page.complete_replace(vec![epoch], None, false);
+            assert!(!page.is_loading());
+            assert_eq!(page.items(), &[epoch]);
+        }
+    }
 }

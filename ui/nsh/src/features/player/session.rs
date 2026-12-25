@@ -229,6 +229,7 @@ impl Player {
                                 timer(mobile_client::watch::RESUME_TIMEOUT),
                             )
                             .await;
+                        let play = play && !p.session.with_untracked(SessionState::pause_on_open);
                         p.open(part, pos, play);
                     });
                 }
@@ -432,17 +433,10 @@ impl Player {
         if changed && self.session_id().is_some() {
             self.on_start.with(|start| start.cancel());
         }
-        let pause_on_open = self.session.with_untracked(SessionState::pause_on_open);
         self.source.set(Value::Null);
         self.stall.cancel();
         self.restore_choices.replace(self.choices());
-        self.session.set(if pause_on_open {
-            SessionState::CheckingResume {
-                pause_on_open: true,
-            }
-        } else {
-            SessionState::Idle
-        });
+        self.session.set(SessionState::Idle);
         self.progress.replace(None);
         self.access.set(PlaybackAccess::Full);
         self.credits.reset(changed);
@@ -462,7 +456,6 @@ impl Player {
 
     pub(super) fn open_clip(self, clip: Clip, position: Duration, autoplay: bool) {
         self.reset_media(clip.number());
-        let pause_on_open = self.session.with_untracked(SessionState::pause_on_open);
         let video = self.detail.get();
         if let Some(local) = video.local() {
             let mut source = local.source.clone();
@@ -474,8 +467,8 @@ impl Player {
         self.session.set(SessionState::Resolving {
             clip: clip.clone(),
             position_ms,
-            autoplay: autoplay && !pause_on_open,
-            pause_on_open,
+            autoplay,
+            pause_on_open: false,
         });
         let streams = self
             .shell
@@ -507,11 +500,12 @@ impl Player {
                 }
                 Ok(Some((playback, source))) => {
                     let clip = playback.clip().clone();
+                    let should_play = self.session.with_untracked(SessionState::is_requested);
                     self.present_session(
                         clip,
                         Some(Rc::new(RefCell::new(playback))),
                         source,
-                        autoplay,
+                        should_play,
                     );
                     self.load_community();
                 }
@@ -1106,6 +1100,21 @@ impl Player {
             self.session.update(|state| {
                 state.request_pause_before_open();
             });
+            return;
+        }
+        if matches!(action, "play" | "toggle")
+            && self.session.with_untracked(|state| {
+                matches!(
+                    state,
+                    SessionState::CheckingResume { .. } | SessionState::Resolving { .. }
+                )
+            })
+        {
+            let toggle = action == "toggle";
+            self.session.update(|state| {
+                state.request_play_before_open(toggle);
+            });
+            self.reveal();
             return;
         }
         if matches!(action, "play" | "toggle")

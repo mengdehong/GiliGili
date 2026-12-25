@@ -3779,4 +3779,59 @@ mod tests {
         resolving.clear_deferred_start();
         assert!(resolving.is_resolving());
     }
+
+    #[test]
+    fn rapid_episode_switch_replaces_resolving_and_pending_states_without_wedging() {
+        use super::{DeferredResume, Duration, PlaybackSession, RestartPlayback, Start};
+        use gpui_kit::AppContext;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        struct CancelFlag(Arc<AtomicBool>);
+        impl Drop for CancelFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let app = gpui_kit::TestAppContext::build(gpui_kit::TestDispatcher::new(0), None);
+        for step in 1..=6u64 {
+            let dropped = Arc::new(AtomicBool::new(false));
+            let guard = CancelFlag(dropped.clone());
+            let task = app.background_spawn(async move {
+                let _keep = guard;
+                std::future::pending::<()>().await;
+            });
+            let mut session = PlaybackSession::Resolving {
+                start: Start { position: Some(Duration::from_secs(step)), paused: false },
+                _task: task,
+            };
+            assert!(session.is_resolving());
+            assert!(!dropped.load(Ordering::SeqCst));
+            session = PlaybackSession::Idle;
+            app.run_until_parked();
+            assert!(dropped.load(Ordering::SeqCst));
+            assert!(!session.is_resolving_or_active());
+            session = PlaybackSession::PendingAutoplay;
+            assert!(session.wants_load_autoplay());
+            session.clear_deferred_start();
+            assert!(matches!(session, PlaybackSession::Idle));
+        }
+
+        let restart = RestartPlayback {
+            start: Start { position: Some(Duration::from_secs(9)), paused: false },
+            selection: None,
+            private: false,
+        };
+        let mut session = PlaybackSession::HistoryDeferred {
+            resume: DeferredResume::Restart(restart),
+            waiting_for_queue: true,
+        };
+        session.clear_deferred_start();
+        assert!(matches!(session, PlaybackSession::Idle));
+        assert!(!session.is_resolving_or_active());
+        assert!(session.pending_restart().is_none());
+    }
 }

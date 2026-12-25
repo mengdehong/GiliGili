@@ -251,4 +251,43 @@ mod tests {
         assert_eq!(snapshot.ready(), Some(&2));
         assert_eq!(snapshot.begin(LoadMode::Open, || SnapshotLookup::Miss, |v: u32| v), (false, true));
     }
+
+    #[test]
+    fn snapshot_read_account_switches_and_rapid_double_refresh_never_wedge_or_swallow_loads() {
+        let mut snapshot = SnapshotRead::<u32>::default();
+
+        assert_eq!(snapshot.begin(LoadMode::Open, || SnapshotLookup::Miss, |v: u32| v), (false, true));
+        assert!(snapshot.track(Task::ready(())));
+        assert!(snapshot.loading());
+        assert_eq!(snapshot.begin(LoadMode::Refresh, || SnapshotLookup::Miss, |v: u32| v), (false, false));
+
+        snapshot = SnapshotRead::default();
+        assert!(!snapshot.loading());
+        assert_eq!(snapshot.begin(LoadMode::Open, || SnapshotLookup::Miss, |v: u32| v), (false, true));
+        assert!(snapshot.track(Task::ready(())));
+        assert!(snapshot.finish(Ok(200)));
+        assert!(!snapshot.loading());
+        assert_eq!(snapshot.ready(), Some(&200));
+
+        snapshot.cancel();
+        assert_eq!(snapshot.begin(LoadMode::Refresh, || SnapshotLookup::Miss, |v: u32| v), (false, true));
+        assert!(!snapshot.track(Task::ready(())));
+        assert!(snapshot.loading());
+        snapshot.cancel();
+        assert!(!snapshot.loading());
+        assert_eq!(snapshot.begin(LoadMode::Refresh, || SnapshotLookup::Miss, |v: u32| v), (false, true));
+        assert!(!snapshot.track(Task::ready(())));
+        assert!(snapshot.finish(Ok(201)));
+        assert!(!snapshot.loading());
+        assert_eq!(snapshot.ready(), Some(&201));
+
+        for expected in [300u32, 100u32, 0u32, 300u32] {
+            snapshot = SnapshotRead::default();
+            assert_eq!(snapshot.begin(LoadMode::Open, || SnapshotLookup::Miss, |v: u32| v), (false, true));
+            assert!(snapshot.track(Task::ready(())));
+            assert!(snapshot.finish(Ok(expected)));
+            assert!(!snapshot.loading());
+            assert_eq!(snapshot.ready(), Some(&expected));
+        }
+    }
 }

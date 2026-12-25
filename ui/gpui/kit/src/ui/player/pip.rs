@@ -2018,4 +2018,115 @@ mod tests {
         });
         assert_eq!(pip_cx.update(|_, cx| pip.read(cx).hint.active_volume()), None);
     }
+
+    #[test]
+    fn pip_state_and_mini_lifecycle_handle_rapid_open_handoff_detach_and_reset() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(ui_core::services::CurrentSettings(Default::default()));
+            cx.set_global(Palette::DARK);
+        });
+        let (source, parent_cx) = app.add_window_view(|window, cx| {
+            ui::theme::apply(&Default::default(), window, "", cx);
+            StubPipSource::new(window, cx)
+        });
+        let parent_handle = parent_cx.window_handle();
+        let display = parent_cx.update(|window, cx| window.display(cx).unwrap().id());
+        let make_mini = |app: &mut TestAppContext| -> AnyWindowHandle {
+            let source = source.clone();
+            let (_, pip_cx) = app.add_window_view(move |window, cx| {
+                let focus = cx.focus_handle().tab_stop(true);
+                let timeline = cx.new(|_| SliderState::new().max(1.).step(0.01));
+                let timeline_focus = cx.focus_handle().tab_stop(true);
+                let watch = cx.observe(&source, |_, _, cx| cx.notify());
+                let input = [
+                    cx.observe(&timeline, |_, _, _| {}),
+                    cx.observe(&timeline, |_, _, _| {}),
+                    cx.observe(&timeline, |_, _, _| {}),
+                ];
+                MiniPlayer {
+                    source: source.downgrade(),
+                    parent: parent_handle,
+                    display: window.display(cx).map(|d| d.id()).unwrap(),
+                    aspect: Aspect::new([16, 9]).unwrap(),
+                    zoom: PipZoom::default(),
+                    overlay: None,
+                    drag: None,
+                    pinned: false,
+                    locked: false,
+                    #[cfg(any(target_os = "linux", windows))]
+                    transparent: false,
+                    lifecycle: MiniLifecycle::Active,
+                    hovered: false,
+                    keyboard_reveal: false,
+                    timeline_hovered: false,
+                    scrubbing: false,
+                    timeline,
+                    timeline_focus,
+                    focus,
+                    hint: super::super::Hint::default(),
+                    notice: None,
+                    _source: watch,
+                    _input: input,
+                }
+            });
+            pip_cx.window_handle()
+        };
+
+        let any1 = make_mini(&mut app);
+        let any2 = make_mini(&mut app);
+        let handle1 = any1.downcast::<MiniPlayer<StubPipSource>>().unwrap();
+        let handle2 = any2.downcast::<MiniPlayer<StubPipSource>>().unwrap();
+        let placement = Placement {
+            display,
+            rect: Bounds::new(point(px(0.), px(0.)), Size::new(px(320.), px(180.))),
+        };
+
+        let mut pw = PlayerWindow::<StubPipSource>::default();
+        assert!(!pw.in_pip());
+        assert!(!pw.is_busy());
+
+        pw.state = PipState::Opening { _task: Task::ready(()) };
+        assert!(!pw.in_pip());
+        assert!(pw.is_busy());
+        assert!(!pw.promote_to_detached(any1));
+        assert!(pw.take_matching(any1).is_none());
+
+        pw.state = PipState::Handoff { window: handle1, placement };
+        assert!(pw.in_pip());
+        assert!(!pw.shows_placeholder());
+        assert!(pw.is_handoff_in(any1));
+        assert!(!pw.is_handoff_in(any2));
+        assert!(!pw.promote_to_detached(any2));
+        assert!(pw.promote_to_detached(any1));
+        assert!(pw.shows_placeholder());
+        assert_eq!(pw.detached_window(), Some(any1));
+        assert!(pw.take_matching(any2).is_none());
+        assert!(matches!(pw.take_matching(any1), Some(PipPhase::Detached)));
+        assert!(!pw.in_pip());
+        assert!(!pw.is_busy());
+
+        pw.state = PipState::Handoff { window: handle2, placement };
+        assert!(matches!(pw.take_matching(any2), Some(PipPhase::Handoff(_))));
+        assert!(!pw.in_pip());
+
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            let now = Instant::now();
+            let entering = MiniLifecycle::Entering { started: Some(now) };
+            assert_eq!(entering.opacity(now), 0.);
+            assert_eq!(entering.opacity(now + ENTER_DURATION), 1.);
+            let waiting = MiniLifecycle::WaitingForParent { from: 0.75, _timeout: Task::ready(()) };
+            assert_eq!(waiting.opacity(now), 0.75);
+            let returning = MiniLifecycle::Returning {
+                from: 0.75,
+                started: now,
+                _timeout: Task::ready(()),
+            };
+            assert!(returning.opacity(now + RETURN_DURATION / 2) < 0.75);
+            assert_eq!(returning.opacity(now + RETURN_DURATION), 0.);
+            assert_eq!(MiniLifecycle::Closing.opacity(now), 0.);
+        }
+    }
 }

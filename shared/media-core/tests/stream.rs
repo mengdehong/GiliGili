@@ -153,7 +153,6 @@ fn acknowledges_seek_and_replay_only_after_position_is_confirmed() {
     assert_eq!(status.confirmed_position, Some(Duration::from_millis(30250)));
     assert_eq!(status.danmaku_clock.position(now), Some((30.2505, true)));
 
-    stream.begin_poll();
     stream.begin_seek(0., 8, now);
     stream.update_status(&mut status, at(0., Some(false)), now);
     assert_eq!(status.seek_revision, 7);
@@ -403,4 +402,126 @@ fn suspend_pauses_stall_watch_without_discarding_retried_anchor() {
         stream.stalled_position(&status, at(32), None),
         Err(StreamError::Timeout)
     );
+}
+
+#[test]
+fn seek_interrupting_seek_ignores_stale_restart_and_confirms_latest_revision() {
+    let mut stream = StreamState::new(false, true);
+    stream.observe(StreamEvent::Loaded);
+    stream.observe(StreamEvent::Restarted);
+    assert_eq!(stream.prepare(Duration::ZERO, false, || true), Ok(true));
+
+    let now = Instant::now();
+    let mut status = Status { speed: 1., ..Status::default() };
+    let sample = |position, seeking| PositionSample {
+        position: Some(position),
+        seeking,
+        ..PositionSample::default()
+    };
+
+    stream.begin_seek(10., 1, now);
+    stream.observe(StreamEvent::Seeking);
+
+    stream.begin_seek(50., 2, now + Duration::from_millis(40));
+    stream.observe(StreamEvent::Restarted);
+    stream.update_status(&mut status, sample(10.0, Some(false)), now + Duration::from_millis(50));
+    assert_eq!(status.seek_revision, 0);
+    assert_eq!(status.confirmed_position, None);
+    assert!(stream.awaiting_seek());
+
+    stream.observe(StreamEvent::Seeking);
+    stream.observe(StreamEvent::Restarted);
+    assert!(stream.should_report(false));
+    stream.update_status(&mut status, sample(50.4, Some(false)), now + Duration::from_millis(80));
+    assert_eq!(status.seek_revision, 2);
+    assert_eq!(status.confirmed_position, Some(Duration::from_millis(50400)));
+    assert!(!stream.awaiting_seek());
+}
+
+#[test]
+fn reopen_and_delayed_first_frame_or_seeking_flag_preserve_restarted_seek() {
+    let mut stream = StreamState::new(true, true);
+    let now = Instant::now();
+    let mut status = Status { speed: 1., ..Status::default() };
+    let sample = |position, seeking| PositionSample {
+        position,
+        seeking,
+        ..PositionSample::default()
+    };
+
+    stream.begin_seek(30., 4, now);
+    assert_eq!(stream.reopen(true), Some(Duration::from_secs(30)));
+    stream.observe(StreamEvent::Loaded);
+    stream.observe(StreamEvent::Restarted);
+    assert_eq!(stream.prepare(Duration::from_millis(50), false, || true), Ok(false));
+    assert!(!stream.ready());
+
+    assert_eq!(stream.prepare(Duration::from_millis(120), true, || true), Ok(true));
+    assert!(stream.should_report(false));
+    stream.update_status(&mut status, sample(Some(30.35), Some(false)), now + Duration::from_millis(120));
+    assert_eq!(status.seek_revision, 4);
+    assert_eq!(status.confirmed_position, Some(Duration::from_millis(30350)));
+    assert!(!stream.awaiting_seek());
+
+    stream.begin_seek(80., 5, now + Duration::from_millis(200));
+    stream.observe(StreamEvent::Seeking);
+    stream.observe(StreamEvent::Restarted);
+    stream.update_status(&mut status, sample(Some(30.4), Some(true)), now + Duration::from_millis(220));
+    assert_eq!(status.seek_revision, 4);
+    assert_eq!(status.confirmed_position, None);
+    assert!(stream.should_report(false));
+
+    stream.update_status(&mut status, sample(None, Some(false)), now + Duration::from_millis(240));
+    assert_eq!(status.seek_revision, 4);
+    assert_eq!(status.confirmed_position, None);
+
+    stream.update_status(&mut status, sample(Some(80.6), Some(false)), now + Duration::from_millis(260));
+    assert_eq!(status.seek_revision, 5);
+    assert_eq!(status.confirmed_position, Some(Duration::from_millis(80600)));
+    assert!(!stream.awaiting_seek());
+    assert!(!stream.should_report(false));
+}
+
+#[test]
+fn rapid_seek_burst_across_states_and_reopen_recovers_latest_revision() {
+    let mut stream = StreamState::new(true, true);
+    let base = Instant::now();
+    let mut status = Status { speed: 1., ..Status::default() };
+
+    for rev in 1..=10u64 {
+        let now = base + Duration::from_millis(rev * 30);
+        stream.begin_seek(rev as f64 * 12., rev, now);
+        match rev % 3 {
+            0 => {
+                assert_eq!(stream.reopen(true), Some(Duration::from_secs(rev * 12)));
+                stream.observe(StreamEvent::Loaded);
+            }
+            1 => {
+                stream.observe(StreamEvent::Seeking);
+            }
+            _ => {
+                stream.observe(StreamEvent::Seeking);
+                stream.observe(StreamEvent::Restarted);
+            }
+        }
+    }
+
+    assert_eq!(stream.reopen(true), Some(Duration::from_secs(120)));
+    stream.observe(StreamEvent::Loaded);
+    stream.observe(StreamEvent::Restarted);
+    assert_eq!(stream.prepare(Duration::from_millis(50), true, || true), Ok(true));
+    let done = base + Duration::from_millis(400);
+    stream.update_status(
+        &mut status,
+        PositionSample {
+            position: Some(120.4),
+            seeking: Some(false),
+            ..PositionSample::default()
+        },
+        done,
+    );
+    assert_eq!(status.seek_revision, 10);
+    assert_eq!(status.confirmed_position, Some(Duration::from_millis(120400)));
+    assert!(!stream.awaiting_seek());
+    assert_eq!(stream.stalled_position(&status, done + Duration::from_secs(1), None), Ok(None));
 }

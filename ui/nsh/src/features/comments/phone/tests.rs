@@ -228,3 +228,92 @@ fn timestamps_are_relative_and_never_negative() {
     assert_eq!(relative(100, 3700), "1小时前");
     assert_eq!(relative(100, 86500), "1天前");
 }
+
+#[component]
+fn EpochSwitchFixture() -> impl IntoElement {
+    with_shell(|shell| {
+        let gate = EpochGate::new(0);
+        assert_eq!(gate.current(), 0);
+        assert!(gate.matches(0));
+        assert!(!gate.observe(0));
+        let req_a = gate.current();
+        assert!(gate.observe(1));
+        assert!(!gate.matches(req_a));
+        assert!(gate.matches(1));
+        let req_b = gate.current();
+        assert!(gate.observe(2));
+        assert!(!gate.matches(req_a));
+        assert!(!gate.matches(req_b));
+        assert!(gate.matches(2));
+
+        let video = video();
+        let topic = Topic::phone_video(&video).unwrap();
+        let d = Discussion::new(shell, Some(topic), Links::new(shell, true, || {}));
+        let probe = signal(String::from("init"));
+        on_host_event("giligili.testEpoch", move |value| {
+            let next = value.as_u64().unwrap();
+            shell.identity_epoch.set(next);
+        });
+        on_host_event("giligili.testProbe", move |_| {
+            let current = shell.identity_epoch.get_untracked();
+            probe.set(format!(
+                "epoch:{current}:gate:{}:matches:{}:loading:{}",
+                d.epoch.current(),
+                d.epoch.matches(current),
+                d.load.with_untracked(DiscussionLoad::is_loading),
+            ));
+        });
+        on_host_event("giligili.testDoubleRefresh", move |_| {
+            d.load(false);
+            d.load(false);
+        });
+        view()
+            .size_full()
+            .child(text(move || probe.get()).test_id("epoch-status"))
+            .child(text(move || {
+                format!(
+                    "live_loading:{}",
+                    d.load.with(DiscussionLoad::is_loading)
+                )
+            }))
+    })
+}
+
+#[test]
+fn discussion_epoch_gate_tracks_rapid_account_switches_and_never_swallows_reloads()
+-> Result<(), String> {
+    let private = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let dir = private.path();
+    let root = windowed_root::<EpochSwitchFixture>().capabilities_json(
+        r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.codecs","giligili.testEpoch","giligili.testProbe","giligili.testDoubleRefresh"]}"#,
+    );
+    let mut cfg = EngineConfig::new(root);
+    cfg.environment.os = Os::Android;
+    cfg.viewport = Size {
+        width: px(320.),
+        height: px(660.),
+    };
+    cfg.support_dir = Some(dir.join("runtime"));
+    cfg.data_dir = Some(dir.join("state"));
+    cfg.host.send("giligili.environment",json!({"tv":false,"smallest_width_dp":320,"secure_storage":false,"files":crate::fixture_storage().join("files"),"cache":crate::fixture_storage().join("cache")})).map_err(|_|"launch")?;
+    cfg.host
+        .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
+    let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+    ui.first_render()?;
+    ui.send_host_event("giligili.testProbe", json!(true))?;
+    ui.wait_for("text:epoch:0:gate:0:matches:true:loading:false")?;
+
+    for next in [1u64, 2, 3] {
+        ui.send_host_event("giligili.testEpoch", json!(next))?;
+        ui.send_host_event("giligili.testProbe", json!(true))?;
+        ui.wait_for(&format!(
+            "text:epoch:{next}:gate:{next}:matches:true:loading:false"
+        ))?;
+    }
+
+    ui.send_host_event("giligili.testDoubleRefresh", json!(true))?;
+    ui.wait_for("text:live_loading:false")?;
+    ui.send_host_event("giligili.testProbe", json!(true))?;
+    ui.wait_for("text:epoch:3:gate:3:matches:true:loading:false")?;
+    Ok(())
+}

@@ -607,4 +607,33 @@ mod tests {
         assert!(mpv.state().2);
         assert!(mpv.floats.borrow()["volume-gain"] <= -90.0);
     }
+
+    #[test]
+    fn rapid_suspend_resume_cycles_preserve_pause_state_fade_and_cache_limits() {
+        let mpv = FakeMpv::new(45.0, 6.0, false);
+        let mut pause = PlaybackPause::new_with(&mpv, false, Some(Duration::from_secs(3)));
+        pause.begin_fade_with(&mpv, -2.0, true);
+        let t0 = Instant::now();
+
+        for cycle in 0..8u64 {
+            let now = t0 + Duration::from_millis(cycle * 40);
+            assert!(pause.suspend_with(&mpv).unwrap());
+            assert!(pause.is_suspended());
+            assert_eq!(mpv.state(), (0.0, 0.0, true));
+            assert!(!pause.suspend_with(&mpv).unwrap());
+            assert!(pause.tick_with(&mpv, true, now).unwrap().is_none());
+
+            let resume_paused = cycle % 2 == 1;
+            pause.resume_with(&mpv, resume_paused).unwrap();
+            assert!(!pause.is_suspended());
+            assert_eq!(pause.is_paused(), resume_paused);
+            assert_eq!(mpv.state().0, 45.0);
+            assert_eq!(mpv.state().1, 6.0);
+            if !resume_paused {
+                assert!(!mpv.state().2);
+            }
+            let _ = pause.tick_with(&mpv, true, now + Duration::from_millis(160)).unwrap();
+            assert_eq!(mpv.state().2, resume_paused);
+        }
+    }
 }

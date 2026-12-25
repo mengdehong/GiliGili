@@ -2722,4 +2722,39 @@ mod tests {
         );
         assert_eq!(state.committed(), manual);
     }
+
+    #[test]
+    fn live_leave_or_pause_during_downgrade_cancels_pending_and_preserves_policy() {
+        let stream_10k = sample_playback(10000);
+        let initial = live::Quality::default();
+        let mut state = QualityState::new(initial);
+
+        let target = state.begin_downgrade(31, &stream_10k).unwrap();
+        assert_eq!(state.pending_target(), Some(target));
+
+        state.cancel_downgrade();
+        assert_eq!(state.committed(), initial);
+        assert_eq!(state.pending_target(), None);
+        assert!(
+            state
+                .finish_downgrade(31, true, Some((Transport::Hls, target, 250)))
+                .is_none()
+        );
+        assert_eq!(state.committed(), initial);
+
+        let loading_paused = LiveStreamState::Loading {
+            pause_on_open: true,
+            preferred_transport: Some(Transport::Hls),
+        };
+        assert!(!loading_paused.should_play_on_switch());
+        let failed = LiveStreamState::Failed {
+            playback: None,
+            transport: Some(Transport::Hls),
+            line: 0,
+            origin: RouteOrigin::Manual,
+            message: "network".into(),
+        };
+        assert!(failed.should_play_on_switch());
+        assert!(!failed.can_auto_fallback_flv(true));
+    }
 }

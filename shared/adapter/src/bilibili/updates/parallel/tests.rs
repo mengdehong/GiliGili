@@ -483,3 +483,34 @@ fn raced_part_returns_to_pending_and_can_be_raced_again_after_all_active_lanes_f
     parts[0].state.assign(3, t3);
     assert!(matches!(parts[0].state, PartState::Raced { .. }));
 }
+
+#[test]
+fn cancellation_during_retry_backoff_exits_promptly_without_deadlock() {
+    let (package, _data) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    let cache = Cache::open(root.path(), &package).unwrap();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let cancel_flag = cancelled.clone();
+    let started = Instant::now();
+    let (result, _) = with_staging(|output| {
+        let flag = cancel_flag.clone();
+        download_source(
+            &package,
+            &cache,
+            output,
+            &|| cancelled.load(Ordering::Relaxed),
+            &mut |_| {},
+            move |_range, _| {
+                flag.store(true, Ordering::Relaxed);
+                Ok(http::Response::builder()
+                    .status(429)
+                    .header(header::RETRY_AFTER, "20")
+                    .body("")
+                    .unwrap()
+                    .into())
+            },
+        )
+    });
+    assert_eq!(result.unwrap(), DownloadOutcome::Cancelled);
+    assert!(started.elapsed() < Duration::from_secs(2));
+}

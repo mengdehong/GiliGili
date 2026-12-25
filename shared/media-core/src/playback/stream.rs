@@ -316,15 +316,6 @@ impl StreamState {
         }
     }
 
-    pub fn begin_poll(&mut self) {
-        match self.seek {
-            SeekState::Restarted { position, revision } => {
-                self.seek = SeekState::Seeking { position, revision };
-            }
-            SeekState::Idle | SeekState::Queued { .. } | SeekState::Seeking { .. } => {}
-        }
-    }
-
     pub fn observe(&mut self, event: StreamEvent) {
         match event {
             StreamEvent::Loaded => {

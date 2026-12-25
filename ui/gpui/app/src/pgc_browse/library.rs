@@ -1881,4 +1881,39 @@ mod tests {
         assert!(!list.is_fetching());
         assert!(list.needs_revalidate());
     }
+
+    #[test]
+    fn follow_library_account_switch_and_double_refresh_cancel_stale_fetches_and_commit_fresh_data() {
+        let mut pgc = PgcLibrary::default();
+        let cancel_a = Arc::new(AtomicBool::new(false));
+        pgc.list_mut(BrowseKind::Anime).start_fetch(FollowFetch {
+            cancel: cancel_a.clone(),
+            _task: Task::ready(()),
+        });
+        assert!(pgc.refreshing(BrowseKind::Anime));
+
+        pgc.reset_account();
+        assert!(cancel_a.load(Ordering::Relaxed));
+        assert!(!pgc.refreshing(BrowseKind::Anime));
+        assert!(pgc.list(BrowseKind::Anime).library().is_none());
+
+        let cancel_r1 = Arc::new(AtomicBool::new(false));
+        let cancel_r2 = Arc::new(AtomicBool::new(false));
+        let list = pgc.list_mut(BrowseKind::Anime);
+        list.start_fetch(FollowFetch { cancel: cancel_r1.clone(), _task: Task::ready(()) });
+        list.start_fetch(FollowFetch { cancel: cancel_r2.clone(), _task: Task::ready(()) });
+        assert!(cancel_r1.load(Ordering::Relaxed));
+        assert!(!cancel_r2.load(Ordering::Relaxed));
+        assert!(list.is_fetching());
+
+        let pending = list.stage(library(&[1, 2]));
+        assert!(pending.is_none());
+        assert!(list.finish_history(
+            BrowseKind::Anime,
+            pending,
+            history(Ok(&[(1, 10), (2, 20)]), &[1, 2]),
+        ));
+        assert!(!list.is_fetching());
+        assert_eq!(continue_ids(list), [2, 1]);
+    }
 }
