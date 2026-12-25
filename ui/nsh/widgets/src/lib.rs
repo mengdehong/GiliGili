@@ -17,6 +17,7 @@ mod dynamics_tests;
 pub mod emote_picker;
 pub mod favorites;
 pub mod focus;
+pub mod gallery;
 pub mod icons;
 pub mod library_list;
 pub mod login;
@@ -24,6 +25,7 @@ pub mod messages;
 pub mod mine;
 #[cfg(test)]
 mod mine_tests;
+pub mod nav_shell;
 mod palette;
 pub mod relations;
 pub mod rich_text;

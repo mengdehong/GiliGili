@@ -1,9 +1,6 @@
 use std::{collections::BTreeMap, rc::Rc};
 
-use gpui_kit::{
-    App, Div, Font, FontWeight, Keystroke, Modifiers, OperatingSystem, SharedString,
-    component::ActiveTheme, div, prelude::*, px,
-};
+use gpui_kit::{App, Div, Keystroke, Modifiers, OperatingSystem, SharedString, div, prelude::*, px};
 use ui_core::shortcuts::{FIXED, FixedAction, Shortcut, ShortcutBindings, ShortcutSpec};
 
 use super::{key_name, sequence_caps};
@@ -165,42 +162,32 @@ impl ShortcutHints {
     }
 }
 
+#[derive(PartialEq)]
+struct Hint(String, f32);
+
+impl crate::ui::nsh_host::Widget for Hint {
+    fn render(&self) -> nsh_core::element::View {
+        ui_nsh_widgets::nav_shell::shortcut(self.0.clone(), self.1)
+    }
+}
+
 pub fn hint_cap(label: SharedString, scale: f32, cx: &App) -> Div {
-    let theme = cx.theme();
     let length = label.chars().count();
     let stacked = label.rsplit_once('+').filter(|(_, key)| length > 3 && !key.is_empty());
-    let cap = div()
+    let chars = stacked.map_or(length, |(a, b)| a.chars().count().max(b.chars().count()));
+    let width = (6. + chars as f32 * 6.).max(16.) * scale;
+    let height = if stacked.is_some() { 22. } else { 16. } * scale;
+    let palette = crate::ui::settings::panel_palette(cx);
+    div()
         .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .min_w(px(16. * scale))
-        .h(px(16. * scale))
-        .px(px(2. * scale))
-        .border_1()
-        .border_color(theme.foreground.alpha(0.24))
-        .rounded(px(4. * scale))
-        .bg(theme.background)
-        .text_color(theme.foreground)
-        .font_family(Font::default().family)
-        .font_weight(FontWeight::SEMIBOLD)
-        .whitespace_nowrap();
-    if let Some((modifiers, key)) = stacked {
-        cap.flex_col()
-            .h(px(22. * scale))
-            .line_height(px(10. * scale))
-            .child(div().text_size(px(8. * scale)).child(modifiers.to_owned()))
-            .child(div().text_size(px(10. * scale)).child(key.to_owned()))
-    } else {
-        let font_size = match length {
-            0 | 1 => 11.,
-            2 => 10.,
-            _ => 9.,
-        };
-        cap.text_size(px(font_size * scale))
-            .line_height(px(14. * scale))
-            .child(label)
-    }
+        .w(px(width))
+        .h(px(height))
+        .child(crate::ui::nsh_host::Surface {
+            id: label.clone().into(),
+            model: Hint(label.to_string(), scale),
+            palette,
+            slots: vec![],
+        })
 }
 
 #[cfg(test)]

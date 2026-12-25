@@ -21,6 +21,8 @@ use gpui_kit::{
     px, rgb,
 };
 
+use ui_kit::ui::nsh_host::{Surface, Widget, slot};
+use ui_nsh_widgets::{nav_shell, icons};
 mod theater;
 #[path = "titlebar.rs"]
 mod titlebar;
@@ -45,7 +47,7 @@ const SIDEBAR_TRANSITION: Duration = Duration::from_millis(160);
 const RAIL: f32 = ui_core::design::RAIL_WIDTH;
 const RAIL_BUTTON_SIZE: f32 = ui_core::design::RAIL_BUTTON;
 const SIDEBAR_ICON: f32 = ui_core::design::RAIL_ICON;
-const SIDEBAR_BUTTON_INSET: f32 = ui_core::design::SMALL_GAP;
+
 const SIDEBAR_DRAG_THRESHOLD: f64 = 2.;
 
 #[derive(Default)]
@@ -139,6 +141,8 @@ struct SidebarDrag {
 pub(crate) struct Sidebar {
     drag: Option<SidebarDrag>,
     hovered: Option<Destination>,
+    downloads: u64,
+    queue: Option<gpui_kit::Subscription>,
     motion: TransitionState<f32>,
     last_size: Option<(f32, f32)>,
 }
@@ -279,6 +283,26 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<SidebarLayout> {
+        if self.sidebar.queue.is_none() {
+            let queue = crate::downloads::global(cx);
+            let pending = |queue: &ui_downloads::Downloads| {
+                use app_core::offline::State;
+                queue
+                    .entries()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|entry| matches!(entry.state, State::Queued | State::Downloading))
+                    .count() as u64
+            };
+            self.sidebar.downloads = pending(queue.read(cx));
+            self.sidebar.queue = Some(cx.observe(&queue, move |view, queue, cx| {
+                let count = pending(queue.read(cx));
+                if view.sidebar.downloads != count {
+                    view.sidebar.downloads = count;
+                    cx.notify();
+                }
+            }));
+        }
         if !visible || self.settings.navigation.layout != NavigationLayout::Sidebar {
             self.sidebar.drag = None;
             self.sidebar.last_size = None;
@@ -537,46 +561,42 @@ impl MainView {
             )
             .when(!overflow.is_empty(), |bar| {
                 bar.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .relative()
-                        .child(
-                            nav_button(
-                                "navigation-more",
-                                Icon::new(IconName::Ellipsis).size(px(16. * scale)),
-                                "更多",
-                                overflow_selected,
-                                None,
+                    div().flex_1().min_w_0().h_full().relative().child(
+                        nav_button(
+                            "navigation-more",
+                            nav_shell::Destination {
+                                glyph: icons::MORE_HORIZ,
+                                avatar: None,
+                                hint: None,
+                                label: "更多",
+                                selected: overflow_selected,
+                                reveal: None,
+                                height: BOTTOM_HEIGHT,
                                 scale,
-                                palette,
-                            )
-                            .dropdown_menu_with_anchor(
-                                Anchor::BottomCenter,
-                                move |mut menu, _, _| {
-                                    for &destination in &overflow {
-                                        let weak = weak.clone();
-                                        menu = menu.item(
-                                            PopupMenuItem::new(destination.label())
-                                                .icon(destination.icon())
-                                                .on_click(move |event, window, cx| {
-                                                    let _ = weak.update(cx, |view, cx| {
-                                                        view.navigate_sidebar(
-                                                            destination,
-                                                            event,
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    });
-                                                }),
-                                        );
-                                    }
-                                    menu
-                                },
-                            ),
+                                badge: 0,
+                            },
+                            false,
+                            palette,
                         )
-                        .children(overflow_selected.then(|| bottom_marker(scale, palette))),
+                        .dropdown_menu_with_anchor(
+                            Anchor::BottomCenter,
+                            move |mut menu, _, _| {
+                                for &destination in &overflow {
+                                    let weak = weak.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(destination.label())
+                                            .icon(destination.icon())
+                                            .on_click(move |event, window, cx| {
+                                                let _ = weak.update(cx, |view, cx| {
+                                                    view.navigate_sidebar(destination, event, window, cx)
+                                                });
+                                            }),
+                                    );
+                                }
+                                menu
+                            },
+                        ),
+                    ),
                 )
             })
     }
@@ -592,7 +612,6 @@ impl MainView {
         let scale = self.settings.scale();
         let selected = active == Some(destination);
         let bottom = sidebar_label_reveal.is_none();
-        let compact_badge = sidebar_label_reveal.is_some_and(|reveal| reveal < 1.);
         let unread = if destination == Destination::Messages {
             self.messages.read(cx).badge(self.settings.messages)
         } else {
@@ -600,24 +619,19 @@ impl MainView {
         };
         let me = destination == Destination::Me;
         let account = me.then(|| self.main_account(cx));
-        let icon_size = px(if bottom { 16. } else { SIDEBAR_ICON } * scale);
         let avatar = account
             .as_ref()
-            .and_then(|(_, summary)| summary.and_then(|summary| summary.avatar.as_ref()));
-        let icon = match avatar {
-            Some(url) => ui::avatar(Some(url))
-                .size(icon_size)
-                .flex_none()
-                .rounded_full()
-                .into_any_element(),
-            None => {
-                let icon = if bottom {
-                    Icon::new(destination.icon())
-                } else {
-                    ui::icons::sidebar_icon(destination.icon())
-                };
-                icon.size(icon_size).into_any_element()
-            }
+            .and_then(|(_, summary)| summary.and_then(|summary| summary.avatar.clone()));
+        let glyph = match destination {
+            Destination::Home => icons::HOME,
+            Destination::Search => icons::SEARCH,
+            Destination::Dynamics => icons::ACTIVITY,
+            Destination::Live => icons::BROADCAST,
+            Destination::Anime => icons::ANIME,
+            Destination::Film => icons::FILM,
+            Destination::Messages => icons::BELL,
+            Destination::Me => icons::PROFILE,
+            Destination::Settings => icons::SETTINGS,
         };
         let label = if let Some((name, _)) = account {
             format!("{} · {name}", destination.label())
@@ -631,39 +645,23 @@ impl MainView {
             _ => position.and_then(|position| self.guide.hints.primary(position)),
         };
         let action = selected.then(|| self.reselect_action(destination, cx)).flatten();
-        let icon = match action {
-            Some(Reselect::Loading) => Spinner::new()
-                .icon(IconName::RefreshCw)
-                .with_size(icon_size)
-                .into_any_element(),
-            Some(Reselect::Top { .. }) => TopIcon {
-                icon,
-                hovered: self.sidebar.hovered == Some(destination),
-                size: icon_size,
-            }
-            .into_any_element(),
-            _ => icon,
-        };
-        let (icon, trailing) = match hint {
-            Some(key) if bottom || compact_badge => (
-                div()
-                    .size(icon_size)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(ui::keycaps::hint_cap(key, scale, cx))
-                    .into_any_element(),
-                None,
-            ),
-            key => (icon, key),
-        };
+        let top =
+            matches!(action, Some(Reselect::Top { .. })) && self.sidebar.hovered == Some(destination);
         let button = nav_button(
             ("navigate", destination as usize),
-            icon,
-            destination.label(),
-            selected,
-            sidebar_label_reveal,
-            scale,
+            nav_shell::Destination {
+                glyph: if top { icons::MOVE_UP } else { glyph },
+                avatar: avatar.filter(|_| !top),
+                hint: hint.map(|key| key.to_string()),
+                label: destination.label(),
+                selected,
+                reveal: sidebar_label_reveal,
+                height: sidebar_label_reveal
+                    .map_or(BOTTOM_HEIGHT, |reveal| ui_core::design::sidebar_metrics(reveal).button),
+                scale,
+                badge: unread,
+            },
+            matches!(action, Some(Reselect::Loading)),
             palette,
         )
         .when_some(position, |button, position| {
@@ -712,20 +710,6 @@ impl MainView {
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             })
             .child(button)
-            .children(trailing.map(|key| {
-                div()
-                    .absolute()
-                    .right(px(10. * scale))
-                    .top_0()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .child(ui::keycaps::hint_cap(key, scale, cx))
-            }))
-            .children((selected && bottom).then(|| bottom_marker(scale, palette)))
-            .children((unread > 0).then(|| {
-                Self::message_badge(unread, compact_badge, if bottom { 1. } else { scale }, palette)
-            }))
     }
 
     pub(crate) fn main_account<'a>(&self, cx: &'a App) -> (String, Option<&'a ProfileSummary>) {
@@ -738,62 +722,20 @@ impl MainView {
             Err(_) => ("账号不可用".into(), None),
         }
     }
-
-    fn message_badge(count: u64, compact: bool, scale: f32, palette: Palette) -> Div {
-        let max_count = if compact { 9 } else { 99 };
-        let height = if compact { 12. } else { 16. };
-        div()
-            .absolute()
-            .top_0()
-            .right_0()
-            .min_w(px(height * scale))
-            .px(px(if compact { 2. } else { 4. } * scale))
-            .rounded(px(4.))
-            .bg(rgb(palette.primary_fill()))
-            .text_size(px(if compact { 9. } else { 11. } * scale))
-            .line_height(px(height * scale))
-            .text_center()
-            .text_color(rgb(palette.on_accent()))
-            .child(if count > max_count {
-                format!("{max_count}+")
-            } else {
-                count.to_string()
-            })
-    }
 }
 
-#[derive(IntoElement)]
-struct TopIcon {
-    icon: gpui_kit::AnyElement,
-    hovered: bool,
-    size: Pixels,
-}
+#[derive(PartialEq)]
+struct NavigationItem(nav_shell::Destination, bool);
 
-impl RenderOnce for TopIcon {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let reveal = Presence::new("navigation-action", self.hovered)
-            .transition(Transition::new(ui::motion::HOVER))
-            .sample(window, cx);
-        div()
-            .relative()
-            .flex_none()
-            .size(self.size)
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .opacity(1. - reveal.progress)
-                    .child(self.icon),
-            )
-            .when(reveal.should_render(), |icon| {
-                icon.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .opacity(reveal.progress)
-                        .child(Icon::new(IconName::ArrowUp).size(self.size)),
-                )
-            })
+impl Widget for NavigationItem {
+    fn render(&self) -> nsh_core::element::View {
+        use nsh_core::prelude::*;
+        let edge = if self.0.reveal.is_some() {
+            SIDEBAR_ICON
+        } else {
+            16.
+        } * self.0.scale;
+        self.0.view(self.1.then(|| slot(0).size(px(edge))))
     }
 }
 
@@ -821,71 +763,43 @@ fn sidebar_spacing_contracts_before_scrolling() {
 
 fn nav_button(
     id: impl Into<ElementId>,
-    icon: impl IntoElement,
-    label: &'static str,
-    selected: bool,
-    sidebar_label_reveal: Option<f32>,
-    scale: f32,
+    model: nav_shell::Destination,
+    loading: bool,
     palette: Palette,
 ) -> Button {
-    let bottom = sidebar_label_reveal.is_none();
-    let (height, radius) = match sidebar_label_reveal {
-        None => (BOTTOM_HEIGHT, 0.),
-        Some(reveal) => (ui_core::design::sidebar_metrics(reveal).button, 6. - 2. * reveal),
-    };
-    let content = div()
-        .flex()
-        .w_full()
-        .min_w_0()
-        .items_center()
-        .gap(px(if bottom { 2. } else { 8. } * scale))
-        .when(bottom, |content| content.flex_col())
-        .when(!bottom, |content| {
-            let inset = (RAIL_BUTTON_SIZE - SIDEBAR_ICON) / 2. - SIDEBAR_BUTTON_INSET;
-            content.pl(px(inset * scale))
+    let nav_shell::Destination { label, selected, scale, reveal, height, .. } = model;
+    let radius = reveal.map_or(0., |r| 6. - 2. * r);
+    let size = px(if reveal.is_some() { SIDEBAR_ICON } else { 16. } * scale);
+    let slots = loading
+        .then(|| {
+            Spinner::new()
+                .icon(IconName::RefreshCw)
+                .with_size(size)
+                .into_any_element()
         })
-        .child(icon)
-        .when(sidebar_label_reveal != Some(0.), |content| {
-            content.child(
-                div()
-                    .text_size(px(13. * scale))
-                    .line_height(px(18. * scale))
-                    .whitespace_nowrap()
-                    .when_some(sidebar_label_reveal, |label, reveal| {
-                        label.min_w_0().overflow_hidden().opacity(reveal)
-                    })
-                    .child(label),
-            )
-        });
+        .into_iter()
+        .collect();
     Button::new(id)
         .ghost()
         .selected(selected)
         .w_full()
         .h(px(height * scale))
-        .px(px(if bottom { 0. } else { SIDEBAR_BUTTON_INSET } * scale))
+        .p_0()
         .rounded(px(radius))
         .when(selected, |button| {
             button
                 .bg(palette.selection_fill())
                 .active(|button| button.bg(palette.pressed_fill()))
-                .text_color(rgb(palette.chrome_accent()))
-                .when(palette.has_wallpaper(), |button| button.font_weight(FontWeight::SEMIBOLD))
         })
         .tooltip_show_delay(std::time::Duration::from_millis(400))
         .tooltip(label)
         .accessibility_label(label)
-        .child(content)
-}
-
-fn bottom_marker(scale: f32, palette: Palette) -> Div {
-    div()
-        .absolute()
-        .bg(rgb(palette.primary_fill()))
-        .top(px(4. * scale))
-        .left_1_2()
-        .ml(px(-12. * scale))
-        .w(px(24. * scale))
-        .h(px(2. * scale))
+        .child(div().w_full().child(Surface {
+            id: "navigation-item".into(),
+            model: NavigationItem(model, loading),
+            palette,
+            slots,
+        }))
 }
 
 pub(crate) fn workspace_size(window: &Window, toolbar_height: f32, player_fullscreen: bool) -> [f32; 2] {

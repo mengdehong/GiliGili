@@ -1,0 +1,978 @@
+use crate::{
+    controls::{icon_button_base, icon_hint, selection},
+    focus::{self, focus_chrome, navigation_button, shows_focus},
+    icons::{self, icon},
+    tokens::{self, ControlContext, ControlLayout, ControlStyle},
+};
+use nsh_core::{TouchEvent, TouchPhase, element::ImageSrc, prelude::*};
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct RailLayout {
+    pub style: ControlStyle,
+    pub scale: f32,
+    pub width: f32,
+    pub collapsed: f32,
+    pub expanded: f32,
+    pub preview: bool,
+    pub height: f32,
+    pub reveal: f32,
+    pub button: f32,
+    pub gap: f32,
+    pub inset: f32,
+    pub bottom_height: f32,
+    pub padding: [f32; 4],
+    pub safe_left: f32,
+    pub safe_bottom: f32,
+}
+
+impl ControlContext for RailLayout {
+    fn controls(self) -> ControlStyle {
+        self.style
+    }
+}
+
+impl RailLayout {
+    fn is_phone(self) -> bool {
+        self.style.layout == ControlLayout::Phone
+    }
+    fn is_tv(self) -> bool {
+        self.style.layout == ControlLayout::Tv
+    }
+    fn is_tablet(self) -> bool {
+        self.style.layout == ControlLayout::Desktop
+    }
+}
+
+pub fn badge_text(count: u64, compact: bool) -> String {
+    let max = if compact { 9 } else { 99 };
+    if count > max {
+        format!("{max}+")
+    } else {
+        count.to_string()
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct RailProfile {
+    pub name: String,
+    pub avatar: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Reselect {
+    Open,
+    Top,
+    Refresh,
+    Loading,
+}
+
+pub fn notification_badge(
+    phone: bool,
+    scale: f32,
+    count: Memo<u64>,
+    reveal: Memo<f32>,
+) -> impl IntoElement {
+    when(
+        move || count.get() > 0,
+        move || {
+            let badge = view()
+                .test_id("rail-unread")
+                .absolute()
+                .pointer_events(PointerEvents::None);
+            if phone {
+                return badge
+                    .top(px(4.))
+                    .right(px(4.))
+                    .size(px(8. * scale))
+                    .rounded(px(5.))
+                    .bg(tokens::status::DANGER);
+            }
+
+            let compact = move || reveal.get() < 1.;
+            let height = move || px(scale * if compact() { 12. } else { 16. });
+            badge
+                .top_0()
+                .right_0()
+                .min_w(height)
+                .h(height)
+                .px(move || px(if compact() { 2. } else { 4. }))
+                .rounded(px(4.))
+                .bg(tokens::ACCENT)
+                .items_center()
+                .justify_center()
+                .child(
+                    text(move || badge_text(count.get(), compact()))
+                        .text_color(tokens::ON_ACCENT)
+                        .text_size(move || px(scale * if compact() { 9. } else { 11. }))
+                        .line_height(height)
+                        .number_of_lines(1),
+                )
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+pub struct RailItem<T> {
+    pub value: T,
+    pub profile: Option<Memo<Option<RailProfile>>>,
+    pub unread: Option<Memo<u64>>,
+    pub reselect: Option<Memo<Reselect>>,
+    pub id: &'static str,
+    pub glyph: &'static str,
+    pub label: &'static str,
+}
+
+pub enum RailPlacement {
+    Bottom,
+    Sidebar { main: usize },
+}
+
+pub fn destinations<T: Copy + 'static>(
+    ctx: Memo<RailLayout>,
+    surface: View,
+    placement: RailPlacement,
+    items: Vec<RailItem<T>>,
+    active: impl Fn(T) -> bool + Copy + 'static,
+    focused: impl Fn(T) -> bool + Copy + 'static,
+    press: impl Fn(T) + Copy + 'static,
+) -> View {
+    let split = match placement {
+        RailPlacement::Bottom => 0,
+        RailPlacement::Sidebar { main } => main.min(items.len()),
+    };
+    let horizontal = matches!(placement, RailPlacement::Bottom);
+    if horizontal {
+        return view()
+            .test_id("bottom-nav")
+            .bg(tokens::CHROME)
+            .flex_none()
+            .w_full()
+            .border_t_1()
+            .border_color(tokens::hairline)
+            .pb(move || px(ctx.get().padding[2]))
+            .pl(move || px(ctx.get().padding[3] + tokens::space::XS))
+            .pr(move || px(ctx.get().padding[1] + tokens::space::XS))
+            .child(
+                view()
+                    .flex_row()
+                    .w_full()
+                    .h(move || px(ctx.get().bottom_height))
+                    .items_center()
+                    .justify_center()
+                    .gap(px(tokens::space::XS))
+                    .children(items.into_iter().map(move |item| {
+                        let RailItem {
+                            value,
+                            glyph,
+                            id,
+                            label,
+                            ..
+                        } = item;
+                        let focused = move || focused(value);
+                        let active = move || active(value);
+                        let tint = move || {
+                            (if active() {
+                                tokens::ACCENT
+                            } else {
+                                tokens::MUTED
+                            })
+                            .rgba()
+                        };
+                        let badge = item.unread.map(|count| {
+                            notification_badge(
+                                true,
+                                ctx.get_untracked().scale,
+                                count,
+                                computed(|| 0.),
+                            )
+                        });
+                        let button = view()
+                            .test_id(id)
+                            .flex_1()
+                            .h(move || px(ctx.get().bottom_height - 4.))
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(2.))
+                            .role(AccessibilityRole::Button)
+                            .label(label)
+                            .accessibility_state(move || selection(active()))
+                            .on_press(move || {
+                                press(value);
+                            })
+                            .child(icon(glyph, 23., tint))
+                            .child(badge)
+                            .child(
+                                text(label)
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(tint)
+                                    .number_of_lines(1),
+                            );
+                        focus_chrome(button, ctx, focused, || false, tokens::radius::MD)
+                    })),
+            );
+    }
+
+    let policy = ctx.get_untracked();
+    let desktop = !policy.is_phone();
+    let scale = policy.scale.max(0.25);
+    let values: Vec<_> = items.iter().map(|item| item.value).collect();
+    let preview = computed(move || {
+        let p = ctx.get();
+        if p.is_tv() && p.preview && values.iter().copied().any(focused) {
+            let width = p.expanded;
+            (width.min(p.style.safe_width) - p.width).max(0.)
+        } else {
+            0.
+        }
+    });
+    let mut browse_items = items;
+    let utility_items = browse_items.split_off(split);
+    let has_groups = !browse_items.is_empty() && !utility_items.is_empty();
+    let count = (browse_items.len() + utility_items.len()) as f32;
+    let gaps = browse_items.len().saturating_sub(1) + utility_items.len().saturating_sub(1);
+    let measured = signal(policy.height);
+    let reveal = computed(move || {
+        if preview.get() > 0. {
+            1.
+        } else {
+            ctx.get().reveal
+        }
+    });
+    let padding = move || {
+        ctx.get().inset * if policy.is_tv() { 1. } else { 2. }
+            + if has_groups { 2. * 10. } else { 0. }
+    };
+    let ideal = move || padding() + ctx.get().gap * gaps as f32;
+    let button = computed(move || {
+        ((measured.get() - 2. - ideal() * 0.25) / count.max(1.))
+            .floor()
+            .clamp(
+                (if policy.is_tv() { 40.0_f32 } else { 36. }).min(ctx.get().button * scale),
+                ctx.get().button * scale,
+            )
+    });
+    let item_width = move || {
+        let p = ctx.get();
+        if desktop {
+            p.width + preview.get() - (policy.collapsed - 40. * scale)
+        } else {
+            button.get()
+        }
+    };
+    let spacing = computed(move || {
+        let room = measured.get() - button.get() * count - 1.;
+        (room / ideal()).clamp(0.25, scale)
+    });
+    let utility_count = utility_items.len() as f32;
+    let pinned = computed(move || {
+        let tools =
+            button.get() * utility_count + (utility_count - 1.) * ctx.get().gap * spacing.get();
+        has_groups && measured.get() >= tools + padding() * spacing.get() + 1. + button.get()
+    });
+    let render_item = move |RailItem {
+                                value,
+                                profile,
+                                unread,
+                                reselect,
+                                glyph,
+                                id,
+                                label,
+                            }: RailItem<T>| {
+        let focused = move || focused(value);
+        let active = move || active(value);
+        let action = move || reselect.map_or(Reselect::Open, |state| state.get());
+        let hint = move || {
+            if let Some(count) = unread.map(|count| count.get()).filter(|n| *n > 0) {
+                return format!("{label} · {count} 条未读");
+            }
+            profile
+                .and_then(|p| p.get())
+                .map_or_else(|| label.to_string(), |p| format!("{label} · {}", p.name))
+        };
+        let tooltip = move || match action() {
+            Reselect::Top => "单击回到顶部，双击刷新".to_owned(),
+            Reselect::Refresh => "双击刷新".to_owned(),
+            Reselect::Loading => "正在刷新".to_owned(),
+            Reselect::Open => hint(),
+        };
+        let size = 20. * scale;
+        let glyph = move || {
+            destination_icon(glyph, size, desktop, move || {
+                active() || (!policy.is_tv() && shows_focus(ctx.get(), focused()))
+            })
+            .into_element()
+        };
+        let hovered = signal(false);
+        let visual = match profile {
+            None if reselect.is_some() => dynamic(move || {
+                if hovered.get() && action() == Reselect::Top {
+                    icon(icons::MOVE_UP, size, || tokens::ACCENT.rgba()).into_element()
+                } else {
+                    glyph()
+                }
+            })
+            .into_element(),
+            Some(profile) => dynamic(move || match profile.get().and_then(|p| p.avatar) {
+                Some(url) => crate::UserCard::avatar(Some(url), size).into_element(),
+                None => glyph(),
+            })
+            .into_element(),
+            None => glyph(),
+        };
+        let base = view()
+            .test_id(id)
+            .element_ref(&focus::reveal_focused(ctx, focused))
+            .h(move || px(button.get()))
+            .w(move || px(item_width()))
+            .flex_row()
+            .gap(px(tokens::space::SM))
+            .flex_none()
+            .items_center()
+            .when(desktop, |row| {
+                row.overflow_hidden().pl(px(
+                    (40. * scale - size) / 2. - focus::focus_border_width(policy)
+                ))
+            })
+            .when(!desktop, |row| row.justify_center())
+            .role(AccessibilityRole::Button)
+            .label(hint)
+            .tooltip(icon_hint(tooltip))
+            .when(reselect.is_some(), |row| {
+                row.on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+                    .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+            })
+            .accessibility_state(move || selection(shows_focus(ctx.get(), focused()) || active()))
+            .on_press(move || {
+                press(value);
+            })
+            .child(visual);
+        let base = base
+            .child(unread.map(|count| notification_badge(policy.is_phone(), scale, count, reveal)));
+        let base = base.child(destination_label(
+            label,
+            if policy.is_tablet() {
+                13.
+            } else {
+                policy.style.typography.label
+            },
+            reveal,
+            active,
+        ));
+        if desktop {
+            navigation_button(base, ctx, focused, active)
+                .rounded(move || px((tokens::radius::SM - 2. * reveal.get()) * scale))
+        } else {
+            focus_chrome(base, ctx, focused, active, tokens::radius::SM)
+        }
+    };
+
+    surface
+        .test_id("side-rail")
+        .flex_none()
+        .flex_col()
+        .when(policy.is_tv(), |rail| {
+            rail.mr(move || px(-preview.get()))
+                .z_index(move || if preview.get() > 0. { 1 } else { 0 })
+        })
+        .when(!desktop, |rail| {
+            rail.border_r_1().border_color(tokens::hairline)
+        })
+        .when(desktop, |rail| {
+            rail.child(
+                view()
+                    .absolute()
+                    .right_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(1.))
+                    .bg(tokens::BORDER)
+                    .pointer_events(PointerEvents::None),
+            )
+        })
+        .pl(move || px(ctx.get().safe_left))
+        .pt(move || {
+            px(if policy.is_phone() {
+                ctx.get().padding[0]
+            } else {
+                0.
+            })
+        })
+        .mb(move || {
+            px(if policy.is_tablet() {
+                ctx.get().safe_bottom
+            } else {
+                0.
+            })
+        })
+        .pb(move || {
+            px(if policy.is_tablet() {
+                0.
+            } else {
+                ctx.get().padding[2]
+            })
+        })
+        .child(
+            view()
+                .flex_1()
+                .min_h_0()
+                .w(move || {
+                    let p = ctx.get();
+                    px(p.width + preview.get() + p.padding[3]
+                        - p.safe_left
+                        - if desktop { 0. } else { 1. })
+                })
+                .on_layout(move |bounds: &Bounds<Points>| {
+                    if bounds.size.height.0 > 0. {
+                        measured.set(bounds.size.height.0);
+                    }
+                })
+                .child(dynamic(move || {
+                    let group = |items: &[RailItem<T>]| {
+                        view()
+                            .flex_none()
+                            .flex_col()
+                            .items_center()
+                            .gap(move || px(ctx.get().gap * spacing.get()))
+                            .children(items.iter().copied().map(render_item))
+                    };
+                    let main = group(&browse_items);
+                    let tools = group(&utility_items);
+                    let separator = has_groups.then(|| {
+                        view()
+                            .flex_none()
+                            .items_center()
+                            .py(move || px(10. * spacing.get()))
+                            .child(view().w(move || px(item_width())).h(px(1.)).bg(move || {
+                                if desktop {
+                                    tokens::BORDER.rgba()
+                                } else {
+                                    tokens::hairline()
+                                }
+                            }))
+                    });
+                    let stack = view()
+                        .w_full()
+                        .flex_col()
+                        .pt(move || px(ctx.get().inset * spacing.get()))
+                        .pb(move || {
+                            px(if policy.is_tv() {
+                                0.
+                            } else {
+                                ctx.get().inset * spacing.get()
+                            })
+                        });
+                    if pinned.get() {
+                        stack
+                            .flex_1()
+                            .min_h_0()
+                            .child(scroll().flex_1().min_h_0().child(main.w_full()))
+                            .child(separator)
+                            .child(tools)
+                    } else {
+                        view().flex_1().min_h_0().child(
+                            scroll()
+                                .flex_1()
+                                .child(stack.child(main).child(separator).child(tools)),
+                        )
+                    }
+                })),
+        )
+}
+
+pub fn workspace(
+    toolbar: impl IntoElement,
+    sidebar: impl IntoElement,
+    content: impl IntoElement,
+) -> View {
+    view()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .flex_col()
+        .child(toolbar)
+        .child(workspace_body(sidebar, content))
+}
+
+pub fn workspace_body(sidebar: impl IntoElement, content: impl IntoElement) -> View {
+    view()
+        .flex_row()
+        .flex_1()
+        .min_h_0()
+        .child(sidebar)
+        .child(view().flex_1().min_w_0().min_h_0().child(content))
+}
+
+pub fn actions() -> View {
+    view()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .gap(px(tokens::space::XS))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn toolbar_action(
+    height: impl Fn() -> f32 + Copy + 'static,
+    ctx: Memo<impl ControlContext>,
+    glyph: &'static str,
+    label: &'static str,
+    focused: impl Fn() -> bool + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+    enabled: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
+    let policy = ctx.get_untracked().controls();
+    let size =
+        (policy.layout != ControlLayout::Phone).then_some(if policy.layout == ControlLayout::Tv {
+            40.
+        } else {
+            32.
+        });
+    let button = icon_button_base(ctx, glyph, label, size, focused, active, enabled, press);
+    let focused = move || enabled() && focused();
+    if policy.layout != ControlLayout::Phone {
+        navigation_button(button, ctx, focused, active)
+    } else {
+        focus_chrome(button, ctx, focused, active, tokens::radius::MD).size(move || {
+            let policy = ctx.get();
+            px(policy.controls().scale.button.min(height() - 6.))
+        })
+    }
+}
+
+pub enum Resize {
+    Cancel,
+    Reset,
+    Drag { start: f32, delta: f32, end: bool },
+}
+
+pub fn width_handle(
+    handle: View,
+    touch: impl Fn() + Copy + 'static,
+    width: impl Fn() -> f32 + 'static,
+    change: impl Fn(Resize) + Copy + 'static,
+) -> View {
+    let drag = signal(None::<(u32, f32, f32)>);
+    let active = signal(false);
+    let hover = signal(false);
+    let tap = stored(None::<f64>);
+    let cancel = move || {
+        drag.set(None);
+        tap.replace(None);
+        if active.get_untracked() {
+            active.set(false);
+            change(Resize::Cancel);
+        }
+    };
+    cleanup(cancel);
+    effect(move || {
+        let _ = window();
+        let _ = lifecycle();
+        cancel();
+    });
+    handle
+        .overflow_hidden()
+        .items_center()
+        .justify_center()
+        .on_mouse_enter(move |_: &MouseEvent| hover.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| hover.set(false))
+        .on_touch(move |event: &TouchEvent| {
+            let [point] = event.points.as_slice() else {
+                cancel();
+                return;
+            };
+            let x = point.page.x.0;
+            match event.phase {
+                TouchPhase::Start => {
+                    touch();
+                    drag.set(Some((point.id, x, width())));
+                }
+                TouchPhase::Cancel => cancel(),
+                TouchPhase::Move | TouchPhase::End => {
+                    let Some((id, origin, start)) = drag.get_untracked() else {
+                        return;
+                    };
+                    if id != point.id {
+                        cancel();
+                        return;
+                    }
+                    let delta = x - origin;
+                    let end = event.phase == TouchPhase::End;
+                    if delta.abs() < 3. && !active.get_untracked() {
+                        if end {
+                            drag.set(None);
+                            if tap
+                                .replace(Some(event.timestamp))
+                                .is_some_and(|t| (0.0..=350.).contains(&(event.timestamp - t)))
+                            {
+                                tap.replace(None);
+                                change(Resize::Reset);
+                            }
+                        }
+                        return;
+                    }
+                    tap.replace(None);
+                    active.set(true);
+                    change(Resize::Drag { start, delta, end });
+                    if end {
+                        cancel();
+                    }
+                }
+            }
+        })
+        .child(when(
+            move || drag.get().is_some() || hover.get(),
+            || {
+                view()
+                    .test_id("resize-grip")
+                    .w(px(3.))
+                    .h(px(42.))
+                    .rounded_full()
+                    .pointer_events(PointerEvents::None)
+                    .bg(tokens::ACCENT)
+            },
+        ))
+}
+
+pub fn reselected<T: PartialEq>(active: Option<T>, target: T, clicks: usize) -> bool {
+    clicks == 2 && active == Some(target)
+}
+
+pub fn title_span(center: f32, left: f32, right: f32) -> Option<(f32, f32)> {
+    let half = (center - left).min(right - center);
+    (half > 0.).then_some((center - half, 2. * half))
+}
+
+pub fn tab_label(label: &'static str, selected: bool, scale: f32, hint: Option<String>) -> View {
+    let style = crate::tabs::TabStyle::new(ControlStyle::default());
+    view()
+        .w_full()
+        .h(px(style.height * scale))
+        .flex_row()
+        .gap(px(2. * scale))
+        .items_center()
+        .justify_center()
+        .child(
+            text(label)
+                .text_size(px(if hint.is_some() { 12. } else { style.font } * scale))
+                .number_of_lines(1)
+                .font_weight(if selected {
+                    style.selected_weight
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if selected {
+                    tokens::ACCENT
+                } else {
+                    tokens::MUTED
+                }),
+        )
+        .child(hint.map(|key| shortcut(key, scale * 0.9)))
+}
+
+pub fn shortcut(key: String, scale: f32) -> View {
+    let len = key.chars().count();
+    let mut cap = view()
+        .min_w(px(16. * scale))
+        .min_h(px(16. * scale))
+        .px(px(2. * scale))
+        .rounded(px(4. * scale))
+        .border_1()
+        .border_color(tokens::hairline_strong)
+        .bg(tokens::BG)
+        .items_center()
+        .justify_center();
+    let label = |s: String, size: f32| {
+        text(s)
+            .text_color(tokens::INK)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(size * scale))
+            .line_height(px((size + 1.) * scale))
+            .number_of_lines(1)
+    };
+    if let Some((modifiers, key)) = key
+        .rsplit_once('+')
+        .filter(|(_, s)| len > 3 && !s.is_empty())
+    {
+        cap = cap
+            .child(label(modifiers.into(), 8.))
+            .child(label(key.into(), 10.));
+    } else {
+        cap = cap.child(label(
+            key,
+            match len {
+                0 | 1 => 11.,
+                2 => 10.,
+                _ => 9.,
+            },
+        ));
+    }
+    cap
+}
+
+pub fn title(text_value: String, scale: f32) -> View {
+    view()
+        .w_full()
+        .h(px(22. * scale))
+        .items_center()
+        .justify_center()
+        .child(
+            text(text_value)
+                .number_of_lines(1)
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(14. * scale))
+                .text_color(tokens::INK),
+        )
+}
+
+fn destination_icon(
+    glyph: &'static str,
+    size: f32,
+    sidebar: bool,
+    active: impl Fn() -> bool + 'static,
+) -> impl IntoElement {
+    let source = if sidebar {
+        ImageSrc::svg_markup(&glyph.replace(r#"stroke-width="1.5""#, r#"stroke-width="2""#))
+    } else {
+        ImageSrc::svg_markup(glyph)
+    };
+    svg(source).size(px(size)).flex_none().text_color(move || {
+        (if active() {
+            tokens::ACCENT
+        } else if sidebar {
+            tokens::INK
+        } else {
+            tokens::MUTED
+        })
+        .rgba()
+    })
+}
+
+fn destination_label(
+    label: &'static str,
+    size: f32,
+    reveal: Memo<f32>,
+    active: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    when(
+        move || reveal.get() > 0.,
+        move || {
+            text(label)
+                .flex_none()
+                .opacity(move || reveal.get())
+                .text_size(px(size))
+                .number_of_lines(1)
+                .text_color(move || {
+                    (if active() {
+                        tokens::ACCENT
+                    } else {
+                        tokens::INK
+                    })
+                    .rgba()
+                })
+        },
+    )
+}
+
+#[derive(PartialEq)]
+pub struct Destination {
+    pub label: &'static str,
+    pub glyph: &'static str,
+    pub avatar: Option<String>,
+    pub hint: Option<String>,
+    pub selected: bool,
+    pub reveal: Option<f32>,
+    pub height: f32,
+    pub scale: f32,
+    pub badge: u64,
+}
+
+impl Destination {
+    pub fn view(&self, loading: Option<impl IntoElement>) -> View {
+        let bottom = self.reveal.is_none();
+        let amount = self.reveal.unwrap_or(1.);
+        let reveal = computed(move || amount);
+        let compact = bottom || amount < 1.;
+        let selected = self.selected;
+        let count = self.badge;
+        let scale = self.scale;
+        let size = if bottom { 16. } else { 20. } * scale;
+        let visual = if let Some(key) = self.hint.clone().filter(|_| compact) {
+            shortcut(key, scale).into_element()
+        } else if let Some(spinner) = loading {
+            spinner.into_element()
+        } else if let Some(url) = self.avatar.clone() {
+            crate::UserCard::avatar(Some(url), size).into_element()
+        } else {
+            destination_icon(self.glyph, size, !bottom, move || selected).into_element()
+        };
+        view()
+            .w_full()
+            .h(px(self.height * scale))
+            .overflow_hidden()
+            .items_center()
+            .when(bottom, |v| v.justify_center().gap(px(2. * scale)))
+            .when(!bottom, |v| {
+                v.flex_row().pl(px(10. * scale)).gap(px(8. * scale))
+            })
+            .child(visual)
+            .child(destination_label(
+                self.label,
+                13. * scale,
+                reveal,
+                move || selected,
+            ))
+            .child(self.hint.clone().filter(|_| !compact).map(|key| {
+                view()
+                    .absolute()
+                    .right(px(10. * scale))
+                    .child(shortcut(key, scale))
+            }))
+            .child(notification_badge(
+                false,
+                scale,
+                computed(move || count),
+                reveal,
+            ))
+            .child((bottom && selected).then(|| {
+                view()
+                    .absolute()
+                    .top(px(4. * scale))
+                    .w(px(24. * scale))
+                    .h(px(2. * scale))
+                    .bg(tokens::ACCENT)
+            }))
+    }
+}
+
+pub fn download_badge(count: u64) -> View {
+    view()
+        .size(px(28.))
+        .items_center()
+        .justify_center()
+        .child(toolbar_glyph(icons::DOWNLOAD, 16., false))
+        .child(notification_badge(
+            false,
+            1.,
+            computed(move || count),
+            computed(|| 0.),
+        ))
+}
+
+pub fn toolbar_glyph(glyph: &'static str, size: f32, active: bool) -> View {
+    view().size(px(size)).child(icon(glyph, size, move || {
+        (if active { tokens::ACCENT } else { tokens::INK }).rgba()
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_core::{ApproxTextEngine, Core, EventKind, EventPayload, MountItem, element::Root};
+
+    fn bar(placement: RailPlacement, reveal: f32) -> View {
+        let selected = signal(0);
+        let layout = computed(move || RailLayout {
+            style: ControlStyle::default(),
+            scale: 1.,
+            width: if reveal > 0. { 180. } else { 56. },
+            collapsed: 56.,
+            expanded: 180.,
+            preview: false,
+            height: 600.,
+            reveal,
+            button: 40.,
+            gap: 12.,
+            inset: 16.,
+            bottom_height: 56.,
+            padding: [0.; 4],
+            safe_left: 0.,
+            safe_bottom: 0.,
+        });
+        let items = ["首页", "消息"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| RailItem {
+                value: i,
+                label,
+                id: label,
+                profile: None,
+                reselect: None,
+                glyph: icons::HOME,
+                unread: (i == 1).then(|| computed(|| 108)),
+            })
+            .collect();
+        destinations(
+            layout,
+            view(),
+            placement,
+            items,
+            move |i| selected.get() == i,
+            |_| false,
+            move |i| selected.set(i),
+        )
+    }
+
+    #[component]
+    fn Navigation() -> impl IntoElement {
+        view()
+            .size_full()
+            .child(bar(RailPlacement::Sidebar { main: 1 }, 0.))
+            .child(bar(RailPlacement::Sidebar { main: 1 }, 1.))
+            .child(bar(RailPlacement::Bottom, 0.))
+    }
+
+    #[test]
+    fn rail_sidebar_and_bottom_tabs_switch_selection_and_bound_unread_counts()
+    -> Result<(), &'static str> {
+        let mut core = Core::new(
+            ApproxTextEngine,
+            Size {
+                width: px(500.),
+                height: px(900.),
+            },
+        );
+        core.mount_root(&Root::of::<Navigation>());
+        let batch = core.commit().ok_or("initial navigation")?;
+        let mut targets = vec![];
+        for item in &batch.items {
+            if let MountItem::ViewProps { id, props } = item
+                && props.test_id.as_deref() == Some("消息")
+            {
+                assert!(!props.accessibility.state.selected);
+                targets.push(*id);
+            }
+        }
+        assert_eq!(targets.len(), 3);
+        for label in ["9+", "99+"] {
+            assert!(
+                batch
+                    .items
+                    .iter()
+                    .any(|item| matches!(item,MountItem::Text{text,..} if text.text==label))
+            );
+        }
+        for target in targets {
+            core.component_event(target, EventKind::Press, &EventPayload::None);
+            let next = core.commit().ok_or("missing selection")?;
+            assert!(next.items.iter().any(|item|matches!(item,MountItem::ViewProps{id,props} if *id==target && props.accessibility.state.selected)));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_reselecting_a_current_tab_twice_resets_scroll() {
+        assert!(!reselected(Some(1), 1, 1));
+        assert!(!reselected(Some(1), 2, 2));
+        assert!(reselected(Some(1), 1, 2));
+        assert!(!reselected(None, 1, 2));
+    }
+
+    #[test]
+    fn theater_title_avoids_asymmetric_window_controls() {
+        assert_eq!(title_span(500., 120., 840.), Some((160., 680.)));
+        assert_eq!(title_span(100., 120., 840.), None);
+    }
+}

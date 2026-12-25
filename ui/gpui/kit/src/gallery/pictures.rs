@@ -7,6 +7,9 @@ use gpui_kit::{
 };
 use image::{ImageDecoder, ImageFormat, codecs::gif::GifDecoder};
 
+use crate::ui::nsh_host::{Widget, Surface, slot};
+use ui_nsh_widgets::gallery;
+
 use crate::ui::raster::{self, Fit as Crop, Decoded as Preview};
 
 use crate::{
@@ -191,19 +194,19 @@ fn scaled_dimensions((width, height): (u32, u32), longest_edge: u32) -> (u32, u3
 }
 
 fn thumbnail_layout(single: bool, dimensions: Option<(u32, u32)>) -> (f32, f32, Crop) {
-    let Some((width, height)) = dimensions.filter(|_| single) else {
-        return (96., 96., Crop::Center);
-    };
-    let ratio = height as f32 / width as f32;
-    if ratio > 2.2 {
-        (140., 220., Crop::Top)
-    } else if ratio < 64. / 240. {
-        (240., 64., Crop::Center)
-    } else {
-        let largest_width = 240_f32.min(220. / ratio);
-        let smallest_width = 64_f32.max(64. / ratio).min(largest_width);
-        let width = (width as f32).clamp(smallest_width, largest_width);
-        (width, width * ratio, Crop::Center)
+    let (w, h, top) = gallery::thumbnail_layout(single, dimensions);
+    (w, h, if top { Crop::Top } else { Crop::Center })
+}
+
+#[derive(PartialEq)]
+struct Tile(f32, f32);
+impl Widget for Tile {
+    fn render(&self) -> nsh_core::element::View {
+        use nsh_core::prelude::*;
+        view()
+            .w_full()
+            .h(px(self.0))
+            .child(gallery::tile(slot(0).size_full(), self.1))
     }
 }
 
@@ -258,7 +261,9 @@ fn prepaint_preview(
 
 impl RenderOnce for Thumbnail {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let picture = &self.pictures[self.index];
+        let Some(picture) = self.pictures.get(self.index) else {
+            return div().into_any_element();
+        };
         let single = self.pictures.len() == 1;
         let rem_size = window.rem_size();
         let radius = THUMBNAIL_RADIUS.to_pixels(rem_size);
@@ -291,51 +296,58 @@ impl RenderOnce for Thumbnail {
             .group("comment-picture")
             .role(gpui_kit::accesskit::Role::Button)
             .aria_label(format!("查看第 {} 张图片", self.index + 1))
-            .child(
-                canvas(
-                    move |bounds, window, cx| {
-                        let source = single_source.unwrap_or_else(|| {
-                            let size =
-                                cover_size(bounds.size.width, bounds.size.height, window.scale_factor());
-                            ThumbnailSource { url, target: ThumbnailTarget::Grid(size) }
-                        });
-                        if !ImageCache::visible::<ThumbnailAsset>(&source, bounds, window, cx) {
-                            return (None, None);
-                        }
-                        let preview =
-                            ImageCache::use_image::<ThumbnailAsset>(&source, window, cx).flatten();
-                        prepaint_preview(preview, gif_url, tall, radius, bounds, window, cx)
-                    },
-                    move |bounds, (preview, overlay), window, cx| {
-                        if let Some(preview) = preview {
-                            let mut image_bounds =
-                                ObjectFit::Cover.get_bounds(bounds, preview.image.size(0));
-                            if tall {
-                                image_bounds.origin.y = bounds.origin.y;
+            .child(Surface {
+                id: "picture-tile".into(),
+                model: Tile(rem(height).to_pixels(rem_size).into(), radius.into()),
+                palette: crate::ui::settings::panel_palette(cx),
+                slots: vec![
+                    canvas(
+                        move |bounds, window, cx| {
+                            let source = single_source.unwrap_or_else(|| {
+                                let size = cover_size(
+                                    bounds.size.width,
+                                    bounds.size.height,
+                                    window.scale_factor(),
+                                );
+                                ThumbnailSource { url, target: ThumbnailTarget::Grid(size) }
+                            });
+                            if !ImageCache::visible::<ThumbnailAsset>(&source, bounds, window, cx) {
+                                return (None, None);
                             }
-                            ImageCache::paint(
-                                bounds,
-                                image_bounds,
-                                radius,
-                                preview.image.clone(),
-                                window,
-                                cx,
-                            );
-                        }
-                        if let Some(mut overlay) = overlay {
-                            overlay.paint(window, cx);
-                        }
-                    },
-                )
-                .size_full(),
-            )
+                            let preview =
+                                ImageCache::use_image::<ThumbnailAsset>(&source, window, cx).flatten();
+                            prepaint_preview(preview, gif_url, tall, radius, bounds, window, cx)
+                        },
+                        move |bounds, (preview, overlay), window, cx| {
+                            if let Some(preview) = preview {
+                                let mut image_bounds =
+                                    ObjectFit::Cover.get_bounds(bounds, preview.image.size(0));
+                                if tall {
+                                    image_bounds.origin.y = bounds.origin.y;
+                                }
+                                ImageCache::paint(
+                                    bounds,
+                                    image_bounds,
+                                    radius,
+                                    preview.image.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }
+                            if let Some(mut overlay) = overlay {
+                                overlay.paint(window, cx);
+                            }
+                        },
+                    )
+                    .size_full()
+                    .into_any_element(),
+                ],
+            })
             .child(
                 div()
                     .absolute()
                     .inset_0()
                     .rounded(THUMBNAIL_RADIUS)
-                    .border_1()
-                    .border_color(rgba(0xffffff1a))
                     .group_hover("comment-picture", |style| style.bg(rgba(0xffffff16))),
             )
             .children(actions(
@@ -348,6 +360,7 @@ impl RenderOnce for Thumbnail {
             .on_click(move |_, window, cx| {
                 open(self.pictures.clone(), self.index, window, cx);
             })
+            .into_any_element()
     }
 }
 
