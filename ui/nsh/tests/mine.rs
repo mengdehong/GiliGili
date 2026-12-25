@@ -19,18 +19,13 @@ fn mine_fits_a_narrow_window_and_restores_keyboard_focus() -> Result<(), String>
     assert!(account.bounds.size.height.0 >= 60.);
     expect(&mut ui, "id:mine-cloud")?;
     let mut last = 0.;
-    for id in [
-        "id:mine-history",
-        "id:mine-later",
-        "id:mine-downloads",
-        "id:mine-saved",
-    ] {
+    for id in ["id:mine-history", "id:mine-later", "id:mine-downloads"] {
         let layout = ui.screen().layout(id)?.ok_or(id)?;
         assert!(!layout.hidden && !layout.clipped);
         assert!(layout.bounds.origin.y.0 > last);
         last = layout.bounds.origin.y.0;
     }
-    for rail in ["history", "later", "downloads", "saved"] {
+    for rail in ["history", "later", "downloads"] {
         let empty = ui
             .screen()
             .layout(&format!("id:mine-empty-{rail}"))?
@@ -47,9 +42,7 @@ fn mine_fits_a_narrow_window_and_restores_keyboard_focus() -> Result<(), String>
     expect(&mut ui, "id:library-section-0")?;
     key(&mut ui, "back")?;
     expect(&mut ui, "id:mine-history")?;
-    for _ in 0..3 {
-        key(&mut ui, "down")?;
-    }
+    key(&mut ui, "down")?;
     key(&mut ui, "ok")?;
     expect(&mut ui, "id:library-section-1")?;
     assert!(
@@ -115,59 +108,5 @@ fn mine_fits_a_narrow_window_and_restores_keyboard_focus() -> Result<(), String>
     expect(&mut ui, "id:downloads-search")?;
     key(&mut ui, "back")?;
     expect(&mut ui, "id:mine-history")?;
-    ui.press("id:rail-home")?;
-    for n in 1..=12 {
-        let bvid = app_core::links::Bvid::from_aid(std::num::NonZeroU64::new(n).unwrap()).unwrap();
-        mobile_client::saved::set(
-            app_core::VideoCard {
-                bvid,
-                title: format!("本机{n}{}", "长标题".repeat(26)),
-                owner: "作者".repeat(32),
-                owner_id: None,
-                cover: None,
-                duration: Some(std::time::Duration::from_secs(247)),
-                views: None,
-            },
-            app_core::accounts::Identity::Guest,
-            true,
-        )
-        .map_err(|_| "save guest entry")?;
-    }
-    ui.press("id:nav-mine")?;
-    expect(&mut ui, "id:mine-saved-0")?;
-    ui.scroll("id:media-library", px(240.))?;
-    let tile = ui.screen().layout("id:mine-saved-0")?.ok_or("first tile")?;
-    assert!(!tile.clipped && !tile.hidden);
-    assert!((125.0..136.0).contains(&tile.bounds.size.width.0));
-    assert!(ui.shows("04:07"));
-    ui.press("id:mine-saved-0-more")?;
-    expect(&mut ui, "id:card-actions")?;
-    expect(&mut ui, "text:从本机片单移除")?;
-    key(&mut ui, "back")?;
-    expect(&mut ui, "id:mine-strip-saved")?;
-    assert!(ui.screen().id("id:mine-saved-10").is_err());
-    ui.drag(
-        "id:mine-strip-saved",
-        nsh_core::prelude::point(px(-130.), px(0.)),
-        nsh_testing::DragOptions::default(),
-    )?;
-    ui.wait_until(
-        "third thumbnail visible",
-        std::time::Duration::from_secs(2),
-        |screen| {
-            screen
-                .layout("id:mine-saved-2")
-                .ok()
-                .flatten()
-                .is_some_and(|r| !r.clipped && !r.hidden)
-        },
-    )?;
-    ui.scroll("id:media-library", px(-240.))?;
-    ui.press("id:mine-history")?;
-    expect(&mut ui, "id:library-section-0")?;
-    key(&mut ui, "back")?;
-    expect(&mut ui, "id:mine-strip-saved")?;
-    let tile = ui.screen().layout("id:mine-saved-0")?.ok_or("first tile")?;
-    assert!(tile.clipped || tile.hidden || tile.bounds.origin.x.0 < 0.);
     Ok(())
 }

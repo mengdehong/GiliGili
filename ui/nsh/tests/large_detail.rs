@@ -30,16 +30,15 @@ fn tablet_keeps_the_active_episode_list_and_comments_sort_across_layouts() -> Re
         assert_eq!(browser.origin.x.0 >= stage.size.width.0 - 1., beside);
         assert!(ui.shows("简介"));
         if beside {
-            let summary = rect("id:detail-left-info");
-            assert!((summary.origin.y.0 - stage.origin.y.0 - stage.size.height.0).abs() < 2.);
-            assert!(rect("id:detail-share").origin.x.0 < browser.origin.x.0);
+            assert!((stage.size.height.0 - browser.size.height.0).abs() <= 2.);
+            ui.press("id:detail-info")?;
         } else {
             assert!((browser.origin.y.0 - stage.origin.y.0 - stage.size.height.0).abs() < 2.);
             ui.press("text:简介")?;
         }
         let rect = |name: &str| ui.screen().layout(name).ok().flatten().unwrap().bounds;
         if beside {
-            assert!(ui.screen().id("id:detail-title").is_err());
+            assert!(rect("id:detail-share").origin.x.0 >= browser.origin.x.0);
         } else {
             assert!(rect("id:detail-title").origin.y.0 < rect("id:detail-stats-line").origin.y.0);
         }

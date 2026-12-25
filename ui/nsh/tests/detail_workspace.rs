@@ -26,8 +26,8 @@ fn workspace_keeps_player_size_while_reading_and_restores_video() -> Result<(), 
             .bounds
     };
     let stage = rect(&ui, "id:player");
-    assert!((stage.size.width.0 / stage.size.height.0 - 16. / 9.).abs() < 0.01);
-    assert!(rect(&ui, "id:detail-left-info").size.height.0 >= 239.);
+    assert!((stage.size.height.0 - rect(&ui, "id:detail-browser").size.height.0).abs() <= 2.);
+    assert!(ui.screen().id("id:detail-left-info").is_err());
     ui.drag(
         "id:detail-divider",
         point(px(-60.), px(0.)),
@@ -50,12 +50,13 @@ fn workspace_keeps_player_size_while_reading_and_restores_video() -> Result<(), 
     key(&mut ui, "back")?;
     assert_eq!(rect(&ui, "id:player").size, stage.size);
     assert_eq!(media_id(ui.screen()), Some(media));
+    ui.press("id:detail-info")?;
     ui.press("id:detail-intro-toggle")?;
     expect(&mut ui, "id:detail-inline-description")?;
-    assert!(!ui.shows("简介"));
+    assert!(ui.shows("简介"));
     let compact = rect(&ui, "id:player");
     assert_eq!(compact.size, stage.size);
-    assert!((compact.size.width.0 / compact.size.height.0 - 16. / 9.).abs() < 0.04);
+
     assert!(
         (compact.origin.x.0 * 2. + compact.size.width.0
             - (stage.origin.x.0 * 2. + stage.size.width.0))
@@ -97,9 +98,9 @@ fn workspace_keeps_player_size_while_reading_and_restores_video() -> Result<(), 
     assert_eq!(media_id(ui.screen()), Some(media));
     key(&mut ui, "back")?;
     assert!(ui.screen().id("id:detail-inline-description").is_err());
-    ui.press("text:弹幕列表")?;
+    ui.press("text:弹幕")?;
     expect(&mut ui, "id:detail-timeline")?;
-    assert!(!ui.shows("简介"));
+    assert!(ui.screen().id("id:detail-inline-description").is_err());
     for (width, height) in [(800., 1280.), (1280., 800.)] {
         ui.set_viewport(Size {
             width: px(width),
@@ -130,7 +131,7 @@ fn workspace_keeps_player_size_while_reading_and_restores_video() -> Result<(), 
         key(&mut ui, step)?;
     }
     expect(&mut ui, "id:comment-replies")?;
-    assert!(!ui.shows("简介"));
+    assert!(ui.screen().id("id:detail-inline-description").is_err());
     key(&mut ui, "back")?;
     assert!(ui.screen().id("id:comment-replies").is_err());
     ui.press("id:detail-parts")?;
@@ -141,6 +142,7 @@ fn workspace_keeps_player_size_while_reading_and_restores_video() -> Result<(), 
         height: px(490.),
     })?;
     assert!(rect(&ui, "id:player").size.height.0 > 120.);
+    ui.press("id:detail-info")?;
     ui.press("id:detail-intro-toggle")?;
     expect(&mut ui, "id:detail-inline-description")?;
     key(&mut ui, "back")?;
@@ -152,6 +154,7 @@ fn workspace_keeps_player_size_while_reading_and_restores_video() -> Result<(), 
     expect(&mut ui, "id:search-input")?;
     key(&mut ui, "back")?;
     expect(&mut ui, "id:detail-intro-toggle")?;
+    ui.press("id:detail-overview-parts")?;
     expect(&mut ui, "id:find-episode")?;
     Ok(())
 }

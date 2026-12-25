@@ -27,6 +27,35 @@ pub enum Control {
     LineHeight,
 }
 
+impl Comments {
+    pub fn apply_defaults(&mut self, before: &Self, mut after: Self) {
+        for c in [
+            Control::Enabled,
+            Control::Opacity,
+            Control::WindowSize,
+            Control::FullscreenSize,
+            Control::Duration,
+            Control::Area,
+            Control::Scroll,
+            Control::Top,
+            Control::Bottom,
+            Control::Colored,
+            Control::Weight,
+            Control::Subjects,
+            Control::Merge,
+        ] {
+            if c.numeric().is_some() {
+                if c.slider_value(before) == c.slider_value(&after) {
+                    c.set_slider(&mut after, c.slider_value(self));
+                }
+            } else if c.selected(before) == c.selected(&after) {
+                c.apply(&mut after, c.selected(self));
+            }
+        }
+        *self = after;
+    }
+}
+
 impl Control {
     pub const ALL: [Self; 21] = [
         Self::Enabled,
@@ -75,6 +104,29 @@ impl Control {
             Self::Top => "屏蔽顶部弹幕",
             Self::Bottom => "屏蔽底部弹幕",
             Self::Colored => "屏蔽彩色弹幕",
+        }
+    }
+
+    pub fn slider_range(self) -> (u16, u16) {
+        match self {
+            Self::Duration => (40, 120),
+            _ => self.numeric().map_or((0, 0), |(kind, _)| {
+                let s = kind.setting();
+                (s.minimum, s.maximum)
+            }),
+        }
+    }
+
+    pub fn slider_value(self, config: &Comments) -> u16 {
+        self.numeric()
+            .map_or(0, |(kind, _)| kind.setting().value(config.prefs()))
+    }
+
+    pub fn set_slider(self, config: &mut Comments, value: u16) {
+        if let Some((kind, _)) = self.numeric() {
+            let (min, max) = self.slider_range();
+            kind.setting()
+                .set(Arc::make_mut(&mut config.prefs), value.clamp(min, max));
         }
     }
 
@@ -237,6 +289,25 @@ impl Control {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn defaults_preserve_unrelated_session_edits_and_refresh_rules() {
+        let before = Comments::default();
+        let mut session = before.clone();
+        Control::Opacity.set_slider(&mut session, 83);
+        let mut after = before.clone();
+        Control::Merge.apply(&mut after, 1);
+        after
+            .edit_rule(None, Some(super::super::Rule::Keyword("测试".into())))
+            .unwrap();
+        session.apply_defaults(&before, after.clone());
+        assert_eq!(Control::Opacity.slider_value(&session), 83);
+        assert_eq!(Control::Merge.selected(&session), 1);
+        assert!(Arc::ptr_eq(&after.filter, &session.filter));
+        Control::Opacity.set_slider(&mut after, 64);
+        session.apply_defaults(&before, after);
+        assert_eq!(Control::Opacity.slider_value(&session), 64);
+    }
 
     #[test]
     fn all_settings_round_trip_without_changing_the_rules() {

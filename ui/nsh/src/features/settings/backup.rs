@@ -118,13 +118,13 @@ impl Editor {
             Confirm::SearchHistory => (
                 "settings-confirm-search",
                 "清空本机搜索记录？",
-                "将删除这台设备上的所有搜索词。保留观看历史和搜索偏好。",
+                "仅清除本机搜索词，保留观看历史和搜索偏好。",
                 "清空",
             ),
             Confirm::Cache => (
                 "settings-confirm-cache",
                 "清理请求与页面缓存？",
-                "再次浏览时将重新加载内容。保留离线下载、账号、观看记录和设置。",
+                "保留离线下载、账号、观看记录和设置。",
                 "清理",
             ),
             Confirm::Wallpaper => (

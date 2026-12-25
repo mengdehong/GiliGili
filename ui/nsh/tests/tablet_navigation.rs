@@ -134,13 +134,20 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
     );
     ui.press("id:workspace-back")?;
     ui.wait_for("id:media-library")?;
+    ui.set_environment("reduce motion", |env| env.reduce_motion = true)?;
+    let pull = point(px(6.), px(420.));
+    ui.drag("id:media-library", pull, DragOptions::default())?;
     ui.press("id:workspace-back")?;
     assert!(selected(ui.screen(), "id:home-tab-0"));
 
+    ui.drag("id:videos", pull, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:home-tab-0"));
+    ui.press("id:refresh")?;
     ui.drag("id:videos", left, DragOptions::default())?;
     assert!(selected(ui.screen(), "id:home-tab-1"));
     ui.drag("id:videos", right, DragOptions::default())?;
     assert!(selected(ui.screen(), "id:home-tab-0"));
+    ui.set_environment("restore motion", |env| env.reduce_motion = false)?;
     ui.press("id:rail-live")?;
     ui.wait_for("id:live-open")?;
     assert_eq!(anchors(ui.screen()), home);
@@ -172,16 +179,15 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
     ui.wait_for("id:grid-empty")?;
     key(&mut ui, "up")?;
     key(&mut ui, "right")?;
-    key(&mut ui, "right")?;
     assert!(selected(ui.screen(), "id:history-find"));
     key(&mut ui, "left")?;
     assert!(selected(ui.screen(), "id:library-section-0"));
     assert!(selected(ui.screen(), "id:mine-media"));
     key(&mut ui, "down")?;
     ui.drag("id:grid-empty", left, DragOptions::default())?;
-    assert!(selected(ui.screen(), "id:library-section-1"));
+    assert!(selected(ui.screen(), "id:library-section-0"));
     ui.drag("id:videos", left, DragOptions::default())?;
-    assert!(selected(ui.screen(), "id:library-section-1"));
+    assert!(selected(ui.screen(), "id:library-section-0"));
     ui.drag("id:videos", right, DragOptions::default())?;
     assert!(selected(ui.screen(), "id:library-section-0"));
 

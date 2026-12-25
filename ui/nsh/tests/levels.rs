@@ -85,7 +85,9 @@ fn vertical_adjustments_cancel_restore_and_never_clear_mute_or_seek() -> Result<
     })
     .map_err(|_| "wide layout")?;
     assert_eq!(media_id(ui.screen()), Some(id));
-    ui.press("id:player-mute").map_err(|_| "mute")?;
+    ui.press("id:player-mute").map_err(|_| "volume")?;
+    ui.press("id:player-choice-0").map_err(|_| "mute")?;
+    key(&mut ui, "back")?;
     ui.clear_commands();
     drag(&mut ui, 0.22, -80., TouchAction::Cancel)?;
     assert_eq!(read(&ui, "windowBrightness")?, 0.);
@@ -120,7 +122,7 @@ fn vertical_adjustments_cancel_restore_and_never_clear_mute_or_seek() -> Result<
     for _ in 0..3 {
         key(&mut ui, "pageUp")?;
     }
-    expect(&mut ui, "text:亮度恢复跟随系统")?;
+    expect(&mut ui, "label:亮度恢复跟随系统")?;
     assert_eq!(
         ui.screen()
             .accessibility_state("id:player-choice-0")
@@ -136,7 +138,10 @@ fn vertical_adjustments_cancel_restore_and_never_clear_mute_or_seek() -> Result<
     // player behind an apparently active speaker icon.
     drag(&mut ui, 0.8, 500., TouchAction::Up)?;
     assert_eq!(read(&ui, "volume")?, 0.);
-    ui.press("id:player-unmute").map_err(|_| "unmute at zero")?;
+    ui.press("id:player-unmute").map_err(|_| "volume at zero")?;
+    ui.press("id:player-choice-0")
+        .map_err(|_| "unmute at zero")?;
+    key(&mut ui, "back")?;
     assert_eq!(read(&ui, "volume")?, 0.25);
     assert!(ui.screen().id("id:player-mute").is_ok());
     let stage = "id:player-stage";

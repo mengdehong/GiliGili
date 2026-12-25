@@ -1,3 +1,5 @@
+use nsh_core::{element::ImageSrc, prelude::*};
+
 pub const SOCIAL: &str = include_str!("../../../../assets/icons/custom/social.svg");
 pub const ASPECT: &str = include_str!("../../../../assets/icons/custom/aspect.svg");
 pub const ROTATE: &str = include_str!("../../../../assets/icons/custom/rotate-screen.svg");
@@ -10,7 +12,7 @@ macro_rules! icons {
 }
 
 icons!(
-    THUMB: "thumbs-up", COINS: "coins", STAR: "star", SHARE: "share-android",
+    INFO: "info-circle", THUMB: "thumbs-up", COINS: "coins", STAR: "star", SHARE: "share-android",
     PLUS: "plus", CHEVRON_UP: "nav-arrow-up", CHEVRON_DOWN: "nav-arrow-down",
     TROPHY: "trophy", CALENDAR: "calendar", FLAME: "fire-flame",
     MEDIA_IMAGE: "media-image",
@@ -38,3 +40,14 @@ pub const UNLOCK: &str = include_str!("../../../../assets/icons/custom/unlock.sv
 pub const SPEED: &str = include_str!("../../../../assets/icons/custom/speed.svg");
 pub const BRAND_MARK: &str = include_str!("../../../../assets/brand/mark.svg");
 pub const MORE: &str = include_str!("../../../../assets/icons/custom/more.svg");
+
+pub fn icon(
+    source: &'static str,
+    size: f32,
+    tint: impl Fn() -> Rgba + 'static,
+) -> impl IntoElement {
+    svg(ImageSrc::svg_markup(source))
+        .size(px(size))
+        .flex_none()
+        .text_color(tint)
+}

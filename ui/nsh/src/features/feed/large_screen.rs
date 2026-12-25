@@ -20,6 +20,15 @@ impl Browser {
         let wide = move || library::favorites::width(ctx.get()) > 0.;
         let content =
             view()
+                .map(crate::kit::transition::changes(
+                    ctx,
+                    move || route.get(),
+                    |old, new| match (old, new) {
+                        (_, Browse::Creator(_)) => 12.,
+                        (Browse::Creator(_), _) => -10.,
+                        _ => 0.,
+                    },
+                ))
                 .flex_1()
                 .min_w_0()
                 .child(when(

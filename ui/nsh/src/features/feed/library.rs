@@ -10,38 +10,10 @@ use crate::{
 pub(super) use large_screen::{large_bar, swipe_target};
 use mobile_client::library::{self, Query, Sort};
 
-const LABELS: [&str; 5] = ["本机历史", "本机片单", "稍后再看", "收藏夹", "云端历史"];
-const SHORT: [&str; 5] = ["本机", "片单", "稍后", "收藏", "云端"];
+const LABELS: [&str; 4] = ["本机历史", "稍后再看", "收藏夹", "云端历史"];
+const SHORT: [&str; 4] = ["本机", "稍后", "收藏", "云端"];
 
 impl Browser {
-    pub(super) fn saved_changed(
-        self,
-        id: app_core::links::Bvid,
-        state: mobile_client::saved::State,
-    ) {
-        for pages in [self.previous, self.forward] {
-            pages.with(|origins| {
-                for entry in origins {
-                    if matches!(entry.grid.route, Browse::Saved(_)) {
-                        entry.grid.rows = Rows::default();
-                    }
-                }
-            });
-        }
-        if !matches!(self.route.get_untracked(), Browse::Saved(_))
-            || self.history.identity.get() != Some(state.identity)
-        {
-            return;
-        }
-        if state.present || self.loading.get_untracked() {
-            self.fetch(Load::Refresh);
-            return;
-        }
-        self.remove_cards(|item| {
-            matches!(&item.target, Target::Online(link) if link.id.bvid().as_deref() == Some(&id))
-        });
-    }
-
     pub(super) fn observe_platform_blocks(self) {
         let shell = self.shell;
         if !shell.secure_storage {
@@ -186,7 +158,7 @@ pub(super) fn history(route: &Browse) -> bool {
 
 pub(super) fn keyword(route: &Browse) -> Option<&str> {
     match route {
-        Browse::Saved(q) | Browse::History(q) => Some(q),
+        Browse::History(q) => Some(q),
         Browse::Library(Query::Category(_), _) => None,
         Browse::Library(q, _) => Some(q.keyword()),
         _ => None,
@@ -201,7 +173,6 @@ pub(super) fn with_keyword(route: Browse, value: &str) -> Browse {
         .take(128)
         .collect::<String>();
     match route {
-        Browse::Saved(_) => Browse::Saved(value),
         Browse::History(_) => Browse::History(value),
         Browse::Library(q, name) => Browse::Library(q.with_keyword(&value), name),
         route => route,
@@ -210,7 +181,6 @@ pub(super) fn with_keyword(route: Browse, value: &str) -> Browse {
 
 pub(super) fn reset_account(route: &Browse) -> Option<Browse> {
     match route {
-        Browse::Saved(_) => Some(Browse::Saved(String::new())),
         Browse::History(_) => Some(Browse::History(String::new())),
         Browse::Library(query, _) => Some(section(active(query))),
         _ => None,
@@ -219,17 +189,16 @@ pub(super) fn reset_account(route: &Browse) -> Option<Browse> {
 
 fn active(q: &Query) -> usize {
     match q {
-        Query::WatchLater { .. } => 2,
-        Query::Favorites { .. } | Query::Collection(_) | Query::Category(_) => 3,
-        Query::History { .. } => 4,
+        Query::WatchLater { .. } => 1,
+        Query::Favorites { .. } | Query::Collection(_) | Query::Category(_) => 2,
+        Query::History { .. } => 3,
     }
 }
 
 pub(super) fn section(index: usize) -> Browse {
     match index {
-        1 => Browse::Saved(String::new()),
-        2 => Browse::Library(Query::default(), String::new()),
-        3 => Browse::Library(
+        1 => Browse::Library(Query::default(), String::new()),
+        2 => Browse::Library(
             Query::Favorites {
                 folder: None,
                 order: Sort::Added,
@@ -237,7 +206,7 @@ pub(super) fn section(index: usize) -> Browse {
             },
             String::new(),
         ),
-        4 => Browse::Library(
+        3 => Browse::Library(
             Query::History {
                 keyword: String::new(),
             },
@@ -249,7 +218,6 @@ pub(super) fn section(index: usize) -> Browse {
 
 pub(super) fn heading(route: &Browse) -> String {
     let title = match route {
-        Browse::Saved(_) => LABELS[1].to_owned(),
         Browse::History(_) => LABELS[0].to_owned(),
         Browse::Library(q, folder) => {
             let mut title = if folder.is_empty() {
@@ -292,13 +260,12 @@ fn configurable(route: &Browse) -> bool {
 }
 
 pub(super) fn sections(secure: bool) -> usize {
-    if secure { LABELS.len() } else { 2 }
+    if secure { LABELS.len() } else { 1 }
 }
 
 pub(super) fn controls(route: &Browse, secure: bool) -> Option<(usize, usize)> {
     let current = match route {
         Browse::History(_) => 0,
-        Browse::Saved(_) => 1,
         Browse::Library(q, _) => active(q),
         _ => return None,
     };
@@ -642,16 +609,15 @@ mod tests {
     use super::*;
     #[test]
     fn local_only_hosts_offer_local_sections_and_online_filters_do_not_change_scope() {
-        assert_eq!(controls(&section(0), false), Some((0, 2)));
+        assert_eq!(controls(&section(0), false), Some((0, 1)));
         assert_eq!(controls(&section(1), true), Some((1, 5)));
-        assert_eq!(controls(&section(2), true), Some((2, 6)));
-        assert_eq!(heading(&section(3)), "默认收藏夹");
-        let searched = with_keyword(section(3), "  test ");
+        assert_eq!(heading(&section(2)), "默认收藏夹");
+        let searched = with_keyword(section(2), "  test ");
         assert_eq!(keyword(&searched), Some("test"));
         assert_eq!(heading(&searched), "全部收藏  ·  test");
         assert_eq!(heading(&with_keyword(searched.clone(), "")), "默认收藏夹");
-        assert!(reset_account(&searched) == Some(section(3)));
-        assert_eq!(controls(&section(4), true), Some((4, 5)));
+        assert!(reset_account(&searched) == Some(section(2)));
+        assert_eq!(controls(&section(3), true), Some((3, 4)));
         assert!(keyword(&Browse::default()).is_none());
     }
 }

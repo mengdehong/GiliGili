@@ -50,7 +50,7 @@ fn text(kind: TextKind, value: String, link: Option<Url>) -> ArticleBlock {
 #[derive(Default)]
 struct Parts {
     blocks: Vec<ArticleBlock>,
-    media: Vec<Media>,
+    media: Vec<(usize, Media)>,
     originals: Vec<DynamicId>,
 }
 
@@ -60,7 +60,7 @@ impl Parts {
             let name = post.author.as_ref().map_or("原动态", |a| a.name.as_str());
             self.blocks.push(ArticleBlock::Rule);
             self.blocks.push(text(
-                TextKind::Quote,
+                TextKind::Paragraph,
                 format!("转发自  {name}"),
                 Some(post.id.url()),
             ));
@@ -118,7 +118,7 @@ impl Parts {
             }));
         }
         if let Some(media) = post.media {
-            self.media.push(media);
+            self.media.push((depth, media));
         }
         if depth < 2
             && let Some(original) = post.original
@@ -132,7 +132,7 @@ impl Parts {
         let mut body = if self.blocks.is_empty() {
             Body::default()
         } else {
-            Body::prepare(self.blocks)?
+            Body::from_blocks(self.blocks, true)?
         };
         for link in &mut body.references {
             if let Target::Reading(source) = &mut link.target
@@ -142,22 +142,25 @@ impl Parts {
                 *source = source.as_post();
             }
         }
-        for media in self.media {
-            let target = media_target(&media);
-            let label = media.label.chars().take(256).collect::<String>();
-            let Some(target) = target else {
+        for (depth, media) in self.media.into_iter().rev() {
+            let at = body
+                .blocks
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| matches!(b, Block::Rule))
+                .nth(depth)
+                .map_or(body.blocks.len(), |(i, _)| i);
+            let label = media.label.trim().chars().take(256).collect::<String>();
+            if body.blocks.len() >= MAX_BLOCKS {
+                break;
+            }
+            let Some(target) = media_target(&media) else {
                 if !label.is_empty() {
-                    body.paragraph(
-                        TextKind::Quote,
-                        vec![ArticleSpan {
-                            text: label,
-                            ..Default::default()
-                        }],
-                    );
+                    body.blocks.insert(at, Block::Tag(label));
                 }
                 continue;
             };
-            if body.references.len() >= MAX_LINKS || body.blocks.len() >= MAX_BLOCKS {
+            if body.references.len() >= MAX_LINKS {
                 break;
             }
             let label = if label.trim().is_empty() {
@@ -172,7 +175,12 @@ impl Parts {
                 .and_then(|url| crate::catalog::cover_url(Some(&url), 480, false));
             let reference = body.references.len();
             body.references.push(Reference { label, target });
-            body.blocks.push(Block::Media { reference, cover });
+            body.blocks.insert(at, Block::Media { reference, cover });
+        }
+        while let Some(at) = body.blocks.iter().rposition(|b| matches!(b, Block::Rule)) {
+            let quoted = body.blocks.split_off(at + 1);
+            body.blocks[at] = Block::Repost(quoted);
+            body.headings.retain(|(i, _)| *i < at);
         }
         if body.blocks.is_empty() || body.blocks.len() > MAX_BLOCKS {
             return Err(unavailable());
@@ -192,14 +200,7 @@ pub(super) fn document(
         return Err(unavailable());
     }
     let author = post.author.take();
-    let title = if post.title.is_empty() {
-        author.as_ref().map_or_else(
-            || source.label().to_owned(),
-            |user| format!("{}的{}", user.name, source.label()),
-        )
-    } else {
-        std::mem::take(&mut post.title)
-    };
+    let title = std::mem::take(&mut post.title);
     let topic = post
         .comment_subject
         .filter(|_| !post.comments_closed)
@@ -258,8 +259,12 @@ fn weight(document: &Document) -> usize {
         + b.references.capacity() * size_of::<Reference>()
         + b.images.capacity() * size_of::<Image>()
         + b.headings.capacity() * size_of::<(usize, String)>();
-    for block in &b.blocks {
-        total += match block {
+    fn extra(block: &Block) -> usize {
+        match block {
+            Block::Tag(label) => label.capacity(),
+            Block::Repost(items) => {
+                items.capacity() * size_of::<Block>() + items.iter().map(extra).sum::<usize>()
+            }
             Block::Paragraph(_, runs) => {
                 runs.capacity() * size_of::<Run>()
                     + runs
@@ -272,9 +277,10 @@ fn weight(document: &Document) -> usize {
             }
             Block::Media { cover, .. } => cover.as_ref().map_or(0, String::capacity),
             _ => 0,
-        };
+        }
     }
     total
+        + b.blocks.iter().map(extra).sum::<usize>()
         + b.images
             .iter()
             .map(|item| item.url.capacity())
@@ -345,39 +351,44 @@ fn preview_media(media: &Media) -> PostMedia {
     }
 }
 
-fn preview_text(post: &Post) -> String {
-    let mut text = String::new();
+fn preview_spans(post: &Post) -> Vec<ArticleSpan> {
+    let mut remaining = CHARS_PER_BLOCK;
+    let mut spans = Vec::new();
     for part in post.body.iter().take(192) {
-        let extra = match part {
-            Segment::Mention(_) => "@",
-            Segment::Topic(_) => "#",
-            _ => "",
-        };
-        text.push_str(extra);
-        text.extend(part.text().chars().take(CHARS_PER_BLOCK));
-        if matches!(part, Segment::Topic(_)) {
-            text.push('#');
-        }
-        if text.len() >= CHARS_PER_BLOCK {
+        if remaining == 0 {
             break;
         }
+        let mut item = span(part.clone());
+        item.text = item.text.chars().take(remaining).collect();
+        remaining -= item.text.chars().count();
+        item.emoji = item.emoji.as_deref().and_then(image_source);
+        item.link = item.link.filter(|url| url.as_str().len() <= 4096);
+        spans.push(item);
     }
-    if let Some(caption) = post
-        .caption
-        .as_deref()
-        .filter(|s| !s.is_empty() && *s != text)
+    if remaining > 0
+        && let Some(caption) = post.caption.as_deref().filter(|s| {
+            !s.is_empty() && *s != spans.iter().map(|s| s.text.as_str()).collect::<String>()
+        })
     {
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text.extend(caption.chars().take(CHARS_PER_BLOCK));
+        spans.push(ArticleSpan {
+            text: if spans.is_empty() {
+                caption.chars().take(remaining).collect()
+            } else {
+                format!(
+                    "\n{}",
+                    caption.chars().take(remaining - 1).collect::<String>()
+                )
+            },
+            ..Default::default()
+        });
     }
-    text.trim().chars().take(CHARS_PER_BLOCK).collect()
+    spans
 }
 
 fn preview(post: &Post, include_original: bool) -> PostPreview {
     let folded = post.folded.as_deref().filter(|s| !s.is_empty());
     let hidden = folded.is_some();
+    let spans = if hidden { vec![] } else { preview_spans(post) };
     PostPreview {
         source: Source::post(post.id),
         author: post.author.as_ref().map(|p| Person {
@@ -395,15 +406,17 @@ fn preview(post: &Post, include_original: bool) -> PostPreview {
         } else {
             post.title.trim().chars().take(256).collect()
         },
-        text: if hidden {
-            String::new()
-        } else {
-            preview_text(post)
-        },
+        text: spans
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<String>()
+            .trim()
+            .to_owned(),
+        spans,
         pictures: if hidden {
             Vec::new()
         } else {
-            crate::rich::images(&post.pictures)
+            crate::rich::images(&post.pictures, 100)
         },
         media: post.media.as_ref().filter(|_| !hidden).map(preview_media),
         original: post
@@ -597,6 +610,11 @@ mod tests {
         let preview = card.post.as_ref().unwrap();
         assert_eq!(card.target, Target::Reading(preview.source));
         assert_eq!(card.document.as_ref().unwrap().source, preview.source);
+        let doc = card.document.as_ref().unwrap();
+        assert!(doc.title.is_empty());
+        assert!(
+            matches!(doc.body.blocks.last(),Some(Block::Repost(items)) if matches!(items.last(),Some(Block::Media{..})))
+        );
         let original = preview.original.as_ref().unwrap();
         assert_eq!(original.source.key(), "post/2");
         assert!(original.author.as_ref().unwrap().avatar.is_none());
@@ -625,7 +643,14 @@ mod tests {
         entry.pictures[0].url = "file:///private".into();
         entry.original = Some(Box::new(post(2)));
         let visible = preview(&entry, true);
-        assert_eq!(visible.pictures.len(), 9);
+        assert_eq!(visible.pictures.len(), 14);
+        let doc = document(visible.source, entry.clone(), Identity::Guest).unwrap();
+        assert!(
+            doc.body
+                .blocks
+                .iter()
+                .any(|b| matches!(b,Block::Album(range) if *range==(0..14)))
+        );
         assert_eq!(visible.pictures[0].url, "https://i0.hdslb.com/1.jpg");
         assert_eq!(visible.pictures[0].size, Some((720, 480)));
         entry.folded = Some("已折叠".into());
@@ -711,7 +736,7 @@ mod tests {
             kind: MediaKind::Other,
         };
         let parts = Parts {
-            media: vec![media],
+            media: vec![(0, media)],
             originals: vec![],
             blocks: vec![ArticleBlock::Text {
                 kind: TextKind::Paragraph,

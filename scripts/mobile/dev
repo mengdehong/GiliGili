@@ -272,20 +272,21 @@ stage_java() {
     stage_runtime
     local java=crates/nsh-platform-android/java patch="$ROOT/patches/nsh/android-images.patch"
     local regions="$ROOT/patches/nsh/android-regions.patch"
+    local refresh="$ROOT/patches/nsh/android-refresh.patch"
     local key staged
     case "${GILIGILI_IMAGES:-bounded}" in
         upstream) export GILIGILI_NSH_JAVA="$RUNTIME/$java" GILIGILI_IMAGES=upstream; return;;
         bounded) export GILIGILI_IMAGES=bounded;;
         *) fail 'GILIGILI_IMAGES must be upstream or bounded';;
     esac
-    key=$({ echo "$runtime_key"; cat "$patch" "$regions"; } | sha256sum | cut -d' ' -f1)
+    key=$({ echo "$runtime_key"; cat "$patch" "$regions" "$refresh"; } | sha256sum | cut -d' ' -f1)
     if [[ ! -d "$MOBILE/build/java/$key" ]]; then
         mkdir -p "$MOBILE/build/java"
         staged=$(mktemp -d "$MOBILE/tmp/java.XXXXXX")
         mkdir -p "$staged/${java%/*}"
         cp -R "$RUNTIME/$java" "$staged/$java"
         (cd "$staged" && GIT_CEILING_DIRECTORIES="$MOBILE" git apply --no-index "$patch")
-        (cd "$staged" && GIT_CEILING_DIRECTORIES="$MOBILE" git apply --no-index "$regions")
+        (cd "$staged" && GIT_CEILING_DIRECTORIES="$MOBILE" git apply --no-index "$regions" "$refresh")
         mv "$staged/$java" "$MOBILE/build/java/$key"
         rmdir "$staged/crates/nsh-platform-android" "$staged/crates" "$staged"
     fi

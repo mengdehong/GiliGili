@@ -139,11 +139,7 @@ pub(super) fn page(
     let selected: Signal<Option<MessagePage>> = signal(None);
     let selected_index = computed(move || {
         let current = selected.get()?;
-        inbox_rows.with(|rows| {
-            rows.iter().position(
-                |row| matches!(row,Row::Item{action:Some(Action::Open(page)),..} if page==&current),
-            )
-        })
+        inbox_rows.with(|rows| rows.iter().position(|row| row.opens(&current)))
     });
     let root_page = signal(if inbox {
         MessagePage::Inbox(SessionGroup::MAIN)
@@ -271,16 +267,14 @@ pub(super) fn page(
         }
     };
     let peer_avatar = move || {
-        dynamic(move || match p.selected_row() {
-            Some(Row::Item {
-                avatar: Some(url), ..
-            }) => Some(crate::kit::media::avatar(Some(&url), 26.).into_element()),
-            _ => None,
+        dynamic(move || {
+            p.selected_avatar()
+                .map(|url| crate::kit::media::avatar(Some(&url), 26.).into_element())
         })
     };
     let more = move || {
         dynamic(move || {
-            let commands = p.selected_row()?.commands();
+            let commands = p.with_selected_row(Row::commands)?;
             (!commands.is_empty()).then(|| {
                 toolbar_button(
                     ctx,
@@ -635,12 +629,19 @@ pub(super) fn page(
 }
 
 impl Panel {
-    fn selected_row(self) -> Option<Row> {
+    fn with_selected_row<T>(self, read: impl FnOnce(&Row) -> T) -> Option<T> {
         let index = self.selected_index.get()?;
         self.parent
             .map_or(self, |p| p.get())
             .rows
-            .with(|rows| rows.get(index).cloned())
+            .with(|rows| rows.get(index).map(read))
+    }
+
+    fn selected_avatar(self) -> Option<String> {
+        self.with_selected_row(|row| match row {
+            Row::Item(item) => item.avatar.clone(),
+            Row::Notice(_) => None,
+        })?
     }
 
     fn focused(self, focus: Focus) -> bool {
@@ -774,16 +775,25 @@ impl Panel {
 
     fn refresh(self) {
         self.badges.refresh(self.shell);
-        self.load(false);
+        self.request_page(
+            false,
+            self.shell.policy_untracked().is_tablet() && !self.page.get_untracked().chronological(),
+        );
     }
 
     fn load(self, append: bool) {
+        self.request_page(append, false);
+    }
+
+    fn request_page(self, append: bool, keep: bool) {
         let page = self.page.get_untracked();
         let chronological = page.chronological();
         let owner = self.owner.get_untracked();
         if !append {
             self.revision.update(|n| *n += 1);
-            self.rows.set(Vec::new());
+            if !keep {
+                self.rows.set(Vec::new());
+            }
             self.next.replace(None);
             self.focus.set(Focus::Tabs);
         }
@@ -800,7 +810,9 @@ impl Panel {
                     let added = page.rows.len();
                     self.next.replace(page.next);
                     self.rows.update(|rows| {
-                        if chronological {
+                        if keep {
+                            *rows = page.rows;
+                        } else if chronological {
                             rows.splice(..0, page.rows);
                         } else {
                             rows.extend(page.rows)
@@ -1021,6 +1033,12 @@ impl Panel {
             });
             let list = list(move || self.rows.with(Vec::len), move |at| self.row(at))
                 .element_ref(&self.list)
+                .when(ctx.get_untracked().is_tablet() && !history, |v| {
+                    v.refreshing(move || {
+                        self.state.get() == State::Loading && self.next.get().is_none()
+                    })
+                    .on_refresh(move || self.refresh())
+                })
                 .flex_1()
                 .estimated_item_size(px(100.))
                 .scrollbar(false)
@@ -1061,14 +1079,15 @@ impl Panel {
             Row::Notice(n) => notification_card(ctx, *n, self.emotes, focused, move |target| {
                 self.open(Action::Target(target))
             }),
-            Row::Item {
-                title,
-                content,
-                timestamp,
-                unread,
-                avatar,
-                ..
-            } if self.parent.is_none() => {
+            Row::Item(item) if self.parent.is_none() => {
+                let messages::MessageItem {
+                    title,
+                    content,
+                    timestamp,
+                    unread,
+                    avatar,
+                    ..
+                } = *item;
                 let card = view()
                     .flex_row()
                     .items_center()
@@ -1116,23 +1135,22 @@ impl Panel {
                     );
                 focus_card_chrome(card, ctx, focused, tokens::radius::SM)
             }
-            Row::Item {
-                title,
-                content,
-                timestamp,
-                outgoing,
-                cover,
-                runs,
-                ..
-            } => {
-                let avatar = match self.selected_row() {
-                    Some(Row::Item { avatar, .. }) => avatar,
-                    _ => None,
-                };
-                let show_time = !timestamp.is_empty() && self.rows.with(|rows| {
-                    let previous = at.index().checked_sub(1).and_then(|i| rows.get(i));
-                    !matches!(previous, Some(Row::Item {timestamp: prev, ..}) if prev == &timestamp)
-                });
+            Row::Item(item) => {
+                let messages::MessageItem {
+                    title,
+                    content,
+                    timestamp,
+                    outgoing,
+                    cover,
+                    runs,
+                    ..
+                } = *item;
+                let avatar = self.selected_avatar();
+                let show_time = !timestamp.is_empty()
+                    && self.rows.with(|rows| {
+                        let previous = at.index().checked_sub(1).and_then(|i| rows.get(i));
+                        !matches!(previous, Some(Row::Item(item)) if item.timestamp == timestamp)
+                    });
                 let picture = match &action {
                     Some(Action::Image(p)) => Some(p.url.clone()),
                     _ => None,
@@ -1254,7 +1272,7 @@ impl Panel {
 
 fn inline_text(content: String, runs: Vec<mobile_client::rich::Run>, size: f32) -> Text {
     use mobile_client::rich::Run;
-    let body = if runs.is_empty() {
+    if runs.is_empty() {
         text(content)
     } else {
         text("").children(runs.into_iter().map(|run| {
@@ -1267,8 +1285,7 @@ fn inline_text(content: String, runs: Vec<mobile_client::rich::Run>, size: f32) 
                     .into_element(),
             }
         }))
-    };
-    body
+    }
 }
 
 fn notification_card(

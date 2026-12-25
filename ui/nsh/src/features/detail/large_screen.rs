@@ -136,7 +136,7 @@ impl Details {
                     ),
                     self.sidebar_body(),
                     when(
-                        move || !self.player.fills_window() && !self.split_recommendations(),
+                        move || !self.inspector_hidden() && !self.split_recommendations(),
                         move || {
                             if self.tablet_upload() {
                                 self.discussion
@@ -180,7 +180,7 @@ impl Details {
             ))
     }
 
-    fn sidebar_body(self) -> View {
+    pub(super) fn sidebar_body(self) -> View {
         let collapsed = computed(move || self.sidebar_collapsed());
         self.browser_body(std::convert::identity, move |tab| {
             if collapsed.get() {
@@ -277,7 +277,6 @@ impl Details {
                 )
                 .test_id("detail-play-fullscreen")
             }))
-            .child(data.is_upload().then(|| self.saved.view(self)))
             .child(self.can_download().then(|| {
                 icon_button(
                     ctx,
@@ -508,6 +507,20 @@ impl Details {
                 .font_weight(FontWeight::MEDIUM),
             ),
             chrome::actions()
+                .child(when(
+                    move || self.split_available() && self.player.theater.get(),
+                    move || {
+                        chrome::toolbar_button(
+                            ctx,
+                            include_str!("../../../../../assets/icons/iconoir/layout-right.svg"),
+                            "视频侧栏",
+                            || false,
+                            move || self.inspector_open.get(),
+                            move || self.inspector_open.update(|v| *v = !*v),
+                        )
+                        .test_id("detail-sidebar-toggle")
+                    },
+                ))
                 .child(self.shell.policy_untracked().is_tablet().then(|| {
                     dynamic(move || {
                         let active = self.player.theater.get();
@@ -555,56 +568,65 @@ impl Details {
         let ctx = self.shell.ui_ctx;
         let scale = TypeScale::for_distance(ctx.get_untracked().distance);
         let titlebar = self.titlebar();
-        let byline = if self.tablet_upload() {
-            self.video_info(self.workspace.actions().unwrap())
-                .on_layout(move |b: &Bounds<Points>| {
-                    self.byline_height.replace(b.size.height.0);
-                })
-        } else {
-            self.byline().child(when(
-                move || self.about_expanded.get(),
-                move || {
-                    let current = self.data.get();
-                    view()
-                        .test_id("detail-inline-description")
-                        .w_full()
-                        .gap(px(6.))
-                        .py(px(8.))
-                        .child(
-                            text(move || self.player.display_title())
-                                .text_size(px(scale.section))
-                                .text_color(tokens::INK),
-                        )
-                        .child(label(
-                            current.video.bvid.to_string(),
+        let chrome = view()
+            .absolute()
+            .inset_0()
+            .pointer_events(PointerEvents::BoxNone)
+            .child(titlebar)
+            .child(self.browser.map(|b| {
+                view()
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .pointer_events(PointerEvents::BoxNone)
+                    .child(dynamic(move || b.detail_rail()))
+            }));
+        if self.tablet_upload() {
+            return chrome;
+        }
+        let byline = self.byline().child(when(
+            move || self.about_expanded.get(),
+            move || {
+                let current = self.data.get();
+                view()
+                    .test_id("detail-inline-description")
+                    .w_full()
+                    .gap(px(6.))
+                    .py(px(8.))
+                    .child(
+                        text(move || self.player.display_title())
+                            .text_size(px(scale.section))
+                            .text_color(tokens::INK),
+                    )
+                    .child(label(
+                        current.video.bvid.to_string(),
+                        scale.meta,
+                        tokens::MUTED,
+                    ))
+                    .child(self.links.prose(&current.description, scale.body))
+                    .child(self.workspace.actions().map(|panel| {
+                        label(
+                            move || panel.tags.get().join("  ·  "),
                             scale.meta,
-                            tokens::MUTED,
-                        ))
-                        .child(self.links.prose(&current.description, scale.body))
-                        .child(self.workspace.actions().map(|panel| {
-                            label(
-                                move || panel.tags.get().join("  ·  "),
-                                scale.meta,
-                                tokens::ACCENT,
-                            )
-                        }))
-                        .child(
-                            current
-                                .video
-                                .stats
-                                .as_ref()
-                                .and_then(|v| v.shares)
-                                .map(|n| {
-                                    label(
-                                        format!("分享 {}", ui_model::format::grouped_count(n)),
-                                        scale.meta,
-                                        tokens::MUTED,
-                                    )
-                                }),
+                            tokens::ACCENT,
                         )
-                },
-            ))
-        };
+                    }))
+                    .child(
+                        current
+                            .video
+                            .stats
+                            .as_ref()
+                            .and_then(|v| v.shares)
+                            .map(|n| {
+                                label(
+                                    format!("分享 {}", ui_model::format::grouped_count(n)),
+                                    scale.meta,
+                                    tokens::MUTED,
+                                )
+                            }),
+                    )
+            },
+        ));
         let summary =
             self.summary_frame()
                 .child(if !self.tablet_upload() && self.comments_enabled() {
@@ -629,20 +651,7 @@ impl Details {
                             .child(byline),
                     )
                 });
-        view()
-            .absolute()
-            .inset_0()
-            .pointer_events(PointerEvents::BoxNone)
-            .child(titlebar)
-            .child(self.browser.map(|b| {
-                view()
-                    .flex_row()
-                    .flex_1()
-                    .min_h_0()
-                    .pointer_events(PointerEvents::BoxNone)
-                    .child(dynamic(move || b.detail_rail()))
-            }))
-            .child(summary)
+        chrome.child(summary)
     }
 
     fn action_bar(self, items: Vec<Focus>, width: f32) -> View {
@@ -742,9 +751,6 @@ impl Details {
                         .flex_shrink(1.),
                 );
             return focus_chrome(row, ctx, focused, || false, tokens::radius::SM);
-        }
-        if item == Focus::Save {
-            return self.saved.compact(self).when(!tv, |v| v.size(px(size)));
         }
         let (id, name, glyph) = match item {
             Focus::Action(b) => b.info(),

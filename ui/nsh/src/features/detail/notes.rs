@@ -43,6 +43,13 @@ impl Panel {
         }
     }
 
+    pub(super) fn available(self) -> bool {
+        self.page.with(|page| {
+            page.as_ref()
+                .is_none_or(|p| p.number != NonZeroU32::MIN || !p.notes.is_empty())
+        })
+    }
+
     pub(super) fn count(self) -> usize {
         self.page
             .with_untracked(|page| page.as_deref().map_or(0, len))
@@ -92,25 +99,30 @@ impl Details {
             return;
         };
         let owner = detail.video.owner_id;
+        let background = !untracked(|| self.split.layout().contains(Tab::Notes));
         panel.fetch.set(Fetch::Loading(number));
         self.shell.load(
             panel.request,
-            Priority::Interactive,
+            if background {
+                Priority::Background
+            } else {
+                Priority::Interactive
+            },
             move |app| {
                 app.video_notes(&target, owner, number)
                     .map(|notes| Arc::new(Page::new(number, notes)))
             },
             move |result| {
-                if self.tab.get_untracked() != Tab::Notes
-                    || panel.fetch.get_untracked() != Fetch::Loading(number)
-                {
+                if panel.fetch.get_untracked() != Fetch::Loading(number) {
                     return;
                 }
                 match result {
                     Ok(page) if self.shell.identity_epoch.get_untracked() == panel.epoch => {
                         let has_rows = len(&page) > 0;
                         panel.fetch.set(Fetch::Idle);
-                        if matches!(self.focus.get_untracked(), Focus::Row(_)) {
+                        if self.tab.get_untracked() == Tab::Notes
+                            && matches!(self.focus.get_untracked(), Focus::Row(_))
+                        {
                             if has_rows {
                                 self.focus.set(Focus::Row(0));
                             } else if let Some(index) = self

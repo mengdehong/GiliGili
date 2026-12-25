@@ -195,7 +195,8 @@ fn handheld_navigation_survives_rotation_split_screen_and_settings() -> Result<(
     assert!(ui.screen().id("id:mine-account").is_err());
     ui.press("id:mine-settings")?;
     ui.wait_for("id:settings")?;
-    assert!(ui.screen().id("id:settings-cat-0").is_err());
+    assert!(selected(ui.screen(), "id:settings-viewing"));
+    assert!(selected(ui.screen(), "id:settings-cat-0"));
     assert!(ui.shows("播放与画质"));
     let browse_hidden = ui
         .screen()

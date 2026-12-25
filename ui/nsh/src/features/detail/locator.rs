@@ -238,6 +238,11 @@ impl Locator {
                 self.close();
                 // The first collection row is an action, not an episode.
                 let row = row + usize::from(tab == Tab::Collection);
+                let details = if untracked(|| details.dual() && details.split.bottom.get() == tab) {
+                    details.lower_pane()
+                } else {
+                    details
+                };
                 if details.tab.get_untracked() != tab || row >= details.count() {
                     return;
                 }
@@ -255,7 +260,7 @@ impl Locator {
 
 impl Details {
     pub(super) fn open_locator(self, edit: bool) -> bool {
-        if self.player.fills_window() || self.player.selecting() || self.player.showing_story() {
+        if self.inspector_hidden() || self.player.selecting() || self.player.showing_story() {
             return false;
         }
         let tab = self.tab.get_untracked();

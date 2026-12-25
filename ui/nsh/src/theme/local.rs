@@ -147,6 +147,24 @@ pub(crate) fn backdrop() -> Option<Backdrop> {
     p.image.with(Option::is_some).then(|| p.backdrop.get())
 }
 
+pub(crate) fn thumbnail() -> impl IntoElement {
+    let active = use_context::<Personal>();
+    dynamic(move || {
+        Some(
+            view()
+                .w(px(52.))
+                .h(px(32.))
+                .rounded(px(6.))
+                .overflow_hidden()
+                .child(
+                    image(active?.image.get()?)
+                        .size_full()
+                        .object_fit(ResizeMode::Cover),
+                ),
+        )
+    })
+}
+
 pub(crate) fn wallpaper() -> impl IntoElement {
     let active = use_context::<Personal>();
     let blur = computed(move || active.map_or(0, |p| p.backdrop.get().blur));

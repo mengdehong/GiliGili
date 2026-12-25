@@ -404,7 +404,7 @@ impl Rules {
                         view()
                             .bg(tokens::CHROME)
                             .border_b_1()
-                            .border_color(tokens::hairline)
+                            .border_color(move || tokens::INK.rgba().opacity(0.05))
                             .pt(move || px(ctx.get().overscan_padding().top + tokens::space::SM))
                             .pl(move || px(ctx.get().overscan_padding().left + tokens::space::MD))
                             .pr(move || px(ctx.get().overscan_padding().right + tokens::space::MD))
@@ -559,14 +559,12 @@ impl Rules {
                                     } else {
                                         match self.kind.get() {
                                             RuleKind::Keyword => {
-                                                "关键词区分大小写。点「关键词」切换为正则或 UID。"
+                                                "区分大小写。点「关键词」切换正则或 UID。"
                                             }
                                             RuleKind::Regex => {
                                                 "Rust 正则，不带斜杠。用 (?i) 忽略大小写。"
                                             }
-                                            RuleKind::User => {
-                                                "输入纯数字 UID，只屏蔽该用户的弹幕。"
-                                            }
+                                            RuleKind::User => "UID 仅限数字。",
                                         }
                                     }
                                 })
@@ -654,7 +652,7 @@ impl Rules {
                                             .gap(px(tokens::space::SM))
                                             .p(px(tokens::space::SM))
                                             .border_b_1()
-                                            .border_color(tokens::hairline)
+                                            .border_color(move || tokens::INK.rgba().opacity(0.05))
                                             .child(focus_chrome(
                                                 view()
                                                     .flex_1()

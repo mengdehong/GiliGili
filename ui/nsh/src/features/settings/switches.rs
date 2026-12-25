@@ -23,7 +23,7 @@ impl Editor {
     ) -> Option<(&'static str, &'a [Setting])> {
         use Setting::*;
         let ctx = self.shell.ui_ctx.get();
-        if !ctx.is_tablet() {
+        if ctx.is_tv() {
             return None;
         }
         let (title, fields) = match items {
@@ -42,10 +42,9 @@ impl Editor {
             ] => ("屏蔽弹幕类型", items),
             _ => return None,
         };
-        let width = (self.rail.content_width(ctx) - 2. * tokens::space::XXL)
-            .min(tokens::space::SETTINGS_MAX_WIDTH);
+        let width = (self.rail.content_width(ctx) - 2. * tokens::space::XXL).min(SETTINGS_WIDTH);
         let names = fields.iter().copied().map(Setting::short_label);
-        (fields.len() >= 2 && width >= 500. && checks_fit(ctx, names, width * 0.62))
+        (fields.len() >= 2 && (width < 560. || checks_fit(ctx, names, width * 0.62)))
             .then_some((title, fields))
     }
 
@@ -73,6 +72,7 @@ impl Editor {
                     self.activate(item);
                 },
             )
+            .when(self.stacked() && items.len() >= 4, |v| v.w(relative(0.48)))
             .label(item.title())
             .test_id(item.id())
             .element_ref(&target)
@@ -88,18 +88,21 @@ impl Editor {
             .flex_row()
             .items_center()
             .gap(px(tokens::space::XS))
+            .when(self.stacked(), |v| v.w_full().flex_wrap())
             .children(buttons);
-        control_row(ctx, None, title, help, row, || false)
+        control_row(ctx, None, title, help, row, || false, self.stacked())
+            .px(px(16.))
+            .py(px(5.))
     }
 
     pub(super) fn switch_row(self, item: Setting) -> Option<(&'static [Setting], usize)> {
-        if !self.shell.policy_untracked().is_tablet() {
+        if self.shell.tv {
             return None;
         }
         let &(title, fields) = self
             .category
             .get_untracked()
-            .groups(Experience::Tablet)
+            .groups(self.shell.policy_untracked().experience)
             .iter()
             .find(|(_, fields)| fields.contains(&item))?;
         let (_, items) = self.switches(title, fields)?;

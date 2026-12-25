@@ -201,10 +201,10 @@ pub struct Picture {
 }
 
 pub fn pictures(comment: &Comment) -> Vec<Picture> {
-    images(&comment.pictures)
+    images(&comment.pictures, MAX_IMAGES)
 }
 
-pub(crate) fn images(pictures: &[app_core::comments::Picture]) -> Vec<Picture> {
+pub(crate) fn images(pictures: &[app_core::comments::Picture], limit: usize) -> Vec<Picture> {
     pictures
         .iter()
         .filter_map(|p| {
@@ -213,7 +213,7 @@ pub(crate) fn images(pictures: &[app_core::comments::Picture]) -> Vec<Picture> {
                 size: (p.width > 0 && p.height > 0).then_some((p.width, p.height)),
             })
         })
-        .take(MAX_IMAGES)
+        .take(limit)
         .collect()
 }
 

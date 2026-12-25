@@ -1,8 +1,7 @@
 //! Commit device-only changes on the ordered writer. A dismissed panel cannot
 //! cancel a queued write or receive its response. The grid still sees it.
 use super::*;
-use app_core::VideoCard;
-use mobile_client::{blocks::Scope, creator, saved};
+use mobile_client::{blocks::Scope, creator};
 use std::num::NonZeroU64;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -13,30 +12,6 @@ pub(crate) struct CreatorChange {
 }
 
 impl Shell {
-    pub fn toggle_saved(
-        self,
-        owner: Owner,
-        card: VideoCard,
-        before: saved::State,
-        done: impl FnOnce(Result<saved::State, RequestError>) + 'static,
-    ) {
-        let client = self.client.get();
-        let bvid = card.bvid.clone();
-        Owner::detached().run(|| {
-            spawn(async move {
-                let result = client
-                    .write(move |_| saved::set(card, before.identity, !before.present))
-                    .await;
-                if let Ok(updated) = result {
-                    self.saved.try_set(Some((bvid, updated)));
-                }
-                if owner.is_live() {
-                    done(result);
-                }
-            });
-        });
-    }
-
     pub fn set_hidden(
         self,
         owner: Owner,

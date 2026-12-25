@@ -15,7 +15,13 @@ fn phone_guest_timeline_keeps_filter_and_offers_topics_from_search() -> Result<(
     ui.wait_for("id:social-guest")?;
     assert!(ui.screen().accessibility_state("id:social-tab-0")?.selected);
     assert!(!ui.shows("更多") && !ui.shows("动态与话题"));
-    assert!(ui.shows("全部") && ui.shows("视频") && ui.shows("图文"));
+    assert!(
+        ui.shows("全部")
+            && ui.shows("投稿")
+            && ui.shows("转发")
+            && ui.shows("番剧")
+            && ui.shows("图文")
+    );
     ui.drag(
         "id:social-guest",
         point(px(-148.), px(0.)),

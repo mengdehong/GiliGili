@@ -1,74 +1,9 @@
-//! Semantic design tokens for GiliGili's restrained obsidian cinema language,
-//! aligned with desktop GiliGili without pulling `ui-kit` or GPUI into the mobile workspace.
-
-use nsh_core::prelude::*;
-
-use crate::policy::ViewingDistance;
-
-pub use super::paint::Tone;
-pub use Tone::{
-    Accent as ACCENT, AccentActive as ACCENT_ACTIVE, AccentHover as ACCENT_HOVER, Background as BG,
-    Border as BORDER, Chrome as CHROME, Divider as HAIRLINE_COLOR, Hover as HOVER, Ink as INK,
-    Input as INPUT, Meta as META, Muted as MUTED, OnAccent as ON_ACCENT,
-    PlayerAccent as PLAYER_ACCENT, Popover as POPOVER, Pressed as PRESSED, Selection as SELECTION,
-    Surface as SURFACE,
-};
-pub const TITLE_WEIGHT: FontWeight = FontWeight(ui_model::design::TITLE_WEIGHT);
-pub const RAISED: Tone = POPOVER;
-
-/// Standard whisper hairline opacity (~9% white).
-pub const HAIRLINE_ALPHA: f32 = 0.09;
-/// Stronger subtle edge ring opacity (~14% white) for floating overlays.
-pub const HAIRLINE_STRONG_ALPHA: f32 = 0.14;
-
-// ---- Distinct Focus Ring vs Active Toggle tokens ----
-
-/// Crisp keyboard/remote focus outline (`2.5dp` on TV, `2dp` on pointer/keyboard).
-pub const FOCUS_RING: Tone = ACCENT_HOVER;
-/// Gentle neutral surface lift for focused items (never a loud blue spreadsheet fill).
-pub const FOCUS_SURFACE: Tone = HOVER;
-/// Backward-compatible alias for [`FOCUS_SURFACE`].
-pub const FOCUS_FILL: Tone = FOCUS_SURFACE;
-/// Subtle opaque fallback for an active / toggled-ON control when unfocused
-/// (prefer [`active_fill_rgba`] for borderless `~13%` accent tint).
-pub const ACTIVE_FILL: Tone = SELECTION;
-/// Quiet border token retained for compatibility; active controls are borderless by default.
-pub const ACTIVE_BORDER: Tone = BORDER;
-
-/// Focus ring and active-toggle dimension/alpha constants.
-pub mod focus {
-    use super::Tone;
-    pub const RING: Tone = super::FOCUS_RING;
-    pub const SURFACE: Tone = super::FOCUS_SURFACE;
-    pub const FILL: Tone = super::FOCUS_FILL;
-    pub const ACTIVE_FILL: Tone = super::ACTIVE_FILL;
-    pub const ACTIVE_BORDER: Tone = super::ACTIVE_BORDER;
-    /// Whisper-soft borderless accent fill alpha for active/selected unfocused controls.
-    pub const ACTIVE_FILL_ALPHA: f32 = 0.13;
-    /// 10-foot TV focus outline width (dp).
-    pub const TV_BORDER: f32 = 2.5;
-    /// Tablet / pointer-keyboard focus outline width (dp).
-    pub const POINTER_BORDER: f32 = 2.;
-    /// Legacy indicator dot diameter (dp); kept for compatibility.
-    pub const ACTIVE_DOT: f32 = 4.;
-    pub const SHADOW_ALPHA_TV: f32 = 0.42;
-    pub const SHADOW_ALPHA_POINTER: f32 = 0.22;
-}
-
-/// Semantic status colors (matching desktop `StatusColors::DARK`).
-pub mod status {
-    pub use super::Tone::{
-        Danger as DANGER, DangerTint as DANGER_TINT, InfoTint as INFO_TINT, Warning as WARNING,
-        WarningTint as WARNING_TINT,
-    };
-}
-
-/// Shared VOD and Live player surfaces, scrims, pills, and track tokens.
+pub use ui_nsh_widgets::tokens::*;
 pub mod player {
     use nsh_core::prelude::{Rgba, rgb};
+    pub use ui_nsh_widgets::tokens::player::*;
 
     pub use ui_model::design::player::{BORDER, CANVAS, HOVER, INK, PRESSED, STRIP, TRACK};
-    pub const SCRIM: u32 = 0x080a0d;
     pub const MUTED: u32 = 0xa8b2bf;
     pub const BUFFERED: u32 = 0x677180;
     /// Cover duration badge backing.
@@ -78,18 +13,10 @@ pub mod player {
     pub const HUD_BAR_ALPHA: f32 = 0.83;
     /// Smooth mid-stop opacity for multi-layer top/bottom player scrims.
     pub const HUD_SCRIM_MID_ALPHA: f32 = 0.43;
-    /// High-opacity surface alpha for Phone/Portrait Bottom Sheets so background never bleeds through.
-    pub const SHEET_OPAQUE_ALPHA: f32 = 0.98;
-    /// High-opacity surface alpha for TV/Landscape Right Drawers.
-    pub const TV_DRAWER_ALPHA: f32 = 0.95;
     /// Backward-compatible alias for [`TV_DRAWER_ALPHA`].
     pub const DRAWER_ALPHA: f32 = TV_DRAWER_ALPHA;
-    /// Modal backdrop dimming alpha.
-    pub const BACKDROP_ALPHA: f32 = 0.62;
     /// Translucent subtle waveform / high-energy heatmap alpha (never an opaque cyan slab).
     pub const HEATMAP_ALPHA: f32 = 0.22;
-    /// Subtle bottom cover gradient scrim alpha for duration badge legibility on bright thumbnails.
-    pub const COVER_SCRIM_ALPHA: f32 = 0.68;
     /// Floating circular overlay button fill (`rgba(15, 18, 22, 0.76)`).
     pub const FLOATING_BTN_BG: u32 = 0x0f1216;
     pub const FLOATING_BTN_ALPHA: f32 = 0.76;
@@ -111,187 +38,26 @@ pub mod player {
     }
 }
 
-/// Spacing scale (dp).
-pub mod space {
-    pub const XS: f32 = 4.;
-    pub const SM: f32 = ui_model::design::SMALL_GAP;
-    pub const MD: f32 = ui_model::design::ITEM_GAP;
-    pub const LG: f32 = ui_model::design::GUTTER;
-    pub const XL: f32 = 20.;
-    pub const XXL: f32 = ui_model::design::PAGE_INSET;
-    /// Comfortable max reading width for grouped settings cards.
-    pub const SETTINGS_MAX_WIDTH: f32 = ui_model::design::SETTINGS_WIDTH;
-}
-
-/// Corner radius scale (dp).
-pub mod radius {
-    pub const XS: f32 = 4.;
-    pub const SM: f32 = ui_model::design::TAB_RADIUS;
-    pub const MD: f32 = 8.;
-    pub const LG: f32 = 10.;
-    pub const XL: f32 = 12.;
-    pub const SHEET: f32 = 16.;
-    pub const PILL: f32 = 999.;
-}
-
-/// Viewing-distance typography scale (dp / sp).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TypeScale {
-    pub page_title: f32,
-    pub section: f32,
-    pub card_title: f32,
-    pub body: f32,
-    pub label: f32,
-    pub meta: f32,
-    pub badge: f32,
-}
-
-impl TypeScale {
-    pub const TEN_FOOT: Self = Self {
-        page_title: 24.,
-        section: 20.,
-        card_title: 18.,
-        body: 18.,
-        label: 16.,
-        meta: 15.,
-        badge: 14.,
-    };
-
-    pub const ARMS_LENGTH: Self = Self {
-        page_title: 20.,
-        section: 17.,
-        card_title: 15.,
-        body: 15.,
-        label: ui_model::design::TAB_FONT + 1.,
-        meta: 13.,
-        badge: 12.,
-    };
-
-    pub const HANDHELD: Self = Self {
-        page_title: 18.,
-        section: 16.,
-        card_title: 14.,
-        body: 14.,
-        label: ui_model::design::TAB_FONT,
-        meta: 12.,
-        badge: 11.,
-    };
-
-    pub const fn for_distance(distance: ViewingDistance) -> Self {
-        match distance {
-            ViewingDistance::TenFoot => Self::TEN_FOOT,
-            ViewingDistance::ArmsLength => Self::ARMS_LENGTH,
-            ViewingDistance::Handheld => Self::HANDHELD,
-        }
-    }
-}
-
-/// Viewing-distance interactive control sizing scale (dp).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ControlScale {
-    pub button: f32,
-    pub icon: f32,
-    pub pill_height: f32,
-    pub tab_height: f32,
-    pub focus_border: f32,
-}
-
-impl ControlScale {
-    pub const TEN_FOOT: Self = Self {
-        button: 52.,
-        icon: 24.,
-        pill_height: 46.,
-        tab_height: 46.,
-        focus_border: focus::TV_BORDER,
-    };
-
-    pub const ARMS_LENGTH: Self = Self {
-        button: 44.,
-        icon: 21.,
-        pill_height: 38.,
-        tab_height: 42.,
-        focus_border: focus::POINTER_BORDER,
-    };
-
-    pub const HANDHELD: Self = Self {
-        button: 42.,
-        icon: 20.,
-        pill_height: 36.,
-        tab_height: 40.,
-        focus_border: focus::POINTER_BORDER,
-    };
-
-    pub const fn for_distance(distance: ViewingDistance) -> Self {
-        match distance {
-            ViewingDistance::TenFoot => Self::TEN_FOOT,
-            ViewingDistance::ArmsLength => Self::ARMS_LENGTH,
-            ViewingDistance::Handheld => Self::HANDHELD,
-        }
-    }
-}
-
-pub use super::icons;
-
-/// Whisper-thin translucent hairline divider/outline (`~9%` white).
-pub fn hairline() -> Rgba {
-    HAIRLINE_COLOR.rgba().opacity(HAIRLINE_ALPHA)
-}
-
-/// Slightly stronger translucent overlay ring (`~14%` white).
-pub fn hairline_strong() -> Rgba {
-    HAIRLINE_COLOR.rgba().opacity(HAIRLINE_STRONG_ALPHA)
-}
-
-/// Whisper-soft borderless accent tint for active/selected unfocused controls (`~13%` accent).
-pub fn active_fill_rgba() -> Rgba {
-    ACCENT.rgba().opacity(focus::ACTIVE_FILL_ALPHA)
-}
-
-pub fn transparent() -> Rgba {
-    rgb(0).opacity(0.)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ui_model::design;
 
     #[test]
-    fn obsidian_surfaces_and_focus_tokens_are_distinct() {
-        {
-            assert!(BG != CHROME);
-            assert!(CHROME != SURFACE);
-            assert!(SURFACE != RAISED);
-            assert!(FOCUS_SURFACE == FOCUS_FILL);
-            assert!(FOCUS_FILL != ACTIVE_FILL);
-            assert!(FOCUS_RING != ACTIVE_BORDER);
-        }
+    fn shared_metrics_match_design() {
+        assert_eq!(TITLE_WEIGHT.0, design::TITLE_WEIGHT);
+        assert_eq!(radius::SM, design::TAB_RADIUS);
+        assert_eq!(TypeScale::HANDHELD.label, design::TAB_FONT);
+        let desktop_tabs = ControlStyle::default().tabs();
+        assert_eq!(desktop_tabs.height, design::TAB_HEIGHT);
+        assert_eq!(desktop_tabs.font, design::TAB_FONT);
+        assert_eq!(space::SM, design::SMALL_GAP);
+        assert_eq!(space::MD, design::ITEM_GAP);
+        assert_eq!(space::LG, design::GUTTER);
+        assert_eq!(space::XXL, design::PAGE_INSET);
+        assert_eq!(space::SETTINGS_MAX_WIDTH, design::SETTINGS_WIDTH);
         const {
-            assert!(focus::TV_BORDER > focus::POINTER_BORDER);
-            assert!(focus::TV_BORDER >= 2.5 && focus::TV_BORDER <= 3.);
-            assert!(focus::POINTER_BORDER == 2.);
-            assert!(focus::ACTIVE_FILL_ALPHA >= 0.12 && focus::ACTIVE_FILL_ALPHA <= 0.14);
-            assert!(player::SHEET_OPAQUE_ALPHA >= 0.98);
-            assert!(player::TV_DRAWER_ALPHA >= 0.95);
             assert!(player::HEATMAP_ALPHA <= 0.25);
         }
-        assert!(icons::LOCK.contains("viewBox=\"0 0 24 24\""));
-        assert!(icons::UNLOCK.contains("viewBox=\"0 0 24 24\""));
-        assert!(icons::SPEED.contains("viewBox=\"0 0 24 24\""));
-        assert!(icons::BRAND_MARK.contains("viewBox=\"0 0 128 128\""));
-        assert_ne!(icons::LOCK, icons::UNLOCK);
-    }
-
-    #[test]
-    fn type_and_control_scales_monotonic_with_viewing_distance() {
-        let tv = TypeScale::for_distance(ViewingDistance::TenFoot);
-        let tab = TypeScale::for_distance(ViewingDistance::ArmsLength);
-        let phone = TypeScale::for_distance(ViewingDistance::Handheld);
-        assert!(tv.body > tab.body && tab.body >= phone.body);
-        assert!(tv.page_title > tab.page_title && tab.page_title > phone.page_title);
-
-        let tv_c = ControlScale::for_distance(ViewingDistance::TenFoot);
-        let tab_c = ControlScale::for_distance(ViewingDistance::ArmsLength);
-        let phone_c = ControlScale::for_distance(ViewingDistance::Handheld);
-        assert!(tv_c.button > tab_c.button && tab_c.button > phone_c.button);
     }
 }

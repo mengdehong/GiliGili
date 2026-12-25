@@ -81,7 +81,7 @@ impl Panel {
 
 impl Editor {
     pub(super) fn observe_accounts(self) {
-        if !self.shell.secure_storage || self.shell.family == UiFamily::Phone {
+        if !self.shell.secure_storage {
             return;
         }
         let request = Task::new();

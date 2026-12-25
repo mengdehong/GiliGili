@@ -67,7 +67,16 @@ fn visible_media(blocks: &[Block], first: usize, last: usize) -> Option<Inline> 
     let mut distance = usize::MAX;
     for row in first.max(1)..=last.min(blocks.len()) {
         match &blocks[row - 1] {
+            Block::Repost(items) => {
+                if let Some(media) = visible_media(items, 1, items.len()) {
+                    return Some(media);
+                }
+            }
             Block::Media { reference, .. } => return Some(Inline::Link(*reference)),
+            Block::Album(range) if row.abs_diff(middle) < distance => {
+                image = Some(Inline::Picture(range.start));
+                distance = row.abs_diff(middle);
+            }
             Block::Image(i) if row.abs_diff(middle) < distance => {
                 image = Some(Inline::Picture(*i));
                 distance = row.abs_diff(middle);
@@ -166,7 +175,7 @@ pub(super) fn page(
             }
         }
     });
-    view()
+    crate::kit::transition::page(shell.ui_ctx)
         .test_id("article")
         .absolute()
         .inset_0()
@@ -227,10 +236,7 @@ impl Reader {
             discussion: Discussion::new(shell, document.get().topic, links),
             panel: element_ref(),
         };
-        if shell.policy_untracked().is_tablet()
-            && shell.secure_storage
-            && document.get().author.is_some()
-        {
+        if !shell.tv && shell.secure_storage && document.get().author.is_some() {
             effect(move || {
                 shell.identity_epoch.get();
                 untracked(move || this.load_follow());
@@ -242,6 +248,9 @@ impl Reader {
         if let Some(anchor) = document.get().source.anchor {
             this.discussion.anchor.replace(Some(anchor));
             this.toggle_comments();
+        } else if !shell.tv && document.get().topic.is_some() {
+            this.comments.set(true);
+            this.discussion.show();
         }
         links.bind(move |action| {
             if let mobile_client::rich::Action::Open(target) = action {
@@ -279,9 +288,11 @@ impl Reader {
     }
 
     fn go_to(self, index: usize) {
-        self.comments.set(false);
+        if self.shell.tv {
+            self.comments.set(false);
+        }
         self.focus.set(Focus::Body);
-        self.list
+        self.body_list()
             .scroll_to_index(index as u32, Percentage(0.), px(0.), false);
     }
 
@@ -320,7 +331,7 @@ impl Reader {
                 if let Some(author) = &doc.author {
                     add(Entry::Author, author.name.clone(), "作者主页", false);
                 }
-                if self.shell.policy_untracked().is_tablet() {
+                if !self.shell.tv {
                     if self.shell.clipboard {
                         add(Entry::Copy, "复制链接".into(), "", false);
                     }
@@ -372,17 +383,7 @@ impl Reader {
             }
             Entry::Section(row) => self.go_to(row),
             Entry::Post => self.follow(Target::Reading(self.document.get().source.as_post())),
-            Entry::Copy => {
-                let copy = set_clipboard_text(self.document.get().source.url().to_string());
-                spawn(async move {
-                    let message = match copy.await {
-                        ClipboardWrite::Written => "已复制链接",
-                        ClipboardWrite::Requested => "已请求复制链接",
-                        ClipboardWrite::Failed => "无法复制链接",
-                    };
-                    self.feedback.set(message.into());
-                });
-            }
+            Entry::Copy => self.copy_link(),
             Entry::Web => {
                 let url = self.document.get().source.url();
                 spawn(async move {
@@ -416,11 +417,40 @@ impl Reader {
         }
     }
 
+    fn wide(self) -> bool {
+        let ctx = self.shell.policy();
+        ctx.detail_two_pane() && (ctx.is_tv() || ctx.viewport.width.0 > ctx.viewport.height.0)
+    }
+
+    fn body_list(self) -> ElementRef {
+        if !self.shell.tv && self.comments.get_untracked() && !untracked(|| self.wide()) {
+            self.panel
+        } else {
+            self.list
+        }
+    }
+
+    fn comment_start(self) -> usize {
+        self.document.get().body.blocks.len() + 2
+    }
+
     fn toggle_comments(self) {
         if self.document.get().topic.is_none() {
             return;
         }
-        if self.comments.get_untracked() {
+        if !self.shell.tv && self.comments.get_untracked() {
+            self.focus.set(Focus::Discussion(0));
+            if !untracked(|| self.wide()) {
+                self.panel.scroll_to_index(
+                    self.comment_start() as u32,
+                    Percentage(0.),
+                    px(0.),
+                    false,
+                );
+            } else {
+                self.panel.scroll_to_offset(px(0.), false);
+            }
+        } else if self.comments.get_untracked() {
             self.comments.set(false);
             self.focus.set(Focus::Body);
         } else {
@@ -434,7 +464,7 @@ impl Reader {
         match tool {
             0 => self.nav.pop(),
             1 => self.open_menu(Menu::Scale),
-            2 => self.open_menu(Menu::Contents),
+            2 if !self.document.get().body.headings.is_empty() => self.open_menu(Menu::Contents),
             _ => self.toggle_comments(),
         }
     }
@@ -453,21 +483,24 @@ impl Reader {
         }
         let watching_comments = self.comments.get_untracked();
         if key == "back" {
-            if watching_comments {
+            if watching_comments && self.shell.tv {
                 self.toggle_comments();
             } else {
                 self.nav.pop();
             }
             return;
         }
-        let last = if self.document.get().topic.is_some() {
-            3
-        } else {
-            2
-        };
+        let doc = self.document.get();
+        let last = 1
+            + usize::from(!doc.body.headings.is_empty())
+            + usize::from(self.shell.tv && doc.topic.is_some());
         let current = self.focus.get_untracked();
         match (current, key) {
-            (_, "menu") if !watching_comments => self.open_menu(Menu::Contents),
+            (Focus::Body, "menu") | (Focus::Toolbar(_), "menu")
+                if !watching_comments || !self.shell.tv =>
+            {
+                self.open_menu(Menu::Contents)
+            }
             (Focus::Toolbar(i), "left" | "shiftTab") => {
                 self.focus.set(Focus::Toolbar(i.saturating_sub(1)))
             }
@@ -480,7 +513,8 @@ impl Reader {
             } else {
                 Focus::Body
             }),
-            (Focus::Discussion(_), "left") => self.toggle_comments(),
+            (Focus::Discussion(_), "left") if self.shell.tv => self.toggle_comments(),
+            (Focus::Discussion(_), "left") => self.focus.set(Focus::Body),
             (Focus::Discussion(_), "menu" | "right") => {
                 self.focus.set(Focus::Discussion(0));
                 self.discussion.toggle_sort(self.panel);
@@ -501,8 +535,13 @@ impl Reader {
                     (i + step).min(self.discussion.len().saturating_sub(1))
                 };
                 self.focus.set(Focus::Discussion(at));
+                let index = if self.body_list() == self.panel {
+                    at + self.comment_start() + 1
+                } else {
+                    at
+                };
                 self.panel
-                    .scroll_to_index(at as u32, Percentage(0.4), px(0.), false);
+                    .scroll_to_index(index as u32, Percentage(0.4), px(0.), false);
             }
             (Focus::Body, "ok") => match self.visible_media.get_untracked() {
                 Some(Inline::Link(i)) => self.link(i),
@@ -510,7 +549,7 @@ impl Reader {
                 None => self.focus.set(Focus::Toolbar(1)),
             },
             (Focus::Body, "tab" | "shiftTab") => self.focus.set(Focus::Toolbar(1)),
-            (Focus::Body, "right") if last == 3 => self.toggle_comments(),
+            (Focus::Body, "right") if doc.topic.is_some() => self.toggle_comments(),
             (Focus::Body, "left") => self.open_menu(Menu::Contents),
             (Focus::Body, "up" | "down" | "pageUp" | "pageDown") => {
                 let scroll = self.scroll.get();
@@ -525,7 +564,7 @@ impl Reader {
                     (window().height.0 - 80.).max(100.)
                 };
                 let delta = viewport * if key.starts_with("page") { 0.85 } else { 0.48 };
-                self.list.scroll_to_offset(
+                self.body_list().scroll_to_offset(
                     px((scroll.offset.y.0 + if forward { delta } else { -delta }).max(0.)),
                     true,
                 );
@@ -606,14 +645,21 @@ impl Reader {
                         .flex_1(),
                     )
                     .child(tool(1, "字号", "article-scale"))
-                    .child(tool(2, "目录", "article-contents"))
-                    .child(doc.topic.is_some().then(|| {
+                    .child(
+                        (!doc.body.headings.is_empty())
+                            .then(|| tool(2, "目录", "article-contents")),
+                    )
+                    .child((self.shell.tv && doc.topic.is_some()).then(|| {
                         crate::kit::controls::sized_icon_button(
                             self.shell.ui_ctx,
                             CHAT,
                             "评论",
                             size,
-                            move || self.focused(3),
+                            move || {
+                                self.focused(
+                                    2 + usize::from(!self.document.get().body.headings.is_empty()),
+                                )
+                            },
                             move || self.comments.get(),
                             move || {
                                 self.shell.keys.set(false);
@@ -635,7 +681,14 @@ impl Reader {
 
     fn render(self) -> View {
         let ctx = self.shell.ui_ctx;
-        let wide = move || ctx.get().detail_two_pane();
+        let wide = move || self.wide();
+        let body_fraction = if self.shell.tv {
+            0.62
+        } else if matches!(self.document.get().source.kind, service::Kind::Post(_)) {
+            0.58
+        } else {
+            0.61
+        };
         let hidden = move || self.links.visible() || self.menu.get().is_some();
         view()
             .absolute()
@@ -653,25 +706,41 @@ impl Reader {
                     .child(
                         view()
                             .flex_1()
+                            .min_h_0()
                             .flex_row()
-                            .child(
-                                view()
-                                    .w(move || {
-                                        relative(if self.comments.get() && wide() {
-                                            0.62
-                                        } else {
-                                            1.
+                            .child(when(
+                                move || self.shell.tv || !self.comments.get() || wide(),
+                                move || {
+                                    view()
+                                        .w(move || {
+                                            relative(if self.comments.get() && wide() {
+                                                body_fraction
+                                            } else {
+                                                1.
+                                            })
                                         })
-                                    })
+                                        .h_full()
+                                        .flex_none()
+                                        .items_center()
+                                        .accessibility_elements_hidden(move || {
+                                            self.comments.get() && !wide()
+                                        })
+                                        .child(self.body())
+                                },
+                            ))
+                            .child(when(self.comments, move || {
+                                if self.shell.tv {
+                                    return self.comments_view(wide);
+                                }
+                                view()
+                                    .flex_1()
+                                    .min_w_0()
                                     .h_full()
-                                    .flex_none()
-                                    .items_center()
-                                    .accessibility_elements_hidden(move || {
-                                        self.comments.get() && !wide()
-                                    })
-                                    .child(self.body()),
-                            )
-                            .child(when(self.comments, move || self.comments_view(wide))),
+                                    .bg(BG)
+                                    .border_l(move || px(if wide() { 1. } else { 0. }))
+                                    .border_color(DIVIDER)
+                                    .child(dynamic(move || self.conversation(!wide())))
+                            })),
                     ),
             )
             .child(when(
@@ -682,6 +751,69 @@ impl Reader {
                 },
             ))
             .child(self.links.layer())
+    }
+
+    fn sort_bar(self) -> View {
+        self.discussion.toolbar(
+            || None,
+            move |tool| {
+                if self.discussion.activate(tool, self.panel) && !untracked(|| self.wide()) {
+                    self.panel.scroll_to_index(
+                        self.comment_start() as u32,
+                        Percentage(0.),
+                        px(0.),
+                        false,
+                    );
+                }
+            },
+        )
+    }
+
+    fn conversation(self, combined: bool) -> View {
+        let login = move || self.feedback.set("登录主账号后可评论".into());
+        let start = if combined {
+            self.comment_start() + 1
+        } else {
+            0
+        };
+        view()
+            .flex_1()
+            .min_h_0()
+            .child(when(
+                move || !combined && !self.discussion.in_replies(),
+                move || self.sort_bar(),
+            ))
+            .child(self.discussion.with_content(
+                self.panel,
+                move |i| self.focus.get() == Focus::Discussion(i),
+                move |i| {
+                    self.focus.set(Focus::Discussion(i));
+                    self.discussion.open(i)
+                },
+                login,
+                (start, move |i| {
+                    if i == start - 1 {
+                        view()
+                            .border_t_1()
+                            .border_color(DIVIDER)
+                            .child(self.sort_bar())
+                    } else {
+                        view().px(px(18.)).py(px(7.)).child(self.row(i))
+                    }
+                }),
+                move |list| if combined { self.track(list) } else { list },
+            ))
+            .child(self.discussion.phone_replies(self.panel, login))
+    }
+
+    fn row(self, index: usize) -> View {
+        if index == 0 {
+            self.title()
+        } else if index == self.comment_start() - 1 {
+            self.interactions()
+        } else {
+            self.block(self.document.get().body.blocks.get(index - 1))
+        }
     }
 
     fn comments_view(self, wide: impl Fn() -> bool + 'static) -> View {
@@ -750,43 +882,45 @@ impl Reader {
     }
 
     fn body(self) -> impl IntoElement {
-        let count = self.document.get().body.blocks.len() + 1;
-        list(count, move |at| {
-            view().w_full().child(dynamic(move || {
-                let index = at.index();
-                untracked(|| {
-                    if index == 0 {
-                        self.title()
-                    } else {
-                        self.block(index - 1)
-                    }
-                })
-            }))
-        })
-        .test_id("article-body")
-        .estimated_item_size(px(136.))
-        .content_padding(px(18.))
-        .row_gap(px(14.))
-        .flex_1()
-        .w_full()
-        .max_w(px(if self.shell.tv { 920. } else { 760. }))
-        .element_ref(&self.list)
-        .initial_scroll_index(self.top.get())
-        .on_viewable_items_change(move |v: &ViewableItems| {
-            self.visible_media.set(v.viewable.and_then(|(first, last)| {
-                self.top.replace(first);
-                let doc = self.document.get();
-                visible_media(&doc.body.blocks, first, last)
-            }));
-        })
-        .on_scroll_drag_start(move |_: &Point<Points>| self.shell.keys.set(false))
-        .event_throttle(65.)
-        .on_scroll(move |e: &ScrollEvent| {
-            self.scroll.replace(*e);
-            let extent = (e.content_size.height.0 - e.size.height.0).max(1.);
-            self.progress
-                .set((100. * e.offset.y.0 / extent).clamp(0., 100.) as u8);
-        })
+        let count = self.comment_start() - usize::from(self.shell.tv);
+        self.track(
+            list(count, move |at| {
+                view().w_full().child(dynamic(move || {
+                    let index = at.index();
+                    untracked(|| self.row(index))
+                }))
+            })
+            .estimated_item_size(px(136.))
+            .content_padding(px(18.))
+            .row_gap(px(14.))
+            .flex_1()
+            .w_full()
+            .max_w(px(if self.shell.tv { 920. } else { 760. }))
+            .element_ref(&self.list),
+        )
+    }
+
+    fn track(self, list: List) -> List {
+        list.test_id("article-body")
+            .initial_scroll_index(self.top.get().min(self.comment_start() - 1))
+            .on_viewable_items_change(move |v: &ViewableItems| {
+                if self.discussion.in_replies() {
+                    return;
+                }
+                self.visible_media.set(v.viewable.and_then(|(first, last)| {
+                    self.top.replace(first.min(self.comment_start() - 1));
+                    let doc = self.document.get();
+                    visible_media(&doc.body.blocks, first, last)
+                }));
+            })
+            .on_scroll_drag_start(move |_: &Point<Points>| self.shell.keys.set(false))
+            .event_throttle(65.)
+            .on_scroll(move |e: &ScrollEvent| {
+                self.scroll.replace(*e);
+                let extent = (e.content_size.height.0 - e.size.height.0).max(1.);
+                self.progress
+                    .set((100. * e.offset.y.0 / extent).clamp(0., 100.) as u8);
+            })
     }
 
     fn load_follow(self) {
@@ -895,6 +1029,17 @@ impl Reader {
         });
     }
 
+    fn copy_link(self) {
+        let copy = set_clipboard_text(self.document.get().source.url().to_string());
+        spawn(async move {
+            let message = match copy.await {
+                ClipboardWrite::Written => "已复制链接",
+                ClipboardWrite::Requested => "已请求复制链接",
+                ClipboardWrite::Failed => "无法复制链接",
+            };
+            self.feedback.set(message.into());
+        });
+    }
     fn interactions(self) -> View {
         let ctx = self.shell.ui_ctx;
         view()
@@ -937,6 +1082,18 @@ impl Reader {
                     })
                     .collect::<Vec<_>>()
             }))
+            .child(self.shell.clipboard.then(|| {
+                crate::kit::controls::button(
+                    ctx,
+                    Some(SHARE),
+                    "复制链接",
+                    crate::kit::controls::ButtonVariant::Ghost,
+                    || false,
+                    || false,
+                    || true,
+                    move || self.copy_link(),
+                )
+            }))
     }
 
     fn title(self) -> View {
@@ -946,9 +1103,9 @@ impl Reader {
         if let Some(date) = &doc.published {
             info.push(date.to_owned());
         }
-        let tablet = self.shell.policy_untracked().is_tablet();
+        let interactive = !tv;
         let interactions = doc.interaction_state();
-        if (!tablet
+        if (!interactive
             || !interactions
                 .actions()
                 .any(|(a, _)| matches!(a, app_core::article::ArticleUpdate::Like(..))))
@@ -961,21 +1118,26 @@ impl Reader {
         }
         view()
             .w_full()
-            .pb(px(15.))
+            .pt(px(10.))
+            .gap(px(8.))
+            .pb(px(14.))
             .border_b_1()
             .border_color(DIVIDER)
-            .child(
+            .child((!doc.title.trim().is_empty()).then(|| {
                 text(doc.title.clone())
-                    .text_size(px(if tv { 31. } else { 25. }))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(PRIMARY),
-            )
+                    .text_size(px(if tv { 31. } else { 22. }))
+                    .line_height(px(if tv { 42. } else { 30. }))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(PRIMARY)
+            }))
             .child(doc.author.as_ref().map(|person| {
                 let uid = person.id;
                 view()
                     .flex_row()
                     .items_center()
                     .h(px(if tv { 52. } else { 44. }))
+                    .gap(px(10.))
+                    .child(rich::avatar(person.avatar.as_deref(), 38.))
                     .child(
                         view()
                             .flex_1()
@@ -987,23 +1149,40 @@ impl Reader {
                             .label(format!("作者  {}", person.name))
                             .on_press(move || self.follow(Target::Creator(uid.into())))
                             .child(
-                                label(person.name.clone(), if tv { 20. } else { 16. }, ACCENT)
+                                label(person.name.clone(), if tv { 20. } else { 14. }, PRIMARY)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .number_of_lines(1),
                             ),
                     )
-                    .child(tablet.then(|| self.author_button()))
+                    .child(interactive.then(|| self.author_button()))
             }))
-            .child(tablet.then(|| self.interactions()))
             .child((!info.is_empty()).then(|| {
                 text(info.join("  ·  "))
                     .text_color(MUTED)
-                    .text_size(px(if tv { 17. } else { 14. }))
+                    .text_size(px(if tv { 17. } else { 12. }))
             }))
     }
 
-    fn block(self, index: usize) -> View {
+    fn block(self, block: Option<&Block>) -> View {
         let doc = self.document.get();
-        match doc.body.blocks.get(index) {
+        match block {
+            Some(Block::Repost(items)) => view()
+                .w_full()
+                .bg(tokens::SURFACE)
+                .border_1()
+                .border_color(DIVIDER)
+                .rounded(px(10.))
+                .p(px(12.))
+                .gap(px(10.))
+                .children(items.iter().map(|b| self.block(Some(b)))),
+            Some(Block::Tag(label)) => view().flex_row().child(
+                view()
+                    .bg(RAISED)
+                    .rounded_full()
+                    .px(px(9.))
+                    .py(px(3.))
+                    .child(text(label.clone()).text_size(px(12.)).text_color(MUTED)),
+            ),
             Some(Block::Paragraph(kind, runs)) => self.paragraph(*kind, runs),
             Some(Block::Media { reference, cover }) => {
                 let idx = *reference;
@@ -1057,10 +1236,23 @@ impl Reader {
                     }))
             }
             Some(Block::Rule) => view().h(px(1.)).bg(DIVIDER),
+            Some(Block::Album(range)) => {
+                let start = range.start;
+                view().items_center().child(rich::post_grid(
+                    &format!("article-{start}"),
+                    &doc.body.images[range.clone()],
+                    range.len(),
+                    move |i| self.show_picture(start + i),
+                ))
+            }
             Some(&Block::Image(i)) => {
                 let picture = &doc.body.images[i];
-                let ratio = signal(picture.size.map_or(1.78, |(w, h)| w as f32 / h as f32));
-                let long = computed(move || ui_model::gallery::tall(ratio.get(), 1.));
+                let pixels = signal(picture.size);
+                let ratio = move || {
+                    pixels
+                        .get()
+                        .map_or(1.78, |(w, h)| w.max(1) as f32 / h.max(1) as f32)
+                };
                 let selected = move || {
                     self.shell.keys.get()
                         && self.focus.get() == Focus::Body
@@ -1071,92 +1263,73 @@ impl Reader {
                 let url = picture.url.clone();
                 view()
                     .w_full()
-                    .aspect_ratio(move || {
-                        if long.get() {
-                            1.25
-                        } else {
-                            ratio.get().clamp(0.55, 2.5)
-                        }
+                    .self_center()
+                    .max_w(move || {
+                        px((400. * ratio()).min(
+                            pixels
+                                .get()
+                                .map_or(400., |(w, _)| w as f32 / pixel_ratio().max(0.5)),
+                        ))
                     })
-                    .rounded(px(6.))
-                    .overflow_hidden()
-                    .test_id(&format!("article-image-{i}"))
-                    .accessibility_state(move || selection(selected()))
-                    .bg(BAR)
-                    .items_center()
-                    .justify_center()
-                    .role(AccessibilityRole::Button)
-                    .label(move || {
-                        if failed.get() {
-                            "重新加载图片".into()
-                        } else {
-                            format!("查看第 {} 张图片", i + 1)
-                        }
-                    })
-                    .on_press(move || {
-                        self.shell.keys.set(false);
-                        if failed.get_untracked() {
-                            failed.set(false);
-                            retry.set(());
-                        } else {
-                            self.show_picture(i);
-                        }
-                    })
-                    .child(dynamic(move || {
-                        retry.get();
-                        image(ImageSrc::from(url.clone()))
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .object_fit(move || {
-                                if long.get() {
-                                    ResizeMode::Cover
+                    .child(
+                        view()
+                            .w_full()
+                            .aspect_ratio(ratio)
+                            .rounded(px(8.))
+                            .overflow_hidden()
+                            .test_id(&format!("article-image-{i}"))
+                            .accessibility_state(move || selection(selected()))
+                            .bg(BAR)
+                            .items_center()
+                            .justify_center()
+                            .role(AccessibilityRole::Button)
+                            .label(move || {
+                                if failed.get() {
+                                    "重新加载图片".into()
                                 } else {
-                                    ResizeMode::Contain
+                                    format!("查看第 {} 张图片", i + 1)
                                 }
                             })
-                            .object_top()
-                            .on_load(move |size: &Size<DevicePixels>| {
-                                let aspect =
-                                    size.width.0.max(1) as f32 / size.height.0.max(1) as f32;
-                                ratio.set(aspect);
+                            .on_press(move || {
+                                self.shell.keys.set(false);
+                                if failed.get_untracked() {
+                                    failed.set(false);
+                                    retry.set(());
+                                } else {
+                                    self.show_picture(i);
+                                }
                             })
-                            .on_error(move |_: &str| failed.set(true))
-                    }))
-                    .child(when(
-                        move || selected() && !failed.get(),
-                        move || {
-                            view()
-                                .absolute()
-                                .inset_0()
-                                .rounded(px(6.))
-                                .border_2()
-                                .border_color(ACCENT)
-                                .pointer_events(PointerEvents::None)
-                        },
-                    ))
-                    .child(when(
-                        move || long.get() && !failed.get(),
-                        move || {
-                            view()
-                                .absolute()
-                                .top(px(9.))
-                                .right(px(9.))
-                                .rounded(px(5.))
-                                .px(px(10.))
-                                .py(px(6.))
-                                .bg(rgb(0x05090d).opacity(0.84))
-                                .pointer_events(PointerEvents::None)
-                                .child(label(
-                                    "长图",
-                                    if self.shell.tv { 17. } else { 14. },
-                                    PRIMARY,
-                                ))
-                        },
-                    ))
-                    .child(when(failed, || {
-                        label("图片加载失败，轻点重试", 16., ACCENT)
-                    }))
+                            .child(dynamic(move || {
+                                retry.get();
+                                image(ImageSrc::from(url.clone()))
+                                    .absolute()
+                                    .inset_0()
+                                    .size_full()
+                                    .object_fit(ResizeMode::Contain)
+                                    .on_load(move |size: &Size<DevicePixels>| {
+                                        pixels.set(Some((
+                                            size.width.0.max(1) as u32,
+                                            size.height.0.max(1) as u32,
+                                        )))
+                                    })
+                                    .on_error(move |_: &str| failed.set(true))
+                            }))
+                            .child(when(
+                                move || selected() && !failed.get(),
+                                move || {
+                                    view()
+                                        .absolute()
+                                        .inset_0()
+                                        .rounded(px(6.))
+                                        .border_2()
+                                        .border_color(ACCENT)
+                                        .pointer_events(PointerEvents::None)
+                                },
+                            ))
+                            .child(when(failed, || {
+                                label("图片加载失败，轻点重试", 16., ACCENT)
+                            })),
+                    )
             }
             None => view(),
         }
@@ -1164,7 +1337,7 @@ impl Reader {
 
     fn paragraph(self, kind: TextKind, runs: &[Run]) -> View {
         let tv = self.shell.tv;
-        let base = (if tv { 21. } else { 17. })
+        let base = (if tv { 21. } else { 15.5 })
             * match kind {
                 TextKind::Heading => 1.25,
                 TextKind::Code => 0.92,
@@ -1176,7 +1349,7 @@ impl Reader {
         let heading = matches!(kind, TextKind::Heading);
         let topic = text("")
             .text_size(move || px(size()))
-            .line_height(move || px(size() * 1.58))
+            .line_height(move || px(size() * 1.65))
             .text_color(if quote { MUTED } else { PRIMARY })
             .when(heading, |t| t.font_weight(FontWeight::BOLD))
             .when(code, |t| t.font_family("monospace"))
@@ -1205,7 +1378,10 @@ impl Reader {
             .when(heading, |v| v.pt(px(8.)))
             .when(code, |v| v.bg(BAR).p(px(12.)).rounded(px(6.)))
             .when(quote, |v| {
-                v.border_l(px(3.)).border_color(ACCENT).pl(px(12.))
+                v.bg(tokens::SURFACE)
+                    .border_l(px(2.))
+                    .border_color(DIVIDER)
+                    .p(px(12.))
             })
             .child(topic)
     }

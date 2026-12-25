@@ -50,6 +50,10 @@ fn changing_appearance_recolors_the_open_page_and_existing_navigation() -> Resul
             .accessibility_state("id:settings-mode-option-1")?
             .selected
     );
+    ui.press("id:settings-scale-1")?;
+    ui.wait_for("id:settings-text-size >> text:105%")?;
+    ui.press("id:settings-scale-0")?;
+    ui.wait_for("id:settings-text-size >> text:跟随系统")?;
     ui.press("id:settings-light-theme")?;
     ui.press("id:setting-choice-3")?;
     let (mint, _) = LightTheme::Mint.palette();
@@ -69,7 +73,7 @@ fn changing_appearance_recolors_the_open_page_and_existing_navigation() -> Resul
         height: px(900.),
     })?;
     ui.wait_for("id:settings-mode >> text:浅色")?;
-    assert!(ui.screen().id("id:settings-mode-option-1").is_err());
+    wait_selected(&mut ui, "id:settings-mode-option-1")?;
     ui.press("id:settings-mode")?;
     ui.press("id:setting-choice-2")?;
     ui.wait_until("restore dark mode", Duration::from_secs(3), |s| {

@@ -1,21 +1,10 @@
-use nsh_core::{element::ImageSrc, prelude::*};
+use nsh_core::prelude::*;
 
 pub use crate::theme::icons::*;
 pub use crate::tokens::{
     ACCENT, BG, BORDER as DIVIDER, CHROME as BAR, INK as PRIMARY, MUTED, RAISED,
     SELECTION as ACTIVE,
 };
-
-pub fn icon(
-    source: &'static str,
-    size: f32,
-    tint: impl Fn() -> Rgba + 'static,
-) -> impl IntoElement {
-    svg(ImageSrc::svg_markup(source))
-        .size(px(size))
-        .flex_none()
-        .text_color(tint)
-}
 
 pub fn label(
     s: impl IntoReactive<SharedString>,
@@ -28,12 +17,7 @@ pub fn label(
         .number_of_lines(1)
 }
 
-pub fn selection(selected: bool) -> AccessibilityState {
-    AccessibilityState {
-        selected,
-        ..Default::default()
-    }
-}
+pub use ui_nsh_widgets::controls::selection;
 
 pub fn stage_side(left: bool) -> View {
     let column = view()
@@ -49,8 +33,6 @@ pub fn stage_side(left: bool) -> View {
     }
 }
 
-pub fn transparent() -> Rgba {
-    rgb(0).opacity(0.)
-}
+pub use crate::tokens::transparent;
 
 pub use ui_model::format::{abbreviated_count as number, clock};

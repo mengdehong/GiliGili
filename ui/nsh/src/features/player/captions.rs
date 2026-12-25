@@ -155,6 +155,14 @@ impl State {
         choices
     }
 
+    pub(super) fn entry(self, index: usize) -> (bool, bool) {
+        self.actions.with(|a| match a.get(index) {
+            Some(Action::Reader) => (true, true),
+            Some(Action::Open(_) | Action::SecondMenu) => (false, true),
+            _ => (false, false),
+        })
+    }
+
     pub(super) fn labels(self, panel: Panel) -> Vec<String> {
         // Keep actions paired with the labels that were actually presented.
         // A pending track may finish loading while the user navigates here.

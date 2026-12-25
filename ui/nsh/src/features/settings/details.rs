@@ -333,8 +333,6 @@ impl Editor {
             .flex_row()
             .items_center()
             .h(move || px(ctx.get().sheet_row_height()))
-            .border_b_1()
-            .border_b_color(tokens::hairline)
             .child(
                 toolbar_button(
                     ctx,
@@ -557,7 +555,7 @@ impl Editor {
             ),
             Setting::SponsorMinimum => (
                 "settings-sponsor-minimum-input",
-                "单位为秒。短于此时长的片段仅做标记，不自动跳过或静音。",
+                "单位为秒。更短的片段仅做标记。",
                 12,
             ),
             Setting::WebAddress => (
@@ -581,11 +579,9 @@ impl Editor {
                 "输入地址和端口，如 http://127.0.0.1:7890。支持 HTTP、SOCKS5 和 SOCKS5H，不含账号密码。",
                 512,
             ),
-            Setting::Visual(Visual::Seed) => (
-                "settings-color-input",
-                "输入六位十六进制颜色，如 #4385D9。",
-                7,
-            ),
+            Setting::Visual(Visual::Seed) => {
+                ("settings-color-input", "六位十六进制，如 #4385D9。", 7)
+            }
             Setting::CardWidth(_) => (
                 "settings-width-input",
                 "输入 160–520 dp 的整数，留空跟随密度。选择密度预设会重置两项宽度。",

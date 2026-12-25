@@ -97,6 +97,10 @@ fn tablet_personalization_applies_immediately_and_restores_presets() -> Result<(
             );
         }
     }
+    ui.press("id:settings-effects")?;
+    assert!(ui.screen().id("id:settings-wallpaper-blur").is_err());
+    ui.press("id:settings-effects")?;
+    ui.wait_for("id:settings-wallpaper-blur")?;
     ui.press("id:settings-wallpaper-blur")?;
     ui.press("id:setting-choice-0")?;
     ui.wait_for("id:settings-wallpaper-blur >> text:关闭")?;

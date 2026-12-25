@@ -49,35 +49,32 @@ impl Editor {
             .w_full()
             .items_center()
             .pt(px(tokens::space::MD))
-            .child(grouped_surface(
-                ctx,
-                dynamic(move || {
-                    let rows = self.environment();
-                    let count = rows.len();
-                    view().w_full().children(rows.into_iter().enumerate().map(
-                        move |(i, (key, value))| {
-                            let size = move || px(TypeScale::for_distance(ctx.get().distance).body);
-                            view()
-                                .w_full()
-                                .child(
-                                    view()
-                                        .w_full()
-                                        .flex_row()
-                                        .items_center()
-                                        .min_h(move || px(ctx.get().sheet_row_height()))
-                                        .py(px(tokens::space::XS))
-                                        .px(px(tokens::space::MD))
-                                        .gap(px(tokens::space::MD))
-                                        .child(text(key).text_color(tokens::MUTED).text_size(size))
-                                        .child(view().flex_1().min_w_0().items_end().child(
-                                            text(value).text_color(tokens::INK).text_size(size),
-                                        )),
-                                )
-                                .children((i + 1 < count).then(crate::kit::controls::divider))
-                        },
-                    ))
-                }),
-            ))
+            .child(settings_card(dynamic(move || {
+                let rows = self.environment();
+                let count = rows.len();
+                view().w_full().children(rows.into_iter().enumerate().map(
+                    move |(i, (key, value))| {
+                        let size = move || px(TypeScale::for_distance(ctx.get().distance).body);
+                        view()
+                            .w_full()
+                            .child(
+                                view()
+                                    .w_full()
+                                    .flex_row()
+                                    .items_center()
+                                    .min_h(move || px(ctx.get().sheet_row_height()))
+                                    .py(px(tokens::space::XS))
+                                    .px(px(tokens::space::MD))
+                                    .gap(px(tokens::space::MD))
+                                    .child(text(key).text_color(tokens::MUTED).text_size(size))
+                                    .child(view().flex_1().min_w_0().items_end().child(
+                                        text(value).text_color(tokens::INK).text_size(size),
+                                    )),
+                            )
+                            .children((i + 1 < count).then(settings_divider))
+                    },
+                ))
+            })))
     }
 
     pub(super) fn copy_info(self) {

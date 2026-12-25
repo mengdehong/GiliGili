@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{creator, history as records, library, live, saved, search, series, social};
+use crate::{creator, history as records, library, live, search, series, social};
 use app_core::{
     Application, RequestError, VideoDetail,
     accounts::{Identity, Purpose},
@@ -92,7 +92,6 @@ pub enum Browse {
     Creator(creator::Query),
     Social(social::Query),
     History(String),
-    Saved(String),
     Library(library::Query, String),
     Live(live::Browse, String),
 }
@@ -108,7 +107,6 @@ pub enum Cursor {
     Page(NonZeroU32),
     Recommendation(u32),
     History(NonZeroU64),
-    Saved(u64),
     Library(library::Cursor),
     Uploads(creator::Position),
     Social(Box<social::Position>),
@@ -471,15 +469,6 @@ fn browse_content(
         }
         Browse::History(keyword) => {
             let (identity, page) = history(app, keyword, cursor)?;
-            return Ok(Loaded::owned(page, identity));
-        }
-        Browse::Saved(keyword) => {
-            let before = match cursor {
-                None => None,
-                Some(Cursor::Saved(before)) => Some(*before),
-                _ => return Err(RequestError::Unavailable("片单分页位置无效。".into())),
-            };
-            let (identity, page) = saved::page(keyword, before)?;
             return Ok(Loaded::owned(page, identity));
         }
         Browse::Library(query, _) => {

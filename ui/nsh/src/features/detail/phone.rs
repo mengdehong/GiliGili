@@ -67,7 +67,6 @@ fn hairline() -> View {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Item {
-    Save,
     Author,
     Button(Button),
     Title,
@@ -195,7 +194,7 @@ impl Details {
             }
         }
         if self.tablet_upload() {
-            items.extend([Item::Save, Item::Button(Button::More)]);
+            items.push(Item::Button(Button::More));
         }
         items.push(Item::Title);
         items.extend(
@@ -221,7 +220,6 @@ impl Details {
                 == if self.inline.get().two_pane {
                     match item {
                         Item::Author => Focus::Author,
-                        Item::Save => Focus::Save,
                         Item::Button(Button::Download) => Focus::Download,
                         Item::Button(b) => Focus::Action(b),
                         _ => Focus::Description,
@@ -233,7 +231,6 @@ impl Details {
 
     fn activate_phone(self, panel: Panel, item: Item) {
         match item {
-            Item::Save => self.saved.activate(self),
             Item::Author => self.open_author(),
             Item::Button(Button::Share) if self.tablet_upload() => panel.share(self),
             Item::Button(button) => panel.tap(self, button),
@@ -307,11 +304,16 @@ impl Details {
     }
 
     pub(super) fn phone_overview(self, panel: Panel) -> impl IntoElement {
+        let wide = self.split_available();
         list(
             move || self.related.with(Vec::len),
             move |at| {
-                self.phone_related(panel, at)
-                    .bind_test_id(move || format!("detail-related-{}", at.index()))
+                (if wide {
+                    self.related_card(move || at.index(), false, false, false)
+                } else {
+                    self.phone_related(panel, at)
+                })
+                .bind_test_id(move || format!("detail-related-{}", at.index()))
             },
         )
         .columns(self.related_columns(false) as u32)
@@ -324,7 +326,10 @@ impl Details {
         })
         .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
         .header(
-            self.video_info(panel)
+            view()
+                .w_full()
+                .child(self.video_info(panel))
+                .child(wide.then(|| self.overview_links()))
                 .on_layout(move |bounds: &Bounds<Points>| {
                     panel.header_height.replace(bounds.size.height.0);
                 }),
@@ -373,51 +378,8 @@ impl Details {
                     })),
             );
         let tablet = self.tablet_upload();
-        let compact = tablet && self.inline.get_untracked().two_pane;
-        let summary = line.clone();
-        let warning = v.warning.clone();
+        let sidebar = tablet && self.inline.get_untracked().two_pane;
         let title = dynamic(move || {
-            if compact {
-                return view()
-                    .test_id("detail-intro-toggle")
-                    .min_h(px(36.))
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.))
-                    .role(AccessibilityRole::Button)
-                    .label("视频简介")
-                    .accessibility_state(move || AccessibilityState {
-                        expanded: Some(self.about_expanded.get()),
-                        ..Default::default()
-                    })
-                    .on_press(move || {
-                        self.shell.note_touch_input();
-                        self.activate_phone(panel, Item::Title)
-                    })
-                    .child(
-                        statistics(summary.clone(), warning.clone())
-                            .min_w_0()
-                            .flex_1(),
-                    )
-                    .child(label(
-                        if self.about_expanded.get() {
-                            "收起"
-                        } else {
-                            "简介"
-                        },
-                        12.,
-                        tokens::MUTED,
-                    ))
-                    .child(icon(
-                        if self.about_expanded.get() {
-                            CHEVRON_UP
-                        } else {
-                            CHEVRON_DOWN
-                        },
-                        15.,
-                        || tokens::MUTED.rgba(),
-                    ));
-            }
             let title = if tablet {
                 self.player.display_title()
             } else {
@@ -474,6 +436,22 @@ impl Details {
                     })
                 }))
         };
+        let mut description = Some(when(self.about_expanded, expanded).otherwise(move || {
+            (!preview.is_empty()).then(|| {
+                view()
+                    .role(AccessibilityRole::Button)
+                    .label("展开简介")
+                    .on_press(move || self.activate_phone(panel, Item::Title))
+                    .child(
+                        text(preview.clone())
+                            .test_id("detail-intro-preview")
+                            .number_of_lines(2)
+                            .text_size(px(13.))
+                            .line_height(px(19.))
+                            .text_color(tokens::MUTED),
+                    )
+            })
+        }));
         view()
             .w_full()
             .flex_col()
@@ -547,7 +525,6 @@ impl Details {
                                     })
                                 })
                             }))
-                            .child(tablet.then(|| self.saved.compact(self)))
                             .child(tablet.then(|| {
                                 icon_button(
                                     ctx,
@@ -575,7 +552,8 @@ impl Details {
                             tokens::radius::SM,
                         )),
                     )
-                    .child((!compact).then(|| statistics(line, v.warning.clone())))
+                    .child(statistics(line, v.warning.clone()))
+                    .child(if sidebar { description.take() } else { None })
                     .child(
                         view()
                             .test_id("detail-action-bar")
@@ -591,23 +569,8 @@ impl Details {
                                     .map(|button| self.action_button(panel, button)),
                             ),
                     )
-                    .child(hairline().mb(px(8.)))
-                    .child(when(self.about_expanded, expanded).otherwise(move || {
-                        (!preview.is_empty()).then(|| {
-                            view()
-                                .role(AccessibilityRole::Button)
-                                .label("展开简介")
-                                .on_press(move || self.activate_phone(panel, Item::Title))
-                                .child(
-                                    text(preview.clone())
-                                        .test_id("detail-intro-preview")
-                                        .number_of_lines(2)
-                                        .text_size(px(13.))
-                                        .line_height(px(19.))
-                                        .text_color(tokens::MUTED),
-                                )
-                        })
-                    }))
+                    .child(hairline().mb(px(if sidebar { 0. } else { 8. })))
+                    .child(description)
                     .child(dynamic(move || {
                         if tablet {
                             return None;
@@ -655,7 +618,13 @@ impl Details {
                         })
                     })),
             )
-            .pb(px(if tablet { 20. } else { 8. }))
+            .pb(px(if sidebar {
+                0.
+            } else if tablet {
+                20.
+            } else {
+                8.
+            }))
             .child((!self.inline.get().two_pane).then(|| hairline().mt(px(8.))))
             .child(
                 (tablet && !self.inline.get().two_pane)

@@ -10,8 +10,11 @@ impl Details {
         self.inline.get().two_pane && !self.tablet_upload() && self.data.get().local().is_none()
     }
 
-    pub(super) fn observe_workspace(self) {
+    pub(super) fn observe_episode(self) {
         let playing = computed(move || {
+            if self.lower && !self.dual() {
+                return None;
+            }
             let tab = self.tab.get();
             (self.inline.get().two_pane && matches!(tab, Tab::Parts | Tab::Collection))
                 .then(|| self.active_row(tab).map(|index| (tab, index)))
@@ -33,6 +36,10 @@ impl Details {
                 });
             }
         });
+    }
+
+    pub(super) fn observe_workspace(self) {
+        self.observe_episode();
         effect(move || {
             let wide = self.inline.get().two_pane;
             let visible = !self.player.fills_window();
@@ -131,7 +138,6 @@ impl Details {
         }
         if self.player.selecting()
             || self.discussion.in_replies()
-            || self.saved.confirming()
             || self.links.visible()
             || self.locator.visible()
             || self.workspace.actions().is_some_and(|p| p.visible())
@@ -221,9 +227,6 @@ impl Details {
         }
         if self.workspace.actions().is_some() && self.data.get().video.target().is_some() {
             actions.extend([Button::Like, Button::Coin, Button::Favorite].map(Focus::Action));
-            if self.data.get().is_upload() {
-                actions.push(Focus::Save);
-            }
         }
         if self.can_download() {
             actions.push(Focus::Download);
@@ -256,7 +259,6 @@ impl Details {
                     panel.tap(self, button)
                 }
             }
-            Focus::Save => self.saved.activate(self),
             Focus::Download => self.player.request_download(),
             Focus::Notes => self.toggle_notes(),
             Focus::Description => {

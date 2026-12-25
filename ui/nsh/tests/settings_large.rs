@@ -18,6 +18,22 @@ fn split_tablet_keeps_categories_viewing_tabs_and_bounded_choice_panel() -> Resu
             .accessibility_state("id:settings-account")?
             .selected
     );
+    let sync = "id:settings-watch-sync";
+    let help = "id:settings-watch-sync-help";
+    let panel = "id:settings-help-popover";
+    let checked = ui.screen().accessibility_state(sync)?.checked;
+    let height = ui.screen().layout(sync)?.ok_or(sync)?.bounds.size.height.0;
+    assert!((46.0..=50.0).contains(&height), "{height}");
+    assert!(ui.screen().id("id:settings-manage-accounts-help").is_err());
+    ui.press(help)?;
+    ui.wait_for(panel)?;
+    assert!(!ui.screen().layout(panel)?.ok_or(panel)?.clipped);
+    ui.press(help)?;
+    assert!(ui.screen().id(panel).is_err());
+    ui.press(help)?;
+    ui.press("id:settings-account")?;
+    assert!(ui.screen().id(panel).is_err());
+    assert_eq!(ui.screen().accessibility_state(sync)?.checked, checked);
     ui.press("id:settings-viewing")?;
     for title in [
         "账号", "外观", "观看", "内容", "系统", "播放", "弹幕", "字幕",
@@ -68,6 +84,9 @@ fn split_tablet_keeps_categories_viewing_tabs_and_bounded_choice_panel() -> Resu
     ui.press("id:settings-search")?;
     ui.type_text("id:settings-query", "找不到这个选项")?;
     ui.wait_for("text:没有匹配的设置")?;
+    ui.clear("id:settings-query")?;
+    ui.type_text("id:settings-query", "额外消耗流量")?;
+    ui.wait_for("id:find-settings-dm-subjects")?;
     ui.clear("id:settings-query")?;
     ui.type_text("id:settings-query", "弹幕 彩色")?;
     ui.wait_for("id:find-settings-dm-colored")?;

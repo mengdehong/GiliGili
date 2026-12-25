@@ -19,7 +19,7 @@ impl Hit {
         }
     }
 
-    fn matches(self, query: &str) -> bool {
+    fn matches(self, query: &str, input: InputMode) -> bool {
         let aliases = match self.setting {
             Setting::More(Detail::Navigation) => "启动页 首页 导航栏 侧栏宽度",
             Setting::More(Detail::Sponsor) => "社区 片段 空降助手 赞助 推广 跳过 标记",
@@ -70,10 +70,11 @@ impl Hit {
             _ => "",
         };
         let keys = format!(
-            "{} {} {} {aliases}",
+            "{} {} {} {aliases} {}",
             self.location(),
             self.page.title(),
-            self.setting.title()
+            self.setting.title(),
+            self.setting.description(input)
         )
         .to_lowercase();
         query.split_whitespace().all(|word| keys.contains(word))
@@ -127,10 +128,12 @@ impl Editor {
             }
             for &(group, settings) in page.groups(self.shell.policy_untracked().experience) {
                 for &setting in settings {
-                    if !matches!(setting, Setting::Message(_)) && !self.visible(setting) {
+                    if !matches!(setting, Setting::Message(_)) && !self.available(setting) {
                         continue;
                     }
-                    if let Setting::More(detail) = setting {
+                    if let Setting::More(detail) = setting
+                        && !(detail == Detail::Navigation && self.shell.family == UiFamily::Phone)
+                    {
                         pages.push(Category::Detail(detail));
                     }
                     let hit = Hit {
@@ -138,7 +141,9 @@ impl Editor {
                         group,
                         setting,
                     };
-                    if (q.is_empty() || hit.matches(&q)) && seen.insert(setting.id()) {
+                    if (q.is_empty() || hit.matches(&q, self.shell.policy_untracked().input))
+                        && seen.insert(setting.id())
+                    {
                         hits.push(hit);
                     }
                 }
@@ -178,6 +183,9 @@ impl Editor {
             return;
         };
         self.close_search();
+        if matches!(hit.setting,Setting::Visual(item) if item.effect()) {
+            self.effects.set(true);
+        }
         self.select(hit.page);
         self.focus_item(hit.setting);
         self.search.reveal.start(async move {

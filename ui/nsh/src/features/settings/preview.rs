@@ -123,7 +123,7 @@ impl Editor {
             .mt(px(tokens::space::MD))
             .flex_row()
             .w_full()
-            .max_w(px(tokens::space::SETTINGS_MAX_WIDTH))
+            .max_w(px(SETTINGS_WIDTH))
             .gap(px(tokens::space::SM))
             .child(panel(false))
             .child(panel(true))

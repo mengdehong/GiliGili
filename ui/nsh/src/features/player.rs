@@ -7,6 +7,7 @@ mod comments;
 mod controls;
 mod credits;
 mod hold;
+mod inline;
 mod keyboard;
 mod large_screen;
 mod layers;
@@ -641,7 +642,8 @@ impl Player {
     }
 
     pub(super) fn menu_open(self) -> bool {
-        (self.menu.get().is_some()
+        (self.triggers.settings.get()
+            || self.menu.get().is_some()
             || self.more_open.get()
             || self.drawer.get().is_some()
             || self.statistics.visible.get()
@@ -659,6 +661,21 @@ impl Player {
         dynamic(move || {
             if self.shell.in_pip.get() {
                 return None;
+            }
+            if self.triggers.settings.get() {
+                let before = stored(self.shell.preferences.with_untracked(|p| p.danmaku.clone()));
+                return Some(view().absolute().inset_0().child(super::settings::page_for(
+                    self.shell,
+                    None,
+                    move || {
+                        let after = self.shell.preferences.with_untracked(|p| p.danmaku.clone());
+                        if before.get() != after {
+                            self.edit_comment(|p| p.apply_defaults(&before.get(), after));
+                        }
+                        self.triggers.settings.set(false);
+                        self.reveal();
+                    },
+                )));
             }
             if self.statistics.visible.get() {
                 return Some(

@@ -17,7 +17,6 @@ pub(super) enum Rail {
     Coins,
     Likes,
     Downloads,
-    Saved,
 }
 impl Rail {
     fn name(self) -> &'static str {
@@ -27,7 +26,6 @@ impl Rail {
             Self::Coins => "coins",
             Self::Likes => "likes",
             Self::Downloads => "downloads",
-            Self::Saved => "saved",
         }
     }
     fn label(self) -> &'static str {
@@ -37,7 +35,6 @@ impl Rail {
             Self::Coins => "最近投币",
             Self::Likes => "最近点赞",
             Self::Downloads => "离线缓存",
-            Self::Saved => "本机片单",
         }
     }
 }
@@ -292,10 +289,9 @@ impl Browser {
             Settings => self.select_rail(Primary::Settings),
             Section(Rail::Downloads) => self.select_rail(Primary::Downloads),
             Section(Rail::History) => self.select_rail(Primary::History),
-            Section(Rail::Saved) => self.go(library::section(1)),
-            Section(Rail::Later) => self.go(library::section(2)),
-            Favorites => self.go(library::section(3)),
-            Cloud => self.go(library::section(4)),
+            Section(Rail::Later) => self.go(library::section(1)),
+            Favorites => self.go(library::section(2)),
+            Cloud => self.go(library::section(3)),
             Space => {
                 if let Some(uid) = state.user.with_untracked(|user| user.id) {
                     self.mine_focus.replace(Some(Focus::Mine(Space)));
@@ -359,9 +355,9 @@ impl Browser {
             scroll()
                 .test_id("media-library")
                 .flex_1()
-                .content_offset(point(px(0.), px(state.offsets.get()[6])))
+                .content_offset(point(px(0.), px(state.offsets.get()[5])))
                 .on_scroll(move |e: &ScrollEvent| {
-                    state.offsets.with(|v| v[6] = e.offset.y.0.max(0.))
+                    state.offsets.with(|v| v[5] = e.offset.y.0.max(0.))
                 })
                 .on_scroll_drag_start(move |_: &Point<Points>| shell.note_touch_input())
                 .child(
@@ -402,7 +398,6 @@ impl Browser {
             Rail::Later,
             state.reaction.get_untracked(),
             Rail::Downloads,
-            Rail::Saved,
         ] {
             let n = state.rows[rail as usize].with_untracked(|cards| cards.len());
             let headings = match rail {

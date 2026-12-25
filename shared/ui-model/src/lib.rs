@@ -8,6 +8,7 @@ pub mod gallery;
 pub mod grid;
 pub mod messages;
 pub mod navigation;
+pub mod split_sidebar;
 pub mod notes;
 pub mod playlist;
 pub mod qr;

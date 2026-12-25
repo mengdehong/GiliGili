@@ -25,7 +25,6 @@ impl Browser {
                 available.then(|| untracked(|| self.shelf(current)))
             }))
             .child(self.shell.offline.then(|| self.shelf(Rail::Downloads)))
-            .child(self.shelf(Rail::Saved))
     }
     fn shelf(self, rail: Rail) -> View {
         let state = self.mine_state;
@@ -165,7 +164,6 @@ impl Browser {
                         match rail {
                             Rail::History => "暂无观看记录",
                             Rail::Downloads => "暂无离线缓存",
-                            Rail::Saved => "本机片单为空",
                             Rail::Later if state.user.with(|u| u.id.is_none()) => {
                                 "登录后查看稍后再看"
                             }
@@ -173,11 +171,10 @@ impl Browser {
                         }
                     };
                     if !ctx.get().is_tv() {
-                        let (glyph, hint) = match rail {
-                            Rail::History => (HISTORY, "看过的视频会显示在这里"),
-                            Rail::Downloads => (DOWNLOAD, "在详情页选择缓存，即可离线观看"),
-                            Rail::Saved => (LIST, "在视频详情页将视频加入本机片单"),
-                            _ => (CLOCK, "加入稍后再看的视频会显示在这里"),
+                        let glyph = match rail {
+                            Rail::History => HISTORY,
+                            Rail::Downloads => DOWNLOAD,
+                            _ => CLOCK,
                         };
                         return view()
                             .test_id(&format!("mine-empty-{}", rail.name()))
@@ -192,18 +189,7 @@ impl Browser {
                             .border_color(tokens::hairline)
                             .rounded(px(6.))
                             .child(icon(glyph, 22., || tokens::MUTED.rgba()))
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .gap(px(3.))
-                                    .child(label(title, scale.label, tokens::INK))
-                                    .child(
-                                        (!state.failed[rail as usize].get()
-                                            && !(rail == Rail::Later
-                                                && state.user.with(|u| u.id.is_none())))
-                                        .then(|| label(hint, scale.meta, tokens::MUTED)),
-                                    ),
-                            )
+                            .child(label(title, scale.label, tokens::INK))
                             .into_element();
                     }
                     return view()
@@ -256,7 +242,7 @@ impl Browser {
                     video_item(card, cover),
                     card.preview()
                         .is_some()
-                        .then(|| move || self.mine_options(rail, i)),
+                        .then_some(move || self.mine_options(rail, i)),
                     move || self.focused(Focus::Mine(entry)),
                     move || {
                         self.shell.note_touch_input();

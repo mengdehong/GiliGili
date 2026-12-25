@@ -69,11 +69,11 @@ pub(super) fn detail(field: TextField, prefs: &FeedPrefs) -> String {
 
 pub(super) fn hint(field: TextField) -> &'static str {
     match field {
-        TextField::Titles => "屏蔽含这些词的标题。逗号分隔，留空清除。",
+        TextField::Titles => "逗号分隔，留空清除。",
         TextField::Categories => "仅 App 推荐、热门和榜单。逗号分隔，留空清除。",
-        TextField::Rule(FilterField::Pattern) => "屏蔽匹配的标题，忽略大小写。留空关闭。",
+        TextField::Rule(FilterField::Pattern) => "忽略大小写，留空关闭。",
         TextField::Rule(FilterField::Duration) => "推荐和相关视频的最短时长，单位为秒。留空不限。",
-        TextField::Rule(FilterField::Views) => "最低播放次数。没有播放数据的内容保留，留空不限。",
+        TextField::Rule(FilterField::Views) => "保留无播放数据的内容，留空不限。",
         TextField::Rule(FilterField::Likes) => "最低点赞率 0 到 100，App 推荐及相关视频不适用。",
     }
 }

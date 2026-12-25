@@ -69,6 +69,7 @@ enum Sheet {
     Space,
     Unfollow(std::num::NonZeroU64),
     Social,
+    Post(usize),
     Find,
     Channels(channels::Directory),
     Section(usize),
@@ -718,7 +719,6 @@ pub(crate) fn page(shell: Shell) -> View {
             untracked(|| {
                 b.departed.replace(None);
                 b.sections.clear();
-                shell.saved.set(None);
                 b.tabs.with(|tabs| tabs.retain(|_| false));
                 b.tabs.with(|tabs| tabs.social = None);
                 b.search.set(false);
@@ -745,11 +745,6 @@ pub(crate) fn page(shell: Shell) -> View {
     effect(move || {
         if let Some(change) = shell.creator_change.get() {
             untracked(|| b.creator_changed(change));
-        }
-    });
-    effect(move || {
-        if let Some((id, state)) = shell.saved.get() {
-            untracked(|| b.saved_changed(id, state));
         }
     });
     on_host_event("giligili.key", move |event| {
@@ -782,6 +777,11 @@ pub(crate) fn page(shell: Shell) -> View {
                 .flex_1()
                 .flex_col()
                 .accessibility_elements_hidden(move || b.covered())
+                .map(crate::kit::transition::changes(
+                    ctx,
+                    opaque_covered,
+                    |_, covered| if *covered { 0. } else { -10. },
+                ))
                 .style_when(opaque_covered, |s| s.invisible())
                 .child(match shell.family {
                     UiFamily::Phone => b.phone_workspace(),
@@ -837,6 +837,7 @@ pub(crate) fn page(shell: Shell) -> View {
                         Sheet::Space => creator::more(b).into_element(),
                         Sheet::Unfollow(uid) => b.follows.confirm(b, uid).into_element(),
                         Sheet::Social => social::more(b).into_element(),
+                        Sheet::Post(i) => social::post_menu(b, i).into_element(),
                         Sheet::Areas => areas::page(b).into_element(),
                         Sheet::Section(i) => b.sections.options(b, i).into_element(),
                         Sheet::Channels(directory) => channels::page(b, directory).into_element(),
@@ -864,22 +865,14 @@ pub(crate) fn page(shell: Shell) -> View {
                         }
                         Sheet::Account => account::page(shell, Some(b), true, close).into_element(),
                     };
-                    view()
-                        .absolute()
-                        .inset_0()
-                        .when(
-                            matches!(
-                                sheet,
-                                Sheet::Downloads
-                                    | Sheet::Settings
-                                    | Sheet::Account
-                                    | Sheet::AccountFor(_)
-                                    | Sheet::Notifications
-                                    | Sheet::Chat(_)
-                            ),
-                            |v| v.bg(tokens::BG),
-                        )
-                        .child(content)
+                    if b.page_open() {
+                        crate::kit::transition::page(ctx).bg(tokens::BG)
+                    } else {
+                        view()
+                    }
+                    .absolute()
+                    .inset_0()
+                    .child(content)
                 })
             })
         }))
@@ -1054,7 +1047,7 @@ impl Browser {
                 return;
             }
             self.load_header(&route, mode == Load::Refresh);
-            if self.shell.policy_untracked().is_tablet() && route == library::section(3) {
+            if self.shell.policy_untracked().is_tablet() && route == library::section(2) {
                 return;
             }
             if mine::space::account(&route).is_some() {
@@ -1069,8 +1062,11 @@ impl Browser {
         self.retry
             .replace(if append { Load::More } else { Load::Refresh });
         self.loading.set(true);
-        self.refreshing
-            .set(!append && self.count.get_untracked() > 0);
+        self.refreshing.set(
+            !append
+                && (self.count.get_untracked() > 0
+                    || (mode == Load::Refresh && self.shell.policy_untracked().is_tablet())),
+        );
         let client = self.shell.client.get();
         let prefs = self
             .shell
@@ -1230,7 +1226,7 @@ impl Browser {
         if !append
             && matches!(
                 self.sheet.get_untracked(),
-                Some(Sheet::Card(_) | Sheet::Playlist(_))
+                Some(Sheet::Card(_) | Sheet::Post(_) | Sheet::Playlist(_))
             )
         {
             return;
@@ -1624,7 +1620,7 @@ impl Browser {
             self.search_space("");
         } else if library::keyword(&route).is_some_and(|s| !s.is_empty()) {
             self.go(library::with_keyword(route, ""));
-        } else if matches!(route, Browse::History(_) | Browse::Saved(_)) {
+        } else if matches!(route, Browse::History(_)) {
             self.home(self.tabs.with(|tabs| tabs.active));
         } else {
             self.fetch(Load::Refresh);
@@ -1877,7 +1873,9 @@ impl Browser {
             {
                 Some(social::controls(self, q))
             }
-            Browse::Social(_) => social::phone_index(&route).map(|i| (i, 2)),
+            Browse::Social(_) => {
+                social::phone_index(&route).map(|i| (i, social::PHONE_FILTERS.len() - 1))
+            }
             _ => library::focus_range(self, &route).or_else(|| channels::focus_range(self, &route)),
         };
         let section = (self.shell.family == UiFamily::LargeScreen)
@@ -2440,7 +2438,7 @@ impl Browser {
                 Browse::History(_) if self.history.editing.get() => {
                     ("选择记录移除".into(), "history-heading")
                 }
-                route @ (Browse::History(_) | Browse::Saved(_) | Browse::Library(..)) => {
+                route @ (Browse::History(_) | Browse::Library(..)) => {
                     (library::heading(&route), "history-heading")
                 }
                 _ => return None,
@@ -2739,9 +2737,6 @@ impl Browser {
                                     "没有符合条件的条目".into()
                                 }
                                 Browse::History(_) => "还没有观看记录".into(),
-                                Browse::Saved(_) => {
-                                    "在视频卡片的更多菜单或详情页加入本机片单".into()
-                                }
                                 Browse::Library(q, _) if q.favorites() => "暂无收藏内容".into(),
                                 Browse::Library(..) => "这个列表暂无可播放的内容".into(),
                                 Browse::Live(section, _) => section.tab().empty_text().into(),
@@ -2783,7 +2778,7 @@ impl Browser {
                                 }
                                 Browse::Creator(q) if !q.keyword.is_empty() => "查看全部",
                                 r if social::filtered(r) => "查看全部话题",
-                                Browse::History(_) | Browse::Saved(_) => "回到首页",
+                                Browse::History(_) => "回到首页",
                                 r if posts && social::timeline(r) && self.following.empty() => {
                                     "搜索 UP 主"
                                 }

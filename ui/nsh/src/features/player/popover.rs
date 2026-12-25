@@ -10,6 +10,10 @@ pub(super) struct Triggers {
     pub(super) more: ElementRef,
     pub(super) hover: Stored<Option<Tool>>,
     pub(super) parent: Stored<usize>,
+    pub(super) settings: Signal<bool>,
+    pub(super) feedback: Signal<&'static str>,
+    pub(super) saving: Signal<bool>,
+    pub(super) save: Task,
     leave: Task,
 }
 
@@ -20,12 +24,17 @@ impl Triggers {
             more: element_ref(),
             hover: stored(None),
             parent: stored(0),
+            settings: signal(false),
+            feedback: signal(""),
+            saving: signal(false),
+            save: Task::new(),
             leave: Task::new(),
         }
     }
 
     fn anchor(self, tool: Tool) -> ElementRef {
         self.anchors[match tool {
+            Tool::More => return self.more,
             Tool::Video => 0,
             Tool::Rate => 1,
             Tool::Subtitles => 2,
@@ -54,6 +63,19 @@ impl Player {
     }
 
     pub(super) fn popover_tool(self, menu: Menu) -> Option<Tool> {
+        if !self.shell.tv && self.use_popover() && self.more_parent.get().is_some() {
+            return Some(Tool::More);
+        }
+        let tool = self.menu_tool(menu)?;
+        let anchor = if self.shell.tv && matches!(menu, Menu::Speed | Menu::Sound) {
+            self.can_anchor()
+        } else {
+            self.use_popover()
+        };
+        (anchor && self.toolbar().visible(tool)).then_some(tool)
+    }
+
+    pub(super) fn menu_tool(self, menu: Menu) -> Option<Tool> {
         let tool = match menu {
             Menu::Video | Menu::Audio => Tool::Video,
             Menu::Speed => Tool::Rate,
@@ -65,14 +87,6 @@ impl Player {
             Menu::Comments(_) => Tool::Danmaku,
             _ => return None,
         };
-        let anchor = if matches!(menu, Menu::Speed | Menu::Sound) {
-            self.can_anchor()
-        } else {
-            self.use_popover()
-        };
-        if !anchor || !self.toolbar().visible(tool) {
-            return None;
-        }
         Some(tool)
     }
 
@@ -131,6 +145,17 @@ impl Player {
         }
     }
 
+    pub(super) fn option_rows(self, menu: Menu) -> usize {
+        match menu {
+            Menu::Sound if self.shell.tv => 2,
+            Menu::Sound => 1 + usize::from(self.light_available()),
+            Menu::Comments(None) if !self.shell.tv => {
+                9 + usize::from(!self.danmaku.get_untracked().enabled())
+            }
+            _ => self.menu_labels.with(|v| v.len()),
+        }
+    }
+
     pub(super) fn option_popover(
         self,
         menu: Menu,
@@ -142,37 +167,23 @@ impl Player {
         let tv = self.shell.tv;
         let width = match menu {
             Menu::Speed if tv => 194.,
-            Menu::Speed => 312.,
-            Menu::Video | Menu::Audio if !tv => 220.,
-            Menu::Sound => {
-                if tv {
-                    300.
-                } else {
-                    248.
-                }
-            }
-            _ => {
-                if tv {
-                    352.
-                } else {
-                    304.
-                }
-            }
+            Menu::Sound if tv => 300.,
+            _ if tv => 352.,
+            Menu::Comments(_) => 332.,
+            _ if tool == Tool::More => 276.,
+            Menu::Speed => 128.,
+            Menu::Sound => 256.,
+            Menu::Video | Menu::Audio => 252.,
+            _ => 264.,
         };
-        let speed = menu == Menu::Speed && !tv;
-        let rows = if speed {
-            2
-        } else if sound {
-            2 + usize::from(self.can_reset_light())
+        let rows = self.option_rows(menu);
+        let back = self.parent_title(menu).is_some();
+        let title = if tv {
+            title
         } else {
-            self.menu_labels.with(|rows| rows.len())
+            self.parent_title(menu).unwrap_or(title)
         };
-        let back = self.more_parent.get().is_some()
-            || matches!(menu, Menu::Comments(Some(_)) | Menu::Audio)
-            || matches!(menu,Menu::Caption(c) if c!=captions::Panel::Tracks);
-        let body = if speed {
-            self.speed_controls().into_element()
-        } else if sound {
+        let body = if tv && sound {
             self.volume_controls().into_element()
         } else {
             body.into_element()
@@ -187,7 +198,11 @@ impl Player {
         }
         .view_with_row_height(
             self.shell.ui_ctx,
-            (!tv && !speed && !sound).then_some(40.),
+            (!tv).then_some(if matches!(menu, Menu::Sound | Menu::Comments(None)) {
+                36.5
+            } else {
+                36.
+            }),
             body,
             move |inside| self.hover_menu(tool, inside),
             move || self.menu_back(menu),
@@ -203,53 +218,6 @@ impl Player {
                 .min_by_key(|(_, r)| r.abs_diff(rate))
                 .map_or(0, |(i, _)| i)
         })
-    }
-
-    fn speed_controls(self) -> View {
-        use crate::kit::{ScrollableTabs, TabItem, sheet::step_slider};
-        let ctx = self.shell.ui_ctx;
-        let current = move || self.rate_index();
-        let choose = move |index| {
-            self.shell.note_touch_input();
-            if current() != index {
-                self.choose(Menu::Speed, index);
-            } else {
-                self.item.set(index);
-            }
-        };
-        view()
-            .flex_1()
-            .min_h_0()
-            .child(
-                step_slider(
-                    ctx,
-                    "播放倍速",
-                    (self.rates.with(|rates| rates.len()) - 1) as u16,
-                    move || current() as u16,
-                    move || format!("{}×", self.speed.get()),
-                    || false,
-                    move |index| choose(usize::from(index)),
-                )
-                .test_id("player-speed-slider"),
-            )
-            .child(ScrollableTabs::new().view(
-                ctx,
-                move || {
-                    self.menu_labels.with(|labels| {
-                        labels
-                            .iter()
-                            .enumerate()
-                            .map(|(i, label)| {
-                                TabItem::new(label.clone())
-                                    .with_test_id(format!("player-choice-{i}"))
-                            })
-                            .collect()
-                    })
-                },
-                current,
-                move || self.shell.keys.get().then(|| self.item.get()),
-                choose,
-            ))
     }
 
     fn can_reset_light(self) -> bool {

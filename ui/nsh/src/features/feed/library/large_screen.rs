@@ -8,14 +8,14 @@ enum Item {
     Clear,
 }
 
-const SECTIONS: [usize; 4] = [0, 1, 2, 4];
+const SECTIONS: [usize; 3] = [0, 1, 3];
 
 pub(in crate::features::feed) fn swipe_target(
     swipe: Swipe,
     current: usize,
     secure: bool,
 ) -> Option<usize> {
-    swipe.index(&SECTIONS[..if secure { 4 } else { 2 }], current)
+    swipe.index(&SECTIONS[..if secure { 3 } else { 1 }], current)
 }
 
 fn items(b: Browser, route: &Browse, queue: bool) -> Vec<Item> {

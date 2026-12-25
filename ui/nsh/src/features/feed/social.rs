@@ -18,6 +18,13 @@ use crate::{
 pub(super) fn large_geometry(geo: &mut Geometry, ctx: UiContext, timeline: bool) {
     use ui_model::grid::DynamicsGrid;
     let width = geo.width;
+    if ctx.is_tablet() {
+        geo.columns = 1;
+        geo.width = width.min(748.);
+        geo.margin = (width - geo.width) * 0.5;
+        geo.spacing = 0.;
+        return;
+    }
     let scale = if ctx.is_tv() { 1.15 } else { 1. };
     let max = if timeline {
         DynamicsGrid::default_width(width, scale)
@@ -31,7 +38,13 @@ pub(super) fn large_geometry(geo: &mut Geometry, ctx: UiContext, timeline: bool)
     geo.width = (grid.inner - (geo.columns - 1) as f32 * geo.spacing) / geo.columns as f32;
 }
 
-const PHONE_FILTERS: [Filter; 3] = [Filter::All, Filter::Video, Filter::Pictures];
+pub(super) const PHONE_FILTERS: [Filter; 5] = [
+    Filter::All,
+    Filter::Video,
+    Filter::Pictures,
+    Filter::Forward,
+    Filter::Series,
+];
 
 pub(super) fn timeline(route: &Browse) -> bool {
     matches!(
@@ -682,6 +695,47 @@ pub(super) fn more(b: Browser) -> View {
             }
         });
     };
+    menu(picker, close, choose)
+}
+
+pub(super) fn post_menu(b: Browser, index: usize) -> View {
+    let close = move || b.sheet.set(None);
+    let Some(post) = b
+        .rows
+        .with(|r| r.items.get(index).and_then(|c| c.post.clone()))
+    else {
+        return view();
+    };
+    let picker = Picker::for_shell(b.shell);
+    let mut choices = vec![Choice::new("查看动态", "", false)];
+    let author = post.author.as_ref().map(|p| p.id);
+    if author.is_some() {
+        choices.push(Choice::new("作者主页", "", false));
+    }
+    if b.shell.clipboard {
+        choices.push(Choice::new("复制链接", "", false));
+    }
+    picker.set("动态", choices, None);
+    let source = post.source;
+    menu(picker, close, move |i| {
+        close();
+        if i == 0 {
+            b.show(index);
+        } else if i == 1
+            && let Some(uid) = author
+        {
+            b.open(Target::Creator(uid.into()));
+        } else if b.shell.clipboard {
+            mine::space::copy(b, source.url().to_string());
+        }
+    })
+}
+
+fn menu(
+    picker: Picker,
+    close: impl Fn() + Copy + 'static,
+    choose: impl Fn(usize) + Copy + 'static,
+) -> View {
     on_back_press(move || {
         close();
         true

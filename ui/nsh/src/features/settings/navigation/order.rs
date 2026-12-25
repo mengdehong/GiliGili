@@ -3,10 +3,11 @@ use crate::{
     kit::{
         controls::{icon_button, switch_indicator, switch_state},
         focus::{focus_chrome, shows_focus},
-        sheet::SheetPresentation,
+        sheet::ListSheetMetrics,
     },
     tokens::{self, TypeScale},
 };
+use ui_nsh_widgets::sheet::{sheet_backdrop, sheet_surface};
 
 impl Editor {
     pub(super) fn order_view(self, group: Group) -> View {
@@ -54,68 +55,16 @@ impl Editor {
                     ),
             );
 
-        let panel_view = view()
-            .flex_col()
+        let layout = ListSheetMetrics {
+            max_rows: 9,
+            header: 96.,
+            min_height: 220.,
+            extra_width: 40.,
+            min_width: 280.,
+        }
+        .layout(ctx, count);
+        let panel_view = sheet_surface(view(), layout, tokens::radius::XL)
             .bg(tokens::CHROME)
-            .overflow_hidden()
-            .w(move || {
-                let p = ctx.get();
-                match SheetPresentation::from_context(p) {
-                    SheetPresentation::BottomSheet => px(p.viewport.width.0),
-                    SheetPresentation::RightDrawer => {
-                        let pad = p.overscan_padding();
-                        let max_w = (p.viewport.width.0 - pad.left).max(280.);
-                        px((p.sheet_drawer_width() + 40. + pad.right).min(max_w))
-                    }
-                }
-            })
-            .h(move || {
-                let p = ctx.get();
-                match SheetPresentation::from_context(p) {
-                    SheetPresentation::BottomSheet => {
-                        let row_h = p.sheet_row_height();
-                        let max_h = (p.viewport.height.0 * p.sheet_max_height_ratio()).max(220.);
-                        let wanted =
-                            row_h * count().clamp(1, 9) as f32 + 96. + p.overscan_padding().bottom;
-                        px(wanted.min(max_h))
-                    }
-                    SheetPresentation::RightDrawer => px(p.viewport.height.0),
-                }
-            })
-            .rounded_t(move || {
-                px(match SheetPresentation::from_context(ctx.get()) {
-                    SheetPresentation::BottomSheet => tokens::radius::SHEET,
-                    SheetPresentation::RightDrawer => 0.,
-                })
-            })
-            .rounded_l(move || {
-                px(match SheetPresentation::from_context(ctx.get()) {
-                    SheetPresentation::BottomSheet => 0.,
-                    SheetPresentation::RightDrawer => tokens::radius::XL,
-                })
-            })
-            .pt(move || {
-                let p = ctx.get();
-                match SheetPresentation::from_context(p) {
-                    SheetPresentation::BottomSheet => px(tokens::space::SM),
-                    SheetPresentation::RightDrawer => px(p.overscan_padding().top),
-                }
-            })
-            .pb(move || px(ctx.get().overscan_padding().bottom))
-            .pr(move || {
-                let p = ctx.get();
-                match SheetPresentation::from_context(p) {
-                    SheetPresentation::BottomSheet => px(p.safe_area.right),
-                    SheetPresentation::RightDrawer => px(p.overscan_padding().right),
-                }
-            })
-            .pl(move || {
-                let p = ctx.get();
-                match SheetPresentation::from_context(p) {
-                    SheetPresentation::BottomSheet => px(p.safe_area.left),
-                    SheetPresentation::RightDrawer => px(0.),
-                }
-            })
             .child(header)
             .child(
                 list(count, move |at| self.order_row(group, at))
@@ -127,15 +76,7 @@ impl Editor {
                     .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input()),
             );
 
-        view()
-            .test_id("navigation-order")
-            .absolute()
-            .inset_0()
-            .bg(rgb(tokens::player::SCRIM).opacity(tokens::player::BACKDROP_ALPHA))
-            .justify_end()
-            .items_end()
-            .child(view().absolute().inset_0().on_press(back))
-            .child(panel_view)
+        sheet_backdrop("navigation-order", layout, back, panel_view)
     }
 
     fn order_row(self, group: Group, at: Position) -> View {

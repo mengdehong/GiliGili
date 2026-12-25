@@ -117,9 +117,8 @@ impl Panel {
                                 let root = root.get();
                                 if let Some(index) = root.selected_index.get_untracked() {
                                     root.rows.update(|rows| {
-                                        if let Some(Row::Item { unread, .. }) = rows.get_mut(index)
-                                        {
-                                            *unread = 0;
+                                        if let Some(Row::Item(item)) = rows.get_mut(index) {
+                                            item.unread = 0;
                                         }
                                     });
                                 }

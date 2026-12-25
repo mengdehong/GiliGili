@@ -1,61 +1,68 @@
 # GiliGili
 
-GiliGili is a Bilibili client built with Rust, GPUI on desktop, and NSH on Android and Apple TV.
+GiliGili is a Bilibili client written in Rust. Desktop uses NSH for business UI, backed by the project's GPUI fork. Android, Android TV, iOS, and tvOS share the same NSH components.
 
 ## Working Principles
 
 * Do not add code comments or write or modify documentation unless explicitly requested.
-* Identify the user's intended outcome and trace the current behavior before changing it. Consider removing complexity, improving defaults, or reusing an existing capability before adding a setting, page, or abstraction.
-* Fix the underlying cause. Check other callers and entry points that share the same mechanism. Fix confirmed instances within scope and leave unrelated code alone.
-* Share implementations when behavior, lifecycle, and invariants match. Keep feature-specific decisions with their owners. Prefer mature, actively maintained libraries when they reduce complexity.
-* When changing a platform's implementation, check whether the same mechanism exists on other platforms. Preserve platform-specific capabilities when moving shared behavior into `shared/`.
-* When changes affect architectural boundaries, infrastructure, or long-term maintenance costs, proactively explain the trade-offs to the user.
-* When completing a task, disclose any newly introduced technical debt and unverified assumptions.
+* Trace the user's task from entry point to visible result. Check the symptom and proposed cause independently against current code.
+* Fix the underlying cause. Check other callers, screens, and platforms for the same issue. Fix confirmed cases in scope and leave unrelated behavior alone.
+* Simplify flows, improve defaults, and reuse capabilities before adding settings, pages, or abstractions. Prefer mature, maintained libraries that reduce complexity. Keep the focus on browsing and watching.
+* During migrations, preserve required behavior, connect replacements to real user flows and data, and retire superseded paths. Verify intentional fallbacks.
+* Explain architectural trade-offs and flag regressions before expanding a migration. Disclose limitations, new technical debt, and unverified assumptions.
 
 ## Architecture
 
-* Keep application rules in `app-core`, playback rules in `media-core`, danmaku rules in `danmaku-core`, and shared presentation logic in `ui-model`. Keep all four independent of GPUI and NSH. Let playback, downloads, and accounts own their state transitions.
-* On desktop, wire concrete services, storage, playback backends, and UI in `giligili`. Compose features and app-wide navigation in `app-ui`. Keep feature views and GPUI tasks in their owning UI crates. Put shared UI state and services in `ui-core` and reusable controls in `ui-kit`. Keep both independent of feature crates and `app-ui`.
-* On mobile, compose services and background work in `apps/mobile/client` and NSH views in `ui/nsh`. Let the Android and Apple hosts handle platform input, lifecycle, media playback, and presentation.
-* Both workspaces use the same source in `shared/`. Keep their dependency resolution independent. Desktop builds should not require NSH or mobile SDKs. Keep GPUI and mpv out of the mobile dependency graph.
-* All UI crates call application interfaces for business operations. Keep network requests and SQL out of views. Map external API DTOs in `adapter` and keep them out of application and domain models. Put persistence in `storage`.
-* Check the pinned NSH implementation, tests, and examples before working around framework behavior. Prefer public extension points. Reproduce framework defects independently and keep any necessary patches small and testable.
+* **Shared core.** Define business rules and state transitions once, independent of GPUI and NSH. Keep application rules such as account routing and downloads in `app-core`, playback rules in `media-core`, and danmaku algorithms in `danmaku-core`. Keep API requests and DTO mapping in `adapter` and persistence in `storage`. Views call application services. Page layout must never determine account selection.
+* **Platform capabilities.** Share contracts and state machines. Reuse implementations such as `media-mpv` when behavior, ownership, and lifecycle match. Keep native video output, system media integration, and credential protection behind platform adapters.
+* **Form factors.** Share presentation rules and layout algorithms in `ui-model`, independent of either framework. Reuse controls and design tokens. Let page composition, navigation, focus, and back behavior vary with the interaction model.
 
-## State and Data Integrity
+Compose desktop services in `giligili` and navigation in `app-ui`. Keep feature views and tasks out of `ui-core` and `ui-kit`. Compose mobile services in `mobile-client` and views in `ui/nsh`. Keep shared NSH widgets independent of either app.
 
-* Use types to express valid states and give shared defaults and constants a single source of truth. Validate and convert page numbers, cursors, identifiers, and timestamps at input and protocol boundaries.
-* Keep result snapshots, pagination positions, and selection under one owner. Cancel superseded reads and reject late results. Reuse loading state types only when request replacement and result retention rules match.
-* When relying on GPUI `Task` cancellation to prevent stale results, apply results synchronously in the foreground task after its final `await`. Blocking background work may still finish. Manage writes, subscriptions, downloads, and playback sessions according to their own lifecycles.
-* Distinguish invalid input, malformed responses, failed requests, access restrictions, and valid empty results. Let the UI decide prompts and retry actions. Log operation context and safe error sources. Exclude credentials, signed URLs, and response bodies.
+## NSH UI Unification
+
+* NSH is the single source of truth for cross-platform business UI. Keep complete reusable components in `ui/nsh/widgets`. Extract existing implementations from `ui/nsh` first.
+* Render shared components directly through the NSH GPUI Backend. Limit `ui/gpui` to desktop hosting, service and event wiring, and capabilities that require native integration. Extend the Backend first when a shared component needs missing functionality.
+* Adapt layout and interaction through shared policies and platform capabilities. Keep native extensions scoped to the specific capability they provide.
+* Migrate complete component families. A migration is complete when the affected platforms use the same NSH implementation and the superseded business UI has been removed.
+* The project is experimental. Discard intermediate implementations without maintaining compatibility paths. Preserve desktop visuals, interactions, functionality, and platform capabilities. Verify parity with real account data before retiring the original UI.
+
+## Cross-Platform Alignment
+
+* Follow the user's reference, defaulting to GPUI desktop for tablets and TV. Trace complete tasks in the reference UI and source, including defaults, secondary actions, gestures, conditional controls, recovery, and return navigation.
+* Build tablet and TV pages from the same reusable NSH controls as desktop. Extend existing controls first.
+* Check framework implementations before introducing workarounds. Prefer public extension points and keep necessary patches minimal and testable.
+* Verify the full scope, including untouched behavior. Compare screenshots with equivalent data across window sizes and repeat tasks with each platform's inputs. Distinguish deliberate differences, unresolved gaps, and unverified cases.
+
+## State and Performance
+
+* Express valid states with types. Define defaults once. Validate identifiers, pagination, and timestamps at boundaries. Distinguish invalid input, malformed responses, request failures, access restrictions, and valid empty results.
+* Give results, pagination, and selection one owner. Cancel obsolete reads and reject late results. Isolate caches and in-flight requests by account and request parameters. Manage writes and playback independently of view lifetimes.
+* When relying on GPUI task cancellation, apply results synchronously after the final foreground `await`. Blocking work may still finish.
+* Prioritize playback and user actions over prefetching. Keep blocking work off UI threads. Bound queues, concurrency, and caches. Log operation context without credentials, signed URLs, or response bodies.
+* Do work in proportion to visible content. Virtualize growing lists, isolate frequent playback and danmaku updates, and stop unnecessary redraws and polling when idle or hidden. Keep mobile video frames in the native playback path.
 
 ## UI Design
 
-* Prioritize video and artwork. Use the shared theme, Iconoir icons, small radii, subtle surfaces, and thin dividers. Reserve solid accent fills for primary actions. Use soft selection tints and distinct hover and keyboard focus states.
-* Build a compact desktop UI inspired by macOS and Zed. Use the sidebar for app-wide navigation and the unified toolbar for view tabs, global search, and page actions. Keep filters with their content. Let grids reflow and constrain reading and settings widths.
-* On mobile, use `UiContext` from `ui/nsh/src/policy.rs` to adapt navigation, layout, and controls to the available window, viewing distance, and active input. Reuse the tokens and controls in `ui/nsh`.
-* On phones, keep frequent actions within thumb reach and leave room for video in landscape. On tablets, let users browse related content or read comments alongside playback. Preserve the current item, position, and selection through rotation and split-screen changes.
-* On TV, make text legible at a distance and focus easy to follow. Keep every action reachable with the platform's remote. Back closes the innermost surface first and restores focus and scroll position by content identity.
-* Reuse GPUI Kit controls by function. Keep frequent actions visible, group secondary actions in menus, and give icon-only actions tooltips where a pointer is available. Remove copy that repeats labels. Explain consequences, scope, and timing when they affect decisions.
-* Group settings by task, common options first. Align labels on the left and controls on the right when space allows. Use in-page detail views for complex settings. When another page owns a capability, show a summary and link to it.
-* Anchor popovers to their triggers and keep them reachable by pointer and keyboard. Escape closes the popover and restores trigger focus. Preview changes while dragging. Keep motion brief and respect reduced-motion preferences.
-* Show routine feedback inline without shifting layout. Reserve global notifications for critical errors, blocking conditions, and asynchronous results requiring attention.
-
-## Performance
-
-* Keep per-frame work proportional to visible content. Virtualize growing lists and grids. Isolate high-frequency playback and danmaku updates from stable views. Keep video frames in the native playback path on mobile.
-* Keep blocking I/O, decoding, and expensive computation off the UI and layout threads. Bound concurrency, queues, and cache growth. Prioritize visible content and user interactions over prefetching.
+* Use OS and device identity for defaults. Determine feature availability from explicit capabilities. Centralize NSH adaptation in `UiContext` and reusable controls.
+* Fit layouts to usable container space after insets and sidebars. Keep frequent phone actions within thumb reach. Use side-by-side panes when both fit. Scale text and controls for viewing distance.
+* Adapt interactions to the active input while supporting mixed input. Keep actions discoverable without hover and reachable by remote on TV. Distinguish hover, focus, and selection.
+* Preserve the current item, playback position, and selection across resizing, rotation, and input changes. Back closes the innermost surface first. Restore focus and scroll by content identity.
+* Prioritize video and artwork. Keep the compact macOS and Zed influence, shared theme, Iconoir icons, small radii, and subtle dividers. Reserve solid accent fills for primary actions.
+* Use familiar controls. Keep frequent actions visible, filters near content, and settings grouped by task. Explain consequences and omit obvious instructions.
+* Anchor popovers to their triggers and restore focus on dismissal. Preview changes during drags. Respect reduced motion. Show routine feedback inline without shifting layout.
 
 ## Verification
 
-* Use the fastest test that can detect the failure. During development, focus on the behavior being changed. Exercise integration boundaries in their real runtime environment when lower-level tests cannot establish correctness.
-* Cover representative states, transitions, and failure modes. For regressions, verify that the test fails before the fix and passes afterward under the same conditions whenever possible.
-* Trace affected settings and account options through persistence and application decisions to the actual request, playback operation, or rendered result. Check default values and any existing user overrides.
-* For complex visual or interaction changes, run the application where possible. Exercise the affected input methods and inspect screenshots of representative states. Check relevant edge cases such as long text, empty results, narrow windows, and focus restoration.
-* Check affected callers in both workspaces when changing shared behavior. For playback lifecycle changes, exercise the relevant transitions, including focus loss, backgrounding, surface recreation, and exit.
-* Identify the bottleneck before optimizing. Compare measurements under the same conditions. Distinguish builds, simulator observations, and physical device results. Verify zero-copy claims across decoding, buffer sharing, and composition on hardware.
+* Passing automated checks is necessary but insufficient. Independently assess the change, verify risks the checks miss, and disclose remaining gaps.
+* Match verification to risk. During development, use the fastest focused test that detects the failure and reuse build artifacts. Expand coverage to affected consumers and integration boundaries as needed.
+* Run full suites, clean builds, or repeat packaging only when they answer a specific question that cheaper checks or existing results cannot resolve.
+* Test observable behavior and stable rules. For regressions, confirm the test fails before the fix and passes afterward under the same conditions when possible.
+* Trace defaults and overrides to the actual request, playback engine, or rendered result. Check affected workspaces, feature flags, and fallbacks that could mask failures. Make the result easy to try.
+* For packaging issues, run the built artifact in the affected environment. For playback changes, check relevant transitions such as backgrounding, surface recreation, fallback, and exit.
+* Measure before optimizing. Compare the same workload under the same conditions. Distinguish estimates, builds, simulator results, and device measurements. Verify zero-copy claims through decoding, buffer sharing, and composition on hardware.
 
 ## Local Development
 
-* Work in this checkout. Use only Git objects or source from specified revisions of `../GiliGili` for reference. Do not modify its worktree, build or run there, or access its accounts, data, or runtime directories.
-* Use `scripts/mobile/dev` and `scripts/mobile/tvos` with the isolated `.mobile/` toolchain, app IDs, and data directories. The OnePlus Ace 3 is available for device testing without further approval.
-* Commit source and relevant lockfiles. Exclude secrets, signed URLs, response bodies, user data, and build artifacts. Do not push or publish.
+* Root Cargo checks omit the mobile workspaces and standalone widget tests. Use `scripts/mobile/dev` for Linux host and Android checks and `scripts/mobile/tvos` for Apple targets. Preserve the isolated `.mobile/` environment.
+* The OnePlus Ace 3 is available for device testing without further approval. Android instrumentation is emulator-only.

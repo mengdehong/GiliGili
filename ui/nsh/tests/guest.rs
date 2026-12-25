@@ -3,7 +3,6 @@ mod common;
 use common::*;
 use nsh_testing::Headless;
 use serde_json::json;
-use std::time::Duration;
 fn selected(ui: &Headless, id: &str) -> bool {
     ui.screen()
         .accessibility_state(id)
@@ -107,48 +106,13 @@ fn remote_discovery_and_return() -> Result<(), &'static str> {
     .map_err(|_| "previous item")?;
     wait_media(&mut ui, second)?;
     assert!(ui.screen().id("id:queue-prev").is_err());
-    ui.press("id:save-video").map_err(|_| "bookmark")?;
-    ui.wait_until("stored", Duration::from_secs(5), |screen| {
-        screen
-            .accessibility_state("id:save-video")
-            .is_ok_and(|s| s.selected)
-    })
-    .map_err(|_| "save did not finish")?;
+    assert!(ui.screen().id("id:save-video").is_err());
     key(&mut ui, "back")?;
     assert!(ui.screen().id("id:detail").is_err());
     ui.press("id:rail-account").map_err(|_| "media")?;
     ui.press("id:mine-history").map_err(|_| "library")?;
     expect(&mut ui, "id:library-sections")?;
-    assert!(ui.screen().id("id:library-section-2").is_err());
-    ui.press("id:library-section-1").map_err(|_| "saved list")?;
-    expect(&mut ui, "id:video-card-0")?;
-    key(&mut ui, "search")?;
-    expect(&mut ui, "id:search-input")?;
-    ui.type_text("id:search-input", "xXunmatchedLocalTitleXx")
-        .map_err(|_| "local search")?;
-    ui.submit("id:search-input")
-        .map_err(|_| "local search submit")?;
-    expect(&mut ui, "id:grid-empty")?;
-    assert!(ui.screen().id("id:play-list").is_err());
-    key(&mut ui, "back")?;
-    expect(&mut ui, "id:video-card-0")?;
-    key(&mut ui, "ok")?;
-    expect(&mut ui, "id:player")?;
-    key(&mut ui, "back")?;
-    ui.wait_until("selected", Duration::from_secs(5), |screen| {
-        screen
-            .accessibility_state("id:save-video")
-            .is_ok_and(|s| s.selected)
-    })
-    .map_err(|_| "lost membership")?;
-    ui.press("id:save-video").map_err(|_| "remove")?;
-    key(&mut ui, "ok")?;
-    assert!(selected(&ui, "id:save-video"));
-    ui.press("id:save-video").map_err(|_| "remove")?;
-    key(&mut ui, "down")?;
-    key(&mut ui, "ok")?;
-    key(&mut ui, "back")?;
-    expect(&mut ui, "id:grid-empty")?;
-    assert!(ui.screen().id("id:video-card-0").is_err());
+    assert!(ui.screen().id("id:library-section-1").is_err());
+    expect(&mut ui, "id:library-section-0")?;
     Ok(())
 }

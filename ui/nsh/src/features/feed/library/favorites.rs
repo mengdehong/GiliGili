@@ -190,7 +190,7 @@ impl Directory {
     }
 
     pub(in crate::features::feed) fn load(self, b: Browser, refresh: bool) {
-        let root = b.route.get_untracked() == section(3);
+        let root = b.route.get_untracked() == section(2);
         if !root && !refresh && self.data.with(|d| d.account.is_some()) {
             return;
         }
@@ -209,7 +209,7 @@ impl Directory {
                 if epoch != b.shell.identity_epoch.get_untracked() {
                     return;
                 }
-                let opening = b.route.get_untracked() == section(3);
+                let opening = b.route.get_untracked() == section(2);
                 let (uid, folders) = match result {
                     Ok(data) => data,
                     Err(error) => {

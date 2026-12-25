@@ -35,11 +35,7 @@ fn tablet_menus_adjust_multiple_times_without_leaking_controls_or_exiting_fullsc
         2
     );
     ui.clear_commands();
-    ui.drag(
-        "label:播放倍速",
-        point(px(80.), px(0.)),
-        DragOptions::default(),
-    )?;
+    ui.press("id:player-choice-5")?;
     assert!(ui.screen().commands().iter().any(|(_, cmd)| {
         matches!(cmd, Command::Native {name, args} if name.as_ref()=="rate" && args.as_f64().is_some_and(|rate| rate > 1.5))
     }));
@@ -88,8 +84,22 @@ fn tablet_menus_adjust_multiple_times_without_leaking_controls_or_exiting_fullsc
     ui.wait_for("id:player-more-tools")?;
     ui.press("id:more-danmaku")?;
     ui.wait_for("id:player-options")?;
-    ui.press("id:player-choice-1")?;
-    key(&mut ui, "back")?;
+    ui.drag(
+        "label:不透明度",
+        point(px(-50.), px(0.)),
+        DragOptions::default(),
+    )?;
+    ui.wait_for("text:设为全局默认")?;
+    ui.press("text:半屏")?;
+    ui.press("text:顶部")?;
+    ui.press("text:设为全局默认")?;
+    ui.wait_for("text:✓ 已设为全局")?;
+    let prefs = mobile_client::preferences::Preferences::load().map_err(|_| "defaults")?;
+    assert!(mobile_client::comments::Control::Opacity.slider_value(&prefs.danmaku) < 100);
+    assert_eq!(
+        mobile_client::comments::Control::Top.selected(&prefs.danmaku),
+        1
+    );
     ui.wait_for("id:player-danmaku-settings")?;
     assert!(ui.screen().id("id:player-options").is_ok());
     key(&mut ui, "back")?;

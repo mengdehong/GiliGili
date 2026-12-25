@@ -2,7 +2,9 @@ use super::*;
 
 impl Room {
     pub(super) fn use_popover(self) -> bool {
-        self.shell.family == UiFamily::LargeScreen && self.shell.ui_ctx.get().safe_width() >= 500.
+        self.shell.family == UiFamily::LargeScreen
+            && !self.full.get()
+            && self.shell.ui_ctx.get().safe_width() >= 500.
     }
 
     pub(super) fn volume_menu(self) -> bool {
@@ -25,7 +27,17 @@ impl Room {
             width: if self.shell.tv { 330. } else { 270. },
             rows,
         }
-        .view(self.shell.ui_ctx, body, |_| {}, move || self.back())
+        .view_with_row_height(
+            self.shell.ui_ctx,
+            (!self.shell.tv).then_some(if self.volume_menu() {
+                self.shell.ui_ctx.get_untracked().sheet_row_height()
+            } else {
+                36.
+            }),
+            body,
+            |_| {},
+            move || self.back(),
+        )
     }
 
     pub(super) fn large_controls(self) -> View {
@@ -65,6 +77,6 @@ impl Room {
                         .mx(px(tokens::space::MD))
                 },
             ))
-            .child(buttons(options))
+            .child(buttons(options).child((!self.shell.tv).then(|| self.expand_button())))
     }
 }

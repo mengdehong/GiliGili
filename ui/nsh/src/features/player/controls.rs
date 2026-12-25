@@ -45,7 +45,7 @@ impl Player {
     }
 
     fn menu_active(self, tool: Tool) -> bool {
-        self.menu.get().and_then(|menu| self.popover_tool(menu)) == Some(tool)
+        self.menu.get().and_then(|menu| self.menu_tool(menu)) == Some(tool)
     }
 
     fn hud_focused(self, tool: Tool) -> bool {
@@ -73,7 +73,8 @@ impl Player {
             return;
         }
         if self.menu.get_untracked().and_then(|m| self.popover_tool(m)) == Some(tool)
-            && !matches!(tool, Tool::Sound | Tool::Danmaku)
+            && tool != Tool::Danmaku
+            && !(self.shell.tv && tool == Tool::Sound)
         {
             let hovering = self.triggers.hover.get().is_some();
             self.triggers.pin();
@@ -89,7 +90,11 @@ impl Player {
             self.shell.note_touch_input();
             self.tool.set(None);
         }
-        self.activate(tool);
+        if tool == Tool::Sound && !self.shell.tv {
+            self.show_menu(Menu::Sound);
+        } else {
+            self.activate(tool);
+        }
     }
 
     fn playback_time(self) -> View {
@@ -484,7 +489,7 @@ impl Player {
                         ctx,
                         move || HudAction::audio(muted.get()),
                         move || self.hud_focused(Tool::Sound),
-                        move || muted.get(),
+                        move || muted.get() || self.menu_active(Tool::Sound),
                         move || self.hud_press(Tool::Sound),
                     )
                     .ml(spacing)

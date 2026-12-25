@@ -7,12 +7,13 @@ use crate::{
     kit::{
         InputContext,
         controls::{icon_button, switch_row},
-        sheet::{SheetPresentation, option_row, sheet_key},
+        sheet::{ListSheetMetrics, SheetPresentation, option_row, sheet_key},
     },
     policy::{UiContext, UiFamily},
     tokens::{self, ControlScale, TypeScale},
 };
 use nsh_core::prelude::*;
+use ui_nsh_widgets::sheet::{drag_handle, modal_backdrop, sheet_backdrop, sheet_surface};
 
 mod filter;
 
@@ -256,130 +257,44 @@ pub(crate) fn choice_panel(
             .overflow_hidden()
             .child(header)
             .child(view().flex_1().min_h_0().child(rows));
-        return view()
+        return modal_backdrop(rgb(tokens::player::SCRIM).opacity(0.52), dismiss)
             .test_id(id)
-            .absolute()
-            .inset_0()
-            .bg(rgb(tokens::player::SCRIM).opacity(0.52))
             .pt(move || px(ctx.get().overscan_padding().top))
             .pb(move || px(ctx.get().overscan_padding().bottom))
             .pl(move || px(ctx.get().overscan_padding().left))
             .pr(move || px(ctx.get().overscan_padding().right))
             .items_center()
             .justify_center()
-            .child(view().absolute().inset_0().on_press(dismiss))
             .child(panel);
     }
-    let panel = view()
-        .flex_col()
-        .bg(move || match SheetPresentation::from_context(ctx.get()) {
-            SheetPresentation::BottomSheet => tokens::POPOVER
-                .rgba()
-                .opacity(tokens::player::SHEET_OPAQUE_ALPHA),
-            SheetPresentation::RightDrawer => tokens::CHROME.rgba(),
+    let layout = ListSheetMetrics {
+        max_rows: 8,
+        header: 84.,
+        min_height: 200.,
+        extra_width: 0.,
+        min_width: 260.,
+    }
+    .layout(ctx, count);
+    let bottom = move || layout.get().presentation == SheetPresentation::BottomSheet;
+    let panel = sheet_surface(view(), layout, tokens::radius::XL)
+        .bg(move || {
+            if bottom() {
+                tokens::POPOVER
+                    .rgba()
+                    .opacity(tokens::player::SHEET_OPAQUE_ALPHA)
+            } else {
+                tokens::CHROME.rgba()
+            }
         })
-        .overflow_hidden()
-        .border_l(move || {
-            px(match SheetPresentation::from_context(ctx.get()) {
-                SheetPresentation::RightDrawer => 1.,
-                SheetPresentation::BottomSheet => 0.,
-            })
-        })
+        .border_l(move || px(if bottom() { 0. } else { 1. }))
         .border_l_color(tokens::hairline)
-        .border_t(move || {
-            px(match SheetPresentation::from_context(ctx.get()) {
-                SheetPresentation::BottomSheet => 1.,
-                SheetPresentation::RightDrawer => 0.,
-            })
-        })
+        .border_t(move || px(if bottom() { 1. } else { 0. }))
         .border_t_color(tokens::hairline)
-        .w(move || {
-            let policy = ctx.get();
-            match SheetPresentation::from_context(policy) {
-                SheetPresentation::BottomSheet => px(policy.viewport.width.0),
-                SheetPresentation::RightDrawer => {
-                    let pad = policy.overscan_padding();
-                    let max_w = (policy.viewport.width.0 - pad.left).max(260.);
-                    px((policy.sheet_drawer_width() + pad.right).min(max_w))
-                }
-            }
-        })
-        .h(move || {
-            let policy = ctx.get();
-            match SheetPresentation::from_context(policy) {
-                SheetPresentation::BottomSheet => {
-                    let row_h = policy.sheet_row_height();
-                    let max_h =
-                        (policy.viewport.height.0 * policy.sheet_max_height_ratio()).max(200.);
-                    let wanted =
-                        row_h * count().clamp(1, 8) as f32 + 84. + policy.overscan_padding().bottom;
-                    px(wanted.min(max_h))
-                }
-                SheetPresentation::RightDrawer => px(policy.viewport.height.0),
-            }
-        })
-        .rounded_t(move || {
-            px(match SheetPresentation::from_context(ctx.get()) {
-                SheetPresentation::BottomSheet => tokens::radius::SHEET,
-                SheetPresentation::RightDrawer => 0.,
-            })
-        })
-        .rounded_l(move || {
-            px(match SheetPresentation::from_context(ctx.get()) {
-                SheetPresentation::BottomSheet => 0.,
-                SheetPresentation::RightDrawer => tokens::radius::XL,
-            })
-        })
-        .pt(move || {
-            let policy = ctx.get();
-            match SheetPresentation::from_context(policy) {
-                SheetPresentation::BottomSheet => px(tokens::space::SM),
-                SheetPresentation::RightDrawer => px(policy.overscan_padding().top),
-            }
-        })
-        .pb(move || px(ctx.get().overscan_padding().bottom))
-        .pr(move || {
-            let policy = ctx.get();
-            match SheetPresentation::from_context(policy) {
-                SheetPresentation::BottomSheet => px(policy.safe_area.right),
-                SheetPresentation::RightDrawer => px(policy.overscan_padding().right),
-            }
-        })
-        .pl(move || {
-            let policy = ctx.get();
-            match SheetPresentation::from_context(policy) {
-                SheetPresentation::BottomSheet => px(policy.safe_area.left),
-                SheetPresentation::RightDrawer => px(0.),
-            }
-        })
-        .child(when(
-            move || SheetPresentation::from_context(ctx.get()) == SheetPresentation::BottomSheet,
-            || {
-                view()
-                    .w_full()
-                    .items_center()
-                    .pb(px(tokens::space::SM))
-                    .child(
-                        view()
-                            .w(px(36.))
-                            .h(px(4.))
-                            .rounded_full()
-                            .bg(rgb(0xffffff).opacity(0.20)),
-                    )
-            },
-        ))
+        .child(when(bottom, drag_handle))
         .child(header)
         .child(view().flex_1().min_h_0().child(rows));
 
-    view()
-        .test_id(id)
-        .absolute()
-        .inset_0()
-        .bg(rgb(tokens::player::SCRIM).opacity(tokens::player::BACKDROP_ALPHA))
-        .justify_end()
-        .items_end()
-        .child(view().absolute().inset_0().on_press(dismiss))
-        .child(panel)
+    sheet_backdrop(id, layout, dismiss, panel)
 }
 
 #[derive(Clone, Copy)]
@@ -467,15 +382,11 @@ pub(crate) fn filter_dialog(
     let auto_focus = ctx
         .get_untracked()
         .search_auto_focus(shell.fullscreen_input);
-    view()
-        .absolute()
-        .inset_0()
+    modal_backdrop(rgb(tokens::player::SCRIM).opacity(0.70), cancel)
         .pt(move || px(ctx.get().overscan_padding().top + tokens::space::MD))
         .pl(move || px(ctx.get().overscan_padding().left + tokens::space::SM))
         .pr(move || px(ctx.get().overscan_padding().right + tokens::space::SM))
         .items_center()
-        .bg(rgb(tokens::player::SCRIM).opacity(0.70))
-        .child(view().absolute().inset_0().on_press(cancel))
         .child(
             view()
                 .w_full()

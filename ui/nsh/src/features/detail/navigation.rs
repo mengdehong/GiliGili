@@ -15,6 +15,7 @@ pub(super) struct Bookmark {
     pub player: player::Checkpoint,
     pub queue: Option<Queue>,
     pub tab: Tab,
+    pub sidebar: Option<SplitSidebar>,
     pub before_notes: Tab,
     pub focus: Focus,
     pub drawer: Option<player::DrawerBookmark>,
@@ -305,6 +306,7 @@ impl Details {
             player: self.player.checkpoint(),
             queue: self.nav.playlist.queue.replace(None),
             tab: self.tab.get_untracked(),
+            sidebar: untracked(|| self.split_available().then(|| self.split.layout())),
             before_notes: self.before_notes.get(),
             focus: if drawer.is_some() {
                 self.focus.get_untracked()

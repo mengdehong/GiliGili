@@ -533,7 +533,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                             account.name
                         ),
                         detail: if confirm {
-                            "删除本机凭据和该账号的本机片单，相关用途切换到游客模式。".into()
+                            "删除本机凭据，相关用途切换到游客模式。".into()
                         } else {
                             String::new()
                         },

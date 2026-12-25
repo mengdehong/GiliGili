@@ -228,7 +228,8 @@ fn scrollable_tabs_and_more_tools_sheet_work_across_resize_and_keys() -> Result<
     assert!(ui.shows("常规设置"));
     assert!(ui.shows("播放设置"));
     // Phone BottomSheet displays the top 4-tile Quick Actions row.
-    assert!(ui.shows("更多工具"));
+    assert!(ui.screen().id("id:player-more-tools").is_ok());
+    assert!(!ui.shows("更多工具"));
     assert!(ui.shows("倍速"));
     assert!(ui.shows("1.25×"));
     assert!(ui.shows("清晰度"));
@@ -265,7 +266,8 @@ fn scrollable_tabs_and_more_tools_sheet_work_across_resize_and_keys() -> Result<
         width: px(915.),
         height: px(226.),
     })?;
-    assert!(ui.shows("更多工具"));
+    assert!(ui.screen().id("id:player-more-tools").is_ok());
+    assert!(!ui.shows("更多工具"));
     assert!(!ui.shows("1.25×"));
     ui.send_host_event("giligili.key", json!("up"))?;
     ui.send_host_event("giligili.key", json!("down"))?;
@@ -274,7 +276,8 @@ fn scrollable_tabs_and_more_tools_sheet_work_across_resize_and_keys() -> Result<
 
     // Back key dismisses the adaptive sheet cleanly.
     ui.send_host_event("giligili.key", json!("back"))?;
-    assert!(!ui.shows("更多工具"));
+    assert!(ui.screen().id("id:player-more-tools").is_err());
+    assert!(ui.screen().id("id:tool-lock").is_err());
 
     // New Wave 1 kit primitives & obsidian HUD pills render and report a11y state cleanly.
     assert!(

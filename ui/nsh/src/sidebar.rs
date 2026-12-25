@@ -261,6 +261,7 @@ impl From<&Preferences> for Widths {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Sidebars {
+    pub(crate) playback: Stored<ui_model::split_sidebar::SidebarMemory>,
     owner: Owner,
     preview: Signal<Option<(Sidebar, Option<u16>)>>,
     pending: Signal<Option<Widths>>,
@@ -270,6 +271,7 @@ impl Sidebars {
     pub(crate) fn new() -> Self {
         Self {
             owner: Owner::current(),
+            playback: stored(Default::default()),
             preview: signal(None),
             pending: signal(None),
         }

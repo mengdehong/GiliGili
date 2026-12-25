@@ -1,12 +1,8 @@
-use mobile_client::preferences::{
-    Preferences,
-    appearance::{Appearance as Settings, AppearanceMode},
-};
+use mobile_client::preferences::{Preferences, appearance::AppearanceMode};
 use nsh_core::prelude::*;
 use ui_model::design::theme::Palette;
 
-#[derive(Clone, Copy)]
-struct Theme(Memo<Palette>);
+use ui_nsh_widgets::tokens::{UiPalette, provide_palette};
 
 pub(crate) fn install(preferences: Signal<Preferences>) {
     let settings = computed(move || preferences.with(|p| p.appearance));
@@ -26,7 +22,7 @@ pub(crate) fn install(preferences: Signal<Preferences>) {
             (a.mode, a.light, a.dark, a.accent, a.active_seed(p.visuals))
         })
     });
-    provide_context(Theme(computed(move || {
+    let colors = computed(move || {
         let (mode, light, night, accent, seed) = palette.get();
         let dark = match mode {
             AppearanceMode::System => dark(),
@@ -37,103 +33,60 @@ pub(crate) fn install(preferences: Signal<Preferences>) {
             Some(seed) => Palette::generated(seed, dark),
             None => Palette::new(light, night, accent, dark),
         }
-    })));
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tone {
-    Background,
-    Chrome,
-    Popover,
-    Surface,
-    Input,
-    Ink,
-    Muted,
-    Meta,
-    Border,
-    Hover,
-    Pressed,
-    Accent,
-    PlayerAccent,
-    AccentHover,
-    AccentActive,
-    Selection,
-    OnAccent,
-    Divider,
-    Danger,
-    DangerTint,
-    Warning,
-    WarningTint,
-    InfoTint,
-    Fixed(u32),
-}
-
-impl Tone {
-    fn resolve(self, palette: &Palette) -> Rgba {
-        let base = &palette.base;
-        let color = rgb(match self {
-            Self::Background => base.background,
-            Self::Chrome => base.chrome,
-            Self::Popover => base.popover,
-            Self::Surface => base.surface,
-            Self::Input => base.input,
-            Self::Ink => base.ink,
-            Self::Muted => base.muted,
-            Self::Meta => base.meta,
-            Self::Border => base.border,
-            Self::Hover => base.hover,
-            Self::Pressed => base.pressed,
-            Self::Accent => palette.accent.fill,
-            Self::PlayerAccent => palette.player_accent,
-            Self::AccentHover => palette.accent.hover,
-            Self::AccentActive => palette.accent.active,
-            Self::Selection => palette.accent.selection,
-            Self::OnAccent => palette.on_accent,
-            Self::Divider => palette.divider,
-            Self::Danger => palette.status.danger.ink,
-            Self::DangerTint => palette.status.danger.tint,
-            Self::Warning => palette.status.warning.ink,
-            Self::WarningTint => palette.status.warning.tint,
-            Self::InfoTint => palette.status.info.tint,
-            Self::Fixed(color) => color,
-        });
-        if matches!(self, Self::Surface | Self::Chrome)
-            && let Some(effect) = super::local::backdrop()
-        {
-            let opacity = if self == Self::Surface {
-                effect.surface
-            } else {
-                effect.chrome
-            };
-            return color.opacity(f32::from(opacity) / 100.);
+    });
+    provide_palette(computed(move || {
+        let mut palette = widget_palette(colors.get());
+        if let Some(effect) = super::local::backdrop() {
+            palette.surface = palette.surface.opacity(f32::from(effect.surface) / 100.);
+            palette.chrome = palette.chrome.opacity(f32::from(effect.chrome) / 100.);
         }
-        color
-    }
+        palette
+    }));
+}
 
-    fn fallback(self) -> Rgba {
-        let s = Settings::default();
-        self.resolve(&Palette::new(s.light, s.dark, s.accent, true))
-    }
-
-    pub fn rgba(self) -> Rgba {
-        use_context::<Theme>().map_or_else(
-            || self.fallback(),
-            |theme| theme.0.with(|p| self.resolve(p)),
-        )
+fn widget_palette(p: Palette) -> UiPalette {
+    UiPalette {
+        background: rgb(p.base.background),
+        chrome: rgb(p.base.chrome),
+        popover: rgb(p.base.popover),
+        surface: rgb(p.base.surface),
+        input: rgb(p.base.input),
+        ink: rgb(p.base.ink),
+        muted: rgb(p.base.muted),
+        meta: rgb(p.base.meta),
+        border: rgb(p.base.border),
+        hover: rgb(p.base.hover),
+        pressed: rgb(p.base.pressed),
+        accent: rgb(p.accent.fill),
+        player_accent: rgb(p.player_accent),
+        accent_hover: rgb(p.accent.hover),
+        accent_active: rgb(p.accent.active),
+        selection: rgb(p.accent.selection),
+        on_accent: rgb(p.on_accent),
+        divider: rgb(p.divider),
+        danger: rgb(p.status.danger.ink),
+        danger_tint: rgb(p.status.danger.tint),
+        warning: rgb(p.status.warning.ink),
+        warning_tint: rgb(p.status.warning.tint),
+        info_tint: rgb(p.status.info.tint),
     }
 }
 
-impl From<u32> for Tone {
-    fn from(color: u32) -> Self {
-        Self::Fixed(color)
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl IntoReactive<AdaptiveColor> for Tone {
-    fn into_reactive(self) -> Reactive<AdaptiveColor> {
-        match use_context::<Theme>() {
-            Some(theme) => (move || theme.0.with(|p| self.resolve(p))).into_reactive(),
-            None => Reactive::Static(self.fallback().into()),
-        }
+    #[test]
+    fn widget_fallback_matches_default_dark_theme() {
+        let settings = mobile_client::preferences::appearance::Appearance::default();
+        assert_eq!(
+            UiPalette::default(),
+            widget_palette(Palette::new(
+                settings.light,
+                settings.dark,
+                settings.accent,
+                true
+            ))
+        );
     }
 }

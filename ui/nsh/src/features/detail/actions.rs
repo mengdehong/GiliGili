@@ -88,7 +88,6 @@ enum Action {
     Qr,
     Compose,
     Login,
-    Local,
     Unfollow(Follow),
     Watch,
     Triple(Status),
@@ -101,7 +100,6 @@ enum Action {
     ReadReview(String),
     Edit(Status, Edit),
     Author(std::num::NonZeroU64),
-    Save(app_core::VideoCard),
     Play(Target),
 }
 
@@ -333,13 +331,10 @@ impl Panel {
         self.open.set(true);
     }
 
-    fn account_needed(self, d: Details, local: bool) {
+    fn account_needed(self, d: Details) {
         let mut rows = vec![];
         if d.shell.secure_storage {
             rows.push((Choice::new("登录主账号", "", false), Action::Login));
-        }
-        if local {
-            rows.push((Choice::new("本机片单", "仅此设备", false), Action::Local));
         }
         if rows.is_empty() {
             d.player.message("当前设备不支持账号登录");
@@ -498,7 +493,7 @@ impl Panel {
     fn actor(self, d: Details) -> Option<std::num::NonZeroU64> {
         match self.status.get_untracked() {
             State::Ready(s) => return Some(s.actor),
-            State::Guest => self.account_needed(d, false),
+            State::Guest => self.account_needed(d),
             _ => {
                 self.refresh(d);
                 d.player.message("正在读取互动状态");
@@ -582,7 +577,7 @@ impl Panel {
                     .max_w(px(640.))
                     .gap(px(6.))
                     .child(when(self.styling, move || {
-                        view()
+                        crate::kit::transition::panel(ctx)
                             .w_full()
                             .max_w(px(314.))
                             .bg(tokens::POPOVER)
@@ -926,7 +921,7 @@ impl Panel {
                     ),
                 ],
             ),
-            State::Guest => self.account_needed(d, false),
+            State::Guest => self.account_needed(d),
             _ => {
                 self.refresh(d);
                 d.player.message("正在读取互动状态");
@@ -1047,7 +1042,7 @@ impl Panel {
                         }
                         self.present("追更状态", choices)
                     }
-                    State::Guest => self.account_needed(d, false),
+                    State::Guest => self.account_needed(d),
                     State::Loading => d.player.message("正在读取追更状态"),
                     State::Failed => {
                         self.refresh(d);
@@ -1068,7 +1063,7 @@ impl Panel {
                     );
                 }
                 State::Ready(s) => return self.edit_follow(d, s),
-                State::Guest => return self.account_needed(d, false),
+                State::Guest => return self.account_needed(d),
                 State::Loading => return d.player.message("正在读取关注状态"),
                 State::Failed => {
                     self.read_status(d);
@@ -1079,16 +1074,10 @@ impl Panel {
         }
         let status = match self.status.get_untracked() {
             State::Ready(s) => s,
-            State::Guest => return self.account_needed(d, button == Button::Favorite),
+            State::Guest => return self.account_needed(d),
             State::Loading => return d.player.message("正在读取互动状态"),
             State::Failed => {
                 self.read_status(d);
-                if button == Button::Favorite {
-                    self.present(
-                        "暂时无法读取账号收藏",
-                        vec![(Choice::new("本机片单", "仅此设备", false), Action::Local)],
-                    );
-                }
                 return d.player.message("互动状态读取失败，正在重试");
             }
         };
@@ -1194,8 +1183,11 @@ impl Panel {
                     }
                     Err(_) => "账号收藏夹加载失败",
                 };
-                rows.push((Choice::new("本机片单", "仅此设备", false), Action::Local));
-                self.present(title, rows);
+                if rows.is_empty() {
+                    d.player.message(title);
+                } else {
+                    self.present(title, rows);
+                }
             },
         );
     }
@@ -1259,7 +1251,7 @@ impl Panel {
             self.busy.set(false);
             match result {
                 Ok(value) => done(value),
-                Err(RequestError::SignIn(_)) => self.account_needed(d, false),
+                Err(RequestError::SignIn(_)) => self.account_needed(d),
                 Err(error) => {
                     self.read_status(d);
                     d.player.message(describe(&error));
@@ -1278,9 +1270,6 @@ impl Panel {
                 Choice::new("UP 主空间", card.owner.clone(), false),
                 Action::Author(owner),
             ));
-        }
-        if let Some(video) = card.preview() {
-            rows.push((Choice::new("本机片单", "", false), Action::Save(video)));
         }
         self.present("更多操作", rows);
     }
@@ -1392,47 +1381,19 @@ impl Panel {
                     );
                 }
                 State::Ready(s) => self.edit_video(d, s, Edit::Dislike),
-                State::Guest => self.account_needed(d, false),
+                State::Guest => self.account_needed(d),
                 _ => {
                     self.refresh(d);
                     d.player.message("正在读取互动状态");
                 }
             },
             Some(Action::Login) => d.action_login(),
-            Some(Action::Local) => d.saved.activate(d),
             Some(Action::Edit(status, edit)) => self.edit_video(d, status, edit),
             Some(Action::Unfollow(s)) => self.edit_follow(d, s),
             Some(Action::Play(target)) => d.text_action(mobile_client::rich::Action::Open(target)),
             Some(Action::Author(id)) => d.text_action(mobile_client::rich::Action::Open(
                 Target::Creator(id.into()),
             )),
-            Some(Action::Save(card)) => {
-                let id = card.bvid.clone();
-                let shell = d.shell;
-                let epoch = shell.identity_epoch.get_untracked();
-                shell.load(
-                    self.folders,
-                    Priority::Interactive,
-                    move |_| mobile_client::saved::state(&id),
-                    move |result| {
-                        if epoch != shell.identity_epoch.get_untracked() {
-                            return;
-                        }
-                        match result {
-                            Ok(state) if state.present => d.player.message("已在本机片单中"),
-                            Ok(state) => {
-                                shell.toggle_saved(self.write.owner, card, state, move |answer| {
-                                    match answer {
-                                        Ok(state) => d.player.message(state.message()),
-                                        Err(e) => d.player.message(e.to_string()),
-                                    }
-                                })
-                            }
-                            Err(e) => d.player.message(describe(&e)),
-                        }
-                    },
-                );
-            }
             _ => {}
         }
     }

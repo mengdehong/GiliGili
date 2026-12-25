@@ -23,14 +23,14 @@ fn tablet_starts_with_recommendations_and_switches_timeline_tabs() -> Result<(),
     };
     let top = |ui: &nsh_testing::Headless| rect(ui, "id:detail-related-0").origin.y.0;
     let collapsed = top(&ui);
-    assert!(collapsed < 200.);
-    ui.press("text:弹幕列表")?;
+    assert!(collapsed > rect(&ui, "id:detail-action-bar").origin.y.0);
+    ui.press("text:弹幕")?;
     expect(&mut ui, "id:detail-timeline")?;
     assert!(ui.screen().id("id:detail-related-0").is_err());
-    ui.press("text:推荐")?;
+    ui.press("text:简介")?;
     expect(&mut ui, "id:detail-related-0")?;
     assert_eq!(top(&ui), collapsed);
-    ui.press("text:弹幕列表")?;
+    ui.press("text:弹幕")?;
     ui.set_viewport(Size {
         width: px(1100.),
         height: px(580.),

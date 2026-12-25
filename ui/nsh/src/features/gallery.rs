@@ -25,6 +25,7 @@ pub(crate) struct Gallery {
     gesture: Stored<Option<Gesture>>,
     failed: Signal<bool>,
     ready: Signal<bool>,
+    chrome: Signal<bool>,
 }
 
 impl Gallery {
@@ -37,6 +38,7 @@ impl Gallery {
             gesture: stored(None),
             failed: signal(false),
             ready: signal(false),
+            chrome: signal(true),
         }
     }
 
@@ -44,6 +46,7 @@ impl Gallery {
         if index >= pictures.len() {
             return;
         }
+        self.chrome.set(true);
         self.pictures.replace(pictures);
         self.present(Some(index));
     }
@@ -268,7 +271,9 @@ impl Gallery {
             .on_touch(move |event: &TouchEvent| self.touch(event))
             .on_wheel(move |event: &WheelEvent| self.wheel(event))
             .on_press(move |e: &PressEvent| {
-                if e.clicks == 2 {
+                if e.clicks == 1 && !self.shell.tv {
+                    self.chrome.update(|v| *v = !*v);
+                } else if e.clicks == 2 {
                     self.toggle(Some([e.position.x.0, e.position.y.0]));
                 }
             })
@@ -311,98 +316,119 @@ impl Gallery {
             let picture = picture?;
             let tv = self.shell.tv;
             Some(
-                view()
-                    .test_id("gallery")
-                    .absolute()
-                    .inset_0()
-                    .bg(rgb(0x040506))
-                    .pt(move || safe_area().top)
-                    .pb(move || safe_area().bottom)
-                    .pl(move || safe_area().left)
-                    .pr(move || safe_area().right)
-                    .child(self.stage(index, picture))
-                    .child(
+                if tv {
+                    view()
+                } else {
+                    crate::kit::transition::overlay()
+                }
+                .test_id("gallery")
+                .absolute()
+                .inset_0()
+                .bg(rgb(0x040506))
+                .pt(move || safe_area().top)
+                .pb(move || safe_area().bottom)
+                .pl(move || safe_area().left)
+                .pr(move || safe_area().right)
+                .child(self.stage(index, picture))
+                .child(when(self.chrome, move || {
+                    let control = move |glyph, title: &'static str, delta: isize| {
                         view()
-                            .flex_row()
+                            .size(px(46.))
                             .items_center()
                             .justify_center()
-                            .gap(px(10.))
-                            .py(px(6.))
-                            .child(
-                                crate::kit::controls::sized_icon_button(
-                                    self.shell.ui_ctx,
-                                    PREV,
-                                    "上一张",
-                                    48.,
-                                    || false,
-                                    || false,
-                                    move || self.step(-1),
+                            .role(AccessibilityRole::Button)
+                            .label(title)
+                            .on_press(move || {
+                                if delta == 0 {
+                                    self.close()
+                                } else {
+                                    self.step(delta)
+                                }
+                            })
+                            .active(|v| v.opacity(0.55))
+                            .child(icon(glyph, 22., || rgb(0xffffff)))
+                    };
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .pointer_events(PointerEvents::BoxNone)
+                        .pt(move || safe_area().top)
+                        .pb(move || safe_area().bottom)
+                        .pl(move || safe_area().left)
+                        .pr(move || safe_area().right)
+                        .justify_between()
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .bg(rgb(0x000000).opacity(0.56))
+                                .px(px(8.))
+                                .child(control(CLOSE, "关闭图片", 0))
+                                .child(
+                                    label(
+                                        format!("{} / {count}", index + 1),
+                                        if tv { 19. } else { 15. },
+                                        0xffffff,
+                                    )
+                                    .font_family("monospace"),
                                 )
-                                .opacity(if index == 0 {
-                                    0.3_f32
+                                .child(view().size(px(46.))),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(12.))
+                                .self_center()
+                                .mb(px(14.))
+                                .px(px(6.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(rgb(0xffffff).opacity(0.22))
+                                .bg(rgb(0x22252a).opacity(0.86))
+                                .child(control(PREV, "上一张", -1).opacity(if index == 0 {
+                                    0.46_f32
                                 } else {
                                     1.
-                                }),
-                            )
-                            .child(label(
-                                format!("{} / {count}", index + 1),
-                                if tv { 19. } else { 16. },
-                                PRIMARY,
-                            ))
-                            .child(
-                                crate::kit::controls::sized_icon_button(
-                                    self.shell.ui_ctx,
-                                    NEXT,
-                                    "下一张",
-                                    48.,
-                                    || false,
-                                    || false,
-                                    move || self.step(1),
-                                )
-                                .opacity(if index + 1 == count {
-                                    0.3_f32
-                                } else {
-                                    1.
-                                }),
-                            )
-                            .child(
-                                view()
-                                    .h(px(48.))
-                                    .px(px(10.))
-                                    .justify_center()
-                                    .role(AccessibilityRole::Button)
-                                    .label(move || {
-                                        if self.failed.get() {
-                                            "重新加载当前图片"
-                                        } else {
-                                            self.camera.get().button()
-                                        }
-                                    })
-                                    .on_press(move || self.toggle(None))
-                                    .child(label(
-                                        move || {
+                                }))
+                                .child(
+                                    view()
+                                        .h(px(48.))
+                                        .min_w(px(74.))
+                                        .items_center()
+                                        .justify_center()
+                                        .role(AccessibilityRole::Button)
+                                        .label(move || {
                                             if self.failed.get() {
                                                 "重试"
-                                            } else if self.ready.get() {
-                                                self.camera.get().button()
                                             } else {
-                                                "放大"
+                                                self.camera.get().button()
                                             }
-                                        },
-                                        if tv { 18. } else { 15. },
-                                        ACCENT,
-                                    )),
-                            )
-                            .child(crate::kit::controls::sized_icon_button(
-                                self.shell.ui_ctx,
-                                CLOSE,
-                                "关闭图片",
-                                48.,
-                                || false,
-                                || false,
-                                move || self.close(),
-                            )),
-                    ),
+                                        })
+                                        .on_press(move || self.toggle(None))
+                                        .child(label(
+                                            move || {
+                                                if self.failed.get() {
+                                                    "重试"
+                                                } else if self.ready.get() {
+                                                    self.camera.get().button()
+                                                } else {
+                                                    "放大"
+                                                }
+                                            },
+                                            if tv { 18. } else { 15. },
+                                            0xffffff,
+                                        )),
+                                )
+                                .child(control(NEXT, "下一张", 1).opacity(if index + 1 == count {
+                                    0.46_f32
+                                } else {
+                                    1.
+                                })),
+                        )
+                })),
             )
         })
     }

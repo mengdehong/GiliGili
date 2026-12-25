@@ -1,6 +1,10 @@
 use super::*;
-use crate::kit::controls::icon_button;
+use crate::{
+    kit::{controls::icon_button, focus::focus_chrome},
+    style::{BACK, CLOSE},
+};
 use nsh_base::{SliderValue, slider};
+use ui_nsh_widgets::sheet::anchored_popover;
 
 pub struct Popover {
     pub id: &'static str,
@@ -31,13 +35,20 @@ impl Popover {
         dismiss: impl Fn() + Copy + 'static,
     ) -> View {
         let room = signal(None::<f32>);
+        let compact = row_height.is_some();
         let height = move || {
             let policy = ctx.get();
-            let ideal = policy.sheet_row_height()
-                + row_height.unwrap_or(policy.sheet_row_height())
-                    * self.rows.saturating_sub(1) as f32
-                + 12.;
+            let ideal = if let Some(h) = row_height {
+                18. + h * (self.rows.saturating_sub(1) + usize::from(self.back)) as f32
+            } else {
+                policy.sheet_row_height() * self.rows.max(1) as f32 + 12.
+            };
             let available = room.get().unwrap_or(policy.viewport.height.0);
+            if compact {
+                return px(ideal.min(
+                    (available - policy.top_bar_height() - policy.safe_area.top - 8.).max(0.),
+                ));
+            }
             px(ideal
                 .min(policy.viewport.height.0 * 0.68)
                 .min(available)
@@ -48,26 +59,13 @@ impl Popover {
         } else {
             (CLOSE, "关闭")
         };
-        let panel = view()
+        let panel = crate::kit::transition::panel(ctx)
             .test_id(self.id)
+            .when(compact, |v| v.p(px(8.)))
             .w(move || px(self.width.min(ctx.get().safe_width() - 24.)))
             .h(height)
-            .bg(move || tokens::POPOVER.rgba().opacity(0.98))
-            .rounded(px(10.))
-            .shadow([BoxShadow {
-                offset_x: px(0.),
-                offset_y: px(4.),
-                blur: px(14.),
-                spread: px(0.),
-                color: rgb(0).opacity(0.22).to_packed(),
-                inset: false,
-            }])
-            .border(move || px(1. / pixel_ratio().max(1.)))
-            .border_color(tokens::hairline_strong)
-            .overflow_hidden()
-            .on_mouse_enter(move |_: &MouseEvent| hover(true))
-            .on_mouse_leave(move |_: &MouseEvent| hover(false))
-            .child(
+            .children((compact && self.back).then(|| back_row(self.title.clone(), dismiss)))
+            .children((!compact).then(|| {
                 view()
                     .flex_row()
                     .flex_none()
@@ -93,19 +91,16 @@ impl Popover {
                         || false,
                         || false,
                         dismiss,
-                    )),
-            )
+                    ))
+            }))
             .child(body);
-        view().absolute().child(
-            overlay()
-                .anchor(&self.anchor)
-                .placement(Placement::Top)
-                .offset(px(6.))
-                .margin(move || px(if ctx.get().is_tv() { 24. } else { 8. }))
-                .on_position(move |p: &OverlayPosition| room.set(Some(p.available.height.0)))
-                .on_press_outside(move |_: &Point<Points>| dismiss())
-                .on_cancel(dismiss)
-                .child(panel),
+        anchored_popover(
+            self.anchor,
+            panel,
+            move || px(if ctx.get().is_tv() { 24. } else { 8. }),
+            room,
+            hover,
+            dismiss,
         )
     }
 }
@@ -168,8 +163,15 @@ pub(crate) fn step_slider(
         )
         .child(
             text(caption)
-                .w(move || px(if ctx.get().is_tv() { 56. } else { 44. }))
-                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
+                .when(!ctx.get_untracked().is_tv(), |v| v.font_family("monospace"))
+                .w(move || px(if ctx.get().is_tv() { 56. } else { 46. }))
+                .text_size(move || {
+                    px(if ctx.get().is_tv() {
+                        TypeScale::for_distance(ctx.get().distance).label
+                    } else {
+                        13.
+                    })
+                })
                 .text_color(tokens::INK),
         );
     focus_chrome(row, ctx, focused, || false, tokens::radius::SM)

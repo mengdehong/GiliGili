@@ -16,9 +16,9 @@ use super::*;
 use crate::features::output::{self, Levels};
 use crate::kit::{
     player_chrome::{
-        HudAction, QuickActionTile, ToolEntry, bottom_scrim, floating_pill_button, hud_action,
-        hud_bar_container, hud_chip, hud_icon_button, hud_switch, more_tools_key, status_overlay,
-        tools_menu, top_scrim,
+        HudAction, ToolEntry, bottom_scrim, floating_pill_button, hud_action, hud_bar_container,
+        hud_chip, hud_icon_button, hud_switch, more_tools_key, status_overlay, tools_menu,
+        top_scrim,
     },
     sheet::{SheetConfig, adaptive_sheet, sheet_key, sheet_row},
 };
@@ -54,11 +54,12 @@ enum Setting {
     Automatic,
     Volume(u16),
     Quality(u32),
-    Format(Transport),
+    Format(Transport, usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MoreAction {
+    Navigate(Tool),
     Quality,
     Sound,
     ChatToggle,
@@ -108,8 +109,10 @@ struct Room {
     title: Signal<String>,
     info: Signal<String>,
     active: Signal<Option<Transport>>,
+    line: Stored<usize>,
     alternate: Stored<bool>,
     quality: Signal<String>,
+    full: Signal<bool>,
     chat: chat::Chat,
     hint: Signal<String>,
     clear_hint: Task,
@@ -135,8 +138,6 @@ struct Room {
     menu_list: ElementRef,
     settings: Stored<Vec<Setting>>,
     more_open: Signal<bool>,
-    more_quick_actions: Signal<Vec<QuickActionTile>>,
-    more_quick_ids: Stored<Vec<MoreAction>>,
     more_entries: Signal<Vec<ToolEntry>>,
     more_actions: Stored<Vec<Option<MoreAction>>>,
     more_focus: Signal<usize>,
@@ -174,8 +175,10 @@ pub(super) fn page(
         title: signal("直播间".into()),
         info: signal(String::new()),
         active: signal(None),
+        line: stored(0),
         alternate: stored(false),
         quality: signal("画质".into()),
+        full: signal(false),
         chat: chat::Chat::new(shell),
         hint: signal(String::new()),
         clear_hint: Task::new(),
@@ -233,8 +236,6 @@ pub(super) fn page(
         menu_list: element_ref(),
         settings: stored(vec![]),
         more_open: signal(false),
-        more_quick_actions: signal(Vec::new()),
-        more_quick_ids: stored(Vec::new()),
         more_entries: signal(Vec::new()),
         more_actions: stored(Vec::new()),
         more_focus: signal(0),
@@ -293,6 +294,7 @@ pub(super) fn page(
         match action {
             Some(Shortcut::Stats) if r.statistics.visible.get_untracked() => r.back(),
             _ if r.statistics.visible.get_untracked() => {}
+            Some(Shortcut::Fullscreen) if !shell.tv => r.full.update(|v| *v = !*v),
             Some(Shortcut::Lock) => r.activate(Tool::Lock),
             Some(Shortcut::Stats) => r.activate(Tool::Statistics),
             Some(Shortcut::Mute) => r.activate(Tool::Sound),
@@ -358,7 +360,6 @@ impl Room {
     }
 
     fn load(self, play: bool) {
-        self.chat.room.set(None);
         self.statistics.close();
         self.more_open.set(false);
         self.levels.clear();
@@ -393,6 +394,9 @@ impl Room {
                     }
                     Ok(data) => {
                         let info = data.info;
+                        if !shell.tv {
+                            self.chat.anchor(shell, info.anchor);
+                        }
                         self.title.set(if info.title.is_empty() {
                             "直播间".into()
                         } else {
@@ -409,10 +413,13 @@ impl Room {
                             .join("   ·   "),
                         );
                         let Some(catalog) = data.playback else {
+                            self.chat.room.set(None);
                             self.error.set(Some("主播暂未开播".into()));
                             return;
                         };
-                        self.chat.room.set(Some(info.id));
+                        if self.chat.room.get_untracked() != Some(info.id) {
+                            self.chat.room.set(Some(info.id));
+                        }
                         let actual = catalog.label();
                         self.policy.replace(data.policy);
                         if data.policy.requested() != policy.requested() {
@@ -431,7 +438,7 @@ impl Room {
                             .or_else(|| catalog.preferred(shell.flv));
                         self.playback.replace(Some(catalog));
                         match format {
-                            Some(format) => self.start(format, play),
+                            Some(format) => self.start(format, 0, play),
                             None => self
                                 .error
                                 .set(Some("该画质没有适合此设备的直播线路".into())),
@@ -498,16 +505,16 @@ impl Room {
                 self.quality.set(actual);
                 self.playback.replace(Some(stream));
                 self.alternate.replace(false);
-                self.start(format, true);
+                self.start(format, 0, true);
             },
         );
     }
 
-    fn start(self, format: Transport, play: bool) {
+    fn start(self, format: Transport, line: usize, play: bool) {
         self.stall.cancel();
         let source = self
             .playback
-            .with(|catalog| catalog.as_ref()?.source(format).ok());
+            .with(|catalog| catalog.as_ref()?.source(format).ok()?.prefer_line(line));
         let Some(source) = source else {
             self.error.set(Some("当前线路暂时不可用".into()));
             return;
@@ -517,6 +524,7 @@ impl Room {
         let play = !self.pause_on_open.replace(false) && play;
         self.statistics.close();
         self.active.set(Some(format));
+        self.line.replace(line);
         self.error.set(None);
         self.status.set(Status {
             id,
@@ -621,7 +629,7 @@ impl Room {
                 });
             if alternate && !self.shell.in_pip.get_untracked() {
                 self.alternate.replace(true);
-                self.start(Transport::Flv, old.requested);
+                self.start(Transport::Flv, 0, old.requested);
                 return;
             }
             self.error.set(Some(
@@ -724,7 +732,11 @@ impl Room {
             if let Some(catalog) = catalog {
                 for (id, label) in catalog.qualities() {
                     settings.push(Setting::Quality(*id));
-                    rows.push((label.clone(), "画质".into(), *id == catalog.quality()));
+                    rows.push((
+                        label.clone(),
+                        "画质".into(),
+                        !self.policy.get().automatic() && *id == catalog.quality(),
+                    ));
                 }
                 settings.push(Setting::Automatic);
                 rows.push((
@@ -736,12 +748,17 @@ impl Room {
                     if format == Transport::Flv && !self.shell.flv {
                         continue;
                     }
-                    settings.push(Setting::Format(format));
-                    rows.push((
-                        format_label(format).into(),
-                        "线路".into(),
-                        self.active.get_untracked() == Some(format),
-                    ));
+                    let Ok(source) = catalog.source(format) else {
+                        continue;
+                    };
+                    for (order, line) in source.lines().into_iter().enumerate() {
+                        settings.push(Setting::Format(format, line));
+                        rows.push((
+                            format!("{}   CDN {}", format_label(format), order + 1),
+                            "线路".into(),
+                            self.active.get_untracked() == Some(format) && self.line.get() == line,
+                        ));
+                    }
                 }
             }
         });
@@ -797,7 +814,7 @@ impl Room {
             ),
             Some(MoreAction::ChatToggle),
         );
-        if self.chat.enabled.get_untracked() {
+        if self.chat.enabled.get_untracked() && self.expanded() {
             push(
                 ToolEntry::action("live-more-transcript", LIST, "最近消息"),
                 Some(MoreAction::ChatTranscript),
@@ -827,43 +844,31 @@ impl Room {
             Some(MoreAction::Lock),
         );
 
+        if shell.family == UiFamily::Phone {
+            for (tool, id, icon, name) in [
+                (Tool::Previous, "live-more-prev", PREV, "上一个直播间"),
+                (Tool::Next, "live-more-next", NEXT, "下一个直播间"),
+            ] {
+                if self.tools.with_untracked(|items| items.contains(&tool)) {
+                    push(
+                        ToolEntry::action(id, icon, name),
+                        Some(MoreAction::Navigate(tool)),
+                    )
+                }
+            }
+        }
+        if !shell.tv && shell.can_rotate.get_untracked() {
+            push(
+                ToolEntry::action("live-more-rotate", ROTATE, "旋转屏幕"),
+                Some(MoreAction::Navigate(Tool::Rotate)),
+            )
+        }
         let first = self
             .more_parent
             .replace(None)
             .and_then(|parent| actions.iter().position(|action| *action == Some(parent)))
             .or_else(|| entries.iter().position(ToolEntry::is_focusable))
             .unwrap_or(0);
-        let sleep_summary = shell.sleep.summary();
-        let sleep_active = sleep_summary.is_some();
-        let chat_on = self.chat.enabled.get_untracked();
-        let quick_tiles = vec![
-            QuickActionTile::new("live-more-quality", SETTINGS, "画质")
-                .with_value(self.quality.get_untracked()),
-            QuickActionTile::new(
-                "live-more-sound",
-                if self.levels.silent() { MUTE } else { SOUND },
-                "音量",
-            )
-            .with_value(if self.levels.silent() {
-                "静音".into()
-            } else {
-                format!("{}%", self.levels.volume.get_untracked().level)
-            })
-            .active(self.levels.silent()),
-            QuickActionTile::new("live-more-chat", CHAT, "消息")
-                .with_value(if chat_on { "开启" } else { "关闭" })
-                .active(chat_on),
-            QuickActionTile::new("live-more-timer", CLOCK, "定时暂停")
-                .with_value(sleep_summary.unwrap_or_else(|| "关闭".into()))
-                .active(sleep_active),
-        ];
-        self.more_quick_ids.replace(vec![
-            MoreAction::Quality,
-            MoreAction::Sound,
-            MoreAction::ChatToggle,
-            MoreAction::Timer,
-        ]);
-        self.more_quick_actions.set(quick_tiles);
         self.more_actions.replace(actions);
         self.more_entries.set(entries);
         self.more_focus.set(first);
@@ -871,14 +876,6 @@ impl Room {
             self.visible.set(true);
         }
         self.more_open.set(true);
-    }
-
-    fn choose_more_quick(self, index: usize) {
-        let Some(action) = self.more_quick_ids.with(|a| a.get(index).copied()) else {
-            return;
-        };
-        self.more_open.set(false);
-        self.run_more_action(action);
     }
 
     fn choose_more(self, index: usize) {
@@ -891,6 +888,7 @@ impl Room {
 
     fn run_more_action(self, action: MoreAction) {
         match action {
+            MoreAction::Navigate(t) => self.activate(t),
             MoreAction::Quality => self.show_picker(),
             MoreAction::Sound => self.show_sound(),
             MoreAction::ChatToggle => self.activate(Tool::Chat),
@@ -929,13 +927,13 @@ impl Room {
                 self.policy.replace(live::Quality::fixed(q));
                 self.load(play);
             }
-            Setting::Format(format) => {
+            Setting::Format(format, line) => {
                 self.request.cancel();
                 if let Some(q) = self.playback.with(|p| p.as_ref().map(Playback::quality)) {
                     self.policy.replace(live::Quality::fixed(q));
                 }
                 self.alternate.replace(true);
-                self.start(format, play);
+                self.start(format, line, play);
             }
         }
     }
@@ -999,6 +997,9 @@ impl Room {
                 self.menu.set(false);
                 self.reveal();
             }
+        } else if self.full.get_untracked() {
+            self.full.set(false);
+            self.reveal();
         } else {
             self.leave();
             self.on_back.with(|f| f());
@@ -1111,7 +1112,7 @@ impl Room {
             return;
         }
         if self.menu.get_untracked() {
-            if self.use_popover() && self.volume_menu() {
+            if (self.use_popover() || !self.shell.tv) && self.volume_menu() {
                 match key {
                     "left" | "right" => {
                         let current = self.levels.volume.get_untracked().level;
@@ -1199,13 +1200,18 @@ impl Room {
             self.shell.note_touch_input();
             self.focus.set(tool);
             if self.use_popover()
-                && ((tool == Tool::More && self.more_open.get_untracked())
+                && ((tool == Tool::Sound && self.menu.get_untracked() && self.volume_menu())
+                    || (tool == Tool::More && self.more_open.get_untracked())
                     || (tool == Tool::Quality && self.menu.get_untracked() && !self.volume_menu()))
             {
                 self.back();
                 return;
             }
-            self.activate(tool);
+            if tool == Tool::Sound && !self.shell.tv {
+                self.show_sound();
+            } else {
+                self.activate(tool);
+            }
         };
         match tool {
             Tool::Lock => {
@@ -1305,7 +1311,7 @@ impl Room {
                     }
                 })
                 .element_ref(&self.volume_button)
-                .on_long_press(move || self.show_sound())
+                .on_long_press(move || self.activate(Tool::Sound))
                 .into_element()
             }
             Tool::Quality => hud_chip(ctx, move || self.quality.get(), focused, || false, press)
@@ -1322,28 +1328,91 @@ impl Room {
         let rows = self.menu_rows;
         let popup = self.use_popover();
         let volume = self.volume_menu();
-        if popup && volume {
-            return self.menu_popover(
-                title,
-                self.volume_button,
-                2,
-                crate::kit::sheet::percent_slider(
+        if (popup || !self.shell.tv) && volume {
+            let slider = crate::kit::sheet::percent_slider(
+                ctx,
+                "播放器音量",
+                move || self.levels.volume.get().level,
+                || true,
+                move |v| {
+                    self.shell.note_touch_input();
+                    self.levels.set_level(v);
+                },
+            )
+            .test_id("live-volume");
+            if self.shell.tv {
+                return self.menu_popover(title, self.volume_button, 2, slider);
+            }
+            let body = view().child(slider).child(crate::kit::sheet::option_row(
+                ctx,
+                None,
+                "静音",
+                "",
+                || false,
+                move || self.levels.silent(),
+                false,
+                || true,
+                move || self.activate(Tool::Sound),
+            ));
+            return if popup {
+                self.menu_popover(title, self.volume_button, 3, body)
+            } else {
+                adaptive_sheet(
                     ctx,
-                    "播放器音量",
-                    move || self.levels.volume.get().level,
-                    || true,
-                    move |v| {
-                        self.shell.note_touch_input();
-                        self.levels.set_level(v);
-                    },
+                    SheetConfig::new("live-options", title).translucent(),
+                    move || self.back(),
+                    body,
                 )
-                .test_id("live-volume"),
-            );
+            };
         }
         let body = list(rows.with(|r| r.len()), move |at| {
             let entry = move || rows.with(|r| r.get(at.index()).cloned());
             let detail =
                 entry().and_then(|(_, d, _)| (!d.is_empty()).then(|| SharedString::from(d)));
+            if !self.shell.tv {
+                let first_format = move || {
+                    self.settings.with(|v| {
+                        matches!(v.get(at.index()), Some(Setting::Format(..)))
+                            && !matches!(
+                                v.get(at.index().saturating_sub(1)),
+                                Some(Setting::Format(..))
+                            )
+                    })
+                };
+                return crate::kit::sheet::styled_row(
+                    ctx,
+                    None,
+                    move || entry().map_or_else(String::new, |e| e.0),
+                    move || {
+                        if first_format() {
+                            "线路"
+                        } else if at.index() == 0 {
+                            "画质"
+                        } else {
+                            ""
+                        }
+                    },
+                    move || self.menu_focus.get() == at.index(),
+                    move || entry().is_some_and(|e| e.2),
+                    false,
+                    || true,
+                    move || self.choose(at.index()),
+                    true,
+                    false,
+                )
+                .when(popup, |v| {
+                    v.h(px(36.)).min_h(|| px(36.)).px(px(6.)).gap(px(6.))
+                })
+                .child(when(first_format, move || {
+                    view()
+                        .absolute()
+                        .top(px(0.))
+                        .left(px(0.))
+                        .right(px(0.))
+                        .h(move || px(1. / pixel_ratio().max(1.)))
+                        .bg(tokens::hairline_strong)
+                }));
+            }
             sheet_row(
                 ctx,
                 None,
@@ -1361,10 +1430,17 @@ impl Room {
         })
         .flex_1()
         .element_ref(&self.menu_list)
-        .initial_scroll_index(self.menu_focus.get_untracked())
-        .content_padding(px(tokens::space::SM))
-        .row_gap(px(tokens::space::XS))
-        .estimated_item_size(px(ctx.get_untracked().sheet_row_height()));
+        .initial_scroll_index(if self.shell.tv {
+            self.menu_focus.get_untracked()
+        } else {
+            0
+        })
+        .content_padding(px(if popup { 0. } else { 8. }))
+        .estimated_item_size(px(if popup && !self.shell.tv {
+            36.
+        } else {
+            ctx.get_untracked().sheet_row_height()
+        }));
 
         if popup {
             self.menu_popover(title, self.quality_button, rows.with(|r| r.len()) + 1, body)
@@ -1377,29 +1453,134 @@ impl Room {
         }
     }
 
+    fn split(self) -> bool {
+        let ctx = self.shell.ui_ctx.get();
+        self.shell.family == UiFamily::LargeScreen && ctx.safe_width() >= 820. && ctx.is_landscape()
+    }
+
+    fn expanded(self) -> bool {
+        self.shell.tv
+            || self.full.get()
+            || self.shell.in_pip.get()
+            || self.lock.active.get()
+            || (!self.split() && self.shell.ui_ctx.get().safe_height() < 420.)
+    }
+
+    fn sidebar(self) -> f32 {
+        if !self.expanded() && self.split() {
+            (self.shell.ui_ctx.get().safe_width() * 0.31).clamp(292., 480.)
+        } else {
+            0.
+        }
+    }
+
+    fn stage_height(self) -> f32 {
+        let ctx = self.shell.ui_ctx.get();
+        if self.expanded() || self.split() {
+            ctx.viewport.height.0
+        } else {
+            (ctx.safe_width() * 9. / 16.).min(ctx.safe_height() * 0.55) + ctx.safe_area.top
+        }
+    }
+
+    fn expand_button(self) -> View {
+        hud_action(
+            self.shell.ui_ctx,
+            move || {
+                if self.full.get() {
+                    HudAction::new(SMALL, "退出全屏")
+                } else {
+                    HudAction::new(BIG, "全屏")
+                }
+            },
+            || false,
+            || false,
+            move || {
+                self.full.update(|v| *v = !*v);
+                self.reveal();
+            },
+        )
+        .test_id("live-fullscreen")
+    }
+
     fn render(self) -> View {
-        view()
+        let ctx = self.shell.ui_ctx;
+        crate::kit::transition::page(self.shell.ui_ctx)
             .absolute()
             .inset_0()
             .bg(rgb(tokens::player::CANVAS))
             .test_id("live-room")
             .child(
-                native("giligili.video")
-                    .test_id("live-player")
-                    .prop("volume", move || json!(self.levels.volume.get().fraction()))
-                    .element_ref(&self.video)
+                view()
                     .absolute()
-                    .inset_0()
-                    .prop("source", self.source)
-                    .on_native_event(move |e: &NativeEvent| self.event(e)),
+                    .top(px(0.))
+                    .left(px(0.))
+                    .right(move || px(self.sidebar()))
+                    .h(move || px(self.stage_height()))
+                    .child(
+                        native("giligili.video")
+                            .test_id("live-player")
+                            .prop("volume", move || json!(self.levels.volume.get().fraction()))
+                            .element_ref(&self.video)
+                            .absolute()
+                            .inset_0()
+                            .prop("source", self.source)
+                            .on_native_event(move |e: &NativeEvent| self.event(e)),
+                    )
+                    .child(when(
+                        move || !self.shell.in_pip.get(),
+                        move || {
+                            when(self.lock.active, move || {
+                                self.lock.layer(self.shell, move || self.set_locked(false))
+                            })
+                            .otherwise(move || self.chrome())
+                        },
+                    )),
             )
             .child(when(
-                move || !self.shell.in_pip.get(),
+                move || !self.expanded() && !self.lock.active.get(),
+                move || self.chat.panel(self, false),
+            ))
+            .child(when(
+                move || !self.shell.in_pip.get() && !self.lock.active.get(),
                 move || {
-                    when(self.lock.active, move || {
-                        self.lock.layer(self.shell, move || self.set_locked(false))
-                    })
-                    .otherwise(move || self.chrome())
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .pointer_events(PointerEvents::BoxNone)
+                        .child(dynamic(move || {
+                            self.more_open.get().then(|| {
+                                tools_menu(
+                                    ctx,
+                                    "直播工具",
+                                    self.use_popover().then_some(self.more_button),
+                                    signal(Vec::new()),
+                                    self.more_entries,
+                                    self.more_focus,
+                                    move || {
+                                        self.more_open.set(false);
+                                        self.reveal();
+                                    },
+                                    |_| {},
+                                    move |i| self.choose_more(i),
+                                )
+                            })
+                        }))
+                        .child(dynamic(move || self.menu.get().then(|| self.menu_sheet())))
+                        .child(when(self.chat.reading, move || {
+                            if self.shell.tv {
+                                self.chat.transcript(ctx)
+                            } else {
+                                self.chat.panel(self, true)
+                            }
+                        }))
+                        .child(
+                            self.sleep_menu
+                                .layer(move |message| self.timer_done(message)),
+                        )
+                        .child(when(self.statistics.visible, move || {
+                            self.statistics.panel(ctx, false, move || self.back())
+                        }))
                 },
             ))
     }
@@ -1482,7 +1663,8 @@ impl Room {
             }))
             .child(when(
                 move || {
-                    self.chat.enabled.get()
+                    self.expanded()
+                        && self.chat.enabled.get()
                         && self.chat.room.get().is_some()
                         && !self.menu.get()
                         && !self.more_open.get()
@@ -1547,7 +1729,10 @@ impl Room {
                                                         .number_of_lines(1),
                                                 )
                                                 .child(when(
-                                                    move || !self.info.get().is_empty(),
+                                                    move || {
+                                                        self.expanded()
+                                                            && !self.info.get().is_empty()
+                                                    },
                                                     move || {
                                                         text(move || self.info.get())
                                                             .text_size(move || {
@@ -1562,17 +1747,17 @@ impl Room {
                                                 )),
                                         )
                                         .child(when(
-                                            move || {
-                                                ctx.get().safe_width() >= 520.
-                                                    && self.status.with(|s| s.playing)
-                                            },
+                                            move || self.status.with(|s| s.playing),
                                             move || {
                                                 view()
                                                     .px(px(tokens::space::SM))
                                                     .py(px(2.))
                                                     .rounded(px(tokens::radius::XS))
-                                                    .bg(tokens::status::INFO_TINT)
-                                                    .child(label("直播中", 13., tokens::ACCENT))
+                                                    .child(
+                                                        text("● 直播中")
+                                                            .text_size(px(12.))
+                                                            .text_color(rgb(0xff929b)),
+                                                    )
                                             },
                                         ))
                                         .child(self.shell.sleep.badge(ctx))
@@ -1598,41 +1783,14 @@ impl Room {
             ))
             // Touch/Tablet edge Lock (left) and Rotate (right) inside cutout-safe insets.
             .child(when(
-                move || self.visible.get() && !ctx.get().is_tv(),
+                move || self.expanded() && self.visible.get() && !ctx.get().is_tv(),
                 move || stage_side(true).child(self.control(Tool::Lock)),
             ))
             .child(when(
-                move || self.visible.get() && self.shell.can_rotate.get(),
+                move || self.expanded() && self.visible.get() && self.shell.can_rotate.get(),
                 move || stage_side(false).child(self.control(Tool::Rotate)),
             ))
             .child(dynamic(move || self.levels.indicator()))
-            .child(dynamic(move || {
-                self.more_open.get().then(|| {
-                    tools_menu(
-                        ctx,
-                        "直播工具",
-                        self.use_popover().then_some(self.more_button),
-                        self.more_quick_actions,
-                        self.more_entries,
-                        self.more_focus,
-                        move || {
-                            self.more_open.set(false);
-                            self.reveal();
-                        },
-                        move |i| self.choose_more_quick(i),
-                        move |i| self.choose_more(i),
-                    )
-                })
-            }))
-            .child(dynamic(move || self.menu.get().then(|| self.menu_sheet())))
-            .child(when(self.chat.reading, move || self.chat.transcript(ctx)))
-            .child(
-                self.sleep_menu
-                    .layer(move |message| self.timer_done(message)),
-            )
-            .child(when(self.statistics.visible, move || {
-                self.statistics.panel(ctx, false, move || self.back())
-            }))
     }
 }
 

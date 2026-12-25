@@ -14,6 +14,7 @@ use nsh_core::element::ImageSrc;
 use std::sync::Arc;
 
 type Select = Rc<dyn Fn(Action)>;
+type CommentAction = (&'static str, Rc<dyn Fn()>);
 
 #[derive(Clone)]
 enum Item {
@@ -75,7 +76,7 @@ impl Links {
         choices: &[rich::Choice],
         author: Option<(NonZeroU64, &str)>,
         pictures: &[Picture],
-        comment: Option<(&'static str, Rc<dyn Fn()>)>,
+        comment: Option<CommentAction>,
     ) -> bool {
         let mut entries = Vec::new();
         let mut labels = Vec::new();
@@ -254,3 +255,104 @@ impl Links {
 }
 
 pub(super) use crate::kit::media::avatar;
+
+pub(super) fn preview_image(url: String, single: bool) -> impl IntoElement {
+    let failed = signal(false);
+    view()
+        .absolute()
+        .inset_0()
+        .bg(tokens::RAISED)
+        .items_center()
+        .justify_center()
+        .child(
+            image(ImageSrc::from(url))
+                .size_full()
+                .object_fit(if single {
+                    ResizeMode::Contain
+                } else {
+                    ResizeMode::Cover
+                })
+                .on_error(move |_: &str| failed.set(true)),
+        )
+        .child(when(failed, || {
+            view()
+                .absolute()
+                .child(icon(MEDIA_IMAGE, 24., || tokens::MUTED.rgba()))
+        }))
+}
+
+pub(super) fn post_grid(
+    id: &str,
+    sources: &[Picture],
+    limit: usize,
+    activate: impl Fn(usize) + Copy + 'static,
+) -> View {
+    let columns = match sources.len() {
+        1 => 1,
+        2 | 4 => 2,
+        _ => 3,
+    };
+    let gap = px(7.);
+    let mut grid = view().w_full().max_w(px(520.)).flex_col().gap(gap);
+    for (row_index, chunk) in sources[..sources.len().min(limit)]
+        .chunks(columns)
+        .enumerate()
+    {
+        let mut row = view().w_full().flex_row().gap(gap);
+        for (col, picture) in chunk.iter().enumerate() {
+            let index = row_index * columns + col;
+
+            let ratio = if columns == 1 {
+                picture
+                    .size
+                    .filter(|&(w, h)| w > 0 && h > 0)
+                    .map_or(1., |(w, h)| w as f32 / h as f32)
+            } else {
+                1.
+            };
+            if columns == 1 {
+                grid = grid.max_w(px((ratio * 420.).min(480.)));
+            }
+            let source = if columns > 1 {
+                mobile_client::rich::thumbnail(&picture.url, 320)
+            } else {
+                rich::thumbnail_size(
+                    &picture.url,
+                    (ratio * 960.).clamp(1., 960.) as u16,
+                    (960. / ratio).clamp(1., 960.) as u16,
+                )
+            };
+            row = row.child(
+                view()
+                    .test_id(&format!("social-picture-{id}-{index}"))
+                    .flex_1()
+                    .min_w_0()
+                    .aspect_ratio(ratio)
+                    .overflow_hidden()
+                    .rounded(px(8.))
+                    .role(AccessibilityRole::Button)
+                    .label(format!("查看第 {} 张图片", index + 1))
+                    .on_press(move || activate(index))
+                    .child(preview_image(
+                        source.unwrap_or_else(|| picture.url.clone()),
+                        columns == 1,
+                    ))
+                    .children((index + 1 == limit && sources.len() > limit).then(|| {
+                        view()
+                            .absolute()
+                            .inset_0()
+                            .items_center()
+                            .justify_center()
+                            .bg(move || tokens::BG.rgba().opacity(0.56))
+                            .child(label(
+                                format!("+{}", sources.len() - limit),
+                                18.,
+                                tokens::INK,
+                            ))
+                    })),
+            );
+        }
+        grid = grid.child(row.children((chunk.len()..columns).map(|_| view().flex_1())));
+    }
+    grid
+}

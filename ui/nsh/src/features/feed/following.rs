@@ -65,7 +65,7 @@ impl Following {
                 if family == crate::policy::UiFamily::LargeScreen {
                     Some(a.len() + 2)
                 } else {
-                    (!a.is_empty()).then_some(a.len())
+                    (!a.is_empty()).then_some(a.len() + 1)
                 }
             })
         })
@@ -90,6 +90,15 @@ impl Following {
             }
             return;
         }
+        if index == 0 {
+            if b.route.with_untracked(super::social::phone_index).is_none() {
+                b.back();
+            } else {
+                b.go(super::social::start(true, social::Filter::All));
+            }
+            return;
+        }
+        let index = index - 1;
         let route = if let Some(author) = authors.get(index) {
             if b.route.with_untracked(
                 |r| matches!(r, Browse::Social(q) if q.stream==Stream::Following(author.id)),
@@ -142,13 +151,25 @@ impl Following {
                             .flex_row()
                             .items_center()
                             .px(px(tokens::space::SM))
-                            .children((0..=authors.len()).map(move |index| {
-                                let person = authors.get(index);
-                                let active = person.is_some_and(|a| Some(a.id) == selected);
+                            .children((0..=authors.len() + 1).map(move |index| {
+                                let person = index.checked_sub(1).and_then(|i| authors.get(i));
+                                let active = if index == 0 {
+                                    selected.is_none()
+                                } else {
+                                    person.is_some_and(|a| Some(a.id) == selected)
+                                };
                                 let live = person.is_some_and(|a| a.room.is_some());
                                 let update = person.is_some_and(|a| a.has_update);
-                                let name = person
-                                    .map_or_else(|| "全部关注".to_owned(), |a| a.name.clone());
+                                let name = person.map_or_else(
+                                    || {
+                                        if index == 0 {
+                                            "全部".to_owned()
+                                        } else {
+                                            "全部关注".to_owned()
+                                        }
+                                    },
+                                    |a| a.name.clone(),
+                                );
                                 let focused = move || b.focused(Focus::Author(index));
                                 let face = view()
                                     .size(px(46.))
@@ -156,8 +177,10 @@ impl Following {
                                     .justify_center()
                                     .rounded_full()
                                     .border(px(2.))
-                                    .border_color(if live || active {
+                                    .border_color(if live {
                                         tokens::ACCENT.rgba()
+                                    } else if active {
+                                        tokens::INK.rgba().opacity(0.38)
                                     } else {
                                         tokens::transparent()
                                     })
@@ -180,9 +203,9 @@ impl Following {
                                             .absolute()
                                             .right(px(0.))
                                             .top(px(0.))
-                                            .size(px(9.))
+                                            .size(px(7.))
                                             .rounded_full()
-                                            .bg(tokens::ACCENT)
+                                            .bg(rgb(0xe65360))
                                     }));
                                 let base = view()
                                     .w(px(66.))
@@ -210,9 +233,9 @@ impl Following {
                                         text(name)
                                             .text_size(px(12.))
                                             .text_color(if active {
-                                                tokens::ACCENT
-                                            } else {
                                                 tokens::INK
+                                            } else {
+                                                tokens::MUTED
                                             })
                                             .number_of_lines(1)
                                             .max_w(px(62.)),
@@ -354,19 +377,25 @@ impl Following {
                                         .absolute()
                                         .top_0()
                                         .right_0()
-                                        .size(px(6.))
+                                        .size(px(7.))
                                         .rounded_full()
-                                        .bg(tokens::ACCENT)
+                                        .bg(rgb(0xe65360))
                                 }))
                         }))
                         .child(
                             text(name)
                                 .max_w(px(132.))
                                 .number_of_lines(1)
-                                .text_color(if active { tokens::ACCENT } else { tokens::INK })
+                                .text_color(tokens::INK)
                                 .text_size(px(scale.label)),
                         );
-                    focus_chrome(base, ctx, focused, move || active, tokens::radius::PILL)
+                    focus_chrome(
+                        base.when(active, |v| v.bg(tokens::RAISED)),
+                        ctx,
+                        focused,
+                        || false,
+                        tokens::radius::SM,
+                    )
                 };
             Some(
                 view()
@@ -376,23 +405,42 @@ impl Following {
                     .flex_row()
                     .items_center()
                     .gap(px(4.))
-                    .child(chip(0, "全部".into(), None, selected.is_none()))
+                    .child(chip(0, "全部动态".into(), None, selected.is_none()))
                     .child(
-                        scroll()
-                            .horizontal()
+                        view()
                             .flex_1()
                             .min_w_0()
-                            .scrollbar(false)
-                            .child(view().flex_row().gap(px(6.)).children(
-                                authors.iter().enumerate().map(|(i, author)| {
-                                    chip(
-                                        i + 1,
-                                        author.name.clone(),
-                                        Some(author),
-                                        selected == Some(author.id),
-                                    )
-                                }),
-                            )),
+                            .overflow_hidden()
+                            .mr(px(10.))
+                            .child(
+                                scroll()
+                                    .horizontal()
+                                    .w_full()
+                                    .min_w_0()
+                                    .scrollbar(false)
+                                    .child(view().flex_row().gap(px(6.)).children(
+                                        authors.iter().enumerate().map(|(i, author)| {
+                                            chip(
+                                                i + 1,
+                                                author.name.clone(),
+                                                Some(author),
+                                                selected == Some(author.id),
+                                            )
+                                        }),
+                                    )),
+                            )
+                            .child(
+                                view()
+                                    .absolute()
+                                    .right_0()
+                                    .top_0()
+                                    .bottom_0()
+                                    .w(px(32.))
+                                    .pointer_events(PointerEvents::None)
+                                    .bg_linear_to_r()
+                                    .gradient_from(move || tokens::BG.rgba().opacity(0.))
+                                    .gradient_to(move || tokens::BG.rgba()),
+                            ),
                     )
                     .child(chip(authors.len() + 1, "更多".into(), None, false))
                     .child(view().w(px(1.)).h(px(16.)).bg(tokens::hairline))

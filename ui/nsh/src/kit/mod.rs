@@ -32,6 +32,7 @@ pub mod sheet;
 pub mod status;
 pub(crate) mod style;
 pub mod tabs;
+pub(crate) mod transition;
 
 pub use controls::{
     action_pill, cover_scrim, divider, grouped_row, grouped_surface, icon_button, inset_divider,

@@ -134,16 +134,7 @@ impl InputMode {
     }
 }
 
-/// Ergonomic viewing distance driving typography and control sizing scales.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ViewingDistance {
-    /// 10-foot living-room UI (Android TV & Apple TV).
-    TenFoot,
-    /// Arm's-length UI (landscape & portrait tablets, foldables).
-    ArmsLength,
-    /// Close-range one- or two-handed UI (portrait & landscape phones).
-    Handheld,
-}
+pub use ui_nsh_widgets::tokens::ViewingDistance;
 
 /// Canonical viewport size class derived from safe window dimensions and host `smallest_width_dp`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -262,6 +253,38 @@ pub struct UiContext {
     pub safe_area: Inset,
     pub smallest_width_dp: Option<f32>,
     pub sidebars: SidebarWidths,
+}
+
+impl ui_nsh_widgets::tokens::ControlContext for UiContext {
+    fn controls(self) -> ui_nsh_widgets::tokens::ControlStyle {
+        use ui_nsh_widgets::tokens::{ControlLayout, ControlStyle};
+        let layout = match self.experience {
+            Experience::Phone => ControlLayout::Phone,
+            Experience::Tablet => ControlLayout::Desktop,
+            Experience::Tv => ControlLayout::Tv,
+        };
+        ControlStyle {
+            layout,
+            radii: Default::default(),
+            typography: crate::tokens::TypeScale::for_distance(self.distance),
+            scale: crate::tokens::ControlScale::for_distance(self.distance),
+            focus_visible: self.shows_focus_ring(),
+            safe_width: self.safe_width(),
+            sheet_row_height: self.sheet_row_height(),
+        }
+    }
+
+    fn tabs(self) -> ui_nsh_widgets::tabs::TabStyle {
+        use ui_nsh_widgets::tabs::TabStyle;
+        TabStyle {
+            fit_touch_tabs: self.detail_two_pane(),
+            ..TabStyle::new(self.controls())
+        }
+    }
+
+    fn tab_min_width(self, label: &str) -> f32 {
+        ui_model::design::toolbar_tab_width(label) * self.rail_scale()
+    }
 }
 
 impl UiContext {

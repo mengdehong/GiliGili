@@ -22,6 +22,7 @@ fn sample() -> PostPreview {
         action: None,
         title: "雨后".into(),
         text: "春雨过后，山间的溪水涨了。".into(),
+        spans: vec![],
         pictures: vec![],
         media: None,
         original: None,
@@ -120,7 +121,21 @@ fn narrow_feed_routes_each_tap_and_reserves_picture_space() -> Result<(), String
     };
     let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
     ui.first_render()?;
-    assert!(!ui.shows("阅读全文"));
+    let height = |ui: &Headless| {
+        ui.screen()
+            .layout("id:social-body-4")
+            .unwrap()
+            .unwrap()
+            .bounds
+            .size
+            .height
+            .0
+    };
+    let collapsed = height(&ui);
+    ui.press("text:展开全文")?;
+    assert!(height(&ui) > collapsed);
+    ui.press("text:收起")?;
+    assert_eq!(height(&ui), collapsed);
     assert_eq!(
         ui.screen()
             .texts()

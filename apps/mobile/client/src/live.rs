@@ -267,6 +267,25 @@ pub struct Source {
     pub quality: u32,
 }
 
+impl Source {
+    pub fn lines(&self) -> Vec<usize> {
+        let mut hosts = HashSet::new();
+        self.urls
+            .iter()
+            .enumerate()
+            .filter_map(|(index, url)| {
+                let parsed = app_core::https_url(url)?;
+                hosts.insert(parsed.host_str()?.to_owned()).then_some(index)
+            })
+            .collect()
+    }
+
+    pub fn prefer_line(mut self, index: usize) -> Option<Self> {
+        self.urls.get_mut(..=index)?.rotate_right(1);
+        Some(self)
+    }
+}
+
 fn transport(url: &Url) -> Option<Transport> {
     let path = url.path().to_ascii_lowercase();
     if path.ends_with(".m3u8") {
@@ -700,6 +719,22 @@ mod tests {
             ["https://b.invalid/live", "https://a.invalid/live_avc.flv",]
         );
         assert!(playback.source(Transport::Hls).is_err());
+    }
+
+    #[test]
+    fn line_selection_deduplicates_hosts_and_retains_fallbacks() {
+        let urls = [
+            "https://a.invalid/a.m3u8",
+            "https://a.invalid/b.m3u8",
+            "https://b.invalid/c.m3u8",
+        ];
+        let source = playback(&urls).source(Transport::Hls).unwrap();
+        assert_eq!(source.lines(), [0, 2]);
+        assert!(source.clone().prefer_line(3).is_none());
+        assert_eq!(
+            source.prefer_line(2).unwrap().urls,
+            [urls[2], urls[0], urls[1]]
+        );
     }
 
     #[test]

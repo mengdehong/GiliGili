@@ -40,10 +40,7 @@ use super::feed::{Browser, PageRail};
 use super::*;
 use crate::{
     kit::{
-        controls::{
-            grouped_row, grouped_surface, inset_divider, section_header, switch_row,
-            value_indicator,
-        },
+        controls::{section_header, switch_row, value_indicator},
         focus::reveal_focused,
         navigation::{toolbar, toolbar_button},
         picker::{choice_header, choice_panel},
@@ -69,9 +66,37 @@ enum Category {
     Detail(Detail),
 }
 
+const SETTINGS_WIDTH: f32 = 800.;
+
+fn settings_card(content: impl IntoElement + 'static) -> View {
+    view()
+        .w_full()
+        .flex_col()
+        .overflow_hidden()
+        .max_w(px(SETTINGS_WIDTH))
+        .rounded(px(tokens::radius::XL))
+        .bg(move || {
+            if crate::theme::local::backdrop().is_some() || !dark() {
+                tokens::SURFACE.rgba()
+            } else {
+                tokens::RAISED.rgba()
+            }
+        })
+        .child(content)
+}
+
+fn settings_divider() -> View {
+    view().w_full().px(px(18.)).child(
+        view()
+            .h(px(0.5))
+            .bg(move || tokens::INK.rgba().opacity(0.065)),
+    )
+}
+
 type Group = (&'static str, &'static [Setting]);
 
 impl Category {
+    #[cfg(test)]
     const PHONE: [Self; 5] = [
         Self::Playback,
         Self::Appearance,
@@ -95,7 +120,6 @@ impl Category {
     }
 
     fn groups(self, experience: Experience) -> &'static [Group] {
-        let phone = experience == Experience::Phone;
         use Setting::*;
         match self {
             Self::Detail(page) => page.groups(),
@@ -130,9 +154,7 @@ impl Category {
                 ),
                 ("播放缓冲", &[VodSize, VodDuration, LiveSize, LiveDuration]),
             ],
-            Self::Appearance if experience == Experience::Tablet => personal::GROUPS,
-            Self::Appearance if phone => &[("外观与导航", &[Navigation, Feed, Density])],
-            Self::Appearance => &[
+            Self::Appearance if experience == Experience::Tv => &[
                 (
                     "排版与布局",
                     &[More(details::Detail::Navigation), Density, FontSize],
@@ -142,6 +164,7 @@ impl Category {
                     &[ThemeMode, DayTheme, NightTheme, AccentColor],
                 ),
             ],
+            Self::Appearance => personal::GROUPS,
             Self::Danmaku => &[
                 (
                     "弹幕与屏蔽",
@@ -206,7 +229,7 @@ impl Category {
                     ],
                 ),
             ],
-            Self::Privacy if phone => &[("记录与隐私", &[Remember])],
+
             Self::Privacy => &[
                 ("记录与隐私", &[Remember]),
                 (
@@ -249,6 +272,7 @@ impl Category {
                 (
                     "屏蔽与过滤",
                     &[
+                        Feed,
                         More(Detail::Video),
                         More(Detail::Comments),
                         More(Detail::Posts),
@@ -283,13 +307,6 @@ impl Category {
         self.groups(experience)
             .iter()
             .flat_map(|(_, items)| items.iter().copied())
-            .filter(move |item| {
-                experience != Experience::Phone
-                    || !matches!(
-                        item,
-                        Setting::More(Detail::Typeface | Detail::Sponsor | Detail::Cloud)
-                    )
-            })
     }
 }
 
@@ -320,6 +337,7 @@ struct Editor {
     cdn: cdn::Panel,
     messages: messages::Panel,
     keyboard: keyboard::Panel,
+    effects: Signal<bool>,
     visuals: Memo<mobile_client::preferences::appearance::Local>,
     colors: Memo<mobile_client::preferences::appearance::Source>,
     system_controls: Memo<bool>,
@@ -363,6 +381,7 @@ fn editor(shell: Shell, browser: Option<Browser>) -> Editor {
         cdn: cdn::Panel::new(shell),
         messages: messages::Panel::new(shell),
         keyboard: keyboard::Panel::new(shell),
+        effects: signal(true),
         visuals: computed(move || shell.preferences.with(|p| p.visuals)),
         colors: computed(move || shell.preferences.with(|p| p.appearance.source)),
         system_controls: computed(move || shell.preferences.with(|p| p.system_media.enabled)),
@@ -452,8 +471,18 @@ pub(super) fn page(
     browser: Browser,
     close: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
-    let editor = editor(shell, Some(browser));
-    if shell.policy_untracked().is_tablet() && shell.secure_storage {
+    page_for(shell, Some(browser), close)
+}
+
+pub(super) fn page_for(
+    shell: Shell,
+    browser: Option<Browser>,
+    close: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    let editor = editor(shell, browser);
+    if browser.is_none() {
+        editor.select(Category::Danmaku);
+    } else if shell.policy_untracked().is_tablet() && shell.secure_storage {
         editor.select(Category::Accounts);
     }
     editor.observe_accounts();
@@ -545,20 +574,18 @@ pub(super) fn page(
                             })
                             .max_w(move || {
                                 px(ctx.get().safe_width()
-                                    * if ctx.get().is_phone() { 0.6 } else { 0.35 })
+                                    * if ctx.get().is_phone() { 0.45 } else { 0.35 })
                             })
                             .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
                             .text_color(tokens::MUTED)
                             .number_of_lines(1),
                         )
-                        .children(
-                            (shell.family == UiFamily::LargeScreen).then(|| editor.search_button()),
-                        ),
+                        .child(editor.search_button()),
                 ))
                 .child(match shell.family {
                     UiFamily::Phone => editor.phone(),
                     UiFamily::LargeScreen => {
-                        editor.rail.body(ctx, editor.large_screen(), move || {
+                        editor.rail.body(ctx, editor.settings_body(), move || {
                             editor.account_open.get()
                         })
                     }
@@ -594,7 +621,7 @@ pub(super) fn page(
             super::shortcuts::help(shell, move || editor.shortcuts_open.set(false))
         }))
         .child(when(editor.account_open, move || {
-            account::page(shell, Some(browser), false, move || {
+            account::page(shell, browser, false, move || {
                 editor.account_open.set(false)
             })
         }))
@@ -614,7 +641,15 @@ pub(super) fn page(
 
 impl Editor {
     fn visible(self, setting: Setting) -> bool {
+        self.available(setting)
+            && (!matches!(setting, Setting::Visual(item) if item.effect()) || self.effects.get())
+    }
+
+    fn available(self, setting: Setting) -> bool {
         match setting {
+            Setting::Feed => self.shell.family == UiFamily::Phone,
+            Setting::More(Detail::Video) => self.shell.family != UiFamily::Phone,
+
             Setting::MineStart | Setting::DynamicsStart => {
                 self.shell.policy_untracked().is_tablet() && self.shell.secure_storage
             }
@@ -657,15 +692,14 @@ impl Editor {
             | Setting::AddBlock(blocks::Kind::Platform) => self.shell.secure_storage,
             Setting::ResetKeys => !self.shell.tv,
             Setting::DayTheme | Setting::NightTheme | Setting::AccentColor => {
-                !self.shell.policy_untracked().is_tablet()
+                self.shell.tv
                     || self.colors.get() == mobile_client::preferences::appearance::Source::Preset
             }
             Setting::Visual(Visual::Seed | Visual::Random) => {
                 self.colors.get() == mobile_client::preferences::appearance::Source::Generated
             }
-            Setting::Visual(item) => {
-                self.shell.policy_untracked().is_tablet() && item.available(self.visuals.get())
-            }
+
+            Setting::Visual(item) => !self.shell.tv && item.available(self.visuals.get()),
             Setting::Message(item) => self.messages.available(item),
             Setting::Space(_) => {
                 self.shell.secure_storage && self.shell.policy_untracked().is_tablet()
@@ -674,10 +708,13 @@ impl Editor {
         }
     }
 
+    fn stacked(self) -> bool {
+        !self.shell.tv && self.rail.content_width(self.shell.ui_ctx.get()) < 610.
+    }
+
     fn settings_group(self, cat: Category) -> View {
         let ctx = self.shell.ui_ctx;
         let input = ctx.get().input;
-        let phone = self.shell.family == UiFamily::Phone;
         let mut content = view().w_full().items_center();
         let group = |title: &'static str, items: &[Setting]| {
             let switches = self.switches(title, items);
@@ -690,29 +727,20 @@ impl Editor {
             view()
                 .w_full()
                 .items_center()
-                .pt(px(tokens::space::MD))
+                .pt(px(22.))
                 .children((separate > 0).then(|| {
                     section_header(title, ctx)
                         .w_full()
-                        .max_w(px(tokens::space::SETTINGS_MAX_WIDTH))
-                        .px(px(tokens::space::XS))
+                        .max_w(px(SETTINGS_WIDTH))
+                        .px(px(0.))
                         .pt(px(0.))
                 }))
-                .child(grouped_surface(
-                    ctx,
+                .child(settings_card(
                     view().w_full().flex_col().children(rows).children(
                         switches.map(|(name, fields)| self.switch_buttons(name, fields, input)),
                     ),
                 ))
         };
-        if phone {
-            return group(
-                cat.title(),
-                &cat.items(Experience::Phone)
-                    .filter(|&item| self.visible(item))
-                    .collect::<Vec<_>>(),
-            );
-        }
         match cat {
             Category::Detail(Detail::Typeface) => content = content.child(self.preview(false)),
             Category::Subtitles => content = content.child(self.preview(true)),
@@ -723,7 +751,9 @@ impl Editor {
             let visible = items
                 .iter()
                 .copied()
-                .filter(|item| self.visible(*item))
+                .filter(|item| {
+                    self.visible(*item) && *item != Setting::Visual(Visual::ClearWallpaper)
+                })
                 .collect::<Vec<_>>();
             if !visible.is_empty() {
                 content = content.child(group(title, &visible));
@@ -741,7 +771,7 @@ impl Editor {
         let anchor = element_ref();
         self.anchors.with(|refs| refs.insert(setting.id(), anchor));
         let title = setting.title();
-        let (unavailable, subtitle) = self.setting_help(setting, input);
+        let (unavailable, note) = self.setting_help(setting, input);
         let press = move || {
             self.shell.note_touch_input();
             self.focus_item(setting);
@@ -753,7 +783,7 @@ impl Editor {
                 ctx,
                 None,
                 title,
-                subtitle,
+                note,
                 focused,
                 move || self.checked(setting),
                 move || !unavailable && !self.busy.get(),
@@ -807,7 +837,16 @@ impl Editor {
                 })
             };
             let selector = matches!(field, Field::Menu { .. });
-            let mut trailing = if selector && self.inline_choices(setting) {
+            let slider = !self.shell.tv && setting.slider() && field.count() > 1;
+            let stepper = !self.shell.tv && setting == Setting::FontSize;
+            let inline = selector && self.inline_choices(setting) && field.count() <= 4;
+            let stacked = self.stacked()
+                && (slider || stepper || inline || setting == Setting::Visual(Visual::Wallpaper));
+            let mut trailing = if slider {
+                self.range(setting, field, stacked)
+            } else if stepper {
+                self.font_stepper(field.count())
+            } else if inline {
                 let labels = computed(move || {
                     self.shell.preferences.with(|p| match setting.field(p) {
                         Field::Menu { labels, .. } => labels,
@@ -816,30 +855,9 @@ impl Editor {
                 });
                 let selected =
                     computed(move || self.shell.preferences.with(|p| setting.field(p).selected()));
-                view().child(dynamic(move || {
+                view().when(stacked, |v| v.w_full()).child(dynamic(move || {
                     let labels = labels.get();
-                    let window = self.rail.content_width(ctx.get());
-                    let width =
-                        (window - 2. * tokens::space::XXL).min(tokens::space::SETTINGS_MAX_WIDTH);
-                    if window < 540.
-                        || !kit::controls::segments_fit(ctx.get(), &labels, width * 0.58)
-                    {
-                        return value_indicator(ctx, value, true);
-                    }
-                    kit::controls::segmented(
-                        ctx,
-                        setting.id(),
-                        labels,
-                        selected,
-                        move || !self.busy.get(),
-                        move |i| {
-                            self.shell.note_touch_input();
-                            self.focus_item(setting);
-                            if selected.get_untracked() != i {
-                                self.choose_option(setting, i);
-                            }
-                        },
-                    )
+                    self.segments(setting, labels, selected, stacked)
                 }))
             } else {
                 value_indicator(ctx, value, selector)
@@ -847,16 +865,63 @@ impl Editor {
             if selector && self.shell.family == UiFamily::LargeScreen {
                 trailing = trailing.element_ref(&anchor);
             }
-            if personal::has_swatch(setting) {
+            if personal::has_swatch(setting) && !inline {
                 trailing = view()
                     .flex_row()
                     .items_center()
                     .gap(px(tokens::space::SM))
                     .child(when(
-                        move || ctx.get().safe_width() >= 540.,
+                        move || ctx.get().safe_width() >= 340.,
                         move || self.swatch(setting, || None),
                     ))
                     .child(trailing);
+            }
+            if setting == Setting::Visual(Visual::Wallpaper)
+                && self.visuals.get().wallpaper().is_some()
+            {
+                let clear = Setting::Visual(Visual::ClearWallpaper);
+                trailing = view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(crate::theme::local::thumbnail())
+                    .child(trailing)
+                    .child(
+                        kit::controls::button(
+                            ctx,
+                            None,
+                            "移除",
+                            kit::controls::ButtonVariant::Ghost,
+                            move || self.focused(FocusArea::Item(clear)),
+                            move || self.highlight.get() == Some(clear),
+                            move || !self.busy.get(),
+                            move || self.activate(clear),
+                        )
+                        .h(px(32.))
+                        .test_id(clear.id())
+                        .element_ref(&self.setting_target(clear)),
+                    )
+                    .child(
+                        kit::controls::button(
+                            ctx,
+                            None,
+                            move || {
+                                if self.effects.get() {
+                                    "效果 ⌃"
+                                } else {
+                                    "效果 ⌄"
+                                }
+                            },
+                            kit::controls::ButtonVariant::Ghost,
+                            || false,
+                            || false,
+                            move || !self.busy.get(),
+                            move || self.effects.set(!self.effects.get_untracked()),
+                        )
+                        .h(px(32.))
+                        .test_id("settings-effects"),
+                    );
             }
             if let Setting::Community(kind) = setting {
                 trailing = view()
@@ -871,11 +936,12 @@ impl Editor {
                     )
                     .child(trailing);
             }
-            grouped_row(
-                ctx, None, title, subtitle, trailing, false, 0., focused, press,
-            )
-            .label(move || format!("{}，{}", title, value()))
-            .disabled(move || self.busy.get())
+            kit::controls::control_row(ctx, None, title, note, trailing, focused, stacked)
+                .role(AccessibilityRole::Button)
+                .accessibility_state(move || crate::style::selection(focused()))
+                .on_press(press)
+                .label(move || format!("{}，{}", title, value()))
+                .disabled(move || self.busy.get())
         };
         let target = self.setting_target(setting);
         view()
@@ -889,37 +955,36 @@ impl Editor {
                 }
             })
             .element_ref(&target)
-            .child(row.test_id(
-                if setting == Setting::Navigation && self.shell.family == UiFamily::Phone {
-                    "settings-navigation"
-                } else {
-                    setting.id()
-                },
-            ))
-            .children(show_divider.then(|| {
-                if self.shell.family == UiFamily::LargeScreen {
-                    crate::kit::controls::divider()
-                } else {
-                    inset_divider(tokens::space::LG)
-                }
-            }))
+            .child(
+                row.px(px(16.))
+                    .py(px(5.))
+                    .min_h(move || px(if ctx.get().is_tv() { 56. } else { 48. }))
+                    .test_id(
+                        if setting == Setting::Navigation && self.shell.family == UiFamily::Phone {
+                            "settings-navigation"
+                        } else {
+                            setting.id()
+                        },
+                    ),
+            )
+            .children(show_divider.then(settings_divider))
     }
 
-    fn setting_help(self, setting: Setting, input: InputMode) -> (bool, Option<SharedString>) {
+    fn setting_help(self, setting: Setting, input: InputMode) -> (bool, kit::controls::RowNote) {
         let unavailable = matches!(setting, Setting::Search(_))
             && self
                 .shell
                 .preferences
                 .with_untracked(|p| p.search.is_none());
-        let help = if unavailable {
-            "未能读取搜索偏好，请重新启动后重试。"
+        let note = if unavailable {
+            kit::controls::RowNote::Subtitle(Some("未能读取搜索偏好，请重新启动后重试。".into()))
         } else {
-            setting.description(input)
+            match setting.description(input) {
+                "" => kit::controls::RowNote::Subtitle(None),
+                help => kit::controls::RowNote::Help(setting.id(), help),
+            }
         };
-        (
-            unavailable,
-            (!help.is_empty()).then(|| SharedString::from(help)),
-        )
+        (unavailable, note)
     }
 
     fn checked(self, setting: Setting) -> bool {
@@ -964,10 +1029,12 @@ impl Editor {
     }
 
     fn inline_choices(self, setting: Setting) -> bool {
-        self.shell.policy_untracked().is_tablet()
+        !self.shell.tv
             && matches!(
                 setting,
                 Setting::ThemeMode
+                    | Setting::NightTheme
+                    | Setting::DayTheme
                     | Setting::Density
                     | Setting::Visual(Visual::Colors)
                     | Setting::Source
@@ -1122,6 +1189,9 @@ impl Editor {
                 return;
             }
             Setting::FavoriteFolder => return self.open_folders(),
+            Setting::More(Detail::Navigation) if self.shell.family == UiFamily::Phone => {
+                return self.open_navigation();
+            }
             Setting::More(detail) => return self.select(Category::Detail(detail)),
             Setting::Order(group) => return self.open_order(group),
             Setting::Width(side) => return self.open_width(side),
@@ -1279,25 +1349,15 @@ impl Editor {
             return;
         }
 
-        let large = self.shell.family == UiFamily::LargeScreen;
         let focus = self.focus.get_untracked();
         if self.rail.key(key, focus == FocusArea::Back) {
             return;
         }
-        if large && self.large_key(key, focus) {
+        if self.large_key(key, focus) {
             return;
         }
         match (focus, key) {
             (FocusArea::Back, "ok") => self.back(close),
-            (FocusArea::Back, "down") => self.focus_item(Setting::Autoplay),
-            (FocusArea::Item(item), "up" | "down" | "pageUp" | "pageDown") => {
-                let items = Category::PHONE
-                    .into_iter()
-                    .flat_map(|cat| cat.items(Experience::Phone))
-                    .filter(|&item| self.visible(item))
-                    .collect::<Vec<_>>();
-                self.move_item(item, key, &items, FocusArea::Back);
-            }
             (FocusArea::Item(item), "left" | "right") => self.adjust(item, key == "right"),
             (FocusArea::Item(item), "ok" | "toggle") => self.activate(item),
             _ => {}
@@ -1480,7 +1540,14 @@ mod tests {
             for choice in 0..setting.field(&original).count() {
                 let edited = setting.apply(&original, choice);
                 assert_eq!(setting.field(&edited).selected(), choice);
-                assert_eq!(edited.clone().normalized(), edited);
+                if setting == Setting::Visual(Visual::Colors) && choice != 0 {
+                    assert_eq!(
+                        edited.normalized().appearance.source,
+                        mobile_client::preferences::appearance::Source::Preset
+                    );
+                } else {
+                    assert_eq!(edited.clone().normalized(), edited);
+                }
             }
         }
     }

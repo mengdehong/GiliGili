@@ -13,7 +13,7 @@ use crate::{
     kit::{
         controls::{icon_hint, inset_divider, switch_row},
         focus::{focus_border_width, focus_ring_only, reveal_focused, shows_focus},
-        sheet::{SheetConfig, SheetPresentation, adaptive_sheet, sheet_row},
+        sheet::{SheetConfig, SheetPresentation, adaptive_sheet, styled_row},
     },
     policy::UiContext,
     style::{BACK, icon, selection},
@@ -649,6 +649,7 @@ pub(crate) fn tools_menu(
     on_select: impl Fn(usize) + Copy + 'static,
 ) -> View {
     let title = title.into();
+    let compact = !ctx.get_untracked().is_tv();
     let show_quick = move || {
         ctx.get().is_touch()
             && SheetPresentation::from_context(ctx.get()) == SheetPresentation::BottomSheet
@@ -750,17 +751,23 @@ pub(crate) fn tools_menu(
 
             view()
                 .flex_col()
-                .gap(px(if anchor.is_some() {
+                .gap(px(if compact {
+                    0.
+                } else if anchor.is_some() {
                     4.
                 } else {
                     tokens::space::MD
                 }))
-                .children(groups.into_iter().map(move |group| {
+                .children(groups.into_iter().enumerate().map(move |(i, group)| {
                     let len = group.len();
                     view()
                         .w_full()
                         .flex_col()
-                        .when(anchor.is_none(), |v| {
+                        .when(compact && i > 0, |v| {
+                            v.border_t(move || px(1. / pixel_ratio().max(1.)))
+                                .border_color(tokens::hairline)
+                        })
+                        .when(!compact && anchor.is_none(), |v| {
                             v.rounded(px(tokens::radius::XL))
                                 .bg(move || tokens::SURFACE.rgba().opacity(0.85))
                                 .border_1()
@@ -771,16 +778,18 @@ pub(crate) fn tools_menu(
                             move |(pos, (index, entry))| {
                                 let has_next = pos + 1 < len;
                                 let row = match entry.kind {
-                                    ToolEntryKind::Action => sheet_row(
+                                    ToolEntryKind::Action => styled_row(
                                         ctx,
                                         entry.icon,
                                         entry.label,
-                                        None,
+                                        SharedString::default(),
                                         move || focused.get() == index,
                                         || false,
                                         false,
-                                        entry.enabled,
+                                        move || entry.enabled,
                                         move || on_select(index),
+                                        compact,
+                                        false,
                                     )
                                     .test_id(entry.id),
                                     ToolEntryKind::Toggle { active } => switch_row(
@@ -794,16 +803,18 @@ pub(crate) fn tools_menu(
                                         move || on_select(index),
                                     )
                                     .test_id(entry.id),
-                                    ToolEntryKind::Submenu { summary } => sheet_row(
+                                    ToolEntryKind::Submenu { summary } => styled_row(
                                         ctx,
                                         entry.icon,
                                         entry.label,
-                                        summary.map(SharedString::from),
+                                        summary.map(SharedString::from).unwrap_or_default(),
                                         move || focused.get() == index,
                                         || false,
                                         true,
-                                        entry.enabled,
+                                        move || entry.enabled,
                                         move || on_select(index),
+                                        compact,
+                                        false,
                                     )
                                     .test_id(entry.id),
                                     ToolEntryKind::Divider => view(),
@@ -812,8 +823,13 @@ pub(crate) fn tools_menu(
                                 view()
                                     .w_full()
                                     .flex_col()
-                                    .child(row.element_ref(&target))
-                                    .children(has_next.then(|| inset_divider(48.)))
+                                    .child(
+                                        row.when(compact, |v| {
+                                            v.h(px(36.)).min_h(|| px(36.)).px(px(6.)).gap(px(6.))
+                                        })
+                                        .element_ref(&target),
+                                    )
+                                    .children((has_next && !compact).then(|| inset_divider(48.)))
                             },
                         ))
                 }))
@@ -822,7 +838,9 @@ pub(crate) fn tools_menu(
     let body = scroll().flex_1().scrollbar(false).child(
         view()
             .flex_col()
-            .p(px(if anchor.is_some() {
+            .p(px(if compact {
+                if anchor.is_some() { 0. } else { 8. }
+            } else if anchor.is_some() {
                 4.
             } else {
                 tokens::space::MD
@@ -839,15 +857,21 @@ pub(crate) fn tools_menu(
             width: if ctx.get_untracked().is_tv() {
                 330.
             } else {
-                300.
+                276.
             },
             rows: entries.with_untracked(Vec::len) + 1,
         }
-        .view(ctx, body, |_| {}, on_dismiss)
+        .view_with_row_height(ctx, compact.then_some(36.), body, |_| {}, on_dismiss)
     } else {
         adaptive_sheet(
             ctx,
-            SheetConfig::new("player-more-tools", title).translucent(),
+            if compact {
+                SheetConfig::new("player-more-tools", title)
+                    .translucent()
+                    .without_header()
+            } else {
+                SheetConfig::new("player-more-tools", title).translucent()
+            },
             on_dismiss,
             body,
         )

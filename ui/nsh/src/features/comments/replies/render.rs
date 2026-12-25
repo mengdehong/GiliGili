@@ -554,15 +554,38 @@ impl Discussion {
         target: ElementRef,
         render: impl Fn(Arc<Comment>, usize, bool) -> View + Copy + 'static,
     ) -> List {
+        self.prefixed_list(target, 0, |_| view(), render)
+    }
+
+    pub(in crate::features::comments) fn prefixed_list(
+        self,
+        target: ElementRef,
+        count: usize,
+        prefix: impl Fn(usize) -> View + Copy + 'static,
+        render: impl Fn(Arc<Comment>, usize, bool) -> View + Copy + 'static,
+    ) -> List {
+        let start = move || {
+            if self.inline(target).is_some_and(|p| p.overlay) {
+                0
+            } else {
+                count
+            }
+        };
         list(
-            move || match self.inline(target) {
-                Some(p) if p.overlay => p.rows.with(Vec::len) + 3,
-                Some(p) => self.rows.with(Vec::len) + p.rows.with(Vec::len) + 2,
-                None => self.rows.with(Vec::len),
+            move || {
+                start()
+                    + match self.inline(target) {
+                        Some(p) if p.overlay => p.rows.with(Vec::len) + 3,
+                        Some(p) => self.rows.with(Vec::len) + p.rows.with(Vec::len) + 2,
+                        None => self.rows.with(Vec::len),
+                    }
             },
             move |at| {
                 view().w_full().child(dynamic(move || {
                     let index = at.index();
+                    let Some(index) = index.checked_sub(start()) else {
+                        return Some(untracked(|| prefix(index)));
+                    };
                     match self.cell(target, index) {
                         Cell::Comment(i) => {
                             let row = self.rows.with(|rows| rows.get(i).cloned())?;
@@ -579,12 +602,22 @@ impl Discussion {
                 }))
             },
         )
-        .key_at(move |index| match self.cell(target, index) {
-            Cell::Comment(i) => self.rows.with(|rows| rows.get(i).map(|r| (0, r.id))),
-            Cell::Root(p) => Some((0, p.root_id)),
-            Cell::Controls(p) => Some((1, p.root_id)),
-            Cell::Reply(_, _, item) => Some((2, item.id)),
-            Cell::Footer(p) => Some((3, p.root_id)),
+        .map(crate::kit::transition::changes(
+            self.shell.ui_ctx,
+            move || self.inline(target).is_some_and(|p| p.overlay),
+            |_, open| if *open { 10. } else { -8. },
+        ))
+        .key_at(move |index| {
+            let Some(index) = index.checked_sub(start()) else {
+                return Some((4, NonZeroU64::new(index as u64 + 1)?));
+            };
+            match self.cell(target, index) {
+                Cell::Comment(i) => self.rows.with(|rows| rows.get(i).map(|r| (0, r.id))),
+                Cell::Root(p) => Some((0, p.root_id)),
+                Cell::Controls(p) => Some((1, p.root_id)),
+                Cell::Reply(_, _, item) => Some((2, item.id)),
+                Cell::Footer(p) => Some((3, p.root_id)),
+            }
         })
         .on_viewable_items_change(move |visible: &ViewableItems| {
             if let Some(panel) = self.inline(target) {

@@ -29,7 +29,7 @@ fn release(ui: &mut Headless, cancel: bool) -> Result<(), &'static str> {
 }
 
 #[test]
-#[ignore = "loads guest recommendations and uses a private local library"]
+#[ignore = "loads guest recommendations and uses a private block list"]
 fn remote_and_touch_card_menu_without_playback() -> Result<(), &'static str> {
     let (_dir, mut ui) = guest()?;
     expect(&mut ui, "id:video-card-0")?;
@@ -54,14 +54,13 @@ fn remote_and_touch_card_menu_without_playback() -> Result<(), &'static str> {
     assert!(ui.screen().id("id:card-actions").is_err());
     assert!(ui.screen().id("id:detail").is_err());
     begin(&mut ui)?;
-    expect(&mut ui, "text:加入本机片单")?;
+    expect(&mut ui, "text:播放列表")?;
     release(&mut ui, false)?;
     assert!(ui.screen().id("id:card-actions").is_ok());
     assert!(ui.screen().id("id:detail").is_err());
-    key(&mut ui, "ok")?;
-    expect(&mut ui, "text:已加入本机片单")?;
+    key(&mut ui, "back")?;
     key(&mut ui, "menu")?;
-    expect(&mut ui, "text:从本机片单移除")?;
+    expect(&mut ui, "text:播放列表")?;
     ui.press("text:播放列表").map_err(|_| "queue")?;
     expect(&mut ui, "text:从这里连播")?;
     key(&mut ui, "back")?;
@@ -77,37 +76,24 @@ fn remote_and_touch_card_menu_without_playback() -> Result<(), &'static str> {
     assert!(selected(&ui).is_some_and(|v| v != previous));
     assert!(media_id(ui.screen()).is_none());
 
-    // A local hide should not make an intentionally saved upload inaccessible.
-    ui.press("id:rail-account").map_err(|_| "media")?;
-    ui.press("id:mine-history").map_err(|_| "library")?;
-    expect(&mut ui, "id:library-section-1")?;
-    ui.press("id:library-section-1").map_err(|_| "shelf")?;
-    expect(&mut ui, "id:video-card-0")?;
-    key(&mut ui, "menu")?;
-    expect(&mut ui, "text:从本机片单移除")?;
-    assert!(ui.screen().id("text:屏蔽这位 UP 主").is_err());
+    for id in [
+        "id:rail-settings",
+        "id:settings-content",
+        "id:settings-blacklist",
+        "id:settings-hidden",
+    ] {
+        expect(&mut ui, id)?;
+        ui.press(id).map_err(|_| id)?;
+    }
     for step in ["ok", "down", "ok"] {
         key(&mut ui, step)?;
     }
-    expect(&mut ui, "id:grid-empty")?;
+    expect(&mut ui, "text:名单为空")?;
     key(&mut ui, "back")?;
-    expect(&mut ui, "id:library-section-0")?;
-    key(&mut ui, "back")?;
-    expect(&mut ui, "id:media-library")?;
-    key(&mut ui, "back")?;
-    expect(&mut ui, "id:video-card-0")?;
-    for step in ["up", "menu", "pageDown", "pageDown", "ok"] {
-        key(&mut ui, step)?;
-    }
-    expect(&mut ui, "text:本机屏蔽名单 · 1 人")?;
-    for step in ["ok", "down", "ok"] {
-        key(&mut ui, step)?;
-    }
-    expect(&mut ui, "text:本机屏蔽名单 · 0 人")?;
     key(&mut ui, "back")?;
     key(&mut ui, "back")?;
     expect(&mut ui, "id:video-card-0")?;
-    assert!(selected(&ui).is_some_and(|v| v == previous));
+    assert!(selected(&ui).is_some());
     assert!(
         ui.screen()
             .accessibility_state("id:video-card-0")

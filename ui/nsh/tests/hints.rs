@@ -90,8 +90,7 @@ fn apple_tv_home_chrome_and_immediate_search_tab_switching() -> Result<(), Strin
 
     ui.press("id:rail-account")?;
     ui.press("id:mine-history")?;
-    ui.wait_for("id:library-section-1")?;
-    ui.press("id:library-section-1")?;
+    ui.wait_for("id:library-section-0")?;
     ui.wait_for("id:grid-empty")?;
     ui.send_host_event("giligili.key", json!("search"))?;
     ui.wait_for("id:search-input")?;
@@ -102,7 +101,7 @@ fn apple_tv_home_chrome_and_immediate_search_tab_switching() -> Result<(), Strin
     ui.wait_for("text:没有符合条件的条目")?;
     assert!(ui.screen().id("id:search-box").is_err());
     ui.send_host_event("giligili.key", json!("back"))?;
-    ui.wait_for("text:在视频卡片的更多菜单或详情页加入本机片单")?;
+    ui.wait_for("text:还没有观看记录")?;
 
     // Open Settings on Apple TV: 2-pane categorized Settings with Siri Remote-accurate copy.
     ui.press("id:rail-settings")?;

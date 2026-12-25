@@ -106,10 +106,10 @@ pub fn search_surface(
         };
         px(wanted.min(available.max(size * 2. + 32.)))
     };
-    let panel = view()
-        .absolute()
-        .inset_0()
-        .bg(rgb(tokens::player::SCRIM).opacity(if large { 0.22 } else { 0.66 }));
+    let panel = ui_nsh_widgets::sheet::modal_backdrop(
+        rgb(tokens::player::SCRIM).opacity(if large { 0.22 } else { 0.66 }),
+        dismiss,
+    );
     let panel = if large {
         panel.items_end()
     } else {
@@ -119,7 +119,6 @@ pub fn search_surface(
         .pt(move || px(ctx.get().overscan_padding().top + gap()))
         .pl(move || px(ctx.get().overscan_padding().left + tokens::space::MD))
         .pr(move || px(ctx.get().overscan_padding().right + tokens::space::MD))
-        .child(view().absolute().inset_0().on_press(dismiss))
         .child(
             content
                 .w_full()

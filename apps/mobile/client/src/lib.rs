@@ -21,7 +21,6 @@ pub mod playlist;
 pub mod preferences;
 pub mod replies;
 pub mod rich;
-pub mod saved;
 pub mod search;
 pub mod series;
 pub mod snapshots;

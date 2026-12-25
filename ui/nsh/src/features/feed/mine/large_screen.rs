@@ -91,7 +91,7 @@ impl Browser {
     pub(in crate::features::feed) fn mine_primary(self, route: &Browse) -> Option<usize> {
         match route {
             Browse::Library(q, _) if q.favorites() => Some(1),
-            Browse::Library(..) | Browse::Saved(_) | Browse::History(_) => Some(0),
+            Browse::Library(..) | Browse::History(_) => Some(0),
             Browse::Creator(q)
                 if q.mine
                     || (!self.shell.policy_untracked().is_tablet()
@@ -162,11 +162,23 @@ impl Browser {
         view().flex_1().min_h_0().test_id("mine-page").child(
             scroll()
                 .test_id("media-library")
+                .when(ctx.get_untracked().is_tablet(), |v| {
+                    let pulling = signal(false);
+                    effect(move || {
+                        if state.pending.get() == 0 {
+                            pulling.set(false);
+                        }
+                    });
+                    v.refreshing(pulling).on_refresh(move || {
+                        pulling.set(true);
+                        self.refresh_mine();
+                    })
+                })
                 .element_ref(&state.scroll)
                 .flex_1()
-                .content_offset(point(px(0.), px(state.offsets.get()[6])))
+                .content_offset(point(px(0.), px(state.offsets.get()[5])))
                 .on_scroll(move |event: &ScrollEvent| {
-                    state.offsets.with(|all| all[6] = event.offset.y.0.max(0.))
+                    state.offsets.with(|all| all[5] = event.offset.y.0.max(0.))
                 })
                 .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
                 .child(
@@ -321,7 +333,6 @@ impl Browser {
             Rail::Later,
             state.reaction.get_untracked(),
             Rail::Downloads,
-            Rail::Saved,
         ] {
             let count = state.rows[rail as usize].with_untracked(|v| v.len());
             let mut heading = match rail {

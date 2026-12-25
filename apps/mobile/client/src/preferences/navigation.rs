@@ -68,7 +68,7 @@ impl Primary {
             Self::Anime => "番剧",
             Self::Film => "影视",
             Self::Search => "搜索",
-            Self::History => "历史和片单",
+            Self::History => "历史",
             Self::Live => "直播",
             Self::Social => "动态和话题",
             Self::Downloads => "离线下载",

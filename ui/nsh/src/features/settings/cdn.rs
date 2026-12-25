@@ -166,8 +166,7 @@ impl Editor {
                     .w_full()
                     .items_center()
                     .pt(px(tokens::space::MD))
-                    .child(grouped_surface(
-                        ctx,
+                    .child(settings_card(
                         view().w_full().test_id("cdn-report").children(
                             rows.into_iter().enumerate().map(move |(i, (name, value))| {
                                 let size =
@@ -196,7 +195,7 @@ impl Editor {
                                                     .text_size(size)
                                             })),
                                     )
-                                    .children((i + 1 < count).then(crate::kit::controls::divider))
+                                    .children((i + 1 < count).then(settings_divider))
                             }),
                         ),
                     )),

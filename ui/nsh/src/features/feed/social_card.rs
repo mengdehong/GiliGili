@@ -42,7 +42,7 @@ impl Browser {
                     .w_full()
                     .flex_col()
                     .px(px(tokens::space::LG))
-                    .py(px(tokens::space::MD))
+                    .py(px(15.))
                     .gap(px(tokens::space::SM))
                     .test_id(&format!("social-card-{index}"))
                     .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
@@ -50,11 +50,15 @@ impl Browser {
                     .label(card.title.clone())
                     .on_press(move || activate(Action::Read));
                 if let Some(post) = &card.post {
-                    match self.shell.family {
-                        crate::policy::UiFamily::Phone => {
-                            base.child(post_view(ctx, &index.to_string(), post, false, activate))
-                        }
-                        crate::policy::UiFamily::LargeScreen => {
+                    match ctx.get_untracked().is_tv() {
+                        false => base
+                            .on_long_press(move || {
+                                self.shell.note_touch_input();
+                                self.focus.set(Focus::Card(index));
+                                self.sheet.set(Some(Sheet::Post(index)));
+                            })
+                            .child(post_view(ctx, &index.to_string(), post, false, activate)),
+                        true => {
                             let grid = geometry.columns > 1;
                             base.when(grid, |v| {
                                 v.border_1()
@@ -146,10 +150,7 @@ fn post_view(
                         .min_w_0()
                         .flex_col()
                         .gap(px(2.))
-                        .child(
-                            label(name, if embedded { 14. } else { 15. }, tokens::INK)
-                                .font_weight(FontWeight::MEDIUM),
-                        )
+                        .child(label(name, 14., tokens::INK).font_weight(FontWeight::MEDIUM))
                         .children((!byline.is_empty()).then(|| label(byline, 12., tokens::MUTED))),
                 ),
         );
@@ -177,8 +178,62 @@ fn post_view(
         column = column.child(body(title, 2).font_weight(FontWeight::SEMIBOLD));
     }
     if !summary && !text.is_empty() && text != caption {
-        column = column
-            .child(body(text, if embedded { 4 } else { 6 }).test_id(&format!("social-body-{id}")));
+        let expanded = signal(false);
+        let prose = if post.spans.is_empty() {
+            body(text, 6)
+        } else {
+            body("", 6).children(post.spans.iter().map(|span| {
+                if let Some(url) = &span.emoji {
+                    return image(ImageSrc::from(url.clone()))
+                        .size(px(20.))
+                        .object_fit(ResizeMode::Contain)
+                        .label(span.text.clone())
+                        .into_element();
+                }
+                nsh_core::prelude::text(span.text.clone())
+                    .when(span.link.is_some(), |t| t.text_color(tokens::ACCENT))
+                    .when_some(
+                        span.link
+                            .as_ref()
+                            .and_then(|url| app_core::links::LinkTarget::parse(url.as_str()))
+                            .and_then(Target::from_link),
+                        |t, target| t.on_press(move || activate(Action::Open(target.clone()))),
+                    )
+                    .into_element()
+            }))
+        };
+        column = column.child(
+            prose
+                .number_of_lines(move || if expanded.get() { 768_u32 } else { 6 })
+                .test_id(&format!("social-body-{id}")),
+        );
+        let capacity = ((ctx.get_untracked().content_width().min(748.)
+            - if embedded { 64. } else { 36. })
+            / 15.)
+            .max(1.) as usize;
+        if text
+            .lines()
+            .map(|l| l.chars().count().max(1).div_ceil(capacity))
+            .sum::<usize>()
+            > 6
+        {
+            column = column.child(
+                view()
+                    .role(AccessibilityRole::Button)
+                    .on_press(move || expanded.update(|v| *v = !*v))
+                    .child(label(
+                        move || {
+                            if expanded.get() {
+                                "收起"
+                            } else {
+                                "展开全文"
+                            }
+                        },
+                        14.,
+                        tokens::ACCENT,
+                    )),
+            );
+        }
     }
     if !post.pictures.is_empty() {
         column = column.child(pictures(id, &post.pictures, activate));
@@ -199,7 +254,9 @@ fn post_view(
             view()
                 .test_id(&format!("social-original-{id}"))
                 .w_full()
-                .rounded(px(tokens::radius::SM))
+                .rounded(px(10.))
+                .border_l(px(2.))
+                .border_color(tokens::BORDER)
                 .bg(tokens::SURFACE)
                 .p(px(tokens::space::MD))
                 .role(AccessibilityRole::Button)
@@ -216,99 +273,44 @@ fn post_view(
     }
     if !embedded {
         let stats = post.stats;
-        let summary = [
-            (stats.forwards, "转发"),
-            (stats.comments, "评论"),
-            (stats.likes, "赞"),
-        ]
-        .into_iter()
-        .filter(|(count, _)| *count > 0)
-        .map(|(count, unit)| format!("{} {unit}", number(count)))
-        .collect::<Vec<_>>()
-        .join("      ");
-        if !summary.is_empty() {
-            column = column.child(label(summary, 12., tokens::MUTED));
-        }
+        column = column.child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(32.))
+                .pt(px(4.))
+                .children(
+                    [
+                        (SHARE, stats.forwards, "转发", false),
+                        (CHAT, stats.comments, "评论", false),
+                        (THUMB, stats.likes, "点赞", stats.liked),
+                    ]
+                    .into_iter()
+                    .map(|(glyph, count, title, active)| {
+                        let color = if active {
+                            tokens::ACCENT
+                        } else {
+                            tokens::MUTED
+                        };
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .label(format!("{title} {count}"))
+                            .child(icon(glyph, 16., move || color.rgba()))
+                            .child(label(number(count), 12., color).font_family("monospace"))
+                    }),
+                ),
+        );
     }
     column
 }
 
-fn preview_image(url: String) -> impl IntoElement {
-    let failed = signal(false);
-    view()
-        .absolute()
-        .inset_0()
-        .bg(tokens::RAISED)
-        .items_center()
-        .justify_center()
-        .child(
-            image(ImageSrc::from(url))
-                .size_full()
-                .object_fit(ResizeMode::Cover)
-                .on_error(move |_: &str| failed.set(true)),
-        )
-        .child(when(failed, || {
-            view()
-                .absolute()
-                .child(icon(MEDIA_IMAGE, 24., || tokens::MUTED.rgba()))
-        }))
-}
-
 fn pictures(id: &str, sources: &[Picture], activate: impl Fn(Action) + Copy + 'static) -> View {
-    let photos = Rc::new(sources.to_vec());
-    let columns = match photos.len() {
-        1 => 1,
-        2 | 4 => 2,
-        _ => 3,
-    };
-    let gap = px(4.);
-    let mut grid = view().w_full().max_w(px(520.)).flex_col().gap(gap);
-    for (row_index, chunk) in sources[..sources.len().min(9)].chunks(columns).enumerate() {
-        let mut row = view().w_full().flex_row().gap(gap);
-        for (col, picture) in chunk.iter().enumerate() {
-            let index = row_index * columns + col;
-            let photos = photos.clone();
-            let ratio = if columns == 1 {
-                picture
-                    .size
-                    .filter(|&(w, h)| w > 0 && h > 0)
-                    .map_or(1., |(w, h)| (w as f32 / h as f32).clamp(0.85, 1.78))
-            } else {
-                1.
-            };
-            let source = if columns > 1 {
-                mobile_client::rich::thumbnail(&picture.url, 320)
-            } else if (0.9..1.35).contains(&ratio) {
-                mobile_client::rich::thumbnail(&picture.url, 640)
-            } else {
-                catalog::cover_url(Some(&picture.url), 640, ratio < 1.)
-            };
-            row = row.child(
-                view()
-                    .test_id(&format!("social-picture-{id}-{index}"))
-                    .flex_1()
-                    .min_w_0()
-                    .aspect_ratio(ratio)
-                    .overflow_hidden()
-                    .rounded(px(tokens::radius::SM))
-                    .role(AccessibilityRole::Button)
-                    .label(format!("查看第 {} 张图片", index + 1))
-                    .on_press(move || activate(Action::Pictures((*photos).clone(), index)))
-                    .child(preview_image(source.unwrap_or_else(|| picture.url.clone())))
-                    .children((index == 8 && sources.len() > 9).then(|| {
-                        view()
-                            .absolute()
-                            .inset_0()
-                            .items_center()
-                            .justify_center()
-                            .bg(move || tokens::BG.rgba().opacity(0.56))
-                            .child(label(format!("+{}", sources.len() - 9), 18., tokens::INK))
-                    })),
-            );
-        }
-        grid = grid.child(row.children((chunk.len()..columns).map(|_| view().flex_1())));
-    }
-    grid
+    let photos = stored(sources.to_vec());
+    rich::post_grid(id, sources, 9, move |i| {
+        activate(Action::Pictures(photos.get(), i))
+    })
 }
 
 fn media_meta(media: &PostMedia) -> String {
@@ -352,6 +354,26 @@ fn attachment(
     summary: Option<&str>,
     activate: impl Fn(Action) + Copy + 'static,
 ) -> View {
+    if media.target.is_none() && !caption.is_empty() && caption != "查看内容" {
+        return view().flex_row().child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(5.))
+                .bg(tokens::RAISED)
+                .rounded_full()
+                .px(px(9.))
+                .py(px(3.))
+                .child(media.cover.as_ref().map(|url| {
+                    view()
+                        .size(px(18.))
+                        .rounded_full()
+                        .overflow_hidden()
+                        .child(rich::preview_image(url.clone(), false))
+                }))
+                .child(label(caption.to_owned(), 12., tokens::MUTED).flex_shrink(1.)),
+        );
+    }
     let target = media.target.clone();
     let live = matches!(target, Some(Target::Live(_)));
     let video = live || matches!(target, Some(Target::Online(_) | Target::Series(_)));
@@ -372,32 +394,50 @@ fn attachment(
         .test_id(&format!("social-media-{id}"))
         .w_full()
         .overflow_hidden()
-        .rounded(px(tokens::radius::MD))
-        .bg(tokens::RAISED)
+        .rounded(px(10.))
+        .bg(tokens::SURFACE)
         .role(AccessibilityRole::Button)
         .label(title.to_owned())
         .on_press(move || activate(target.clone().map_or(Action::Read, Action::Open)))
         .active(|s| s.opacity(0.78));
     if video {
         let meta = media_meta(media);
-        base.flex_col()
-            .children(cover.map(|url| media_cover(ctx, id, media, url, live).w_full()))
+        let horizontal =
+            ctx.get_untracked().is_tablet() && ctx.get_untracked().content_width() >= 560.;
+        base.when(horizontal, |v| v.flex_row().items_center().p(px(8.)))
+            .children(cover.map(|url| {
+                media_cover(ctx, id, media, url, live)
+                    .w_full()
+                    .when(horizontal, |v| v.w(px(228.)).flex_none())
+                    .rounded(px(8.))
+                    .child((!meta.is_empty()).then(|| {
+                        view()
+                            .absolute()
+                            .left(px(6.))
+                            .bottom(px(5.))
+                            .bg(rgb(0).opacity(0.65))
+                            .px(px(5.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .child(label(meta, 11., 0xffffff).font_family("monospace"))
+                    }))
+            }))
             .child(
                 view()
                     .flex_row()
                     .items_center()
                     .gap(px(tokens::space::SM))
                     .p(px(10.))
-                    .child(icon(if live { LIVE } else { PLAY }, 18., || {
-                        tokens::MUTED.rgba()
+                    .when(horizontal, |v| v.flex_1().min_w_0())
+                    .child((!horizontal).then(|| {
+                        icon(if live { LIVE } else { PLAY }, 18., || tokens::MUTED.rgba())
                     }))
                     .child(
                         view()
                             .flex_1()
                             .min_w_0()
                             .gap(px(3.))
-                            .child(body(title, 2).font_weight(FontWeight::MEDIUM))
-                            .children((!meta.is_empty()).then(|| label(meta, 12., tokens::MUTED))),
+                            .child(body(title, 2).font_weight(FontWeight::MEDIUM)),
                     ),
             )
     } else {
@@ -411,7 +451,7 @@ fn attachment(
                     .h(px(64.))
                     .rounded(px(tokens::radius::SM))
                     .overflow_hidden()
-                    .child(preview_image(url))
+                    .child(rich::preview_image(url, false))
             }))
             .child(
                 view()

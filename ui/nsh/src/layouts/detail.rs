@@ -86,19 +86,13 @@ impl Layout {
         frame
     }
 
-    pub(crate) fn tablet_upload(mut self, ctx: UiContext) -> Self {
+    pub(crate) fn tablet_upload(mut self) -> Self {
         if !self.two_pane {
             self.summary_h = 0.;
             self.player_h = Self::inline_height(self.w, self.h, media_core::playback::ASPECT_RATIO);
-        } else if ctx.sidebars.detail.is_none() {
-            let (_, max_sidebar) = ctx.detail_limits(self.w);
-            let min_width = self.w - ctx.detail_gap() - max_sidebar;
-            let preferred = (self.h - 204.).max(self.h * 0.5) * media_core::playback::ASPECT_RATIO;
-            self.player_w = self.player_w.min(preferred.max(min_width));
-            self.player_h = self
-                .player_h
-                .min(self.player_w / media_core::playback::ASPECT_RATIO);
-            self.summary_h = self.h - self.player_h;
+        } else {
+            self.player_h = self.h;
+            self.summary_h = 0.;
         }
         self
     }

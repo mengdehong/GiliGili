@@ -1,15 +1,12 @@
-//! Pin the selected upload for the life of its menu. Read local state once
-//! and do not start video, author or playlist requests until an action is picked.
 use super::*;
 use crate::picker::{Choice, Picker};
 use app_core::VideoCard;
-use mobile_client::{catalog::engagement, saved};
+use mobile_client::catalog::engagement;
 use std::num::NonZeroU64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Author,
-    Save,
     Hide,
     Queue,
     WithoutProgress,
@@ -30,8 +27,7 @@ struct Menu {
     source: Stored<Rc<Card>>,
     request: Task,
     options: Stored<Vec<Action>>,
-    state: Stored<Option<saved::State>>,
-    confirm: Stored<Option<(Action, usize)>>,
+    confirm: Stored<Option<usize>>,
     busy: Stored<bool>,
     later: Stored<Option<Action>>,
     epoch: u64,
@@ -82,7 +78,6 @@ pub(super) fn card_menu(b: Browser, source: Rc<Card>, card: VideoCard) -> View {
         card: stored(card),
         source: stored(source),
         options: stored(Vec::new()),
-        state: stored(None),
         confirm: stored(None),
         request: Task::new(),
         busy: stored(false),
@@ -114,13 +109,6 @@ impl Menu {
     }
 
     fn load(self, focus: usize) {
-        self.busy.replace(true);
-        let id = self.card.with(|card| card.bvid.clone());
-        self.picker.set(
-            "视频操作",
-            vec![Choice::new("正在读取本机片单…", "", false)],
-            None,
-        );
         let shell = self.browser.shell;
         let offer = shell.family == UiFamily::LargeScreen
             && shell.secure_storage
@@ -130,19 +118,21 @@ impl Menu {
                     Browse::Library(mobile_client::library::Query::WatchLater { .. }, _)
                 )
             });
+        if !offer {
+            return self.show(focus);
+        }
+        self.busy.replace(true);
+        self.picker.set(
+            "视频操作",
+            vec![Choice::new("正在读取账号…", "", false)],
+            None,
+        );
         shell.load(
             self.request,
             Priority::Interactive,
-            move |app| {
-                Ok((
-                    saved::state(&id).ok(),
-                    offer.then(|| engagement::interaction_account(app)),
-                ))
-            },
+            engagement::interaction_account,
             move |result| {
-                let (saved, later) = result.unwrap_or_default();
-                self.state.replace(saved);
-                self.later.replace(later.map(|user| match user {
+                self.later.replace(Some(match result {
                     Ok(uid) => Action::Later(uid),
                     Err(RequestError::SignIn(_)) => Action::Login,
                     Err(_) => Action::Retry,
@@ -155,15 +145,6 @@ impl Menu {
 
     fn show(self, focus: usize) {
         let mut rows = Vec::new();
-        let present = self.state.get().map(|s| s.present);
-        rows.push(match present {
-            Some(true) => (Action::Save, Choice::new("从本机片单移除", "", true)),
-            Some(false) => (Action::Save, Choice::new("加入本机片单", "", false)),
-            None => (
-                Action::Retry,
-                Choice::new("重试读取片单", "读取失败", false),
-            ),
-        });
         let card = self.card.get();
         if card.owner_id.is_some() {
             rows.push((
@@ -206,7 +187,7 @@ impl Menu {
     }
 
     fn back(self) {
-        if let Some((_, i)) = self.confirm.replace(None)
+        if let Some(i) = self.confirm.replace(None)
             && !self.busy.get()
         {
             self.show(i);
@@ -228,27 +209,20 @@ impl Menu {
             Action::Cancel => self.back(),
             Action::Retry => self.load(i),
             Action::Confirm => {
-                if let Some((action, _)) = self.confirm.replace(None) {
-                    self.commit(action);
+                if self.confirm.replace(None).is_some() {
+                    self.hide();
                 }
             }
-            Action::Save if self.state.get().is_some_and(|v| !v.present) => self.commit(action),
-            Action::Save | Action::Hide => {
-                let (title, caption, detail) = if action == Action::Hide {
-                    (
-                        format!("在本机屏蔽 {}？", card.owner),
-                        "屏蔽",
-                        "首页、搜索及相关视频",
-                    )
-                } else {
-                    ("从本机片单移除？".into(), "移除", "仅本机")
-                };
-                self.confirm.replace(Some((action, i)));
+            Action::Hide => {
+                self.confirm.replace(Some(i));
                 self.set(
-                    title,
+                    format!("在本机屏蔽 {}？", card.owner),
                     vec![
                         (Action::Cancel, Choice::new("取消", "", false)),
-                        (Action::Confirm, Choice::new(caption, detail, false)),
+                        (
+                            Action::Confirm,
+                            Choice::new("屏蔽", "首页、搜索及相关视频", false),
+                        ),
                     ],
                     0,
                 );
@@ -309,12 +283,12 @@ impl Menu {
             self.finish(result.map(|()| "已加入稍后再看"));
         });
     }
-    fn commit(self, action: Action) {
+    fn hide(self) {
         let b = self.browser;
         let card = self.card.get();
         self.busy.replace(true);
-        match (action, card.owner_id, self.state.get()) {
-            (Action::Hide, Some(uid), _) => {
+        match card.owner_id {
+            Some(uid) => {
                 b.shell
                     .set_hidden(self.owner, uid, Some(card.owner), move |result| {
                         let message = if b.shell.family == crate::UiFamily::LargeScreen {
@@ -323,12 +297,6 @@ impl Menu {
                             "已屏蔽，可在首页推荐与过滤中恢复"
                         };
                         self.finish(result.map(|()| message));
-                    });
-            }
-            (Action::Save, _, Some(state)) => {
-                b.shell
-                    .toggle_saved(self.owner, card, state, move |result| {
-                        self.finish(result.map(saved::State::message));
                     });
             }
             _ => self.finish(Err(RequestError::Unavailable("请重新选择".into()))),

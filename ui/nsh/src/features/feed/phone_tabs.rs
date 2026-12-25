@@ -23,19 +23,29 @@ impl Browser {
     pub(super) fn phone_tabs(self, social: bool) -> View {
         let row = view().flex_1().min_w_0().h_full().flex_row().items_center();
         if social {
-            row.children(
-                ["全部", "视频", "图文"]
-                    .into_iter()
-                    .enumerate()
-                    .map(move |(i, title)| {
-                        self.phone_tab(
-                            &format!("social-tab-{i}"),
-                            title,
-                            Focus::Filter(i),
-                            move || self.route.with(social::phone_index) == Some(i),
-                            move || social::activate(self, i),
-                        )
-                    }),
+            row.child(
+                scroll()
+                    .horizontal()
+                    .scrollbar(false)
+                    .flex_1()
+                    .h_full()
+                    .child(
+                        view().h_full().flex_row().children(
+                            ["全部", "投稿", "图文", "转发", "番剧"]
+                                .into_iter()
+                                .enumerate()
+                                .map(move |(i, title)| {
+                                    self.phone_tab(
+                                        &format!("social-tab-{i}"),
+                                        title,
+                                        Focus::Filter(i),
+                                        move || self.route.with(social::phone_index) == Some(i),
+                                        move || social::activate(self, i),
+                                    )
+                                    .min_w(px(52.))
+                                }),
+                        ),
+                    ),
             )
         } else {
             row.children(PHONE_TABS.into_iter().map(move |tab| {

@@ -10,6 +10,7 @@ use crate::{
 };
 use nsh_core::{element::ImageSrc, prelude::*};
 use ui_model::design;
+use ui_nsh_widgets::focus::navigation_button;
 
 fn navigation_surface(ctx: Memo<UiContext>, vertical: bool) -> View {
     let base = view().bg(tokens::CHROME);
@@ -77,34 +78,6 @@ fn navigation_grain() -> View {
                 })
                 .collect::<Vec<_>>()
         }))
-}
-
-pub(super) fn navigation_button(
-    base: View,
-    ctx: Memo<UiContext>,
-    focused: impl Fn() -> bool + Copy + 'static,
-    selected: impl Fn() -> bool + Copy + 'static,
-) -> View {
-    super::focus::focus_ring_only(base, ctx, focused, tokens::radius::SM)
-        .bg(move || {
-            if selected() {
-                tokens::SELECTION.rgba()
-            } else if shows_focus(ctx.get(), focused()) {
-                tokens::FOCUS_SURFACE.rgba()
-            } else {
-                tokens::transparent()
-            }
-        })
-        .hover(|s| {
-            s.bg(move || {
-                if selected() {
-                    tokens::SELECTION.rgba()
-                } else {
-                    tokens::HOVER.rgba()
-                }
-            })
-        })
-        .active(|s| s.bg(tokens::PRESSED))
 }
 
 #[derive(Clone, PartialEq)]
@@ -806,7 +779,7 @@ impl SectionBar {
                 RevealOptions::default()
                     .horizontal(ScrollAlignment::Nearest)
                     .vertical(ScrollAlignment::Nearest)
-                    .animated(false),
+                    .animated(ctx.get_untracked().is_tablet() && !reduce_motion()),
             )
         };
         effect(move || {

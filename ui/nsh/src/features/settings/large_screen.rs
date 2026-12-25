@@ -146,32 +146,34 @@ impl Editor {
             .flex_row()
             .w_full()
             .flex_none()
-            .border_b_1()
-            .border_b_color(tokens::hairline)
+            .pt(px(8.))
             .h(move || px(ctx.get().sheet_row_height()))
             .items_center()
             .gap(px(tokens::space::XS))
             .children(section.tabs().iter().map(move |&page| {
                 let cat = Category::from(page);
                 let title = page.label();
-                let width = title.chars().count() as f32;
                 let selected = move || self.category.get() == cat;
                 let focused = move || self.focused(FocusArea::Tab(cat));
-                crate::kit::tabs::fixed_tab(self.shell, title, selected, focused, move || {
-                    self.select(cat)
-                })
-                .max_w(move || {
-                    px(if ctx.get().is_tv() {
-                        28. * width + 28.
-                    } else {
-                        18. * width + 16.
-                    })
-                })
+                kit::controls::button(
+                    ctx,
+                    None,
+                    title,
+                    kit::controls::ButtonVariant::Subtle,
+                    focused,
+                    selected,
+                    || true,
+                    move || {
+                        self.shell.note_touch_input();
+                        self.select(cat)
+                    },
+                )
+                .h(move || px(if ctx.get().is_tv() { 44. } else { 30. }))
                 .test_id(tab_id(page))
             }))
     }
 
-    pub(super) fn large_screen(self) -> View {
+    pub(super) fn settings_body(self) -> View {
         let ctx = self.shell.ui_ctx;
         let tabs = computed(move || {
             let category = self.category.get();
@@ -180,6 +182,15 @@ impl Editor {
                 .then_some(section)
         });
         view()
+            .map(crate::kit::transition::changes(
+                ctx,
+                move || self.category.get(),
+                |old, new| match (old, new) {
+                    (_, Category::Detail(_)) => 12.,
+                    (Category::Detail(_), _) => -10.,
+                    _ => 0.,
+                },
+            ))
             .flex_1()
             .min_h_0()
             .items_center()
@@ -191,12 +202,10 @@ impl Editor {
                     .w_full()
                     .flex_1()
                     .min_h_0()
-                    .max_w(px(
-                        tokens::space::SETTINGS_MAX_WIDTH + 2. * tokens::space::XXL
-                    ))
+                    .max_w(px(SETTINGS_WIDTH + 2. * tokens::space::XXL))
                     .px(move || {
                         px(if self.rail.content_width(ctx.get()) < 540. {
-                            tokens::space::SM
+                            12.
                         } else {
                             tokens::space::XXL
                         })
@@ -221,9 +230,9 @@ impl Editor {
                                 self.shell.note_touch_input()
                             })
                             .child(
-                                view().w_full().pb(px(tokens::space::XXL)).child(dynamic(
-                                    move || self.settings_group(self.category.get()),
-                                )),
+                                view().w_full().pb(px(40.)).child(dynamic(move || {
+                                    self.settings_group(self.category.get())
+                                })),
                             ),
                     ),
             )
@@ -252,6 +261,11 @@ impl Editor {
             }
         }
         match (focus, key) {
+            (FocusArea::Item(Setting::Visual(Visual::Wallpaper)), "right")
+                if self.visuals.get_untracked().wallpaper().is_some() =>
+            {
+                self.effects.set(!self.effects.get_untracked())
+            }
             (FocusArea::Parent, "ok" | "left") => {
                 if let Category::Detail(page) = self.category.get_untracked() {
                     self.leave_detail(page)

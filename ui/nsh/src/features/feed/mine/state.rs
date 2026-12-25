@@ -46,10 +46,11 @@ pub(in crate::features::feed) struct State {
     pub(super) user: Signal<User>,
     pub(super) scroll: ElementRef,
     pub(super) refresh: Signal<u32>,
+    pub(super) pending: Signal<u8>,
     pub(super) reaction: Signal<Rail>,
-    pub(super) offsets: Stored<[f32; 7]>,
-    pub(super) rows: [Signal<Rc<Vec<Card>>>; 6],
-    pub(super) failed: [Signal<bool>; 6],
+    pub(super) offsets: Stored<[f32; 6]>,
+    pub(super) rows: [Signal<Rc<Vec<Card>>>; 5],
+    pub(super) failed: [Signal<bool>; 5],
     epoch: Stored<u64>,
     queue: Task,
 }
@@ -60,8 +61,9 @@ impl State {
             user: signal(User::default()),
             scroll: element_ref(),
             refresh: signal(0),
+            pending: signal(0),
             reaction: signal(Rail::Coins),
-            offsets: stored([0.; 7]),
+            offsets: stored([0.; 6]),
             rows: std::array::from_fn(|_| signal_with(Rc::default(), SignalEquals::Never)),
             failed: std::array::from_fn(|_| signal(false)),
             epoch: stored(0),
@@ -71,7 +73,7 @@ impl State {
     fn reset(self, epoch: u64) {
         if self.epoch.replace(epoch) != epoch {
             self.user.set(User::default());
-            self.offsets.replace([0.; 7]);
+            self.offsets.replace([0.; 6]);
             self.reaction.set(Rail::Coins);
             for rows in self.rows {
                 rows.set(Rc::default());
@@ -232,7 +234,7 @@ impl State {
         if shell.family == UiFamily::Phone {
             self.observe_account(shell);
         }
-        let tasks: [Task; 3] = std::array::from_fn(|_| Task::new());
+        let tasks: [Task; 2] = std::array::from_fn(|_| Task::new());
         effect(move || {
             self.refresh.get();
             let epoch = shell.identity_epoch.get();
@@ -240,34 +242,26 @@ impl State {
                 task.cancel();
             }
             self.queue.cancel();
+            self.pending.set(0);
             if b.covered() || lifecycle() == Lifecycle::Background {
                 return;
             }
             let current = move || shell.identity_epoch.get_untracked() == epoch;
             let client = shell.client.get();
-            let [history, saved, offline] = tasks;
-            let local = client.clone();
+            let [history, offline] = tasks;
+            let downloads = shell.offline.then(|| client.downloads()).flatten();
+            self.pending.set(1 + u8::from(downloads.is_some()));
+            let done = move || self.pending.update(|n| *n = n.saturating_sub(1));
             history.start(async move {
-                let result = local
+                let result = client
                     .write(|app| catalog::history(app, "", None).map(|(_, p)| p.items))
                     .await;
                 if current() {
                     self.update(b, Rail::History, result);
+                    done();
                 }
             });
-            saved.start(async move {
-                let result = client
-                    .write(|app| {
-                        catalog::browse(app, &library::section(1), None).map(|v| v.page.items)
-                    })
-                    .await;
-                if current() {
-                    self.update(b, Rail::Saved, result);
-                }
-            });
-            if shell.offline
-                && let Some(downloads) = shell.client.get().downloads()
-            {
+            if let Some(downloads) = downloads {
                 shell.load(
                     offline,
                     Priority::Interactive,
@@ -284,6 +278,7 @@ impl State {
                     move |result| {
                         if current() {
                             self.update(b, Rail::Downloads, result);
+                            done();
                         }
                     },
                 );
@@ -311,7 +306,7 @@ impl State {
                 later,
                 Priority::Interactive,
                 move |app| {
-                    let loaded = catalog::browse(app, &library::section(2), None)?;
+                    let loaded = catalog::browse(app, &library::section(1), None)?;
                     if loaded.identity != Some(Identity::Saved(mid)) {
                         return Err(RequestError::Unavailable("主账号已变更".into()));
                     }

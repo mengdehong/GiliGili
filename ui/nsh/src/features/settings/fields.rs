@@ -371,21 +371,16 @@ impl Setting {
             }
             Self::Proxy => "用于应用接口请求，不改变系统图片加载或原生播放器的网络设置。",
             Self::CdnStart => "最多测试 4 条线路，每条读取不超过 256 KiB 的视频数据。",
-            Self::CacheUsage => "点击刷新用量，不含离线下载和系统图片缓存。",
+            Self::CacheUsage => "不含离线下载和系统图片缓存。",
             Self::ClearCache => "清理请求与页面缓存，保留下载和个人数据。",
-            Self::OfflineMedia => {
-                "统计已下载的音视频数据，包含未完成的任务。可在下载管理中清空离线进度。"
-            }
-            Self::LocalHistory => "查看或清空当前观看记录账号在本机的历史和续播位置。",
             Self::CopyInfo => "仅复制上方环境信息，不含账号、播放记录或网络地址。",
             Self::Export => {
                 "包含外观、导航、播放和屏蔽规则。文件为明文，不含账号、历史和网络配置。"
             }
-            Self::Import => "选择 GiliGili 移动端导出的 JSON 文件，确认后生效。",
+            Self::Import => "仅支持移动端导出的 JSON 文件。",
             Self::Reset => "保留账号、记录与同步偏好、收藏夹关联和离线下载。",
             Self::WebAddress => "填写完整目录地址。地址和凭据只用于本次操作，离开此页后清除。",
             Self::WebUpload => "上传明文设置和过滤规则，使用独立的移动端备份文件。",
-            Self::ManageAccounts => "可为观看记录、推荐与搜索、视频取流分别指定账号。",
             Self::Remember => {
                 "「本次不记」只在本次运行有效，「始终不记」在重启后仍生效。已有记录会保留。"
             }
@@ -1023,16 +1018,16 @@ pub(super) fn choices<T: Copy + PartialEq + 'static>(
 fn comment_setting(control: Control) -> (&'static str, &'static str) {
     match control {
         Control::Enabled => ("settings-danmaku", ""),
-        Control::Style => ("settings-dm-style", "同时调整字号、字重、描边和行距。"),
+        Control::Style => ("settings-dm-style", ""),
         Control::WindowSize => ("settings-dm-window-size", ""),
         Control::FullscreenSize => ("settings-dm-fullscreen-size", ""),
         Control::FontWeight => ("settings-dm-font-weight", ""),
         Control::Outline => ("settings-dm-outline", "以标准预设的描边为 100%。"),
         Control::LineHeight => ("settings-dm-line-height", ""),
         Control::Opacity => ("settings-dm-opacity", ""),
-        Control::Area => ("settings-dm-area", "从画面顶部起算，另留字幕区域。"),
+        Control::Area => ("settings-dm-area", ""),
         Control::Subjects => ("settings-dm-subjects", "下载在线遮罩会额外消耗流量。"),
-        Control::Duration => ("settings-dm-duration", "时长越长，滚动越慢。"),
+        Control::Duration => ("settings-dm-duration", ""),
         Control::FixedDuration => ("settings-dm-fixed-duration", ""),
         Control::FixedSpeed => ("settings-dm-speed", "长弹幕会停留更久。"),
         Control::Merge => (
@@ -1046,5 +1041,208 @@ fn comment_setting(control: Control) -> (&'static str, &'static str) {
         Control::Top => ("settings-dm-top", ""),
         Control::Bottom => ("settings-dm-bottom", ""),
         Control::Colored => ("settings-dm-colored", ""),
+    }
+}
+
+impl Setting {
+    pub(super) fn slider(self) -> bool {
+        matches!(
+            self,
+            Self::Visual(
+                Visual::Blur | Visual::Mask | Visual::ChromeOpacity | Visual::SurfaceOpacity
+            ) | Self::Comment(
+                Control::Opacity
+                    | Control::Area
+                    | Control::Duration
+                    | Control::FixedDuration
+                    | Control::WindowSize
+                    | Control::FullscreenSize
+                    | Control::Outline
+                    | Control::LineHeight
+            ) | Self::CaptionOpacity
+                | Self::CaptionScale
+                | Self::FullscreenScale
+                | Self::CaptionInset
+                | Self::CaptionSide
+        )
+    }
+}
+
+impl Editor {
+    pub(super) fn segments(
+        self,
+        setting: Setting,
+        labels: Vec<String>,
+        selected: Memo<usize>,
+        stacked: bool,
+    ) -> View {
+        let swatch = personal::has_swatch(setting);
+        let two_columns = stacked && swatch;
+        view()
+            .flex_row()
+            .items_center()
+            .flex_wrap()
+            .when(stacked, |v| v.w_full())
+            .when(!stacked, |v| v.max_w(px(430.)))
+            .rounded(px(10.))
+            .p(px(2.))
+            .bg(move || tokens::INK.rgba().opacity(0.04))
+            .children(labels.into_iter().enumerate().map(move |(i, label)| {
+                let active = move || selected.get() == i;
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .when(two_columns, |v| v.w(relative(0.5)))
+                    .px(px(if two_columns { 2. } else { 10. }))
+                    .min_h(px(30.))
+                    .gap(px(6.))
+                    .rounded(px(8.))
+                    .role(AccessibilityRole::Button)
+                    .label(label.clone())
+                    .accessibility_state(move || crate::style::selection(active()))
+                    .disabled(move || self.busy.get())
+                    .bg(move || {
+                        if active() {
+                            tokens::ACCENT.rgba().opacity(0.12)
+                        } else {
+                            tokens::transparent()
+                        }
+                    })
+                    .hover(|v| v.bg(tokens::HOVER))
+                    .active(|v| v.opacity(0.7))
+                    .children(swatch.then(|| self.swatch(setting, move || Some(i))))
+                    .child(
+                        text(label)
+                            .number_of_lines(1)
+                            .text_size(px(13.))
+                            .text_color(move || {
+                                if active() {
+                                    tokens::ACCENT.rgba()
+                                } else {
+                                    tokens::INK.rgba().opacity(0.78)
+                                }
+                            }),
+                    )
+                    .test_id(&format!("{}-option-{i}", setting.id()))
+                    .on_press(move || {
+                        self.shell.note_touch_input();
+                        self.focus_item(setting);
+                        if !active() {
+                            self.choose_option(setting, i);
+                        }
+                    })
+            }))
+    }
+
+    pub(super) fn range(self, setting: Setting, field: Field, stacked: bool) -> View {
+        use nsh_base::{SliderValue, slider};
+        let Field::Menu { labels, .. } = field else {
+            unreachable!()
+        };
+        let count = labels.len();
+        let preview = signal(None::<usize>);
+        let current = move || {
+            preview
+                .get()
+                .unwrap_or_else(|| self.shell.preferences.with(|p| setting.field(p).selected()))
+        };
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(12.))
+            .when(stacked, |v| v.w_full())
+            .when(!stacked, |v| v.w(px(322.)))
+            .child(
+                view().flex_1().child(
+                    slider()
+                        .min(0.)
+                        .max((count - 1) as f64)
+                        .step(1.)
+                        .disabled(move || self.busy.get())
+                        .accessibility_label(setting.title())
+                        .value(move || SliderValue::Single(current() as f64))
+                        .track_style(|s| s.w_full().h(px(34.)).justify_center())
+                        .indicator_style(|s| {
+                            s.h(px(3.))
+                                .rounded_full()
+                                .bg(move || tokens::ACCENT.rgba().opacity(0.2))
+                        })
+                        .range_style(|s| s.h_full().rounded_full().bg(tokens::ACCENT))
+                        .thumb_style(|s| s.size(px(14.)).rounded_full().bg(tokens::ACCENT))
+                        .on_change(move |v: &SliderValue| preview.set(Some(v.end() as usize)))
+                        .on_change_end(move |v: &SliderValue| {
+                            preview.set(None);
+                            self.focus_item(setting);
+                            if current() != v.end() as usize {
+                                self.choose_option(setting, v.end() as usize);
+                            }
+                        }),
+                ),
+            )
+            .child(
+                text(move || {
+                    preview
+                        .get()
+                        .and_then(|i| labels.get(i).cloned())
+                        .unwrap_or_else(|| self.shell.preferences.with(|p| setting.value(p)))
+                })
+                .w(px(64.))
+                .text_size(px(13.))
+                .text_color(tokens::INK),
+            )
+    }
+
+    pub(super) fn font_stepper(self, count: usize) -> View {
+        let item = Setting::FontSize;
+        let index = move || self.shell.preferences.with(|p| item.field(p).selected());
+        let step = move |label: &'static str, name: &'static str, delta: i32| {
+            let target = move || {
+                if delta == 0 {
+                    0
+                } else if index() == 0 {
+                    1 + FONT_SCALES
+                        .partition_point(|v| *v < 100)
+                        .saturating_add_signed(delta as isize)
+                        .min(FONT_SCALES.len() - 1)
+                } else {
+                    (index() as i32 + delta).clamp(0, count as i32 - 1) as usize
+                }
+            };
+            kit::controls::button(
+                self.shell.ui_ctx,
+                None,
+                label,
+                kit::controls::ButtonVariant::Ghost,
+                || false,
+                || false,
+                move || !self.busy.get() && target() != index(),
+                move || self.choose_option(item, target()),
+            )
+            .label(name)
+            .test_id(&format!("settings-scale-{delta}"))
+            .h(px(32.))
+        };
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .child(step("↻", "跟随系统", 0))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .rounded(px(9.))
+                    .bg(move || tokens::INK.rgba().opacity(0.045))
+                    .child(step("−", "缩小文字", -1))
+                    .child(
+                        view().min_w(px(68.)).items_center().child(
+                            text(move || self.shell.preferences.with(|p| item.value(p)))
+                                .text_size(px(13.))
+                                .text_color(tokens::INK),
+                        ),
+                    )
+                    .child(step("+", "放大文字", 1)),
+            )
     }
 }

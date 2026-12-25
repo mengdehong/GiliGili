@@ -1423,12 +1423,15 @@ impl Player {
             MoreToolAction::Lock => self.set_locked(true),
             MoreToolAction::ExitFullscreen => self.set_full(false),
         }
-        if self.shell.family == UiFamily::LargeScreen && self.menu.get_untracked().is_some() {
+        if self.menu.get_untracked().is_some() {
             self.more_parent.replace(Some(action));
         }
     }
 
     pub fn key(self, key: &str) -> bool {
+        if self.triggers.settings.get_untracked() {
+            return true;
+        }
         if self.lock.intercept(key, || self.set_locked(false)) || self.story_key(key) {
             return true;
         }
@@ -1456,7 +1459,10 @@ impl Player {
         }
         if let Some(menu) = self.menu.get_untracked() {
             self.triggers.pin();
-            if menu == Menu::Speed && !self.shell.tv && self.popover_tool(menu).is_some() {
+            if menu == Menu::Speed
+                && !self.shell.tv
+                && (self.popover_tool(menu).is_some() || self.full.get_untracked())
+            {
                 let index = self.item.get_untracked();
                 match key {
                     "left" | "up" | "shiftTab" => self.item.set(index.saturating_sub(1)),
@@ -1469,7 +1475,7 @@ impl Player {
                 }
                 return true;
             }
-            if menu == Menu::Sound && self.popover_tool(menu).is_some() {
+            if menu == Menu::Sound && (!self.shell.tv || self.popover_tool(menu).is_some()) {
                 self.volume_key(key);
                 return true;
             }
@@ -1736,7 +1742,8 @@ impl Player {
     }
 
     pub fn selecting(self) -> bool {
-        self.locator_open.get()
+        self.triggers.settings.get_untracked()
+            || self.locator_open.get()
             || self.sleep_menu.active()
             || self.statistics.visible.get_untracked()
             || self.more_open.get_untracked()
@@ -1766,7 +1773,13 @@ impl Player {
             Menu::Speed => self.rates.with(|rates| {
                 rates
                     .iter()
-                    .map(|&s| format!("{}×", f64::from(s) / 100.))
+                    .map(|&s| {
+                        if !self.shell.tv && s % 10 == 0 {
+                            format!("{:.1}×", f64::from(s) / 100.)
+                        } else {
+                            format!("{}×", f64::from(s) / 100.)
+                        }
+                    })
                     .collect()
             }),
             Menu::Fit => self.picture_labels(),
@@ -1815,7 +1828,7 @@ impl Player {
             selected
         };
         let popover = self.popover_tool(menu);
-        let first = if menu == Menu::Sound && popover.is_some() {
+        let first = if menu == Menu::Sound && (popover.is_some() || !self.shell.tv) {
             self.volume_row()
         } else {
             first
@@ -1848,7 +1861,9 @@ impl Player {
         if self.menu.get_untracked() != Some(menu) {
             return;
         }
-        if menu == Menu::Speed && self.popover_tool(menu).is_some() {
+        if menu == Menu::Speed
+            && (self.popover_tool(menu).is_some() || (!self.shell.tv && self.full.get_untracked()))
+        {
             if let Some(rate) = self.rates.with(|rates| rates.get(index).copied()) {
                 self.item.set(index);
                 self.apply_rate(rate);

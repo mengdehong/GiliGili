@@ -29,6 +29,7 @@ pub struct PostPreview {
     pub action: Option<String>,
     pub title: String,
     pub text: String,
+    pub spans: Vec<app_core::article::ArticleSpan>,
     pub pictures: Vec<article::Image>,
     pub media: Option<PostMedia>,
     pub original: Option<Box<PostPreview>>,

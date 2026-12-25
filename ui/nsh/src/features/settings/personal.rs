@@ -155,6 +155,13 @@ impl Visual {
         }
     }
 
+    pub(super) fn effect(self) -> bool {
+        matches!(
+            self,
+            Self::Blur | Self::Mask | Self::SurfaceOpacity | Self::ChromeOpacity
+        )
+    }
+
     pub(super) fn available(self, local: mobile_client::preferences::appearance::Local) -> bool {
         match self {
             Self::ClearWallpaper

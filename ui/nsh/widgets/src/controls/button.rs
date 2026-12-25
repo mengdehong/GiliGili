@@ -11,7 +11,7 @@ pub enum ButtonVariant {
 
 fn action(
     node: View,
-    ctx: Memo<UiContext>,
+    ctx: Memo<impl ControlContext>,
     focused: impl Fn() -> bool + Copy + 'static,
     active: impl Fn() -> bool + Copy + 'static,
     enabled: impl Fn() -> bool + Copy + 'static,
@@ -35,25 +35,24 @@ fn action(
         })
 }
 
-const CHECK_ICON: f32 = 14.;
 const CHECK_PADDING: f32 = tokens::space::SM;
 
-pub(crate) fn checks_fit<'a>(
-    ctx: UiContext,
+pub fn checks_fit<'a>(
+    ctx: impl ControlContext,
     names: impl Iterator<Item = &'a str>,
     available: f32,
 ) -> bool {
-    let size = TypeScale::for_distance(ctx.distance).label * font_scale();
+    let size = ctx.controls().typography.label * font_scale();
     let font = format!("500 {size}px sans-serif");
-    let extra = 2. * (CHECK_PADDING + focus_border_width(ctx)) + CHECK_ICON + tokens::space::XS;
+    let extra = 2. * (CHECK_PADDING + focus_border_width(ctx));
     let width = names.fold(0., |total, name| {
         total + (measure_text(&font, name).0.ceil() + extra).max(48.) + tokens::space::XS
     });
     width <= available
 }
 
-pub(crate) fn check_button(
-    ctx: Memo<UiContext>,
+pub fn check_button(
+    ctx: Memo<impl ControlContext>,
     caption: &'static str,
     focused: impl Fn() -> bool + Copy + 'static,
     checked: impl Fn() -> bool + Copy + 'static,
@@ -73,26 +72,26 @@ pub(crate) fn check_button(
             switch_state(checked(), shows_focus(ctx.get(), focused()), enabled())
         })
         .min_w(px(48.))
-        .min_h(px(36.))
+        .h(px(30.))
         .px(px(CHECK_PADDING))
-        .gap(px(tokens::space::XS))
-        .child(
-            view()
-                .opacity(move || if checked() { 1. } else { 0_f32 })
-                .child(icon(crate::style::DONE, CHECK_ICON, ink)),
-        )
         .child(
             text(caption)
-                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
+                .text_size(move || px(ctx.get().controls().typography.label))
                 .font_weight(FontWeight::MEDIUM)
                 .number_of_lines(1)
                 .text_color(ink),
         );
-    focus_chrome(base, ctx, focused, checked, tokens::radius::SM)
+    focus_chrome(base, ctx, focused, checked, 15.).bg(move || {
+        if checked() {
+            tokens::ACCENT.rgba().opacity(0.12)
+        } else {
+            tokens::INK.rgba().opacity(0.05)
+        }
+    })
 }
 
 pub fn icon_button(
-    ctx: Memo<UiContext>,
+    ctx: Memo<impl ControlContext>,
     glyph: &'static str,
     name: &'static str,
     focused: impl Fn() -> bool + Copy + 'static,
@@ -103,7 +102,7 @@ pub fn icon_button(
 }
 
 pub fn sized_icon_button(
-    ctx: Memo<UiContext>,
+    ctx: Memo<impl ControlContext>,
     glyph: &'static str,
     name: &'static str,
     size: f32,
@@ -124,8 +123,8 @@ pub fn sized_icon_button(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn render_icon_button(
-    ctx: Memo<UiContext>,
+pub fn render_icon_button(
+    ctx: Memo<impl ControlContext>,
     glyph: &'static str,
     name: &'static str,
     size: Option<f32>,
@@ -140,13 +139,13 @@ pub(crate) fn render_icon_button(
         ctx,
         move || enabled() && focused(),
         active,
-        tokens::radius::MD,
+        move || ctx.get().controls().radii.medium,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn icon_button_base(
-    ctx: Memo<UiContext>,
+pub fn icon_button_base(
+    ctx: Memo<impl ControlContext>,
     glyph: &'static str,
     name: &'static str,
     size: Option<f32>,
@@ -157,16 +156,11 @@ pub(crate) fn icon_button_base(
 ) -> View {
     let focused = move || enabled() && focused();
     action(view(), ctx, focused, active, enabled, press)
-        .size(move || {
-            px(size.unwrap_or_else(|| ControlScale::for_distance(ctx.get().distance).button))
-        })
+        .size(move || px(size.unwrap_or_else(|| ctx.get().controls().scale.button)))
         .label(name)
         .tooltip(icon_hint(name))
         .child(dynamic(move || {
-            let size = size.map_or_else(
-                || ControlScale::for_distance(ctx.get().distance).icon,
-                |value| value * 0.5,
-            );
+            let size = size.map_or_else(|| ctx.get().controls().scale.icon, |value| value * 0.5);
             icon(glyph, size, move || {
                 (if shows_focus(ctx.get(), focused()) || active() {
                     tokens::ACCENT
@@ -180,7 +174,7 @@ pub(crate) fn icon_button_base(
 
 #[allow(clippy::too_many_arguments)]
 pub fn button(
-    ctx: Memo<UiContext>,
+    ctx: Memo<impl ControlContext>,
     glyph: Option<&'static str>,
     caption: impl IntoReactive<SharedString>,
     variant: ButtonVariant,
@@ -207,9 +201,9 @@ pub fn button(
         .rgba()
     };
     let base = action(view(), ctx, focused, active, enabled, press)
-        .h(move || px(ControlScale::for_distance(ctx.get().distance).pill_height))
+        .h(move || px(ctx.get().controls().scale.pill_height))
         .px(move || {
-            px(if ctx.get().is_tv() {
+            px(if ctx.get().controls().layout == ControlLayout::Tv {
                 tokens::space::LG
             } else {
                 tokens::space::MD
@@ -218,31 +212,29 @@ pub fn button(
         .gap(px(tokens::space::SM))
         .label(move || label.get())
         .children(glyph.map(|source| {
-            dynamic(move || {
-                icon(
-                    source,
-                    ControlScale::for_distance(ctx.get().distance).icon * 0.82,
-                    ink,
-                )
-            })
+            dynamic(move || icon(source, ctx.get().controls().scale.icon * 0.82, ink))
         }))
         .child(
             text(caption)
-                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
+                .text_size(move || px(ctx.get().controls().typography.label))
                 .text_color(ink)
                 .font_weight(FontWeight::MEDIUM)
                 .number_of_lines(1),
         );
     if matches!(variant, ButtonVariant::Ghost | ButtonVariant::Subtle) {
-        return focus_chrome(base, ctx, focused, active, tokens::radius::MD);
+        return focus_chrome(base, ctx, focused, active, move || {
+            ctx.get().controls().radii.medium
+        });
     }
     let primary = variant == ButtonVariant::Primary;
     base.rounded(move || {
-        px(if !primary && ctx.get().family() == UiFamily::Phone {
-            tokens::radius::PILL
-        } else {
-            tokens::radius::SM
-        })
+        px(
+            if !primary && ctx.get().controls().layout == ControlLayout::Phone {
+                tokens::radius::PILL
+            } else {
+                ctx.get().controls().radii.small
+            },
+        )
     })
     .border(move || {
         px(if ring() {
@@ -286,7 +278,7 @@ pub fn button(
 }
 
 pub fn pill_button(
-    ctx: Memo<UiContext>,
+    ctx: Memo<impl ControlContext>,
     glyph: Option<&'static str>,
     caption: impl IntoReactive<SharedString>,
     focused: impl Fn() -> bool + Copy + 'static,
@@ -306,7 +298,7 @@ pub fn pill_button(
 }
 
 pub fn action_pill(
-    ctx: Memo<UiContext>,
+    ctx: Memo<impl ControlContext>,
     glyph: &'static str,
     caption: impl IntoReactive<SharedString>,
     active: impl Fn() -> bool + Copy + 'static,
@@ -325,7 +317,7 @@ pub fn action_pill(
     )
 }
 
-pub(crate) fn icon_hint(name: impl IntoReactive<SharedString>) -> View {
+pub fn icon_hint(name: impl IntoReactive<SharedString>) -> View {
     view()
         .bg(tokens::POPOVER)
         .px(px(tokens::space::SM))

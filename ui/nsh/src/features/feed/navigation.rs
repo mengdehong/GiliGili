@@ -286,7 +286,7 @@ pub(super) fn destination(route: &Browse, family: UiFamily) -> Primary {
         Browse::Creator(q) if q.mine => Primary::Mine,
         Browse::Home(_) | Browse::Channel(_) => Primary::Home,
         Browse::Search(_) | Browse::Creator(_) => Primary::Search,
-        Browse::History(_) | Browse::Library(..) | Browse::Saved(_) => Primary::History,
+        Browse::History(_) | Browse::Library(..) => Primary::History,
         Browse::Live(..) => Primary::Live,
         Browse::Social(_) => Primary::Social,
     }

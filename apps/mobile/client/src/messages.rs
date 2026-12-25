@@ -138,25 +138,35 @@ fn links(segments: &[SystemNoticeSegment]) -> Vec<Command> {
 #[derive(Clone)]
 pub enum Row {
     Notice(Box<Notification>),
-    Item {
-        avatar: Option<String>,
-        outgoing: bool,
-        title: String,
-        content: String,
-        cover: Option<String>,
-        runs: Vec<Run>,
-        timestamp: String,
-        unread: u64,
-        commands: Vec<Command>,
-        action: Option<Action>,
-    },
+    Item(Box<MessageItem>),
+}
+
+#[derive(Clone)]
+pub struct MessageItem {
+    pub avatar: Option<String>,
+    pub outgoing: bool,
+    pub title: String,
+    pub content: String,
+    pub cover: Option<String>,
+    pub runs: Vec<Run>,
+    pub timestamp: String,
+    pub unread: u64,
+    commands: Vec<Command>,
+    action: Option<Action>,
 }
 
 impl Row {
+    pub fn opens(&self, page: &Page) -> bool {
+        let Self::Item(item) = self else {
+            return false;
+        };
+        matches!(&item.action, Some(Action::Open(target)) if target == page)
+    }
+
     pub fn action(&self) -> Option<Action> {
         match self {
             Self::Notice(n) => n.target.clone().map(Action::Target),
-            Self::Item { action, .. } => action.clone(),
+            Self::Item(item) => item.action.clone(),
         }
     }
 
@@ -172,7 +182,7 @@ impl Row {
                 }
                 commands
             }
-            Self::Item { commands, .. } => commands.clone(),
+            Self::Item(item) => item.commands.clone(),
         }
     }
 
@@ -223,7 +233,7 @@ impl Row {
                 Action::Target(target),
             ),
         };
-        Self::Item {
+        Self::Item(Box::new(MessageItem {
             avatar,
             outgoing: false,
             cover: None,
@@ -234,7 +244,7 @@ impl Row {
             timestamp,
             commands,
             action: Some(action),
-        }
+        }))
     }
 
     fn message(
@@ -290,7 +300,7 @@ impl Row {
             }
             body => (body.preview(), None),
         };
-        Self::Item {
+        Self::Item(Box::new(MessageItem {
             avatar: None,
             cover,
             runs: inline_runs(&content, emotes),
@@ -301,7 +311,7 @@ impl Row {
             unread: 0,
             commands,
             action,
-        }
+        }))
     }
 }
 
@@ -545,7 +555,7 @@ mod tests {
     #[test]
     fn conversation_actions_respect_peer_type_and_current_settings() {
         let commands = |id| {
-            Row::entry(InboxEntry::Conversation(Conversation {
+            let row = Row::entry(InboxEntry::Conversation(Conversation {
                 id,
                 name: "测试".into(),
                 avatar: None,
@@ -554,8 +564,10 @@ mod tests {
                 pinned: true,
                 muted: false,
                 timestamp: 0,
-            }))
-            .commands()
+            }));
+            assert!(row.opens(&Page::Chat(id, "测试".into())));
+            assert!(!row.opens(&Page::Assistant));
+            row.commands()
         };
         let id = NonZeroU64::MIN;
         let direct = commands(ConversationId::Direct(id));
@@ -568,7 +580,7 @@ mod tests {
                 Command::Remove(_)
             ]
         ));
-        assert!(direct.last().unwrap().confirm());
+        assert!(direct.last().is_some_and(Command::confirm));
         assert!(matches!(
             &commands(ConversationId::Group(id))[..],
             [Command::Read(_), Command::Pin(_, false), Command::Remove(_)]
@@ -595,9 +607,10 @@ mod tests {
             &emotes,
             vec![],
         );
-        assert!(
-            matches!(row,Row::Item{runs,..} if matches!(runs.as_slice(),[Run::Emote{label,..},Run::Text(rest)] if label=="[微笑]" && rest=="[未知]"))
-        );
+        assert!(matches!(row, Row::Item(item) if matches!(
+            item.runs.as_slice(),
+            [Run::Emote { label, .. }, Run::Text(rest)] if label == "[微笑]" && rest == "[未知]"
+        )));
     }
 
     #[test]

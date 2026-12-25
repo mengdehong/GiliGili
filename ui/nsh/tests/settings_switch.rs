@@ -80,16 +80,21 @@ fn phone_settings_switch_commits_once_and_restores_saved_state() -> Result<(), S
     let prefs = Preferences::load().map_err(|_| "load recommendations")?;
     assert_eq!(prefs.feed.keep_on_refresh, before == Checked::False);
     key(&mut ui, "back")?;
+    ui.press("id:settings-viewing")?;
+    ui.press("id:settings-cat-2")?;
     let target = "id:settings-dm-colored";
     for _ in 0..40 {
         if ui
             .screen()
-            .accessibility_state(target)
+            .accessibility_state("id:settings-dm-scroll")
             .is_ok_and(|a| a.selected)
         {
             break;
         }
         key(&mut ui, "down")?;
+    }
+    for _ in 0..3 {
+        key(&mut ui, "right")?;
     }
     ui.wait_until(
         "keyboard reaches last switch",

@@ -168,8 +168,11 @@ pub struct Body {
 }
 
 pub enum Block {
+    Repost(Vec<Block>),
+    Tag(String),
     Paragraph(TextKind, Vec<Run>),
     Image(usize),
+    Album(std::ops::Range<usize>),
     Media {
         reference: usize,
         cover: Option<String>,
@@ -283,6 +286,10 @@ fn target(span: &mut ArticleSpan) -> Option<Target> {
 
 impl Body {
     fn prepare(blocks: Vec<ArticleBlock>) -> Result<Self, RequestError> {
+        Self::from_blocks(blocks, false)
+    }
+
+    fn from_blocks(blocks: Vec<ArticleBlock>, group_photos: bool) -> Result<Self, RequestError> {
         if blocks.len() > MAX_BLOCKS {
             return Err(unavailable());
         }
@@ -295,7 +302,14 @@ impl Body {
                 ArticleBlock::Image(image) => {
                     if let Some(url) = image_source(&image.still) {
                         bytes += url.len();
-                        doc.blocks.push(Block::Image(doc.images.len()));
+                        let i = doc.images.len();
+                        match doc.blocks.last_mut() {
+                            Some(last @ Block::Image(_)) if group_photos => {
+                                *last = Block::Album(i - 1..i + 1)
+                            }
+                            Some(Block::Album(range)) => range.end = i + 1,
+                            _ => doc.blocks.push(Block::Image(i)),
+                        }
                         doc.images.push(Image {
                             url,
                             size: image.size.filter(|(w, h)| *w > 0 && *h > 0),

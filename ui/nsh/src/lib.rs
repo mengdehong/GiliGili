@@ -137,7 +137,6 @@ struct Shell {
     creator_change: Signal<Option<library::CreatorChange>>,
     platform_blocks: Stored<std::collections::HashSet<std::num::NonZeroU64>>,
     block_load: Task,
-    saved: Signal<Option<(app_core::links::Bvid, mobile_client::saved::State)>>,
     preferences: Signal<mobile_client::preferences::Preferences>,
 }
 
@@ -511,10 +510,10 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                 let keys = signal(tv);
                 let base = policy::reactive_context(device_kind, keys, smallest_width_dp);
                 let preferences = signal(client.preferences());
-                theme::install(preferences);
                 if !tv {
                     theme::local::install(client.clone(), preferences);
                 }
+                theme::install(preferences);
                 let sidebars = sidebar::Sidebars::new();
                 let ui_ctx = computed(move || {
                     let mut ctx = base.get();
@@ -576,7 +575,6 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                     creator_change: signal_with(None, SignalEquals::Never),
                     platform_blocks: stored(Default::default()),
                     block_load: Task::new(),
-                    saved: signal_with(None, SignalEquals::Never),
                 };
                 let recording = computed(move || preferences.with(|p| p.remember()));
                 effect(move || {

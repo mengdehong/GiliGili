@@ -42,26 +42,40 @@ impl Discussion {
         press: impl Fn(usize) + Copy + 'static,
         login: impl Fn() + Copy + 'static,
     ) -> View {
+        self.with_content(panel, focused, press, login, (0, |_| view()), |list| list)
+    }
+
+    pub(in crate::features) fn with_content(
+        self,
+        panel: ElementRef,
+        focused: impl Fn(usize) -> bool + Copy + 'static,
+        press: impl Fn(usize) + Copy + 'static,
+        login: impl Fn() + Copy + 'static,
+        (count, prefix): (usize, impl Fn(usize) -> View + Copy + 'static),
+        attach: impl FnOnce(List) -> List,
+    ) -> View {
         self.phone.panel.replace(panel);
         view()
             .flex_1()
             .min_h_0()
             .child(self.status())
             .child(
-                self.discussion_list(panel, move |row, index, pinned| {
-                    self.flat_row(
-                        &row,
-                        None,
-                        pinned,
-                        move || {
-                            !self.in_replies()
-                                && kit::focus::shows_focus(self.shell.policy(), focused(index))
-                        },
-                        move || press(index),
-                        login,
-                    )
-                    .test_id(&format!("comment-{index}"))
-                })
+                attach(
+                    self.prefixed_list(panel, count, prefix, move |row, index, pinned| {
+                        self.flat_row(
+                            &row,
+                            None,
+                            pinned,
+                            move || {
+                                !self.in_replies()
+                                    && kit::focus::shows_focus(self.shell.policy(), focused(index))
+                            },
+                            move || press(index),
+                            login,
+                        )
+                        .test_id(&format!("comment-{index}"))
+                    }),
+                )
                 .element_ref(&panel)
                 .min_h_0()
                 .overflow_hidden()
