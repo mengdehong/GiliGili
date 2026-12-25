@@ -21,7 +21,7 @@ android {
     sourceSets.androidTest.java.srcDir System.getenv('GILIGILI_IMAGES') == 'bounded' ?
             'src/patchedAndroidTest/java' : 'src/upstreamAndroidTest/java'
     sourceSets.main {
-        assets.srcDir '../../../.mobile/build/mpv-assets'
+        assets.srcDir System.getenv('GILIGILI_MPV_ASSETS') ?: '../../../.mobile/build/mpv-assets'
         res.srcDirs = ['src/main/res', '../../../assets/brand/mobile']
         java.srcDir System.getenv('GILIGILI_NSH_JAVA') ?: '../../../.mobile/build/sources/nsh-runtime/crates/nsh-platform-android/java'
         jniLibs.srcDir System.getenv('GILIGILI_NATIVE_LIBS') ?: 'build/rust'

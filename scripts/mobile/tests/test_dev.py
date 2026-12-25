@@ -1,12 +1,12 @@
-"""Check emulator switches without creating an AVD or connecting to adb."""
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import tempfile
 import unittest
 
 
-class GiliGiliEmulator(unittest.TestCase):
+class MobileDev(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
@@ -42,6 +42,73 @@ class GiliGiliEmulator(unittest.TestCase):
         }.items():
             self.assertEqual(Path(env[key]), mobile / path)
         self.assertEqual({p.name for p in mobile.iterdir()}, {"toolchains", "runtime", "build", "tmp"})
+
+    def test_parallel_builds_wait_for_any_slot_and_reuse_it(self):
+        mobile = self.script.parents[2] / ".mobile"
+        cargo = mobile / "toolchains/sdk/emulator/cargo"
+        cargo.write_text('#!/bin/sh\necho "$CARGO_TARGET_DIR $CARGO_BUILD_JOBS"\nread -r code || exit 0\nexit "$code"\n')
+        cargo.chmod(0o700)
+
+        def start(task, *args):
+            process = subprocess.Popen(
+                [self.script, *(args or ("run", "cargo", "test"))],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                env={"PATH": "/usr/bin:/bin", "CODEX_THREAD_ID": task},
+            )
+            self.addCleanup(process.communicate, timeout=5)
+            return process
+
+        def target(process):
+            self.assertTrue(select.select([process.stdout], [], [], 5)[0])
+            directory, jobs = process.stdout.readline().split()
+            self.assertEqual(jobs, "6")
+            return Path(directory)
+
+        def queued(task):
+            process = start(task)
+            self.assertTrue(select.select([process.stderr], [], [], 5)[0])
+            self.assertIn("Waiting for a free build slot", process.stderr.readline())
+            return process
+
+        first = start("a")
+        self.assertEqual(target(first), mobile / "build/target")
+        second, third = start("b"), start("c")
+        targets = [mobile / "build/target", target(second), target(third)]
+        self.assertEqual(len(set(targets)), 3)
+        waiting = queued("d")
+        second.communicate("17\n", timeout=5)
+        self.assertEqual(second.returncode, 17)
+        self.assertEqual(target(waiting), targets[1])
+        waiting.communicate("0\n", timeout=5)
+        desktop = start("d", "desktop", "test")
+        self.assertEqual(target(desktop), mobile / "build/desktop-integration")
+        resumed = queued("d")
+        first.terminate()
+        first.communicate(timeout=5)
+        self.assertEqual(target(resumed), targets[1])
+        third.communicate("0\n", timeout=5)
+        self.assertEqual(target(start("e")), targets[0])
+
+    def test_install_prefers_own_apk_and_respects_explicit_path(self):
+        root = self.script.parents[2]
+        adb = root / ".mobile/toolchains/sdk/emulator/adb"
+        adb.write_text('#!/bin/sh\nif [ "$3" = install ]; then echo "$5"; fi\n')
+        name = "GiliGili-debug-x86_64.apk"
+        own = root / ".mobile/tmp/builds/a" / name
+        own.parent.mkdir(parents=True)
+        own.touch()
+
+        def installed(task, *args):
+            result = subprocess.run(
+                [self.script, "install", "emulator-5588", *args],
+                check=True, capture_output=True, text=True,
+                env={"PATH": "/usr/bin:/bin", "CODEX_THREAD_ID": task},
+            )
+            return Path(result.stdout.strip())
+
+        self.assertEqual(installed("a"), own)
+        self.assertEqual(installed("a", "custom.apk"), Path("custom.apk"))
+        self.assertEqual(installed("b"), root / "dist" / name)
 
     def options(self, **env):
         result = subprocess.run(

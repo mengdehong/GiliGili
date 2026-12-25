@@ -16,7 +16,7 @@ ACTIVITY=$PACKAGE/com.longbridge.nsh.MainActivity
 export MOBILE ROOT
 runtime_key=
 export RUSTUP_HOME="$MOBILE/toolchains/rustup" CARGO_HOME="$MOBILE/toolchains/cargo" CARGO_TARGET_DIR="$MOBILE/build/target"
-export RUSTUP_TOOLCHAIN=$RUST CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}" TMPDIR="$MOBILE/tmp"
+export RUSTUP_TOOLCHAIN=$RUST CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}" TMPDIR="$MOBILE/tmp"
 export ANDROID_HOME="$MOBILE/toolchains/sdk" ANDROID_USER_HOME="$MOBILE/runtime/android" GRADLE_USER_HOME="$MOBILE/build/gradle"
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK"
 export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd" ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
@@ -50,13 +50,71 @@ fail() {
     exit 1
 }
 
+build_dir="$MOBILE/build"
+task_id=${GILIGILI_BUILD_ID:-${CODEX_THREAD_ID:-}}
+task_dir=
+if [[ -n $task_id ]]; then
+    [[ $task_id =~ ^[a-zA-Z0-9_-]+$ ]] || fail "Invalid build ID"
+    task_dir="$MOBILE/tmp/builds/$task_id"
+fi
+
+acquire_slot() {
+    local group=$1 preferred=${2:-} waiting=false
+    local -a slots=(1 2 3)
+    case "$preferred" in
+        2) slots=(2 1 3);;
+        3) slots=(3 1 2);;
+    esac
+    while :; do
+        for slot in "${slots[@]}"; do
+            exec 7>"$MOBILE/build/$group-$slot.lock"
+            if flock -n -E 75 7; then
+                return
+            else
+                [[ $? == 75 ]] || fail "Cannot lock build slot $slot"
+            fi
+        done
+        if [[ $waiting == false ]]; then
+            printf 'Waiting for a free build slot\n' >&2
+            waiting=true
+        fi
+        sleep 0.2
+    done
+}
+
+select_cache() {
+    local group=$1 preferred='' slot
+    if [[ -n $task_dir && -f $task_dir/$group.slot ]]; then
+        read -r preferred < "$task_dir/$group.slot" || preferred=
+    fi
+    acquire_slot "$group" "$preferred"
+    build_dir="$MOBILE/build"
+    if (( slot != 1 )); then
+        build_dir="$build_dir/slot-$slot"
+        mkdir -p "$build_dir"
+    fi
+    if [[ -n $task_dir ]]; then
+        mkdir -p "$task_dir"
+        printf '%s\n' "$slot" > "$task_dir/$group.slot"
+    fi
+    export CARGO_TARGET_DIR="$build_dir/target"
+    printf 'Build slot %s/%s: %s\n' "$group" "$slot" "$build_dir" >&2
+}
+
+reserve_slot() {
+    local slot
+    acquire_slot slot
+    exec 6>&7 7>&-
+    if [[ $# -gt 0 ]]; then select_cache "$1"; fi
+}
+
 mobile_cargo() {
     stage_runtime
     (cd "$ROOT/apps/mobile" && cargo "$@")
 }
 
 desktop_cargo() {
-    CARGO_TARGET_DIR="$MOBILE/build/desktop-integration" CARGO_PROFILE_DEV_DEBUG=0 cargo "$@"
+    CARGO_TARGET_DIR="$build_dir/desktop-integration" CARGO_PROFILE_DEV_DEBUG=0 cargo "$@"
 }
 
 test_gpui_backend() {
@@ -86,7 +144,8 @@ test_gpui_backend() {
         ln -s "$ROOT/vendor/gpui_renderer_wgpu" "$staged/vendor/gpui_renderer_wgpu"
         mv "$staged" "$source"
     fi
-    export CARGO_TARGET_DIR="$MOBILE/build/nsh-desktop-test/target" CARGO_PROFILE_DEV_DEBUG=0
+    exec 9>&-
+    export CARGO_TARGET_DIR="$build_dir/nsh-desktop-test/target" CARGO_PROFILE_DEV_DEBUG=0
     local -a backend=(cargo test --locked --manifest-path "$source/crates/gpui/Cargo.toml"
         -p nsh-platform-gpui --no-default-features --features shot,svg,js,net --lib)
     if (( $# )); then
@@ -97,7 +156,7 @@ test_gpui_backend() {
     if [[ $(uname -s) == Linux ]]; then
         EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=true cargo test --locked -p ui-kit --test atlas_shutdown -- --ignored
     fi
-    export NSH_RENDER_OUTPUT_DIR="$MOBILE/build/nsh-desktop-test/render"
+    export NSH_RENDER_OUTPUT_DIR="$build_dir/nsh-desktop-test/render"
     mkdir -p "$NSH_RENDER_OUTPUT_DIR"
     local start="$NSH_RENDER_OUTPUT_DIR/start" sample
     touch "$start"
@@ -124,7 +183,7 @@ test_cards() (
     fi
     [[ ${GILIGILI_TEST_ACCOUNTS:-} == /* && -f $GILIGILI_TEST_ACCOUNTS ]] ||
         fail 'Set GILIGILI_TEST_ACCOUNTS to the absolute path of accounts.sqlite3'
-    local out="$MOBILE/build/nsh-desktop-test" compositor
+    local out="$build_dir/nsh-desktop-test" compositor
     local -a playback=(env CARGO_TARGET_DIR="$out/target" CARGO_PROFILE_DEV_DEBUG=0
         cargo test --locked -p giligili --features playback-test --test playback -- "--$mode" "$@")
     unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
@@ -185,7 +244,10 @@ stage_runtime() {
     while :; do
         flock -s 8
         [[ ! "$RUNTIME" -ef "$dest" ]] || return 0
-        flock -x 8
+        flock -x -w 0.2 -E 75 8 || {
+            [[ $? == 75 ]] || fail 'Cannot lock NSH runtime'
+            continue
+        }
         if [[ ! -d "$dest" ]]; then
             staged=$(mktemp -d "$MOBILE/tmp/nsh.XXXXXX")
             git -C "$NSH_DIR" archive "$NSH" | tar -xf - -C "$staged"
@@ -228,8 +290,12 @@ stage_java() {
     export GILIGILI_NSH_JAVA="$MOBILE/build/java/$key"
 }
 
-download() {
+download() (
     local url=$1 file=$2 digest=$3
+    if [[ ! -e $file ]]; then
+        exec 9>"$file.lock"
+        flock 9
+    fi
     if [[ ! -e "$file" ]]; then
         curl --fail --location --retry 5 --retry-all-errors --continue-at - "$url" -o "$file.part"
         printf '%s  %s\n' "$digest" "$file.part" | sha256sum --check -
@@ -237,7 +303,7 @@ download() {
     else
         printf '%s  %s\n' "$digest" "$file" | sha256sum --check -
     fi
-}
+)
 
 sdk_install() {
     [[ -d "$ANDROID_HOME/$1" ]] && return 0
@@ -303,6 +369,15 @@ apk_path() {
     printf '%s/dist/GiliGili-%s-%s.apk\n' "$ROOT" "$1" "$2"
 }
 
+publish_apk() (
+    local source=$1 output=$2 tmp
+    mkdir -p "${output%/*}"
+    tmp=$(mktemp "$output.XXXXXX")
+    trap 'rm -f -- "$tmp"' EXIT
+    cp --reflink=auto "$source" "$tmp"
+    mv -fT "$tmp" "$output"
+)
+
 build_mpv() {
     local abi=$1 triple=$2 variant=$3 digest
     shift 3
@@ -315,14 +390,14 @@ build_mpv() {
     local apk="$MOBILE/tmp/downloads/mpv-$version-$abi.apk"
     download "https://github.com/mpv-android/mpv-android/releases/download/$version/app-default-$abi-release.apk" "$apk" "$digest"
     unzip -oqj "$apk" "lib/$abi/*.so" -x "lib/$abi/libplayer.so" -d "$GILIGILI_NATIVE_LIBS/$abi"
-    mkdir -p "$MOBILE/build/mpv-assets"
-    unzip -p "$apk" assets/cacert.pem > "$MOBILE/build/mpv-assets/cacert.pem"
+    mkdir -p "$GILIGILI_MPV_ASSETS"
+    unzip -p "$apk" assets/cacert.pem > "$GILIGILI_MPV_ASSETS/cacert.pem"
     cargo build --manifest-path apps/mobile/mpv/Cargo.toml --locked --target "$triple" "$@"
     llvm-strip --strip-unneeded -o "$GILIGILI_NATIVE_LIBS/$abi/libgili_mpv.so" "$CARGO_TARGET_DIR/$triple/$variant/libgili_mpv.so"
 }
 
 build_apk() {
-    local variant=$1 arch=$2 abi triple output
+    local variant=$1 arch=$2 abi triple output apk
     local -a flags=() abis
     case "$variant" in
         debug) ;;
@@ -334,11 +409,8 @@ build_apk() {
         universal) abis=(arm64-v8a x86_64);;
         *) fail 'ABI must be arm64-v8a, x86_64 or universal';;
     esac
-    # Keep clean/assemble atomic across builds targeting different ABIs.
-    exec 9>"$MOBILE/build/build.lock"
-    flock 9
-    stage_java
-    export GILIGILI_NATIVE_LIBS="$MOBILE/build/native/$variant/$arch"
+    export GILIGILI_NATIVE_LIBS="$build_dir/native/$variant/$arch"
+    export GILIGILI_MPV_ASSETS="$build_dir/mpv-assets"
     for abi in "${abis[@]}"; do
         case "$abi" in
             arm64-v8a) triple=aarch64-linux-android;;
@@ -349,13 +421,26 @@ build_apk() {
         build_mpv "$abi" "$triple" "$variant" "${flags[@]}"
         llvm-strip --strip-unneeded -o "$GILIGILI_NATIVE_LIBS/$abi/libnsh.so" "$CARGO_TARGET_DIR/$triple/$variant/libgili_android.so"
     done
+    exec 9>"$MOBILE/build/build.lock"
+    flock 9
+    stage_java
     gradle --console=plain -p apps/android :app:clean ":app:assemble${variant^}"
+    apk="apps/android/app/build/outputs/apk/$variant/app-$variant.apk"
+    apksigner verify --verbose "$apk"
+    zipalign -c -P 16 4 "$apk"
     output=$(apk_path "$variant" "$arch")
-    mkdir -p "${output%/*}"
-    cp "apps/android/app/build/outputs/apk/$variant/app-$variant.apk" "$output"
-    apksigner verify --verbose "$output"
-    zipalign -c -P 16 4 "$output"
+    publish_apk "$apk" "$output"
+    if [[ -n $task_dir ]]; then
+        output="$task_dir/${output##*/}"
+        publish_apk "$apk" "$output"
+    fi
+    if [[ ${3:-} == instrument ]]; then
+        gradle --console=plain -p apps/android :app:assembleDebugAndroidTest
+        publish_apk "$apk" "$MOBILE/build/instrument.apk"
+        publish_apk apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$MOBILE/build/instrument-test.apk"
+    fi
     sha256sum "$output"
+    exec 9>&-
 }
 
 instrument() {
@@ -366,13 +451,14 @@ instrument() {
         avd=$(adb -s "$serial" emu avd name | sed -n '1{s/\r$//;p;}')
         [[ $avd =~ ^GiliGili(Tablet|TV|Phone)$ ]] || fail "Unexpected emulator $avd"
     done
+    exec 5>"$MOBILE/build/instrument.lock"
+    flock 5
     scripts/mobile/media-fixtures
-    build_apk debug x86_64
-    gradle --console=plain -p apps/android :app:assembleDebugAndroidTest
+    (reserve_slot mobile; build_apk debug x86_64 instrument)
     for serial in "$@"; do
         result="$MOBILE/tmp/logs/DeviceTest-$serial.txt"
-        adb -s "$serial" install -r "$(apk_path debug x86_64)"
-        adb -s "$serial" install -r -t apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+        adb -s "$serial" install -r "$MOBILE/build/instrument.apk"
+        adb -s "$serial" install -r -t "$MOBILE/build/instrument-test.apk"
         timeout 150 adb -s "$serial" shell am instrument -w -e imageTrace "${GILIGILI_IMAGE_TRACE:-false}" "$PACKAGE.test/$PACKAGE.DeviceTest" \
             | tr -d '\r' | tee "$result"
         if ! grep -qx 'INSTRUMENTATION_RESULT: failed=0' "$result" ||
@@ -413,10 +499,25 @@ avd() {
         -no-snapshot -no-boot-anim -no-metrics -camera-front none -camera-back none
 }
 
+reserve_cargo() {
+    local group=$1 arg
+    shift
+    case "${1:-}" in
+        fmt|metadata|tree|fetch|help|--version) return;;
+    esac
+    for arg in "$@"; do
+        case "$arg" in
+            --) break;;
+            --target-dir|--target-dir=*) reserve_slot; return;;
+        esac
+    done
+    reserve_slot "$group"
+}
+
 case "${1:-help}" in
     setup) setup;;
     host-setup) host_setup; mobile_cargo fetch --locked --target x86_64-unknown-linux-gnu;;
-    host-test) host_test;;
+    host-test) reserve_slot mobile; host_test;;
     perfetto)
         [[ $(uname -sm) == 'Linux x86_64' ]] || fail 'The trace processor targets Linux x86_64'
         download 'https://commondatastorage.googleapis.com/perfetto-luci-artifacts/v60.0/linux-amd64/trace_processor_shell' \
@@ -424,26 +525,33 @@ case "${1:-help}" in
         install -Dm700 "$MOBILE/tmp/downloads/trace_processor_shell" "$MOBILE/toolchains/tools/trace_processor_shell"
         "$MOBILE/toolchains/tools/trace_processor_shell" --version
         ;;
-    build) build_apk "${2:-debug}" "${3:-x86_64}";;
+    build) reserve_slot mobile; build_apk "${2:-debug}" "${3:-x86_64}";;
     instrument) shift; instrument "$@";;
     avd) avd "${2:-tablet}";;
     install)
         [[ -n "${2:-}" ]] || fail 'Specify a serial, for example emulator-5588'
-        adb -s "$2" install -r "${3:-$(apk_path debug x86_64)}"
+        apk=$(apk_path debug x86_64)
+        if [[ -n $task_dir && -f $task_dir/${apk##*/} ]]; then
+            apk="$task_dir/${apk##*/}"
+        fi
+        adb -s "$2" install -r "${3:-$apk}"
         adb -s "$2" shell am start -W -n "$ACTIVITY"
         ;;
     test)
+        reserve_slot mobile
         host_test
         cargo clippy --manifest-path apps/mobile/mpv/Cargo.toml --target aarch64-linux-android --locked --no-deps -- -D warnings
         mobile_cargo clippy --locked -p giligili-android -p native-overlay --target aarch64-linux-android --no-deps -- -D warnings
+        select_cache desktop
         desktop_cargo test --locked -p app-core -p media-core -p adapter -p storage -p ui-model -p danmaku-core --no-fail-fast
         ;;
-    cargo) shift; mobile_cargo "$@";;
-    desktop) shift; desktop_cargo "$@";;
-    nsh-gpui) shift; test_gpui_backend "$@";;
-    nsh-home|nsh-search|nsh-space|nsh-mine|nsh-library|nsh-favorites|nsh-cached|nsh-related|nsh-finished) mode=${1#nsh-}; shift; test_cards "$mode" "$@";;
+    cargo) shift; reserve_cargo mobile "$@"; mobile_cargo "$@";;
+    desktop) shift; reserve_cargo desktop "$@"; desktop_cargo "$@";;
+    nsh-gpui) reserve_slot nsh; shift; test_gpui_backend "$@";;
+    nsh-home|nsh-search|nsh-space|nsh-mine|nsh-library|nsh-favorites|nsh-cached|nsh-related|nsh-finished) reserve_slot nsh; mode=${1#nsh-}; shift; test_cards "$mode" "$@";;
     run)
         shift
+        if [[ ${1:-} == cargo ]]; then reserve_cargo mobile "${@:2}"; fi
         exec "$@"
         ;;
     *)
