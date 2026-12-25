@@ -420,6 +420,7 @@ struct HostLabel {
     height: gpui::Pixels,
     width: Option<gpui::Pixels>,
     clamp: Option<usize>,
+    align: gpui::TextAlign,
 }
 
 pub(crate) fn projected_label(
@@ -451,7 +452,8 @@ pub(crate) fn projected_label(
             font_size: Some(label.size.into()),
             line_height: Some(label.height.into()),
             line_clamp: label.clamp,
-            white_space: Some(if label.clamp.is_some() {
+            text_align: matches!(label.align, gpui::TextAlign::Center).then_some(label.align),
+            white_space: Some(if label.clamp.is_some() || label.width.is_some() {
                 gpui::WhiteSpace::Normal
             } else {
                 gpui::WhiteSpace::Nowrap
@@ -549,23 +551,18 @@ impl HostLabel {
     fn draw(
         &self,
         cx: &mut DrawCx<'_>,
-        origin: gpui::Point<gpui::Pixels>,
+        bounds: gpui::Bounds<gpui::Pixels>,
         color: gpui::Hsla,
     ) -> bool {
         cx.paint(|window, app| {
             let Some(lines) = self.lines(window.text_system(), color) else {
                 return false;
             };
-            let mut origin = origin;
+            let mut origin = bounds.origin;
             for line in lines {
-                if let Err(error) = line.paint(
-                    origin,
-                    self.height,
-                    gpui::TextAlign::Left,
-                    None,
-                    window,
-                    app,
-                ) {
+                if let Err(error) =
+                    line.paint(origin, self.height, self.align, Some(bounds), window, app)
+                {
                     log::debug!("text: cannot paint label: {error}");
                 }
                 origin.y += line.size(self.height).height;
@@ -629,13 +626,16 @@ impl GpuiTextEngine {
         }) {
             return None;
         }
-        if t.max_lines == 0
-            || t.ellipsize != EllipsizeMode::Tail
+        let align = match t.align {
+            TextAlign::Center => gpui::TextAlign::Center,
+            TextAlign::Left | TextAlign::Auto if t.max_lines > 0 => gpui::TextAlign::Left,
+            _ => return None,
+        };
+        if t.ellipsize != EllipsizeMode::Tail
             || t.is_selectable()
             || !t.links.is_empty()
             || !t.attachments.is_empty()
             || t.shadow.is_some()
-            || !matches!(t.align, TextAlign::Left | TextAlign::Auto)
             || t.rtl
             || p.indent != 0.
             || style.letter_spacing.0 != 0.
@@ -662,10 +662,13 @@ impl GpuiTextEngine {
             ink: crate::render::hsla(t.paragraph_strut_or_first().color),
             size: px(*size),
             height: px(p.spans.first()?.line_height),
-            width: width.filter(|_| limit > 1),
+            width: width.filter(|_| limit != 1),
             clamp: (limit > 1).then_some(limit),
+            align,
         };
-        if let Some(width) = width {
+        if limit != 0
+            && let Some(width) = width
+        {
             if limit == 1
                 && self
                     .shaper
@@ -3000,7 +3003,13 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
         && drawn.area_range.is_none()
         && host.draw(
             cx,
-            cx.map(ox, oy),
+            gpui::Bounds::new(
+                cx.map(ox, oy),
+                gpui::size(
+                    px(drawn.content.size.width.0),
+                    px(drawn.content.size.height.0),
+                ),
+            ),
             cx.host_ink.unwrap_or_else(|| {
                 cx.color(animated.unwrap_or_else(|| text.paragraph_strut_or_first().color))
             }),
@@ -5103,6 +5112,26 @@ pub(crate) mod tests {
             runs.iter().map(|run| run.len).sum::<usize>(),
             label.text.len()
         );
+    }
+
+    #[test]
+    fn hosted_centered_message_wraps_without_truncating() {
+        let Some(engine) = engine() else { return };
+        let engine = engine.with_host(Some((gpui::font(ui_family_for(&system())), 22.)));
+        let mut message = text(&[(
+            "A long message that has to wrap over several lines",
+            plain(14.),
+        )]);
+        message.align = TextAlign::Center;
+        let prepared = engine.prepare(&message);
+        let label = engine
+            .host_label(&prepared, Some(Points(80.)))
+            .expect("host label");
+        assert_eq!(label.text.as_ref(), message.text);
+        assert_eq!(label.width, Some(px(80.)));
+        assert!(matches!(label.align, gpui::TextAlign::Center));
+        assert_eq!(label.clamp, None);
+        assert!(label.measure(&engine.shaper.borrow()).unwrap().height.0 > 22.);
     }
 
     #[test]
