@@ -24,9 +24,21 @@ use crate::{
 };
 
 use super::{TheaterView, theater};
+use ui_kit::ui::nsh_host::{Widget, Surface};
+
 use ui_kit::ui::toolbar::{
-    TOOLBAR_BUTTON, ToolbarButton, ToolbarTab, hinted_icon_button, icon_button, toolbar_tabs_menu,
+    TOOLBAR_BUTTON, ToolbarButton, ToolbarTab, hinted_icon_button, navigation_button as icon_button,
+    toolbar_tabs_menu,
 };
+
+#[derive(PartialEq)]
+struct Downloads(u64);
+
+impl Widget for Downloads {
+    fn render(&self) -> nsh_core::element::View {
+        ui_nsh_widgets::nav_shell::download_badge(self.0)
+    }
+}
 
 const TOOLBAR_INSET: f32 = 8.;
 const TOOLBAR_GAP: f32 = 4.;
@@ -67,7 +79,11 @@ fn scroll_reselected_home_tab(route: &Route, tab: HomeTab, click_count: usize) -
     let Route::List(Page::Home(active), state) = route else {
         return false;
     };
-    ui::browse::scroll_reselected_tab(*active == tab, click_count, || state.reset_scroll())
+    if !ui_nsh_widgets::nav_shell::reselected(Some(*active), tab, click_count) {
+        return false;
+    }
+    state.reset_scroll();
+    true
 }
 
 fn toolbar_center_bounds(width: f32, left: f32, right: f32, scale: f32) -> (f32, f32) {
@@ -373,6 +389,22 @@ impl MainView {
             spec.theater_actions(button(TitleBarAction::Incognito), live_chat, pin);
         } else {
             spec.page_actions(button);
+            let count = self.sidebar.downloads;
+            if count > 0 && !matches!(spec.center, TitleBarCenter::ComposerTitle(_)) {
+                let label = format!("下载管理 · {count} 项下载中或等待中");
+                let action = gpui_kit::component::button::Button::new("navigation-downloads")
+                    .ghost()
+                    .tooltip(label.clone())
+                    .accessibility_label(label)
+                    .child(div().size(px(28.)).child(Surface {
+                        id: "active-downloads".into(),
+                        model: Downloads(count),
+                        palette,
+                        slots: vec![],
+                    }))
+                    .on_click(cx.listener(|view, _, window, cx| view.open_offline_queue(window, cx)));
+                spec.actions.push(ToolbarButton::icon(action));
+            }
         }
         spec
     }
@@ -439,25 +471,33 @@ impl MainView {
                 } else {
                     "当前页面无需刷新"
                 };
-                hinted_icon_button(
-                    id,
-                    if refresh.refreshed {
-                        IconName::Check
-                    } else {
-                        IconName::RefreshCw
-                    },
-                    label,
-                    self.guide
-                        .hints
-                        .get(Shortcut::RefreshPage)
-                        .filter(|_| refresh.can_refresh && !refresh.refreshing),
-                    cx,
-                )
+                if refresh.refreshing {
+                    gpui_kit::component::button::Button::new(id)
+                        .ghost()
+                        .tooltip(label)
+                        .accessibility_label(label)
+                        .loading(true)
+                } else {
+                    hinted_icon_button(
+                        id,
+                        if refresh.refreshed {
+                            IconName::Check
+                        } else {
+                            IconName::RefreshCw
+                        },
+                        label,
+                        self.guide
+                            .hints
+                            .get(Shortcut::RefreshPage)
+                            .filter(|_| refresh.can_refresh),
+                        cx,
+                    )
+                }
                 .when(refresh.can_refresh, |button| {
                     button.tooltip_with_action(label, &crate::RefreshPage, Some("Global"))
                 })
                 .disabled(!refresh.can_refresh)
-                .loading(refresh.refreshing)
+                .when(!refresh.can_refresh, |button| button.opacity(0.45))
                 .on_click(cx.listener(|view, _, window, cx| view.refresh_page(window, cx)))
             }
             TitleBarAction::Incognito => {
@@ -819,11 +859,7 @@ impl TitleBarSpec {
                                 .gap(px(SEGMENT_INSET * scale))
                                 .children(tabs.into_iter().enumerate().map(|(index, tab)| {
                                     let hint = main.guide.tabs.get(&index);
-                                    tab.segment(scale, palette).when_some(hint, |tab, key| {
-                                        tab.gap(px(2. * scale))
-                                            .text_size(px(12. * scale))
-                                            .child(ui::keycaps::hint_cap(key.clone(), scale * 0.9, cx))
-                                    })
+                                    tab.segment(scale, palette, hint.map(|key| key.to_string()))
                                 }))
                                 .into_any_element()
                         }),
@@ -832,6 +868,7 @@ impl TitleBarSpec {
             TitleBarCenter::Tabs(_) | TitleBarCenter::Settings { .. } | TitleBarCenter::Plain => None,
         };
         let history_button = |id, icon, label, direction, action: &dyn Action| {
+            let disabled = if direction < 0 { !can_back } else { !can_forward };
             ToolbarButton::icon(
                 hinted_icon_button(
                     id,
@@ -845,7 +882,8 @@ impl TitleBarSpec {
                     cx,
                 )
                 .tooltip_with_action(label, action, Some("Global"))
-                .disabled(if direction < 0 { !can_back } else { !can_forward })
+                .disabled(disabled)
+                .when(disabled, |button| button.opacity(0.45))
                 .on_click(cx.listener(move |view, _, window, cx| view.travel(direction, window, cx))),
             )
             .render(scale)

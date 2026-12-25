@@ -1,6 +1,6 @@
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Hsla, IntoElement, Rems,
-    RenderOnce, SharedString, Subscription, Window,
+    AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Hsla, IntoElement, Rems, RenderOnce,
+    SharedString, Subscription, Window,
     assets::IconName,
     base::{Tab, Tabs, input::InputState},
     component::{
@@ -19,7 +19,11 @@ use gpui_kit::{
 
 use ui_core::{actions::OpenSettings, navigation::SettingsSection};
 
-use super::Palette;
+use super::{
+    Palette,
+    nsh_host::{Surface, Widget, desktop_scale, control_style_from_desktop},
+};
+use ui_nsh_widgets::controls;
 
 pub const READING_WIDTH: f32 = ui_core::design::SETTINGS_WIDTH;
 pub const SECTION_GAP: Rems = rems(28. / 14.);
@@ -150,26 +154,28 @@ pub fn detail_entry(title: &'static str, summary: Div, entry: Entry) -> Button {
     )
 }
 
-pub fn grouped_controls(fields: impl IntoIterator<Item = (&'static str, AnyElement)>) -> Div {
-    row_inset()
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .justify_between()
-        .gap_3()
-        .children(fields.into_iter().map(|(label, control)| {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_size(LABEL_SIZE)
-                .child(label)
-                .child(control)
-        }))
-}
-
 pub fn child_rows(cx: &App) -> Div {
     div().min_w_0().border_t_1().border_color(control_border(cx))
+}
+
+pub(crate) fn panel_palette(cx: &App) -> Palette {
+    cx.try_global::<Palette>().copied().unwrap_or_else(|| {
+        if cx.theme().is_dark() {
+            Palette::DARK
+        } else {
+            Palette::LIGHT
+        }
+    })
+}
+
+#[derive(PartialEq)]
+struct Heading(&'static str);
+impl Widget for Heading {
+    fn render(&self) -> nsh_core::element::View {
+        use nsh_core::prelude::*;
+        let style = computed(|| control_style_from_desktop(&Palette::LIGHT, desktop_scale()));
+        controls::section_header(self.0, style).p(px(0.))
+    }
 }
 
 pub fn section(
@@ -178,23 +184,12 @@ pub fn section(
     rows: impl IntoIterator<Item = impl IntoElement>,
     cx: &App,
 ) -> Div {
-    let heading = hint(title, cx).font_weight(FontWeight::MEDIUM).when(
-        Palette::wallpaper(cx).is_some(),
-        |heading| {
-            heading
-                .text_color(cx.theme().foreground)
-                .font_weight(FontWeight::SEMIBOLD)
-        },
-    );
-    section_with_heading(heading, aside, Some(rows), cx)
-}
-
-pub fn section_with_heading(
-    heading: impl IntoElement,
-    aside: Option<AnyElement>,
-    rows: Option<impl IntoIterator<Item = impl IntoElement>>,
-    cx: &App,
-) -> Div {
+    let heading = div().flex_1().min_w_0().child(Surface {
+        id: title.into(),
+        model: Heading(title),
+        palette: panel_palette(cx),
+        slots: vec![],
+    });
     div()
         .flex()
         .flex_col()
@@ -210,7 +205,7 @@ pub fn section_with_heading(
                 .child(heading)
                 .children(aside),
         )
-        .children(rows.map(|rows| section_card(rows, cx)))
+        .child(section_card(rows, cx))
 }
 
 pub fn section_card(rows: impl IntoIterator<Item = impl IntoElement>, cx: &App) -> Div {
@@ -446,37 +441,9 @@ pub fn segmented_control(
     change: impl Fn(&usize, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Div {
-    segmented_control_with_clicks(
-        id,
-        labels.into_iter().map(|label| (label, None)),
-        selected,
-        disabled,
-        move |index, _, window, cx| change(&index, window, cx),
-        cx,
-    )
-}
-
-pub fn segmented_control_with_clicks(
-    id: impl Into<ElementId>,
-    options: impl IntoIterator<Item = (impl Into<SharedString>, Option<&'static str>)>,
-    selected: Option<usize>,
-    disabled: bool,
-    click: impl Fn(usize, &ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> Div {
-    let theme = cx.theme();
-    let palette = Palette::wallpaper(cx);
-    let thumb = palette.and_then(Palette::segment_fill);
-    let selected_ink = palette.map_or(theme.ring, |p| gpui_kit::rgb(p.panel_accent()).into());
-    let (foreground, muted, raised, hover, ring) = (
-        theme.foreground,
-        palette.map_or(theme.muted_foreground, |p| gpui_kit::rgb(p.panel_muted()).into()),
-        theme.popover.blend(theme.foreground.alpha(0.06)),
-        theme.foreground.alpha(0.06),
-        theme.ring,
-    );
-    let click = std::rc::Rc::new(click);
-    let options = options.into_iter();
+    let palette = panel_palette(cx);
+    let ring = cx.theme().ring;
+    let change = std::rc::Rc::new(change);
     let tabs = Tabs::new(id)
         .flex()
         .flex_wrap()
@@ -485,50 +452,81 @@ pub fn segmented_control_with_clicks(
         .gap(px(2.))
         .p(px(2.))
         .rounded(CONTROL_RADIUS)
-        .bg(theme.tab_bar_segmented)
-        .children(options.enumerate().map(|(index, (label, tooltip))| {
+        .bg(cx.theme().tab_bar_segmented)
+        .children(labels.into_iter().enumerate().map(|(index, label)| {
             let label = label.into();
-            let click = click.clone();
+            let active = selected == Some(index);
+            let change = change.clone();
             Tab::new(("choice", index))
                 .accessibility_label(label.clone())
-                .selected(selected == Some(index))
+                .selected(active)
                 .disabled(disabled)
-                .flex()
-                .items_center()
-                .justify_center()
                 .max_w_full()
-                .whitespace_nowrap()
-                .h(rems(24. / 14.))
-                .px_2()
-                .text_size(rems(12. / 14.))
-                .text_color(muted)
                 .rounded(rems(4. / 14.))
                 .border_1()
                 .border_color(transparent_black())
-                .hover(move |tab| tab.bg(hover).text_color(foreground))
+                .hover(move |tab| tab.bg(palette.hover_fill()))
                 .focus_visible(move |tab| tab.border_color(ring))
-                .styles(|styles| {
-                    styles
-                        .selected(|tab| {
-                            let tab = if let Some(fill) = thumb {
-                                tab.bg(fill)
-                            } else if theme.is_dark() {
-                                tab.bg(raised)
-                            } else {
-                                gpui_kit::component::tab::light_segment_thumb(tab)
-                            };
-                            tab.text_color(if thumb.is_some() { selected_ink } else { foreground })
-                                .font_weight(theme.selected_tab_weight.unwrap_or(FontWeight::MEDIUM))
-                        })
-                        .disabled(|tab| tab.opacity(0.55))
-                })
-                .child(div().min_w_0().truncate().child(label))
-                .when_some(tooltip, |tab, text| {
-                    tab.managed_tooltip(move |window, cx| Tooltip::new(text).m_1().build(window, cx))
-                })
-                .on_click(move |event, window, cx| click(index, event, window, cx))
+                .when(disabled, |tab| tab.opacity(0.55))
+                .child(Segment { label, active, palette })
+                .on_click(move |_, window, cx| change(&index, window, cx))
         }));
     div().flex().max_w_full().child(tabs)
+}
+
+#[derive(IntoElement)]
+struct Segment {
+    label: SharedString,
+    active: bool,
+    palette: Palette,
+}
+
+#[derive(PartialEq)]
+struct SegmentFace(String, bool);
+
+impl Widget for SegmentFace {
+    fn render(&self) -> nsh_core::element::View {
+        use nsh_core::prelude::*;
+        let active = self.1;
+        let scale = desktop_scale();
+        let style = computed(move || {
+            let mut style = control_style_from_desktop(&Palette::LIGHT, scale);
+            style.typography.label = 12. * scale;
+            style.scale.pill_height = 22. * scale;
+            style
+        });
+        controls::button(
+            style,
+            None,
+            self.0.clone(),
+            controls::ButtonVariant::Subtle,
+            || false,
+            move || active,
+            || true,
+            || {},
+        )
+        .pointer_events(PointerEvents::None)
+        .w_full()
+        .px(px(0.))
+    }
+}
+
+impl RenderOnce for Segment {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let font = rems(12. / 14.).to_pixels(window.rem_size());
+        let mut style = window.text_style();
+        style.font_weight = FontWeight::MEDIUM;
+        let width = window
+            .text_system()
+            .shape_line(self.label.clone(), font, &[style.to_run(self.label.len())], None)
+            .width;
+        div().w(width + window.rem_size() * 1.15).max_w_full().child(Surface {
+            id: "segment-face".into(),
+            palette: self.palette,
+            model: SegmentFace(self.label.to_string(), self.active),
+            slots: vec![],
+        })
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]

@@ -1,8 +1,8 @@
 use super::*;
 use mobile_client::preferences::{GridKind, GridWidth, GridWidths, Preferences, SidebarWidths};
-use nsh_core::{TouchEvent, TouchPhase};
 use policy::UiContext;
 use ui_model::design;
+use ui_nsh_widgets::nav_shell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Sidebar {
@@ -150,11 +150,7 @@ impl Sidebar {
     }
 }
 
-pub(crate) enum Resize {
-    Cancel,
-    Reset,
-    Drag { start: f32, delta: f32, end: bool },
-}
+pub(crate) use nav_shell::Resize;
 
 pub(crate) fn width_handle(
     handle: View,
@@ -162,86 +158,7 @@ pub(crate) fn width_handle(
     width: impl Fn() -> f32 + 'static,
     change: impl Fn(Resize) + Copy + 'static,
 ) -> View {
-    let drag = signal(None::<(u32, f32, f32)>);
-    let active = signal(false);
-    let hover = signal(false);
-    let tap = stored(None::<f64>);
-    let cancel = move || {
-        drag.set(None);
-        tap.replace(None);
-        if active.get_untracked() {
-            active.set(false);
-            change(Resize::Cancel);
-        }
-    };
-    cleanup(cancel);
-    effect(move || {
-        let _ = window();
-        let _ = lifecycle();
-        cancel();
-    });
-    handle
-        .overflow_hidden()
-        .items_center()
-        .justify_center()
-        .on_mouse_enter(move |_: &MouseEvent| hover.set(true))
-        .on_mouse_leave(move |_: &MouseEvent| hover.set(false))
-        .on_touch(move |event: &TouchEvent| {
-            let [point] = event.points.as_slice() else {
-                cancel();
-                return;
-            };
-            let x = point.page.x.0;
-            match event.phase {
-                TouchPhase::Start => {
-                    shell.note_touch_input();
-                    drag.set(Some((point.id, x, width())));
-                }
-                TouchPhase::Cancel => cancel(),
-                TouchPhase::Move | TouchPhase::End => {
-                    let Some((id, origin, start)) = drag.get_untracked() else {
-                        return;
-                    };
-                    if id != point.id {
-                        cancel();
-                        return;
-                    }
-                    let delta = x - origin;
-                    let end = event.phase == TouchPhase::End;
-                    if delta.abs() < 3. && !active.get_untracked() {
-                        if end {
-                            drag.set(None);
-                            if tap
-                                .replace(Some(event.timestamp))
-                                .is_some_and(|t| (0.0..=350.).contains(&(event.timestamp - t)))
-                            {
-                                tap.replace(None);
-                                change(Resize::Reset);
-                            }
-                        }
-                        return;
-                    }
-                    tap.replace(None);
-                    active.set(true);
-                    change(Resize::Drag { start, delta, end });
-                    if end {
-                        cancel();
-                    }
-                }
-            }
-        })
-        .child(when(
-            move || drag.get().is_some() || hover.get(),
-            || {
-                view()
-                    .test_id("resize-grip")
-                    .w(px(3.))
-                    .h(px(42.))
-                    .rounded_full()
-                    .pointer_events(PointerEvents::None)
-                    .bg(tokens::ACCENT)
-            },
-        ))
+    nav_shell::width_handle(handle, move || shell.note_touch_input(), width, change)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

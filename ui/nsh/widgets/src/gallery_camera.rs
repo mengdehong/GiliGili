@@ -1,6 +1,4 @@
-//! Positions are relative to the viewport center. The image is laid out once
-//! at its decode size and transformed without relayout during a gesture.
-use ui_model::gallery::{self, Thumb};
+use super::geometry::{self as gallery, Thumb};
 
 type Size = [f32; 2];
 
@@ -29,6 +27,7 @@ pub(super) struct Camera {
     zoom: f32,
     pub offset: Size,
     bookmark: f32,
+    turns: u8,
 }
 
 impl Default for Camera {
@@ -40,6 +39,7 @@ impl Default for Camera {
             zoom: 1.,
             offset: [0.; 2],
             bookmark: 0.,
+            turns: 0,
         }
     }
 }
@@ -54,6 +54,18 @@ impl Camera {
             ..Self::default()
         };
         self.restore([0.5, 0.]);
+    }
+
+    pub fn rotate(&mut self) {
+        self.native.swap(0, 1);
+        self.turns = (self.turns + 1) % 4;
+        self.bookmark = 0.;
+        self.mode = Mode::Read;
+        self.restore([0.5, 0.]);
+    }
+
+    pub fn degrees(self) -> f32 {
+        f32::from(self.turns) * 90.
     }
 
     pub fn resize(&mut self, view: Size) {
@@ -95,7 +107,7 @@ impl Camera {
     }
 
     pub fn scale(self, layout: Size) -> f32 {
-        self.fit() * self.zoom * (self.native[0] / layout[0])
+        self.fit() * self.zoom * (self.native[0] / layout[usize::from(self.turns % 2)])
     }
 
     fn extent(self) -> Size {
@@ -207,6 +219,92 @@ impl Camera {
     }
 }
 
+#[derive(Default)]
+pub struct Canvas {
+    pub scale: Option<f32>,
+    offset: Size,
+    fullscreen: bool,
+}
+
+impl Canvas {
+    pub const INSET: f32 = 72.;
+    pub const TOP: f32 = 50.;
+    pub const BOTTOM: f32 = 78.;
+
+    pub fn new(fullscreen: bool) -> Self {
+        Self {
+            fullscreen,
+            ..Self::default()
+        }
+    }
+    pub fn reset(&mut self) {
+        *self = Self::new(self.fullscreen);
+    }
+    pub fn top(&self) -> f32 {
+        if self.fullscreen { 0. } else { Self::TOP }
+    }
+    pub fn reading_height(&self, height: f32) -> f32 {
+        if self.fullscreen {
+            height
+        } else {
+            (height - Self::TOP - Self::BOTTOM).max(1.)
+        }
+    }
+    pub fn scale(&self, native: Size, [width, height]: Size) -> f32 {
+        self.scale.unwrap_or_else(|| {
+            let width = if self.fullscreen {
+                width
+            } else {
+                (width - Self::INSET).max(1.)
+            };
+            gallery::automatic_scale(native, [width, self.reading_height(height)])
+        })
+    }
+    fn origin(&self, viewport: Size, extent: Size) -> Size {
+        [
+            (viewport[0] - extent[0]) * 0.5,
+            if self.scale.is_none() && gallery::tall(extent[0], extent[1]) {
+                self.top()
+            } else {
+                (viewport[1] - extent[1]) * 0.5
+            },
+        ]
+    }
+    pub fn frame(&self, native: Size, viewport: Size) -> (Size, Size) {
+        let extent = native.map(|n| n * self.scale(native, viewport));
+        let base = self.origin(viewport, extent);
+        let mut origin = std::array::from_fn(|i| base[i] + self.offset[i]);
+        let top = self.top();
+        let height = self.reading_height(viewport[1]);
+        if gallery::tall(native[0], native[1]) && extent[1] > height {
+            origin[1] = origin[1].clamp(top + height - extent[1], top);
+        } else {
+            origin[1] = origin[1].max(40. - extent[1]).min(viewport[1] - 62.);
+        }
+        origin[0] = origin[0].max(36. - extent[0]).min(viewport[0] - 36.);
+        (origin, extent)
+    }
+    pub fn pan(&mut self, native: Size, viewport: Size, delta: Size) {
+        if !delta.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let (origin, extent) = self.frame(native, viewport);
+        let base = self.origin(viewport, extent);
+        self.offset = std::array::from_fn(|i| origin[i] - base[i] + delta[i]);
+    }
+    pub fn zoom(&mut self, native: Size, viewport: Size, anchor: Size, scale: f32) {
+        if !scale.is_finite() || scale <= 0. || !anchor.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let (origin, _) = self.frame(native, viewport);
+        let ratio = scale / self.scale(native, viewport);
+        self.scale = Some(scale);
+        let base = self.origin(viewport, native.map(|v| v * scale));
+        self.offset =
+            std::array::from_fn(|i| gallery::zoom_origin(origin[i], anchor[i], ratio) - base[i]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,13 +314,13 @@ mod tests {
     }
 
     #[test]
-    fn long_picture_starts_at_top_and_retains_the_reading_position() {
+    fn long_picture_starts_at_top_and_retains_the_reading_position() -> Result<(), &'static str> {
         let mut at = Camera::default();
         at.resize([1280., 670.]);
         at.photo([1125., 20608.], 2.);
         let extent = at.extent();
         close(extent[0], 840.);
-        close(at.thumb().unwrap().top, 0.);
+        close(at.thumb().map_or(-1., |thumb| thumb.top), 0.);
         assert!(at.can_turn());
         at.direction("down");
         let down = at.progress()[1];
@@ -239,7 +337,7 @@ mod tests {
         for _ in 0..24 {
             at.direction("down");
         }
-        let thumb = at.thumb().unwrap();
+        let thumb = at.thumb().ok_or("scroll thumb missing")?;
         close(thumb.top + thumb.height, 780.);
         close(at.progress()[1], 1.);
         at.direction("up");
@@ -247,6 +345,7 @@ mod tests {
         at.photo([1200., 900.], 2.);
         assert_eq!(at.offset, [0., 0.]);
         assert_eq!(at.button(), "放大");
+        Ok(())
     }
 
     #[test]
@@ -260,6 +359,24 @@ mod tests {
         assert!(at.thumb().is_none());
         at.resize([1000., 500.]);
         close(at.progress()[1], progress);
+    }
+
+    #[test]
+    fn rotating_swaps_axes_refits_and_resets_pan() {
+        let mut at = Camera::default();
+        at.resize([800., 600.]);
+        at.photo([800., 400.], 1.);
+        at.toggle(None);
+        at.pan([40., 50.]);
+        at.rotate();
+        assert_eq!(at.offset, [0., 0.]);
+        assert_eq!(at.extent(), [300., 600.]);
+        close(at.scale([800., 400.]), 0.75);
+        for _ in 0..3 {
+            at.rotate();
+        }
+        assert_eq!(at.degrees(), 0.);
+        assert_eq!(at.extent(), [800., 400.]);
     }
 
     #[test]

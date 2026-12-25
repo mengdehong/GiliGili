@@ -145,8 +145,7 @@ fn status_reserve(scale: f32) -> f32 {
 }
 
 pub(super) fn title_span(center: f32, left: f32, right: f32) -> Option<(f32, f32)> {
-    let half = (center - left).min(right - center);
-    (half > 0.).then_some((center - half, 2. * half))
+    nav_shell::title_span(center, left, right)
 }
 
 fn title_is_truncated(shaped_width: Pixels, available_width: Pixels) -> bool {
@@ -231,6 +230,14 @@ impl RenderOnce for TitleText {
     }
 }
 
+#[derive(PartialEq)]
+struct PlaybackLabel(String, f32);
+impl Widget for PlaybackLabel {
+    fn render(&self) -> nsh_core::element::View {
+        nav_shell::title(self.0.clone(), self.1)
+    }
+}
+
 pub(super) fn title(
     title: (String, Option<RoomStatus>),
     (start, width): (f32, f32),
@@ -252,14 +259,17 @@ pub(super) fn title(
     let mut style = window.text_style();
     style.font_family = font_family.clone();
     style.font_weight = font_weight;
-    let truncated = window
+    let measured = window
         .text_system()
         .shape_text(label.clone(), font_size, &[style.to_run(label.len())], None, None)
-        .is_ok_and(|lines| {
+        .map(|lines| {
             lines
                 .iter()
-                .any(|line| title_is_truncated(line.size(font_size).width, title_width))
-        });
+                .map(|line| line.size(font_size).width)
+                .fold(px(0.), Pixels::max)
+        })
+        .unwrap_or(title_width);
+    let truncated = title_is_truncated(measured, title_width);
     div()
         .absolute()
         .top_0()
@@ -281,14 +291,19 @@ pub(super) fn title(
                 .role(gpui_kit::Role::Label)
                 .aria_value(full.clone())
                 .min_w_0()
-                .max_w(title_width)
+                .w(measured.ceil().min(title_width).max(px(0.)))
                 .truncate()
                 .text_size(font_size)
                 .font_family(font_family)
                 .font_weight(font_weight)
                 .text_color(rgb(palette.ink))
                 .when(windows_controls, |label| label.occlude())
-                .child(label)
+                .child(Surface {
+                    id: "theater-label".into(),
+                    model: PlaybackLabel(label.to_string(), scale),
+                    palette,
+                    slots: vec![],
+                })
                 .when(truncated, |label| {
                     label.managed_tooltip(move |window, cx| {
                         Tooltip::new(full.clone())

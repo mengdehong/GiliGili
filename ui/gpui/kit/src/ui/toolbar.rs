@@ -14,7 +14,67 @@ use gpui_kit::{
     px, rgb,
 };
 
-use super::Palette;
+use super::{
+    Palette,
+    nsh_host::{Widget, Surface},
+};
+use ui_nsh_widgets::{nav_shell, icons};
+#[derive(PartialEq)]
+struct TabLabel(&'static str, bool, f32, Option<String>);
+impl Widget for TabLabel {
+    fn render(&self) -> nsh_core::element::View {
+        nav_shell::tab_label(self.0, self.1, self.2, self.3.clone())
+    }
+}
+
+#[derive(IntoElement, PartialEq)]
+struct Glyph(&'static str, f32, bool);
+
+impl Widget for Glyph {
+    fn render(&self) -> nsh_core::element::View {
+        nav_shell::toolbar_glyph(self.0, self.1, self.2)
+    }
+}
+
+impl gpui_kit::RenderOnce for Glyph {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        div().size(px(self.1)).child(Surface {
+            id: "toolbar-glyph".into(),
+            model: self,
+            palette: super::settings::panel_palette(cx),
+            slots: vec![],
+        })
+    }
+}
+
+pub fn navigation_button(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: &'static str,
+    size: f32,
+) -> Button {
+    let glyph = match icon {
+        IconName::Search => icons::SEARCH,
+        IconName::RefreshCw => icons::REFRESH,
+        IconName::Check => icons::DONE,
+        IconName::X => icons::CLOSE,
+        IconName::Settings => icons::SETTINGS,
+        IconName::Eye => icons::EYE,
+        IconName::EyeOff => icons::HIDDEN,
+        IconName::ChevronLeft => icons::BACK,
+        IconName::ChevronRight => icons::CHEVRON_RIGHT,
+        IconName::MessagesSquare => icons::CHAT,
+        IconName::PanelLeft => include_str!("../../../../../assets/icons/iconoir/layout-left.svg"),
+        IconName::LogIn => include_str!("../../../../../assets/icons/iconoir/log-in.svg"),
+        _ => return icon_button(id, icon, label, size),
+    };
+    Button::new(id)
+        .ghost()
+        .with_size(Size::Size(px(size)))
+        .tooltip(label)
+        .accessibility_label(label)
+        .child(Glyph(glyph, size * 0.5, icon == IconName::EyeOff))
+}
 
 pub const TOOLBAR_BUTTON: f32 = ui_core::design::TOOLBAR_BUTTON;
 
@@ -40,7 +100,7 @@ pub fn hinted_icon_button(
             .tooltip(label)
             .accessibility_label(label)
             .child(super::keycaps::hint_cap(key, 1., cx)),
-        None => icon_button(id, icon, label, TOOLBAR_BUTTON),
+        None => navigation_button(id, icon, label, TOOLBAR_BUTTON),
     }
 }
 
@@ -146,7 +206,7 @@ impl ToolbarTab {
         ui_core::design::toolbar_tab_width(self.label)
     }
 
-    pub fn segment(self, scale: f32, palette: Palette) -> Tab {
+    pub fn segment(self, scale: f32, palette: Palette, hint: Option<String>) -> Tab {
         let width = self.width();
         let Self { label, selected, select } = self;
         let ring = rgb(palette.focus_ring()).into();
@@ -156,15 +216,7 @@ impl ToolbarTab {
             .rounded(px(ui_core::design::TAB_RADIUS * scale))
             .w(px(width * scale))
             .h(px(ui_core::design::TAB_HEIGHT * scale))
-            .text_size(px(ui_core::design::TAB_FONT * scale))
-            .text_color(rgb(palette.muted))
-            .styles(|styles| {
-                styles.selected(|tab| {
-                    tab.bg(palette.selection_fill())
-                        .text_color(rgb(palette.chrome_accent()))
-                        .font_weight(palette.title_weight())
-                })
-            })
+            .styles(|styles| styles.selected(|tab| tab.bg(palette.selection_fill())))
             .hover(move |tab| {
                 if selected {
                     tab
@@ -183,7 +235,12 @@ impl ToolbarTab {
                 }])
             })
             .whitespace_nowrap()
-            .child(label)
+            .child(div().w(px(width * scale)).child(Surface {
+                id: "tab-label".into(),
+                model: TabLabel(label, selected, scale, hint),
+                palette,
+                slots: vec![],
+            }))
             .on_click(move |event, window, cx| select(event, window, cx))
     }
 }
@@ -214,4 +271,33 @@ pub fn toolbar_tabs_menu(
         }
         menu
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{TestAppContext, TestDispatcher, point};
+    #[test]
+    fn embedded_glyph_and_tab_keep_native_click_targets() {
+        struct Bar(Vec<usize>);
+        impl Render for Bar {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let button = navigation_button("go", IconName::Search, "搜索", 32.)
+                    .on_click(cx.listener(|bar, _, _, _| bar.0.push(1)));
+                let tab = ToolbarTab::new("推荐", true, cx.listener(|bar, _, _, _| bar.0.push(2)));
+                div().flex().child(button).child(tab.segment(1., Palette::DARK, None))
+            }
+        }
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (bar, cx) = app.add_window_view(|window, cx| {
+            crate::ui::theme::apply(&Default::default(), window, "System", cx);
+            Bar(Vec::new())
+        });
+        cx.run_until_parked();
+        for x in [16., 55.] {
+            cx.simulate_click(point(px(x), px(14.)), Default::default());
+        }
+        bar.update(cx, |bar, _| assert_eq!(bar.0, [1, 2]));
+    }
 }
