@@ -453,11 +453,9 @@ impl MainView {
                 Self::dynamics_route(screen, window, cx)
             }
             (
-                StartupRoute::Page(
-                    page @ Page::Mine(MineTab::Library(Library::Favorites | Library::Subscriptions)),
-                ),
+                StartupRoute::Page(page),
                 Some(folder),
-            ) => {
+            ) if matches!(page.library(), Some(Library::Favorites | Library::Subscriptions)) => {
                 let favorites = cx.new(|cx| FavoritesView::resume_folder(folder, window, cx));
                 let (view, events) = Self::subscribe_favorites(favorites, window, cx);
                 PageState::list(
@@ -706,15 +704,33 @@ impl MainView {
                 return;
             }
             Destination::Me if self.history.current().mine_tab().is_some() => return,
+            Destination::Favorites
+                if matches!(
+                    self.history.current(),
+                    Route::List(Page::Section(Destination::Favorites), _)
+                        | Route::Favorites { owner: Some(navigation::FavoritesOwner::Section), .. }
+                ) =>
+            {
+                return;
+            }
             Destination::Messages if self.current_messages().is_some() => return,
             Destination::Settings
                 if matches!(self.history.current(), Route::List(Page::Settings(_), _)) =>
             {
                 return;
             }
+            _ if matches!(self.history.current(), Route::List(Page::Section(current), _) if *current == destination) => {
+                return;
+            }
             _ => {}
         }
         self.open_page(Self::root_page(destination, self.last_home_tab, &self.settings), window, cx);
+    }
+
+    pub(crate) fn library_page(&self, library: Library) -> Page {
+        Destination::from_library(library)
+            .filter(|&destination| self.settings.navigation.is_destination_visible(destination))
+            .map_or(Page::Mine(MineTab::Library(library)), Page::Section)
     }
 
     fn root_page(destination: Destination, home_tab: HomeTab, settings: &Settings) -> Page {
@@ -778,6 +794,9 @@ impl MainView {
             Page::Mine(MineTab::Media) => Some(Subpage::Space(space_view::SpaceSubpage::Home)),
             Page::Mine(MineTab::Profile) => Some(Subpage::Space(space_view::SpaceSubpage::dynamics())),
             Page::Mine(tab) => mine::MineSubpage::default_for(tab).map(Subpage::Mine),
+            page if page.library() == Some(Library::Offline) => {
+                mine::MineSubpage::default_for(MineTab::Library(Library::Offline)).map(Subpage::Mine)
+            }
             _ => None,
         });
         let departure = Departure::to_page(page, self.settings.media.home_mini_player);
@@ -891,6 +910,9 @@ impl MainView {
                 PageContent::Settings(SettingsVisit::new(section, scroll.clone(), window, cx))
             }
             Page::Mine(tab) => Self::mine_content(tab, window, cx),
+            page if page.library().is_some() => {
+                Self::mine_content(MineTab::Library(page.library().unwrap()), window, cx)
+            }
             _ => PageContent::Plain,
         };
         PageState::list(page, scroll, content)
@@ -2053,7 +2075,7 @@ impl MainView {
                 }
                 match page {
                     Page::Home(tab) => self.enter_home_tab(tab, window, cx),
-                    Page::Mine(MineTab::Library(Library::Offline)) => {
+                    page if page.library() == Some(Library::Offline) => {
                         downloads::global(cx).update(cx, |queue, cx| queue.check_media(cx));
                     }
                     Page::Mine(MineTab::Blacklist) => self.refresh_local_blocks(cx),

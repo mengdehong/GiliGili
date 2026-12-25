@@ -5,7 +5,7 @@ use gpui_kit::{
     component::scroll::ScrollbarHandle, px,
 };
 
-use super::{Destination, Route};
+use super::{Destination, FavoritesOwner, Route};
 use crate::{MainView, PageContent};
 
 pub(super) struct PageScroll<'a> {
@@ -130,7 +130,10 @@ impl MainView {
     pub(super) fn reselect_action(&self, destination: Destination, cx: &App) -> Option<Reselect> {
         match self.history.current() {
             Route::List(page, _) if page.destination() == destination => {}
-            Route::Favorites { mine: Some(_), .. } if destination == Destination::Me => {}
+            Route::Favorites { owner: Some(FavoritesOwner::Mine(_)), .. }
+                if destination == Destination::Me => {}
+            Route::Favorites { owner: Some(FavoritesOwner::Section), .. }
+                if destination == Destination::Favorites => {}
             Route::Dynamics { view, .. }
                 if destination == Destination::Dynamics && view.read(cx).feed_tab().is_some() => {}
             _ => return None,

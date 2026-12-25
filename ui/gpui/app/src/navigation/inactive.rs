@@ -15,19 +15,19 @@ use crate::{
     search_view::SearchVisit,
 };
 
-use super::{Destination, MineTab, Page, Route};
+use super::{Destination, FavoritesOwner, MineTab, Page, Route};
 
 #[derive(Clone)]
 pub(crate) enum InactiveRoute {
     List(Page),
     Search(Box<SearchVisit>),
     Settings(Page, String),
-    Library(MineTab, Box<LibraryVisit>),
-    MineFavorites(MineTab, Box<FavoritesVisit>),
+    Library(Page, Box<LibraryVisit>),
+    MineFavorites(Page, Box<FavoritesVisit>),
     Article(ArticleSource, Option<CommentAnchor>),
     Dynamics(Screen),
     Space(SpaceLink),
-    Favorites(Option<MineTab>, Box<FavoritesVisit>),
+    Favorites(Option<FavoritesOwner>, Box<FavoritesVisit>),
     PgcReviews(Box<ReviewsVisit>),
 }
 
@@ -39,10 +39,10 @@ impl InactiveRoute {
                 PageContent::Search { view, .. } => Self::Search(Box::new(view.read(cx).visit(cx))),
                 PageContent::Settings(visit) => Self::Settings(*page, visit.search_text(cx)),
                 PageContent::Library { view, .. } => {
-                    Self::Library(route.mine_tab()?, Box::new(view.read(cx).visit(cx)))
+                    Self::Library(*page, Box::new(view.read(cx).visit(cx)))
                 }
                 PageContent::Favorites { view, .. } => {
-                    Self::MineFavorites(route.mine_tab()?, Box::new(view.read(cx).visit(cx)))
+                    Self::MineFavorites(*page, Box::new(view.read(cx).visit(cx)))
                 }
                 _ => Self::List(*page),
             },
@@ -52,8 +52,8 @@ impl InactiveRoute {
             }
             Route::Dynamics { view, .. } => Self::Dynamics(view.read(cx).screen(cx)),
             Route::Space { view, .. } => Self::Space(view.read(cx).link()),
-            Route::Favorites { view, mine, .. } => {
-                Self::Favorites(*mine, Box::new(view.read(cx).visit(cx)))
+            Route::Favorites { view, owner, .. } => {
+                Self::Favorites(*owner, Box::new(view.read(cx).visit(cx)))
             }
             Route::PgcReviews(view) => Self::PgcReviews(Box::new(view.read(cx).visit(cx))),
             _ => return None,
@@ -62,9 +62,11 @@ impl InactiveRoute {
 
     pub(crate) fn page(&self) -> Option<Page> {
         match self {
-            Self::List(page) | Self::Settings(page, _) => Some(*page),
+            Self::List(page)
+            | Self::Settings(page, _)
+            | Self::Library(page, _)
+            | Self::MineFavorites(page, _) => Some(*page),
             Self::Search(_) => Some(Page::Section(Destination::Search)),
-            Self::Library(tab, _) | Self::MineFavorites(tab, _) => Some(Page::Mine(*tab)),
             _ => None,
         }
     }
@@ -72,14 +74,16 @@ impl InactiveRoute {
     pub(crate) fn destination(&self) -> Option<Destination> {
         match self {
             Self::Dynamics(_) => Some(Destination::Dynamics),
-            Self::Favorites(Some(_), _) => Some(Destination::Me),
+            Self::Favorites(Some(FavoritesOwner::Mine(_)), _) => Some(Destination::Me),
+            Self::Favorites(Some(FavoritesOwner::Section), _) => Some(Destination::Favorites),
             _ => self.page().map(Page::destination),
         }
     }
 
     pub(crate) fn mine_tab(&self) -> Option<MineTab> {
         match self {
-            Self::Favorites(tab, _) => *tab,
+            Self::Favorites(Some(FavoritesOwner::Mine(tab)), _) => Some(*tab),
+            Self::Favorites(..) => None,
             _ => match self.page()? {
                 Page::Mine(tab) => Some(tab),
                 _ => None,
@@ -125,14 +129,14 @@ impl MainView {
                 }
                 route
             }
-            InactiveRoute::Library(tab, visit) => {
+            InactiveRoute::Library(page, visit) => {
                 let content = Self::restore_library_content(*visit, window, cx);
-                PageState::list(Page::Mine(tab), ScrollHandle::new(), content)
+                PageState::list(page, ScrollHandle::new(), content)
             }
-            InactiveRoute::MineFavorites(tab, visit) => {
+            InactiveRoute::MineFavorites(page, visit) => {
                 let (view, events) = Self::restore_favorites(*visit, window, cx);
                 PageState::list(
-                    Page::Mine(tab),
+                    page,
                     ScrollHandle::new(),
                     PageContent::Favorites { view, _events: events },
                 )
@@ -143,9 +147,9 @@ impl MainView {
                 let (view, events) = Self::space_view(link, None, window, cx);
                 Route::Space { view, _events: Rc::new(events) }
             }
-            InactiveRoute::Favorites(mine, visit) => {
+            InactiveRoute::Favorites(owner, visit) => {
                 let (view, events) = Self::restore_favorites(*visit, window, cx);
-                Route::Favorites { view, _events: Rc::new(events), mine }
+                Route::Favorites { view, _events: Rc::new(events), owner }
             }
             InactiveRoute::PgcReviews(visit) => {
                 Route::PgcReviews(cx.new(|cx| PgcReviews::restore(*visit, window, cx)))

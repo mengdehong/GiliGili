@@ -54,6 +54,10 @@ pub enum Shortcut {
     FourthPrimary,
     #[serde(rename = "film")]
     FifthPrimary,
+    SixthPrimary,
+    SeventhPrimary,
+    EighthPrimary,
+    NinthPrimary,
     NewWindow,
     DuplicatePage,
     OpenLink,
@@ -171,12 +175,16 @@ pub mod app {
     pub const FIND: ShortcutSpec = (Shortcut::Search, "聚焦搜索", &[SEARCH]);
     pub const OPEN: ShortcutSpec = (Shortcut::OpenLink, "打开链接或 BV 号", &["secondary-o"]);
     pub const REFRESH: ShortcutSpec = (Shortcut::RefreshPage, "刷新当前页面", &["secondary-r"]);
-    pub const PRIMARY: [ShortcutSpec; 5] = [
+    pub const PRIMARY: [ShortcutSpec; 9] = [
         (Shortcut::FirstPrimary, "切换到第 1 个主入口", &["secondary-1"]),
         (Shortcut::SecondPrimary, "切换到第 2 个主入口", &["secondary-2"]),
         (Shortcut::ThirdPrimary, "切换到第 3 个主入口", &["secondary-3"]),
         (Shortcut::FourthPrimary, "切换到第 4 个主入口", &["secondary-4"]),
         (Shortcut::FifthPrimary, "切换到第 5 个主入口", &["secondary-5"]),
+        (Shortcut::SixthPrimary, "切换到第 6 个主入口", &["secondary-6"]),
+        (Shortcut::SeventhPrimary, "切换到第 7 个主入口", &["secondary-7"]),
+        (Shortcut::EighthPrimary, "切换到第 8 个主入口", &["secondary-8"]),
+        (Shortcut::NinthPrimary, "切换到第 9 个主入口", &["secondary-9"]),
     ];
 }
 

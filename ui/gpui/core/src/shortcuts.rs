@@ -126,6 +126,26 @@ const APPLICATION: &[ApplicationShortcut] = &[
         context: "Global",
     },
     ApplicationShortcut {
+        spec: app::PRIMARY[5],
+        action: || Box::new(NavigatePrimary(PrimaryNavigationPosition::Sixth)),
+        context: "Global",
+    },
+    ApplicationShortcut {
+        spec: app::PRIMARY[6],
+        action: || Box::new(NavigatePrimary(PrimaryNavigationPosition::Seventh)),
+        context: "Global",
+    },
+    ApplicationShortcut {
+        spec: app::PRIMARY[7],
+        action: || Box::new(NavigatePrimary(PrimaryNavigationPosition::Eighth)),
+        context: "Global",
+    },
+    ApplicationShortcut {
+        spec: app::PRIMARY[8],
+        action: || Box::new(NavigatePrimary(PrimaryNavigationPosition::Ninth)),
+        context: "Global",
+    },
+    ApplicationShortcut {
         spec: (Shortcut::NewWindow, "新窗口", &["secondary-n"]),
         action: || Box::new(NewWindow),
         context: "Global",

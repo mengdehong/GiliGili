@@ -130,7 +130,10 @@ impl Default for NavigationPrefs {
     fn default() -> Self {
         Self {
             layout: NavigationLayout::Sidebar,
-            destinations: Placement::defaults(&Destination::ALL),
+            destinations: Destination::ALL
+                .into_iter()
+                .map(|item| Placement { item, visible: item.default_visible() })
+                .collect(),
             home_views: Placement::defaults(&HomeTab::ALL),
             startup: Destination::Home,
             resume_session: false,
@@ -157,8 +160,14 @@ impl NavigationPrefs {
         if matches!(self.film_start, Some(FilmTab::Category(_))) {
             self.film_start = Some(FilmTab::Category(FilmTab::DEFAULT_CATEGORY));
         }
-        let missing_film = !self.destinations.iter().any(|entry| entry.item == Destination::Film);
+        let existing: Vec<_> = self.destinations.iter().map(|entry| entry.item).collect();
+        let missing_film = !existing.contains(&Destination::Film);
         Placement::normalize(&mut self.destinations, &Destination::ALL);
+        for entry in &mut self.destinations {
+            if !existing.contains(&entry.item) && !entry.item.default_visible() {
+                entry.visible = false;
+            }
+        }
         if missing_film
             && let Some(film) = self
                 .destinations
@@ -187,9 +196,15 @@ impl NavigationPrefs {
             .destinations
             .iter()
             .filter(|entry| entry.item.editable_in(self.layout));
+        let sidebar = self.layout == NavigationLayout::Sidebar;
         entries
             .clone()
-            .filter(|entry| entry.item.reorderable_in(self.layout))
+            .filter(move |entry| {
+                entry.item.reorderable_in(self.layout) && (!sidebar || !entry.item.is_library())
+            })
+            .chain(entries.clone().filter(move |entry| {
+                sidebar && entry.item.is_library() && entry.item.reorderable_in(self.layout)
+            }))
             .chain(entries.filter(|entry| !entry.item.reorderable_in(self.layout)))
     }
 
@@ -203,7 +218,7 @@ impl NavigationPrefs {
 
     pub fn move_destination(&mut self, source: Destination, target: Destination) {
         Placement::move_to(&mut self.destinations, source, target, |item| {
-            item.reorderable_in(self.layout)
+            source.can_move_with(item, self.layout)
         });
     }
 
@@ -1256,6 +1271,10 @@ mod tests {
                 Destination::Live,
                 Destination::Anime,
                 Destination::Film,
+                Destination::WatchLater,
+                Destination::Favorites,
+                Destination::History,
+                Destination::Offline,
                 Destination::Messages,
             ]
         );
@@ -1269,7 +1288,7 @@ mod tests {
         prefs.layout = NavigationLayout::Bottom;
         prefs.move_destination(Destination::Messages, Destination::Home);
         assert_eq!(prefs.editable_destinations().next().unwrap().item, Destination::Messages);
-        prefs.move_destination(Destination::Search, Destination::Film);
+        prefs.move_destination(Destination::Search, Destination::Offline);
         assert_eq!(prefs.editable_destinations().last().unwrap().item, Destination::Search);
     }
 

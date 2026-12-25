@@ -16,7 +16,7 @@ use crate::{
     space_view::SpaceSubpage,
 };
 
-use super::{Destination, Library, MineTab, Page, Route, Subpage};
+use super::{Destination, Library, Route, Subpage};
 
 impl MainView {
     pub(crate) fn open_content_url(
@@ -162,10 +162,10 @@ impl MainView {
             }
             PageLink::SpaceCollection { uid, id } => self.open_space_collection(uid, id, window, cx),
             PageLink::WatchLater => {
-                self.open_page(Page::Mine(MineTab::Library(Library::WatchLater)), window, cx)
+                self.open_page(self.library_page(Library::WatchLater), window, cx)
             }
             PageLink::History => {
-                self.open_page(Page::Mine(MineTab::Library(Library::History)), window, cx)
+                self.open_page(self.library_page(Library::History), window, cx)
             }
             PageLink::Search(keyword) => {
                 self.navigate(Destination::Search, window, cx);

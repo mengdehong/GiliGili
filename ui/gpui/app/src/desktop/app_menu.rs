@@ -120,7 +120,7 @@ pub(crate) fn refresh(cx: &mut App) {
         appearance: settings.theme.mode(),
         navigation: settings
             .navigation
-            .primary_destinations()
+            .shortcut_destinations()
             .zip(PrimaryNavigationPosition::ALL)
             .collect(),
         account: shell::accounts(cx),
@@ -173,6 +173,11 @@ fn menus(state: &Snapshot) -> [Menu; 8] {
             Library::Favorites,
             Library::Offline,
         ]
+        .into_iter()
+        .filter(|&page| {
+            Destination::from_library(page)
+                .is_none_or(|dest| !state.navigation.iter().any(|(item, _)| *item == dest))
+        })
         .map(|page| MenuItem::action(page.label(), ShellAction::Library(page))),
     );
     go.push(MenuItem::action("消息通知", ShellAction::Go(Destination::Messages)));

@@ -276,7 +276,7 @@ impl OfflinePreview {
 impl MainView {
     pub(crate) fn open_offline_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_page_with_subpage(
-            Page::Mine(MineTab::Library(Library::Offline)),
+            self.library_page(Library::Offline),
             Subpage::Mine(MineSubpage::Offline(OfflineTab::Queue)),
             window,
             cx,

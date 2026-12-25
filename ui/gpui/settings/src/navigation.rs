@@ -54,7 +54,7 @@ impl<T: Copy + Eq + 'static> ChipGroup<T> {
         &self,
         entries: &[&Placement<T>],
         can_toggle: impl Fn(T) -> bool,
-        can_move: impl Fn(T) -> bool,
+        can_move: impl Fn(T, T) -> bool + Copy + 'static,
         palette: Palette,
         cx: &Context<V>,
         edit: impl Fn(&mut V, ChipEdit<T>, &mut Window, &mut Context<V>) + Copy + 'static,
@@ -68,7 +68,7 @@ impl<T: Copy + Eq + 'static> ChipGroup<T> {
                 let visible = entry.visible;
                 let label = (self.label)(item);
                 let enabled = can_toggle(item);
-                let movable = can_move(item);
+                let movable = can_move(item, item);
                 let chip =
                     toggle_chip("toggle", label, format!("{} · {label}", self.title), visible, palette)
                         .when(!visible, |chip| chip.icon(Icon::new(IconName::Check).opacity(0.)))
@@ -97,16 +97,16 @@ impl<T: Copy + Eq + 'static> ChipGroup<T> {
                 let previous = index
                     .checked_sub(1)
                     .map(|i| entries[i].item)
-                    .filter(|item| can_move(*item));
+                    .filter(|other| can_move(item, *other));
                 let next = entries
                     .get(index + 1)
                     .map(|entry| entry.item)
-                    .filter(|item| can_move(*item));
+                    .filter(|other| can_move(item, *other));
                 chip.on_drag(ChipDrag { owner, source: item, index }, move |_, _, _, cx| {
                     cx.new(|_| ChipPreview { label, visible, palette })
                 })
                 .drag_over::<ChipDrag<T>>(move |style, drag, _, _| {
-                    if drag.owner != owner || drag.source == item {
+                    if drag.owner != owner || drag.source == item || !can_move(drag.source, item) {
                         return style;
                     }
                     let style = style.border_color(rgb(palette.accent));
@@ -117,7 +117,7 @@ impl<T: Copy + Eq + 'static> ChipGroup<T> {
                     }
                 })
                 .on_drop(cx.listener(move |view, drag: &ChipDrag<T>, window, cx| {
-                    if drag.owner == owner && drag.source != item {
+                    if drag.owner == owner && drag.source != item && can_move(drag.source, item) {
                         edit(view, ChipEdit::Move(drag.source, item), window, cx);
                     }
                 }))
@@ -323,13 +323,13 @@ impl SettingsView {
         }
 
         let destinations: Vec<_> = navigation.editable_destinations().collect();
-        let title = if bottom { "底栏显示" } else { "侧栏显示" };
-        if matches(card, title) || destinations.iter().any(|entry| matches(card, entry.item.label())) {
+        let layout = navigation.layout;
+        let render_destination_chips = |title: &'static str, entries: &[&Placement<Destination>]| {
             let group = ChipGroup { title, label: Destination::label };
-            let controls = group.controls(
-                &destinations,
+            group.controls(
+                entries,
                 |_| true,
-                |item| item.reorderable_in(navigation.layout),
+                move |source, target| source.can_move_with(target, layout),
                 palette,
                 cx,
                 |view, edit, window, cx| {
@@ -340,8 +340,33 @@ impl SettingsView {
                         }
                     });
                 },
-            );
-            rows.push(row(title, SettingRow::new(title, controls)));
+            )
+        };
+        if bottom {
+            let title = "底栏显示";
+            if matches(card, title) || destinations.iter().any(|entry| matches(card, entry.item.label())) {
+                rows.push(row(title, SettingRow::new(title, render_destination_chips(title, &destinations))));
+            }
+        } else {
+            let (library, primary): (Vec<&Placement<Destination>>, Vec<&Placement<Destination>>) =
+                destinations.into_iter().partition(|entry| entry.item.is_library());
+            let title = "侧栏显示";
+            if matches(card, title) || primary.iter().any(|entry| matches(card, entry.item.label())) {
+                rows.push(row(title, SettingRow::new(title, render_destination_chips(title, &primary))));
+            }
+            let shortcuts_title = "快捷入口";
+            if matches(card, shortcuts_title)
+                || matches(card, title)
+                || library.iter().any(|entry| matches(card, entry.item.label()))
+            {
+                rows.push(row(
+                    shortcuts_title,
+                    SettingRow::new(
+                        shortcuts_title,
+                        render_destination_chips(shortcuts_title, &library),
+                    ),
+                ));
+            }
         }
 
         let title = "首页标签";
@@ -356,7 +381,7 @@ impl SettingsView {
             let controls = group.controls(
                 &tabs,
                 |tab| navigation.can_toggle_home_tab(tab),
-                |_| true,
+                |_, _| true,
                 palette,
                 cx,
                 |view, edit, window, cx| {
@@ -399,22 +424,33 @@ mod tests {
 
     impl Render for Navigation {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let group = ChipGroup { title: "侧栏显示", label: Destination::label };
             let entries = self.0.editable_destinations().collect::<Vec<_>>();
-            div().w(px(540.)).child(group.controls(
-                &entries,
-                |_| true,
-                |item| item.reorderable_in(self.0.layout),
-                Palette::LIGHT,
-                cx,
-                |view, edit, _, cx| {
-                    match edit {
-                        ChipEdit::Toggle(item) => view.0.toggle_destination(item),
-                        ChipEdit::Move(source, target) => view.0.move_destination(source, target),
-                    }
-                    cx.notify();
-                },
-            ))
+            let (library, primary): (Vec<_>, Vec<_>) =
+                entries.into_iter().partition(|entry| entry.item.is_library());
+            let layout = self.0.layout;
+            let group = |title, items: &[&Placement<Destination>]| {
+                ChipGroup { title, label: Destination::label }.controls(
+                    items,
+                    |_| true,
+                    move |source, target| source.can_move_with(target, layout),
+                    Palette::LIGHT,
+                    cx,
+                    |view, edit, _, cx| {
+                        match edit {
+                            ChipEdit::Toggle(item) => view.0.toggle_destination(item),
+                            ChipEdit::Move(source, target) => view.0.move_destination(source, target),
+                        }
+                        cx.notify();
+                    },
+                )
+            };
+            div()
+                .w(px(540.))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(group("侧栏显示", &primary))
+                .child(group("快捷入口", &library))
         }
     }
 
@@ -428,8 +464,13 @@ mod tests {
         let start = cx.debug_bounds("首页").unwrap().center();
         let end = cx.debug_bounds("影视").unwrap().center();
         let messages = cx.debug_bounds("消息").unwrap().center();
+        let watch_later = cx.debug_bounds("待看").unwrap().center();
+        let offline = cx.debug_bounds("缓存").unwrap().center();
         assert!(messages.x > end.x);
         assert_eq!(start.y, end.y);
+        assert_eq!(end.y, messages.y);
+        assert_eq!(watch_later.y, offline.y);
+        assert!(watch_later.y > end.y);
         let modifiers = Modifiers::default();
         cx.simulate_mouse_move(start, None, modifiers);
         cx.simulate_mouse_down(start, MouseButton::Left, modifiers);
@@ -448,6 +489,28 @@ mod tests {
             let mut visible = nav.read(cx).0.primary_destinations();
             assert_eq!(visible.next(), Some(Destination::Dynamics));
             assert_eq!(visible.last(), Some(Destination::Home));
+        });
+        cx.simulate_click(watch_later, modifiers);
+        cx.simulate_click(offline, modifiers);
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(
+                nav.read(cx).0.sidebar_library().collect::<Vec<_>>(),
+                [Destination::WatchLater, Destination::Offline]
+            );
+        });
+        let offline = cx.debug_bounds("缓存").unwrap().center();
+        let watch_later = cx.debug_bounds("待看").unwrap().center();
+        cx.simulate_mouse_down(offline, MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(offline - point(px(8.), px(0.)), MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(watch_later, MouseButton::Left, modifiers);
+        cx.simulate_mouse_up(watch_later, MouseButton::Left, modifiers);
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(
+                nav.read(cx).0.sidebar_library().collect::<Vec<_>>(),
+                [Destination::Offline, Destination::WatchLater]
+            );
         });
         cx.simulate_click(messages, modifiers);
         cx.run_until_parked();

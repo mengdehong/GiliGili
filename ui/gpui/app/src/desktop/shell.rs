@@ -11,7 +11,7 @@ use crate::{
     CurrentSettings,
     account_view::{SavedAccounts},
     media_session::{self, MenuAction, MenuItemState, Playback},
-    navigation::{Destination, Library, MineTab, Page},
+    navigation::{Destination, Library},
 };
 
 use super::Desktop;
@@ -114,7 +114,7 @@ pub(super) fn dispatch(action: ShellAction, cx: &mut App) {
             view.navigate(destination, window, cx);
         }),
         ShellAction::Library(page) => Desktop::present(cx, move |view, window, cx| {
-            view.open_page(Page::Mine(MineTab::Library(page)), window, cx);
+            view.open_page(view.library_page(page), window, cx);
         }),
     }
 }

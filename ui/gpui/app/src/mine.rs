@@ -96,19 +96,24 @@ enum AccountPageView {
 
 impl MainView {
     pub(crate) fn mine_subpage(&self, cx: &Context<Self>) -> Option<MineSubpage> {
-        let Route::List(Page::Mine(tab), page) = self.history.current() else {
+        let Route::List(page, state) = self.history.current() else {
             return None;
         };
-        match (tab, &page.content) {
-            (MineTab::Connections, _) => Some(MineSubpage::Connections(
+        if let PageContent::Offline(cache) = &state.content
+            && page.library() == Some(Library::Offline)
+        {
+            return Some(MineSubpage::Offline(cache.borrow().tab()));
+        }
+        let Page::Mine(tab) = page else {
+            return None;
+        };
+        match tab {
+            MineTab::Connections => Some(MineSubpage::Connections(
                 self.mine_connections()
                     .and_then(|view| view.read(cx).own_tab())
                     .unwrap_or_else(|| self.connection_tab()),
             )),
-            (MineTab::Library(Library::Offline), PageContent::Offline(cache)) => {
-                Some(MineSubpage::Offline(cache.borrow().tab()))
-            }
-            (MineTab::Blacklist, _) => Some(MineSubpage::Blacklist(self.blacklist.tab())),
+            MineTab::Blacklist => Some(MineSubpage::Blacklist(self.blacklist.tab())),
             _ => None,
         }
     }
@@ -119,7 +124,12 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(self.history.current(), Route::List(Page::Mine(page), _) if *page == tab.page()) {
+        let matches = match (tab, self.history.current()) {
+            (MineSubpage::Offline(_), Route::List(page, _)) => page.library() == Some(Library::Offline),
+            (_, Route::List(Page::Mine(page), _)) => *page == tab.page(),
+            _ => false,
+        };
+        if !matches {
             return;
         }
         match tab {
@@ -324,6 +334,29 @@ impl MainView {
             window,
             cx,
         );
+    }
+
+    pub(crate) fn section_library_page(
+        &mut self,
+        page: &PageState,
+        width: f32,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match &page.content {
+            PageContent::Library { view, .. } => {
+                view.update(cx, |list, cx| list.set_layout(width, palette, cx));
+                view.clone().into_any_element()
+            }
+            PageContent::Favorites { view, .. } => {
+                self.favorites_surface(view.clone(), width, palette, cx)
+            }
+            PageContent::Offline(_) => {
+                self.offline_page(&page.scroll, library_body_width(width, window), palette, cx)
+            }
+            _ => unreachable!(),
+        }
     }
 
     pub(crate) fn mine_page(

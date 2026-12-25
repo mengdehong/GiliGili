@@ -168,6 +168,9 @@ impl MainView {
         if let Page::Mine(tab) = page {
             return self.mine_page(tab, state, width, palette, window, cx);
         }
+        if matches!(page, Page::Section(_)) && page.library().is_some() {
+            return self.section_library_page(state, width, palette, window, cx);
+        }
         if matches!(page, Page::Settings(_)) {
             let view = self.settings_view(window, cx);
             view.update(cx, |settings, cx| settings.set_width(width, cx));

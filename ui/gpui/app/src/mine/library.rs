@@ -41,7 +41,7 @@ impl MainView {
         self.history.push(Route::Favorites {
             view,
             _events: Rc::new(events),
-            mine: self.history.current().mine_tab(),
+            owner: self.history.current().favorites_owner(),
         });
         self.show_current(window, cx);
     }
