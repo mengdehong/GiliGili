@@ -17,9 +17,6 @@ args=()
 if [[ -n ${CARGO_BUILD_JOBS:-} ]]; then
     args+=(--env="CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS")
 fi
-if [[ -n ${GILIGILI_RIFE_PUBLIC_KEY:-} ]]; then
-    args+=(--env="GILIGILI_RIFE_PUBLIC_KEY=$GILIGILI_RIFE_PUBLIC_KEY")
-fi
 flatpak build --readonly --filesystem="$PWD:ro" --filesystem="$work/cargo" \
     --filesystem="$toolchain:ro" --env="PATH=$toolchain/bin:/usr/bin" \
     --filesystem="$cache/registry:ro" --filesystem="$cache/git:ro" --env="CARGO_HOME=$cache" \

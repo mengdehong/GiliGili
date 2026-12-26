@@ -251,9 +251,6 @@ fn artifact_directory(name: &str) -> Option<&'static str> {
         return None;
     }
     let (stem, extension) = name.split_once('.')?;
-    if stem.starts_with("rife-") && extension == "ggf" {
-        return Some("release");
-    }
     let package = stem.strip_prefix("giligili-")?;
     match extension {
         "tar.gz" if matches!(package, "aur" | "bin-aur") => Some("aur"),

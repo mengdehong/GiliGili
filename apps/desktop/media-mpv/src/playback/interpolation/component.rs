@@ -18,8 +18,11 @@ use ring::signature::{UnparsedPublicKey, ED25519};
 use tempfile::TempDir;
 use zip::ZipArchive;
 
-const KEY: Option<&str> = if cfg!(target_arch = "x86_64") {
-    option_env!("GILIGILI_RIFE_PUBLIC_KEY")
+const RELEASE_TAG: &str = "v0.1.24";
+const KEY: Option<&str> = if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+    Some("oKfd6XLSxOu0VMVXl9ZvaszbRduOMLSo/7XCtA4T7NU=")
+} else if cfg!(all(target_arch = "x86_64", windows)) {
+    Some("9+m9/fGVN6vo/OARq5VI4ZuAU2cwGUF+StO/JUOD38k=")
 } else {
     None
 };
@@ -135,7 +138,7 @@ pub(in crate::playback) fn components(
         }
         ComponentAction::Install => {
             let key = KEY.ok_or("此构建未配置签名组件")?;
-            let response = download.ok_or("组件下载不可用。")?(PACKAGE)?;
+            let response = download.ok_or("组件下载不可用。")?(RELEASE_TAG, PACKAGE)?;
             install(&root, response, key)?;
         }
         ComponentAction::Uninstall => {
