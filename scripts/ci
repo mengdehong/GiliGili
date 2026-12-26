@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import fcntl
 import os
 import subprocess
 import sys
@@ -33,7 +34,13 @@ def affected(path):
         return DESKTOP | {"mobile"}
     if path == "scripts/desktop/check-playback":
         return {"linux", "macos"}
-    if path.startswith(("apps/desktop/", "scripts/desktop/", "tools/xtask/")):
+    if path.startswith("tools/bench/"):
+        return {"linux"}
+    if path.startswith("tools/xtask/"):
+        if path.endswith("/bundle/windows.rs"):
+            return {"windows"}
+        return {"linux", "windows"}
+    if path.startswith(("apps/desktop/", "scripts/desktop/")):
         for platform in DESKTOP:
             if platform in Path(path).parts or Path(path).stem == platform:
                 return {platform}
@@ -164,17 +171,27 @@ def pre_push():
         if not groups:
             continue
         print(f"pre-push {head[:10]}: {', '.join(groups)}", flush=True)
-        with tempfile.TemporaryDirectory(prefix="giligili-") as tmp:
-            work = Path(tmp).resolve()
-            export(Path.cwd(), head, work)
+        cache = root / "target/pre-push"
+        cache.mkdir(parents=True, exist_ok=True)
+        work = cache / "source"
+        with (cache / "lock").open("a") as lock, tempfile.TemporaryDirectory(prefix="giligili-") as tmp:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            snapshot = Path(tmp).resolve()
+            export(Path.cwd(), head, snapshot)
+            sync = ["rsync", "-rlc", "--delete"]
+            if "mobile" in groups:
+                prepare_mobile(root, snapshot)
+            else:
+                sync.append("--exclude=/.mobile")
+            if work.is_symlink():
+                sys.exit(f"Invalid pre-push cache: {work}")
+            subprocess.run([*sync, f"{snapshot}/", work], check=True)
             cargo = subprocess.check_output(["rustup", "which", "cargo"], cwd=work, text=True).strip()
             path = str(Path(cargo).parent) + os.pathsep + os.environ["PATH"]
             for mode in ("fmt", "clippy"):
                 for group in groups:
-                    env = dict(os.environ, PATH=path, CARGO_TARGET_DIR=str(root / "target/pre-push" / group))
+                    env = dict(os.environ, PATH=path, CARGO_TARGET_DIR=str(cache / group))
                     if group == "mobile":
-                        if mode == "fmt":
-                            prepare_mobile(root, work)
                         env["CARGO_HOME"] = str(root / ".mobile/toolchains/cargo")
                     check(group, mode, work, env)
 
