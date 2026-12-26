@@ -1,7 +1,6 @@
 name: Release publish
 
 on:
-  workflow_dispatch:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
@@ -11,7 +10,6 @@ permissions:
 
 jobs:
   publish:
-    if: github.event_name == 'push'
     name: Publish GitHub Release
     runs-on: ubuntu-24.04
     environment: cloudflare-r2
@@ -161,9 +159,6 @@ jobs:
             -F draft=false --jq .html_url
 
   mirror_r2:
-    if: >-
-      !cancelled() && (needs.publish.result == 'success' ||
-      (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && contains(github.ref_name, '-preview.')))
     name: Mirror GitHub Release to Cloudflare R2
     needs: publish
     runs-on: ubuntu-24.04
@@ -178,10 +173,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[1-9][0-9]*$ ]]
-            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" | jq -e '.prerelease and (.draft | not)'
-          fi
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --dir "$RUNNER_TEMP/$RELEASE_ASSETS_DIR"
 

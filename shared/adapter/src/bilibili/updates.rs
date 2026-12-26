@@ -295,15 +295,23 @@ impl Source {
     }
 }
 
-fn package_sources(url: &Url) -> Result<[Source; 3], String> {
+fn package_sources(url: &Url) -> Result<Vec<Source>, String> {
     let path = url
         .path()
         .strip_prefix(&format!("/{REPOSITORY}/releases/download/"))
         .ok_or("安装包下载地址无效。")?;
+    let version = path
+        .strip_prefix('v')
+        .and_then(|path| path.split_once('/'))
+        .and_then(|(version, _)| Version::parse(version).ok())
+        .ok_or("安装包版本号无效。")?;
+    if !version.pre.is_empty() {
+        return Ok(vec![Source::GitHub(url.clone())]);
+    }
     let mirror = |origin: &str| {
         Url::parse(&format!("{origin}/releases/{path}")).map_err(|_| "镜像下载地址无效。".to_string())
     };
-    Ok([
+    Ok(vec![
         Source::GitHub(url.clone()),
         Source::Cloudflare(mirror(MIRROR_ORIGIN)?),
         Source::Orange(mirror(ORANGE_ORIGIN)?),
@@ -448,6 +456,16 @@ mod tests {
     }
 
     #[test]
+    fn preview_packages_only_use_github() {
+        let url = Url::parse(&format!(
+            "https://github.com/{REPOSITORY}/releases/download/v1.2.3-preview.42/giligili-windows-x64.exe"
+        ))
+        .unwrap();
+        let sources = package_sources(&url).unwrap();
+        assert!(matches!(sources.as_slice(), [Source::GitHub(source)] if source == &url));
+    }
+
+    #[test]
     fn mirror_url_preserves_the_release_tag_and_asset_name() {
         let tag = "v1.2.3+build.4";
         let packages = [
@@ -478,11 +496,12 @@ mod tests {
             .into_release(Some(kind))
             .unwrap();
             let package = release.package.unwrap();
+            let sources = package_sources(&package.url).unwrap();
             let [
                 Source::GitHub(_),
                 Source::Cloudflare(cloudflare),
                 Source::Orange(orange),
-            ] = package_sources(&package.url).unwrap()
+            ] = sources.as_slice()
             else {
                 panic!()
             };
