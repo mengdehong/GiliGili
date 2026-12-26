@@ -137,6 +137,43 @@ fn output_mode_and_open_phase_enforce_valid_transitions() {
     assert_eq!(open.mark_running(), None);
 }
 
+fn load_test_libmpv() {
+    if libmpv2_sys::library().is_some() {
+        return;
+    }
+    let mut candidates = Vec::new();
+    if let Some(configured) =
+        std::env::var_os("GILIGILI_PATCHED_LIBMPV").filter(|path| !path.is_empty())
+    {
+        candidates.push(std::path::PathBuf::from(configured));
+    }
+    if cfg!(target_os = "macos") {
+        candidates.extend(
+            [
+                "/opt/homebrew/opt/mpv/lib/libmpv.2.dylib",
+                "/opt/homebrew/lib/libmpv.2.dylib",
+                "/usr/local/opt/mpv/lib/libmpv.2.dylib",
+                "libmpv.2.dylib",
+            ]
+            .into_iter()
+            .map(std::path::PathBuf::from),
+        );
+    } else if cfg!(windows) {
+        candidates.push(std::path::PathBuf::from("libmpv-2.dll"));
+    } else {
+        candidates.push(std::path::PathBuf::from("libmpv.so.2"));
+    }
+    let mut last_error = None;
+    for path in candidates {
+        match unsafe { libmpv2_sys::load(&path) } {
+            Ok(()) => return,
+            Err(error) => last_error = Some((path, error)),
+        }
+    }
+    let (path, error) = last_error.unwrap();
+    panic!("failed to load libmpv (last tried {}): {error}", path.display());
+}
+
 #[test]
 fn seek_during_opening_defers_until_file_loaded_without_failing() {
     use std::{
@@ -195,16 +232,7 @@ fn seek_during_opening_defers_until_file_loaded_without_failing() {
     ));
     std::fs::write(&path, &wav).unwrap();
 
-    let lib_name = if cfg!(target_os = "macos") {
-        "libmpv.2.dylib"
-    } else if cfg!(windows) {
-        "libmpv-2.dll"
-    } else {
-        "libmpv.so.2"
-    };
-    if libmpv2_sys::library().is_none() {
-        unsafe { libmpv2_sys::load(Path::new(lib_name)) }.unwrap();
-    }
+    load_test_libmpv();
 
     let mpv = Mpv::with_initializer(|init| {
         init.set_option("vo", "null")?;
