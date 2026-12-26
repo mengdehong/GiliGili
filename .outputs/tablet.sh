@@ -5,9 +5,69 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 url=http://127.0.0.1:18089/
 label=io.giligili.tablet-review
 logs="$PWD/.mobile/tmp/logs"
+remote=(ssh -T -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=30 pc)
+
+if (( $# > 1 )) || [[ $# == 1 && $1 != release ]]; then
+    echo "用法: $0 [release]" >&2
+    exit 2
+fi
+
+update_release() (
+    echo "正在同步本机工作区的移动端源码…"
+    local archive build
+    archive=$(mktemp)
+    trap 'rm -f -- "$archive"' EXIT
+    git ls-files -z --cached --others --exclude-standard -- \
+        Cargo.toml .cargo/config.toml apps/android apps/mobile apps/tvos assets patches/nsh \
+        scripts/ci scripts/mobile/dev scripts/mobile/nsh.rev shared tools/ci ui/nsh vendor/libmpv2-sys |
+        while IFS= read -r -d '' file; do
+            if [[ -f $file || -L $file ]]; then printf '%s\0' "$file"; fi
+        done | COPYFILE_DISABLE=1 tar -cnf "$archive" --no-xattrs --null -T -
+
+    build=$(cat <<'BUILD'
+set -euo pipefail
+umask 077
+root="$HOME/.cache/giligili-tablet"
+mkdir -p "$root/src"
+exec 9>"$root/release.lock"
+flock -n 9 || { echo "另一个平板更新正在进行中。" >&2; exit 1; }
+stage=$(mktemp -d "$root/incoming.XXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+tar -xf - -C "$stage"
+cd "$root/src"
+rsync -rlpc --delete --exclude=/.mobile --exclude=/apps/android/.gradle --exclude=/dist "$stage/" ./
+if [[ ! -e .mobile ]]; then ln -s "$HOME/Projects/GiliGili/.mobile" .mobile; fi
+
+echo "正在构建 Android x86_64 release…"
+scripts/mobile/dev build release x86_64
+serial=emulator-5588
+apk=dist/GiliGili-release-x86_64.apk
+if [[ $(scripts/mobile/dev run adb -s "$serial" shell getprop ro.boot.qemu.avd_name) != GiliGiliTablet ]]; then
+    echo "未找到 GiliGiliTablet，已取消安装。" >&2
+    exit 1
+fi
+echo "正在覆盖安装并启动 GiliGili…"
+if ! result=$(scripts/mobile/dev install "$serial" "$apk" 2>&1); then
+    echo "$result" >&2
+    if [[ $result == *INSTALL_FAILED_UPDATE_INCOMPATIBLE* ]]; then
+        echo "已安装版本的签名不兼容，已保留原应用和数据。请检查构建机上的签名配置。" >&2
+    fi
+    exit 1
+fi
+echo "$result"
+installed=$(scripts/mobile/dev run adb -s "$serial" shell 'pm path io.github.giligili | sed -n "s/^package://p" | xargs sha256sum')
+if [[ ${installed%% *} != "$(sha256sum "$apk" | cut -d' ' -f1)" ]]; then
+    echo "平板上的 APK 与本次构建不一致。" >&2
+    exit 1
+fi
+echo "平板 release 已更新，APK 校验通过。"
+BUILD
+    )
+    "${remote[@]}" "$build" < "$archive"
+)
 
 echo "正在检查 pc 上的平板模拟器和串流服务…"
-ssh -T -o BatchMode=yes -o ConnectTimeout=8 pc bash -se <<'REMOTE'
+"${remote[@]}" bash -se -- "${1:-open}" <<'REMOTE'
 set -euo pipefail
 cd ~/Projects/GiliGili
 serial=emulator-5588
@@ -37,10 +97,12 @@ if ! systemctl --user is-active --quiet giligili-tablet-web; then
         --setenv="PATH=$PWD/.mobile/toolchains/sdk/platform-tools:/usr/bin:/bin" /usr/bin/node index.js
 fi
 
-if ! scripts/mobile/dev run adb -s "$serial" shell -n dumpsys window | grep 'mCurrentFocus=.*io.github.giligili/' >/dev/null; then
+if [[ $1 == open ]] && ! scripts/mobile/dev run adb -s "$serial" shell -n dumpsys window | grep 'mCurrentFocus=.*io.github.giligili/' >/dev/null; then
     scripts/mobile/dev run adb -s "$serial" shell -n am start -W -n io.github.giligili/com.longbridge.nsh.MainActivity
 fi
 REMOTE
+
+if [[ ${1-} == release ]]; then update_release; fi
 
 ready() {
     curl --noproxy '*' -fs --max-time 2 "$1" | grep -F "$2" >/dev/null
