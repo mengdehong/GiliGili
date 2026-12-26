@@ -394,6 +394,7 @@ async fn measure(main: WeakEntity<MainView>, play: bool, cx: &mut AsyncWindowCon
         cx.background_executor().timer(Duration::from_millis(50)).await;
     }
     println!("home");
+    let _ = io::Write::flush(&mut io::stdout());
     if !play {
         return Ok(());
     }
@@ -426,6 +427,7 @@ async fn measure(main: WeakEntity<MainView>, play: bool, cx: &mut AsyncWindowCon
     }
     let paint = painted.get().ok_or_else(|| io::Error::other("详情页未绘制"))?;
     println!("opening {} {delays:?}", paint.as_micros());
+    let _ = io::Write::flush(&mut io::stdout());
     loop {
         main.update_in(cx, |main, window, cx| {
             if window.is_visible()
@@ -440,6 +442,7 @@ async fn measure(main: WeakEntity<MainView>, play: bool, cx: &mut AsyncWindowCon
                     "playing {} {width}x{height} {codec} {:?}",
                     status.position, video.hardware_decoder
                 );
+                let _ = io::Write::flush(&mut io::stdout());
             }
         })?;
         cx.background_executor().timer(Duration::from_millis(500)).await;
@@ -477,6 +480,7 @@ pub fn run_danmaku(
                             "codec": video.codec, "enabled": enabled, "cues": cues, "fps": fps, "interval_cues": interval_cues,
                             "window": [f32::from(size.width), f32::from(size.height)]
                         }));
+                        let _ = io::Write::flush(&mut io::stdout());
                     }
                 });
                 if observed.is_err() {

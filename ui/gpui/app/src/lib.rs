@@ -2725,8 +2725,18 @@ fn run_with<B: Backend + 'static>(
     background: bool,
     started: impl FnOnce(&mut Window, &mut Context<MainView>) + 'static,
 ) {
+    let trace_startup = (std::env::var_os("GILIGILI_TRACE_STARTUP").as_deref()
+        == Some(std::ffi::OsStr::new("1")))
+    .then(std::time::Instant::now);
+    let perf_worker = std::env::var_os("GILIGILI_PERF_WORKER");
+    let passive = !background && perf_worker.as_deref() == Some(std::ffi::OsStr::new("1"));
     #[cfg(any(target_os = "linux", windows))]
-    let (activations, restore_session) = if background {
+    let (activations, restore_session) = if background
+        || matches!(
+            perf_worker.as_deref().and_then(std::ffi::OsStr::to_str),
+            Some("1" | "foreground")
+        )
+    {
         (async_channel::unbounded().1, false)
     } else {
         match platform::desktop::links::start() {
@@ -2748,10 +2758,7 @@ fn run_with<B: Backend + 'static>(
     let restore_session = true;
     let (app, startup) = startup::begin(local.clone(), connect, restore_session);
     let app = app.with_assets(ui::icons::Icons).with_quit_mode(QuitMode::Explicit);
-    #[cfg(target_os = "macos")]
-    let passive = !background
-        && std::env::var_os("GILIGILI_PERF_WORKER").as_deref() == Some(std::ffi::OsStr::new("1"));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let background = background || passive;
     #[cfg(target_os = "macos")]
     let app = if background {
@@ -2819,7 +2826,7 @@ fn run_with<B: Backend + 'static>(
         }
         #[cfg(any(target_os = "linux", windows))]
         cx.global::<InterfaceFonts>().prewarm(&settings, cx);
-        if background {
+        if background || passive {
             if !cfg!(all(target_os = "macos", feature = "playback-test"))
                 || std::env::var_os("GILIGILI_PLAYBACK_OUTPUT").is_none()
             {
@@ -2877,11 +2884,23 @@ fn run_with<B: Backend + 'static>(
         let (presented, first_draw) = async_channel::bounded(1);
         let opening =
             desktop::Desktop::open(cx, window_prefs, placement, background, move |window, cx| {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 if passive {
                     platform::desktop::present_in_background(window, cx);
                 }
                 ui::after_next_draw(window, move |_, _cx| {
+                    if let Some(started_at) = trace_startup {
+                        use std::io::Write as _;
+
+                        let elapsed_us =
+                            u64::try_from(started_at.elapsed().as_micros()).unwrap_or(u64::MAX);
+                        let mut stderr = std::io::stderr().lock();
+                        let _ = writeln!(
+                            stderr,
+                            "giligili.startup stage=WindowPresented elapsed_us={elapsed_us}"
+                        );
+                        let _ = stderr.flush();
+                    }
                     #[cfg(target_os = "macos")]
                     if !background {
                         desktop::app_menu::install(_cx);
@@ -2901,7 +2920,7 @@ fn run_with<B: Backend + 'static>(
                 eprintln!("Could not open the {APP_NAME} window: {error:#}");
                 std::process::exit(1);
             }
-            if background {
+            if background || passive {
                 return;
             }
             cx.update(|cx| {

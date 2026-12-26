@@ -35,7 +35,8 @@ pub use native_window::{
 };
 #[cfg(windows)]
 pub use native_window::{
-    activate_without_restore_animation, minimize_without_activation, supports_window_transparency,
+    activate_without_restore_animation, minimize_without_activation, present_in_background,
+    supports_window_transparency,
 };
 pub use native_window::{pip_bounds, pip_work_area, set_pip_bounds};
 pub use topmost::set_topmost;
