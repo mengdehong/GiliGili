@@ -834,17 +834,18 @@ impl DetailView {
                     page.fetch = match result {
                         Ok(Some(segment)) => {
                             let mut rows = segment.comments;
-                            rows.retain(|row| !online.recalled.contains(&row.id));
-                            let mut seen: HashSet<_> = rows.iter().map(|row| row.id).collect();
-                            rows.extend(
-                                online
-                                    .sent
-                                    .values()
-                                    .filter(|row| {
-                                        segment_index(row.position) == index && seen.insert(row.id)
-                                    })
-                                    .cloned(),
-                            );
+                            if !online.recalled.is_empty() {
+                                rows.retain(|row| !online.recalled.contains(&row.id));
+                            }
+                            let mut sent = online
+                                .sent
+                                .values()
+                                .filter(|row| segment_index(row.position) == index)
+                                .peekable();
+                            if sent.peek().is_some() {
+                                let mut seen: HashSet<_> = rows.iter().map(|row| row.id).collect();
+                                rows.extend(sent.filter(|row| seen.insert(row.id)).cloned());
+                            }
                             rows.sort_by_key(|row| row.position);
                             page.rows = Arc::new(rows);
                             page.closed = segment.closed;
