@@ -1135,10 +1135,19 @@ impl DetailView {
 
     pub(super) fn finish_episode(
         &mut self,
-        behavior: Option<EndBehavior>,
-        window: &mut Window,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> bool {
+        let behavior = self.end_behavior();
+        if behavior == Some(EndBehavior::RepeatCurrent) {
+            if self.playback_kind().is_offline() && self.cached_entry(cx).is_none() {
+                return false;
+            }
+            return self.replay(window, cx);
+        }
+        let Some(window) = window else {
+            return false;
+        };
         if self.playback_kind().is_offline() {
             return self.finish_cached_episode(behavior, window, cx);
         }
@@ -1146,18 +1155,13 @@ impl DetailView {
         if matches!(self.playback_kind(), PlaybackKind::Season(_)) {
             return self.finish_season_episode(behavior, window, cx);
         }
-        match behavior {
-            EndBehavior::Stop => return false,
-            EndBehavior::RepeatCurrent => {
-                self.toggle(window, cx);
-                return true;
-            }
-            EndBehavior::Related => {
-                if let Load::Ready(video) = &self.detail {
-                    self.episode_queue.related_seen.insert(video.detail.bvid.clone());
-                }
-            }
-            _ => {}
+        if behavior == EndBehavior::Stop {
+            return false;
+        }
+        if behavior == EndBehavior::Related
+            && let Load::Ready(video) = &self.detail
+        {
+            self.episode_queue.related_seen.insert(video.detail.bvid.clone());
         }
         if let Some(source) = self.current_episode_list()
             && let Some(list) = self.episode_queue.list_mut(source)

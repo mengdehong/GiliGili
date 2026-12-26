@@ -648,7 +648,7 @@ impl Track {
         status: &Status,
         confirmed: Option<Duration>,
         controllable: bool,
-        controls: MenuControls,
+        controls: Option<MenuControls>,
         neighbors: Option<EpisodeNeighbors>,
     ) {
         let playback = match status.phase {
@@ -704,7 +704,9 @@ impl Track {
             live: matches!(self.mode, Mode::Live { .. }),
             speed: status.speed,
         });
-        active.controls = controls;
+        if let Some(controls) = controls {
+            active.controls = controls;
+        }
         active.neighbors = neighbors;
         if focused {
             let _ = self.shared.changed.try_send(());

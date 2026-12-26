@@ -1123,7 +1123,7 @@ impl LiveView {
                 &status,
                 None,
                 true,
-                MenuControls {
+                Some(MenuControls {
                     muted: level == 0,
                     pip,
                     #[cfg(target_os = "macos")]
@@ -1134,7 +1134,7 @@ impl LiveView {
                     #[cfg(target_os = "macos")]
                     video,
                     ..Default::default()
-                },
+                }),
                 None,
             );
             let started = self.auto_fullscreen.take_on_start(&status.phase);

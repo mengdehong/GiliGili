@@ -19,6 +19,8 @@ fn main() -> Result<()> {
     if let Some(input) = env::var_os("GILIGILI_PLAYBACK_WORKER") {
         let input = if let Some(second) = env::var_os("GILIGILI_PLAYBACK_SECOND") {
             Input::Journey(input.into(), second.into())
+        } else if env::var_os("GILIGILI_PLAYBACK_TRAY").is_some() {
+            Input::Tray(input.into())
         } else if env::var_os("GILIGILI_PLAYBACK_CONTROLS").is_some() {
             Input::Controls(input.into())
         } else if let Some(bvid) = input.to_str().and_then(app_core::links::Bvid::parse) {
@@ -29,6 +31,9 @@ fn main() -> Result<()> {
         return worker(input);
     }
     let args = env::args().skip(1).collect::<Vec<_>>();
+    if args == ["--tray"] {
+        return run("local", Mode::Tray);
+    }
     if args == ["--journey"] {
         return run("local", Mode::Journey);
     }
@@ -59,6 +64,7 @@ fn main() -> Result<()> {
 enum Mode {
     Metrics,
     Controls,
+    Tray,
     Journey,
 }
 
@@ -103,11 +109,16 @@ fn run(input: &str, mode: Mode) -> Result<()> {
         let file = root.path().join(match mode {
             Mode::Metrics => "1080p60.mp4",
             Mode::Controls => "controls.mp4",
+            Mode::Tray => "tray.mp4",
             Mode::Journey => "first.mp4",
         });
         match mode {
             Mode::Metrics => generate(&file, "testsrc2=size=1920x1080:rate=60", "15")?,
             Mode::Controls => generate(&file, "testsrc2=size=320x180:rate=30", "15")?,
+            Mode::Tray => {
+                command.env("GILIGILI_PLAYBACK_TRAY", "1");
+                generate(&file, "testsrc2=size=320x180:rate=30", "3")?;
+            }
             Mode::Journey => {
                 let second = root.path().join("second.mp4");
                 generate(&file, "testsrc2=size=320x180:rate=30", "20")?;
@@ -135,7 +146,7 @@ fn run(input: &str, mode: Mode) -> Result<()> {
         .spawn()?;
     let deadline = Instant::now()
         + Duration::from_secs(match mode {
-            Mode::Controls => 25,
+            Mode::Controls | Mode::Tray => 25,
             Mode::Journey => 45,
             Mode::Metrics => 135,
         });
@@ -157,12 +168,12 @@ fn run(input: &str, mode: Mode) -> Result<()> {
 
 fn worker(input: Input) -> Result<()> {
     let source = match &input {
-        Input::File(path) | Input::Controls(path) | Input::Journey(path, _) => {
+        Input::File(path) | Input::Tray(path) | Input::Controls(path) | Input::Journey(path, _) => {
             path.file_name().unwrap_or_default().to_string_lossy().into_owned()
         }
         Input::Online(id) => id.to_string(),
     };
-    let offline_ui = matches!(input, Input::Journey(..) | Input::Controls(_));
+    let offline_ui = matches!(input, Input::Journey(..) | Input::Tray(_) | Input::Controls(_));
     playback_test::run(
         backup::LocalFiles,
         media_mpv_desktop::MpvBackend::default().with_relay(adapter::playback_relay),

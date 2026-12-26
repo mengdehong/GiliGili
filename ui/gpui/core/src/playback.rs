@@ -34,6 +34,14 @@ impl PlaybackWindow {
         }
     }
 
+    pub fn is_detached(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some(owner) = &self.owner {
+            return owner.is_detached();
+        }
+        false
+    }
+
     pub async fn reattach(&mut self, _cx: &mut AsyncWindowContext) {
         #[cfg(target_os = "linux")]
         if let Some(owner) = &mut self.owner {

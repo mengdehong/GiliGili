@@ -137,8 +137,12 @@ impl WaylandOwner {
             .then(|| Self { handle: main.handle.subscribe(), show: main.show })
     }
 
+    pub fn is_detached(&self) -> bool {
+        self.handle.borrow().is_none()
+    }
+
     pub fn reveal(&self, cx: &AsyncApp) {
-        if self.handle.borrow().is_none() {
+        if self.is_detached() {
             cx.update(self.show);
         }
     }

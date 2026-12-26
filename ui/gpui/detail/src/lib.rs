@@ -1646,16 +1646,23 @@ impl DetailView {
                     quality_switch,
                     _updates: cx.spawn_in(window, async move |view, cx| {
                         while let Some(update) = updates.next().await {
-                            owner.reattach(cx).await;
-                            let received = update_in_owner_window(&view, cx, |view, window, cx| {
-                                view.receive(update, window, cx);
-                            });
+                            let received = if owner.is_detached()
+                                && view
+                                    .read_with(cx, |view, _| !view.needs_playback_window(&update))
+                                    .unwrap_or(false)
+                            {
+                                view.update(cx, |view, cx| view.receive(update, None, cx))
+                            } else {
+                                owner.reattach(cx).await;
+                                update_in_owner_window(&view, cx, |view, window, cx| {
+                                    view.receive(update, Some(window), cx);
+                                })
+                            };
                             if received.is_err() {
                                 return;
                             }
                         }
-                        owner.reattach(cx).await;
-                        let _ = update_in_owner_window(&view, cx, |view, _, _| {
+                        let _ = view.update(cx, |view, _| {
                             if let Playback::Active { media_track, .. } = &mut view.playback
                                 && media_track.id() == track_id
                             {
@@ -2043,7 +2050,16 @@ impl DetailView {
         error
     }
 
-    fn receive(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
+    fn needs_playback_window(&self, update: &Update) -> bool {
+        self.interaction.active_cid().is_some()
+            || update.status.as_ref().is_some_and(|status| match status.phase {
+                Phase::Failed(_) => status.exhausted_routes.is_some(),
+                Phase::Ended => !self.repeating(),
+                _ => false,
+            })
+    }
+
+    fn receive(&mut self, update: Update, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
         if self.waiting_in_hot_slot() {
             if update
                 .status
@@ -2051,7 +2067,7 @@ impl DetailView {
                 .is_some_and(|status| matches!(status.phase, Phase::Ended | Phase::Failed(_)))
             {
                 SuspendedPlayback::forget(cx.entity_id(), cx);
-                self.stop_for_restart(Some(window), cx);
+                self.stop_for_restart(window, cx);
             }
             return;
         }
@@ -2060,7 +2076,9 @@ impl DetailView {
         let limited = access.is_limited();
         let failed = update.status.as_ref().filter(|s| matches!(s.phase, Phase::Failed(_)));
         let mut retry = failed.and_then(|_| self.selection_start());
-        if let (Some(routes), Some(start)) = (failed.and_then(|s| s.exhausted_routes), &mut retry) {
+        if let (Some(routes), Some(start), Some(window)) =
+            (failed.and_then(|s| s.exhausted_routes), &mut retry, window.as_deref_mut())
+        {
             start.paused = routes.paused || self.paused_while_hidden;
             if self.recover_routes(routes.track, *start, window, cx) {
                 return;
@@ -2074,7 +2092,9 @@ impl DetailView {
             sample.record(&update);
         }
         let mut first_frame = false;
-        if let Some(frame) = update.frame.filter(|_| !self.media.audio_only) {
+        if let Some(frame) = update.frame.filter(|_| !self.media.audio_only)
+            && let Some(window) = window.as_deref_mut()
+        {
             first_frame = self.frame.read(cx).current.is_none();
             if first_frame {
                 self.clear_history_poster(Some(window), cx);
@@ -2183,7 +2203,11 @@ impl DetailView {
             }
             position
         };
-        self.sync_playback_resources(window, cx);
+        if let Some(window) = window.as_deref() {
+            self.sync_playback_resources(window, cx);
+        } else if let Playback::Active { status, media_track, .. } = &mut self.playback {
+            media_track.sync_resources(status, None, cx);
+        }
         if let Some(position) = position {
             self.save_position(position, cx);
         }
@@ -2200,53 +2224,57 @@ impl DetailView {
         } else if self.media.audio_only && !matches!(phase, Phase::Loading) {
             self.startup_trace = None;
         }
-        if matches!(phase, Phase::Paused | Phase::Ended) {
-            self.load_timeline_after_draw(window, cx);
-        }
         let video_visible = !self.media.audio_only && self.frame.read(cx).visible();
-        let danmaku_changed = if confirmed && !finished && video_visible {
-            self.refresh_playback_danmaku(window, cx)
-        } else {
-            false
-        };
-        if started
-            && !self.media.audio_only
-            && !self.is_player_fullscreen(window)
-            && self.player_window.allows_auto_fullscreen(self.surface, window)
-        {
-            self.toggle_fullscreen(window, cx);
+        let mut danmaku_changed = false;
+        if let Some(window) = window.as_deref_mut() {
+            if matches!(phase, Phase::Paused | Phase::Ended) {
+                self.load_timeline_after_draw(window, cx);
+            }
+            if confirmed && !finished && video_visible {
+                danmaku_changed = self.refresh_playback_danmaku(window, cx);
+            }
+            if started
+                && !self.media.audio_only
+                && !self.is_player_fullscreen(window)
+                && self.player_window.allows_auto_fullscreen(self.surface, window)
+            {
+                self.toggle_fullscreen(window, cx);
+            }
+            if phase_changed {
+                self.show_controls(window, cx);
+            }
         }
-        if phase_changed {
-            self.show_controls(window, cx);
-        }
-        if window.visibility() == WindowVisibility::Hidden
-            && self.options.pause_hidden
+        if self.options.pause_hidden
             && !self.media.audio_only
+            && window
+                .as_deref()
+                .is_none_or(|window| window.visibility() == WindowVisibility::Hidden)
         {
             self.visibility_changed(WindowVisibility::Hidden, cx);
         }
         if finished {
             self.cancel_player_input(cx);
         }
-        let branching =
-            interaction_status.is_some_and(|status| self.handle_interaction_status(&status, window, cx));
+        let branching = interaction_status
+            .zip(window.as_deref_mut())
+            .is_some_and(|(status, window)| self.handle_interaction_status(&status, window, cx));
         if branching {
             self.cancel_segment_preview();
             self.release_segment_effects();
         } else {
             self.update_segments();
         }
-        self.warm_finished_recommendations(cx);
-        self.prepare_next_episode(cx);
-        let behavior = self.end_behavior();
-        if finished
-            && !branching
-            && !previewing
-            && (self.timer.update(cx, |timer, cx| timer.finish_waiting(cx))
+        if window.is_some() {
+            self.warm_finished_recommendations(cx);
+            self.prepare_next_episode(cx);
+        }
+        if finished && !branching && !previewing {
+            let stopped = self.timer.update(cx, |timer, cx| timer.finish_waiting(cx))
                 || limited
-                || !self.finish_episode(behavior, window, cx))
-        {
-            self.exit_fullscreen_on_completion(window, cx);
+                || !self.finish_episode(window.as_deref_mut(), cx);
+            if stopped && let Some(window) = window.as_deref_mut() {
+                self.exit_fullscreen_on_completion(window, cx);
+            }
         }
         if let Playback::Active { status, media_track, .. } = &self.playback {
             let position = status.confirmed_position.filter(|_| confirmed);
@@ -2254,10 +2282,13 @@ impl DetailView {
                 status,
                 position,
                 !self.interaction_waiting(),
-                self.menu_controls(window, cx),
+                window.as_deref().map(|window| self.menu_controls(window, cx)),
                 self.media_episode_neighbors(),
             );
         }
+        let Some(window) = window else {
+            return;
+        };
         let seeking = self.seek_revision != seek_before;
         let controls_changed = self.follow_subtitle_position()
             || first_frame
@@ -2318,28 +2349,42 @@ impl DetailView {
         cx.notify();
     }
 
+    fn replay(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) -> bool {
+        if self.interaction_waiting() {
+            return false;
+        }
+        let Playback::Active { player, progress, .. } = &mut self.playback else {
+            return false;
+        };
+        self.playback_scroll.seek_origin = None;
+        self.episode_queue.cancel_related();
+        if self.interaction.active_cid().is_some() {
+            let Some(window) = window else {
+                return false;
+            };
+            self.interaction = InteractiveState::default();
+            self.playback = Playback::Idle;
+            self.play(window, cx);
+            return true;
+        }
+        self.private_playback = cx.global::<Incognito>().is_enabled();
+        self.watched.break_continuity();
+        self.seek_revision += 1;
+        let revision = self.seek_revision;
+        *progress = Progress::Seeking { position: 0., revision };
+        player.send(Command::Replay { revision });
+        cx.notify();
+        true
+    }
+
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.interaction_waiting() {
             return;
         }
         match &mut self.playback {
-            Playback::Active { player, status, progress, .. } => match status.phase {
+            Playback::Active { player, status, .. } => match status.phase {
                 Phase::Ended => {
-                    self.playback_scroll.seek_origin = None;
-                    self.episode_queue.cancel_related();
-                    if self.interaction.active_cid().is_some() {
-                        self.interaction = InteractiveState::default();
-                        self.playback = Playback::Idle;
-                        self.play(window, cx);
-                        return;
-                    }
-                    self.private_playback = cx.global::<Incognito>().is_enabled();
-                    self.watched.break_continuity();
-                    self.seek_revision += 1;
-                    let revision = self.seek_revision;
-                    *progress = Progress::Seeking { position: 0., revision };
-                    player.send(Command::Replay { revision });
-                    cx.notify();
+                    self.replay(Some(window), cx);
                 }
                 Phase::Playing | Phase::Paused | Phase::Buffering => {
                     player.send(Command::TogglePause);
