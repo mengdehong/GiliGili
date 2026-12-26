@@ -913,10 +913,9 @@ impl MainView {
                 PageContent::Settings(SettingsVisit::new(section, scroll.clone(), window, cx))
             }
             Page::Mine(tab) => Self::mine_content(tab, window, cx),
-            page if page.library().is_some() => {
-                Self::mine_content(MineTab::Library(page.library().unwrap()), window, cx)
-            }
-            _ => PageContent::Plain,
+            _ => page.library().map_or(PageContent::Plain, |library| {
+                Self::mine_content(MineTab::Library(library), window, cx)
+            }),
         };
         PageState::list(page, scroll, content)
     }

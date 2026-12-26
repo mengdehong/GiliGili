@@ -278,7 +278,7 @@ enum StreamProbe {
     NonAvc { width: u32, height: u32, text: String },
 }
 
-fn video_stream_row<'a>(rows: &'a Rows) -> Option<(&'a CGRect, Vec<&'a str>)> {
+fn video_stream_row(rows: &Rows) -> Option<(&CGRect, Vec<&str>)> {
     for (rect, text) in rows.iter().filter(|(_, text)| text.contains("视频流")) {
         if size(text).is_some() {
             return Some((rect, vec![text.as_str()]));

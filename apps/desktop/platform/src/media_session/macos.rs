@@ -19,12 +19,9 @@ use objc2_media_player::*;
 
 use super::{Command, Playback, Snapshot, Source};
 
-enum NowPlayingState {
-    Inactive,
-    Active {
-        session: Session,
-        last_published: (Snapshot, Instant),
-    },
+struct NowPlaying {
+    session: Session,
+    last_published: (Snapshot, Instant),
 }
 
 enum ArtworkState {
@@ -60,7 +57,7 @@ impl ArtworkState {
 
 pub(super) fn start(source: impl Source, changes: Receiver<()>, _: &Window, cx: &App) -> Task<()> {
     cx.spawn(async move |cx| {
-        let mut now_playing = NowPlayingState::Inactive;
+        let mut now_playing = None;
         let mut artwork = ArtworkState::Empty;
         loop {
             let result = {
@@ -109,16 +106,14 @@ pub(super) fn start(source: impl Source, changes: Receiver<()>, _: &Window, cx: 
                 };
             }
             now_playing = match (now_playing, next) {
-                (NowPlayingState::Inactive, None) | (NowPlayingState::Active { .. }, None) => {
-                    NowPlayingState::Inactive
-                }
-                (NowPlayingState::Inactive, Some(next)) => {
+                (_, None) => None,
+                (None, Some(next)) => {
                     let session = Session::new(source.clone());
                     let now = Instant::now();
                     session.publish(&next, artwork.artwork());
-                    NowPlayingState::Active { session, last_published: (next, now) }
+                    Some(NowPlaying { session, last_published: (next, now) })
                 }
-                (NowPlayingState::Active { session, mut last_published }, Some(next)) => {
+                (Some(NowPlaying { session, mut last_published }), Some(next)) => {
                     let now = Instant::now();
                     if artwork_changed
                         || changed(&last_published.0, &next, now.duration_since(last_published.1))
@@ -126,7 +121,7 @@ pub(super) fn start(source: impl Source, changes: Receiver<()>, _: &Window, cx: 
                         session.publish(&next, artwork.artwork());
                         last_published = (next, now);
                     }
-                    NowPlayingState::Active { session, last_published }
+                    Some(NowPlaying { session, last_published })
                 }
             };
         }

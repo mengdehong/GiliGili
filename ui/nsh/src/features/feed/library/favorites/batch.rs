@@ -384,9 +384,8 @@ impl Menu {
                             let keys: HashSet<String> = b.rows.with(|rows| {
                                 rows.favorite_ids
                                     .iter()
-                                    .filter_map(|(key, id)| {
-                                        removed_ids.contains(id).then(|| key.clone())
-                                    })
+                                    .filter(|&(_, id)| removed_ids.contains(id))
+                                    .map(|(key, _)| key.clone())
                                     .collect()
                             });
                             let removed = b.remove_favorite_cards(&keys, !reverse);

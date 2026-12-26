@@ -247,7 +247,7 @@ enum PreparationState {
     },
     Ready {
         target: PrepTarget,
-        prepared: Prepared,
+        prepared: Box<Prepared>,
     },
 }
 
@@ -278,7 +278,7 @@ impl PreparationState {
 
     fn take_ready(&mut self) -> Option<Prepared> {
         match std::mem::take(self) {
-            Self::Ready { prepared, .. } => Some(prepared),
+            Self::Ready { prepared, .. } => Some(*prepared),
             other => {
                 *self = other;
                 None
@@ -308,7 +308,7 @@ impl PreparationState {
                         return Ok(PrepOutcome::Pending);
                     }
                     let prepared = job.join().map_err(|_| "超分准备线程异常退出".to_owned())??;
-                    *self = Self::Ready { target, prepared };
+                    *self = Self::Ready { target, prepared: Box::new(prepared) };
                     Ok(PrepOutcome::Ready)
                 } else if job.is_finished() {
                     *self = Self::Stabilizing { target, window: DeliveryWindow::default() };

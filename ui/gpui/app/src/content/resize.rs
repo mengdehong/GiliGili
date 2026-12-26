@@ -75,6 +75,7 @@ fn saved_width(pane: BrowsePane, settings: &Settings) -> f32 {
 #[derive(Clone, Copy)]
 pub(crate) struct GridPane<'a> {
     scroll: &'a ScrollHandle,
+    inset_left: f32,
     geometry: BrowsePane,
     width: f32,
     interactive: bool,
@@ -82,6 +83,10 @@ pub(crate) struct GridPane<'a> {
 }
 
 impl GridPane<'_> {
+    pub(crate) fn with_inset_left(self, inset_left: f32) -> Self {
+        Self { inset_left, ..self }
+    }
+
     pub(crate) fn width(self) -> f32 {
         self.width
     }
@@ -123,6 +128,7 @@ impl MainView {
         let preview = self.browse_resize.preview(geometry);
         GridPane {
             scroll,
+            inset_left: 0.,
             geometry,
             width: preview.map_or_else(|| saved_width(geometry, &self.settings), |(width, _)| width),
             interactive,
@@ -139,19 +145,6 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        self.grid_surface_inset(pane, grid, 0., body, palette, window, cx)
-    }
-
-    pub(crate) fn grid_surface_inset(
-        &mut self,
-        pane: GridPane<'_>,
-        grid: CardGrid,
-        inset_left: f32,
-        body: impl IntoElement,
-        palette: Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
         let mut surface = div()
             .relative()
             .flex()
@@ -162,12 +155,12 @@ impl MainView {
             .child(body);
         if pane.interactive {
             let overlay = self.grid_resize_overlay(pane, grid, palette, window, cx);
-            let overlay = if inset_left > 0. {
+            let overlay = if pane.inset_left > 0. {
                 div()
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .left(px(inset_left))
+                    .left(px(pane.inset_left))
                     .right_0()
                     .child(overlay)
             } else {
@@ -448,6 +441,7 @@ mod tests {
             let kind = page.grid_kind().unwrap();
             let geometry = grid_pane(viewport, kind, settings);
             let mut pane = GridPane {
+                inset_left: 0.,
                 scroll: &scroll,
                 geometry,
                 width: saved_width(geometry, settings),
