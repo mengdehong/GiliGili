@@ -1,0 +1,20 @@
+set -eo pipefail
+
+macos=giligili-mba
+linux=giligili-debian13
+if [[ "$MODE" != local ]]; then
+  if [[ -z "$GH_TOKEN" ]] || ! idle=$(timeout 10s gh api "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" |
+    jq -r '.runners[] | select(.status == "online" and .busy == false) | .labels[].name'); then
+    echo "::notice::Runner availability unknown. Using GitHub-hosted runners."
+    exit 0
+  fi
+fi
+available() {
+  [[ "$MODE" == local ]] || grep -Fxq "$1" <<< "$idle"
+}
+if available "$macos"; then
+  echo "macos=$macos" >> "$GITHUB_OUTPUT"
+fi
+if available "$linux"; then
+  echo "linux=$linux" >> "$GITHUB_OUTPUT"
+fi

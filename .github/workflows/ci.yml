@@ -41,7 +41,7 @@ jobs:
       apple: ${{ steps.select.outputs.apple }}
       macos_runner: ${{ steps.route.outputs.macos || 'macos-26' }}
       linux_runner: ${{ steps.route.outputs.linux || 'ubuntu-24.04' }}
-      mobile_runner: ${{ steps.route.outputs.mobile || 'ubuntu-24.04' }}
+      mobile_runner: ${{ (inputs.runner == 'local' || steps.select.outputs.linux != 'true') && steps.route.outputs.linux || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -59,34 +59,13 @@ jobs:
         shell: bash
         if: >-
           github.repository == 'mengdehong/GiliGili' && github.ref == 'refs/heads/main' &&
+          github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
           inputs.runner != 'hosted'
         env:
           MODE: ${{ inputs.runner || 'auto' }}
-          LINUX: ${{ steps.select.outputs.linux }}
           GH_TOKEN: ${{ inputs.runner != 'local' && secrets.CI_RUNNERS_READ_TOKEN || '' }}
-        run: |
-          macos=giligili-mba
-          linux=giligili-debian13
-          if [[ "$MODE" == auto ]]; then
-            if [[ -z "$GH_TOKEN" ]] || ! idle=$(timeout 10s gh api "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" |
-              jq -r '.runners[] | select(.status == "online" and .busy == false) | .labels[].name'); then
-              echo "::notice::Runner availability unknown. Using GitHub-hosted runners."
-              exit 0
-            fi
-          fi
-          available() {
-            [[ "$MODE" == local ]] || grep -Fxq "$1" <<< "$idle"
-          }
-          if available "$macos"; then
-            echo "macos=$macos" >> "$GITHUB_OUTPUT"
-          fi
-          if available "$linux"; then
-            echo "linux=$linux" >> "$GITHUB_OUTPUT"
-            if [[ "$MODE" == local || "$LINUX" != true ]]; then
-              echo "mobile=$linux" >> "$GITHUB_OUTPUT"
-            fi
-          fi
+        run: bash .github/select-runners
 
   mobile:
     needs: scope
