@@ -2,7 +2,7 @@ pub mod assets;
 
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, BufWriter, Write},
     path::PathBuf,
 };
 
@@ -26,8 +26,11 @@ pub fn save(settings: &impl Serialize) -> io::Result<()> {
     let path = directory.join(SETTINGS_FILE);
     fs::create_dir_all(&directory)?;
     let mut file = NamedTempFile::new_in(directory)?;
-    serde_json::to_writer_pretty(&mut file, settings)?;
-    file.flush()?;
+    {
+        let mut writer = BufWriter::new(&mut file);
+        serde_json::to_writer_pretty(&mut writer, settings)?;
+        writer.flush()?;
+    }
     file.as_file().sync_all()?;
     file.persist(path).map_err(|error| error.error)?;
     Ok(())

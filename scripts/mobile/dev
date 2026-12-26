@@ -253,10 +253,10 @@ setup() {
         unzip -qo "$MOBILE/tmp/downloads/tools.zip" -d "$MOBILE/tmp"
         mv "$MOBILE/tmp/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
     fi
-    if [[ ! -x "$MOBILE/toolchains/gradle-$GRADLE/bin/gradle" ]]; then
+    if [[ ! -x "$TOOLCHAINS/gradle-$GRADLE/bin/gradle" ]]; then
         download "https://services.gradle.org/distributions/gradle-$GRADLE-bin.zip" \
             "$MOBILE/tmp/downloads/gradle.zip" bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01
-        unzip -qo "$MOBILE/tmp/downloads/gradle.zip" -d "$MOBILE/toolchains"
+        unzip -qo "$MOBILE/tmp/downloads/gradle.zip" -d "$TOOLCHAINS"
     fi
     for package in platforms/android-36 "ndk/$NDK" "build-tools/$TOOLS" platform-tools; do
         sdk_install "$package"

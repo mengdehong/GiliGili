@@ -2,7 +2,13 @@ name: Release builds
 
 on:
   workflow_call:
+    secrets:
+      CI_RUNNERS_READ_TOKEN:
+        required: false
     inputs:
+      runner:
+        type: string
+        default: auto
       target:
         type: string
         default: desktop
@@ -11,10 +17,15 @@ on:
         required: true
   workflow_dispatch:
     inputs:
+      runner:
+        description: Build runner preference on main
+        type: choice
+        options: [auto, local, hosted]
+        default: auto
       target:
         description: Build target
         type: choice
-        options: [desktop, mobile, android, ios, tvos, linux, windows, macos, all]
+        options: [desktop, mobile, android, ios, tvos, linux, linux-arm64-core, windows, macos, all]
         default: desktop
       android_abi:
         description: Android APK architecture
@@ -26,10 +37,82 @@ permissions:
   contents: read
 
 jobs:
-  android:
-    name: Android / ${{ inputs.android_abi }}
-    if: inputs.target == 'android' || inputs.target == 'mobile' || inputs.target == 'all'
+  route:
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.select.outputs.macos }}
+      linux: ${{ steps.select.outputs.linux }}
+      arm64: ${{ steps.select.outputs.arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - id: select
+        if: >-
+          github.repository == 'mengdehong/GiliGili' && github.ref == 'refs/heads/main' &&
+          github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+          (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
+          inputs.runner != 'hosted'
+        env:
+          MODE: ${{ inputs.runner }}
+          GH_TOKEN: ${{ inputs.runner != 'local' && secrets.CI_RUNNERS_READ_TOKEN || '' }}
+        run: bash .github/select-runners
+
+  apple_host:
+    needs: route
+    if: needs.route.outputs.macos != '' && contains(fromJSON('["macos","desktop","ios","tvos","mobile","all"]'), inputs.target)
+    runs-on: ${{ needs.route.outputs.macos }}
+    timeout-minutes: 3
+    outputs:
+      desktop: ${{ steps.check.outputs.desktop }}
+      ios: ${{ steps.check.outputs.ios }}
+      tvos: ${{ steps.check.outputs.tvos }}
+    steps:
+      - id: check
+        run: |
+          if [[ $(df -Pk "$RUNNER_TEMP" | awk 'END {print $4}') -lt $((24 * 1024 * 1024)) ]]; then
+            echo "::notice::Low Mac disk space. Using GitHub-hosted runners."
+            exit 0
+          fi
+          if command -v dylibbundler >/dev/null && xcrun --sdk macosx --show-sdk-path >/dev/null; then
+            echo 'desktop=true' >> "$GITHUB_OUTPUT"
+          fi
+          if xcrun --sdk iphoneos --show-sdk-path >/dev/null; then
+            echo 'ios=true' >> "$GITHUB_OUTPUT"
+          fi
+          if xcrun --sdk appletvos --show-sdk-path >/dev/null; then
+            echo 'tvos=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  linux_host:
+    needs: route
+    if: needs.route.outputs.linux != '' && contains(fromJSON('["linux","desktop","android","mobile","all"]'), inputs.target)
+    runs-on: ${{ needs.route.outputs.linux }}
+    timeout-minutes: 3
+    outputs:
+      appimage: ${{ steps.check.outputs.appimage }}
+      android: ${{ steps.check.outputs.android }}
+    steps:
+      - id: check
+        run: |
+          if [[ $(df -Pk "$RUNNER_TEMP" | awk 'END {print $4}') -lt $((30 * 1024 * 1024)) ]]; then
+            echo "::notice::Low Debian disk space. Using GitHub-hosted runners."
+            exit 0
+          fi
+          if timeout 15 docker info >/dev/null; then
+            echo 'appimage=true' >> "$GITHUB_OUTPUT"
+          fi
+          if [[ -x "$JAVA_HOME/bin/javac" && -s "$GILIGILI_TOOLCHAINS_DIR/sdk/licenses/android-sdk-license" ]]; then
+            echo 'android=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  android:
+    needs: [route, linux_host]
+    name: Android / ${{ inputs.android_abi }}
+    if: "!cancelled() && (inputs.target == 'android' || inputs.target == 'mobile' || inputs.target == 'all')"
+    runs-on: ${{ needs.linux_host.outputs.android == 'true' && needs.route.outputs.linux || 'ubuntu-24.04' }}
     timeout-minutes: 90
     env:
       ANDROID_ABI: ${{ inputs.android_abi }}
@@ -41,6 +124,7 @@ jobs:
           persist-credentials: false
 
       - name: Prepare isolated Android SDK and JDK 21
+        if: runner.environment == 'github-hosted'
         run: |
           mkdir -p .mobile/toolchains/sdk
           cp -R "$ANDROID_HOME/licenses" .mobile/toolchains/sdk/
@@ -63,9 +147,10 @@ jobs:
           if-no-files-found: error
 
   apple:
+    needs: [route, apple_host]
     name: ${{ matrix.platform }} / arm64 (unsigned)
-    if: inputs.target == 'ios' || inputs.target == 'tvos' || inputs.target == 'mobile' || inputs.target == 'all'
-    runs-on: macos-26
+    if: "!cancelled() && (inputs.target == 'ios' || inputs.target == 'tvos' || inputs.target == 'mobile' || inputs.target == 'all')"
+    runs-on: ${{ needs.apple_host.outputs[matrix.platform] == 'true' && needs.route.outputs.macos || 'macos-26' }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -76,6 +161,9 @@ jobs:
       ARTIFACT_NAME: GiliGili-${{ matrix.platform }}-release-device.app.zip
     steps:
       - *checkout
+      - name: Use temporary Apple build directory
+        if: runner.environment == 'self-hosted'
+        run: echo "GILIGILI_APPLE_ROOT=$RUNNER_TEMP/apple" >> "$GITHUB_ENV"
       - name: Prepare Apple toolchain and NSH
         run: scripts/mobile/tvos setup
       - name: Build device app
@@ -89,15 +177,16 @@ jobs:
       runner: ubuntu-24.04
 
   libmpv_arm64:
-    if: *linux
+    if: contains(fromJSON('["linux","desktop","all","linux-arm64-core"]'), inputs.target)
     uses: ./.github/workflows/linux-libmpv.yml
     with:
       runner: ubuntu-24.04-arm
 
   linux:
     name: x86_64-unknown-linux-gnu
-    needs: libmpv_x64
-    runs-on: ubuntu-24.04
+    needs: [route, linux_host, libmpv_x64]
+    if: "!cancelled() && needs.libmpv_x64.result == 'success'"
+    runs-on: ${{ needs.linux_host.outputs.appimage == 'true' && needs.route.outputs.linux || 'ubuntu-24.04' }}
     container: ubuntu:22.04
     timeout-minutes: 90
     env:
@@ -138,10 +227,11 @@ jobs:
           fi
           rustup toolchain install --profile minimal --no-self-update
           rustup target add "$RUST_TARGET"
-          echo "CARGO_BUILD_JOBS=${NUMBER_OF_PROCESSORS:-$(getconf _NPROCESSORS_ONLN)}" >> "$GITHUB_ENV"
+          echo "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-${NUMBER_OF_PROCESSORS:-$(getconf _NPROCESSORS_ONLN)}}" >> "$GITHUB_ENV"
 
       - &cache-rust
         name: Cache Rust dependencies
+        if: runner.environment == 'github-hosted' || runner.os == 'Linux'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           key: ${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ env.RELEASE_PROFILE }}
@@ -218,6 +308,7 @@ jobs:
       - *upload-installer
 
   linux_arm64:
+    if: *linux
     needs: libmpv_arm64
     name: aarch64-unknown-linux-gnu
     runs-on: ubuntu-24.04-arm
@@ -380,9 +471,10 @@ jobs:
           if-no-files-found: error
 
   macos:
-    if: inputs.target == 'macos' || inputs.target == 'desktop' || inputs.target == 'all'
+    needs: [route, apple_host]
+    if: "!cancelled() && (inputs.target == 'macos' || inputs.target == 'desktop' || inputs.target == 'all')"
     name: ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.target == 'aarch64-apple-darwin' && needs.apple_host.outputs.desktop == 'true' && needs.route.outputs.macos || matrix.runner }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -395,14 +487,14 @@ jobs:
             target: x86_64-apple-darwin
             package: macos-x64.dmg
     env:
-      BUILD_SYSTEM: ${{ matrix.runner }}
+      BUILD_SYSTEM: ${{ matrix.target == 'aarch64-apple-darwin' && needs.apple_host.outputs.desktop == 'true' && 'macos-26' || matrix.runner }}
       RUST_TARGET: ${{ matrix.target }}
       ARTIFACT_NAME: giligili-${{ matrix.package }}
       RELEASE_PROFILE: dist
     steps:
       - *checkout
       - name: Install macOS build tools
-        if: runner.arch == 'ARM64'
+        if: runner.arch == 'ARM64' && runner.environment == 'github-hosted'
         run: brew install autoconf automake libtool pkgconf dylibbundler uv
 
       - name: Install Intel macOS build tools
@@ -480,6 +572,7 @@ jobs:
   verify_appimage:
     name: AppImage x64 dependencies on ${{ matrix.system }}
     needs: linux
+    if: "!cancelled() && needs.linux.result == 'success'"
     runs-on: ubuntu-24.04
     env:
       ARTIFACT_NAME: giligili-linux-x64.AppImage
@@ -595,10 +688,10 @@ jobs:
           if-no-files-found: error
 
   verify_linux_arm64:
-    needs: libmpv_arm64
+    needs: [route, libmpv_arm64]
     name: Linux ARM64 / ${{ matrix.suite }}
-    runs-on: ubuntu-24.04-arm
-    continue-on-error: true
+    runs-on: ${{ matrix.suite == 'core' && needs.route.outputs.arm64 || 'ubuntu-24.04-arm' }}
+    continue-on-error: ${{ inputs.target != 'linux-arm64-core' }}
     timeout-minutes: 45
     defaults:
       run:
@@ -606,7 +699,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [core, desktop]
+        suite: ${{ fromJSON(inputs.target == 'linux-arm64-core' && '["core"]' || '["core","desktop"]') }}
     env:
       CARGO_BUILD_JOBS: '4'
       CARGO_TERM_COLOR: always
@@ -619,11 +712,13 @@ jobs:
           rustc -vV | grep -Fx 'host: aarch64-unknown-linux-gnu'
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        if: runner.environment == 'github-hosted'
         with:
           key: ubuntu-24.04-arm-${{ matrix.suite }}
           cache-bin: 'false'
 
       - name: Install system dependencies
+        if: runner.environment == 'github-hosted'
         run: |
           packages=(libgbm-dev libssl-dev pkg-config)
           if [[ '${{ matrix.suite }}' == desktop ]]; then
