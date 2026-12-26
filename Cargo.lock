@@ -807,6 +807,7 @@ version = "0.1.24"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
+ "chrono",
  "clap",
  "libc",
  "mach2 0.6.0",
@@ -822,8 +823,11 @@ dependencies = [
  "reqwest 0.13.5",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "url",
+ "windows-sys 0.61.2",
+ "winreg",
 ]
 
 [[package]]

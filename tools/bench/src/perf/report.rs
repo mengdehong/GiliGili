@@ -2,12 +2,15 @@ use super::{Record, Report};
 use crate::metrics::median;
 use anyhow::{Context, Result};
 use std::{
-    path::Path,
+    fs,
     io::{self, IsTerminal},
+    path::Path,
 };
 
 pub(super) fn save(path: &Path, report: &Report) -> Result<()> {
-    let mut file = tempfile::NamedTempFile::new_in(path.parent().context("缺少报告目录")?)?;
+    let parent = path.parent().context("缺少报告目录")?;
+    fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
     serde_json::to_writer_pretty(&mut file, report)?;
     file.persist(path)?;
     Ok(())
@@ -28,7 +31,11 @@ pub(super) fn show(name: &str, record: &Record, prior: Option<&Record>) -> Resul
         let values =
             |r: &Record| median(r.rounds.iter().filter_map(|round| round.values.get(key).copied()));
         let now = values(record).context("无有效结果")?;
-        let worst = record.rounds.iter().map(|round| round.values[key]).fold(0., f64::max);
+        let worst = record
+            .rounds
+            .iter()
+            .filter_map(|round| round.values.get(key).copied())
+            .fold(0., f64::max);
         let mut change = String::from("—");
         let mut base = String::from("—");
         if let Some(old) = comparable.and_then(values) {
