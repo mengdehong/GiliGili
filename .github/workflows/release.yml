@@ -1,6 +1,14 @@
 name: Release builds
 
 on:
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        default: desktop
+      preview_version:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       target:
@@ -229,7 +237,12 @@ jobs:
       - &build-release
         name: Build release
         shell: bash
+        env:
+          PREVIEW_VERSION: ${{ inputs.preview_version }}
         run: |
+          if [[ -n "$PREVIEW_VERSION" ]]; then
+            scripts/ci preview-version "$PREVIEW_VERSION"
+          fi
           if [[ "$RUNNER_OS" != macOS && "$RUNNER_ARCH" == X64 ]]; then
             test -n "$GILIGILI_RIFE_PUBLIC_KEY"
           fi
@@ -296,6 +309,7 @@ jobs:
     steps: *appimage-steps
 
   flatpak:
+    if: inputs.preview_version == ''
     name: Flatpak Linux x64
     needs: linux_rife
     runs-on: ubuntu-24.04
@@ -374,7 +388,7 @@ jobs:
       BUILD_SYSTEM: ${{ matrix.runner }}
       RUST_TARGET: ${{ matrix.target }}
       ARTIFACT_NAME: giligili-${{ matrix.package }}
-      WINDOWS_MSIX_NAME: ${{ matrix.msix }}
+      WINDOWS_MSIX_NAME: ${{ inputs.preview_version == '' && matrix.msix || '' }}
       RELEASE_PROFILE: dist
 
     steps:
@@ -443,7 +457,7 @@ jobs:
       - *upload-installer
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: matrix.msix != ''
+        if: env.WINDOWS_MSIX_NAME != ''
         with:
           name: ${{ env.WINDOWS_MSIX_NAME }}
           path: dist/${{ env.WINDOWS_MSIX_NAME }}
@@ -596,6 +610,7 @@ jobs:
     steps: *verify-appimage-steps
 
   arch:
+    if: inputs.preview_version == ''
     name: Arch Linux x86_64
     needs: linux_rife
     runs-on: ubuntu-24.04
