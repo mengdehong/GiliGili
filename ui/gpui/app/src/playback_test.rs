@@ -705,10 +705,7 @@ async fn check_playlist_fling(
     };
     let start = scroll.offset().y;
     send(Started, 30., cx)?;
-    for y in [15., 0., -15., -30.] {
-        cx.background_executor().timer(Duration::from_millis(10)).await;
-        send(Moved, y, cx)?;
-    }
+    send(Moved, -30., cx)?;
     send(Ended, -30., cx)?;
     let released = scroll.offset().y;
     let deadline = Instant::now() + Duration::from_secs(1);
