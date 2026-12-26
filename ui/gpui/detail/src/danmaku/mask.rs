@@ -87,10 +87,12 @@ impl DetailView {
                         let track = timeline.track.clone();
                         SegmentLoad::Loading {
                             _task: cx.spawn(async move |view, cx| {
-                                let segment = cx
-                                    .background_executor()
-                                    .spawn(async move { track.segment(index) })
-                                    .await;
+                                let segment =
+                                    cx.background_executor()
+                                        .spawn_read(Priority::Interactive, async move {
+                                            track.segment(index)
+                                        })
+                                        .await;
                                 let _ = view.update(cx, |view, cx| {
                                     if let DanmakuSource::Online(online) = &mut view.danmaku.source
                                         && let Mask::Ready(timeline) = &mut online.mask
