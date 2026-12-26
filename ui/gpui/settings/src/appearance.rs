@@ -5,30 +5,24 @@ pub(crate) use colors::ThemeEditor;
 pub(crate) use wallpaper::WallpaperEditor;
 
 use gpui_kit::{
-    Context, Div, IntoElement, Stateful, Window,
-    component::{
-        Sizable, ThemeMode,
-        button::{Button, ButtonVariants},
-    },
-    div,
-    prelude::*,
-    rems, rgb,
+    Context, Div, IntoElement, Stateful, Window, component::ThemeMode, div, prelude::*, rems, rgb,
 };
 
 use crate::{
     Card, InterfaceFonts, SettingsView,
     controls::{
-        disclosure_button, disclosure_row, inset_panel, segmented, segmented_control, toggle_chip,
+        disclosure_row, edit_button, edit_toggle, inset_panel, segmented, segmented_control, toggle_chip,
     },
     preferences::{AppearanceMode, CardDensity, DarkTheme, LightTheme, ThemeColors, ThemePreset},
     ui::Palette,
 };
 
-use ui_kit::ui::settings::{CONTROL_HEIGHT, SettingRow, action_flow, hint, row_inset};
+use ui_kit::ui::settings::{SettingRow, action_flow, hint, row_inset};
 
 const MODE_LABEL: &str = "外观模式";
 const SOURCE_LABEL: &str = "配色来源";
 const DENSITY_LABEL: &str = "卡片密度";
+const CUSTOM_DENSITY: &str = "自定义卡片密度";
 const WIDTH_LABEL: &str = "卡片最小宽度";
 const MODES: [(ThemeMode, &str); 2] = [(ThemeMode::Light, "浅色"), (ThemeMode::Dark, "深色")];
 
@@ -99,7 +93,7 @@ pub(super) fn matches_display(title: &str, query: &str) -> bool {
         .into_iter()
         .any(matches),
         DENSITY_LABEL => {
-            CardDensity::ALL.into_iter().any(|preset| matches(preset.label())) || matches("自定义")
+            CardDensity::ALL.into_iter().any(|preset| matches(preset.label())) || matches(CUSTOM_DENSITY)
         }
         WIDTH_LABEL => ["自定义", "浏览卡片最小宽度", "搜索卡片最小宽度", "px"]
             .into_iter()
@@ -245,11 +239,13 @@ impl SettingsView {
             cx,
         );
         let expanded = self.custom_density;
-        let custom = disclosure_button("custom-card-density", "自定义", expanded)
-            .tooltip(format!(
-                "浏览 {} px · 搜索 {} px",
-                self.settings.home_card_width, self.settings.list_card_width
-            ))
+        let custom = edit_toggle("custom-card-density", CUSTOM_DENSITY, expanded)
+            .when(!expanded, |button| {
+                button.tooltip(format!(
+                    "{CUSTOM_DENSITY} · 浏览 {} px · 搜索 {} px",
+                    self.settings.home_card_width, self.settings.list_card_width
+                ))
+            })
             .when(density.is_none(), |button| button.text_color(rgb(palette.panel_accent())))
             .on_click(cx.listener(|view, _, _, cx| {
                 view.custom_density = !view.custom_density;
@@ -329,17 +325,11 @@ impl SettingsView {
                     options
                         .gap_2()
                         .child(swatch(palette, format!("主色 #{r:02X}{g:02X}{b:02X}")))
-                        .child(
-                            Button::new("edit-seed")
-                                .small()
-                                .secondary()
-                                .outline()
-                                .h(CONTROL_HEIGHT)
-                                .label("更改主色…")
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    view.generate_theme(mode, Some([r, g, b]), window, cx);
-                                })),
-                        )
+                        .child(edit_button("edit-seed", "更改主色").on_click(cx.listener(
+                            move |view, _, window, cx| {
+                                view.generate_theme(mode, Some([r, g, b]), window, cx);
+                            },
+                        )))
                 }),
                 Source::Wallpaper => options.child(self.wallpaper.color_summary(palette, cx)),
             };
@@ -354,7 +344,7 @@ impl SettingsView {
             .when(editable, |row| {
                 let changed = self.color_target(mode).colors(&self.settings) != ThemeColors::default();
                 row.child(
-                    disclosure_button("custom-theme", "微调配色", expanded)
+                    edit_toggle("custom-theme", "微调配色", expanded)
                         .ml_auto()
                         .when(changed, |b| b.text_color(rgb(palette.panel_accent())))
                         .on_click(cx.listener(move |view, _, window, cx| {

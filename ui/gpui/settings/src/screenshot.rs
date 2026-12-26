@@ -26,7 +26,11 @@ use ui_kit::ui::{
     settings::{CONTROL_HEIGHT, LABEL_SIZE, SettingRow, action_flow, hint, inset_input, row_inset},
 };
 
-use crate::{Card, Dismiss, SettingsView, controls::segmented, watching::WatchRows};
+use crate::{
+    Card, Dismiss, SettingsView,
+    controls::{edit_button, segmented},
+    watching::WatchRows,
+};
 
 pub(crate) struct ScreenshotSettings {
     path_notice: Option<String>,
@@ -211,7 +215,7 @@ impl SettingsView {
                 )
             })
             .child(
-                RowActions::icon_button("pick-screenshot-path", IconName::Pencil, "更改保存目录")
+                edit_button("pick-screenshot-path", "更改保存目录")
                     .disabled(busy)
                     .on_click(cx.listener(|view, _, window, cx| view.pick_screenshot_path(window, cx))),
             );
@@ -273,7 +277,7 @@ impl SettingsView {
         };
         let Some(editor) = &self.screenshot_settings.editor else {
             let actions = action_flow().justify_end().child(preview(prefs)).child(
-                RowActions::icon_button("edit-screenshot-template", IconName::Pencil, "编辑文件命名")
+                edit_button("edit-screenshot-template", "编辑文件命名")
                     .track_focus(&self.screenshot_settings.edit_button)
                     .on_click(
                         cx.listener(|view, _, window, cx| view.edit_screenshot_template(window, cx)),

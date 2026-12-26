@@ -39,7 +39,7 @@ pub(super) const SPEED: &str = "倍速";
 pub(super) const MINI_PLAYER: &str = "迷你小窗";
 pub(super) const HOME_MINI: &str = "返回首页续播";
 pub(super) const SCROLL_MINI: &str = "滚动时悬浮";
-const CUSTOM_RATE_TITLE: &str = "自定义倍速";
+pub(super) const CUSTOM_RATE_TITLE: &str = "自定义倍速";
 
 const LAYOUT_TITLE: &str = "默认播放布局";
 const LAYOUTS: [PlaybackLayout; 2] = [PlaybackLayout::Standard, PlaybackLayout::Theater];

@@ -3,7 +3,7 @@ use gpui_kit::{
     assets::IconName,
     base::input::{InputEvent, InputState},
     component::{
-        ActiveTheme, Disableable, Sizable,
+        ActiveTheme, Disableable, Selectable, Sizable,
         button::{Button, ButtonVariants},
         input::Input,
         switch::Switch,
@@ -109,6 +109,17 @@ pub(super) fn disclosure_row(
             .child(SettingRow::new(title, controls).render(cx))
             .when_some(details, |row, panel| row.child(inset_panel(palette).child(panel))),
     )
+}
+
+pub(super) fn edit_button(id: &'static str, label: &'static str) -> Button {
+    ui::page::RowActions::icon_button(id, IconName::Pencil, label)
+}
+
+pub(super) fn edit_toggle(id: &'static str, label: &'static str, expanded: bool) -> Button {
+    edit_button(id, label)
+        .aria_expanded(expanded)
+        .selected(expanded)
+        .when(expanded, |button| button.tooltip(format!("收起{label}")))
 }
 
 pub(super) fn disclosure_button(
