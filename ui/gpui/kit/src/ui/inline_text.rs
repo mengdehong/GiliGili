@@ -739,17 +739,35 @@ mod tests {
 
         let frame = || Frame::from_parts(RgbaImage::new(1, 1), 0, 0, Delay::from_numer_denom_ms(80, 1));
         for reduced in [false, true] {
-            let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+            let clock = TestDispatcher::new(0);
+            let mut app = TestAppContext::build(clock.clone(), None);
             app.update(|cx| cx.set_reduce_motion(reduced));
-            let (_, cx) = app.add_window_view(|_, _| {
-                Message(Arc::new(RenderImage::new(smallvec::smallvec![frame(), frame()])))
+            let frames = Arc::new(RenderImage::new(smallvec::smallvec![frame(), frame()]));
+            let image_id = frames.id;
+            let (view, cx) = app.add_window_view({
+                let frames = frames.clone();
+                move |window, _| {
+                    window.activate_window();
+                    Message(frames)
+                }
             });
-            cx.update(|window, _| window.activate_window());
-            cx.run_until_parked();
-            cx.update(|window, _| window.refresh());
-            cx.run_until_parked();
-            let requests = cx.update(|window, cx| window.simulate_next_frame(cx));
-            assert_eq!(requests > 0, !reduced);
+            let notifies = Rc::new(Cell::new(0usize));
+            cx.update({
+                let view = view.clone();
+                let notifies = notifies.clone();
+                move |_, cx| {
+                    cx.observe(&view, move |_, _| notifies.set(notifies.get() + 1)).detach();
+                }
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+            let before = notifies.get();
+            clock.advance_clock(std::time::Duration::from_millis(80));
+            clock.run_until_parked();
+            assert_eq!(notifies.get() > before, !reduced);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let has_second = cx.update(|window, _| window.has_image_frame_atlas_entry(image_id, 1));
+            assert_eq!(has_second, !reduced);
         }
     }
 

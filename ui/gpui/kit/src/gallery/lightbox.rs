@@ -1526,18 +1526,36 @@ mod tests {
         assert!(!has_frame(cx, 1));
         assert!(cx.debug_bounds("photo-animation-play").is_some());
 
+        let notifications = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        cx.update({
+            let view = view.clone();
+            let notifications = notifications.clone();
+            move |_, cx| {
+                cx.observe(&view, move |_, _| notifications.set(notifications.get() + 1)).detach();
+            }
+        });
+
         toggle_animation(cx);
         draw(cx);
-        assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) > 0);
-        clock.advance_clock(std::time::Duration::from_millis(50));
+        assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+        let before = notifications.get();
+        clock.advance_clock(std::time::Duration::from_millis(20));
+        clock.run_until_parked();
+        assert_eq!(notifications.get(), before);
+        clock.advance_clock(std::time::Duration::from_millis(30));
+        clock.run_until_parked();
+        assert_eq!(notifications.get(), before + 1);
         draw(cx);
         assert!(has_frame(cx, 1));
         view.update(cx, |view, _| assert_eq!(view.snapshot().unwrap().animation, Some(true)));
 
         toggle_animation(cx);
         draw(cx);
-        clock.advance_clock(std::time::Duration::from_millis(90));
-        cx.update(|window, cx| window.simulate_next_frame(cx));
+        let after_pause = notifications.get();
+        clock.advance_clock(std::time::Duration::from_secs(1));
+        clock.run_until_parked();
+        assert_eq!(notifications.get(), after_pause);
+        assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
         draw(cx);
         assert!(!has_frame(cx, 2));
         assert!(has_frame(cx, 1));
@@ -1590,16 +1608,31 @@ mod tests {
             cx.update(|window, _| window.has_image_frame_atlas_entry(image_id, index))
         };
 
+        let notifications = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        cx.update({
+            let view = view.clone();
+            let notifications = notifications.clone();
+            move |_, cx| {
+                cx.observe(&view, move |_, _| notifications.set(notifications.get() + 1)).detach();
+            }
+        });
+
         draw(cx);
-        assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) > 0);
+        assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+        let before = notifications.get();
         clock.advance_clock(std::time::Duration::from_millis(50));
+        clock.run_until_parked();
+        assert_eq!(notifications.get(), before + 1);
         draw(cx);
         assert!(has_frame(cx, 1));
 
         toggle_animation(cx);
         draw(cx);
-        clock.advance_clock(std::time::Duration::from_millis(90));
-        cx.update(|window, cx| window.simulate_next_frame(cx));
+        let after_pause = notifications.get();
+        clock.advance_clock(std::time::Duration::from_secs(1));
+        clock.run_until_parked();
+        assert_eq!(notifications.get(), after_pause);
+        assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
         draw(cx);
         assert!(!has_frame(cx, 2));
         view.update(cx, |view, _| assert_eq!(view.snapshot().unwrap().animation, Some(false)));
