@@ -94,8 +94,13 @@ pub(super) fn run(
     let commit = super::git_commit().unwrap_or_else(|_| "unknown".into());
     let time = super::now_timestamp();
     let mut current = Report::new();
-    for scene in super::selected_scenes(&options.only) {
+    for scene in super::selected_scenes(super::Suite::Core, &options.only) {
         super::check_interrupted()?;
+        ensure!(
+            scene.spec().worker_scenario.is_none(),
+            "移动端暂不支持扩展场景：{}",
+            scene.spec().name
+        );
         let name = scene.to_possible_value().context("无效场景")?.get_name().to_owned();
         let mut conditions = conditions.clone();
         let rounds = if scene == Scene::Package {
@@ -116,7 +121,7 @@ pub(super) fn run(
                 conditions["warmup_s"] = json!(warmup);
                 conditions["sample_s"] = json!(sample_seconds);
             }
-            let video = if let Some(size) = scene.video_size() {
+            let video = if let Some(size) = scene.spec().fixture_size {
                 fs::create_dir_all(&store.root)?;
                 let server = media::serve(&store.root, size)?;
                 conditions["sha256"] =
