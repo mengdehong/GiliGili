@@ -2,6 +2,7 @@
 3rd/
 .worktrees
 outputs
+/.outputs/
 
 /apps/mobile/target/
 /.mobile/
