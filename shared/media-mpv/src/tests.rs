@@ -87,28 +87,57 @@ fn slower_seek_repeats_extend_the_window_and_replay_cancels_the_target() {
 
 #[test]
 fn output_mode_and_open_phase_enforce_valid_transitions() {
-    let deadline = Instant::now() + VIDEO_RESTORE_TIMEOUT;
-    let mut mode = OutputMode::Video { visible: false, restoring_until: Some(deadline) };
+    let now = Instant::now();
+    let deadline = now + VIDEO_RESTORE_TIMEOUT;
+    let mut mode = OutputMode::Video(VideoVisibility::Visible {
+        restoring_until: Some(deadline),
+    });
     assert!(mode.is_video());
     assert!(!mode.is_audio_only());
-    assert!(!mode.video_visible());
+    assert!(mode.video_visible());
+    assert!(!mode.video_decoding_disabled());
     assert_eq!(mode.restoring_until(), Some(deadline));
+    assert_eq!(mode.hide_disable_at(), None);
 
     mode.clear_restore();
     assert_eq!(mode.restoring_until(), None);
-    assert!(!mode.video_visible());
-
-    mode.reset_for_stream();
     assert!(mode.video_visible());
-    assert_eq!(mode.restoring_until(), None);
+
+    let disable_at = now + HIDDEN_VIDEO_DISABLE_DELAY;
+    mode = OutputMode::Video(VideoVisibility::HiddenPending { disable_at });
+    assert!(mode.is_video());
+    assert!(!mode.is_audio_only());
+    assert!(!mode.video_visible());
+    assert!(!mode.video_decoding_disabled());
+    assert_eq!(mode.hide_disable_at(), Some(disable_at));
+    assert!(!mode.reset_for_stream());
+    assert!(mode.video_visible());
+
+    mode = OutputMode::Video(VideoVisibility::HiddenSkipped);
+    assert!(!mode.video_visible());
+    assert!(!mode.video_decoding_disabled());
+    assert_eq!(mode.hide_disable_at(), None);
+    assert!(!mode.reset_for_stream());
+
+    mode = OutputMode::Video(VideoVisibility::HiddenDisabled);
+    assert!(mode.is_video());
+    assert!(!mode.is_audio_only());
+    assert!(!mode.video_visible());
+    assert!(mode.video_decoding_disabled());
+    assert_eq!(mode.hide_disable_at(), None);
+    assert!(mode.reset_for_stream());
+    assert!(mode.video_visible());
+    assert!(!mode.video_decoding_disabled());
 
     let mut audio = OutputMode::AudioOnly(AudioMeter::default());
     assert!(!audio.is_video());
     assert!(audio.is_audio_only());
     assert!(audio.video_visible());
+    assert!(!audio.video_decoding_disabled());
     assert_eq!(audio.restoring_until(), None);
+    assert_eq!(audio.hide_disable_at(), None);
     audio.clear_restore();
-    audio.reset_for_stream();
+    assert!(!audio.reset_for_stream());
     assert!(audio.is_audio_only());
 
     let mut open: OpenPhase<'_, u32> = OpenPhase::new(true);
@@ -314,4 +343,435 @@ fn seek_during_opening_defers_until_file_loaded_without_failing() {
     let status = confirmed.expect("pre-load seek revision 2 should confirm at >= 3.0s");
     assert!(status.phase == Phase::Paused);
     assert!(status.position >= 3.0 && status.position <= 4.5);
+}
+
+fn write_test_wav(path: &Path, seconds: u32) {
+    let sample_rate: u32 = 8000;
+    let data_len = sample_rate * seconds * 2;
+    let mut wav = Vec::with_capacity(44 + data_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.resize(44 + data_len as usize, 0);
+    std::fs::write(path, &wav).unwrap();
+}
+
+fn write_test_y4m(path: &Path, frames: usize) {
+    let mut data = Vec::from(b"YUV4MPEG2 W16 H16 F10:1 Ip A1:1 C420jpeg\n".as_slice());
+    for _ in 0..frames {
+        data.extend_from_slice(b"FRAME\n");
+        data.extend_from_slice(&[128u8; 256]);
+        data.extend_from_slice(&[128u8; 128]);
+    }
+    std::fs::write(path, &data).unwrap();
+}
+
+#[test]
+fn session_reuses_mpv_across_jobs_with_different_gains_and_supports_labeled_af() {
+    use std::{
+        convert::Infallible,
+        future::Future,
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+    use media_core::{
+        playback::{Buffer, OutputOptions, Start, VideoCommand, VideoOptions, Volume, session::Updates},
+        source::LocalMedia,
+    };
+
+    struct NullOutput;
+    impl VideoOutput for NullOutput {
+        type Frame = ();
+        type Capture = Infallible;
+        fn command(&mut self, _: VideoCommand, _: &Phase, _: &mut Measurements) -> Changes {
+            Changes::default()
+        }
+        fn capture(&self, request: Infallible) {
+            match request {}
+        }
+        fn can_fallback(&self) -> bool {
+            false
+        }
+        fn fallback(&mut self) -> Result<(), String> {
+            Err("null".into())
+        }
+        fn render(&mut self, _: &mut Render<()>) -> Result<Option<()>, String> {
+            Ok(None)
+        }
+    }
+
+    let path = std::env::temp_dir().join(format!(
+        "giligili-mpv-session-gain-{}.wav",
+        std::process::id()
+    ));
+    write_test_wav(&path, 6);
+    load_test_libmpv();
+
+    let mpv = Mpv::with_initializer(|init| {
+        init.set_option("vo", "null")?;
+        init.set_option("ao", "null")?;
+        init.set_option("vid", "no")?;
+        init.set_option("config", "no")?;
+        init.set_option("terminal", "no")?;
+        Ok(())
+    })
+    .unwrap();
+
+    mpv.command(
+        "af",
+        &["add", &format!("{}:volume=-4dB", options::GAIN_FILTER_LABEL)],
+    )
+    .unwrap();
+    assert!(mpv.get_property::<String>("af").unwrap().contains("gili-gain"));
+    mpv.command("af", &["remove", options::GAIN_FILTER_LABEL])
+        .unwrap();
+    assert!(!mpv.get_property::<String>("af").unwrap().contains("gili-gain"));
+
+    let mut session = Session::new(&mpv, 0.0).unwrap();
+    for expected_gain in [-4.5, 1.5, 0.0] {
+        let (mut updates, reporter) = Updates::channel();
+        let reporter = Arc::new(reporter);
+        let (tx, rx) = mpsc::channel();
+        let job = Job {
+            relay: None,
+            media: Source::Local(LocalMedia {
+                tracks: LocalTracks::Audio(path.clone()),
+                volume: None,
+            }),
+            options: Options {
+                window_id: 0,
+                target: None::<()>,
+                mode: Mode::vod(true),
+                output: OutputOptions {
+                    hardware: Default::default(),
+                    super_resolution: Default::default(),
+                    hdr: Default::default(),
+                    interpolation: Default::default(),
+                    buffer: Buffer::VOD,
+                    volume: Volume::default(),
+                },
+                mode_switch: false,
+                startup_trace: None,
+                start: Start { position: None, paused: false },
+                video: VideoOptions::default(),
+            },
+            initial_read_ahead: None,
+            title: "gain".into(),
+            reporter: reporter.clone(),
+            commands: rx,
+            gate: OutputGate::default(),
+        };
+        let worker_thread = std::thread::current();
+        updates.wake_worker_on_close(worker_thread.clone());
+        let observer = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut playing_since = None;
+            while Instant::now() < deadline {
+                let mut next = pin!(updates.next());
+                let mut cx = Context::from_waker(Waker::noop());
+                if let Poll::Ready(Some(update)) = next.as_mut().poll(&mut cx)
+                    && let Some(status) = update.status
+                    && status.phase == Phase::Playing
+                {
+                    let since = *playing_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= Duration::from_millis(250) {
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(playing_since.is_some(), "expected playing phase for gain {expected_gain}");
+            drop(updates);
+            drop(tx);
+        });
+        session.set_gain(expected_gain);
+        session.play(job, |_, _| Ok(NullOutput)).unwrap();
+        observer.join().unwrap();
+        assert_eq!(mpv.get_property::<f64>("volume-gain").unwrap(), expected_gain);
+        mpv.command("stop", &[]).unwrap();
+        while mpv.wait_event(0.).is_some() {}
+    }
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn hidden_video_transitions_cover_grace_pause_seek_audio_only_and_suspend() {
+    use std::{
+        convert::Infallible,
+        future::Future,
+        pin::pin,
+        sync::{
+            Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+        task::{Context, Poll, Waker},
+    };
+    use media_core::{
+        playback::{Buffer, OutputOptions, Start, VideoCommand, VideoOptions, Volume, session::Updates},
+        source::LocalMedia,
+    };
+
+    #[derive(Default)]
+    struct Trace {
+        events: Mutex<Vec<&'static str>>,
+        vid_disabled: AtomicBool,
+    }
+
+    struct RecordingOutput<'a> {
+        mpv: &'a Mpv,
+        trace: Arc<Trace>,
+        emitted: bool,
+    }
+
+    impl VideoOutput for RecordingOutput<'_> {
+        type Frame = ();
+        type Capture = Infallible;
+        fn command(&mut self, _: VideoCommand, _: &Phase, _: &mut Measurements) -> Changes {
+            Changes::default()
+        }
+        fn capture(&self, request: Infallible) {
+            match request {}
+        }
+        fn visible(&mut self, visible: bool) {
+            self.trace
+                .events
+                .lock()
+                .unwrap()
+                .push(if visible { "visible" } else { "hidden" });
+            if visible {
+                self.emitted = false;
+            }
+        }
+        fn set_video_decoded(&mut self, decoded: bool, _: &Status) {
+            let disabled = self.mpv.get_property::<i64>("vid").is_err();
+            self.trace.vid_disabled.store(disabled, Ordering::Release);
+            self.trace
+                .events
+                .lock()
+                .unwrap()
+                .push(if decoded { "decode_on" } else { "decode_off" });
+            if decoded {
+                self.emitted = false;
+            }
+        }
+        fn set_audio_only(&mut self, audio: bool, _: &Status) {
+            self.trace
+                .events
+                .lock()
+                .unwrap()
+                .push(if audio { "audio_only_on" } else { "audio_only_off" });
+            if !audio {
+                self.emitted = false;
+            }
+        }
+        fn redraw(&mut self) {
+            self.emitted = false;
+        }
+        fn can_fallback(&self) -> bool {
+            false
+        }
+        fn fallback(&mut self) -> Result<(), String> {
+            Err("recording".into())
+        }
+        fn render(&mut self, pass: &mut Render<()>) -> Result<Option<()>, String> {
+            if !pass.visible || !pass.can_render {
+                return Ok(None);
+            }
+            if !self.emitted || pass.redraw {
+                self.emitted = true;
+                return Ok(Some(()));
+            }
+            Ok(None)
+        }
+    }
+
+    let pid = std::process::id();
+    let y4m = std::env::temp_dir().join(format!("giligili-mpv-hidden-{pid}.y4m"));
+    let wav = std::env::temp_dir().join(format!("giligili-mpv-hidden-{pid}.wav"));
+    write_test_y4m(&y4m, 80);
+    write_test_wav(&wav, 8);
+    load_test_libmpv();
+
+    let mpv = Mpv::with_initializer(|init| {
+        init.set_option("vo", "null")?;
+        init.set_option("ao", "null")?;
+        init.set_option("config", "no")?;
+        init.set_option("terminal", "no")?;
+        Ok(())
+    })
+    .unwrap();
+    let (mut updates, reporter) = Updates::channel();
+    let reporter = Arc::new(reporter);
+    let (tx, rx) = mpsc::channel();
+    let gate = OutputGate::default();
+    let trace = Arc::new(Trace::default());
+
+    let job = Job {
+        relay: None,
+        media: Source::Local(LocalMedia {
+            tracks: LocalTracks::Video {
+                parts: vec![(y4m.clone(), 0)],
+                audio: Some(wav.clone()),
+            },
+            volume: None,
+        }),
+        options: Options {
+            window_id: 0,
+            target: None::<()>,
+            mode: Mode::Video,
+            output: OutputOptions {
+                hardware: Default::default(),
+                super_resolution: Default::default(),
+                hdr: Default::default(),
+                interpolation: Default::default(),
+                buffer: Buffer::VOD,
+                volume: Volume::default(),
+            },
+            mode_switch: false,
+            startup_trace: None,
+            start: Start { position: None, paused: false },
+            video: VideoOptions::default(),
+        },
+        initial_read_ahead: None,
+        title: "hidden".into(),
+        reporter: reporter.clone(),
+        commands: rx,
+        gate: gate.clone(),
+    };
+
+    let worker_trace = trace.clone();
+    let worker = std::thread::spawn(move || {
+        let mut session = Session::new(&mpv, 0.0)?;
+        session.set_hidden_disable_delay(Duration::from_millis(120));
+        session.play(job, |_, _| {
+            Ok(RecordingOutput {
+                mpv: &mpv,
+                trace: worker_trace,
+                emitted: false,
+            })
+        })
+    });
+    updates.wake_worker_on_close(worker.thread().clone());
+    gate.wake_worker_on_change(worker.thread().clone());
+
+    let send = |cmd: Command<Infallible>| {
+        tx.send(cmd).unwrap();
+        worker.thread().unpark();
+    };
+    fn next_matching(
+        updates: &mut Updates<()>,
+        mut pred: impl FnMut(&media_core::playback::session::Update<()>) -> bool,
+    ) -> media_core::playback::session::Update<()> {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline {
+            let mut next = pin!(updates.next());
+            let mut cx = Context::from_waker(Waker::noop());
+            if let Poll::Ready(Some(update)) = next.as_mut().poll(&mut cx) {
+                if let Some(Phase::Failed(err)) = update.status.as_ref().map(|s| &s.phase) {
+                    panic!("playback failed: {err}");
+                }
+                if pred(&update) {
+                    return update;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("timed out waiting for update");
+    }
+    let wait_for_event = |target: &str| {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < deadline {
+            if trace.events.lock().unwrap().contains(&target) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("timed out waiting for event {target}; got {:?}", trace.events.lock().unwrap());
+    };
+
+    next_matching(&mut updates, |u| u.frame.is_some());
+
+    gate.set_video_visible(false);
+    std::thread::sleep(Duration::from_millis(30));
+    gate.set_video_visible(true);
+    next_matching(&mut updates, |u| u.frame.is_some());
+    assert!(!trace.events.lock().unwrap().contains(&"decode_off"));
+
+    trace.events.lock().unwrap().clear();
+    gate.set_video_visible(false);
+    wait_for_event("decode_off");
+    assert!(trace.vid_disabled.load(Ordering::Acquire));
+
+    send(Command::SetPaused(true));
+    send(Command::SeekTo { position: 3.0, revision: 1 });
+    let seeked = next_matching(&mut updates, |u| {
+        assert!(u.frame.is_none());
+        u.status
+            .as_ref()
+            .is_some_and(|s| s.phase == Phase::Paused && s.seek_revision == 1)
+    });
+    let seeked_status = seeked.status.unwrap();
+    assert!(seeked_status.info.as_ref().is_some_and(|i| i.video.is_some()));
+    assert!(seeked_status.position >= 2.5 && seeked_status.position <= 3.5);
+
+    gate.set_video_visible(true);
+    wait_for_event("decode_on");
+    next_matching(&mut updates, |u| u.frame.is_some());
+
+    trace.events.lock().unwrap().clear();
+    gate.set_video_visible(false);
+    wait_for_event("decode_off");
+    send(Command::SetAudioOnly(true));
+    next_matching(&mut updates, |u| {
+        u.status
+            .as_ref()
+            .is_some_and(|s| s.info.as_ref().is_some_and(|i| i.video.is_none()))
+    });
+    trace.events.lock().unwrap().clear();
+    send(Command::SetAudioOnly(false));
+    wait_for_event("decode_off");
+    assert!(trace.vid_disabled.load(Ordering::Acquire));
+    gate.set_video_visible(true);
+    wait_for_event("decode_on");
+    next_matching(&mut updates, |u| u.frame.is_some());
+
+    trace.events.lock().unwrap().clear();
+    gate.set_video_visible(false);
+    wait_for_event("decode_off");
+    send(Command::Suspend);
+    send(Command::SetVolume(55));
+    next_matching(&mut updates, |u| {
+        u.status.as_ref().is_some_and(|s| s.volume == Some(55))
+    });
+    gate.set_video_visible(true);
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(!trace.events.lock().unwrap().contains(&"decode_on"));
+    send(Command::Resume { paused: true });
+    wait_for_event("decode_on");
+    next_matching(&mut updates, |u| u.frame.is_some());
+
+    trace.events.lock().unwrap().clear();
+    gate.set_video_visible(false);
+    send(Command::Suspend);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!trace.events.lock().unwrap().contains(&"decode_off"));
+    send(Command::Resume { paused: false });
+    wait_for_event("decode_off");
+
+    drop(updates);
+    drop(tx);
+    let outcome = worker.join().unwrap();
+    let _ = std::fs::remove_file(&y4m);
+    let _ = std::fs::remove_file(&wav);
+    assert!(outcome.is_ok(), "unexpected playback error: {outcome:?}");
 }

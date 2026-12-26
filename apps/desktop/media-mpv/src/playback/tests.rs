@@ -1335,3 +1335,158 @@ fn paused_multipart_playback_seeks_across_cached_files_without_resuming() {
     drop(player);
     backend.wait_for_stopped_players();
 }
+
+#[test]
+fn prepared_worker_is_reused_for_non_zero_gain_and_consecutive_gain_changes() {
+    let backend = MpvBackend::default();
+    let clip = video();
+    let sound = audio();
+    let agent = "GiliGili test";
+    let online_with_gain = |volume: Option<TrackVolume>| {
+        Source::Online(Media {
+            audio_key: None,
+            volume,
+            candidates: vec![MediaCandidate {
+                url: clip.path().to_string_lossy().into_owned(),
+                audio: Some(Arc::new(AudioCandidates {
+                    primary: sound.path().to_string_lossy().into_owned(),
+                    backups: Vec::new(),
+                })),
+            }],
+            referer: "https://example.org/".into(),
+        })
+    };
+
+    backend.prepare_video(video_options(false), agent).unwrap();
+    let prepared = backend.sessions.get(0).worker_id().unwrap();
+
+    let cases = [
+        (
+            Some(TrackVolume {
+                measured_i: -15.,
+                measured_tp: -1.,
+                target_i: -18.,
+                target_tp: -1.,
+            }),
+            true,
+            -3.,
+        ),
+        (
+            Some(TrackVolume {
+                measured_i: -20.,
+                measured_tp: -3.,
+                target_i: -18.5,
+                target_tp: -1.,
+            }),
+            true,
+            1.5,
+        ),
+        (None, true, 0.),
+        (
+            Some(TrackVolume {
+                measured_i: -13.,
+                measured_tp: -1.,
+                target_i: -18.,
+                target_tp: -1.,
+            }),
+            false,
+            0.,
+        ),
+    ];
+
+    for (volume, balance, expected_gain) in cases {
+        let mut options = video_options(false);
+        options.output.volume.balance = balance;
+        let (player, mut updates) = backend
+            .start(online_with_gain(volume), String::new(), options, agent)
+            .unwrap();
+        assert_eq!(backend.sessions.get(0).worker_id(), Some(prepared));
+        next_matching(&mut updates, |update| {
+            update
+                .status
+                .as_ref()
+                .is_some_and(|status| status.phase == Phase::Playing && status.position >= 0.25)
+        });
+        drop(player);
+        assert!(complete(updates.next(), Instant::now() + Duration::from_secs(3)).is_none());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let applied = loop {
+            if let Some(gain) = backend.sessions.get(0).take_last_gain() {
+                break gain;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for recorded gain");
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(applied, expected_gain);
+    }
+
+    backend.wait_for_stopped_players();
+    assert!(backend.sessions.get(0).worker_id().is_none());
+}
+
+#[test]
+fn hidden_video_with_audio_disables_decoding_and_restores_across_pause_seek_and_suspend() {
+    let backend = MpvBackend::default();
+    let clip = video();
+    let sound = audio();
+    let media = Source::Local(LocalMedia {
+        tracks: LocalTracks::Video {
+            parts: vec![(clip.path().to_owned(), 0)],
+            audio: Some(sound.path().to_owned()),
+        },
+        volume: None,
+    });
+    let (player, mut updates) = backend
+        .start(media, String::new(), video_options(false), "GiliGili test")
+        .unwrap();
+    next_matching(&mut updates, |u| u.frame.is_some());
+
+    let gate = player.output_gate();
+    gate.set_video_visible(false);
+    let hidden_at = Instant::now();
+    let mut advanced = 0.0;
+    while hidden_at.elapsed() < Duration::from_millis(1800) {
+        let update = next_matching(&mut updates, |_| true);
+        assert!(update.frame.is_none());
+        if let Some(status) = update.status {
+            assert!(status.info.as_ref().is_some_and(|info| info.video.is_some()));
+            advanced = status.position;
+        }
+    }
+    assert!(advanced > 1.0, "expected audio clock to advance while hidden: {advanced}");
+
+    player.send(Command::SetPaused(true));
+    player.send(Command::SeekTo { position: 4., revision: 1 });
+    next_matching(&mut updates, |u| {
+        assert!(u.frame.is_none());
+        u.status
+            .as_ref()
+            .is_some_and(|s| s.phase == Phase::Paused && s.seek_revision == 1)
+    });
+    gate.set_video_visible(true);
+    let restored = next_matching(&mut updates, |u| u.frame.is_some());
+    if let Some(status) = restored.status {
+        assert!(status.phase == Phase::Paused);
+    }
+
+    player.send(Command::SetPaused(false));
+    next_matching(&mut updates, |u| {
+        u.status
+            .as_ref()
+            .is_some_and(|s| s.phase == Phase::Playing && s.position > 4.)
+    });
+
+    gate.set_video_visible(false);
+    thread::sleep(Duration::from_millis(1700));
+    player.send(Command::Suspend);
+    player.send(Command::SetVolume(33));
+    next_matching(&mut updates, |u| {
+        u.status.as_ref().is_some_and(|s| s.volume == Some(33))
+    });
+    gate.set_video_visible(true);
+    player.send(Command::Resume { paused: true });
+    next_matching(&mut updates, |u| u.frame.is_some());
+
+    drop(player);
+    backend.wait_for_stopped_players();
+}

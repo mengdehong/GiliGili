@@ -48,6 +48,8 @@ struct State {
     active: Option<Session>,
     native_owner: Option<ThreadId>,
     stopping: Vec<JoinHandle<()>>,
+    #[cfg(test)]
+    last_gain: Option<f64>,
 }
 
 enum WorkerActivity {
@@ -196,6 +198,16 @@ impl SessionSlot {
     #[cfg(test)]
     pub(super) fn worker_id(&self) -> Option<ThreadId> {
         self.lock().active.as_ref().map(|session| session.worker.thread().id())
+    }
+
+    #[cfg(test)]
+    pub(super) fn record_last_gain(&self, gain: Option<f64>) {
+        self.lock().last_gain = gain;
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_last_gain(&self) -> Option<f64> {
+        self.lock().last_gain.take()
     }
 
     pub(super) fn dispatch(

@@ -200,6 +200,8 @@ trait PauseTarget {
     fn get_f64(&self, name: &str) -> libmpv2::Result<f64>;
     fn set_f64(&self, name: &str, value: f64) -> libmpv2::Result<()>;
     fn set_bool(&self, name: &str, value: bool) -> libmpv2::Result<()>;
+    fn af_add(&self, filter: &str) -> libmpv2::Result<()>;
+    fn af_remove(&self, label: &str) -> libmpv2::Result<()>;
 }
 
 impl PauseTarget for Mpv {
@@ -213,6 +215,14 @@ impl PauseTarget for Mpv {
 
     fn set_bool(&self, name: &str, value: bool) -> libmpv2::Result<()> {
         self.set_property(name, value)
+    }
+
+    fn af_add(&self, filter: &str) -> libmpv2::Result<()> {
+        self.command("af", &["add", filter])
+    }
+
+    fn af_remove(&self, label: &str) -> libmpv2::Result<()> {
+        self.command("af", &["remove", label])
     }
 }
 
@@ -266,6 +276,7 @@ impl PlaybackPause {
     }
 
     fn begin_fade_with(&mut self, target: &impl PauseTarget, gain: f64, seamless: bool) {
+        let gain = if gain.is_finite() { gain.clamp(-96., 12.) } else { 0. };
         if target
             .set_f64("volume-gain", if seamless { gain } else { -96. })
             .is_ok()
@@ -275,6 +286,15 @@ impl PlaybackPause {
             } else {
                 FadeState::Silent { gain }
             };
+        } else {
+            self.fade = FadeState::Disabled;
+            let _ = target.af_remove(crate::options::GAIN_FILTER_LABEL);
+            if gain != 0. {
+                let _ = target.af_add(&format!(
+                    "{}:volume={gain}dB",
+                    crate::options::GAIN_FILTER_LABEL
+                ));
+            }
         }
     }
 
@@ -444,7 +464,9 @@ mod tests {
     struct FakeMpv {
         floats: RefCell<HashMap<String, f64>>,
         bools: RefCell<HashMap<String, bool>>,
+        filters: RefCell<Vec<String>>,
         fail_pause: RefCell<bool>,
+        fail_volume_gain: RefCell<bool>,
     }
 
     impl FakeMpv {
@@ -457,7 +479,9 @@ mod tests {
             Self {
                 floats: RefCell::new(floats),
                 bools: RefCell::new(bools),
+                filters: RefCell::new(Vec::new()),
                 fail_pause: RefCell::new(false),
+                fail_volume_gain: RefCell::new(false),
             }
         }
 
@@ -478,6 +502,9 @@ mod tests {
         }
 
         fn set_f64(&self, name: &str, value: f64) -> libmpv2::Result<()> {
+            if name == "volume-gain" && *self.fail_volume_gain.borrow() {
+                return Err(libmpv2::Error::Raw(-1));
+            }
             self.floats.borrow_mut().insert(name.into(), value);
             Ok(())
         }
@@ -487,6 +514,19 @@ mod tests {
                 return Err(libmpv2::Error::Raw(-1));
             }
             self.bools.borrow_mut().insert(name.into(), value);
+            Ok(())
+        }
+
+        fn af_add(&self, filter: &str) -> libmpv2::Result<()> {
+            self.filters.borrow_mut().push(filter.into());
+            Ok(())
+        }
+
+        fn af_remove(&self, label: &str) -> libmpv2::Result<()> {
+            let prefix = format!("{label}:");
+            self.filters
+                .borrow_mut()
+                .retain(|entry| entry != label && !entry.starts_with(&prefix));
             Ok(())
         }
     }
@@ -633,6 +673,72 @@ mod tests {
             }
             let _ = pause.tick_with(&mpv, true, now + Duration::from_millis(160)).unwrap();
             assert_eq!(mpv.state().2, resume_paused);
+        }
+    }
+
+    #[test]
+    fn gain_fallback_updates_and_clears_af_without_disturbing_other_filters() {
+        let mpv = FakeMpv::new(37.0, 2.0, false);
+        *mpv.fail_volume_gain.borrow_mut() = true;
+        mpv.af_add("@gili-level:lavfi=[astats=metadata=1]").unwrap();
+
+        let mut pause = PlaybackPause::new_with(&mpv, false, None);
+        pause.begin_fade_with(&mpv, -4.5, false);
+        assert_eq!(
+            mpv.filters.borrow().as_slice(),
+            [
+                "@gili-level:lavfi=[astats=metadata=1]",
+                "@gili-gain:volume=-4.5dB",
+            ]
+        );
+        assert!(pause.tick_with(&mpv, true, Instant::now()).unwrap().is_none());
+
+        let mut next = PlaybackPause::new_with(&mpv, false, None);
+        next.begin_fade_with(&mpv, 2.0, true);
+        assert_eq!(
+            mpv.filters.borrow().as_slice(),
+            [
+                "@gili-level:lavfi=[astats=metadata=1]",
+                "@gili-gain:volume=2dB",
+            ]
+        );
+
+        let mut zero = PlaybackPause::new_with(&mpv, false, None);
+        zero.begin_fade_with(&mpv, 0.0, false);
+        assert_eq!(
+            mpv.filters.borrow().as_slice(),
+            ["@gili-level:lavfi=[astats=metadata=1]"]
+        );
+
+        let mut nan = PlaybackPause::new_with(&mpv, false, None);
+        nan.begin_fade_with(&mpv, f64::NAN, false);
+        assert_eq!(
+            mpv.filters.borrow().as_slice(),
+            ["@gili-level:lavfi=[astats=metadata=1]"]
+        );
+    }
+
+    #[test]
+    fn consecutive_pauses_apply_distinct_volume_gains_including_zero() {
+        let mpv = FakeMpv::new(37.0, 2.0, false);
+        let t0 = Instant::now();
+        for (gain, seamless) in [(-4.5, false), (2.25, true), (0.0, false), (-1.5, false)] {
+            let mut pause = PlaybackPause::new_with(&mpv, false, None);
+            pause.begin_fade_with(&mpv, gain, seamless);
+            if seamless {
+                assert_eq!(mpv.floats.borrow()["volume-gain"], gain);
+                assert!(pause.tick_with(&mpv, true, t0).unwrap().is_none());
+            } else {
+                assert_eq!(mpv.floats.borrow()["volume-gain"], -96.0);
+                assert!(pause.tick_with(&mpv, true, t0).unwrap().is_some());
+                assert!(
+                    pause
+                        .tick_with(&mpv, true, t0 + Duration::from_millis(160))
+                        .unwrap()
+                        .is_none()
+                );
+                assert_eq!(mpv.floats.borrow()["volume-gain"], gain);
+            }
         }
     }
 }

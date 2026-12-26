@@ -312,6 +312,27 @@ impl VideoOutput for DesktopVideo<'_, '_> {
         }
     }
 
+    fn set_video_decoded(&mut self, decoded: bool, status: &Status) {
+        if self.mode != OutputMode::Video {
+            return;
+        }
+        if let Some(render) = self.renderer.as_mut() {
+            if decoded {
+                render.super_resolution.invalidate();
+                render.set_wake(Some(self.wake.clone()));
+                render.redraw();
+            } else {
+                self.frames = FrameSchedule::Idle;
+                render.super_resolution.interrupt();
+                render.set_wake(None);
+                render.trim();
+                self.interpolation.reset();
+                self.interpolation
+                    .update(None, status.speed, false, &status.stats);
+            }
+        }
+    }
+
     fn set_audio_only(&mut self, audio: bool, status: &Status) {
         self.mode = if audio {
             OutputMode::AudioOnly

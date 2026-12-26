@@ -2,6 +2,7 @@ use libmpv2::{Error as MpvError, MpvInitializer, mpv_error};
 use media_core::playback::{OutputOptions, stream};
 
 pub const BACKWARD_CACHE_MIB: u16 = 8;
+pub(crate) const GAIN_FILTER_LABEL: &str = "@gili-gain";
 
 pub fn configure(
     init: &MpvInitializer,
@@ -79,7 +80,10 @@ pub fn configure(
         match init.set_option("volume-gain", gain) {
             Ok(()) => {}
             Err(MpvError::Raw(mpv_error::OptionNotFound)) => {
-                init.set_option("af", format!("volume={gain}dB").as_str())?;
+                init.set_option(
+                    "af",
+                    format!("{GAIN_FILTER_LABEL}:volume={gain}dB").as_str(),
+                )?;
             }
             Err(error) => return Err(error),
         }
