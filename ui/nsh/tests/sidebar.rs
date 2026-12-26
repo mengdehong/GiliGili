@@ -67,12 +67,23 @@ fn rail_previews_collapses_and_restores_across_split_screen() -> Result<(), Stri
         assert_eq!(account.size.height.0, button);
         assert_eq!(account.origin.y.0 + button, 700. - inset);
     }
+    ui.set_viewport(Size {
+        width: px(1080.),
+        height: px(700.),
+    })?;
+    let viewing = "id:settings-viewing";
+    let tab = ui.screen().layout(viewing)?.ok_or(viewing)?;
     ui.drag(
         "id:sidebar-divider",
         point(px(-60.), px(0.)),
         DragOptions::default(),
     )?;
     assert_eq!(rail(&ui)?, 56.);
+    let category = ui.screen().layout(viewing)?.ok_or(viewing)?;
+    assert!(!category.hidden && !category.clipped);
+    assert!(category.bounds.origin.y > tab.bounds.origin.y + tab.bounds.size.height);
+    assert!(ui.screen().id("id:settings-account").is_err());
+    wait_selected(&mut ui, viewing)?;
     ui.press("id:rail-home")?;
     assert_eq!(rail(&ui)?, 56.);
     let down = TouchAction::Down {
