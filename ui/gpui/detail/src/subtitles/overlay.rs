@@ -1,6 +1,6 @@
 use gpui_kit::{
-    App, Context, CursorStyle, MouseButton, MouseMoveEvent, Pixels, SharedString, WeakEntity,
-    Window, div, prelude::*, px,
+    App, Context, CursorStyle, MouseButton, MouseMoveEvent, Pixels, SharedString, WeakEntity, Window,
+    div, prelude::*, px,
 };
 use media_core::playback::SubtitleOptions;
 
@@ -28,11 +28,7 @@ pub(crate) struct SubtitleOverlay {
 
 impl SubtitleOverlay {
     pub(crate) fn new(owner: WeakEntity<DetailView>) -> Self {
-        Self {
-            owner,
-            state: OverlayState::default(),
-            drag: None,
-        }
+        Self { owner, state: OverlayState::default(), drag: None }
     }
 
     pub(crate) fn dragging(&self) -> bool {
@@ -143,12 +139,7 @@ impl Render for SubtitleOverlay {
 }
 
 impl DetailView {
-    fn sync_subtitle_overlay_inner(
-        &self,
-        window: &Window,
-        notify: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn sync_subtitle_overlay_inner(&self, window: &Window, notify: bool, cx: &mut Context<Self>) {
         let text = if self.subtitles.active.is_some() && !self.media.audio_only {
             self.playback
                 .active()
@@ -192,9 +183,7 @@ impl DetailView {
     }
 
     pub(crate) fn finish_subtitle_drag(&mut self, cx: &mut Context<Self>) {
-        let margin = self
-            .subtitle_overlay
-            .update(cx, |overlay, _| overlay.finish_drag());
+        let margin = self.subtitle_overlay.update(cx, |overlay, _| overlay.finish_drag());
         if let Some(margin) = margin {
             self.edit_options(cx, |options| options.subtitles.bottom_margin = margin);
         }
@@ -218,19 +207,15 @@ mod tests {
 
     impl Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .relative()
-                .size_full()
-                .child(self.panel.element())
-                .child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .child(self.overlay.clone())
-                        .child(div().h(px(64.)).w_full().child(self.strip.element())),
-                )
+            div().relative().size_full().child(self.panel.element()).child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .child(self.overlay.clone())
+                    .child(div().h(px(64.)).w_full().child(self.strip.element())),
+            )
         }
     }
 

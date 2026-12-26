@@ -236,6 +236,9 @@ fn measure(d: &Device, args: &Options, plan: &mobile::Plan) -> Result<Round> {
             }
         }
         Scene::Package => bail!("安装包无需设备采样"),
+        Scene::Switch | Scene::Hidden | Scene::DetailUi | Scene::IdleAnim => {
+            bail!("移动端暂不支持扩展场景：{}", plan.scene.spec().name)
+        }
     }
     mobile::sleep(plan.warmup)?;
     sample::collect(d, "passive", plan.sample_seconds, args.interval, &mut rows, |_| Ok(()))?;

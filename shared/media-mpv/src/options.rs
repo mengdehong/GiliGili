@@ -80,10 +80,7 @@ pub fn configure(
         match init.set_option("volume-gain", gain) {
             Ok(()) => {}
             Err(MpvError::Raw(mpv_error::OptionNotFound)) => {
-                init.set_option(
-                    "af",
-                    format!("{GAIN_FILTER_LABEL}:volume={gain}dB").as_str(),
-                )?;
+                init.set_option("af", format!("{GAIN_FILTER_LABEL}:volume={gain}dB").as_str())?;
             }
             Err(error) => return Err(error),
         }

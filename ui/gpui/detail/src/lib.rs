@@ -978,7 +978,8 @@ impl DetailView {
         let slider = cx.new(|_| SliderState::new().max(1.).step(0.));
         let progress_focus = cx.focus_handle().tab_stop(true);
         let owner = cx.weak_entity();
-        let controls = cx.new(|cx| chrome::ControlStrip::new(owner.clone(), &slider, &progress_focus, cx));
+        let controls =
+            cx.new(|cx| chrome::ControlStrip::new(owner.clone(), &slider, &progress_focus, cx));
         let subtitle_overlay = cx.new(|_| subtitles::SubtitleOverlay::new(owner));
         let timeline_preview = cx.new(timeline::TimelinePreview::new);
         let controls_focus = cx.focus_handle();
@@ -2066,16 +2067,11 @@ impl DetailView {
         };
         status.subtitle_revision = revision;
         status.subtitle_text = text.map(str::to_owned);
-        self.receive(Update { status: Some(status), frame: None }, window, cx);
+        self.receive(Update { status: Some(status), frame: None }, Some(window), cx);
     }
 
     #[cfg(feature = "memory-soak")]
-    pub fn probe_scrub_drag(
-        &mut self,
-        fraction: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn probe_scrub_drag(&mut self, fraction: f32, window: &mut Window, cx: &mut Context<Self>) {
         let fraction = fraction.clamp(0., 1.);
         self.slider.update(cx, |slider, cx| {
             slider.set_value(fraction, window, cx);
@@ -2084,12 +2080,7 @@ impl DetailView {
     }
 
     #[cfg(feature = "memory-soak")]
-    pub fn probe_scrub_release(
-        &mut self,
-        fraction: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn probe_scrub_release(&mut self, fraction: f32, window: &mut Window, cx: &mut Context<Self>) {
         let fraction = fraction.clamp(0., 1.);
         self.slider.update(cx, |slider, cx| {
             slider.set_value(fraction, window, cx);

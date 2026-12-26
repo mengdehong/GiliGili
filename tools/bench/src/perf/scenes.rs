@@ -264,24 +264,13 @@ mod tests {
         );
         assert_eq!(
             selected_scenes(Suite::Extended, &[]),
-            vec![
-                Scene::Switch,
-                Scene::Hidden,
-                Scene::DetailUi,
-                Scene::IdleAnim,
-            ]
+            vec![Scene::Switch, Scene::Hidden, Scene::DetailUi, Scene::IdleAnim,]
         );
         assert_eq!(selected_scenes(Suite::All, &[]).len(), SCENES.len());
         assert_eq!(
-            selected_scenes(
-                Suite::Core,
-                &[Scene::IdleAnim, Scene::Idle, Scene::Startup, Scene::Idle]
-            ),
+            selected_scenes(Suite::Core, &[Scene::IdleAnim, Scene::Idle, Scene::Startup, Scene::Idle]),
             vec![Scene::Startup, Scene::Idle, Scene::IdleAnim]
         );
-        assert_eq!(
-            selected_scenes(Suite::Extended, &[Scene::Package]),
-            vec![Scene::Package]
-        );
+        assert_eq!(selected_scenes(Suite::Extended, &[Scene::Package]), vec![Scene::Package]);
     }
 }

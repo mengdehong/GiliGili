@@ -908,7 +908,11 @@ mod tests {
             assert!(player.gate.video_visible());
             assert_eq!(frame.read(cx).presented_frame_count(), 0);
             frame.update(cx, |video, cx| {
-                video.replace(Some(Frame::Pixels(BgraImage::from_bgra(image::RgbaImage::new(2, 2)))), window, cx);
+                video.replace(
+                    Some(Frame::Pixels(BgraImage::from_bgra(image::RgbaImage::new(2, 2)))),
+                    window,
+                    cx,
+                );
                 video.force_video_visible(Some(false), window, cx);
             });
             assert!(!player.gate.video_visible());
@@ -918,7 +922,11 @@ mod tests {
             frame.update(cx, |video, cx| video.force_video_visible(None, window, cx));
             assert!(player.gate.video_visible());
             frame.update(cx, |video, cx| {
-                video.replace(Some(Frame::Pixels(BgraImage::from_bgra(image::RgbaImage::new(2, 2)))), window, cx);
+                video.replace(
+                    Some(Frame::Pixels(BgraImage::from_bgra(image::RgbaImage::new(2, 2)))),
+                    window,
+                    cx,
+                );
             });
             assert_eq!(frame.read(cx).presented_frame_count(), 2);
         });

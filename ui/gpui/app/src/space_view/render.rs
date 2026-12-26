@@ -1351,17 +1351,12 @@ impl SpaceView {
                 Button::new("retry-space-medals")
                     .label("重试")
                     .on_click(cx.listener(|view, _, _, cx| view.load_medals(cx))),
-                ui_account::login_button(
-                    "login-space-medals",
-                    Purpose::Main,
-                    cx,
-                    |view, window, cx| {
-                        view.activate(window, cx);
-                        if matches!(view.panel, Panel::Medals(_)) {
-                            view.load_medals(cx);
-                        }
-                    },
-                )
+                ui_account::login_button("login-space-medals", Purpose::Main, cx, |view, window, cx| {
+                    view.activate(window, cx);
+                    if matches!(view.panel, Panel::Medals(_)) {
+                        view.load_medals(cx);
+                    }
+                })
                 .secondary(),
             ),
             Read::Ready(medals) if medals.is_empty() => ui::status_panel(

@@ -1268,7 +1268,10 @@ mod tests {
 
         for error in [
             RequestError::Network(NetworkFailure::Offline),
-            RequestError::Cooldown { reason: "请求过于频繁", retry_after: Some(Duration::from_secs(5)) },
+            RequestError::Cooldown {
+                reason: "请求过于频繁",
+                retry_after: Some(Duration::from_secs(5)),
+            },
             RequestError::Retryable("服务暂时不可用".into()),
             RequestError::InvalidResponse("数据解析失败".into()),
         ] {

@@ -327,8 +327,7 @@ impl VideoOutput for DesktopVideo<'_, '_> {
                 render.set_wake(None);
                 render.trim();
                 self.interpolation.reset();
-                self.interpolation
-                    .update(None, status.speed, false, &status.stats);
+                self.interpolation.update(None, status.speed, false, &status.stats);
             }
         }
     }

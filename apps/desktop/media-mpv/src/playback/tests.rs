@@ -1480,9 +1480,7 @@ fn hidden_video_with_audio_disables_decoding_and_restores_across_pause_seek_and_
     thread::sleep(Duration::from_millis(1700));
     player.send(Command::Suspend);
     player.send(Command::SetVolume(33));
-    next_matching(&mut updates, |u| {
-        u.status.as_ref().is_some_and(|s| s.volume == Some(33))
-    });
+    next_matching(&mut updates, |u| u.status.as_ref().is_some_and(|s| s.volume == Some(33)));
     gate.set_video_visible(true);
     player.send(Command::Resume { paused: true });
     next_matching(&mut updates, |u| u.frame.is_some());

@@ -1531,7 +1531,8 @@ mod tests {
             let view = view.clone();
             let notifications = notifications.clone();
             move |_, cx| {
-                cx.observe(&view, move |_, _| notifications.set(notifications.get() + 1)).detach();
+                cx.observe(&view, move |_, _| notifications.set(notifications.get() + 1))
+                    .detach();
             }
         });
 
@@ -1550,6 +1551,11 @@ mod tests {
         view.update(cx, |view, _| assert_eq!(view.snapshot().unwrap().animation, Some(true)));
 
         toggle_animation(cx);
+        clock.advance_clock(std::time::Duration::from_secs(1));
+        for _ in 0..3 {
+            draw(cx);
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
         draw(cx);
         let after_pause = notifications.get();
         clock.advance_clock(std::time::Duration::from_secs(1));
@@ -1613,7 +1619,8 @@ mod tests {
             let view = view.clone();
             let notifications = notifications.clone();
             move |_, cx| {
-                cx.observe(&view, move |_, _| notifications.set(notifications.get() + 1)).detach();
+                cx.observe(&view, move |_, _| notifications.set(notifications.get() + 1))
+                    .detach();
             }
         });
 
@@ -1627,6 +1634,11 @@ mod tests {
         assert!(has_frame(cx, 1));
 
         toggle_animation(cx);
+        clock.advance_clock(std::time::Duration::from_secs(1));
+        for _ in 0..3 {
+            draw(cx);
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
         draw(cx);
         let after_pause = notifications.get();
         clock.advance_clock(std::time::Duration::from_secs(1));

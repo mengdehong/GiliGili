@@ -276,7 +276,11 @@ impl PlaybackPause {
     }
 
     fn begin_fade_with(&mut self, target: &impl PauseTarget, gain: f64, seamless: bool) {
-        let gain = if gain.is_finite() { gain.clamp(-96., 12.) } else { 0. };
+        let gain = if gain.is_finite() {
+            gain.clamp(-96., 12.)
+        } else {
+            0.
+        };
         if target
             .set_f64("volume-gain", if seamless { gain } else { -96. })
             .is_ok()
@@ -290,10 +294,7 @@ impl PlaybackPause {
             self.fade = FadeState::Disabled;
             let _ = target.af_remove(crate::options::GAIN_FILTER_LABEL);
             if gain != 0. {
-                let _ = target.af_add(&format!(
-                    "{}:volume={gain}dB",
-                    crate::options::GAIN_FILTER_LABEL
-                ));
+                let _ = target.af_add(&format!("{}:volume={gain}dB", crate::options::GAIN_FILTER_LABEL));
             }
         }
     }
@@ -686,10 +687,7 @@ mod tests {
         pause.begin_fade_with(&mpv, -4.5, false);
         assert_eq!(
             mpv.filters.borrow().as_slice(),
-            [
-                "@gili-level:lavfi=[astats=metadata=1]",
-                "@gili-gain:volume=-4.5dB",
-            ]
+            ["@gili-level:lavfi=[astats=metadata=1]", "@gili-gain:volume=-4.5dB",]
         );
         assert!(pause.tick_with(&mpv, true, Instant::now()).unwrap().is_none());
 
@@ -697,25 +695,16 @@ mod tests {
         next.begin_fade_with(&mpv, 2.0, true);
         assert_eq!(
             mpv.filters.borrow().as_slice(),
-            [
-                "@gili-level:lavfi=[astats=metadata=1]",
-                "@gili-gain:volume=2dB",
-            ]
+            ["@gili-level:lavfi=[astats=metadata=1]", "@gili-gain:volume=2dB",]
         );
 
         let mut zero = PlaybackPause::new_with(&mpv, false, None);
         zero.begin_fade_with(&mpv, 0.0, false);
-        assert_eq!(
-            mpv.filters.borrow().as_slice(),
-            ["@gili-level:lavfi=[astats=metadata=1]"]
-        );
+        assert_eq!(mpv.filters.borrow().as_slice(), ["@gili-level:lavfi=[astats=metadata=1]"]);
 
         let mut nan = PlaybackPause::new_with(&mpv, false, None);
         nan.begin_fade_with(&mpv, f64::NAN, false);
-        assert_eq!(
-            mpv.filters.borrow().as_slice(),
-            ["@gili-level:lavfi=[astats=metadata=1]"]
-        );
+        assert_eq!(mpv.filters.borrow().as_slice(), ["@gili-level:lavfi=[astats=metadata=1]"]);
     }
 
     #[test]

@@ -14,12 +14,7 @@ use gpui_kit::{
     prelude::*,
     px, rgb, size,
 };
-use ui_kit::ui::{
-    Palette,
-    player::vod,
-    sprite_preview::SpritePreview,
-    theme::player as color,
-};
+use ui_kit::ui::{Palette, player::vod, sprite_preview::SpritePreview, theme::player as color};
 
 use app_core::{
     Application,
@@ -504,8 +499,7 @@ impl TimelinePreview {
 
 impl Render for TimelinePreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.preview_card()
-            .unwrap_or_else(|| div().absolute().size_0())
+        self.preview_card().unwrap_or_else(|| div().absolute().size_0())
     }
 }
 
@@ -542,10 +536,7 @@ impl DetailView {
                 px(self.controls.read(cx).width.max(400.))
             }
         };
-        let hover = fraction.map(|fraction| Hover {
-            fraction: fraction.clamp(0., 1.),
-            width,
-        });
+        let hover = fraction.map(|fraction| Hover { fraction: fraction.clamp(0., 1.), width });
         self.set_timeline_hover(hover, cx);
     }
 
@@ -673,9 +664,7 @@ impl DetailView {
 
     pub(super) fn clear_timeline(&mut self, cx: &mut Context<Self>) {
         self.timeline = Timeline::default();
-        let active_changed = self
-            .timeline_preview
-            .update(cx, |preview, cx| preview.clear(cx));
+        let active_changed = self.timeline_preview.update(cx, |preview, cx| preview.clear(cx));
         if active_changed {
             self.sync_timeline_hover_layers(false, cx);
         }
@@ -955,11 +944,8 @@ mod isolation_tests {
         });
         cx.run_until_parked();
 
-        let chapters: Arc<[Chapter]> = Arc::from([Chapter {
-            start: 30.,
-            end: 60.,
-            title: "正片".into(),
-        }]);
+        let chapters: Arc<[Chapter]> =
+            Arc::from([Chapter { start: 30., end: 60., title: "正片".into() }]);
         let segments: Rc<[SegmentMarker]> = Rc::from([SegmentMarker {
             behavior: Behavior::Skip(Interval::new(40., 50.).unwrap()),
             label: "恰饭",
@@ -1011,13 +997,11 @@ mod isolation_tests {
             assert_eq!(host.watched_updates, after_enter_watched);
         });
 
-        let drag_started = cx.update(|_, cx| {
-            preview.update(cx, |preview, cx| preview.set_drag(Some(0.5), px(400.), cx))
-        });
+        let drag_started = cx
+            .update(|_, cx| preview.update(cx, |preview, cx| preview.set_drag(Some(0.5), px(400.), cx)));
         assert!(!drag_started);
-        let left_hitbox_while_dragging = cx.update(|_, cx| {
-            preview.update(cx, |preview, cx| preview.set_hover(None, cx))
-        });
+        let left_hitbox_while_dragging =
+            cx.update(|_, cx| preview.update(cx, |preview, cx| preview.set_hover(None, cx)));
         assert!(!left_hitbox_while_dragging);
         cx.update(|_, cx| {
             let preview = preview.read(cx);
@@ -1035,9 +1019,8 @@ mod isolation_tests {
             assert_eq!(preview.read(cx).active_position(), Some((0.75, px(400.))));
         });
 
-        let drag_ended = cx.update(|_, cx| {
-            preview.update(cx, |preview, cx| preview.set_drag(None, px(400.), cx))
-        });
+        let drag_ended =
+            cx.update(|_, cx| preview.update(cx, |preview, cx| preview.set_drag(None, px(400.), cx)));
         assert!(drag_ended);
         cx.update(|_, cx| watched.update(cx, |layer, cx| layer.set_hovered(false, cx)));
         cx.run_until_parked();
@@ -1061,8 +1044,7 @@ mod isolation_tests {
             });
             let updates = Rc::new(Cell::new(0usize));
             let count = updates.clone();
-            cx.observe(&watched, move |_, _| count.set(count.get() + 1))
-                .detach();
+            cx.observe(&watched, move |_, _| count.set(count.get() + 1)).detach();
             (watched, updates)
         });
         app.update(|cx| {

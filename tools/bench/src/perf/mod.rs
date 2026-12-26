@@ -878,8 +878,7 @@ fn run_local(store: &PerfStore, options: Options) -> Result<()> {
                     &mut record.conditions,
                 );
                 #[cfg(windows)]
-                let result =
-                    measure_windows(binary, home.path(), spec, url, &mut record.conditions);
+                let result = measure_windows(binary, home.path(), spec, url, &mut record.conditions);
                 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
                 let result: Result<Round> = {
                     let _ = (binary, home, url, size);
@@ -956,9 +955,7 @@ fn measure_macos_session(
     let start = Instant::now();
     session.launcher = Some(cmd.spawn()?);
     if spec.worker_scenario.is_some() {
-        return finish_probe(session, spec, &log, &trace, start, |root| {
-            check_background(root.pid)
-        });
+        return finish_probe(session, spec, &log, &trace, start, |root| check_background(root.pid));
     }
     let root = loop {
         check_interrupted()?;
@@ -1278,9 +1275,9 @@ impl LauncherAccess for crate::platform::windows::Session {
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn has_playback_failed(trace: &Path) -> Result<bool> {
-    Ok(fs::read_to_string(trace)?.lines().any(|line| {
-        line.starts_with("giligili.startup ") && line.contains(" stage=PlaybackFailed ")
-    }))
+    Ok(fs::read_to_string(trace)?
+        .lines()
+        .any(|line| line.starts_with("giligili.startup ") && line.contains(" stage=PlaybackFailed ")))
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -1514,12 +1511,9 @@ fn parse_probe_line(line: &str) -> Result<Option<BTreeMap<String, f64>>> {
     let Some(payload) = line.strip_prefix("probe ") else {
         return Ok(None);
     };
-    let parsed: BTreeMap<String, f64> =
-        serde_json::from_str(payload.trim()).with_context(|| format!("解析 probe 指标失败：{payload}"))?;
-    ensure!(
-        parsed.values().all(|value| value.is_finite()),
-        "probe 指标包含非有限数值"
-    );
+    let parsed: BTreeMap<String, f64> = serde_json::from_str(payload.trim())
+        .with_context(|| format!("解析 probe 指标失败：{payload}"))?;
+    ensure!(parsed.values().all(|value| value.is_finite()), "probe 指标包含非有限数值");
     Ok(Some(parsed))
 }
 
@@ -1601,10 +1595,7 @@ fn parse_switch_trace(trace: &str) -> Result<SwitchTrace> {
     );
     let switch_to_frame_ms =
         metrics::median(switch_ms.into_iter()).context("无法计算热切首帧耗时中位数")?;
-    Ok(SwitchTrace {
-        worker_cold_starts,
-        switch_to_frame_ms,
-    })
+    Ok(SwitchTrace { worker_cold_starts, switch_to_frame_ms })
 }
 
 fn progress(events: &str) -> Result<(f64, &str)> {
@@ -1712,10 +1703,8 @@ mod tests {
     fn parses_probe_lines_and_rejects_malformed_payloads() -> Result<()> {
         assert_eq!(parse_probe_line("home")?, None);
         assert_eq!(parse_probe_line("probe-sample-start")?, None);
-        let parsed = parse_probe_line(
-            r#"probe {"Max UI delay ms": 4.25, "Hover outer redraws": 0.0}"#,
-        )?
-        .context("expected probe metrics")?;
+        let parsed = parse_probe_line(r#"probe {"Max UI delay ms": 4.25, "Hover outer redraws": 0.0}"#)?
+            .context("expected probe metrics")?;
         assert_eq!(parsed["Max UI delay ms"], 4.25);
         assert_eq!(parsed["Hover outer redraws"], 0.0);
         assert!(parse_probe_line("probe not-json").is_err());
@@ -1779,7 +1768,9 @@ giligili.startup attempt=2 stage=FirstFramePaintPass elapsed_us=35000
         configure_perf_env(&mut core_cmd, Scene::Idle.spec(), None);
         let core_envs: BTreeMap<_, _> = core_cmd
             .get_envs()
-            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|s| s.to_string_lossy().into_owned())))
+            .map(|(k, v)| {
+                (k.to_string_lossy().into_owned(), v.map(|s| s.to_string_lossy().into_owned()))
+            })
             .collect();
         assert_eq!(core_envs.get("GILIGILI_PERF_WORKER"), Some(&Some("1".into())));
         assert_eq!(core_envs.get("GILIGILI_TRACE_STARTUP"), Some(&Some("1".into())));
@@ -1794,7 +1785,9 @@ giligili.startup attempt=2 stage=FirstFramePaintPass elapsed_us=35000
         );
         let probe_envs: BTreeMap<_, _> = probe_cmd
             .get_envs()
-            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|s| s.to_string_lossy().into_owned())))
+            .map(|(k, v)| {
+                (k.to_string_lossy().into_owned(), v.map(|s| s.to_string_lossy().into_owned()))
+            })
             .collect();
         assert_eq!(probe_envs.get("GILIGILI_PERF_SCENARIO"), Some(&Some("hidden".into())));
         assert_eq!(
@@ -1834,14 +1827,7 @@ giligili.startup attempt=2 stage=FirstFramePaintPass elapsed_us=35000
             .args(["-c", "sleep 2"])
             .stdout(fs::File::create(&fail_log)?)
             .spawn()?;
-        let err = wait_for_probe_result(
-            &mut sleeping,
-            &fail_log,
-            &fail_trace,
-            true,
-            Instant::now(),
-            5,
-        );
+        let err = wait_for_probe_result(&mut sleeping, &fail_log, &fail_trace, true, Instant::now(), 5);
         let _ = sleeping.kill();
         let _ = sleeping.wait();
         assert!(err.is_err());
@@ -1879,15 +1865,15 @@ giligili.startup attempt=2 stage=FirstFramePaintPass elapsed_us=35000
         combined.insert("switch".into(), sample_record("Worker cold starts", 0.0, Some("switch")));
         combined.insert("startup".into(), sample_record("Window ms", 180.0, None));
         combined.insert("hidden".into(), sample_record("Hidden video frames", 0.0, Some("hidden")));
-        combined.insert("detail-ui".into(), sample_record("Hover outer redraws", 0.0, Some("detail-ui")));
+        combined.insert(
+            "detail-ui".into(),
+            sample_record("Hover outer redraws", 0.0, Some("detail-ui")),
+        );
         combined.insert("1080p".into(), sample_record("CPU %", 8.5, None));
 
         validate_report(&combined)?;
         let order: Vec<&str> = ordered_scenes(&combined).into_iter().map(|(name, _)| name).collect();
-        assert_eq!(
-            order,
-            vec!["startup", "1080p", "switch", "hidden", "detail-ui", "idle-anim"]
-        );
+        assert_eq!(order, vec!["startup", "1080p", "switch", "hidden", "detail-ui", "idle-anim"]);
 
         let mut invalid = Report::new();
         invalid.insert("unknown-scene".into(), sample_record("CPU %", 1.0, None));
@@ -2008,8 +1994,7 @@ giligili.startup attempt=2 stage=FirstFramePaintPass elapsed_us=35000
         let all = TestCli::try_parse_from(["perf", "--suite", "all"])?;
         assert_eq!(selected_scenes(all.perf.suite, &all.perf.only).len(), 10);
 
-        let only =
-            TestCli::try_parse_from(["perf", "--only", "idle-anim,startup,switch,startup"])?;
+        let only = TestCli::try_parse_from(["perf", "--only", "idle-anim,startup,switch,startup"])?;
         assert_eq!(
             selected_scenes(only.perf.suite, &only.perf.only),
             vec![Scene::Startup, Scene::Switch, Scene::IdleAnim]

@@ -9,8 +9,8 @@ use std::{
 
 use app_core::{Application, NetworkPrefs, backup::LocalData};
 use gpui_kit::{
-    App, AsyncWindowContext, Bounds, Context, Entity, QuitMode, RenderImage, Result, WeakEntity,
-    Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    App, AsyncWindowContext, Bounds, Context, Entity, QuitMode, RenderImage, Result, WeakEntity, Window,
+    WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use media_core::source::TrackVolume;
 use media_output::Backend;
@@ -428,30 +428,26 @@ impl Render for IdleAnimProbeView {
             .relative()
             .size_full()
             .child(
-                div()
-                    .w(px(128.))
-                    .h(px(64.))
-                    .child(self.visible.clone().cached(gpui_kit::StyleRefinement::default().size_full())),
+                div().w(px(128.)).h(px(64.)).child(
+                    self.visible
+                        .clone()
+                        .cached(gpui_kit::StyleRefinement::default().size_full()),
+                ),
             )
             .child(
-                div()
-                    .relative()
-                    .w(px(128.))
-                    .h(px(64.))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(400.))
-                            .left(px(0.))
-                            .w(px(128.))
-                            .h(px(64.))
-                            .child(
-                                self.offscreen
-                                    .clone()
-                                    .cached(gpui_kit::StyleRefinement::default().size_full()),
-                            ),
-                    ),
+                div().relative().w(px(128.)).h(px(64.)).overflow_hidden().child(
+                    div()
+                        .absolute()
+                        .top(px(400.))
+                        .left(px(0.))
+                        .w(px(128.))
+                        .h(px(64.))
+                        .child(
+                            self.offscreen
+                                .clone()
+                                .cached(gpui_kit::StyleRefinement::default().size_full()),
+                        ),
+                ),
             )
     }
 }
@@ -506,11 +502,8 @@ pub fn run_idle_anim_probe() {
             let visible_renders = Rc::new(Cell::new(0u64));
             let offscreen_renders = Rc::new(Cell::new(0u64));
             cx.new(|cx| {
-                let view = IdleAnimProbeView::new(
-                    visible_renders.clone(),
-                    offscreen_renders.clone(),
-                    cx,
-                );
+                let view =
+                    IdleAnimProbeView::new(visible_renders.clone(), offscreen_renders.clone(), cx);
                 cx.spawn_in(window, async move |_, cx| {
                     let result: Result<()> = async {
                         drawn(cx).await?;
@@ -579,8 +572,8 @@ mod tests {
 
     #[test]
     fn format_probe_metrics_emits_flat_json_and_rejects_non_finite() {
-        let line = format_probe_metrics(&[("Max UI delay ms", 1.5), ("Hidden video frames", 0.0)])
-            .unwrap();
+        let line =
+            format_probe_metrics(&[("Max UI delay ms", 1.5), ("Hidden video frames", 0.0)]).unwrap();
         assert!(line.starts_with("probe "));
         let parsed: serde_json::Value =
             serde_json::from_str(line.strip_prefix("probe ").unwrap()).unwrap();

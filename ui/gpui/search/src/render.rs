@@ -428,7 +428,9 @@ impl SearchView {
     }
 
     fn retry_failed_page(&mut self, cx: &mut Context<Self>) {
-        let Some(Results { key, state: ResultsState::Failed { page, error }, .. }) = &self.results
+        let Some(Results {
+            key, state: ResultsState::Failed { page, error }, ..
+        }) = &self.results
         else {
             return;
         };
@@ -443,12 +445,7 @@ impl SearchView {
         }
     }
 
-    fn results_error(
-        &self,
-        results: &Results,
-        spec: ui::RequestNoticeSpec,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn results_error(&self, results: &Results, spec: ui::RequestNoticeSpec, cx: &Context<Self>) -> Div {
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("keyword", &results.key.keyword)
             .finish();

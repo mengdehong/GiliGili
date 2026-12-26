@@ -89,9 +89,7 @@ fn slower_seek_repeats_extend_the_window_and_replay_cancels_the_target() {
 fn output_mode_and_open_phase_enforce_valid_transitions() {
     let now = Instant::now();
     let deadline = now + VIDEO_RESTORE_TIMEOUT;
-    let mut mode = OutputMode::Video(VideoVisibility::Visible {
-        restoring_until: Some(deadline),
-    });
+    let mut mode = OutputMode::Video(VideoVisibility::Visible { restoring_until: Some(deadline) });
     assert!(mode.is_video());
     assert!(!mode.is_audio_only());
     assert!(mode.video_visible());
@@ -409,10 +407,8 @@ fn session_reuses_mpv_across_jobs_with_different_gains_and_supports_labeled_af()
         }
     }
 
-    let path = std::env::temp_dir().join(format!(
-        "giligili-mpv-session-gain-{}.wav",
-        std::process::id()
-    ));
+    let path =
+        std::env::temp_dir().join(format!("giligili-mpv-session-gain-{}.wav", std::process::id()));
     write_test_wav(&path, 6);
     load_test_libmpv();
 
@@ -426,14 +422,10 @@ fn session_reuses_mpv_across_jobs_with_different_gains_and_supports_labeled_af()
     })
     .unwrap();
 
-    mpv.command(
-        "af",
-        &["add", &format!("{}:volume=-4dB", options::GAIN_FILTER_LABEL)],
-    )
-    .unwrap();
-    assert!(mpv.get_property::<String>("af").unwrap().contains("gili-gain"));
-    mpv.command("af", &["remove", options::GAIN_FILTER_LABEL])
+    mpv.command("af", &["add", &format!("{}:volume=-4dB", options::GAIN_FILTER_LABEL)])
         .unwrap();
+    assert!(mpv.get_property::<String>("af").unwrap().contains("gili-gain"));
+    mpv.command("af", &["remove", options::GAIN_FILTER_LABEL]).unwrap();
     assert!(!mpv.get_property::<String>("af").unwrap().contains("gili-gain"));
 
     let mut session = Session::new(&mpv, 0.0).unwrap();
@@ -565,11 +557,11 @@ fn hidden_video_transitions_cover_grace_pause_seek_audio_only_and_suspend() {
             }
         }
         fn set_audio_only(&mut self, audio: bool, _: &Status) {
-            self.trace
-                .events
-                .lock()
-                .unwrap()
-                .push(if audio { "audio_only_on" } else { "audio_only_off" });
+            self.trace.events.lock().unwrap().push(if audio {
+                "audio_only_on"
+            } else {
+                "audio_only_off"
+            });
             if !audio {
                 self.emitted = false;
             }
@@ -654,11 +646,7 @@ fn hidden_video_transitions_cover_grace_pause_seek_audio_only_and_suspend() {
         let mut session = Session::new(&mpv, 0.0)?;
         session.set_hidden_disable_delay(Duration::from_millis(120));
         session.play(job, |_, _| {
-            Ok(RecordingOutput {
-                mpv: &mpv,
-                trace: worker_trace,
-                emitted: false,
-            })
+            Ok(RecordingOutput { mpv: &mpv, trace: worker_trace, emitted: false })
         })
     });
     updates.wake_worker_on_close(worker.thread().clone());
@@ -750,9 +738,7 @@ fn hidden_video_transitions_cover_grace_pause_seek_audio_only_and_suspend() {
     wait_for_event("decode_off");
     send(Command::Suspend);
     send(Command::SetVolume(55));
-    next_matching(&mut updates, |u| {
-        u.status.as_ref().is_some_and(|s| s.volume == Some(55))
-    });
+    next_matching(&mut updates, |u| u.status.as_ref().is_some_and(|s| s.volume == Some(55)));
     gate.set_video_visible(true);
     std::thread::sleep(Duration::from_millis(80));
     assert!(!trace.events.lock().unwrap().contains(&"decode_on"));

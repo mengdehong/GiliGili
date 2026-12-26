@@ -119,8 +119,7 @@ impl ProgressViews {
                 cx.notify();
             });
         }
-        self.watched
-            .update(cx, |layer, cx| layer.set_hovered(hovered, cx));
+        self.watched.update(cx, |layer, cx| layer.set_hovered(hovered, cx));
     }
 
     pub(super) fn set_compact(&self, compact: bool, cx: &mut App) {

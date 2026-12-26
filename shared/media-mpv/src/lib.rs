@@ -982,9 +982,8 @@ fn play_url<V: VideoOutput>(
     while !reporter.is_closed() {
         let running = !matches!(status.phase, Phase::Paused | Phase::Ended)
             || (playback.recover_stalls && stream.awaiting_seek());
-        let can_disable_hidden = !stream.awaiting_seek()
-            && !stream.waiting_for_restart()
-            && playback.seeks.latest.is_none();
+        let can_disable_hidden =
+            !stream.awaiting_seek() && !stream.waiting_for_restart() && playback.seeks.latest.is_none();
         let deadline = if playback.pause.is_suspended() {
             None
         } else {
@@ -1004,9 +1003,7 @@ fn play_url<V: VideoOutput>(
             } else {
                 Some(next_status)
             };
-            let hide_disable = can_disable_hidden
-                .then(|| playback.output.hide_disable_at())
-                .flatten();
+            let hide_disable = can_disable_hidden.then(|| playback.output.hide_disable_at()).flatten();
             let seek = if playback.recover_stalls && playback.seeks.latest.is_none() {
                 stream.seek_deadline()
             } else {
@@ -1442,9 +1439,7 @@ fn play_url<V: VideoOutput>(
         };
         if stream.ready() && (reconfigured || became_ready || info.is_none()) {
             let mut updated = playback_info(mpv, online.then_some(candidate));
-            if video_decoding_disabled
-                && let Some(previous) = &info
-            {
+            if video_decoding_disabled && let Some(previous) = &info {
                 updated.video = previous.video.clone();
                 updated.video_cdn = previous.video_cdn.clone();
             }
@@ -1627,20 +1622,15 @@ fn disable_video_track(
     status: &Status,
     stream: &StreamState,
 ) -> libmpv2::Result<()> {
-    let paused_position = if pause.is_paused()
-        && status.phase == Phase::Paused
-        && !stream.awaiting_seek()
-    {
-        playback_position(mpv)
-    } else {
-        None
-    };
+    let paused_position =
+        if pause.is_paused() && status.phase == Phase::Paused && !stream.awaiting_seek() {
+            playback_position(mpv)
+        } else {
+            None
+        };
     mpv.set_property("vid", "no")?;
     if let Some(position) = paused_position {
-        mpv.command(
-            "seek",
-            &[&position.as_secs_f64().to_string(), "absolute+exact"],
-        )?;
+        mpv.command("seek", &[&position.as_secs_f64().to_string(), "absolute+exact"])?;
     }
     Ok(())
 }

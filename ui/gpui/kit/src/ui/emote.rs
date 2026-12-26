@@ -69,7 +69,11 @@ pub fn inline_image(id: impl Into<ElementId>, source: ImageSource) -> impl IntoE
             playing: None,
         }
         .into_any_element(),
-        other => img(other).id(id).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+        other => img(other)
+            .id(id)
+            .size_full()
+            .object_fit(ObjectFit::Contain)
+            .into_any_element(),
     }
 }
 
@@ -207,26 +211,29 @@ impl AnimationScheduler {
         let Some(activation) = activation else {
             return;
         };
-        cx.global_mut::<Self>().windows.entry(window_id).or_insert_with(|| WindowSchedule {
-            handle,
-            entries: HashMap::new(),
-            armed_at: None,
-            generation: 0,
-            timer: None,
-            frame_clock: None,
-            #[cfg(feature = "memory-soak")]
-            probe_active: false,
-            _observer: observer,
-            _subscriptions: [activation, visibility],
-        });
+        cx.global_mut::<Self>()
+            .windows
+            .entry(window_id)
+            .or_insert_with(|| WindowSchedule {
+                handle,
+                entries: HashMap::new(),
+                armed_at: None,
+                generation: 0,
+                timer: None,
+                frame_clock: None,
+                #[cfg(feature = "memory-soak")]
+                probe_active: false,
+                _observer: observer,
+                _subscriptions: [activation, visibility],
+            });
     }
 
     fn frame_now(window: &Window, cx: &mut App) -> Instant {
         let exec_now = cx.background_executor().now();
         let frame_time = window.frame_time();
         let window_id = window.window_handle().window_id();
-        let Some(schedule) = Self::try_mut(cx)
-            .and_then(|scheduler| scheduler.windows.get_mut(&window_id))
+        let Some(schedule) =
+            Self::try_mut(cx).and_then(|scheduler| scheduler.windows.get_mut(&window_id))
         else {
             return exec_now;
         };
@@ -262,16 +269,18 @@ impl AnimationScheduler {
         let window_id = window.window_handle().window_id();
         let view = window.current_view();
         let frame_time = window.frame_time();
-        if let Some(schedule) = Self::try_mut(cx)
-            .and_then(|scheduler| scheduler.windows.get_mut(&window_id))
+        if let Some(schedule) =
+            Self::try_mut(cx).and_then(|scheduler| scheduler.windows.get_mut(&window_id))
         {
-            if schedule.frame_clock.is_none_or(|(last_frame, _)| last_frame != frame_time) {
+            if schedule
+                .frame_clock
+                .is_none_or(|(last_frame, _)| last_frame != frame_time)
+            {
                 schedule.frame_clock = Some((frame_time, now));
             }
-            schedule.entries.insert(
-                slot,
-                ScheduledEntry { view, deadline, suspended_at: None, alive },
-            );
+            schedule
+                .entries
+                .insert(slot, ScheduledEntry { view, deadline, suspended_at: None, alive });
         }
         Self::rearm(window_id, now, cx);
     }
@@ -311,8 +320,8 @@ impl AnimationScheduler {
             cx.background_executor().timer(delay).await;
             cx.update(|cx| Self::on_timer_fired(window_id, generation, cx));
         });
-        if let Some(schedule) = Self::try_mut(cx)
-            .and_then(|scheduler| scheduler.windows.get_mut(&window_id))
+        if let Some(schedule) =
+            Self::try_mut(cx).and_then(|scheduler| scheduler.windows.get_mut(&window_id))
             && schedule.generation == generation
         {
             schedule.timer = Some(task);
@@ -344,8 +353,8 @@ impl AnimationScheduler {
             return;
         };
         if !is_active {
-            if let Some(schedule) = Self::try_mut(cx)
-                .and_then(|scheduler| scheduler.windows.get_mut(&window_id))
+            if let Some(schedule) =
+                Self::try_mut(cx).and_then(|scheduler| scheduler.windows.get_mut(&window_id))
             {
                 schedule.entries.retain(|_, entry| entry.alive.strong_count() > 0);
                 for entry in schedule.entries.values_mut() {
@@ -486,8 +495,8 @@ pub fn probe_animated_image(
 pub fn set_probe_window_active(window: &mut Window, active: bool, cx: &mut App) {
     AnimationScheduler::ensure_window(window, cx);
     let window_id = window.window_handle().window_id();
-    if let Some(schedule) = AnimationScheduler::try_mut(cx)
-        .and_then(|scheduler| scheduler.windows.get_mut(&window_id))
+    if let Some(schedule) =
+        AnimationScheduler::try_mut(cx).and_then(|scheduler| scheduler.windows.get_mut(&window_id))
     {
         schedule.probe_active = active;
     }
@@ -530,36 +539,28 @@ impl Playback {
     }
 }
 
-fn cancel_element_playback(
-    global_id: Option<&GlobalElementId>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn cancel_element_playback(global_id: Option<&GlobalElementId>, window: &mut Window, cx: &mut App) {
     let Some(global_id) = global_id else {
         return;
     };
     let window_id = window.window_handle().window_id();
-    window.with_optional_element_state(
-        Some(global_id),
-        |state: Option<Option<Option<Playback>>>, _| {
-            let Some(mut playback) = state.flatten().flatten() else {
-                return ((), Some(None));
-            };
-            let now = cx.background_executor().now();
-            if let Some(resumed) = playback.resumed_at.take() {
-                let suspended_at = playback
-                    .slot
-                    .and_then(|slot| AnimationScheduler::take_suspended_at(window_id, slot, cx));
-                let end = suspended_at.map_or(now, |paused| paused.min(now));
-                playback.elapsed =
-                    playback.elapsed.saturating_add(end.saturating_duration_since(resumed));
-            }
-            if let Some(slot) = playback.slot {
-                AnimationScheduler::cancel(window_id, slot, now, cx);
-            }
-            ((), Some(Some(playback)))
-        },
-    );
+    window.with_optional_element_state(Some(global_id), |state: Option<Option<Option<Playback>>>, _| {
+        let Some(mut playback) = state.flatten().flatten() else {
+            return ((), Some(None));
+        };
+        let now = cx.background_executor().now();
+        if let Some(resumed) = playback.resumed_at.take() {
+            let suspended_at = playback
+                .slot
+                .and_then(|slot| AnimationScheduler::take_suspended_at(window_id, slot, cx));
+            let end = suspended_at.map_or(now, |paused| paused.min(now));
+            playback.elapsed = playback.elapsed.saturating_add(end.saturating_duration_since(resumed));
+        }
+        if let Some(slot) = playback.slot {
+            AnimationScheduler::cancel(window_id, slot, now, cx);
+        }
+        ((), Some(Some(playback)))
+    });
 }
 
 enum AnimatedSource {
@@ -700,14 +701,8 @@ impl Element for AnimatedImage {
             return;
         };
         let image_bounds = self.fit.get_bounds(bounds, image.size(*frame));
-        let _ = window.paint_image(
-            bounds,
-            image_bounds,
-            self.radius.into(),
-            image.clone(),
-            *frame,
-            false,
-        );
+        let _ =
+            window.paint_image(bounds, image_bounds, self.radius.into(), image.clone(), *frame, false);
     }
 }
 
@@ -717,9 +712,7 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use gpui_kit::{
-        Context, TestAppContext, TestDispatcher, VisualTestContext, WindowVisibility, div,
-    };
+    use gpui_kit::{Context, TestAppContext, TestDispatcher, VisualTestContext, WindowVisibility, div};
     use image::{Delay, Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
 
     fn gif(frames: usize) -> Vec<u8> {
@@ -776,10 +769,7 @@ mod tests {
         cx.update(|_, cx| AnimationScheduler::has_armed_timer(id, cx))
     }
 
-    fn observe_notifies<T: 'static>(
-        entity: &Entity<T>,
-        cx: &mut VisualTestContext,
-    ) -> Rc<Cell<usize>> {
+    fn observe_notifies<T: 'static>(entity: &Entity<T>, cx: &mut VisualTestContext) -> Rc<Cell<usize>> {
         let count = Rc::new(Cell::new(0));
         cx.update({
             let entity = entity.clone();
@@ -801,19 +791,23 @@ mod tests {
     impl Render for SingleHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let content = self.image.as_ref().map(|image| {
-                div().absolute().top(self.top).left(px(0.)).size(px(32.)).child(animated_image(
-                    "single-emote",
-                    image.clone(),
-                    ObjectFit::Contain,
-                    px(0.),
-                    self.playing,
-                ))
+                div()
+                    .absolute()
+                    .top(self.top)
+                    .left(px(0.))
+                    .size(px(32.))
+                    .child(animated_image(
+                        "single-emote",
+                        image.clone(),
+                        ObjectFit::Contain,
+                        px(0.),
+                        self.playing,
+                    ))
             });
             let mut root = div().relative().size_full();
             if let Some(height) = self.clip_height {
-                root = root.child(
-                    div().relative().w_full().h(height).overflow_hidden().children(content),
-                );
+                root =
+                    root.child(div().relative().w_full().h(height).overflow_hidden().children(content));
             } else {
                 root = root.children(content);
             }
@@ -846,7 +840,11 @@ mod tests {
 
     impl Render for DualViewHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().flex().child(self.first.clone()).child(self.second.clone())
+            div()
+                .size_full()
+                .flex()
+                .child(self.first.clone())
+                .child(self.second.clone())
         }
     }
 
@@ -864,12 +862,14 @@ mod tests {
             } else {
                 ImageSource::Render(self.image.clone())
             };
-            div()
-                .relative()
-                .size_full()
-                .child(div().absolute().top(self.top).left(px(0.)).size(px(32.)).child(
-                    inline_image("inline-test", source),
-                ))
+            div().relative().size_full().child(
+                div()
+                    .absolute()
+                    .top(self.top)
+                    .left(px(0.))
+                    .size(px(32.))
+                    .child(inline_image("inline-test", source)),
+            )
         }
     }
 
@@ -930,7 +930,12 @@ mod tests {
             let image = image.clone();
             move |window, _| {
                 window.activate_window();
-                SingleHost { image: Some(image), playing: true, top: px(0.), clip_height: None }
+                SingleHost {
+                    image: Some(image),
+                    playing: true,
+                    top: px(0.),
+                    clip_height: None,
+                }
             }
         });
         let notifies = observe_notifies(&view, cx);
@@ -977,10 +982,8 @@ mod tests {
             let fast = fast.clone();
             move |window, cx| {
                 window.activate_window();
-                let first =
-                    cx.new(|_| ChildEmoteView { id: "slow-emote", image: slow, playing: true });
-                let second =
-                    cx.new(|_| ChildEmoteView { id: "fast-emote", image: fast, playing: true });
+                let first = cx.new(|_| ChildEmoteView { id: "slow-emote", image: slow, playing: true });
+                let second = cx.new(|_| ChildEmoteView { id: "fast-emote", image: fast, playing: true });
                 DualViewHost { first, second }
             }
         });
@@ -1049,7 +1052,12 @@ mod tests {
             let image = image.clone();
             move |window, _| {
                 window.activate_window();
-                SingleHost { image: Some(image), playing: true, top: px(2000.), clip_height: None }
+                SingleHost {
+                    image: Some(image),
+                    playing: true,
+                    top: px(2000.),
+                    clip_height: None,
+                }
             }
         });
         let notifies = observe_notifies(&view, cx);
@@ -1118,7 +1126,12 @@ mod tests {
             let image = image.clone();
             move |window, _| {
                 window.activate_window();
-                SingleHost { image: Some(image), playing: true, top: px(0.), clip_height: None }
+                SingleHost {
+                    image: Some(image),
+                    playing: true,
+                    top: px(0.),
+                    clip_height: None,
+                }
             }
         });
         let notifies = observe_notifies(&view, cx);

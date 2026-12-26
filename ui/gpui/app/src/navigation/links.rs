@@ -37,10 +37,7 @@ use super::{Destination, Library, Route, Subpage};
 #[derive(Clone)]
 pub(crate) enum LinkStatus {
     Loading(String),
-    Error {
-        message: String,
-        action: LinkErrorAction,
-    },
+    Error { message: String, action: LinkErrorAction },
 }
 
 #[derive(Clone, Copy)]
@@ -60,7 +57,10 @@ impl LinkStatus {
     }
 
     pub(crate) fn error(message: impl Into<String>) -> Self {
-        Self::Error { message: message.into(), action: LinkErrorAction::None }
+        Self::Error {
+            message: message.into(),
+            action: LinkErrorAction::None,
+        }
     }
 
     pub(crate) fn from_season_error(
@@ -75,7 +75,10 @@ impl LinkStatus {
             ui::RequestNoticeAction::Retry => LinkErrorAction::RetrySeason { source, start, open },
             ui::RequestNoticeAction::None => LinkErrorAction::None,
         };
-        Self::Error { message: format!("无法打开{name}。{error}"), action }
+        Self::Error {
+            message: format!("无法打开{name}。{error}"),
+            action,
+        }
     }
 
     pub(crate) fn is_error(&self) -> bool {
@@ -217,15 +220,13 @@ impl MainView {
                                 );
                             })),
                     ),
-                    LinkErrorAction::RetrySeason { source, start, open } => Some(
-                        Button::new("link-status-retry")
-                            .ghost()
-                            .small()
-                            .label("重试")
-                            .on_click(cx.listener(move |view, _, window, cx| {
+                    LinkErrorAction::RetrySeason { source, start, open } => {
+                        Some(Button::new("link-status-retry").ghost().small().label("重试").on_click(
+                            cx.listener(move |view, _, window, cx| {
                                 view.load_season(source, start, open, window, cx);
-                            })),
-                    ),
+                            }),
+                        ))
+                    }
                     LinkErrorAction::None => None,
                 };
                 div()
@@ -251,12 +252,11 @@ impl MainView {
                             .child(message.clone()),
                     )
                     .children(action_button)
-                    .child(
-                        ui::page::icon_button("link-status-dismiss", IconName::X, "关闭")
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.dismiss_link_status(cx);
-                            })),
-                    )
+                    .child(ui::page::icon_button("link-status-dismiss", IconName::X, "关闭").on_click(
+                        cx.listener(|view, _, _, cx| {
+                            view.dismiss_link_status(cx);
+                        }),
+                    ))
             }
         };
         Some(
@@ -600,10 +600,7 @@ mod tests {
             open,
             &RequestError::SignIn("请重新登录。".into()),
         );
-        assert!(matches!(
-            sign_in,
-            LinkStatus::Error { action: LinkErrorAction::SignIn, .. }
-        ));
+        assert!(matches!(sign_in, LinkStatus::Error { action: LinkErrorAction::SignIn, .. }));
 
         let risk = LinkStatus::from_season_error("作品", source, None, open, &RequestError::RiskControl);
         assert!(matches!(
@@ -636,9 +633,6 @@ mod tests {
             open,
             &RequestError::Unavailable("内容不存在".into()),
         );
-        assert!(matches!(
-            unavailable,
-            LinkStatus::Error { action: LinkErrorAction::None, .. }
-        ));
+        assert!(matches!(unavailable, LinkStatus::Error { action: LinkErrorAction::None, .. }));
     }
 }

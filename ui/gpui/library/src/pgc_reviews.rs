@@ -703,16 +703,15 @@ impl PgcReviews {
                                 palette,
                                 "无法读取我的短评",
                                 error,
-                                Button::new("pgc-own-review-retry")
-                                    .secondary()
-                                    .label("重试")
-                                    .on_click(cx.listener(|view, _, _, cx| {
+                                Button::new("pgc-own-review-retry").secondary().label("重试").on_click(
+                                    cx.listener(|view, _, _, cx| {
                                         if view.viewer.is_err() {
                                             view.reload_account(cx);
                                         } else {
                                             view.load_own(cx);
                                         }
-                                    })),
+                                    }),
+                                ),
                                 ui_account::login_button(
                                     "pgc-own-review-login",
                                     Purpose::Main,

@@ -1111,10 +1111,11 @@ impl DynamicsView {
                 .child(self.muted(error.to_string()).min_w_0())
                 .children(action_button)
                 .child(
-                    ui::page::icon_button("dynamic-refresh-dismiss", IconName::X, "关闭")
-                        .on_click(cx.listener(|view, _, _, cx| {
+                    ui::page::icon_button("dynamic-refresh-dismiss", IconName::X, "关闭").on_click(
+                        cx.listener(|view, _, _, cx| {
                             view.dismiss_refresh_error(cx);
-                        })),
+                        }),
+                    ),
                 );
             return Some(
                 div()
