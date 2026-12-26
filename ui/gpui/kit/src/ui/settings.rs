@@ -60,10 +60,6 @@ pub fn more_settings_button(
     })
 }
 
-pub fn control_border(cx: &App) -> Hsla {
-    Palette::wallpaper(cx).map_or_else(|| cx.theme().foreground.alpha(0.08), |p| p.panel_border().into())
-}
-
 pub fn control_surface(cx: &App) -> Hsla {
     cx.theme().input_surface.unwrap_or(cx.theme().background)
 }
@@ -82,7 +78,6 @@ pub fn inset_input(state: &Entity<InputState>, cx: &App) -> Input {
         .h(CONTROL_HEIGHT)
         .bg(input_surface(cx))
         .focus_bordered(true)
-        .border_color(control_border(cx))
         .rounded(CONTROL_RADIUS)
 }
 
@@ -169,7 +164,7 @@ pub fn grouped_controls(fields: impl IntoIterator<Item = (&'static str, AnyEleme
 }
 
 pub fn child_rows(cx: &App) -> Div {
-    div().min_w_0().border_t_1().border_color(control_border(cx))
+    div().min_w_0().border_t_1().border_color(cx.theme().border)
 }
 
 pub fn section(
@@ -227,7 +222,7 @@ pub fn section_card(rows: impl IntoIterator<Item = impl IntoElement>, cx: &App) 
             ThemeMode::Light => white(),
             ThemeMode::Dark => theme.background.blend(white().alpha(0.028)),
         };
-        (surface, control_border(cx), control_border(cx))
+        (surface, theme.border, theme.border)
     };
     div()
         .flex()
@@ -721,7 +716,6 @@ where
                     .when(searchable, |select| select.search_placeholder("搜索字体"))
                     .when(self.muted, |select| select.text_color(cx.theme().muted_foreground))
                     .bg(control_surface(cx))
-                    .border_color(control_border(cx))
                     .h(CONTROL_HEIGHT)
                     .rounded(CONTROL_RADIUS)
                     .disabled(self.disabled || self.items.len() <= 1)

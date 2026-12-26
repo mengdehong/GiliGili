@@ -32,7 +32,7 @@ use crate::{
         Palette,
         settings::{
             input_surface, CONTROL_HEIGHT, CONTROL_RADIUS, SECTION_GAP, RowLayout, SettingRow,
-            control_border, hint, row_inset, section, settings_switch,
+            hint, row_inset, section, settings_switch,
         },
     },
 };
@@ -470,7 +470,6 @@ impl MessageSettings {
                 .small()
                 .h(CONTROL_HEIGHT)
                 .rounded(CONTROL_RADIUS)
-                .border_color(control_border(cx))
                 .bg(input_surface(cx))
                 .input(Input::new(&self.input).accessibility_id("message-keyword"))
                 .addon(

@@ -1017,6 +1017,7 @@ impl DetailView {
             .zip(mode.video_link())
             .map(|(anchor, link)| (link.id.clone(), anchor));
         let media_prefs = cx.global::<CurrentSettings>().0.media.clone();
+        let sidebar_tab = media_prefs.theater_sidebar_tab;
         let layout = if audio_only {
             LayoutChoice::Selected(ui_core::preferences::media::PlaybackLayout::Standard)
         } else {
@@ -1114,7 +1115,7 @@ impl DetailView {
             controls_focus,
             progress_meter: cx.new(|_| progress::ProgressMeter::default()),
             fullscreen_focus: cx.focus_handle().tab_stop(true),
-            player_sidebar: player_sidebar::Sidebar::default(),
+            player_sidebar: player_sidebar::Sidebar::from_tab(sidebar_tab),
             player_sidebar_focus: cx.focus_handle(),
             player_related_scroll: ScrollHandle::new(),
             control_picker_focus,
@@ -2029,7 +2030,13 @@ impl DetailView {
 
     fn toggle_theater(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_control_panel();
+        if self.tools.panel_open() {
+            self.dismiss_video_panel(window, cx);
+        }
         self.layout.toggle();
+        if self.layout.is_theater() {
+            self.player_sidebar.request_theater_restore();
+        }
         self.show_controls(window, cx);
         player::overlay::restore_after_shortcut(window, cx);
         self.scroll.set_offset(Default::default());
@@ -3060,16 +3067,28 @@ impl DetailView {
         self.comments.clone()
     }
 
-    fn description(&self, description: &str, cx: &Context<Self>) -> impl IntoElement {
-        let text = div().text_sm().when_else(
-            self.is_anime(),
-            |text| {
-                text.font_weight(gpui_kit::FontWeight::NORMAL)
-                    .line_height(relative(1.65))
-                    .text_color(rgb(self.palette.ink).opacity(0.82))
-            },
-            |text| text.line_height(relative(1.6)).text_color(rgb(self.palette.ink)),
-        );
+    fn description(
+        &self,
+        description: &str,
+        palette: Palette,
+        compact: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let text = div()
+            .when(compact, |text| text.text_size(ui::rem(13.)))
+            .when(!compact, |text| text.text_sm())
+            .when_else(
+                self.is_anime(),
+                |text| {
+                    text.font_weight(gpui_kit::FontWeight::NORMAL)
+                        .line_height(relative(1.65))
+                        .text_color(rgb(palette.ink).opacity(0.82))
+                },
+                |text| {
+                    text.line_height(relative(if compact { 1.55 } else { 1.6 }))
+                        .text_color(rgb(palette.ink).opacity(if compact { 0.88 } else { 1. }))
+                },
+            );
         if description.is_empty() {
             return text.child("暂无简介").into_any_element();
         }
@@ -3216,7 +3235,7 @@ impl DetailView {
         } else if fullscreen {
             div().relative().size_full()
         } else {
-            div().relative().bg(rgb(player_color::STRIP))
+            div().relative().size_full().bg(rgb(player_color::STRIP))
         };
         let frame = frame.when(fullscreen, |frame| frame.size_full());
         if self.player_window.shows_placeholder() {

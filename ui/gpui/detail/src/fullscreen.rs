@@ -167,9 +167,13 @@ impl DetailView {
         self.overlay.suspend(cx);
         chrome::overlay::restore_after_shortcut(window, cx);
         self.hint.clear();
+        self.player_sidebar.close();
         if current.is_some() {
             window.focus(&self.focus, cx);
         } else {
+            if self.layout.is_theater() {
+                self.player_sidebar.request_theater_restore();
+            }
             window.focus(origin.as_ref().unwrap_or(&self.focus), cx);
         }
         self.sync_menu_controls(window, cx);

@@ -11,7 +11,8 @@ use app_core::{
     links::{CommentAnchor, SpaceLink},
 };
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, FontWeight, HighlightStyle, KeyContext, ListSizingBehavior,
+    AnyElement, App, Context, Div, Entity, Focusable, FontWeight, HighlightStyle, KeyContext,
+    ListSizingBehavior,
     MouseButton, MouseDownEvent, ObjectFit, Pixels, Rems, Stateful, Window,
     assets::IconName,
     base::{
@@ -58,10 +59,15 @@ use ui_kit::ui::{
 };
 
 const AVATAR_SIZE: f32 = 32.;
+const SIDEBAR_AVATAR_SIZE: f32 = 28.;
 const REPLY_AVATAR_SIZE: f32 = 24.;
+const SIDEBAR_REPLY_AVATAR_SIZE: f32 = 22.;
 const COMMENT_GAP: f32 = 12.;
+const SIDEBAR_COMMENT_GAP: f32 = 10.;
 const COMMENT_PADDING: f32 = 14.;
+const SIDEBAR_COMMENT_PADDING: f32 = 10.;
 const REPLY_INDENT: Rems = rem(AVATAR_SIZE + COMMENT_GAP);
+const SIDEBAR_REPLY_INDENT: Rems = rem(SIDEBAR_AVATAR_SIZE + SIDEBAR_COMMENT_GAP);
 #[cfg(test)]
 const REPLY_TEXT_INDENT: Rems = rem(REPLY_AVATAR_SIZE + COMMENT_GAP);
 const TREE_INDENT: Rems = rem(60.);
@@ -371,31 +377,72 @@ impl CommentsView {
         let count = self.total_count().filter(|_| show_main);
         let busy = self.work.is_some();
         let controls = if show_main {
+            let sort_control = if in_sidebar {
+                let mut tabs = div().flex().items_center().gap_1();
+                let sort_chip = |id: &'static str, label: &'static str, selected: bool| {
+                    RowButton::new(id)
+                        .h(px(22.))
+                        .px_1p5()
+                        .rounded(px(4.))
+                        .text_xs()
+                        .cursor_pointer()
+                        .disabled(busy)
+                        .when(selected, |btn| {
+                            btn.bg(self.palette.subtle_fill())
+                                .text_color(rgb(self.palette.ink))
+                                .font_weight(FontWeight::MEDIUM)
+                        })
+                        .when(!selected, |btn| {
+                            let hover = self.palette.hover_fill();
+                            let ink = rgb(self.palette.ink);
+                            btn.text_color(rgb(self.palette.muted))
+                                .hover(move |s| s.bg(hover).text_color(ink))
+                        })
+                        .child(label)
+                };
+                tabs = tabs
+                    .child(
+                        sort_chip("comments-sort-hot", "热门", !self.sent.active() && self.sort == Sort::Hot)
+                            .on_click(cx.listener(|view, _, _, cx| view.sort_page(Sort::Hot, cx))),
+                    )
+                    .child(
+                        sort_chip("comments-sort-new", "最新", !self.sent.active() && self.sort == Sort::New)
+                            .on_click(cx.listener(|view, _, _, cx| view.sort_page(Sort::New, cx))),
+                    )
+                    .when(self.sent.available(), |tabs| {
+                        tabs.child(
+                            sort_chip("comments-sort-mine", "我的", self.sent.active())
+                                .on_click(cx.listener(|view, _, window, cx| view.select_sent(window, cx))),
+                        )
+                    });
+                tabs.into_any_element()
+            } else {
+                ui::page::segmented_filter("comments-sort")
+                    .last_empty_space(div())
+                    .child(Tab::from("热门").disabled(busy))
+                    .child(Tab::from("最新").disabled(busy))
+                    .when(self.sent.available(), |tabs| {
+                        tabs.child(Tab::from("我的").disabled(busy))
+                    })
+                    .selected_index(if self.sent.active() {
+                        COMMENT_SORTS.len()
+                    } else {
+                        usize::from(self.sort == Sort::New)
+                    })
+                    .on_click(cx.listener(|view, &index: &usize, window, cx| {
+                        if let Some(&sort) = COMMENT_SORTS.get(index) {
+                            view.sort_page(sort, cx);
+                        } else {
+                            view.select_sent(window, cx);
+                        }
+                    }))
+                    .into_any_element()
+            };
             flow()
                 .child(
                     div()
                         .relative()
-                        .child(
-                            ui::page::segmented_filter("comments-sort")
-                                .last_empty_space(div())
-                                .child(Tab::from("热门").disabled(busy))
-                                .child(Tab::from("最新").disabled(busy))
-                                .when(self.sent.available(), |tabs| {
-                                    tabs.child(Tab::from("我的").disabled(busy))
-                                })
-                                .selected_index(if self.sent.active() {
-                                    COMMENT_SORTS.len()
-                                } else {
-                                    usize::from(self.sort == Sort::New)
-                                })
-                                .on_click(cx.listener(|view, &index: &usize, window, cx| {
-                                    if let Some(&sort) = COMMENT_SORTS.get(index) {
-                                        view.sort_page(sort, cx);
-                                    } else {
-                                        view.select_sent(window, cx);
-                                    }
-                                })),
-                        )
+                        .child(sort_control)
                         .children(
                             self.shortcut_hints
                                 .cap(FixedAction::Comment(CommentCommand::Sort), cx)
@@ -405,9 +452,18 @@ impl CommentsView {
                 .when(!in_sidebar, |controls| {
                     controls.child(div().w(px(1.)).h(rem(14.)).bg(self.palette.panel_border()))
                 })
+                .children(in_sidebar.then_some(count).flatten().map(|count| {
+                    div()
+                        .ml_auto()
+                        .text_xs()
+                        .text_color(rgb(self.palette.muted))
+                        .font_features(ui::tabular_numbers())
+                        .whitespace_nowrap()
+                        .child(format!("{} 条评论", ui::grouped_count(count)))
+                }))
                 .child(
                     ui::page::icon_button("comments-refresh", IconName::RefreshCw, "刷新")
-                        .when(in_sidebar, |button| button.ml_auto())
+                        .when(in_sidebar && count.is_none(), |button| button.ml_auto())
                         .disabled(busy)
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.refresh(cx);
@@ -710,6 +766,17 @@ impl CommentsView {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let in_sidebar = self.scroll.presentation == super::CommentsPresentation::PlayerSidebar;
+        let reply_indent = if in_sidebar {
+            SIDEBAR_REPLY_INDENT
+        } else {
+            REPLY_INDENT
+        };
+        let padding = if in_sidebar {
+            SIDEBAR_COMMENT_PADDING
+        } else {
+            COMMENT_PADDING
+        };
         let active = self.inline_thread().filter(|thread| thread.root == row.id);
         let width = self.content_width(window);
         let has_replies = self.can_open_replies(row);
@@ -719,11 +786,11 @@ impl CommentsView {
             .relative()
             .child(self.card(row, 0, false, width, window, cx))
             .when(has_replies, |item| {
-                let width = width - REPLY_INDENT.to_pixels(window.rem_size());
+                let width = width - reply_indent.to_pixels(window.rem_size());
                 item.child(
                     self.thread_panel(row.id, row.reply_count, active, width, window, cx)
-                        .ml(REPLY_INDENT)
-                        .mt_1(),
+                        .ml(reply_indent)
+                        .mt_1p5(),
                 )
             })
             .children(active.and_then(|thread| {
@@ -735,27 +802,39 @@ impl CommentsView {
                     view.dismiss_thread(root, window, cx);
                 }))
             })
-            .when(active.is_some(), |item| item.child(self.thread_guide(cx)));
+            .when(active.is_some(), |item| item.child(self.thread_guide(in_sidebar, cx)));
         div()
             .w_full()
-            .child(content.when(has_replies, |content| content.mb(rem(COMMENT_PADDING))))
+            .child(content.when(has_replies, |content| content.mb(rem(padding))))
             .when(separated, |item| {
-                item.child(div().ml(REPLY_INDENT).h(px(1.)).bg(self.palette.panel_border()))
+                item.child(
+                    div()
+                        .ml(reply_indent)
+                        .h(px(1.))
+                        .bg(self.palette.panel_border().opacity(0.55)),
+                )
             })
             .into_any_element()
     }
 
-    fn thread_guide(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn thread_guide(&self, in_sidebar: bool, cx: &Context<Self>) -> impl IntoElement {
+        let avatar_size = if in_sidebar { SIDEBAR_AVATAR_SIZE } else { AVATAR_SIZE };
+        let gap = if in_sidebar { SIDEBAR_COMMENT_GAP } else { COMMENT_GAP };
+        let padding = if in_sidebar {
+            SIDEBAR_COMMENT_PADDING
+        } else {
+            COMMENT_PADDING
+        };
         let border = self.palette.panel_border().opacity(0.7);
         let accent = rgb(self.palette.accent);
         div()
             .id("collapse-thread-guide")
             .group("thread-guide")
             .absolute()
-            .left(rem((AVATAR_SIZE - COMMENT_GAP) / 2.))
-            .top(rem(AVATAR_SIZE + COMMENT_PADDING))
+            .left(rem((avatar_size - gap) / 2.))
+            .top(rem(avatar_size + padding))
             .bottom_0()
-            .w(rem(COMMENT_GAP))
+            .w(rem(gap))
             .flex()
             .justify_center()
             .items_stretch()
@@ -1048,10 +1127,29 @@ impl CommentsView {
         let is_publisher = author.is_some() && author == owner;
         let expanded = self.expanded.contains(&id);
         let platform_fold = row.folded && !expanded;
+        let in_sidebar = self.scroll.presentation == super::CommentsPresentation::PlayerSidebar;
         let rem_size = window.rem_size();
         let is_reply = row.root.is_some();
-        let avatar = rem(if is_reply { REPLY_AVATAR_SIZE } else { AVATAR_SIZE }).to_pixels(rem_size);
-        let gap = rem(COMMENT_GAP).to_pixels(rem_size);
+        let avatar_rem = match (in_sidebar, is_reply) {
+            (true, true) => SIDEBAR_REPLY_AVATAR_SIZE,
+            (true, false) => SIDEBAR_AVATAR_SIZE,
+            (false, true) => REPLY_AVATAR_SIZE,
+            (false, false) => AVATAR_SIZE,
+        };
+        let gap_rem = if in_sidebar {
+            SIDEBAR_COMMENT_GAP
+        } else {
+            COMMENT_GAP
+        };
+        let padding_rem = if is_reply {
+            8.
+        } else if in_sidebar {
+            SIDEBAR_COMMENT_PADDING
+        } else {
+            COMMENT_PADDING
+        };
+        let avatar = rem(avatar_rem).to_pixels(rem_size);
+        let gap = rem(gap_rem).to_pixels(rem_size);
         let tree_indent = tree_text_indent(depth > 0, rem_size);
         let text_width =
             (width - avatar - gap - tree_indent).clamp(px(1.), BODY_MAX_WIDTH.to_pixels(rem_size));
@@ -1101,7 +1199,7 @@ impl CommentsView {
             .min_w_0()
             .flex()
             .gap(gap)
-            .py(rem(if is_reply { 8. } else { COMMENT_PADDING }))
+            .py(rem(padding_rem))
             .when(self.can_open_replies(row), |card| card.pb_0())
             .border_color(palette.panel_border())
             .when(depth > 0, |card| card.ml(TREE_INDENT).border_l_1().pl(TREE_PADDING))
@@ -1117,29 +1215,40 @@ impl CommentsView {
             Some(uid) => self
                 .row_button(("comment-author", id.get() as usize))
                 .px_0()
+                .min_w_0()
                 .font_weight(FontWeight::SEMIBOLD)
                 .accessibility_label(row.author.name.clone())
-                .child(row.author.name.clone())
+                .child(div().min_w_0().truncate().child(row.author.name.clone()))
                 .on_click(move |_, window, cx| {
                     window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(uid))), cx);
                 })
                 .into_any_element(),
             None => div()
+                .min_w_0()
+                .truncate()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(row.author.name.clone())
                 .into_any_element(),
         };
         let full_time = format::timestamp(row.posted_at);
+        let meta_text = comment_meta_text(
+            &format::timestamp_label(row.posted_at),
+            row.ip_location.as_deref().filter(|_| self.prefs.show_ip_location),
+        );
         let muted = rgb(palette.muted);
-        let author_bar = flow()
-            .gap_x_1()
+        let author_bar = div()
+            .flex()
+            .items_center()
+            .gap_1p5()
             .flex_1()
             .min_w_0()
+            .overflow_hidden()
             .child(name)
             .when(is_publisher, |bar| {
                 let accent = rgb(palette.accent);
                 bar.child(
                     div()
+                        .flex_none()
                         .px_1()
                         .rounded_sm()
                         .border_1()
@@ -1151,26 +1260,29 @@ impl CommentsView {
                 )
             })
             .when_some(row.author.level.filter(|_| self.prefs.show_level), |bar, level| {
-                bar.child(ui::caption(palette).text_xs().child(format!("LV{level}")))
+                bar.child(
+                    ui::caption(palette)
+                        .flex_none()
+                        .text_xs()
+                        .child(format!("LV{level}")),
+                )
             })
             .when(self.prefs.show_vip && row.author.vip, |bar| {
-                bar.child(ui::caption(palette).text_xs().child("大会员"))
+                bar.child(ui::caption(palette).flex_none().text_xs().child("大会员"))
             })
-            .when(self.prefs.show_author_liked && row.author_liked, |bar| {
-                bar.child(ui::badge(palette, "UP 主点赞", None, false))
-            })
-            .child(
-                ui::caption(palette)
-                    .id("comment-time")
-                    .text_xs()
-                    .font_features(ui::tabular_numbers())
-                    .managed_tooltip(move |window, cx| Tooltip::new(full_time.clone()).build(window, cx))
-                    .child(format!("· {}", format::timestamp_label(row.posted_at))),
-            )
-            .when_some(
-                row.ip_location.as_deref().filter(|_| self.prefs.show_ip_location),
-                |bar, location| bar.child(ui::caption(palette).text_xs().child(format!("· {location}"))),
-            );
+            .when(row.pin.is_some(), |bar| {
+                bar.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_0p5()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(Icon::new(IconName::Pin).size(rem(11.)))
+                        .child("置顶"),
+                )
+            });
 
         let content = if platform_fold {
             div()
@@ -1196,7 +1308,8 @@ impl CommentsView {
                     );
                     body.child(
                         div()
-                            .text_base()
+                            .when(in_sidebar, |text| text.text_sm())
+                            .when(!in_sidebar, |text| text.text_base())
                             .line_height(height)
                             .when(clamped, |text| {
                                 text.overflow_hidden()
@@ -1256,7 +1369,22 @@ impl CommentsView {
             )
         };
         let reply = row.clone();
+        let reply_hint = row_hint(CommentCommand::Reply);
+        let reply_button = if in_sidebar && reply_hint.is_none() {
+            self.row_button("reply-to-comment")
+                .px_1p5()
+                .text_xs()
+                .text_color(muted)
+                .accessibility_label("回复")
+                .child("回复")
+        } else {
+            self.action_with_hint("reply-to-comment", "chat-lines", "回复", false, reply_hint)
+                .child("回复")
+        }
+        .disabled(self.work.is_some())
+        .on_click(cx.listener(move |view, _, window, cx| view.reply_to(&reply, window, cx)));
         let mut operations = flow()
+            .w_full()
             .gap_x_1()
             .child(vote(
                 Vote::Like,
@@ -1278,23 +1406,21 @@ impl CommentsView {
                 "comment-dislike",
                 "thumbs-down",
             ))
-            .child(
-                self.action_with_hint(
-                    "reply-to-comment",
-                    "chat-lines",
-                    "回复",
-                    false,
-                    row_hint(CommentCommand::Reply),
-                )
-                .child("回复")
-                .disabled(self.work.is_some())
-                .on_click(cx.listener(move |view, _, window, cx| view.reply_to(&reply, window, cx))),
-            )
+            .child(reply_button)
             .when(long || row.folded, |bar| {
                 let (icon, label) = expansion_action(expanded);
-                bar.child(
-                    self.action_icon("expand-comment", icon, label, false)
+                let button = if in_sidebar {
+                    self.row_button("expand-comment")
+                        .px_1p5()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(Icon::empty().path(format!("iconoir/{icon}.svg")).size(rem(12.)))
                         .child(label)
+                } else {
+                    self.action_icon("expand-comment", icon, label, false).child(label)
+                };
+                bar.child(
+                    button
                         .aria_expanded(expanded)
                         .on_click(cx.listener(move |view, _, _, cx| {
                             if !view.expanded.remove(&id) {
@@ -1303,6 +1429,9 @@ impl CommentsView {
                             cx.notify();
                         })),
                 )
+            })
+            .when(self.prefs.show_author_liked && row.author_liked, |bar| {
+                bar.child(ui::badge(palette, "UP 主点赞", None, false))
             });
         if branch && let Panel::Thread(thread) = &self.panel {
             operations = operations.child(
@@ -1325,6 +1454,16 @@ impl CommentsView {
                     })),
             );
         }
+        operations = operations.child(
+            ui::caption(palette)
+                .id("comment-time")
+                .ml_auto()
+                .text_xs()
+                .font_features(ui::tabular_numbers())
+                .whitespace_nowrap()
+                .managed_tooltip(move |window, cx| Tooltip::new(full_time.clone()).build(window, cx))
+                .child(meta_text),
+        );
         let copy = row.message.clone();
         let link = self.link_for(row);
         let export = row.clone();
@@ -1443,13 +1582,13 @@ impl CommentsView {
             menu
         };
         let menu_button = ui::page::icon_button("comment-menu", IconName::Ellipsis, "更多")
-            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, menu.clone());
-        let menu_button = if is_reply {
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, menu.clone());
+        let menu_button = if selected || focused {
+            menu_button.into_any_element()
+        } else {
             ui::page::RowActions::in_group(COMMENT_CARD)
                 .child(menu_button)
                 .into_any_element()
-        } else {
-            menu_button.into_any_element()
         };
         card.child(
             div()
@@ -1459,24 +1598,13 @@ impl CommentsView {
                 .flex_col()
                 .gap_1()
                 .child(
-                    div().w_full().flex().items_start().gap_2().child(author_bar).child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .when(row.pin.is_some(), |bar| {
-                                bar.child(
-                                    flow()
-                                        .gap_x_1()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(Icon::new(IconName::Pin).size(rem(12.)))
-                                        .child("置顶"),
-                                )
-                            })
-                            .child(menu_button),
-                    ),
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .child(author_bar)
+                        .child(div().flex_none().flex().items_center().child(menu_button)),
                 )
                 .child(content)
                 .child(operations)
@@ -1560,17 +1688,55 @@ impl CommentsView {
         width: Pixels,
         window: &Window,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let editor = destination.editor();
         let composer = &self.composers[editor];
         let busy = self.work.is_some();
-        let focused = composer.focus.contains_focused(window, cx);
+        let focused = composer.focus.contains_focused(window, cx)
+            || composer.input.focus_handle(cx).is_focused(window);
         let expanded = focused
             || !composer.input.read(cx).content().text().is_empty()
             || editor == Editor::Reply
             || composer.picker.is_some()
             || !composer.pictures.is_empty()
             || composer.picture_import.is_some();
+        if editor == Editor::Main && !expanded && self.composers.report.is_none() && composer.notice.is_none()
+        {
+            let hover = self.palette.hover_fill();
+            let trigger = div()
+                .id("comment-draft")
+                .map(|element| self.scroll.active().draft.attach(element))
+                .track_focus(&composer.focus)
+                .relative()
+                .h(px(34.))
+                .w_full()
+                .px_2p5()
+                .rounded_md()
+                .border_1()
+                .border_color(self.palette.panel_border().opacity(0.75))
+                .bg(self.palette.control_fill())
+                .flex()
+                .items_center()
+                .text_sm()
+                .text_color(rgb(self.palette.muted))
+                .cursor_text()
+                .hover(move |bar| bar.bg(hover))
+                .child("写评论…")
+                .children(
+                    self.shortcut_hints
+                        .cap(FixedAction::Comment(CommentCommand::Compose), cx)
+                        .map(|cap| cap.ml_auto()),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|view, _, window, cx| {
+                        if view.work.is_none() {
+                            view.focus_composer(window, cx);
+                        }
+                    }),
+                );
+            return trigger.into_any_element();
+        }
         let platform = cx.platform_info();
         let keys = cx
             .global::<CurrentSettings>()
@@ -1831,6 +1997,7 @@ impl CommentsView {
                         .map(|report| self.report_form(report, cx)),
                 )
             })
+            .into_any_element()
     }
 
     fn user_picker(&self, editor: Editor, cx: &Context<Self>) -> AnyElement {
@@ -2023,6 +2190,13 @@ fn comment_input(
             add_pictures(inputs, cx);
             true
         })
+}
+
+fn comment_meta_text(time: &str, location: Option<&str>) -> String {
+    match location.map(str::trim).filter(|loc| !loc.is_empty()) {
+        Some(location) => format!("{time} · {location}"),
+        None => time.to_owned(),
+    }
 }
 
 fn flow() -> Div {
@@ -2243,6 +2417,16 @@ mod tests {
         });
         assert_eq!(grid.offset().y, -grid.max_offset().y);
         assert_eq!(page.offset().y, px(-51.));
+    }
+
+    #[test]
+    fn comment_meta_text_never_emits_a_leading_dot() {
+        assert_eq!(comment_meta_text("2020-03-23 16:15", None), "2020-03-23 16:15");
+        assert_eq!(comment_meta_text("2020-03-23 16:15", Some("  ")), "2020-03-23 16:15");
+        assert_eq!(
+            comment_meta_text("2020-03-23 16:15", Some("广东")),
+            "2020-03-23 16:15 · 广东"
+        );
     }
 
     #[test]

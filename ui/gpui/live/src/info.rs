@@ -218,28 +218,48 @@ impl LiveView {
     }
 
     fn anchor_byline(&self, cx: &Context<Self>) -> Option<Div> {
-        let row = div().flex().items_center().gap_1().min_w_0();
+        let row = div().flex().items_center().gap_2().min_w_0();
         let anchor = self.anchor.as_ref()?;
         let uid = anchor.uid;
         let profile = anchor.profile.as_ref();
         let name = self.anchor_name().unwrap_or("主播主页");
+        let accent = rgb(self.palette.accent);
         let follow = match &anchor.following {
             Load::Ready(Following::Unavailable) | Load::Loading => None,
-            Load::Ready(Following::Guest) => {
-                Some(action_button("live-anchor-follow").label("关注").primary().on_click(
-                    |_, window, cx| {
+            Load::Ready(Following::Guest) => Some(
+                action_button("live-anchor-follow")
+                    .h(px(24.))
+                    .px_2()
+                    .rounded(px(5.))
+                    .text_xs()
+                    .border_1()
+                    .bg(accent.opacity(0.14))
+                    .border_color(accent.opacity(0.32))
+                    .text_color(rgb(self.palette.selection_ink()))
+                    .label("关注")
+                    .on_click(|_, window, cx| {
                         ui_account::open_guest_login(app_core::accounts::Purpose::Main, window, cx);
-                    },
-                ))
-            }
+                    }),
+            ),
             Load::Ready(Following::Signed { follows, .. }) => Some(
                 action_button("live-anchor-follow")
+                    .h(px(24.))
+                    .px_2()
+                    .rounded(px(5.))
+                    .text_xs()
+                    .border_1()
                     .label(if *follows { "已关注" } else { "关注" })
-                    .when(!*follows, ButtonVariants::primary)
+                    .when(!*follows, |button| {
+                        button
+                            .bg(accent.opacity(0.14))
+                            .border_color(accent.opacity(0.32))
+                            .text_color(rgb(self.palette.selection_ink()))
+                    })
                     .when(*follows, |button| {
                         button
-                            .bg(self.palette.soft_fill(0.15))
-                            .text_color(rgb(self.palette.selection_ink()))
+                            .bg(self.palette.subtle_fill())
+                            .border_color(self.palette.panel_border().opacity(0.45))
+                            .text_color(rgb(self.palette.muted))
                     })
                     .disabled(anchor.follow_request.is_some())
                     .toggled(*follows)
@@ -287,7 +307,6 @@ impl LiveView {
                         window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(uid))), cx);
                     })),
             )
-            .child(ui::badge(self.palette, "主播", None, false))
             .children(follow.map(|button| button.flex_none())),
         )
     }

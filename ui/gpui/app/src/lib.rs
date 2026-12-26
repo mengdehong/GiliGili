@@ -1370,6 +1370,8 @@ impl MainView {
                     MediaChange::PreferredCdn(..)
                         | MediaChange::AnimeRepair(..)
                         | MediaChange::PlayerSidebarWidth(_)
+                        | MediaChange::TheaterSidebarOpen(_)
+                        | MediaChange::TheaterSidebarTab(_)
                         | MediaChange::PlaylistCovers(_)
                 ) {
                     let error = view.settings_panel.error(cx).map(str::to_owned);

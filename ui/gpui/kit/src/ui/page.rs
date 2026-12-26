@@ -42,11 +42,6 @@ use super::{
 pub fn titlebar_search_input(state: &Entity<InputState>, scale: f32, palette: Palette) -> Input {
     Styled::h(Input::new(state).small(), px(28. * scale))
         .when(palette.has_wallpaper(), |input| input.bg(palette.control_fill()))
-        .border_color(if palette.has_wallpaper() {
-            palette.panel_border()
-        } else {
-            rgb(palette.input).opacity(0.55)
-        })
         .text_size(px(14. * scale))
         .line_height(px(20. * scale))
         .cleanable(true)
@@ -428,7 +423,6 @@ pub fn search_input(input: &Entity<InputState>, cx: &App) -> Input {
         .w(rems(16.))
         .max_w_full()
         .bg(super::settings::control_surface(cx))
-        .border_color(super::settings::control_border(cx))
         .rounded(rems(0.45))
         .prefix(
             Icon::new(IconName::Search)

@@ -19,7 +19,7 @@ use crate::{
     ui::{
         self, Palette,
         settings::{
-            CONTROL_HEIGHT, CONTROL_RADIUS, SettingRow, RowLayout, action_flow, control_border, hint,
+            CONTROL_HEIGHT, CONTROL_RADIUS, SettingRow, RowLayout, action_flow, hint,
             inset_input, settings_switch,
         },
     },
@@ -67,7 +67,7 @@ pub(super) fn divided_rows(rows: impl IntoIterator<Item = impl IntoElement>, cx:
         .children(rows.into_iter().enumerate().map(|(index, row)| {
             div()
                 .min_w_0()
-                .when(index > 0, |item| item.border_t_1().border_color(control_border(cx)))
+                .when(index > 0, |item| item.border_t_1().border_color(cx.theme().border))
                 .child(row)
         }))
 }
@@ -76,7 +76,7 @@ pub(super) fn nested_rows(rows: impl IntoIterator<Item = SettingRow>, cx: &App) 
     divided_rows(rows.into_iter().map(|row| row.render(cx)), cx)
         .ml(rems(ui::settings::SECTION_PADDING / 14.))
         .border_l_1()
-        .border_color(control_border(cx))
+        .border_color(cx.theme().border)
 }
 
 pub(super) fn disclosure_button(
@@ -151,7 +151,7 @@ fn stepper_frame(
             .flex()
             .items_center()
             .border_1()
-            .border_color(control_border(cx))
+            .border_color(cx.theme().input)
             .rounded(CONTROL_RADIUS)
             .bg(ui::settings::input_surface(cx))
             .child(minus)
@@ -160,7 +160,7 @@ fn stepper_frame(
                     .flex_1()
                     .min_w_0()
                     .border_x_1()
-                    .border_color(control_border(cx))
+                    .border_color(cx.theme().border)
                     .child(value),
             )
             .child(plus),
