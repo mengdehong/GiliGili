@@ -251,3 +251,50 @@ fn remote_confirmation_defaults_to_cancel_and_back_never_confirms() -> Result<()
     }
     Ok(())
 }
+
+#[component]
+fn TabletComment() -> impl IntoElement {
+    use ui_nsh_widgets::comments::{Action, Card};
+    let ctx = reactive_context(DeviceKind::Handheld, signal(false), Some(800.));
+    let opened = signal(false);
+    view()
+        .size_full()
+        .child(
+            Card::new(1, "作者".repeat(50), text("长评论".repeat(18)))
+                .action(Action::Like, "1.2万", false)
+                .action(Action::Dislike, "", false)
+                .action(Action::Reply, "", false)
+                .action(Action::More, "", false)
+                .render(
+                    ctx,
+                    || false,
+                    |_| false,
+                    move |action| opened.set(action == Action::More),
+                ),
+        )
+        .child(when(opened, || text("评论操作")))
+}
+
+#[test]
+fn tablet_comment_menu_has_a_touch_target_in_split_view() -> Result<(), String> {
+    let mut cfg = EngineConfig::new(windowed_root::<TabletComment>());
+    cfg.environment.os = Os::Android;
+    let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+    ui.first_render()?;
+    for width in [1280., 390., 320.] {
+        ui.set_viewport(Size {
+            width: px(width),
+            height: px(800.),
+        })?;
+        let id = "id:comment-more-1";
+        let menu = ui.screen().layout(id)?.ok_or(id)?;
+        assert!(!menu.hidden && !menu.clipped);
+        let min = px(ui_nsh_widgets::tokens::ControlScale::ARMS_LENGTH.button);
+        assert!(menu.bounds.size.width >= min && menu.bounds.size.height >= min);
+        ui.press(id)?;
+        assert!(ui.shows("评论操作"));
+        ui.press("id:comment-reply-1")?;
+        assert!(!ui.shows("评论操作"));
+    }
+    Ok(())
+}

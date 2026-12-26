@@ -8,7 +8,7 @@ mod toolbar;
 pub(super) use large_screen::Interaction;
 pub(super) use toolbar::Tool;
 
-use super::rich::Links;
+use super::rich::{CommentAction, Links};
 use crate::kit::paging::{EpochGate, TailState};
 use app_core::{
     accounts::Identity,
@@ -20,7 +20,12 @@ use mobile_client::{
     replies::{Cursor, Topic},
     rich as prose,
 };
-use std::{collections::HashSet, num::NonZeroU64, sync::Arc};
+use std::{
+    collections::HashSet,
+    num::{NonZeroU32, NonZeroU64},
+    rc::Rc,
+    sync::Arc,
+};
 
 use super::*;
 
@@ -123,8 +128,17 @@ impl DiscussionLoad {
     }
 }
 
+struct Sharing {
+    page: app_core::links::VideoLink,
+    part: Option<Signal<NonZeroU32>>,
+    focus: Box<dyn Fn(usize)>,
+    message: Signal<Option<&'static str>>,
+    feedback: Task,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Discussion {
+    sharing: Option<Stored<Sharing>>,
     shell: Shell,
     topic: Option<Topic>,
     display: Stored<mobile_client::replies::Display>,
@@ -150,6 +164,7 @@ impl Discussion {
     pub(super) fn new(shell: Shell, topic: Option<Topic>, links: Links) -> Self {
         let this = Self {
             shell,
+            sharing: None,
             display: stored(mobile_client::replies::Display {
                 prefs: shell
                     .preferences
@@ -207,6 +222,62 @@ impl Discussion {
         let text = video.description.as_str();
         self.display.with(|d| d.description = Some(Arc::from(text)));
         self
+    }
+
+    pub(super) fn with_sharing(
+        mut self,
+        video: &app_core::VideoDetail,
+        part: Signal<NonZeroU32>,
+        focus: impl Fn(usize) + 'static,
+    ) -> Self {
+        if self.shell.clipboard && self.shell.policy_untracked().is_tablet() {
+            self.sharing = Some(stored(Sharing {
+                page: video.share_link(None, None),
+                part: (video.parts.len() > 1).then_some(part),
+                focus: Box::new(focus),
+                message: signal(None),
+                feedback: Task::new(),
+            }));
+        }
+        self
+    }
+
+    fn copy_actions(self, row: &Comment, root: Option<NonZeroU64>) -> Vec<CommentAction> {
+        let Some(sharing) = self.sharing else {
+            return Vec::new();
+        };
+        sharing.with(|sharing| {
+            let message = sharing.message;
+            let feedback = sharing.feedback;
+            let copy = move |text, success| {
+                let result = kit::status::copy_text(text, success);
+                feedback.start(async move {
+                    message.set(Some(result.await));
+                    timer(std::time::Duration::from_secs(2)).await;
+                    message.set(None);
+                });
+            };
+            let mut actions: Vec<CommentAction> = Vec::new();
+            if !row.folded && !row.message.trim().is_empty() {
+                let text = row.message.clone();
+                actions.push((
+                    "复制整条评论",
+                    Rc::new(move || copy(text.clone(), "评论已复制")),
+                ));
+            }
+            let mut page = sharing.page.clone();
+            page.part = sharing.part.map(|part| part.get_untracked());
+            let anchor = CommentAnchor {
+                id: row.id,
+                root: root.or(row.root),
+            };
+            let address = anchor.url(&page.to_url()).to_string();
+            actions.push((
+                "复制评论链接",
+                Rc::new(move || copy(address.clone(), "链接已复制")),
+            ));
+            actions
+        })
     }
 
     fn item(
@@ -602,7 +673,7 @@ impl Discussion {
         writable: bool,
         login: impl Fn() + Copy + 'static,
     ) -> impl IntoElement {
-        dynamic(move || {
+        let replies = dynamic(move || {
             let topic = self.bound.get_untracked().or(self.topic)?;
             self.replying.get().map(|root| {
                 untracked(|| {
@@ -636,6 +707,36 @@ impl Discussion {
                     panel.reader()
                 })
             })
-        })
+        });
+        let Some(sharing) = self.sharing else {
+            return replies.into_element();
+        };
+        let message = sharing.with(|s| s.message);
+        view()
+            .absolute()
+            .inset_0()
+            .pointer_events(PointerEvents::BoxNone)
+            .child(replies)
+            .child(dynamic(move || {
+                let text = message.get()?;
+                Some(
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .pointer_events(PointerEvents::None)
+                        .items_center()
+                        .justify_end()
+                        .pb(move || px(self.shell.policy().sheet_row_height() + tokens::space::LG))
+                        .child(
+                            view()
+                                .rounded(px(tokens::radius::MD))
+                                .px(px(tokens::space::LG))
+                                .py(px(tokens::space::SM))
+                                .bg(rgb(tokens::player::SCRIM).opacity(0.84))
+                                .child(label(text, 16., tokens::player::INK)),
+                        ),
+                )
+            }))
+            .into_element()
     }
 }

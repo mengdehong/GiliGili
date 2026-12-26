@@ -1,6 +1,20 @@
 use nsh_core::prelude::*;
 pub use ui_nsh_widgets::status::Notice;
 
+pub(crate) fn copy_text(
+    value: String,
+    success: &'static str,
+) -> impl Future<Output = &'static str> {
+    let answer = set_clipboard_text(value);
+    async move {
+        match answer.await {
+            ClipboardWrite::Written => success,
+            ClipboardWrite::Requested => "已请求复制",
+            ClipboardWrite::Failed => "复制失败",
+        }
+    }
+}
+
 pub(crate) fn pending_choices(
     input: impl Into<super::InputContext>,
     title: &'static str,
