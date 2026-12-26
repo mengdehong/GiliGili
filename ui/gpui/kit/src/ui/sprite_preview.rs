@@ -67,6 +67,9 @@ impl SpritePreview {
             let _ = view.update(cx, |view, cx| {
                 let Some(preview) = access(view) else { return };
                 preview.request.take();
+                if preview.ready_frame(preview.position).is_some() {
+                    return;
+                }
                 if let Some(image) = preview.sheet.replace(sheet).and_then(|sheet| sheet.image) {
                     cx.defer(move |cx| cx.drop_image(image, None));
                 }
@@ -76,16 +79,25 @@ impl SpritePreview {
         }));
     }
 
+    fn ready_frame(&self, seconds: f64) -> Option<(SpriteFrame<'_>, &Arc<RenderImage>)> {
+        let sheet = self.sheet.as_ref()?;
+        let frame = self
+            .storyboard
+            .frame_at(seconds)
+            .filter(|frame| frame.sheet == &sheet.url)?;
+        Some((frame, sheet.image.as_ref()?))
+    }
+
     pub fn picture(&self, seconds: f64, height: Option<Pixels>) -> Option<Div> {
-        let frame = self.storyboard.frame_at(seconds)?;
-        let sheet = self.sheet.as_ref().filter(|sheet| &sheet.url == frame.sheet)?;
+        let (frame, image) = self.ready_frame(seconds)?;
         let grid = self.storyboard.grid();
         let natural = px((160. * grid.height as f32 / grid.width as f32).min(100.));
-        Some(div().w_full().h(height.unwrap_or(natural)).child(sprite(
-            frame,
-            grid,
-            sheet.image.clone()?,
-        )))
+        Some(
+            div()
+                .w_full()
+                .h(height.unwrap_or(natural))
+                .child(sprite(frame, grid, image.clone())),
+        )
     }
 }
 
