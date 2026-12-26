@@ -2,6 +2,15 @@ import UIKit
 
 @main
 final class GiliGiliApplication: UIResponder, UIApplicationDelegate {
+    #if targetEnvironment(simulator)
+    private let started = DispatchTime.now().uptimeNanoseconds
+    func presented() {
+        guard ProcessInfo.processInfo.environment["GILIGILI_PERF_WORKER"] == "1" else { return }
+        let elapsed = (DispatchTime.now().uptimeNanoseconds - started) / 1000
+        fputs("giligili.startup stage=WindowPresented elapsed_us=\(elapsed)\nhome\n", stderr)
+    }
+    #endif
+
     func application(_ application: UIApplication,
         configurationForConnecting session: UISceneSession,
         options: UIScene.ConnectionOptions) -> UISceneConfiguration {
@@ -117,12 +126,25 @@ final class GiliGiliController: UIViewController {
     var handlesBack = false
     var editingText = false
 
+    #if targetEnvironment(simulator)
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        (UIApplication.shared.delegate as? GiliGiliApplication)?.presented()
+    }
+    #endif
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor(white: 0.12, alpha: 1)
         #if GILIGILI_TESTS && targetEnvironment(simulator)
         if ProcessInfo.processInfo.environment["GILIGILI_MPV_TEST"] == "1" {
             Task { await MpvTest.run(in: view) }
+            return
+        }
+        #endif
+        #if targetEnvironment(simulator)
+        if GiliGiliMediaRelay.benchmarkVideo != nil {
+            Task { await PlaybackBenchmark.run(in: view) }
             return
         }
         #endif

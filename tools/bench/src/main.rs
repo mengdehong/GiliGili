@@ -26,7 +26,7 @@ use clap::ValueEnum;
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(version, about = "桌面客户端性能测试")]
+#[command(version, about = "客户端性能测试")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -45,7 +45,7 @@ enum Commands {
     #[cfg(target_os = "macos")]
     #[command(flatten)]
     Desktop(desktop::Scenario),
-    #[command(about = "本地发版体检与基线对比")]
+    #[command(about = "跨平台性能测试与基线对比")]
     Perf(perf::Options),
     #[cfg(target_os = "macos")]
     #[command(about = "从四端测试 JSON 导出 Markdown 和 PNG")]
@@ -91,6 +91,21 @@ mod perf_cli_tests {
     fn perf_subcommands_and_flags_parse_on_all_platforms() {
         for args in [
             vec!["perf"],
+            vec!["perf", "ios", "--variant", "debug", "--only", "startup,idle"],
+            vec!["perf", "tvos", "--runs", "1", "--only", "package", "--out", "-"],
+            vec!["perf", "android", "journey", "--ace3", "--history-first-ms", "12000"],
+            vec!["perf", "android", "trace", "capture", "--serial", "emulator-5588"],
+            vec![
+                "perf",
+                "android",
+                "trace",
+                "analyze",
+                "--input",
+                "trace.pftrace",
+                "--window",
+                "0.2",
+            ],
+            vec!["perf", "remote", "--targets", "tvos-sim,ios-sim", "--dry-run"],
             vec!["perf", "--only", "startup", "--runs", "1", "--display", "weston"],
             vec!["perf", "--only", "startup,idle", "--runs", "1", "--display", "weston"],
             vec![

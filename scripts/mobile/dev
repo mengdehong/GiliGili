@@ -27,17 +27,6 @@ export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" XDG_DATA_HO
 export XDG_STATE_HOME="$HOME/.local/state"
 export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-21-openjdk}"
 export JAVA_OPTS="-Duser.home=$HOME ${JAVA_OPTS:-}"
-if [[ -n "${https_proxy:-}" ]]; then
-    proxy_options=$(python3 - <<'PY'
-from os import environ
-from urllib.parse import urlsplit
-proxy = urlsplit(environ["https_proxy"])
-if proxy.hostname and proxy.port and not proxy.username:
-    print(" ".join(f"-D{s}.proxyHost={proxy.hostname} -D{s}.proxyPort={proxy.port}" for s in ("http", "https")))
-PY
-)
-    JAVA_OPTS="$JAVA_OPTS $proxy_options"
-fi
 RUST_BIN="$RUSTUP_HOME/toolchains/$RUST-x86_64-unknown-linux-gnu/bin"
 export PATH="$RUST_BIN:$JAVA_HOME/bin:$TOOLCHAINS/gradle-$GRADLE/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/build-tools/$TOOLS:$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
 export CC_aarch64_linux_android=aarch64-linux-android31-clang CC_x86_64_linux_android=x86_64-linux-android31-clang
@@ -47,6 +36,18 @@ export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android" CARGO
 mkdir -p "$MOBILE"/{toolchains,build/sources,tmp/downloads,tmp/logs} "$HOME" "$ANDROID_USER_HOME/avd"
 if [[ -z "${GILIGILI_TOOLCHAINS_DIR:-}" ]]; then
     mkdir -p "$ANDROID_HOME"
+fi
+
+configure_proxy() {
+    if [[ -n ${https_proxy:-} ]]; then
+        local options
+        options=$(scripts/ci mobile java-proxy)
+        JAVA_OPTS="$JAVA_OPTS $options"
+    fi
+}
+
+if [[ ${1:-} != setup && -x "$RUST_BIN/cargo" ]]; then
+    configure_proxy
 fi
 
 fail() {
@@ -235,6 +236,7 @@ host_setup() {
     if [[ ! -x "$RUST_BIN/cargo" ]]; then
         rustup toolchain install "$RUST" --profile minimal --component clippy,rustfmt
     fi
+    cargo fetch --manifest-path tools/ci/Cargo.toml --locked --target x86_64-unknown-linux-gnu
     rustc --version
     printf 'NSH %s\n' "$NSH"
 }
@@ -242,6 +244,7 @@ host_setup() {
 setup() {
     [[ -x "$JAVA_HOME/bin/javac" ]] || fail 'Set JAVA_HOME to a JDK 21 installation'
     host_setup
+    configure_proxy
     rustup target add --toolchain "$RUST" x86_64-linux-android aarch64-linux-android
     if [[ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/android" ]]; then
         download https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip \
@@ -272,7 +275,7 @@ host_test() {
     cargo test --manifest-path apps/mobile/mpv/Cargo.toml --locked --lib
     mobile_cargo test --locked -p ui-nsh-widgets --lib
     mobile_cargo test --workspace --locked --no-fail-fast
-    python3 -m unittest discover -s scripts/mobile/tests
+    cargo test --manifest-path tools/ci/Cargo.toml --locked
 }
 
 apk_path() {
@@ -401,6 +404,7 @@ avd() {
         1) ;;
         *) fail 'Set GILIGILI_AVD_AUDIO to 0 or 1';;
     esac
+    options+=(-gpu "${GILIGILI_GPU:-swiftshader}")
     case "$device" in
         tablet) name=GiliGiliTablet; profile=medium_tablet; port=5588;;
         tv) name=GiliGiliTV; profile=tv_1080p; port=5586; tag=android-tv;;
@@ -414,7 +418,7 @@ avd() {
     fi
     adb start-server
     unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
-    exec emulator "@$name" -port "$port" -cores 4 -memory 3072 "${options[@]}" -gpu "${GILIGILI_GPU:-swiftshader}" \
+    exec emulator "@$name" -port "$port" -cores 4 -memory 3072 "${options[@]}" \
         -no-snapshot -no-boot-anim -no-metrics -camera-front none -camera-back none
 }
 

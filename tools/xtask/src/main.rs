@@ -15,11 +15,33 @@ const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/deskto
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
-        [operation, rest @ ..] if operation == "perf" => process::execute(
+        [operation, rest @ ..] if operation == "perf" => {
+            let status = std::process::Command::new(env!("CARGO"))
+                .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+                .args(["run", "--quiet", "--locked", "-p", "bench", "--", "perf"])
+                .args(rest)
+                .status()
+                .context("启动性能测试失败")?;
+            if !status.success() {
+                std::process::exit(status.code().unwrap_or(1));
+            }
+            Ok(())
+        }
+        [operation, platform, arch] if operation == "mpv" && platform == "apple" => process::execute(
             std::process::Command::new(env!("CARGO"))
                 .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-                .args(["run", "--quiet", "-p", "bench", "--", "perf"])
-                .args(rest),
+                .args([
+                    "run",
+                    "--quiet",
+                    "--locked",
+                    "--manifest-path",
+                    "tools/ci/Cargo.toml",
+                    "--",
+                    "mobile",
+                    "mpv-apple",
+                    ".mobile/build/mpv",
+                ])
+                .arg(arch),
         ),
         [operation, rest @ ..] if operation == "aur" => aur::run(rest),
         [operation, rest @ ..] if operation == "bundle" => bundle::run(rest),
@@ -37,7 +59,7 @@ fn main() -> Result<()> {
             github::stage(repository, branch, commit, Path::new(destination))
         }
         _ => bail!(
-            "Usage: xtask perf ... | xtask stage <repository> <branch> <commit> <destination> | xtask store | xtask aur ... | xtask bundle ... | xtask build-libmpv <directory>"
+            "Usage: xtask perf ... | xtask mpv apple <arch> | xtask stage <repository> <branch> <commit> <destination> | xtask store | xtask aur ... | xtask bundle ... | xtask build-libmpv <directory>"
         ),
     }
 }

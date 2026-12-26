@@ -8,6 +8,7 @@ mod footprint;
 mod processes;
 mod windows;
 
+pub(crate) use processes::{identity, read_usage};
 pub use environment::{active_displays, doctor};
 pub use windows::{prepare_home, verify_baseline_display};
 

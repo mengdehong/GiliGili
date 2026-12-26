@@ -41,6 +41,7 @@ jobs:
           fetch-depth: 0
       - id: select
         env:
+          RUSTUP_TOOLCHAIN: stable
           SCOPE: ${{ inputs.scope }}
           BEFORE: ${{ github.event.before }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -192,6 +193,9 @@ jobs:
 
       - name: Build desktop client and playback tests
         run: *build-playback
+
+      - name: Test macOS benchmark support
+        run: cargo test --profile ci --locked -p bench
 
       - name: Check playback network and TLS
         run: cargo test --profile ci --locked -p media-mpv-desktop --lib playback::tests::network

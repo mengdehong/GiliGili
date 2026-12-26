@@ -1,4 +1,10 @@
+mod android;
+mod apple;
+mod journey;
 mod media;
+mod mobile;
+mod remote;
+mod trace;
 mod report;
 
 #[cfg(any(target_os = "macos", windows))]
@@ -55,6 +61,14 @@ pub struct Options {
 
 #[derive(Subcommand)]
 enum Action {
+    #[command(about = "Android 性能采样与播放诊断")]
+    Android(Box<android::Options>),
+    #[command(about = "iOS 模拟器性能采样")]
+    Ios(Box<apple::Options>),
+    #[command(about = "tvOS 模拟器性能采样")]
+    Tvos(Box<apple::Options>),
+    #[command(about = "跨平台采样、导入与基线对比")]
+    Remote(Box<remote::Options>),
     #[command(about = "用最近一次成功采样更新对应配置档的本地基线")]
     Baseline {
         #[arg(long, help = "配置档名称")]
@@ -227,6 +241,14 @@ fn ordered_scenes(report: &Report) -> Vec<(&str, &Record)> {
         .iter()
         .filter_map(|&name| report.get(name).map(|record| (name, record)))
         .collect()
+}
+
+fn git_commit() -> Result<String> {
+    let mut commit = read(Command::new("git").args(["rev-parse", "HEAD"]))?;
+    if !read(Command::new("git").args(["status", "--porcelain"]))?.is_empty() {
+        commit.push_str("-dirty");
+    }
+    Ok(commit)
 }
 
 fn now_timestamp() -> String {
@@ -410,8 +432,16 @@ fn run_baseline(store: &PerfStore, profile: &str) -> Result<()> {
 }
 
 fn run_import(store: &PerfStore, path: &Path, profile: &str, update_baseline: bool) -> Result<()> {
+    import_report(store, read_report(path)?, profile, update_baseline)
+}
+
+fn import_report(
+    store: &PerfStore,
+    current: Report,
+    profile: &str,
+    update_baseline: bool,
+) -> Result<()> {
     let profile = validate_profile(profile)?;
-    let current = read_report(path)?;
     validate_report(&current)?;
     let mut prior = store.load_baseline(profile)?;
     let first = ordered_scenes(&current).into_iter().next().context("采样报告为空")?.1;
@@ -424,7 +454,7 @@ fn run_import(store: &PerfStore, path: &Path, profile: &str, update_baseline: bo
     let latest = store.latest_path(profile);
     report::save(&history, &current)?;
     report::save(&latest, &current)?;
-    println!("已导入 {} -> {}", path.display(), latest.display());
+    println!("已导入 {}", latest.display());
     if update_baseline {
         let names = ordered_scenes(&current)
             .into_iter()
@@ -458,7 +488,17 @@ fn run_compare(store: &PerfStore, profile: &str, candidate: Option<&Path>) -> Re
 pub fn run(options: Options) -> Result<()> {
     let store = PerfStore::default_root();
     if let Some(action) = options.action {
+        if matches!(
+            &action,
+            Action::Android(_) | Action::Ios(_) | Action::Tvos(_) | Action::Remote(_)
+        ) {
+            install_interrupt_handler()?;
+        }
         return match action {
+            Action::Android(args) => android::run(*args),
+            Action::Ios(args) => apple::run(apple::Platform::Ios, *args),
+            Action::Tvos(args) => apple::run(apple::Platform::Tvos, *args),
+            Action::Remote(args) => remote::run(*args),
             Action::Baseline { profile } => {
                 let profile = match profile {
                     Some(p) => p,
@@ -683,6 +723,16 @@ fn stderr_tail(trace_path: &Path) -> String {
         .unwrap_or_default()
 }
 
+impl Scene {
+    fn video_size(self) -> Option<&'static str> {
+        match self {
+            Self::Hd | Self::Opening => Some("1920x1080"),
+            Self::Uhd => Some("3840x2160"),
+            _ => None,
+        }
+    }
+}
+
 fn selected_scenes(only: &[Scene]) -> Vec<Scene> {
     if only.is_empty() {
         Scene::value_variants().to_vec()
@@ -764,10 +814,7 @@ fn run_local(store: &PerfStore, options: Options) -> Result<()> {
     };
     let prior = store.load_baseline(&profile)?;
 
-    let mut commit = read(Command::new("git").args(["rev-parse", "HEAD"]))?;
-    if !read(Command::new("git").args(["status", "--porcelain"]))?.is_empty() {
-        commit.push_str("-dirty");
-    }
+    let commit = git_commit()?;
     let time = now_timestamp();
     let mut current = Report::new();
     let need_dist = scenes.contains(&Scene::Startup)
@@ -814,11 +861,7 @@ fn run_local(store: &PerfStore, options: Options) -> Result<()> {
             }
             .context("缺少测试程序")?;
             record.conditions["window"] = json!(window_label);
-            let size = match scene {
-                Scene::Hd | Scene::Opening => Some("1920x1080"),
-                Scene::Uhd => Some("3840x2160"),
-                _ => None,
-            };
+            let size = scene.video_size();
             let mut url = None;
             if let Some(size) = size {
                 #[cfg(windows)]
@@ -826,7 +869,7 @@ fn run_local(store: &PerfStore, options: Options) -> Result<()> {
                 if !sources.contains_key(size) {
                     sources.insert(size, media::serve(&store.root, size)?);
                 }
-                url = sources.get(size).map(String::as_str);
+                url = sources.get(size).map(|video| video.url.as_str());
                 let hash = sha256_file(&store.root.join(format!("{size}.mp4")))?;
                 record.conditions["sha256"] = json!(hash);
                 record.conditions["video"] = json!(format!("{size} 30fps AVC"));
@@ -1345,16 +1388,7 @@ fn progress(events: &str) -> Result<(f64, &str)> {
     Ok((position.parse()?, stream))
 }
 
-fn opening(events: &str, trace: &str) -> Result<Round> {
-    let (paint, delays) = events
-        .lines()
-        .find_map(|line| line.strip_prefix("opening "))
-        .and_then(|s| s.split_once(' '))
-        .context("缺少详情页绘制时间")?;
-    let mut round = Round {
-        delays_us: serde_json::from_str(delays)?,
-        ..Default::default()
-    };
+fn first_frame_us(trace: &str) -> Result<Option<u64>> {
     let mut received = None;
     let mut frame = None;
     for line in trace.lines() {
@@ -1380,6 +1414,20 @@ fn opening(events: &str, trace: &str) -> Result<Round> {
             _ => {}
         }
     }
+    Ok(frame)
+}
+
+fn opening(events: &str, trace: &str) -> Result<Round> {
+    let (paint, delays) = events
+        .lines()
+        .find_map(|line| line.strip_prefix("opening "))
+        .and_then(|s| s.split_once(' '))
+        .context("缺少详情页绘制时间")?;
+    let mut round = Round {
+        delays_us: serde_json::from_str(delays)?,
+        ..Default::default()
+    };
+    let frame = first_frame_us(trace)?;
     round.add("Detail paint ms", paint.parse::<u64>()? as f64 / 1000.);
     round.add(
         "Media to frame ms",
