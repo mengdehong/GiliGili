@@ -92,9 +92,14 @@ impl DetailView {
         match command {
             VideoCommand::Download => {
                 if let Some(source) = self.download_source() {
+                    if self.expanded_player_mode(window).is_some() {
+                        self.open_player_sidebar_intro(window, cx);
+                    }
                     self.open_download_panel(source, window, cx);
                     window.focus(&self.download_focus, cx);
-                    self.interaction_anchor.scroll_to(window, cx);
+                    if self.expanded_player_mode(window).is_none() {
+                        self.interaction_anchor.scroll_to(window, cx);
+                    }
                 }
             }
             VideoCommand::Quality => self.open_keyboard_quality(window, cx),
@@ -103,7 +108,9 @@ impl DetailView {
                 window.focus(&self.focus, cx);
                 let origin = self.shortcut_panel_origin(window);
                 self.open_video_share(origin, window, cx);
-                self.interaction_anchor.scroll_to(window, cx);
+                if self.expanded_player_mode(window).is_none() {
+                    self.interaction_anchor.scroll_to(window, cx);
+                }
             }
             VideoCommand::CopyTimeLink => {
                 self.copy_time_link(window, cx);

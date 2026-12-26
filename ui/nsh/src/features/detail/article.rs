@@ -263,7 +263,7 @@ impl Reader {
         });
         on_host_event("giligili.key", move |key| {
             if let Some(key) = key.as_str() {
-                this.shell.keys.set(true);
+                this.shell.note_key_event(key);
                 this.key(key);
             }
         });

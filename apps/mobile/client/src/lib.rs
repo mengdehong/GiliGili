@@ -192,6 +192,15 @@ impl Client {
         self.save_preferences(expected, value, None).await
     }
 
+    pub async fn update_layout(
+        &self,
+        update: impl FnOnce(&mut preferences::LayoutPrefs) + Send + 'static,
+    ) -> Result<Preferences, RequestError> {
+        let state = self.preferences.clone();
+        self.write(move |_| apply_layout_patch(&state, update, Preferences::save))
+            .await
+    }
+
     async fn save_preferences(
         &self,
         expected: Preferences,
@@ -324,6 +333,23 @@ impl Client {
     }
 }
 
+fn apply_layout_patch(
+    state: &Mutex<Preferences>,
+    update: impl FnOnce(&mut preferences::LayoutPrefs),
+    persist: impl FnOnce(&Preferences) -> Result<(), RequestError>,
+) -> Result<Preferences, RequestError> {
+    let current = state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut next = current.clone();
+    let mut layout = next.layout();
+    update(&mut layout);
+    next.apply_layout(layout);
+    if next != current {
+        persist(&next)?;
+        *state.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
+    }
+    Ok(next)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,5 +358,74 @@ mod tests {
     fn channel_capacities_handle_rapid_transitions() {
         assert_eq!(FOREGROUND_QUEUE_CAPACITY, 32);
         assert_eq!(PLAYBACK_QUEUE_CAPACITY, 16);
+    }
+
+    #[test]
+    fn layout_patch_updates_only_layout_skips_noops_and_rolls_back_on_error()
+    -> Result<(), RequestError> {
+        use preferences::{HistoryMode, PlaybackSurface, SidebarWidths};
+
+        let initial = Preferences {
+            muted: true,
+            watch_sync: true,
+            history_mode: HistoryMode::Paused,
+            ..Preferences::default()
+        };
+        let state = Mutex::new(initial.clone());
+
+        let mut writes = 0usize;
+        let unchanged = apply_layout_patch(
+            &state,
+            |_| {},
+            |_| {
+                writes += 1;
+                Ok(())
+            },
+        )?;
+        assert_eq!(writes, 0);
+        assert_eq!(unchanged, initial);
+
+        let updated = apply_layout_patch(
+            &state,
+            |layout| {
+                layout.sidebars.toggle_navigation();
+                layout.sidebars.detail = Some(9999);
+                layout
+                    .playback_layouts
+                    .set_theater(PlaybackSurface::Video, true);
+                layout.theater_sidebar_open = true;
+            },
+            |_| {
+                writes += 1;
+                Ok(())
+            },
+        )?;
+        assert_eq!(writes, 1);
+        assert_eq!(
+            updated.sidebars.navigation,
+            Some(SidebarWidths::RAIL_DEFAULT)
+        );
+        assert_eq!(updated.sidebars.detail, None);
+        assert!(updated.playback_layouts.is_theater(PlaybackSurface::Video));
+        assert!(updated.theater_sidebar_open);
+        assert!(updated.muted);
+        assert!(updated.watch_sync);
+        assert_eq!(updated.history_mode, HistoryMode::Paused);
+
+        let failed = apply_layout_patch(
+            &state,
+            |layout| {
+                layout.theater_sidebar_open = false;
+            },
+            |_| Err(RequestError::Retryable("disk full".into())),
+        );
+        assert!(failed.is_err());
+        assert!(
+            state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .theater_sidebar_open
+        );
+        Ok(())
     }
 }

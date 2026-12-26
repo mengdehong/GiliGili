@@ -391,17 +391,13 @@ impl UiContext {
         self.safe_width() > self.safe_height()
     }
 
-    /// Safe inner padding for content containers (chrome backgrounds bleed edge-to-edge).
-    /// On TV this enforces at least 24dp horizontal / 20dp vertical overscan safety.
     pub fn overscan_padding(&self) -> Inset {
-        if self.is_tv() {
-            self.safe_area.max_each(TV_OVERSCAN_FLOOR)
-        } else {
-            self.safe_area
+        match self.experience {
+            Experience::Tv => self.safe_area.max_each(TV_OVERSCAN_FLOOR),
+            Experience::Tablet | Experience::Phone => self.safe_area,
         }
     }
 
-    /// Safe inner insets for fullscreen video/live HUD bars and floating corners.
     pub fn fullscreen_hud_insets(&self) -> Inset {
         match self.experience {
             Experience::Tv => self.overscan_padding(),
@@ -411,17 +407,22 @@ impl UiContext {
     }
 
     pub fn playback_hud_insets(&self) -> Inset {
-        if self.is_tv() {
-            return self.fullscreen_hud_insets();
-        }
         let safe = self.safe_area;
-        let vertical = if self.is_tablet() { 16. } else { 10. };
-        Inset::new(
-            safe.top + vertical,
-            safe.right + 18.,
-            safe.bottom + vertical,
-            safe.left + 18.,
-        )
+        match self.experience {
+            Experience::Tv => self.fullscreen_hud_insets(),
+            Experience::Tablet => Inset::new(
+                safe.top + 16.,
+                safe.right + 18.,
+                safe.bottom + 16.,
+                safe.left + 18.,
+            ),
+            Experience::Phone => Inset::new(
+                safe.top + 10.,
+                safe.right + 18.,
+                safe.bottom + 10.,
+                safe.left + 18.,
+            ),
+        }
     }
 
     pub fn content_width(&self) -> f32 {
@@ -442,7 +443,10 @@ impl UiContext {
     }
 
     pub(crate) fn rail_scale(&self) -> f32 {
-        if self.is_tv() { 1.2 } else { 1. }
+        match self.experience {
+            Experience::Tv => 1.2,
+            Experience::Tablet | Experience::Phone => 1.,
+        }
     }
 
     pub(crate) fn rail_limit(&self) -> f32 {
@@ -453,7 +457,7 @@ impl UiContext {
 
     pub fn rail_width(&self) -> f32 {
         let base = self.metrics().rail_width;
-        if !self.is_phone()
+        if !matches!(self.experience, Experience::Phone)
             && let Some(width) = self.sidebars.navigation
             && self.rail_limit() >= f32::from(SidebarWidths::RAIL_MIN)
         {
@@ -464,19 +468,24 @@ impl UiContext {
         base
     }
 
-    /// Height of the bottom navigation bar (in dp) when [`Self::uses_bottom_nav`] is true.
     pub const fn bottom_nav_height(&self) -> f32 {
         58.
     }
 
     pub(crate) fn rail_label_reveal(&self) -> f32 {
-        if self.is_tablet() {
-            let base = self.metrics().rail_width;
-            ((self.rail_width() - base) / (f32::from(SidebarWidths::RAIL_MIN) - base)).clamp(0., 1.)
-        } else if self.shows_rail_labels() {
-            1.
-        } else {
-            0.
+        match self.experience {
+            Experience::Tablet => {
+                let base = self.metrics().rail_width;
+                ((self.rail_width() - base) / (f32::from(SidebarWidths::RAIL_MIN) - base))
+                    .clamp(0., 1.)
+            }
+            Experience::Tv | Experience::Phone => {
+                if self.shows_rail_labels() {
+                    1.
+                } else {
+                    0.
+                }
+            }
         }
     }
 
@@ -557,31 +566,31 @@ impl UiContext {
     }
 
     fn stage_minimum(&self) -> f32 {
-        if self.is_tv() {
-            400.
-        } else {
-            ui_model::design::VIDEO_STAGE_MIN
+        match self.experience {
+            Experience::Tv => 400.,
+            Experience::Tablet | Experience::Phone => ui_model::design::VIDEO_STAGE_MIN,
         }
     }
 
     fn sidebar_minimum(&self) -> f32 {
-        if self.is_tv() {
-            312.
-        } else {
-            ui_model::design::PLAYER_SIDEBAR_MIN
+        match self.experience {
+            Experience::Tv => 312.,
+            Experience::Tablet | Experience::Phone => ui_model::design::PLAYER_SIDEBAR_MIN,
         }
     }
 
     pub(crate) fn detail_inset(&self) -> f32 {
         use ui_model::design;
-        if self.is_tv() {
-            return 0.;
+        match self.experience {
+            Experience::Tv => 0.,
+            Experience::Tablet | Experience::Phone => {
+                let room = self.workspace_width()
+                    - self.stage_minimum()
+                    - self.sidebar_minimum()
+                    - self.detail_gap();
+                (room * 0.5).clamp(design::ITEM_GAP, design::PAGE_INSET)
+            }
         }
-        let room = self.workspace_width()
-            - self.stage_minimum()
-            - self.sidebar_minimum()
-            - self.detail_gap();
-        (room * 0.5).clamp(design::ITEM_GAP, design::PAGE_INSET)
     }
 
     pub(crate) fn detail_content_width(&self) -> f32 {
@@ -600,46 +609,47 @@ impl UiContext {
         use ui_model::design;
         let min = self.sidebar_minimum();
         let max = design::player_sidebar_limit(content, self.detail_gap(), self.stage_minimum());
-        let max = if self.is_tv() {
-            max.min(content * 0.48)
-        } else {
-            max
+        let max = match self.experience {
+            Experience::Tv => max.min(content * 0.48),
+            Experience::Tablet | Experience::Phone => max,
         };
         (min, max.max(min).floor())
     }
 
     pub(crate) fn inline_stage_height_limit(&self) -> f32 {
         let room = self.detail_content_height();
-        if self.is_tv() {
-            return (room - 138.).max(room * 0.45);
+        match self.experience {
+            Experience::Tv => (room - 138.).max(room * 0.45),
+            Experience::Tablet | Experience::Phone => {
+                let height = room + 2. * self.detail_vertical_inset();
+                let toolbar_limit = (room - 160.).max(room * 0.45);
+                toolbar_limit.min(height * ui_model::design::INLINE_STAGE_HEIGHT_SHARE)
+            }
         }
-        let height = room + 2. * self.detail_vertical_inset();
-        let toolbar_limit = (room - 160.).max(room * 0.45);
-        toolbar_limit.min(height * ui_model::design::INLINE_STAGE_HEIGHT_SHARE)
     }
 
     pub fn detail_right_pane_width(&self, content: f32) -> f32 {
         let (min, max) = self.detail_limits(content);
-        let width = self.sidebars.detail.map(f32::from).unwrap_or_else(|| {
-            if self.is_tv() {
-                ((content + self.rail_width()) * 0.35).min(464.)
-            } else {
-                (content * 0.30)
-                    .clamp(300., 380.)
-                    .max(ui_model::design::player_sidebar_width(
-                        content,
-                        self.inline_stage_height_limit() * media_core::playback::ASPECT_RATIO,
-                    ))
-            }
-        });
+        let width =
+            self.sidebars
+                .detail
+                .map(f32::from)
+                .unwrap_or_else(|| match self.experience {
+                    Experience::Tv => ((content + self.rail_width()) * 0.35).min(464.),
+                    Experience::Tablet | Experience::Phone => (content * 0.30)
+                        .clamp(300., 380.)
+                        .max(ui_model::design::player_sidebar_width(
+                            content,
+                            self.inline_stage_height_limit() * media_core::playback::ASPECT_RATIO,
+                        )),
+                });
         width.clamp(min, max)
     }
 
     pub const fn detail_gap(&self) -> f32 {
-        if self.is_tv() {
-            ui_model::design::ITEM_GAP
-        } else {
-            ui_model::design::PAGE_INSET
+        match self.experience {
+            Experience::Tv => ui_model::design::ITEM_GAP,
+            Experience::Tablet | Experience::Phone => ui_model::design::PAGE_INSET,
         }
     }
 
@@ -660,22 +670,24 @@ impl UiContext {
     }
 
     pub(crate) fn playback_panel_insets(&self) -> Inset {
-        if self.is_phone() {
-            return Inset::ZERO;
-        }
         let w = self.viewport.width.0;
         let h = self.viewport.height.0;
-        if self.is_tablet() && !self.expanded() {
-            let video = (w * 9. / 16.).clamp(h * (1. - self.sheet_max_height_ratio()), h * 0.52);
-            Inset::new(0., 0., h - video, 0.)
-        } else {
-            let preferred = self
-                .sidebars
-                .fullscreen
-                .map(f32::from)
-                .unwrap_or_else(|| self.sheet_drawer_width());
-            let width = (preferred + self.overscan_padding().right).min(w * 0.48);
-            Inset::new(0., width, 0., 0.)
+        match self.experience {
+            Experience::Phone => Inset::ZERO,
+            Experience::Tablet if !self.expanded() => {
+                let video =
+                    (w * 9. / 16.).clamp(h * (1. - self.sheet_max_height_ratio()), h * 0.52);
+                Inset::new(0., 0., h - video, 0.)
+            }
+            Experience::Tablet | Experience::Tv => {
+                let preferred = self
+                    .sidebars
+                    .fullscreen
+                    .map(f32::from)
+                    .unwrap_or_else(|| self.sheet_drawer_width());
+                let width = (preferred + self.overscan_padding().right).min(w * 0.48);
+                Inset::new(0., width, 0., 0.)
+            }
         }
     }
 

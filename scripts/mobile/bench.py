@@ -4,6 +4,7 @@ import argparse
 import csv
 import datetime as dt
 import hashlib
+import http.server
 import io
 import json
 import math
@@ -16,7 +17,10 @@ import signal
 import statistics
 import subprocess
 import sys
+import tempfile
+import threading
 import time
+import urllib.parse
 import uuid
 
 PACKAGE = "io.github.giligili"
@@ -24,6 +28,17 @@ ACTIVITY = PACKAGE + "/com.longbridge.nsh.MainActivity"
 ROOT = Path(__file__).resolve().parents[2]
 AVDS = {"GiliGiliTablet", "GiliGiliPhone", "GiliGiliTV"}
 MAX_OUTPUT = 4 * 1024 * 1024
+PERF_SCENES = ("package", "startup", "idle", "1080p", "4k", "opening")
+SANCTIONED_HOSTS = frozenset({
+    "bilibili.com", "www.bilibili.com", "m.bilibili.com", "t.bilibili.com",
+    "space.bilibili.com", "live.bilibili.com", "b23.tv",
+    "bili22.cn", "bili23.cn", "bili33.cn", "bili2233.cn",
+})
+PROFILE_RE = re.compile(r"^(?!\.)(?!.*\.\.)[A-Za-z0-9._-]{1,64}$")
+VIDEO_SIZES = {"1080p": "1920x1080", "4k": "3840x2160", "opening": "1920x1080"}
+DEFAULT_PERF_RUNS = {"package": 1, "startup": 5, "idle": 3, "1080p": 3, "4k": 3, "opening": 5}
+DEFAULT_WARMUP_S = {"idle": 10.0, "1080p": 5.0, "4k": 5.0}
+DEFAULT_SAMPLE_S = {"idle": 20.0, "1080p": 15.0, "4k": 15.0}
 
 
 class BenchError(Exception):
@@ -393,9 +408,35 @@ class Logs:
         return records
 
 
+def valid_reverse_port(spec):
+    match = re.fullmatch(r"tcp:([0-9]{4,5})", spec)
+    return bool(match and 1024 <= int(match[1]) <= 65535)
+
+
+def sanctioned_playback_url(url):
+    if not isinstance(url, str) or not 1 <= len(url) <= 2048:
+        return False
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+(?:/[A-Za-z0-9._~/%-]*)?", url):
+        return False
+    parsed = urllib.parse.urlsplit(url)
+    return (
+        parsed.scheme == "https"
+        and parsed.hostname in SANCTIONED_HOSTS
+        and parsed.username is None
+        and parsed.password is None
+        and parsed.port is None
+    )
+
+
 def command_allowed(args):
     if args in [["get-state"], ["emu", "avd", "name"]]:
         return True
+    if len(args) == 3 and args[0] == "reverse":
+        if valid_reverse_port(args[1]) and valid_reverse_port(args[2]):
+            return True
+        if args[1] == "--remove" and valid_reverse_port(args[2]):
+            return True
+        return False
     if args[:1] == ["logcat"]:
         return any(re.fullmatch(pattern, " ".join(args)) for pattern in (
             r"logcat -d -b main -v epoch --pid \d+ -t 500 GiliGiliMedia:I nsh:I \*:S",
@@ -404,6 +445,12 @@ def command_allowed(args):
     if args[:1] != ["shell"]:
         return False
     shell = args[1:]
+    if (
+        len(shell) == 9
+        and shell[:8] == ["am", "start", "-W", "-n", ACTIVITY, "-a", "android.intent.action.VIEW", "-d"]
+        and sanctioned_playback_url(shell[8])
+    ):
+        return True
     fixed = [["getprop", "ro.product.model"], ["getprop", "ro.build.version.sdk"],
              ["getconf", "CLK_TCK"], ["getconf", "_NPROCESSORS_ONLN"], ["pidof", PACKAGE], ["cat", "/proc/uptime"],
              ["dumpsys", "gfxinfo", PACKAGE, "framestats"], ["dumpsys", "meminfo", PACKAGE],
@@ -524,6 +571,26 @@ class Device:
         if recreate:
             args += ["-f", "0x10008000"]
         return parse_start(self.run(*args, required=True))
+
+    def start_url(self, url):
+        if not sanctioned_playback_url(url):
+            raise BenchError("invalid_playback_url")
+        self.verify()
+        return parse_start(
+            self.run("shell", "am", "start", "-W", "-n", ACTIVITY,
+                     "-a", "android.intent.action.VIEW", "-d", url, required=True)
+        )
+
+    def reverse(self, port):
+        if not isinstance(port, int) or not 1024 <= port <= 65535:
+            raise BenchError("invalid_reverse_port")
+        self.verify()
+        self.run("reverse", f"tcp:{port}", f"tcp:{port}", required=True)
+
+    def unreverse(self, port):
+        if not isinstance(port, int) or not 1024 <= port <= 65535:
+            return
+        self.run("reverse", "--remove", f"tcp:{port}")
 
     def stop(self):
         self.verify()
@@ -777,6 +844,485 @@ def private_report(report, journal=None):
         journal.path.unlink()
 
 
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        while chunk := handle.read(65536):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def ensure_test_video(directory, size):
+    if size not in {"1920x1080", "3840x2160"}:
+        raise BenchError("invalid_video_size")
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    video = directory / f"{size}.mp4"
+    if not video.is_file() or video.stat().st_size == 0:
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise BenchError("ffmpeg_unavailable")
+        with tempfile.TemporaryDirectory(dir=directory) as temp_dir:
+            clip = Path(temp_dir) / "clip.mp4"
+            output = Path(temp_dir) / "video.mp4"
+            first = subprocess.run(
+                [ffmpeg, "-nostdin", "-loglevel", "error",
+                 "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=30",
+                 "-t", "2", "-c:v", "libx264", "-preset", "veryfast",
+                 "-threads", "4", "-g", "60", str(clip)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+            )
+            if first.returncode != 0:
+                raise BenchError("ffmpeg_encode_failed")
+            second = subprocess.run(
+                [ffmpeg, "-nostdin", "-loglevel", "error",
+                 "-stream_loop", "14", "-i", str(clip),
+                 "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                 "-t", "30", "-c:v", "copy", "-c:a", "aac",
+                 "-movflags", "+faststart", str(output)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+            )
+            if second.returncode != 0:
+                raise BenchError("ffmpeg_mux_failed")
+            os.replace(output, video)
+    return video, sha256_file(video)
+
+
+class LocalVideoServer:
+    def __init__(self, video_path):
+        self.video_path = Path(video_path)
+        self.server = None
+        self.thread = None
+        self.port = None
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.port}/video.mp4"
+
+    def __enter__(self):
+        video_path = self.video_path
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, _format, *_args):
+                return
+
+            def _serve(self, send_body):
+                if self.path != "/video.mp4":
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    return
+                size = video_path.stat().st_size
+                range_header = self.headers.get("Range")
+                start = 0
+                end = size - 1
+                partial = False
+                if range_header and range_header.lower().startswith("bytes="):
+                    spec = range_header[6:].split(",", 1)[0].strip()
+                    low, _, high = spec.partition("-")
+                    if low.isdecimal():
+                        start = int(low)
+                        if high.isdecimal():
+                            end = min(size - 1, int(high))
+                        partial = True
+                if start >= size or start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    return
+                length = end - start + 1
+                self.send_response(206 if partial else 200)
+                if partial:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(length))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                if not send_body:
+                    return
+                with video_path.open("rb") as handle:
+                    handle.seek(start)
+                    remaining = length
+                    while remaining > 0:
+                        chunk = handle.read(min(65536, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+
+            def do_GET(self):
+                self._serve(True)
+
+            def do_HEAD(self):
+                self._serve(False)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, _exc_type, _exc, _tb):
+        if self.server is not None:
+            self.server.shutdown()
+            self.server.server_close()
+            self.server = None
+        if self.thread is not None:
+            self.thread.join(timeout=2)
+            self.thread = None
+
+
+def decimal_mb(byte_count):
+    return float(byte_count) / 1_000_000.0
+
+
+def kib_to_decimal_mb(kib):
+    return float(kib) * 1024.0 / 1_000_000.0
+
+
+def workspace_version(root=ROOT):
+    cargo = Path(root) / "Cargo.toml"
+    if not cargo.is_file():
+        return "unknown"
+    in_pkg = False
+    for line in cargo.read_text(encoding="utf-8", errors="replace").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_pkg = stripped == "[workspace.package]"
+            continue
+        if in_pkg:
+            match = re.match(r'version\s*=\s*"([^"]+)"', stripped)
+            if match:
+                return match[1]
+    return "unknown"
+
+
+def git_commit(root=ROOT):
+    head = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"],
+        capture_output=True, text=True,
+    )
+    if head.returncode != 0 or not head.stdout.strip():
+        return "unknown"
+    commit = head.stdout.strip()
+    status = subprocess.run(
+        ["git", "-C", str(root), "status", "--porcelain"],
+        capture_output=True, text=True,
+    )
+    if status.returncode == 0 and status.stdout.strip():
+        commit += "-dirty"
+    return commit
+
+
+def perf_timestamp():
+    return dt.datetime.now().strftime("%Y-%m-%d-%H%M%S")
+
+
+def default_android_profile(label, ace3, engine):
+    if ace3 or label == "PJE110":
+        target = "ace3"
+    else:
+        mapping = {
+            "GiliGiliPhone": "avd-phone",
+            "GiliGiliTablet": "avd-tablet",
+            "GiliGiliTV": "avd-tv",
+        }
+        target = mapping.get(label, re.sub(r"[^a-z0-9]+", "-", str(label).lower()).strip("-") or "device")
+    return f"android-{target}-{engine}"
+
+
+def resolve_apk(apk_arg, root=ROOT):
+    if apk_arg:
+        path = Path(apk_arg)
+        if not path.is_file() or path.stat().st_size <= 0:
+            raise BenchError("apk_not_found")
+        return path
+    for name in (
+        "GiliGili-release-arm64-v8a.apk",
+        "GiliGili-release-universal.apk",
+        "GiliGili-debug-arm64-v8a.apk",
+        "GiliGili-debug-x86_64.apk",
+    ):
+        candidate = Path(root) / "dist" / name
+        if candidate.is_file() and candidate.stat().st_size > 0:
+            return candidate
+    return None
+
+
+def check_thermal_gate(device, max_thermal, wait_seconds=60.0, poll_interval=2.0):
+    deadline = time.monotonic() + max(0.0, wait_seconds)
+    while True:
+        thermal = parse_thermal(device.run("shell", "dumpsys", "thermalservice"))
+        status = thermal["status"]
+        if status is None or status <= max_thermal:
+            return status
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise BenchError("thermal_gate_exceeded")
+        time.sleep(min(poll_interval, remaining))
+
+
+def aggregate_perf_samples(samples):
+    rows = [row for row in samples if not row.get("baseline")]
+    stable = [row for row in rows if not row.get("state_changed")] or rows
+    proc_cpu = [
+        row["cpu"]["single_core_percent"]
+        for row in stable
+        if row["cpu"]["source"] == "proc" and row["cpu"]["single_core_percent"] is not None
+    ]
+    cpu_values = proc_cpu or [
+        row["cpu"]["single_core_percent"]
+        for row in stable
+        if row["cpu"]["single_core_percent"] is not None
+    ]
+    mem_values = [
+        kib_to_decimal_mb(row["memory"]["pss_kib"])
+        for row in rows
+        if row["memory"]["pss_kib"] is not None
+    ]
+    if not cpu_values or not mem_values:
+        raise BenchError("insufficient_samples")
+    return {
+        "CPU %": round(float(statistics.median(cpu_values)), 4),
+        "Memory MB": round(float(statistics.median(mem_values)), 4),
+    }
+
+
+def perf_package_round(apk_path):
+    size = Path(apk_path).stat().st_size
+    if size <= 0:
+        raise BenchError("apk_not_found")
+    return {"values": {"Installer MB": round(decimal_mb(size), 6)}}
+
+
+def perf_startup_round(device, settle):
+    rows = []
+    run_args = argparse.Namespace(kind="cold", warm_mode="recreate", runs=1, settle=settle)
+    startup(device, run_args, rows)
+    if not rows or not rows[0]["valid_for_requested_kind"]:
+        raise BenchError("startup_measurement_failed")
+    row = rows[0]
+    home = row.get("home")
+    ms = home["submitted_ms"] if home and home.get("submitted_ms") is not None else row.get("total_ms")
+    if ms is None or not math.isfinite(float(ms)):
+        raise BenchError("startup_measurement_failed")
+    return {"values": {"Window ms": float(ms)}}
+
+
+def perf_idle_round(device, warmup, sample_seconds, interval):
+    device.stop()
+    if device.pid() is not None:
+        raise BenchError("force_stop_did_not_stop_app")
+    device.start()
+    if warmup > 0:
+        time.sleep(warmup)
+    samples = []
+    collect(Sampler(device, "passive"), sample_seconds, interval, samples)
+    return {"values": aggregate_perf_samples(samples)}
+
+
+def wait_for_playback(device, logs, timeout, poll_interval=0.5, want_first_frame=False):
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        pid = device.pid()
+        if pid is not None:
+            events = logs.consume(device.logs(pid))
+            if want_first_frame:
+                for event in events:
+                    if event["kind"] == "first_frame" and event.get("latency_ms") is not None:
+                        return float(event["latency_ms"])
+                    if event["kind"] == "release" and event.get("first_frame_ms") is not None:
+                        return float(event["first_frame_ms"])
+            else:
+                if logs.state.get("playing") is True and logs.state.get("phase") == "ready":
+                    return True
+                if any(event["kind"] == "first_frame" for event in events) and logs.state.get("playing") is not False:
+                    return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise BenchError("playback_timeout")
+        time.sleep(min(poll_interval, remaining))
+
+
+def perf_playback_round(device, video_url, warmup, sample_seconds, interval, wait_timeout, playback_url=None):
+    logs = Logs()
+    if playback_url:
+        device.start_url(playback_url)
+    else:
+        pid = device.pid()
+        if pid is None:
+            device.start()
+            pid = device.pid()
+        if pid is not None:
+            logs.consume(device.logs(pid), baseline=True)
+        print(f"Waiting for playback ({video_url})...", file=sys.stderr, flush=True)
+    wait_for_playback(device, logs, wait_timeout, want_first_frame=False)
+    if warmup > 0:
+        time.sleep(warmup)
+    samples = []
+    collect(Sampler(device, "passive"), sample_seconds, interval, samples)
+    return {"values": aggregate_perf_samples(samples)}
+
+
+def perf_opening_round(device, video_url, wait_timeout, playback_url=None):
+    logs = Logs()
+    if playback_url:
+        device.stop()
+        if device.pid() is not None:
+            raise BenchError("force_stop_did_not_stop_app")
+        device.start_url(playback_url)
+    else:
+        pid = device.pid()
+        if pid is None:
+            device.start()
+            pid = device.pid()
+        if pid is not None:
+            logs.consume(device.logs(pid), baseline=True)
+        print(f"Trigger playback for opening measurement ({video_url})...", file=sys.stderr, flush=True)
+    latency_ms = wait_for_playback(device, logs, wait_timeout, want_first_frame=True)
+    return {"values": {"Media to frame ms": float(latency_ms)}}
+
+
+def write_perf_report(report, out_path):
+    payload = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    if str(out_path) == "-":
+        sys.stdout.write(payload)
+        sys.stdout.flush()
+        return None
+    target = Path(out_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(dir=target.parent, prefix=".perf-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        os.replace(temp_name, target)
+    except Exception:
+        if os.path.exists(temp_name):
+            os.unlink(temp_name)
+        raise
+    return target
+
+
+def parse_perf_scenes(only_arg):
+    if not only_arg:
+        return list(PERF_SCENES)
+    scenes = []
+    for item in str(only_arg).split(","):
+        name = item.strip()
+        if name not in PERF_SCENES:
+            raise BenchError("invalid_perf_scene")
+        if name not in scenes:
+            scenes.append(name)
+    if not scenes:
+        raise BenchError("invalid_perf_scene")
+    return scenes
+
+
+def run_perf(device, args, *, video_builder=ensure_test_video, video_server_factory=LocalVideoServer, root=ROOT):
+    label = device.verify()
+    sdk_raw = device.run("shell", "getprop", "ro.build.version.sdk").strip()
+    cores_raw = device.run("shell", "getconf", "_NPROCESSORS_ONLN").strip()
+    pkg_text = device.run("shell", "dumpsys", "package", PACKAGE)
+    ver_match = re.search(r"\bversionName=(\d+(?:\.\d+){1,3}(?:-dev)?)\s", pkg_text)
+    version = ver_match[1] if ver_match else workspace_version(root)
+    sf = device.run("shell", "dumpsys", "SurfaceFlinger", "--latency")
+    refresh = parse_refresh(sf)
+    if refresh["hz"] is None:
+        refresh = parse_refresh(sf, device.run("shell", "dumpsys", "display"))
+    refresh_hz = round(refresh["hz"], 1) if refresh["hz"] is not None else None
+    profile = args.profile or default_android_profile(label, args.ace3, args.engine)
+    commit = git_commit(root)
+    timestamp = perf_timestamp()
+    base_conditions = {
+        "target": label,
+        "sdk": int(sdk_raw) if sdk_raw.isdecimal() else None,
+        "cpu_count": int(cores_raw) if cores_raw.isdecimal() else None,
+        "engine": args.engine,
+        "refresh_hz": refresh_hz,
+        "memory_metric": "pss_mb",
+        "thermal_gate": args.max_thermal,
+    }
+    scenes = parse_perf_scenes(args.only)
+    if args.only is None and resolve_apk(args.apk, root) is None:
+        scenes = [scene for scene in scenes if scene != "package"]
+    perf_dir = Path(root) / "outputs" / "perf"
+    report = {}
+    for scene in scenes:
+        conditions = dict(base_conditions)
+        rounds = []
+        if scene == "package":
+            apk = resolve_apk(args.apk, root)
+            if apk is None:
+                raise BenchError("apk_not_found")
+            rounds.append(perf_package_round(apk))
+        else:
+            count = args.runs if args.runs is not None else DEFAULT_PERF_RUNS[scene]
+            if scene in VIDEO_SIZES:
+                size = VIDEO_SIZES[scene]
+                video_path, video_sha = video_builder(perf_dir, size)
+                conditions["video"] = f"{size} 30fps AVC"
+                conditions["sha256"] = video_sha
+                if scene in DEFAULT_WARMUP_S:
+                    warmup = args.warmup if args.warmup is not None else DEFAULT_WARMUP_S[scene]
+                    sample_s = args.sample_seconds if args.sample_seconds is not None else DEFAULT_SAMPLE_S[scene]
+                    conditions["warmup_s"] = warmup
+                    conditions["sample_s"] = sample_s
+                else:
+                    warmup = sample_s = None
+                with video_server_factory(video_path) as server:
+                    device.reverse(server.port)
+                    try:
+                        for index in range(count):
+                            if index > 0 and args.cooldown > 0:
+                                time.sleep(args.cooldown)
+                            check_thermal_gate(device, args.max_thermal, args.thermal_wait)
+                            if scene == "opening":
+                                rounds.append(
+                                    perf_opening_round(device, server.url, args.wait_playback, args.playback_url)
+                                )
+                            else:
+                                rounds.append(
+                                    perf_playback_round(
+                                        device, server.url, warmup, sample_s,
+                                        args.interval, args.wait_playback, args.playback_url,
+                                    )
+                                )
+                    finally:
+                        device.unreverse(server.port)
+            elif scene == "startup":
+                for index in range(count):
+                    if index > 0 and args.cooldown > 0:
+                        time.sleep(args.cooldown)
+                    check_thermal_gate(device, args.max_thermal, args.thermal_wait)
+                    rounds.append(perf_startup_round(device, args.settle))
+            elif scene == "idle":
+                warmup = args.warmup if args.warmup is not None else DEFAULT_WARMUP_S["idle"]
+                sample_s = args.sample_seconds if args.sample_seconds is not None else DEFAULT_SAMPLE_S["idle"]
+                conditions["warmup_s"] = warmup
+                conditions["sample_s"] = sample_s
+                for index in range(count):
+                    if index > 0 and args.cooldown > 0:
+                        time.sleep(args.cooldown)
+                    check_thermal_gate(device, args.max_thermal, args.thermal_wait)
+                    rounds.append(perf_idle_round(device, warmup, sample_s, args.interval))
+        report[scene] = {
+            "version": version,
+            "commit": commit,
+            "time": timestamp,
+            "conditions": conditions,
+            "rounds": rounds,
+        }
+    out_path = args.out if args.out is not None else str(perf_dir / "latest" / f"{profile}.json")
+    saved = write_perf_report(report, out_path)
+    return profile, report, saved
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         self.exit(2, "Invalid measurement arguments. Use --help.\n")
@@ -784,24 +1330,62 @@ class Parser(argparse.ArgumentParser):
 
 def parse_args(argv=None):
     parser = Parser(description=__doc__)
-    parser.add_argument("mode", choices=["startup", "sample", "monitor"])
+    parser.add_argument("mode", choices=["startup", "sample", "monitor", "perf"])
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--serial", metavar="GILIGILI_EMULATOR")
     target.add_argument("--ace3", action="store_true")
     parser.add_argument("--adb-port", type=int)
     parser.add_argument("--kind", choices=["cold", "warm"], default="cold")
     parser.add_argument("--warm-mode", choices=["recreate", "resume"], default="recreate")
-    parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--runs", type=int)
     parser.add_argument("--settle", type=float, default=3)
     parser.add_argument("--duration", type=float)
     parser.add_argument("--interval", type=float)
-    parser.add_argument("--profile", choices=["passive", "window", "objects"], default="window",
-                        help="passive skips gfxinfo, window adds HWUI, objects requests remote meminfo with GC")
+    parser.add_argument("--profile")
     parser.add_argument("--scenario", choices=["unspecified", "idle", "playback", "browse"], default="unspecified")
+    parser.add_argument("--only")
+    parser.add_argument("--engine", choices=["exo", "mpv"], default="exo")
+    parser.add_argument("--apk")
+    parser.add_argument("--out")
+    parser.add_argument("--max-thermal", type=int, default=0)
+    parser.add_argument("--cooldown", type=float, default=5.0)
+    parser.add_argument("--warmup", type=float)
+    parser.add_argument("--sample-seconds", type=float)
+    parser.add_argument("--wait-playback", type=float, default=60.0)
+    parser.add_argument("--thermal-wait", type=float, default=60.0)
+    parser.add_argument("--playback-url")
     args = parser.parse_args(argv)
-    args.interval = args.interval if args.interval is not None else (5 if args.mode == "monitor" else 1)
-    args.duration = args.duration if args.duration is not None else (3600 if args.mode == "monitor" else 30)
-    if not (1 <= args.runs <= 1000 and math.isfinite(args.duration) and args.duration > 0
+    if args.mode == "perf":
+        if args.profile is not None and not PROFILE_RE.fullmatch(args.profile):
+            raise BenchError("invalid_profile_name")
+        if args.only is not None:
+            parse_perf_scenes(args.only)
+        if args.playback_url is not None and not sanctioned_playback_url(args.playback_url):
+            raise BenchError("invalid_playback_url")
+        if args.runs is not None and not 1 <= args.runs <= 1000:
+            raise BenchError("invalid_measurement_range")
+        if not 0 <= args.max_thermal <= 6:
+            raise BenchError("invalid_thermal_gate")
+        args.interval = args.interval if args.interval is not None else 1.0
+        args.duration = args.duration if args.duration is not None else 30.0
+        for value in (args.cooldown, args.wait_playback, args.thermal_wait):
+            if not (math.isfinite(value) and value >= 0):
+                raise BenchError("invalid_measurement_range")
+        if args.warmup is not None and not (math.isfinite(args.warmup) and args.warmup >= 0):
+            raise BenchError("invalid_measurement_range")
+        if args.sample_seconds is not None and not (math.isfinite(args.sample_seconds) and args.sample_seconds > 0):
+            raise BenchError("invalid_measurement_range")
+    else:
+        if args.profile is None:
+            args.profile = "window"
+        elif args.profile not in {"passive", "window", "objects"}:
+            parser.error("invalid profile")
+        args.runs = args.runs if args.runs is not None else 5
+        args.interval = args.interval if args.interval is not None else (5 if args.mode == "monitor" else 1)
+        args.duration = args.duration if args.duration is not None else (3600 if args.mode == "monitor" else 30)
+        if not 1 <= args.runs <= 1000:
+            raise BenchError("invalid_measurement_range")
+    if not (math.isfinite(args.duration) and args.duration > 0
             and math.isfinite(args.interval) and args.interval > 0 and math.isfinite(args.settle) and args.settle >= 0):
         raise BenchError("invalid_measurement_range")
     return args
@@ -815,6 +1399,11 @@ def main(argv=None):
     try:
         args = parse_args(argv)
         device = Device(args.serial, args.ace3, args.adb_port)
+        if args.mode == "perf":
+            profile, _perf_report, saved = run_perf(device, args)
+            if saved is not None:
+                print(f"Saved perf report for {profile} to {saved}.")
+            return 0
         label = device.verify()
         identifier = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
         sdk = device.run("shell", "getprop", "ro.build.version.sdk").strip()

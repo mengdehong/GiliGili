@@ -39,6 +39,137 @@ impl CardDensity {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardList {
+    Browse,
+    Search,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CardWidths {
+    browse: Option<u16>,
+    search: Option<u16>,
+}
+
+impl CardWidths {
+    pub fn get(self, list: CardList) -> Option<u16> {
+        match list {
+            CardList::Browse => self.browse,
+            CardList::Search => self.search,
+        }
+    }
+
+    pub fn set(&mut self, list: CardList, value: &str) -> Result<(), &'static str> {
+        let value = value.trim();
+        let width = if value.is_empty() {
+            None
+        } else {
+            let parsed = value
+                .parse::<u16>()
+                .ok()
+                .filter(|w| CardDensity::WIDTH_RANGE.contains(w));
+            Some(parsed.ok_or("请输入 160 到 520 之间的整数。")?)
+        };
+        match list {
+            CardList::Browse => self.browse = width,
+            CardList::Search => self.search = width,
+        }
+        Ok(())
+    }
+
+    pub fn custom(self) -> bool {
+        self.browse.is_some() || self.search.is_some()
+    }
+
+    pub fn normalize(&mut self) {
+        self.browse = self.browse.filter(|w| CardDensity::WIDTH_RANGE.contains(w));
+        self.search = self.search.filter(|w| CardDensity::WIDTH_RANGE.contains(w));
+    }
+
+    pub fn resolve(self, density: CardDensity, list: CardList) -> u16 {
+        self.get(list).unwrap_or_else(|| {
+            let (browse, search) = density.widths();
+            match list {
+                CardList::Browse => browse,
+                CardList::Search => search,
+            }
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GridWidth {
+    adaptive: bool,
+    fill: bool,
+    custom: std::num::NonZeroU16,
+}
+
+impl Default for GridWidth {
+    fn default() -> Self {
+        Self {
+            adaptive: true,
+            fill: false,
+            custom: std::num::NonZeroU16::new(1100).unwrap_or(std::num::NonZeroU16::MIN),
+        }
+    }
+}
+
+impl GridWidth {
+    pub fn resolve(self, kind: GridKind, maximum: f32) -> Option<f32> {
+        if kind != GridKind::Shared && self.adaptive {
+            None
+        } else if self.fill {
+            Some(maximum)
+        } else {
+            Some(f32::from(self.custom.get()))
+        }
+    }
+
+    pub fn resized(mut self, kind: GridKind, value: Option<(f32, bool)>) -> Self {
+        match value {
+            Some((width, fill)) => {
+                self.adaptive = false;
+                self.fill = fill;
+                if !fill && let Some(width) = std::num::NonZeroU16::new(width.round() as u16) {
+                    self.custom = width;
+                }
+            }
+            None if kind == GridKind::Shared => {
+                self.fill = !self.fill;
+                self.adaptive = false;
+            }
+            None => self.adaptive = !self.adaptive,
+        }
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GridWidths {
+    pub shared: GridWidth,
+    pub posters: GridWidth,
+}
+
+impl GridWidths {
+    pub fn get(self, kind: GridKind) -> GridWidth {
+        if kind == GridKind::Posters {
+            self.posters
+        } else {
+            self.shared
+        }
+    }
+
+    pub fn set(&mut self, kind: GridKind, width: GridWidth) {
+        if kind == GridKind::Posters {
+            self.posters = width;
+        } else {
+            self.shared = width;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GridKind {
     Home,
     Live,
@@ -86,7 +217,7 @@ impl DynamicsGrid {
 
 #[cfg(test)]
 mod tests {
-    use super::{CardDensity, DynamicsGrid};
+    use super::{CardDensity, CardList, CardWidths, DynamicsGrid, GridKind, GridWidths};
 
     #[test]
     fn reading_columns_follow_the_scaled_desktop_breakpoint() {
@@ -108,5 +239,34 @@ mod tests {
             [(186, 208), (232, 260), (278, 312)]
         );
         assert_eq!(CardDensity::default(), CardDensity::Standard);
+    }
+
+    #[test]
+    fn card_widths_and_grid_widths_preserve_independent_overrides() -> Result<(), serde_json::Error> {
+        let mut cards: CardWidths =
+            serde_json::from_value(serde_json::json!({ "browse": 159, "search": 480 }))?;
+        cards.normalize();
+        assert_eq!(cards.resolve(CardDensity::Compact, CardList::Browse), 186);
+        assert_eq!(cards.resolve(CardDensity::Compact, CardList::Search), 480);
+        assert!(cards.set(CardList::Browse, "521").is_err());
+        assert!(cards.set(CardList::Browse, "240").is_ok());
+        assert_eq!(cards.resolve(CardDensity::Spacious, CardList::Browse), 240);
+
+        let mut grids = GridWidths::default();
+        assert_eq!(grids.get(GridKind::Home).resolve(GridKind::Home, 1400.), None);
+        grids.set(
+            GridKind::Home,
+            grids.get(GridKind::Home).resized(GridKind::Home, Some((960., false))),
+        );
+        grids.set(
+            GridKind::Posters,
+            grids
+                .get(GridKind::Posters)
+                .resized(GridKind::Posters, Some((720., false))),
+        );
+        let restored: GridWidths = serde_json::from_value(serde_json::to_value(grids)?)?;
+        assert_eq!(restored.get(GridKind::Home).resolve(GridKind::Home, 1400.), Some(960.));
+        assert_eq!(restored.get(GridKind::Posters).resolve(GridKind::Posters, 1400.), Some(720.));
+        Ok(())
     }
 }

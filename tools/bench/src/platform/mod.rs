@@ -12,6 +12,14 @@ pub struct Environment {
     pub gpus: Vec<Gpu>,
     pub memory_bytes: Option<u64>,
     pub primary_display: Option<Display>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtualized: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_metric: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -30,13 +38,15 @@ pub struct Display {
     pub refresh_hz: Option<f64>,
 }
 
+pub mod linux;
+
 #[cfg(target_os = "macos")]
 pub mod macos;
 
-#[cfg(target_os = "macos")]
+pub mod windows;
+
 pub mod contracts;
 
-#[cfg(target_os = "macos")]
 pub use contracts::*;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

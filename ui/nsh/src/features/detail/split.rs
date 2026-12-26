@@ -88,7 +88,7 @@ impl Details {
                     let current = layout.top;
                     layout = saved
                         .replace(None)
-                        .or_else(|| self.shell.sidebars.playback.get().restore(&tabs))
+                        .or_else(|| self.shell.sidebars.split_sidebar(self.shell).restore(&tabs))
                         .unwrap_or_else(|| SplitSidebar::new(current));
                     if current == Tab::Comments || matches!(self.focus.get(), Focus::Row(_)) {
                         layout.select(false, current);
@@ -101,6 +101,14 @@ impl Details {
         });
         let lower = self.lower_pane();
         lower.observe_episode();
+        effect(move || {
+            if !self.dual()
+                && self.discussion.in_replies()
+                && self.tab.get_untracked() != Tab::Comments
+            {
+                self.discussion.close_replies();
+            }
+        });
     }
 
     fn apply_layout(self, layout: SplitSidebar) {
@@ -151,10 +159,9 @@ impl Details {
             change(&mut layout, &tabs);
             if let Some(layout) = layout.reconcile(&tabs) {
                 self.apply_layout(layout);
-                let memory = self.shell.sidebars.playback;
-                let mut next = memory.get();
+                let mut next = self.shell.sidebars.split_sidebar(self.shell);
                 next.save(&tabs, layout);
-                memory.replace(next);
+                self.shell.sidebars.commit_split_sidebar(self.shell, next);
             }
         })
     }
@@ -457,7 +464,10 @@ impl Details {
                         .test_id("detail-overview-parts")
                         .role(AccessibilityRole::Button)
                         .label("全部选集")
-                        .on_press(move || self.switch(tab))
+                        .on_press(move || {
+                            self.shell.note_touch_input();
+                            self.switch(tab);
+                        })
                         .child(label(
                             format!("{} · {current}", tab.label()),
                             14.,

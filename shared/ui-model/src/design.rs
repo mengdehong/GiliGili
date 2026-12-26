@@ -19,6 +19,9 @@ pub const SELECTION: u32 = 0x243b4d;
 
 pub const TITLE_WEIGHT: u16 = 500;
 pub const RAIL_WIDTH: f32 = 56.;
+pub const RAIL_EXPANDED_MIN: u16 = 104;
+pub const RAIL_EXPANDED_DEFAULT: u16 = 110;
+pub const RAIL_EXPANDED_MAX: u16 = 144;
 pub const RAIL_BUTTON: f32 = 40.;
 pub const RAIL_ICON: f32 = 20.;
 pub const RAIL_SEPARATOR: f32 = 10.;

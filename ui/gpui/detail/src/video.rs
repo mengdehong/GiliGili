@@ -119,6 +119,7 @@ pub(super) struct VideoTools {
     panel_focus: OnceCell<FocusHandle>,
     panel_close: OnceCell<FocusHandle>,
     action_buttons: OnceCell<ActionButtons>,
+    sidebar_buttons: OnceCell<ActionButtons>,
     fullscreen_buttons: OnceCell<ActionButtons>,
     action_layout: Rc<Cell<Option<PanelLayout>>>,
     folder_create_request: Option<Task<()>>,
@@ -165,7 +166,17 @@ impl VideoTools {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ActionSite {
     Video,
+    Sidebar,
     Fullscreen,
+}
+
+impl ActionSite {
+    pub(super) fn palette(self, page: ui::Palette) -> ui::Palette {
+        match self {
+            Self::Video => page,
+            Self::Sidebar | Self::Fullscreen => page.player(),
+        }
+    }
 }
 
 struct ActionButtons {
@@ -182,6 +193,7 @@ impl DetailView {
     fn action_buttons(&self, site: ActionSite, cx: &App) -> &ActionButtons {
         let buttons = match site {
             ActionSite::Video => &self.tools.action_buttons,
+            ActionSite::Sidebar => &self.tools.sidebar_buttons,
             ActionSite::Fullscreen => &self.tools.fullscreen_buttons,
         };
         buttons.get_or_init(|| ActionButtons {
@@ -198,6 +210,8 @@ impl DetailView {
     pub(super) fn shortcut_panel_origin(&self, window: &Window) -> PanelOrigin {
         let site = if self.is_player_fullscreen(window) {
             ActionSite::Fullscreen
+        } else if self.is_theater(window) {
+            ActionSite::Sidebar
         } else {
             ActionSite::Video
         };
@@ -234,13 +248,17 @@ impl DetailView {
         self.video().is_some()
     }
 
+    pub(super) fn video_details_open_at(&self, site: ActionSite) -> bool {
+        matches!(self.video_panel_at(site), Some(Panel::Details))
+    }
+
     pub(super) fn toggle_video_details(
         &mut self,
         origin: PanelOrigin,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if matches!(self.video_panel_at(ActionSite::Video), Some(Panel::Details)) {
+        if matches!(self.video_panel_at(origin.site), Some(Panel::Details)) {
             self.dismiss_video_panel(window, cx);
             false
         } else {
@@ -358,28 +376,32 @@ impl DetailView {
                     .children(self.dislike_button(cx))
                     .children(self.download_button(cx))
                     .child(self.video_share_button(video, cx))
-                    .child(self.video_more_button(cx))
+                    .child(self.video_more_button(ActionSite::Video, cx))
                     .child(details),
             );
         let buttons = footer_action_row(layout.inline)
             .children(leading.map(|lead| lead.when(layout.inline, |lead| lead.flex_1())))
             .child(tools);
-        Some(self.video_panel_region(buttons, self.video_metadata(video), cx))
+        Some(self.video_panel_region(buttons, self.video_metadata(video, self.palette, false), cx))
     }
 
     pub(super) fn video_feedback(&self) -> Option<Div> {
+        self.video_feedback_for(self.palette)
+    }
+
+    pub(super) fn video_feedback_for(&self, palette: ui::Palette) -> Option<Div> {
         let notices = [self.season_feedback(), self.tools.error.as_deref()];
         notices.iter().any(Option::is_some).then(|| {
             div().flex().flex_col().gap_1().children(
                 notices
                     .into_iter()
                     .flatten()
-                    .map(|notice| self.video_caption(notice).text_color(rgb(self.palette.danger.ink))),
+                    .map(|notice| self.video_caption_for(notice, palette).text_color(rgb(palette.danger.ink))),
             )
         })
     }
 
-    fn video_metadata(&self, video: &VideoDetail) -> Option<Div> {
+    fn video_metadata(&self, video: &VideoDetail, palette: ui::Palette, compact: bool) -> Option<Div> {
         let text = match self.mode.season() {
             Some(_) => self.season_caption(),
             None => {
@@ -403,7 +425,7 @@ impl DetailView {
             }
         };
         let warning = video.warning.as_ref().map(|message| {
-            let warning = self.palette.warning;
+            let warning = palette.warning;
             div()
                 .min_w_0()
                 .max_w_full()
@@ -413,7 +435,7 @@ impl DetailView {
                 .text_xs()
                 .line_height(gpui_kit::relative(1.4))
                 .text_color(rgb(warning.ink))
-                .bg(rgb(warning.tint).opacity(self.palette.interface_alpha()))
+                .bg(rgb(warning.tint).opacity(palette.interface_alpha()))
                 .flex()
                 .items_center()
                 .gap_1()
@@ -423,12 +445,21 @@ impl DetailView {
         (text.is_some() || warning.is_some()).then(|| {
             button_row()
                 .gap_y_1()
-                .children(text.map(|text| self.video_caption(&text).min_w_0().max_w_full()))
+                .children(text.map(|text| {
+                    self.video_caption_for(&text, palette)
+                        .when(compact, |caption| caption.text_xs())
+                        .min_w_0()
+                        .max_w_full()
+                }))
                 .children(warning)
         })
     }
 
-    pub(super) fn video_owner_button(&self, role: &'static str, cx: &Context<Self>) -> Option<Button> {
+    pub(super) fn video_owner_button_for(
+        &self,
+        palette: ui::Palette,
+        cx: &Context<Self>,
+    ) -> Option<Button> {
         let video = self.video()?;
         (!video.owner.trim().is_empty()).then(|| {
             let mut author = Button::new("up-owner")
@@ -438,7 +469,7 @@ impl DetailView {
                 .overflow_hidden()
                 .px_0()
                 .h(px(32.))
-                .rounded(px(16.))
+                .rounded(px(6.))
                 .accessibility_label(video.owner.clone())
                 .child(
                     div()
@@ -458,7 +489,7 @@ impl DetailView {
                                     .justify_center()
                                     .rounded_full()
                                     .overflow_hidden()
-                                    .bg(self.palette.subtle_fill())
+                                    .bg(palette.subtle_fill())
                                     .child(if let Some(url) = &video.owner_avatar {
                                         ui::avatar(self.tools.load_secondary_content.then_some(url))
                                             .into_any_element()
@@ -475,17 +506,6 @@ impl DetailView {
                                 .truncate()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(video.owner.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .whitespace_nowrap()
-                                .rounded_full()
-                                .bg(self.palette.subtle_fill())
-                                .px_1p5()
-                                .text_xs()
-                                .text_color(rgb(self.palette.muted))
-                                .child(role),
                         ),
                 );
             if video.owner_id.is_some() {
@@ -497,43 +517,93 @@ impl DetailView {
         })
     }
 
-    fn video_byline(&self, video: &VideoDetail, cx: &Context<Self>) -> Option<Div> {
-        let owner = self.video_owner_button("UP 主", cx);
-        let follow = video.owner_id.filter(|&owner| self.can_follow_owner(owner)).map(|_| {
+    pub(super) fn video_follow_button_for(
+        &self,
+        video: &VideoDetail,
+        palette: ui::Palette,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        video.owner_id.filter(|&owner| self.can_follow_owner(owner)).map(|_| {
             let following = self.owner_following();
             let busy = self.owner_follow_pending();
-            ui::chip(
+            let accent = rgb(palette.accent);
+            let button = ui::chip(
                 "follow-owner",
                 if following { "已关注" } else { "关注" },
-                following,
-                self.palette,
+                !following,
+                palette,
             )
             .flex_none()
-            .when(!following, |button| button.primary())
+            .h(px(24.))
+            .px_2()
+            .rounded(px(5.))
+            .text_xs()
+            .border_1()
+            .when(!following, |button| {
+                button
+                    .bg(accent.opacity(0.14))
+                    .border_color(accent.opacity(0.32))
+                    .text_color(rgb(palette.selection_ink()))
+            })
+            .when(following, |button| {
+                button
+                    .bg(palette.subtle_fill())
+                    .border_color(palette.panel_border().opacity(0.45))
+                    .text_color(rgb(palette.muted))
+            })
             .disabled(busy)
-            .rounded(px(12.))
             .toggled(following)
             .on_click(cx.listener(|view, event, window, cx| {
                 ui_kit::ui::player::input::focus_after_pointer(event, &view.focus, window, cx);
                 view.toggle_owner_follow(window, cx);
-            }))
-        });
-        (owner.is_some() || follow.is_some()).then(|| {
-            div().flex().min_w_0().items_center().gap_1().children(owner).children(
-                follow.map(|button| self.shortcut_hints.beside(Shortcut::ToggleOwnerFollow, button, cx)),
-            )
+            }));
+            self.shortcut_hints.beside(Shortcut::ToggleOwnerFollow, button, cx)
         })
     }
 
-    fn video_details(&self, video: &VideoDetail, cx: &Context<Self>) -> Div {
+    fn video_byline(&self, video: &VideoDetail, cx: &Context<Self>) -> Option<Div> {
+        let owner = self.video_owner_button_for(self.palette, cx);
+        let follow = self.video_follow_button_for(video, self.palette, cx);
+        (owner.is_some() || follow.is_some()).then(|| {
+            div()
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap_2()
+                .children(owner)
+                .children(follow)
+        })
+    }
+
+    fn video_details(
+        &self,
+        video: &VideoDetail,
+        compact: bool,
+        palette: ui::Palette,
+        cx: &Context<Self>,
+    ) -> Div {
         let mut ids = div()
             .flex()
             .items_center()
             .gap_1()
             .ml_auto()
-            .child(self.copy_video_button("copy-bv", video.bvid.as_str(), video.bvid.as_str(), cx));
+            .child(self.copy_video_button(
+                "copy-bv",
+                video.bvid.as_str(),
+                video.bvid.as_str(),
+                compact,
+                palette,
+                cx,
+            ));
         if let Some(aid) = video.aid() {
-            ids = ids.child(self.copy_video_button("copy-av", "av", &format!("av{aid}"), cx));
+            ids = ids.child(self.copy_video_button(
+                "copy-av",
+                "av",
+                &format!("av{aid}"),
+                compact,
+                palette,
+                cx,
+            ));
         }
         let viewers = self
             .tools
@@ -550,63 +620,86 @@ impl DetailView {
         div()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .min_w_0()
-                    .text_base()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(self.playback_title()),
-            )
-            .children(self.season_metadata(cx))
-            .child(self.description(video.description.trim(), cx))
+            .gap(if compact { px(10.) } else { px(12.) })
+            .when(!compact, |panel| {
+                panel.child(
+                    div()
+                        .min_w_0()
+                        .text_base()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(self.playback_title()),
+                )
+            })
+            .children(self.season_metadata(palette, cx))
+            .child(self.description(video.description.trim(), palette, compact, cx))
             .when(!video.staff.is_empty(), |panel| {
                 panel
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("联合投稿与制作人员"))
-                    .child(button_row().children(video.staff.iter().enumerate().map(
-                        |(index, staff)| {
-                            let label = if staff.role.is_empty() {
-                                staff.name.clone()
-                            } else {
-                                format!("{} · {}", staff.role, staff.name)
-                            };
-                            self.person(("staff", index), &label, staff.mid)
-                        },
-                    )))
+                    .child(
+                        div()
+                            .when(compact, |heading| heading.text_xs().text_color(rgb(palette.muted)))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("联合投稿与制作人员"),
+                    )
+                    .child(button_row().gap(if compact { px(6.) } else { px(8.) }).children(
+                        video.staff.iter().enumerate().map(|(index, staff)| {
+                            self.person(
+                                ("staff", index),
+                                &staff.role,
+                                &staff.name,
+                                staff.mid,
+                                compact,
+                                palette,
+                            )
+                        }),
+                    ))
             })
             .children(match &self.tools.tags {
                 Read::Idle => None,
-                Read::Loading { .. } => Some(self.video_caption("正在读取标签…")),
-                Read::Failed(error) => Some(
-                    button_row().child(self.video_caption(&error.to_string())).child(
-                        self.video_button("retry-tags", "重试标签", false)
-                            .on_click(cx.listener(|view, _, _, cx| view.load_video_tags(cx))),
-                    ),
+                Read::Loading { .. } => Some(
+                    self.video_caption_for("正在读取标签…", palette)
+                        .when(compact, |caption| caption.text_xs()),
                 ),
-                Read::Ready(tags) => Some(self.video_tags(tags, cx)),
+                Read::Failed(error) => Some(
+                    button_row()
+                        .child(
+                            self.video_caption_for(&error.to_string(), palette)
+                                .when(compact, |caption| caption.text_xs()),
+                        )
+                        .child(
+                            self.video_button("retry-tags", "重试标签", false)
+                                .on_click(cx.listener(|view, _, _, cx| view.load_video_tags(cx))),
+                        ),
+                ),
+                Read::Ready(tags) => Some(self.video_tags(tags, compact, palette, cx)),
             })
             .child(
                 button_row()
                     .border_t_1()
-                    .border_color(self.palette.panel_border())
-                    .when(self.is_anime(), |row| {
-                        row.border_color(self.palette.panel_border().opacity(0.6))
-                    })
-                    .pt_2()
-                    .children((!meta.is_empty()).then(|| self.video_caption(&meta)))
+                    .border_color(palette.panel_border().opacity(if compact || self.is_anime() {
+                        0.55
+                    } else {
+                        1.
+                    }))
+                    .pt(if compact { px(6.) } else { px(8.) })
+                    .children((!meta.is_empty()).then(|| {
+                        self.video_caption_for(&meta, palette)
+                            .when(compact, |caption| caption.text_xs())
+                    }))
                     .child(ids),
             )
     }
 
-    fn video_tags(&self, tags: &[Tag], cx: &Context<Self>) -> Div {
-        let palette = self.palette;
+    fn video_tags(&self, tags: &[Tag], compact: bool, palette: ui::Palette, cx: &Context<Self>) -> Div {
         let pills = tags.iter().map(|tag| {
             let name = tag.name.clone();
             ui::soft_pill(("video-tag", tag.id.get() as usize), format!("# {name}"), palette)
+                .when(compact, |pill| pill.h(ui::rem(22.)).px_2())
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(SearchText(name.clone()))))
         });
         if !self.is_anime() || tags.is_empty() {
-            return button_row().children(pills);
+            return button_row()
+                .when(compact, |row| row.gap_1p5())
+                .children(pills);
         }
 
         let view = cx.weak_entity();
@@ -808,15 +901,40 @@ impl DetailView {
     fn person(
         &self,
         id: impl Into<gpui_kit::ElementId>,
-        label: &str,
+        role: &str,
+        name: &str,
         mid: Option<NonZeroU64>,
-    ) -> Button {
-        let person = self.video_button(id, label, false);
+        compact: bool,
+        palette: ui::Palette,
+    ) -> gpui_kit::base::Button {
+        let accent: gpui_kit::Hsla = rgb(palette.accent).into();
+        let chip = gpui_kit::base::Button::new(id)
+            .h(ui::rem(if compact { 24. } else { 26. }))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .rounded(px(5.))
+            .border_1()
+            .border_color(gpui_kit::transparent_black())
+            .bg(palette.subtle_fill())
+            .text_xs()
+            .when(!role.is_empty(), |chip| {
+                chip.child(div().text_color(rgb(palette.muted)).child(role.to_owned()))
+                    .child(div().text_color(rgb(palette.muted).opacity(0.6)).child("·"))
+            })
+            .child(div().text_color(rgb(palette.ink)).child(name.to_owned()));
         match mid {
-            Some(mid) => person.on_click(move |_, window, cx| {
-                window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(mid))), cx);
-            }),
-            None => person.tab_stop(false).cursor_default(),
+            Some(mid) => chip
+                .cursor_pointer()
+                .hover(move |chip| {
+                    chip.bg(accent.opacity(0.1))
+                        .border_color(accent.opacity(0.25))
+                })
+                .on_click(move |_, window, cx| {
+                    window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(mid))), cx);
+                }),
+            None => chip.tab_stop(false).cursor_default(),
         }
     }
 
@@ -825,6 +943,8 @@ impl DetailView {
         id: &'static str,
         label: &str,
         value: &str,
+        compact: bool,
+        palette: ui::Palette,
         cx: &Context<Self>,
     ) -> Button {
         let copied = self
@@ -835,15 +955,11 @@ impl DetailView {
         let value = value.to_owned();
         Button::new(id)
             .ghost()
-            .h(px(26.))
+            .h(px(if compact { 22. } else { 26. }))
             .px_1p5()
             .text_xs()
             .font_family(cx.theme().mono_font_family.clone())
-            .text_color(rgb(if copied {
-                self.palette.accent
-            } else {
-                self.palette.meta
-            }))
+            .text_color(rgb(if copied { palette.accent } else { palette.meta }))
             .tooltip(format!("复制 {value}"))
             .accessibility_label(format!("复制 {value}"))
             .child(if copied {
@@ -973,6 +1089,17 @@ impl DetailView {
         label: &str,
         selected: bool,
     ) -> Button {
+        self.tool_button_for(id, icon, label, selected, self.palette)
+    }
+
+    pub(super) fn tool_button_for(
+        &self,
+        id: impl Into<gpui_kit::ElementId>,
+        icon: &'static str,
+        label: &str,
+        selected: bool,
+        palette: ui::Palette,
+    ) -> Button {
         Button::new(id)
             .ghost()
             .rounded(px(16.))
@@ -983,21 +1110,25 @@ impl DetailView {
             .accessibility_label(label.to_owned())
             .when(selected, |button| {
                 button
-                    .bg(self.palette.selection_fill())
-                    .text_color(rgb(self.palette.selection_ink()))
+                    .bg(palette.selection_fill())
+                    .text_color(rgb(palette.selection_ink()))
             })
     }
 
     fn video_caption(&self, text: &str) -> Div {
-        ui::caption(self.palette)
+        self.video_caption_for(text, self.palette)
+    }
+
+    fn video_caption_for(&self, text: &str, palette: ui::Palette) -> Div {
+        ui::caption(palette)
             .text_sm()
             .font_features(ui::tabular_numbers())
-            .text_color(rgb(self.palette.meta))
+            .text_color(rgb(palette.meta))
             .child(text.to_owned())
     }
 
-    fn panel_box(&self) -> Div {
-        details_drawer(self.palette).gap_3().rounded_lg()
+    fn panel_box(&self, palette: ui::Palette) -> Div {
+        details_drawer(palette).gap_3().rounded_lg()
     }
 }
 

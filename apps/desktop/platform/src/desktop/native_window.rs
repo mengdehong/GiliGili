@@ -366,6 +366,42 @@ fn hwnd(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
 }
 
 #[cfg(windows)]
+pub fn present_in_background(window: &Window, cx: &mut App) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, IsWindow, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
+        ShowWindow, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    };
+
+    let Some(hwnd) = hwnd(window) else {
+        return;
+    };
+    cx.foreground_executor()
+        .spawn(async move {
+            if unsafe { IsWindow(hwnd) } == 0 {
+                return;
+            }
+            unsafe {
+                let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                let next = (ex_style | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize)
+                    & !(WS_EX_APPWINDOW as isize);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+                );
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+        })
+        .detach();
+}
+
+#[cfg(windows)]
 pub fn supports_window_transparency(window: &Window) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GetWindowLongPtrW, WS_EX_NOREDIRECTIONBITMAP,

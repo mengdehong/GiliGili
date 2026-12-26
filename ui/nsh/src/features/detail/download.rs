@@ -257,7 +257,7 @@ impl Panel {
     }
 
     fn key(self, key: &str) {
-        self.detail.shell.keys.set(true);
+        self.detail.shell.note_key_event(key);
         if self.committing.get_untracked() {
             return;
         }

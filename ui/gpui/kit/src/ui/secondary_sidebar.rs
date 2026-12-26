@@ -38,7 +38,7 @@ pub fn panel(width: f32, scale: f32, cx: &App) -> Div {
         .w(px(width * scale))
         .pr(px(12. * scale))
         .border_r_1()
-        .border_color(super::settings::control_border(cx))
+        .border_color(cx.theme().border)
         .flex()
         .flex_col()
         .flex_none()

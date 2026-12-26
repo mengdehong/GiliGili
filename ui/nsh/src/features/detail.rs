@@ -333,12 +333,77 @@ pub(super) fn page(
 }
 
 impl Details {
+    pub(super) fn toggle_theater_sidebar(self) {
+        let next = !self.inspector_open.get_untracked();
+        self.inspector_open.set(next);
+        self.shell.sidebars.commit_theater_sidebar(self.shell, next);
+    }
+
+    fn toggle_player_sidebar(self) -> bool {
+        if !self.shell.policy_untracked().is_tablet() {
+            return false;
+        }
+        if self.player.is_fullscreen_untracked() {
+            if self.player.drawer_tab_untracked().is_some() {
+                self.player.dismiss_drawer();
+            } else if let Some(first) = self.drawer_tabs().into_iter().next() {
+                self.player.open_drawer(first);
+            } else {
+                return false;
+            }
+            return true;
+        }
+        if self.player.is_theater_untracked() && untracked(|| self.split_available()) {
+            self.toggle_theater_sidebar();
+            return true;
+        }
+        false
+    }
+
     fn listen_for_shortcuts(self) {
         use ui_model::shortcuts::Shortcut;
 
         on_host_event("giligili.shortcut", move |e| {
             let Some(key) = e.as_str() else { return };
             if self.workspace.actions().is_some_and(|p| p.visible()) {
+                return;
+            }
+            let app_action = self
+                .shell
+                .preferences
+                .with_untracked(|p| p.shortcuts.resolve_app(key));
+            if app_action == Some(Shortcut::ToggleSidebar)
+                && self.shell.policy_untracked().is_tablet()
+                && !untracked(|| {
+                    lifecycle() == Lifecycle::Background
+                        || self.shell.in_pip.get()
+                        || self.links.visible()
+                        || self.discussion.in_replies()
+                        || self.player.downloading.get()
+                        || self.player.selecting()
+                        || self.player.fills_window()
+                })
+                && self.inline.get_untracked().two_pane
+            {
+                self.shell.sidebars.toggle_navigation(self.shell);
+                return;
+            }
+            let player_action = self
+                .shell
+                .preferences
+                .with_untracked(|p| p.shortcuts.resolve(key));
+            if player_action == Some(Shortcut::PlayerSidebar)
+                && self.player.is_fullscreen_untracked()
+                && self.player.drawer_tab_untracked().is_some()
+                && !untracked(|| {
+                    lifecycle() == Lifecycle::Background
+                        || self.shell.in_pip.get()
+                        || self.links.visible()
+                        || self.discussion.in_replies()
+                        || self.player.downloading.get()
+                })
+                && self.toggle_player_sidebar()
+            {
                 return;
             }
             self.player.handle_shortcut(
@@ -366,6 +431,7 @@ impl Details {
                         self.toggle_theater();
                         true
                     }
+                    Shortcut::PlayerSidebar => self.toggle_player_sidebar(),
                     Shortcut::VideoDetails => {
                         self.player.set_theater(false);
                         if self.inline.get_untracked().two_pane && self.data.get().local().is_none()
@@ -509,9 +575,39 @@ impl Details {
             }
             layout
         });
-        let inspector_open = signal(false);
+        let surface = if data.get().series().is_some() {
+            mobile_client::preferences::PlaybackSurface::Bangumi
+        } else {
+            mobile_client::preferences::PlaybackSurface::Video
+        };
+        if resume.is_none()
+            && shell.policy_untracked().is_tablet()
+            && !player.is_fullscreen_untracked()
+            && inline.get_untracked().two_pane
+            && shell.sidebars.playback_layouts(shell).is_theater(surface)
+        {
+            player.set_theater(true);
+        }
+        let inspector_open =
+            signal(player.is_theater_untracked() && shell.sidebars.theater_sidebar_open(shell));
+        let last_theater = stored(player.is_theater_untracked());
         effect(move || {
-            if !player.is_theater() {
+            let theater = player.is_theater();
+            if last_theater.replace(theater) == theater {
+                return;
+            }
+            if theater {
+                inspector_open.set(shell.sidebars.theater_sidebar_open(shell));
+            } else {
+                inspector_open.set(false);
+            }
+            if shell.policy_untracked().is_tablet() && inline.get_untracked().two_pane {
+                shell.sidebars.commit_theater(shell, surface, theater);
+            }
+        });
+        effect(move || {
+            if !inline.get().two_pane && player.is_theater_untracked() {
+                player.set_theater(false);
                 inspector_open.set(false);
             }
         });
@@ -1909,7 +2005,10 @@ impl Details {
                                 .justify_center()
                                 .role(AccessibilityRole::Tab)
                                 .label(tab.label())
-                                .on_press(move || self.switch(tab))
+                                .on_press(move || {
+                                    self.shell.note_touch_input();
+                                    self.switch(tab);
+                                })
                                 .child(label(
                                     tab.label(),
                                     13.,
@@ -1969,7 +2068,10 @@ impl Details {
                                     32.,
                                     || false,
                                     || false,
-                                    move || self.player.end_options(),
+                                    move || {
+                                        self.shell.note_touch_input();
+                                        self.player.end_options();
+                                    },
                                 )
                                 .test_id("episode-order"),
                             ])
@@ -2143,7 +2245,10 @@ impl Details {
                                 .label("关闭")
                                 .hover(|s| s.bg(tokens::HOVER))
                                 .active(|s| s.opacity(0.75))
-                                .on_press(dismiss)
+                                .on_press(move || {
+                                    self.shell.note_touch_input();
+                                    dismiss();
+                                })
                                 .child(dynamic(move || {
                                     let size = ControlScale::for_distance(ctx.get().distance).icon;
                                     icon(CLOSE, size, || tokens::INK.rgba())
@@ -2461,7 +2566,13 @@ impl Details {
         .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
         .bg(tokens::SURFACE)
         .hover(|s| s.bg(tokens::HOVER))
-        .on_press(open);
+        .on_press(open)
+        .when(self.workspace.actions().is_some(), |v| {
+            v.on_context_menu(move |_: &ContextMenuEvent| {
+                self.shell.note_touch_input();
+                self.more_related(index());
+            })
+        });
         focus_ring_only(base, ctx, focused, tokens::radius::MD)
     }
     fn related_status(self) -> View {

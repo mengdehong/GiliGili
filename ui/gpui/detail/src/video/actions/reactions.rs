@@ -9,7 +9,7 @@ use app_core::{
     video::{CoinAmount, Relation, Vote},
 };
 use gpui_kit::{
-    Context, Hsla, Stateful, Task,
+    AnyElement, Context, Hsla, Stateful, Task,
     base::Button as SurfaceButton,
     canvas,
     component::{
@@ -194,9 +194,17 @@ impl DetailView {
     }
 
     pub(crate) fn reaction_load_feedback(&self, cx: &Context<Self>) -> Option<gpui_kit::Div> {
+        self.reaction_load_feedback_for(self.palette, cx)
+    }
+
+    pub(crate) fn reaction_load_feedback_for(
+        &self,
+        palette: ui::Palette,
+        cx: &Context<Self>,
+    ) -> Option<gpui_kit::Div> {
         let error = self.reaction_load_error()?;
         Some(
-            button_row().child(self.video_caption(&error.to_string())).child(
+            button_row().child(self.video_caption_for(&error.to_string(), palette)).child(
                 self.video_button("retry-video-relation", "重试互动状态", false)
                     .on_click(cx.listener(|view, event, window, cx| {
                         focus_after_pointer(event, &view.focus, window, cx);
@@ -316,7 +324,8 @@ impl DetailView {
         let coin = frame(Reaction::Coin);
         let favorite = frame(Reaction::Favorite);
         let buttons = self.action_buttons(site, cx);
-        let accent: Hsla = rgb(self.palette.accent).into();
+        let palette = site.palette(self.palette);
+        let accent: Hsla = rgb(palette.accent).into();
         let charging_fill = charge.map(|frame| {
             div().absolute().inset_0().rounded(px(RADIUS)).overflow_hidden().child(
                 div()
@@ -407,6 +416,288 @@ impl DetailView {
         )
     }
 
+    pub(in crate::video) fn sidebar_reaction_tiles(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<([AnyElement; 3], bool)> {
+        let video = self.video()?;
+        self.video_target()?;
+        let site = ActionSite::Sidebar;
+        let palette = site.palette(self.palette);
+        let state = &self.tools.actions;
+        let confirmed = self.relation().unwrap_or_default();
+        let displayed = Relation {
+            vote: self.displayed_vote(confirmed.vote),
+            ..confirmed
+        };
+        let stats = video.stats.as_ref();
+        let likes = adjusted_count(
+            stats.and_then(|s| s.likes),
+            u8::from(confirmed.vote == Vote::Like),
+            u8::from(displayed.vote == Vote::Like),
+        );
+        let pending = state
+            .change_request
+            .as_ref()
+            .is_some_and(|change| matches!(change.reaction, Some(PendingReaction::Triple)));
+        let charge = state.reactions.hold.frame(pending).filter(|_| !cx.reduce_motion());
+        let effect = state.reactions.effect.map(|(effect, at)| (effect, at.elapsed()));
+        let notice = state.reactions.notice.as_ref().filter(|notice| notice.site == site);
+        let hint = |reaction| {
+            notice.filter(|notice| notice.reaction == reaction).map(|notice| {
+                let opacity = if cx.reduce_motion() { 1. } else { notice.opacity() };
+                reaction_notice(notice.message.clone(), opacity, px(6.))
+            })
+        };
+        let notice_target = notice.map(|notice| notice.reaction);
+        let effect = effect.filter(|(effect, _)| {
+            !matches!(effect, ReactionEffect::CoinLimit) || notice_target == Some(Reaction::Coin)
+        });
+        let frame = |reaction: Reaction| {
+            let selected = reaction.selected(displayed);
+            let effect = if cx.reduce_motion() {
+                EffectFrame::default()
+            } else {
+                effect.map_or_else(EffectFrame::default, |(effect, elapsed)| {
+                    EffectFrame::sample(reaction, effect, elapsed)
+                })
+            };
+            let charging = charge.filter(|_| !selected);
+            ReactionVisual {
+                reaction,
+                selected: selected && !effect.before_wave,
+                charging,
+                effect,
+            }
+        };
+        let like = frame(Reaction::Like);
+        let coin = frame(Reaction::Coin);
+        let favorite = frame(Reaction::Favorite);
+        let buttons = self.action_buttons(site, cx);
+        let accent: Hsla = rgb(palette.accent).into();
+        let charging_fill = charge.map(|frame| {
+            div().absolute().inset_0().rounded(px(RADIUS)).overflow_hidden().child(
+                div()
+                    .w(gpui_kit::relative(frame.progress))
+                    .h_full()
+                    .bg(accent.opacity(0.22 * frame.opacity)),
+            )
+        });
+        let like_button = self.hold_button(
+            self.sidebar_reaction_button(&like, likes, notice_target != Some(Reaction::Like), palette, cx)
+                .toggled(displayed.vote == Vote::Like)
+                .track_focus(&buttons.like)
+                .on_click(cx.listener(|view, event: &gpui_kit::ClickEvent, window, cx| {
+                    if !matches!(event, gpui_kit::ClickEvent::Mouse(_))
+                        && !view.tools.actions.reactions.hold.has_key()
+                    {
+                        view.run_video_change(Change::ToggleLike, window, cx);
+                    }
+                })),
+            site,
+            cx,
+        );
+        let like_tile = div()
+            .flex_1()
+            .min_w_0()
+            .relative()
+            .left(px(like.effect.shake))
+            .child(like_button)
+            .children(charging_fill)
+            .children(like.overlay(accent))
+            .children(hint(Reaction::Like))
+            .children(self.hold_bounds(site, cx))
+            .into_any_element();
+        let coin_tile = div()
+            .flex_1()
+            .min_w_0()
+            .relative()
+            .left(px(coin.effect.shake))
+            .child(
+                self.coin_popover(
+                    site,
+                    self.sidebar_reaction_button(
+                        &coin,
+                        stats.and_then(|s| s.coins),
+                        notice_target != Some(Reaction::Coin),
+                        palette,
+                        cx,
+                    )
+                    .track_focus(&buttons.coin),
+                    cx,
+                ),
+            )
+            .children(coin.overlay(accent))
+            .children(hint(Reaction::Coin))
+            .into_any_element();
+        let folders_open = matches!(self.video_panel_at(site), Some(Panel::Folders(_)));
+        let hover = cx.theme().tokens.button_hover;
+        let pressed = cx.theme().tokens.button_active;
+        let fav_button = self
+            .sidebar_reaction_button(
+                &favorite,
+                stats.and_then(|s| s.favorites),
+                notice_target != Some(Reaction::Favorite),
+                palette,
+                cx,
+            )
+            .toggled(self.relation().is_some_and(|relation| relation.favorited))
+            .aria_expanded(folders_open)
+            .track_focus(&buttons.favorite)
+            .on_click(cx.listener(move |view, event: &gpui_kit::ClickEvent, window, cx| {
+                if matches!(view.video_panel_at(site), Some(Panel::Folders(_))) {
+                    view.dismiss_video_panel(window, cx);
+                    return;
+                }
+                view.favorite_video(PanelOrigin::new(site), window, cx);
+                if !view.tools.panel_open() {
+                    focus_after_pointer(event, &view.focus, window, cx);
+                }
+            }));
+        let folders_trigger = self.video_prefs.quick_favorite.then(|| {
+            SurfaceButton::new("sidebar-choose-folders")
+                .absolute()
+                .top(px(4.))
+                .right(px(2.))
+                .size(px(14.))
+                .rounded(px(4.))
+                .text_color(rgb(palette.muted))
+                .opacity(if folders_open { 1. } else { 0.72 })
+                .when(folders_open, |arrow| arrow.bg(hover).text_color(accent))
+                .hover(move |style| style.opacity(1.).bg(hover))
+                .active(move |style| style.opacity(1.).bg(pressed))
+                .focus_visible(move |style| style.opacity(1.).bg(pressed).text_color(accent))
+                .child(video_icon(
+                    if folders_open { "chevron-up" } else { "chevron-down" },
+                    10.,
+                ))
+                .accessibility_label("选择收藏夹")
+                .aria_expanded(folders_open)
+                .when(!folders_open, |arrow| {
+                    arrow.managed_tooltip(|window, cx| Tooltip::new("选择收藏夹").build(window, cx))
+                })
+                .disabled(self.video_busy())
+                .track_focus(&buttons.folders)
+                .on_click(cx.listener(move |view, event, window, cx| {
+                    if matches!(view.video_panel_at(site), Some(Panel::Folders(_))) {
+                        view.dismiss_video_panel(window, cx);
+                    } else {
+                        view.open_video_folders(PanelOrigin::new(site), window, cx);
+                        if !view.tools.panel_open() {
+                            focus_after_pointer(event, &view.focus, window, cx);
+                        }
+                    }
+                }))
+        });
+        let fav_tile = div()
+            .id("sidebar-favorite-tile")
+            .flex_1()
+            .min_w_0()
+            .relative()
+            .child(fav_button)
+            .children(folders_trigger)
+            .children(self.folders_popover(site, cx))
+            .children(favorite.overlay(accent))
+            .children(hint(Reaction::Favorite))
+            .into_any_element();
+        let animate = !cx.reduce_motion()
+            && (notice.is_some_and(ReactionNotice::fading)
+                || charge.is_some_and(|frame| frame.ticking)
+                || effect.is_some_and(|(effect, age)| effect.is_running(age)));
+        Some(([like_tile, coin_tile, fav_tile], animate))
+    }
+
+    fn sidebar_reaction_button(
+        &self,
+        visual: &ReactionVisual,
+        count: Option<u64>,
+        show_tooltip: bool,
+        palette: ui::Palette,
+        cx: &Context<Self>,
+    ) -> Button {
+        let reaction = visual.reaction;
+        let shortcut = match reaction {
+            Reaction::Like => Shortcut::Like,
+            Reaction::Coin => Shortcut::Coin,
+            Reaction::Favorite => Shortcut::Favorite,
+        };
+        let label = reaction.label();
+        let ink: Hsla = rgb(palette.ink).into();
+        let accent: Hsla = rgb(palette.accent).into();
+        let hover = cx.theme().tokens.button_hover;
+        let tint = if visual.selected { 1. } else { visual.effect.fade };
+        let color = ink.blend(accent.opacity(tint));
+        let accessible_label = count
+            .map_or_else(|| label.to_owned(), |count| format!("{label} {}", ui::grouped_count(count)));
+        let coin_at_limit = reaction == Reaction::Coin && self.coins_at_limit();
+        let tooltip = match reaction {
+            Reaction::Like => format!("{accessible_label} · 长按三连"),
+            Reaction::Coin if coin_at_limit => format!("{accessible_label} · {}", coin_limit_label()),
+            _ => accessible_label.clone(),
+        };
+        let tense = visual.charging.map_or(0., |frame| frame.tense);
+        let subtitle = count.map_or_else(
+            || {
+                div()
+                    .text_xs()
+                    .text_color(rgb(palette.muted))
+                    .truncate()
+                    .child(label)
+                    .into_any_element()
+            },
+            |count| {
+                reaction_count(count, &visual.effect, rgb(palette.muted).into(), accent)
+                    .text_xs()
+                    .into_any_element()
+            },
+        );
+        let sidebar_id = match reaction {
+            Reaction::Like => "sidebar-video-like",
+            Reaction::Coin => "sidebar-video-coin",
+            Reaction::Favorite => "sidebar-video-favorite",
+        };
+        Button::new(sidebar_id)
+            .small()
+            .w_full()
+            .h(px(48.))
+            .px_1()
+            .rounded(px(RADIUS))
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .color(accent.opacity(0.6 * tint))
+                    .foreground(color)
+                    .hover(hover.blend(accent.opacity(0.12 * tint)))
+                    .active(cx.theme().tokens.button_active.blend(accent.opacity(0.12 * tint))),
+            )
+            .when(show_tooltip, |button| match self.shortcut_label(shortcut, cx) {
+                Some(key) => button.tooltip(format!("{tooltip}  [{key}]")),
+                None => button.tooltip(tooltip),
+            })
+            .accessibility_label(accessible_label)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_0p5()
+                    .min_w_0()
+                    .child(
+                        self.shortcut_hints.icon(
+                            shortcut,
+                            video_icon(reaction.icon(visual.selected), ICON_SIZE)
+                                .transform(visual.effect.transform(reaction, tense)),
+                            ICON_SIZE,
+                            cx,
+                        ),
+                    )
+                    .child(subtitle),
+            )
+            .when(self.video_busy() && !coin_at_limit, |button| {
+                button.disabled(true).bg(accent.opacity(0.12 * tint)).text_color(color)
+            })
+    }
+
     fn reaction_button(
         &self,
         site: ActionSite,
@@ -424,14 +715,9 @@ impl DetailView {
         };
         let label = reaction.label();
         let fullscreen = site == ActionSite::Fullscreen;
-        let (ink, accent) = if fullscreen {
-            let palette = self.palette.player();
-            (palette.ink, palette.accent)
-        } else {
-            (self.palette.ink, self.palette.accent)
-        };
-        let ink: Hsla = rgb(ink).into();
-        let accent: Hsla = rgb(accent).into();
+        let palette = site.palette(self.palette);
+        let ink: Hsla = rgb(palette.ink).into();
+        let accent: Hsla = rgb(palette.accent).into();
         let hover = cx.theme().tokens.button_hover;
         let tint = if visual.selected { 1. } else { visual.effect.fade };
         let color = ink.blend(accent.opacity(tint));

@@ -3,7 +3,9 @@ pub mod feed;
 pub mod keyboard;
 pub mod navigation;
 pub mod subtitles;
-pub use ui_model::grid::{CardDensity, GridKind};
+pub use ui_model::grid::{CardDensity, CardList, CardWidths, GridKind, GridWidth, GridWidths};
+pub use ui_model::layout::{PlaybackLayout, PlaybackLayouts, PlaybackSurface, SidebarWidths};
+pub use ui_model::split_sidebar::SidebarMemory;
 
 use app_core::{
     RequestError,
@@ -11,12 +13,13 @@ use app_core::{
     segments::{self, Policy},
     streams::{
         AudioQuality, AudioQualityPreference, Codec, LiveQualityPreference, VideoQualityPreference,
+        order_codecs,
     },
 };
 use media_core::{
     playback::{
         Buffer, DEFAULT_RATES, HoldRate, PlayerOptions, ProgressStyle, SubtitlePolicy, Volume,
-        normalize_rates,
+        normalize_rates, parse_rates,
     },
     playlist::EndBehavior,
 };
@@ -104,138 +107,19 @@ impl From<HistoryMode> for bool {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CardList {
-    Browse,
-    Search,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LayoutPrefs {
+    pub sidebars: SidebarWidths,
+    pub grid_widths: GridWidths,
+    pub playback_layouts: PlaybackLayouts,
+    pub theater_sidebar_open: bool,
+    pub split_sidebar: SidebarMemory,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct CardWidths {
-    browse: Option<u16>,
-    search: Option<u16>,
-}
-
-impl CardWidths {
-    pub fn get(self, list: CardList) -> Option<u16> {
-        match list {
-            CardList::Browse => self.browse,
-            CardList::Search => self.search,
-        }
-    }
-
-    pub fn set(&mut self, list: CardList, value: &str) -> Result<(), &'static str> {
-        let value = value.trim();
-        let width = if value.is_empty() {
-            None
-        } else {
-            let parsed = value
-                .parse::<u16>()
-                .ok()
-                .filter(|w| CardDensity::WIDTH_RANGE.contains(w));
-            Some(parsed.ok_or("请输入 160 到 520 之间的整数。")?)
-        };
-        match list {
-            CardList::Browse => self.browse = width,
-            CardList::Search => self.search = width,
-        }
-        Ok(())
-    }
-
-    pub fn custom(self) -> bool {
-        self.browse.is_some() || self.search.is_some()
-    }
-
-    fn normalize(&mut self) {
-        self.browse = self.browse.filter(|w| CardDensity::WIDTH_RANGE.contains(w));
-        self.search = self.search.filter(|w| CardDensity::WIDTH_RANGE.contains(w));
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SidebarWidths {
-    pub navigation: Option<u16>,
-    pub detail: Option<u16>,
-    pub fullscreen: Option<u16>,
-}
-
-impl SidebarWidths {
-    pub const RAIL_MIN: u16 = 104;
-    pub const RAIL_DEFAULT: u16 = 110;
-    pub const RAIL_MAX: u16 = 144;
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GridWidth {
-    adaptive: bool,
-    fill: bool,
-    custom: std::num::NonZeroU16,
-}
-
-impl Default for GridWidth {
-    fn default() -> Self {
-        Self {
-            adaptive: true,
-            fill: false,
-            custom: std::num::NonZeroU16::new(1100).unwrap_or(std::num::NonZeroU16::MIN),
-        }
-    }
-}
-
-impl GridWidth {
-    pub fn resolve(self, kind: GridKind, maximum: f32) -> Option<f32> {
-        if kind != GridKind::Shared && self.adaptive {
-            None
-        } else if self.fill {
-            Some(maximum)
-        } else {
-            Some(f32::from(self.custom.get()))
-        }
-    }
-
-    pub fn resized(mut self, kind: GridKind, value: Option<(f32, bool)>) -> Self {
-        match value {
-            Some((width, fill)) => {
-                self.adaptive = false;
-                self.fill = fill;
-                if !fill && let Some(width) = std::num::NonZeroU16::new(width.round() as u16) {
-                    self.custom = width;
-                }
-            }
-            None if kind == GridKind::Shared => {
-                self.fill = !self.fill;
-                self.adaptive = false;
-            }
-            None => self.adaptive = !self.adaptive,
-        }
-        self
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct GridWidths {
-    pub shared: GridWidth,
-    pub posters: GridWidth,
-}
-
-impl GridWidths {
-    pub fn get(self, kind: GridKind) -> GridWidth {
-        if kind == GridKind::Posters {
-            self.posters
-        } else {
-            self.shared
-        }
-    }
-
-    pub fn set(&mut self, kind: GridKind, width: GridWidth) {
-        if kind == GridKind::Posters {
-            self.posters = width
-        } else {
-            self.shared = width
-        }
+impl LayoutPrefs {
+    pub fn normalize(&mut self) {
+        self.sidebars.normalize();
+        self.split_sidebar.normalize();
     }
 }
 
@@ -259,6 +143,9 @@ pub struct Preferences {
     pub card_widths: CardWidths,
     pub sidebars: SidebarWidths,
     pub grid_widths: GridWidths,
+    pub playback_layouts: PlaybackLayouts,
+    pub theater_sidebar_open: bool,
+    pub split_sidebar: SidebarMemory,
     pub autoplay: bool,
     pub enter_fullscreen: bool,
     pub exit_fullscreen: bool,
@@ -315,6 +202,9 @@ impl Default for Preferences {
             card_widths: CardWidths::default(),
             sidebars: SidebarWidths::default(),
             grid_widths: GridWidths::default(),
+            playback_layouts: PlaybackLayouts::default(),
+            theater_sidebar_open: false,
+            split_sidebar: SidebarMemory::default(),
             autoplay: player.autoplay,
             enter_fullscreen: player.enter_fullscreen,
             exit_fullscreen: player.exit_fullscreen,
@@ -414,12 +304,27 @@ impl Preferences {
         app.set_browsing_persistence(enabled);
     }
 
-    pub fn codecs(&self, supported: &[Codec]) -> Vec<Codec> {
-        let mut order = supported.to_vec();
-        if let Some(codec) = self.preferred_codec {
-            order.sort_by_key(|&candidate| candidate != codec);
+    pub fn layout(&self) -> LayoutPrefs {
+        LayoutPrefs {
+            sidebars: self.sidebars,
+            grid_widths: self.grid_widths,
+            playback_layouts: self.playback_layouts,
+            theater_sidebar_open: self.theater_sidebar_open,
+            split_sidebar: self.split_sidebar,
         }
-        order
+    }
+
+    pub fn apply_layout(&mut self, mut layout: LayoutPrefs) {
+        layout.normalize();
+        self.sidebars = layout.sidebars;
+        self.grid_widths = layout.grid_widths;
+        self.playback_layouts = layout.playback_layouts;
+        self.theater_sidebar_open = layout.theater_sidebar_open;
+        self.split_sidebar = layout.split_sidebar;
+    }
+
+    pub fn codecs(&self, supported: &[Codec]) -> Vec<Codec> {
+        order_codecs(supported, self.preferred_codec)
     }
 
     pub fn streams(&self, supported: &[Codec]) -> crate::playback::StreamOptions {
@@ -431,30 +336,7 @@ impl Preferences {
     }
 
     pub fn set_rates(&mut self, value: &str) -> Result<(), &'static str> {
-        if value.trim().is_empty() {
-            self.rates = DEFAULT_RATES.to_vec();
-            return Ok(());
-        }
-        let mut rates = Vec::new();
-        for token in value
-            .split(|c: char| c.is_whitespace() || matches!(c, ',' | '，' | '、'))
-            .filter(|v| !v.is_empty())
-        {
-            let Some(rate) = token
-                .trim_end_matches(['x', 'X', '×'])
-                .parse::<f64>()
-                .ok()
-                .filter(|v| (0.25..=4.).contains(v))
-            else {
-                return Err("请输入 0.25 到 4 之间的倍速");
-            };
-            rates.push((rate * 100.).round() as u16);
-        }
-        normalize_rates(&mut rates);
-        if rates.len() < 2 {
-            return Err("请至少保留一个 1× 以外的倍速");
-        }
-        self.rates = rates;
+        self.rates = parse_rates(value)?;
         Ok(())
     }
 
@@ -470,13 +352,7 @@ impl Preferences {
     }
 
     pub fn card_width(&self, list: CardList) -> u16 {
-        self.card_widths.get(list).unwrap_or_else(|| {
-            let (browse, search) = self.card_density.widths();
-            match list {
-                CardList::Browse => browse,
-                CardList::Search => search,
-            }
-        })
+        self.card_widths.resolve(self.card_density, list)
     }
 
     pub fn normalized(mut self) -> Self {
@@ -511,18 +387,8 @@ impl Preferences {
         self.navigation.normalize();
         self.shortcuts.normalize();
         self.comments.normalize();
-        use ui_model::design;
-        self.sidebars.navigation = self
-            .sidebars
-            .navigation
-            .filter(|w| (SidebarWidths::RAIL_MIN..=SidebarWidths::RAIL_MAX).contains(w));
-        self.sidebars.detail = self.sidebars.detail.filter(|&w| {
-            (design::PLAYER_SIDEBAR_MIN..=design::PLAYER_SIDEBAR_MAX).contains(&f32::from(w))
-        });
-        self.sidebars.fullscreen = self
-            .sidebars
-            .fullscreen
-            .filter(|w| (design::PLAYER_DRAWER_MIN..=design::PLAYER_DRAWER_MAX).contains(w));
+        self.sidebars.normalize();
+        self.split_sidebar.normalize();
         self.feed.filters.min_like_percent = self.feed.filters.min_like_percent.min(100);
         if let AudioQualityPreference::Fixed(code) = self.audio_quality
             && AudioQuality::from_code(code).is_none()
@@ -591,6 +457,9 @@ impl Preferences {
             card_widths: field(&map, "card_widths", default.card_widths),
             sidebars: field(&map, "sidebars", default.sidebars),
             grid_widths: field(&map, "grid_widths", default.grid_widths),
+            playback_layouts: field(&map, "playback_layouts", default.playback_layouts),
+            theater_sidebar_open: field(&map, "theater_sidebar_open", default.theater_sidebar_open),
+            split_sidebar: field(&map, "split_sidebar", default.split_sidebar),
             autoplay: field(&map, "autoplay", default.autoplay),
             enter_fullscreen: field(&map, "enter_fullscreen", default.enter_fullscreen),
             exit_fullscreen: field(&map, "exit_fullscreen", default.exit_fullscreen),
@@ -1009,5 +878,63 @@ mod tests {
         assert!(Preferences::default().encode(future).is_err());
         assert!(Preferences::decode(json!({"version":"invalid"})).is_err());
         assert!(Preferences::default().encode(json!([1, 2])).is_err());
+    }
+
+    #[test]
+    fn tablet_layout_state_round_trips_and_recovers_from_invalid_values() -> Result<(), RequestError>
+    {
+        use ui_model::split_sidebar::{SplitSidebar, Tab};
+
+        let mut memory = SidebarMemory::default();
+        let multi_tabs = [Tab::Related, Tab::Parts, Tab::Comments, Tab::Danmaku];
+        let mut split = SplitSidebar::new(Tab::Parts);
+        split.dock(Tab::Comments, 1. / 3., &multi_tabs);
+        memory.save(&multi_tabs, split);
+
+        let mut prefs = Preferences {
+            muted: true,
+            history_mode: HistoryMode::Paused,
+            ..Preferences::default()
+        };
+        let mut layout = prefs.layout();
+        layout.sidebars.navigation = Some(SidebarWidths::RAIL_DEFAULT);
+        layout.sidebars.detail = Some(380);
+        layout.sidebars.fullscreen = Some(420);
+        layout
+            .playback_layouts
+            .set_theater(PlaybackSurface::Video, true);
+        layout.theater_sidebar_open = true;
+        layout.split_sidebar = memory;
+        prefs.apply_layout(layout);
+
+        assert!(prefs.muted);
+        assert_eq!(prefs.history_mode, HistoryMode::Paused);
+        let encoded = prefs.encode(Value::Null)?;
+        let decoded = Preferences::decode(encoded)?;
+        assert_eq!(decoded.playback_layouts, layout.playback_layouts);
+        assert!(decoded.theater_sidebar_open);
+        assert_eq!(decoded.split_sidebar.restore(&multi_tabs), Some(split));
+        assert_eq!(decoded.sidebars, layout.sidebars);
+
+        let partial = Preferences::decode(json!({
+            "muted": true,
+            "playback_layouts": { "video": "invalid", "live": "theater" },
+            "theater_sidebar_open": "yes",
+            "split_sidebar": {
+                "multi": { "top": "parts", "bottom": "parts", "ratio": 42.0 }
+            }
+        }))?;
+        assert!(partial.muted);
+        assert_eq!(partial.playback_layouts, PlaybackLayouts::default());
+        assert!(!partial.theater_sidebar_open);
+        assert_eq!(
+            partial.split_sidebar.restore(&multi_tabs),
+            Some(SplitSidebar {
+                top: Tab::Parts,
+                bottom: None,
+                ratio: 0.75,
+            })
+        );
+        Ok(())
     }
 }

@@ -5,7 +5,7 @@ use gpui_kit::{
     App, Context, Div, Window,
     assets::IconName,
     component::{
-        Disableable, Sizable,
+        ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
     },
     div,
@@ -23,7 +23,7 @@ use crate::{
 };
 
 use crate::ui::settings::{
-    CONTROL_HEIGHT, CONTROL_RADIUS, SettingRow, action_flow, control_border, row_inset, settings_switch,
+    CONTROL_HEIGHT, CONTROL_RADIUS, SettingRow, action_flow, row_inset, settings_switch,
 };
 
 use super::{
@@ -619,7 +619,7 @@ impl SettingsView {
                         .px_2()
                         .rounded(CONTROL_RADIUS)
                         .border_1()
-                        .border_color(control_border(cx))
+                        .border_color(cx.theme().input)
                         .bg(ui::settings::control_surface(cx))
                         .text_sm()
                         .child(label)

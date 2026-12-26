@@ -83,6 +83,7 @@ public final class DeviceTest extends Instrumentation {
             failures.append("runner_setup,");
         }
         runCase("window_rotation", WindowRotationTest::run);
+        runCase("keyboard", com.longbridge.nsh.KeyboardTest::run);
         runCase("playback_lifecycle", PlaybackLifecycleTest::run);
         runCase("media", () -> MediaTest.run(this));
         runCase("live_startup", () -> LiveStartupTest.run(this));

@@ -4,8 +4,9 @@ umask 077
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 MOBILE="$ROOT/.mobile"
+TOOLCHAINS="${GILIGILI_TOOLCHAINS_DIR:-$MOBILE/toolchains}"
 NSH=$(cat scripts/mobile/nsh.rev)
-NSH_DIR="$MOBILE/build/sources/nsh"
+NSH_DIR="${GILIGILI_NSH_SOURCE:-$MOBILE/build/sources/nsh}"
 RUNTIME="$MOBILE/build/sources/nsh-runtime"
 RUST=1.100.0
 NDK=30.0.16248370
@@ -15,11 +16,11 @@ PACKAGE=io.github.giligili
 ACTIVITY=$PACKAGE/com.longbridge.nsh.MainActivity
 export MOBILE ROOT
 runtime_key=
-export RUSTUP_HOME="$MOBILE/toolchains/rustup" CARGO_HOME="$MOBILE/toolchains/cargo" CARGO_TARGET_DIR="$MOBILE/build/target"
+export RUSTUP_HOME="$TOOLCHAINS/rustup" CARGO_HOME="${GILIGILI_CARGO_HOME:-$TOOLCHAINS/cargo}" CARGO_TARGET_DIR="$MOBILE/build/target"
 export RUSTUP_TOOLCHAIN=$RUST CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}" TMPDIR="$MOBILE/tmp"
-export ANDROID_HOME="$MOBILE/toolchains/sdk" ANDROID_USER_HOME="$MOBILE/runtime/android" GRADLE_USER_HOME="$MOBILE/build/gradle"
+export ANDROID_HOME="$TOOLCHAINS/sdk" ANDROID_USER_HOME="$MOBILE/runtime/android" GRADLE_USER_HOME="$MOBILE/build/gradle"
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK"
-export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd" ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+export ANDROID_AVD_HOME="${GILIGILI_AVD_HOME:-$ANDROID_USER_HOME/avd}" ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
 export ANDROID_ADB_SERVER_PORT="${GILIGILI_ADB_PORT:-5097}" ADB_SERVER_SOCKET="tcp:localhost:${GILIGILI_ADB_PORT:-5097}"
 export HOME="$MOBILE/runtime/home"
 export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" XDG_DATA_HOME="$HOME/.local/share"
@@ -38,12 +39,15 @@ PY
     JAVA_OPTS="$JAVA_OPTS $proxy_options"
 fi
 RUST_BIN="$RUSTUP_HOME/toolchains/$RUST-x86_64-unknown-linux-gnu/bin"
-export PATH="$RUST_BIN:$JAVA_HOME/bin:$MOBILE/toolchains/gradle-$GRADLE/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/build-tools/$TOOLS:$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+export PATH="$RUST_BIN:$JAVA_HOME/bin:$TOOLCHAINS/gradle-$GRADLE/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/build-tools/$TOOLS:$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
 export CC_aarch64_linux_android=aarch64-linux-android31-clang CC_x86_64_linux_android=x86_64-linux-android31-clang
 export CXX_aarch64_linux_android=aarch64-linux-android31-clang++ CXX_x86_64_linux_android=x86_64-linux-android31-clang++
 export AR_aarch64_linux_android=llvm-ar AR_x86_64_linux_android=llvm-ar
 export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android" CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
-mkdir -p "$MOBILE"/{toolchains,build/sources,tmp/downloads,tmp/logs} "$HOME" "$ANDROID_AVD_HOME" "$ANDROID_HOME"
+mkdir -p "$MOBILE"/{toolchains,build/sources,tmp/downloads,tmp/logs} "$HOME" "$ANDROID_USER_HOME/avd"
+if [[ -z "${GILIGILI_TOOLCHAINS_DIR:-}" ]]; then
+    mkdir -p "$ANDROID_HOME"
+fi
 
 fail() {
     printf '%s\n' "$*" >&2
@@ -188,13 +192,20 @@ stage_java() {
 }
 
 download() (
-    local url=$1 file=$2 digest=$3
+    local url=$1 file=$2 digest=$3 cached=
+    if [[ -n "${GILIGILI_DOWNLOADS_DIR:-}" && -f "$GILIGILI_DOWNLOADS_DIR/${file##*/}" ]]; then
+        cached="$GILIGILI_DOWNLOADS_DIR/${file##*/}"
+    fi
     if [[ ! -e $file ]]; then
         exec 9>"$file.lock"
         flock 9
     fi
     if [[ ! -e "$file" ]]; then
-        curl --fail --location --retry 5 --retry-all-errors --continue-at - "$url" -o "$file.part"
+        if [[ -n $cached ]] && printf '%s  %s\n' "$digest" "$cached" | sha256sum --check - >/dev/null 2>&1; then
+            cp --reflink=auto "$cached" "$file.part"
+        else
+            curl --fail --location --retry 5 --retry-all-errors --continue-at - "$url" -o "$file.part"
+        fi
         printf '%s  %s\n' "$digest" "$file.part" | sha256sum --check -
         mv "$file.part" "$file"
     else
@@ -342,12 +353,21 @@ build_apk() {
     exec 9>&-
 }
 
+avd_name() {
+    local serial=$1 name
+    name=$(adb -s "$serial" shell getprop ro.boot.qemu.avd_name 2>/dev/null | tr -d '\r' || true)
+    if [[ -z $name ]]; then
+        name=$(adb -s "$serial" emu avd name 2>/dev/null | sed -n '1{s/\r$//;p;}' || true)
+    fi
+    printf '%s\n' "$name"
+}
+
 instrument() {
     (( $# )) || fail 'Specify one or more GiliGili emulator serials'
     local serial avd result
     for serial in "$@"; do
         [[ $serial =~ ^emulator-[0-9]+$ ]] || fail 'Instrumentation is limited to the GiliGili emulators'
-        avd=$(adb -s "$serial" emu avd name | sed -n '1{s/\r$//;p;}')
+        avd=$(avd_name "$serial")
         [[ $avd =~ ^GiliGili(Tablet|TV|Phone)$ ]] || fail "Unexpected emulator $avd"
     done
     exec 5>"$MOBILE/build/instrument.lock"
@@ -398,6 +418,56 @@ avd() {
         -no-snapshot -no-boot-anim -no-metrics -camera-front none -camera-back none
 }
 
+wait_boot() {
+    local serial=${1:-} deadline=${2:-120} end booted
+    [[ -n $serial ]] || fail 'Specify a serial, for example emulator-5588'
+    [[ $deadline =~ ^[0-9]+$ && $deadline -gt 0 ]] || fail 'Timeout must be a positive integer'
+    end=$((SECONDS + deadline))
+    adb -s "$serial" wait-for-device
+    while :; do
+        booted=$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+        if [[ $booted == 1 ]]; then
+            return 0
+        fi
+        (( SECONDS < end )) || fail "Timed out waiting for $serial to boot"
+        sleep 1
+    done
+}
+
+orient() {
+    local serial=${1:-} mode=${2:-} size width height rotation
+    [[ -n $serial ]] || fail 'Specify a serial, for example emulator-5588'
+    case "$mode" in
+        auto)
+            adb -s "$serial" shell settings put system accelerometer_rotation 1
+            return 0
+            ;;
+        landscape|portrait) ;;
+        *) fail 'Orientation must be landscape, portrait or auto';;
+    esac
+    size=$(adb -s "$serial" shell wm size | tr -d '\r' | sed -n 's/^Physical size: \([0-9]*\)x\([0-9]*\)$/\1 \2/p' | head -n 1)
+    read -r width height <<< "$size"
+    [[ -n $width && -n $height ]] || fail "Cannot read display size from $serial"
+    if [[ $mode == landscape ]]; then
+        (( width >= height )) && rotation=0 || rotation=1
+    else
+        (( height >= width )) && rotation=0 || rotation=1
+    fi
+    adb -s "$serial" shell settings put system accelerometer_rotation 0
+    adb -s "$serial" shell settings put system user_rotation "$rotation"
+}
+
+screenshot() (
+    local serial=${1:-} output=${2:-} tmp
+    [[ -n $serial && -n $output ]] || fail 'Usage: scripts/mobile/dev screenshot SERIAL OUTPUT.png'
+    mkdir -p "$(dirname "$output")"
+    tmp=$(mktemp "$output.XXXXXX")
+    trap 'rm -f -- "$tmp"' EXIT
+    adb -s "$serial" exec-out screencap -p > "$tmp"
+    [[ -s "$tmp" ]] || fail "Empty screenshot from $serial"
+    mv -fT "$tmp" "$output"
+)
+
 reserve_cargo() {
     local group=$1 arg
     shift
@@ -427,6 +497,9 @@ case "${1:-help}" in
     build) reserve_slot mobile; build_apk "${2:-debug}" "${3:-x86_64}";;
     instrument) shift; instrument "$@";;
     avd) avd "${2:-tablet}";;
+    wait) wait_boot "${2:-}" "${3:-120}";;
+    orient) orient "${2:-}" "${3:-}";;
+    screenshot) screenshot "${2:-}" "${3:-}";;
     install)
         [[ -n "${2:-}" ]] || fail 'Specify a serial, for example emulator-5588'
         apk=$(apk_path debug x86_64)
@@ -451,7 +524,8 @@ case "${1:-help}" in
         ;;
     *)
         printf '%s\n' 'scripts/mobile/dev host-setup | host-test | setup | perfetto | test | build [debug|release] [x86_64|arm64-v8a|universal]' \
-            'scripts/mobile/dev avd [tablet|tv|phone] | install SERIAL [APK] | instrument SERIAL... | run COMMAND [ARGS...]' \
+            'scripts/mobile/dev avd [tablet|tv|phone] | wait SERIAL [TIMEOUT] | orient SERIAL landscape|portrait|auto | screenshot SERIAL PATH' \
+            'scripts/mobile/dev install SERIAL [APK] | instrument SERIAL... | run COMMAND [ARGS...]' \
             'scripts/mobile/dev cargo CARGO_ARGS...'
         ;;
 esac

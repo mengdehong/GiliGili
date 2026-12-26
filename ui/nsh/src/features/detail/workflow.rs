@@ -55,6 +55,18 @@ impl Details {
                     self.focus.set(Focus::Player);
                 }
                 if self.tablet_upload() {
+                    if !wide {
+                        if matches!(
+                            focus,
+                            Focus::Back | Focus::Forward | Focus::Refresh | Focus::Search
+                        ) {
+                            self.focus.set(Focus::Player);
+                        }
+                        if self.discussion.in_replies() && self.tab.get_untracked() != Tab::Comments
+                        {
+                            self.discussion.close_replies();
+                        }
+                    }
                     return;
                 }
                 if wide && self.tab.get_untracked() == Tab::Comments {

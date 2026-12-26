@@ -637,6 +637,11 @@ impl DetailView {
         cx.notify();
     }
 
+    pub(crate) fn is_disliked(&self) -> bool {
+        let confirmed = self.relation().unwrap_or_default();
+        self.displayed_vote(confirmed.vote) == Vote::Dislike
+    }
+
     pub(crate) fn dislike_button(&self, cx: &Context<Self>) -> Option<Button> {
         self.dislike_control(false, cx)
     }

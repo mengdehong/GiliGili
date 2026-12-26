@@ -189,10 +189,14 @@ public final class PlayerPictureInPicture {
         unbind();
         boundVideo = video;
         video.view().addOnLayoutChangeListener(layout);
+        video.setPipGeometryListener(this::layoutChanged);
     }
 
     private void unbind() {
-        if (boundVideo != null) boundVideo.view().removeOnLayoutChangeListener(layout);
+        if (boundVideo != null) {
+            boundVideo.view().removeOnLayoutChangeListener(layout);
+            boundVideo.setPipGeometryListener(null);
+        }
         boundVideo = null;
     }
 

@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -385,6 +386,339 @@ class Protection(unittest.TestCase):
         for value in ["nan", "inf", "-1", "0"]:
             with self.assertRaises(bench.BenchError):
                 bench.parse_args(["sample", "--ace3", "--duration", value])
+
+
+class PerfMode(unittest.TestCase):
+    def test_reverse_and_sanctioned_url_allowlist(self):
+        self.assertTrue(bench.command_allowed(["reverse", "tcp:18080", "tcp:18080"]))
+        self.assertTrue(bench.command_allowed(["reverse", "--remove", "tcp:18080"]))
+        for bad in (
+            ["reverse", "tcp:80", "tcp:80"],
+            ["reverse", "tcp:70000", "tcp:70000"],
+            ["reverse", "--remove-all"],
+            ["reverse", "localabstract:sock", "tcp:18080"],
+            ["forward", "tcp:18080", "tcp:18080"],
+            ["reverse", "--remove", "tcp:80"],
+        ):
+            self.assertFalse(bench.command_allowed(bad), bad)
+        valid_url = "https://www.bilibili.com/video/BV1GJ411x7h7"
+        self.assertTrue(bench.command_allowed([
+            "shell", "am", "start", "-W", "-n", bench.ACTIVITY,
+            "-a", "android.intent.action.VIEW", "-d", valid_url,
+        ]))
+        for bad_url in (
+            "http://127.0.0.1:8080/video.mp4",
+            "http://www.bilibili.com/video/BV1GJ411x7h7",
+            "https://evil.example/video/BV1GJ411x7h7",
+            "https://user:pass@www.bilibili.com/video/BV1GJ411x7h7",
+            "https://www.bilibili.com/video/BV1GJ411x7h7;id",
+            "https://www.bilibili.com/video/BV1GJ411x7h7&id",
+            "https://www.bilibili.com/video/BV1GJ411x7h7$(id)",
+            "https://www.bilibili.com/video/BV1GJ411x7h7 bad",
+            "file:///data/local/tmp/a.mp4",
+        ):
+            self.assertFalse(bench.sanctioned_playback_url(bad_url), bad_url)
+        self.assertFalse(bench.command_allowed([
+            "shell", "am", "start", "-W", "-n", bench.ACTIVITY,
+            "-a", "android.intent.action.VIEW", "-d", "http://127.0.0.1:18080/video.mp4",
+        ]))
+        self.assertFalse(bench.command_allowed([
+            "shell", "am", "start", "-W", "-n", bench.ACTIVITY,
+            "-a", "android.intent.action.VIEW", "-d", "https://evil.example/x",
+        ]))
+
+    def test_profile_naming_and_arg_validation(self):
+        self.assertEqual(bench.default_android_profile("PJE110", True, "exo"), "android-ace3-exo")
+        self.assertEqual(bench.default_android_profile("PJE110", True, "mpv"), "android-ace3-mpv")
+        self.assertEqual(bench.default_android_profile("GiliGiliPhone", False, "exo"), "android-avd-phone-exo")
+        self.assertEqual(bench.default_android_profile("GiliGiliTablet", False, "mpv"), "android-avd-tablet-mpv")
+        self.assertEqual(bench.default_android_profile("GiliGiliTV", False, "exo"), "android-avd-tv-exo")
+        args = bench.parse_args([
+            "perf", "--ace3", "--only", "startup", "--runs", "2",
+            "--engine", "mpv", "--profile", "android-ace3-mpv", "--max-thermal", "1",
+        ])
+        self.assertEqual(args.mode, "perf")
+        self.assertEqual(args.engine, "mpv")
+        self.assertEqual(args.profile, "android-ace3-mpv")
+        self.assertEqual(args.max_thermal, 1)
+        with self.assertRaises(bench.BenchError):
+            bench.parse_args(["perf", "--ace3", "--only", "bogus"])
+        for bad_profile in ("../escape", ".hidden", "a..b"):
+            with self.assertRaises(bench.BenchError):
+                bench.parse_args(["perf", "--ace3", "--profile", bad_profile])
+        with self.assertRaises(bench.BenchError):
+            bench.parse_args(["perf", "--ace3", "--max-thermal", "7"])
+        with patch.object(sys, "stderr", io.StringIO()):
+            with self.assertRaises(SystemExit):
+                bench.parse_args(["sample", "--ace3", "--profile", "android-ace3-exo"])
+
+    def test_thermal_gate_waits_and_enforces_limit(self):
+        statuses = iter(["Thermal Status: 2\n", "Thermal Status: 1\n", "Thermal Status: 0\n"])
+        class FakeDevice:
+            def run(self, *_args):
+                return next(statuses)
+        with patch.object(bench.time, "sleep"):
+            self.assertEqual(bench.check_thermal_gate(FakeDevice(), 0, wait_seconds=10, poll_interval=0.1), 0)
+        class HotDevice:
+            def run(self, *_args):
+                return "Thermal Status: 3\n"
+        with self.assertRaises(bench.BenchError):
+            bench.check_thermal_gate(HotDevice(), 0, wait_seconds=0, poll_interval=0.1)
+
+    def test_local_video_server_supports_full_head_range_and_errors(self):
+        import urllib.error
+        import urllib.request
+
+        payload = b"0123456789abcdef" * 16
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "1920x1080.mp4"
+            video.write_bytes(payload)
+            with bench.LocalVideoServer(video) as server:
+                self.assertGreaterEqual(server.port, 1024)
+                with urllib.request.urlopen(server.url) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(resp.read(), payload)
+                req = urllib.request.Request(server.url, headers={"Range": "bytes=4-11"})
+                with urllib.request.urlopen(req) as resp:
+                    self.assertEqual(resp.status, 206)
+                    self.assertEqual(resp.headers["Content-Range"], f"bytes 4-11/{len(payload)}")
+                    self.assertEqual(resp.read(), payload[4:12])
+                head_req = urllib.request.Request(server.url, method="HEAD")
+                with urllib.request.urlopen(head_req) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(int(resp.headers["Content-Length"]), len(payload))
+                bad_req = urllib.request.Request(f"http://127.0.0.1:{server.port}/other.mp4")
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(bad_req)
+                self.assertEqual(ctx.exception.code, 404)
+                ctx.exception.close()
+
+    def test_run_perf_emits_unified_schema_and_cleans_up_reverse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            apk = root / "GiliGili-release-arm64-v8a.apk"
+            apk.write_bytes(b"a" * 24_500_000)
+            video_file = root / "outputs" / "perf" / "fixture.mp4"
+            video_file.parent.mkdir(parents=True)
+            video_file.write_bytes(b"mp4data")
+
+            calls = []
+            state = {"running": False, "ticks": 1000, "log_seq": 0}
+
+            def runner(command):
+                calls.append(command)
+                args = command[4:]
+                if args == ["get-state"]:
+                    return "device\n", "ok"
+                if args == ["shell", "getprop", "ro.product.model"]:
+                    return "PJE110\n", "ok"
+                if args == ["shell", "getprop", "ro.build.version.sdk"]:
+                    return "35\n", "ok"
+                if args == ["shell", "getconf", "_NPROCESSORS_ONLN"]:
+                    return "8\n", "ok"
+                if args == ["shell", "getconf", "CLK_TCK"]:
+                    return "100\n", "ok"
+                if args == ["shell", "dumpsys", "package", bench.PACKAGE]:
+                    return "versionName=0.1.24 \nversionCode=24\n", "ok"
+                if args == ["shell", "dumpsys", "SurfaceFlinger", "--latency"]:
+                    return "8333333\n0 0 0\n", "ok"
+                if args == ["shell", "dumpsys", "thermalservice"]:
+                    return "Thermal Status: 0\n", "ok"
+                if args == ["shell", "dumpsys", "power"]:
+                    return "mWakefulness=Awake\n", "ok"
+                if args == ["shell", "dumpsys", "activity", "activities", bench.PACKAGE]:
+                    return f"mResumedActivity: ActivityRecord{{1 u0 {bench.ACTIVITY}}}\n", "ok"
+                if args == ["shell", "am", "force-stop", bench.PACKAGE]:
+                    state["running"] = False
+                    return "", "ok"
+                if args[:4] == ["shell", "am", "start", "-W"]:
+                    state["running"] = True
+                    return "Status: ok\nLaunchState: COLD\nThisTime: 120\nTotalTime: 185\nWaitTime: 190\n", "ok"
+                if args == ["shell", "pidof", bench.PACKAGE]:
+                    return ("4321\n" if state["running"] else ""), "ok"
+                if args == ["shell", "cat", "/proc/uptime"]:
+                    return "391.24 1000.00\n", "ok"
+                if args == ["shell", "cat", "/proc/4321/stat"]:
+                    state["ticks"] += 15
+                    fields = ["S"] + ["0"] * 23
+                    fields[11], fields[12], fields[19] = str(state["ticks"]), "0", "999"
+                    return "4321 (giligili) " + " ".join(fields), "ok"
+                if args[:3] == ["shell", "dumpsys", "meminfo"]:
+                    return "TOTAL PSS: 100,000 TOTAL RSS: 180,000\n", "ok"
+                if args[:1] == ["logcat"] and "GiliGiliLaunch:I" in args:
+                    return "home boot=391245 source=snapshot prior=50 setup=20 ready=90 submitted=140\n", "ok"
+                if args[:1] == ["logcat"] and "GiliGiliMedia:I" in args:
+                    state["log_seq"] += 1
+                    ts = 1790000000.0 + state["log_seq"]
+                    lines = [
+                        f"{ts:.3f} 4321 4321 I nsh: ui_nsh::features::player::session: first frame id=1 ms=88 size=1920x1080 decoder=c2.avc candidate=0",
+                        f"{ts + 0.1:.3f} 4321 4321 I nsh: ui_nsh::features::player::session: media id=1 ready playing=true position=1000 duration=30000 dropped=0 released=false",
+                    ]
+                    return "\n".join(lines) + "\n", "ok"
+                if args[:1] == ["reverse"]:
+                    return "", "ok"
+                return "", "ok"
+
+            class FakeServer:
+                def __init__(self, _path):
+                    self.port = 18901
+                    self.url = "http://127.0.0.1:18901/video.mp4"
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_exc):
+                    return False
+
+            device = bench.Device(ace3=True, port=5037, runner=runner)
+            out_file = root / "outputs" / "perf" / "latest" / "android-ace3-exo.json"
+            args = bench.parse_args([
+                "perf", "--ace3", "--runs", "1", "--engine", "exo",
+                "--apk", str(apk), "--out", str(out_file),
+                "--settle", "0", "--cooldown", "0", "--warmup", "0",
+                "--sample-seconds", "1.0", "--interval", "0.5",
+            ])
+
+            clock = [100.0]
+
+            def fake_monotonic():
+                return clock[0]
+
+            def fake_sleep(seconds):
+                clock[0] += max(0.01, seconds)
+
+            with (
+                patch.object(bench.time, "sleep", side_effect=fake_sleep),
+                patch.object(bench.time, "monotonic", side_effect=fake_monotonic),
+                patch.object(bench, "git_commit", return_value="abc1234"),
+                patch.object(bench, "perf_timestamp", return_value="2026-12-26-101500"),
+                patch.object(sys, "stderr", io.StringIO()),
+            ):
+                profile, report, saved = bench.run_perf(
+                    device,
+                    args,
+                    video_builder=lambda _dir, _size: (video_file, "deadbeef"),
+                    video_server_factory=FakeServer,
+                    root=root,
+                )
+
+            self.assertEqual(profile, "android-ace3-exo")
+            self.assertEqual(saved, out_file)
+            loaded = json.loads(out_file.read_text(encoding="utf-8"))
+            self.assertEqual(loaded, report)
+            self.assertEqual(set(loaded.keys()), {"package", "startup", "idle", "1080p", "4k", "opening"})
+            expected_keys = {
+                "package": {"Installer MB"},
+                "startup": {"Window ms"},
+                "idle": {"CPU %", "Memory MB"},
+                "1080p": {"CPU %", "Memory MB"},
+                "4k": {"CPU %", "Memory MB"},
+                "opening": {"Media to frame ms"},
+            }
+            for scene, keys in expected_keys.items():
+                record = loaded[scene]
+                self.assertEqual(record["version"], "0.1.24")
+                self.assertEqual(record["commit"], "abc1234")
+                self.assertEqual(record["time"], "2026-12-26-101500")
+                cond = record["conditions"]
+                for req in ("target", "sdk", "cpu_count", "engine", "refresh_hz", "memory_metric", "thermal_gate"):
+                    self.assertIn(req, cond)
+                self.assertEqual(cond["target"], "PJE110")
+                self.assertEqual(cond["sdk"], 35)
+                self.assertEqual(cond["cpu_count"], 8)
+                self.assertEqual(cond["engine"], "exo")
+                self.assertEqual(cond["refresh_hz"], 120.0)
+                self.assertEqual(cond["memory_metric"], "pss_mb")
+                self.assertEqual(cond["thermal_gate"], 0)
+                self.assertEqual(len(record["rounds"]), 1)
+                self.assertEqual(set(record["rounds"][0]["values"].keys()), keys)
+            self.assertAlmostEqual(loaded["package"]["rounds"][0]["values"]["Installer MB"], 24.5, places=4)
+            self.assertEqual(loaded["startup"]["rounds"][0]["values"]["Window ms"], 140.0)
+            self.assertAlmostEqual(loaded["idle"]["rounds"][0]["values"]["Memory MB"], 102.4, places=3)
+            self.assertEqual(loaded["opening"]["rounds"][0]["values"]["Media to frame ms"], 88.0)
+            reverse_adds = [c for c in calls if len(c) >= 7 and c[4:7] == ["reverse", "tcp:18901", "tcp:18901"]]
+            reverse_dels = [c for c in calls if len(c) >= 7 and c[4:7] == ["reverse", "--remove", "tcp:18901"]]
+            self.assertEqual(len(reverse_adds), 3)
+            self.assertEqual(len(reverse_dels), 3)
+
+    def test_startup_falls_back_to_total_ms_without_home_log(self):
+        state = {"running": False}
+
+        def runner(command):
+            args = command[4:]
+            if args == ["get-state"]:
+                return "device\n", "ok"
+            if args == ["shell", "getprop", "ro.product.model"]:
+                return "PJE110\n", "ok"
+            if args == ["shell", "am", "force-stop", bench.PACKAGE]:
+                state["running"] = False
+                return "", "ok"
+            if args[:4] == ["shell", "am", "start", "-W"]:
+                state["running"] = True
+                return "Status: ok\nLaunchState: COLD\nTotalTime: 215\n", "ok"
+            if args == ["shell", "pidof", bench.PACKAGE]:
+                return ("900\n" if state["running"] else ""), "ok"
+            if args == ["shell", "dumpsys", "power"]:
+                return "mWakefulness=Awake\n", "ok"
+            if args == ["shell", "cat", "/proc/uptime"]:
+                return "100.00 100.00\n", "ok"
+            return "", "ok"
+
+        device = bench.Device(ace3=True, port=5037, runner=runner)
+        with patch.object(bench.time, "sleep"):
+            round_data = bench.perf_startup_round(device, 0)
+        self.assertEqual(round_data, {"values": {"Window ms": 215.0}})
+
+    def test_reverse_removed_even_when_playback_round_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            video_file = root / "v.mp4"
+            video_file.write_bytes(b"mp4")
+            calls = []
+
+            def runner(command):
+                calls.append(command)
+                args = command[4:]
+                if args == ["get-state"]:
+                    return "device\n", "ok"
+                if args == ["shell", "getprop", "ro.product.model"]:
+                    return "PJE110\n", "ok"
+                if args == ["shell", "dumpsys", "thermalservice"]:
+                    return "Thermal Status: 0\n", "ok"
+                if args == ["shell", "pidof", bench.PACKAGE]:
+                    return "1234\n", "ok"
+                return "", "ok"
+
+            class FakeServer:
+                def __init__(self, _path):
+                    self.port = 19111
+                    self.url = "http://127.0.0.1:19111/video.mp4"
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_exc):
+                    return False
+
+            device = bench.Device(ace3=True, port=5037, runner=runner)
+            args = bench.parse_args([
+                "perf", "--ace3", "--only", "opening", "--runs", "1",
+                "--wait-playback", "0", "--cooldown", "0",
+            ])
+            with (
+                patch.object(bench.time, "sleep"),
+                patch.object(sys, "stderr", io.StringIO()),
+                self.assertRaises(bench.BenchError),
+            ):
+                bench.run_perf(
+                    device,
+                    args,
+                    video_builder=lambda _d, _s: (video_file, "abcd"),
+                    video_server_factory=FakeServer,
+                    root=root,
+                )
+            self.assertTrue(any(c[4:7] == ["reverse", "tcp:19111", "tcp:19111"] for c in calls))
+            self.assertTrue(any(c[4:7] == ["reverse", "--remove", "tcp:19111"] for c in calls))
 
 
 if __name__ == "__main__":

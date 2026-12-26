@@ -1,7 +1,6 @@
 use super::{Phase, ProcessSample, Sample};
 use std::{collections::HashMap, time::Duration};
 
-#[cfg(target_os = "macos")]
 pub fn unix_micros() -> u64 {
     use std::time::SystemTime;
     SystemTime::now()

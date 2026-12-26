@@ -33,7 +33,7 @@ use ui_downloads::{self as downloads, DownloadPanel, Origin, RefreshRequest, Ref
 use ui_core::actions::OpenContentLink;
 use ui_core::actions::OpenSpace;
 use ui_kit::ui::{
-    self,
+    self, Palette,
     player::shell::{details_chevron, details_drawer, footer_section},
     scroll_latch::ScrollFrame,
 };
@@ -402,7 +402,26 @@ impl DetailView {
         )
     }
 
+    pub(super) fn toggle_download_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.download_source() else {
+            return;
+        };
+        if self.download_panel.take().is_none() {
+            self.open_download_panel(source, window, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn cached_information(&self, cx: &Context<Self>) -> Option<Div> {
+        self.cached_information_for(self.palette, false, cx)
+    }
+
+    pub(super) fn cached_information_for(
+        &self,
+        palette: Palette,
+        stacked: bool,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
         let cached = self.mode.cached()?;
         let info = self.mode.local_info()?;
         let entry = self.cached_entry(cx)?;
@@ -429,7 +448,7 @@ impl DetailView {
             .gap_1()
             .when(!audio, |actions| {
                 actions.child(
-                    ui::chip("refresh-cached-danmaku", "更新弹幕", false, self.palette)
+                    ui::chip("refresh-cached-danmaku", "更新弹幕", false, palette)
                         .disabled(queue.refreshing())
                         .on_click(cx.listener(move |_, _, _, cx| {
                             downloads::global(cx).update(cx, |queue, cx| {
@@ -439,23 +458,25 @@ impl DetailView {
                 )
             })
             .when(has_clips, |actions| {
-                actions.child(self.local_disclosure(LocalPanel::Clips, info, cx))
+                actions.child(self.local_disclosure(LocalPanel::Clips, info, palette, cx))
             })
-            .child(ui::chip("cached-online", "在线查看", false, self.palette).on_click(
+            .child(ui::chip("cached-online", "在线查看", false, palette).on_click(
                 move |_, window, cx| {
                     window.dispatch_action(Box::new(OpenContentLink(link.clone())), cx);
                 },
             ))
-            .child(self.local_disclosure(LocalPanel::Details, info, cx));
+            .child(self.local_disclosure(LocalPanel::Details, info, palette, cx));
         let badge = if audio { "离线音频" } else { "离线缓存" };
-        let bar = information_bar(
-            flow().child(self.local_badge(badge)).children(self.cached_author()),
-            actions,
-        );
+        let identity = flow().child(self.local_badge(badge, palette)).children(self.cached_author());
+        let bar = if stacked {
+            div().flex().flex_col().gap_2().child(identity).child(actions)
+        } else {
+            information_bar(identity, actions)
+        };
         Some(
             footer_section()
                 .child(bar)
-                .children(metadata.map(|text| self.information_caption(text)))
+                .children(metadata.map(|text| self.information_caption(text, palette)))
                 .children(match info.panel {
                     Some(LocalPanel::Details) => {
                         let title = if entry.episode.video_title.trim().is_empty() {
@@ -464,31 +485,34 @@ impl DetailView {
                             entry.episode.video_title.clone()
                         };
                         Some(
-                            self.local_panel(title)
+                            self.local_panel(title, palette)
                                 .children(
                                     (!entry.episode.title.trim().is_empty()
                                         && entry.episode.title != entry.episode.video_title
                                         && !entry.episode.video_title.trim().is_empty())
-                                    .then(|| self.local_field("分集", entry.episode.title.clone())),
+                                    .then(|| self.local_field("分集", entry.episode.title.clone(), palette)),
                                 )
-                                .children(specifications.map(|text| self.local_field("媒体规格", text)))
-                                .children(size.map(|text| self.local_field("缓存大小", text)))
-                                .child(
-                                    self.local_field(
-                                        "缓存目录",
-                                        entry.directory().display().to_string(),
-                                    ),
+                                .children(
+                                    specifications
+                                        .map(|text| self.local_field("媒体规格", text, palette)),
                                 )
+                                .children(size.map(|text| self.local_field("缓存大小", text, palette)))
+                                .child(self.local_field(
+                                    "缓存目录",
+                                    entry.directory().display().to_string(),
+                                    palette,
+                                ))
                                 .child(self.copy_field(
                                     "cached-bvid",
                                     "BV 号",
                                     "复制 BV 号",
                                     entry.episode.bvid.to_string(),
+                                    palette,
                                 )),
                         )
                     }
                     Some(LocalPanel::Clips) if has_clips => Some(
-                        details_drawer(self.palette)
+                        details_drawer(palette)
                             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("空降片段"))
                             .child(flow().children(cached.info.clips.iter().enumerate().map(
                                 |(index, marker)| {
@@ -502,7 +526,7 @@ impl DetailView {
                                             timestamp(marker.end)
                                         ),
                                         false,
-                                        self.palette,
+                                        palette,
                                     )
                                     .on_click(cx.listener(
                                         move |view, _, _, cx| {
@@ -660,6 +684,16 @@ impl DetailView {
     }
 
     pub(super) fn file_information(&self, path: &Path, cx: &Context<Self>) -> Option<Div> {
+        self.file_information_for(path, self.palette, false, cx)
+    }
+
+    pub(super) fn file_information_for(
+        &self,
+        path: &Path,
+        palette: Palette,
+        stacked: bool,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
         let info = self.mode.local_info()?;
         let media = media_information(self.local_status());
         let size = info.bytes.map(ui::format_bytes);
@@ -673,7 +707,7 @@ impl DetailView {
         };
         let actions = flow()
             .gap_1()
-            .child(ui::chip("file-reveal", reveal_label, false, self.palette).on_click(
+            .child(ui::chip("file-reveal", reveal_label, false, palette).on_click(
                 move |_, _, cx| {
                     if cfg!(target_os = "macos") {
                         cx.reveal_path(&reveal);
@@ -682,34 +716,42 @@ impl DetailView {
                     }
                 },
             ))
-            .child(self.local_disclosure(LocalPanel::Details, info, cx));
+            .child(self.local_disclosure(LocalPanel::Details, info, palette, cx));
+        let identity = flow()
+            .min_w_0()
+            .child(self.local_badge("本地文件", palette))
+            .children(summary.map(|text| self.information_caption(text, palette)));
+        let bar = if stacked {
+            div().flex().flex_col().gap_2().child(identity).child(actions)
+        } else {
+            information_bar(identity, actions)
+        };
         Some(
             footer_section()
                 .gap_2()
-                .child(information_bar(
-                    flow()
-                        .min_w_0()
-                        .child(self.local_badge("本地文件"))
-                        .children(summary.map(|text| self.information_caption(text))),
-                    actions,
-                ))
+                .child(bar)
                 .when(info.panel == Some(LocalPanel::Details), |content| {
                     content.child(
-                        self.local_panel(name.into_owned())
+                        self.local_panel(name.into_owned(), palette)
                             .child(self.copy_field(
                                 "local-file-path",
                                 "完整路径",
                                 "复制路径",
                                 path.display().to_string(),
+                                palette,
                             ))
-                            .children(size.map(|text| self.local_field("文件大小", text)))
+                            .children(size.map(|text| self.local_field("文件大小", text, palette)))
                             .children(
                                 media
                                     .video()
                                     .or_else(|| info.video.clone())
-                                    .map(|text| self.local_field("视频轨道", text)),
+                                    .map(|text| self.local_field("视频轨道", text, palette)),
                             )
-                            .children(media.audio().map(|text| self.local_field("音频轨道", text))),
+                            .children(
+                                media
+                                    .audio()
+                                    .map(|text| self.local_field("音频轨道", text, palette)),
+                            ),
                     )
                 }),
         )
@@ -731,17 +773,23 @@ impl DetailView {
         self.playback.active().map(|active| active.status.as_ref())
     }
 
-    fn local_badge(&self, label: &'static str) -> Div {
-        ui::badge(self.palette, label, Some(self.palette.info), true)
+    fn local_badge(&self, label: &'static str, palette: Palette) -> Div {
+        ui::badge(palette, label, Some(palette.info), true)
     }
 
-    fn local_disclosure(&self, panel: LocalPanel, info: &LocalInfo, cx: &Context<Self>) -> Button {
+    fn local_disclosure(
+        &self,
+        panel: LocalPanel,
+        info: &LocalInfo,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> Button {
         let (id, label) = match panel {
             LocalPanel::Details => ("local-playback-details", "详情"),
             LocalPanel::Clips => ("cached-clips", "空降片段"),
         };
         let open = info.panel == Some(panel);
-        ui::chip(id, label, open, self.palette)
+        ui::chip(id, label, open, palette)
             .aria_expanded(open)
             .track_focus(info.trigger(panel))
             .child(details_chevron(open))
@@ -754,8 +802,8 @@ impl DetailView {
             }))
     }
 
-    fn local_panel(&self, title: impl Into<gpui_kit::SharedString>) -> Div {
-        details_drawer(self.palette).gap_0().p_0().child(
+    fn local_panel(&self, title: impl Into<gpui_kit::SharedString>, palette: Palette) -> Div {
+        details_drawer(palette).gap_0().p_0().child(
             div()
                 .px_3()
                 .py_2()
@@ -765,7 +813,7 @@ impl DetailView {
         )
     }
 
-    fn local_field(&self, label: &'static str, value: String) -> Div {
+    fn local_field(&self, label: &'static str, value: String, palette: Palette) -> Div {
         div()
             .flex()
             .items_start()
@@ -776,12 +824,12 @@ impl DetailView {
             .text_sm()
             .line_height(ui::rem(22.))
             .border_t_1()
-            .border_color(self.palette.panel_border())
+            .border_color(palette.panel_border())
             .child(
                 div()
                     .w(px(76.))
                     .flex_none()
-                    .text_color(rgb(self.palette.muted))
+                    .text_color(rgb(palette.muted))
                     .child(label),
             )
             .child(
@@ -799,8 +847,9 @@ impl DetailView {
         label: &'static str,
         action: &'static str,
         value: String,
+        palette: Palette,
     ) -> Div {
-        self.local_field(label, value.clone()).child(
+        self.local_field(label, value.clone(), palette).child(
             ui::feedback::copy_button(id, "复制", value, move |button| {
                 button.small().ghost().flex_none().h(px(22.)).w(px(84.)).tooltip(action)
             })
@@ -808,11 +857,11 @@ impl DetailView {
         )
     }
 
-    fn information_caption(&self, text: String) -> Div {
-        ui::caption(self.palette)
+    fn information_caption(&self, text: String, palette: Palette) -> Div {
+        ui::caption(palette)
             .min_w_0()
             .text_sm()
-            .text_color(rgb(self.palette.meta))
+            .text_color(rgb(palette.meta))
             .font_features(ui::tabular_numbers())
             .child(text)
     }

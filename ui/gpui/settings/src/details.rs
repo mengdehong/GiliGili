@@ -157,7 +157,7 @@ impl SettingsDetail {
                 .gap_2()
                 .pb_2()
                 .border_b_1()
-                .border_color(ui::settings::control_border(cx))
+                .border_color(cx.theme().border)
                 .child(link(
                     "breadcrumb-category",
                     category,

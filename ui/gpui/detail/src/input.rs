@@ -396,10 +396,25 @@ impl DetailView {
                 self.toggle_owner_follow(window, cx);
             }
             Shortcut::OwnerProfile if self.open_owner_profile(window, cx) => {}
-            Shortcut::VideoDetails if !fullscreen && self.video_details_available() => {
-                let origin = self.shortcut_panel_origin(window);
-                if self.toggle_video_details(origin, window, cx) {
-                    self.interaction_anchor.scroll_to(window, cx);
+            Shortcut::VideoDetails if self.video_details_available() => {
+                if self.expanded_player_mode(window).is_some() {
+                    let closing = self.player_sidebar_intro_visible()
+                        && self.video_details_open_at(super::video::ActionSite::Sidebar);
+                    if closing {
+                        self.dismiss_video_panel(window, cx);
+                    } else {
+                        self.open_player_sidebar_intro(window, cx);
+                        self.toggle_video_details(
+                            super::video::PanelOrigin::new(super::video::ActionSite::Sidebar),
+                            window,
+                            cx,
+                        );
+                    }
+                } else {
+                    let origin = self.shortcut_panel_origin(window);
+                    if self.toggle_video_details(origin, window, cx) {
+                        self.interaction_anchor.scroll_to(window, cx);
+                    }
                 }
             }
             Shortcut::WatchLater => self.toggle_watch_later(window, cx),
@@ -765,7 +780,7 @@ impl DetailView {
     ) -> Option<&gpui_kit::Entity<ui_comments::CommentsView>> {
         self.comments.as_ref().filter(|_| {
             self.video_comment_target().is_some()
-                && !self.is_player_fullscreen(window)
+                && self.expanded_player_mode(window).is_none()
                 && !self.player_sidebar_comments_visible()
                 && self.narrow_content_tab.visible(
                     self.narrow_page(window, cx),
@@ -869,7 +884,7 @@ impl DetailView {
             }
             Shortcut::ToggleOwnerFollow => self.owner_follow_shortcut_available(),
             Shortcut::OwnerProfile => self.owner_profile_available(),
-            Shortcut::VideoDetails => !fullscreen && self.video_details_available(),
+            Shortcut::VideoDetails => self.video_details_available(),
             Shortcut::PreviousEpisode | Shortcut::NextEpisode => self.episode_step_available(),
             Shortcut::CopyTimeLink => self.share_position().is_some(),
             Shortcut::VolumeUp

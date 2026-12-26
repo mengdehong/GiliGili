@@ -101,7 +101,7 @@ impl Picker {
     }
 
     pub fn key(self, key: &str, back: impl Fn(), choose: impl Fn(usize)) {
-        self.input.keys.set(true);
+        self.input.note_key_event(key);
         let current = self.focus.get_untracked();
         if let Some(filter) = self.filter()
             && filter.handle(self, key)
