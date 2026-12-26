@@ -22,6 +22,7 @@ use ui_core::export::{ScreenshotFormat, ScreenshotPrefs, screenshot_preview, scr
 use ui_kit::ui::{
     self, Palette,
     export::{display_path, prepare_directory, screenshot_directory},
+    page::RowActions,
     settings::{CONTROL_HEIGHT, LABEL_SIZE, SettingRow, action_flow, hint, inset_input, row_inset},
 };
 
@@ -162,7 +163,7 @@ impl SettingsView {
     fn screenshot_directory_row(&self, cx: &Context<Self>) -> gpui_kit::Stateful<Div> {
         let custom = self.settings.media.screenshot.directory.as_deref();
         let busy = self.screenshot_settings.path_task.is_some();
-        let mut actions = action_flow().justify_end();
+        let mut actions = action_flow().justify_end().gap_0();
         match screenshot_directory(custom) {
             Ok(path) => {
                 let full = path.display().to_string();
@@ -195,27 +196,22 @@ impl SettingsView {
         let actions = actions
             .when(custom.is_some(), |actions| {
                 actions.child(
-                    Button::new("reset-screenshot-path")
-                        .small()
-                        .ghost()
-                        .icon(IconName::RotateCcw)
-                        .tooltip("恢复默认目录")
-                        .accessibility_label("恢复默认目录")
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.screenshot_settings.path_task = None;
-                            view.screenshot_settings.path_notice = None;
-                            view.edit_settings(window, cx, |settings| {
-                                settings.media.screenshot.directory = None
-                            });
-                        })),
+                    RowActions::icon_button(
+                        "reset-screenshot-path",
+                        IconName::RotateCcw,
+                        "恢复默认目录",
+                    )
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.screenshot_settings.path_task = None;
+                        view.screenshot_settings.path_notice = None;
+                        view.edit_settings(window, cx, |settings| {
+                            settings.media.screenshot.directory = None
+                        });
+                    })),
                 )
             })
             .child(
-                Button::new("pick-screenshot-path")
-                    .secondary()
-                    .outline()
-                    .small()
-                    .label("更改…")
+                RowActions::icon_button("pick-screenshot-path", IconName::Pencil, "更改保存目录")
                     .disabled(busy)
                     .on_click(cx.listener(|view, _, window, cx| view.pick_screenshot_path(window, cx))),
             );
@@ -277,11 +273,7 @@ impl SettingsView {
         };
         let Some(editor) = &self.screenshot_settings.editor else {
             let actions = action_flow().justify_end().child(preview(prefs)).child(
-                Button::new("edit-screenshot-template")
-                    .secondary()
-                    .outline()
-                    .small()
-                    .label("编辑…")
+                RowActions::icon_button("edit-screenshot-template", IconName::Pencil, "编辑文件命名")
                     .track_focus(&self.screenshot_settings.edit_button)
                     .on_click(
                         cx.listener(|view, _, window, cx| view.edit_screenshot_template(window, cx)),
