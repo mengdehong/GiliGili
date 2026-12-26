@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+    body { margin: 0; overflow: hidden; }
+    .control-wrapper, .more-box { display: none; }
+    .video canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; }
+    .touch-layer { touch-action: none; }
+</style>
+<script>
+    const params = new URLSearchParams(location.hash.slice(2))
+    const key = 'ws-scrcpy:saved-video-settings:v1:WebCodecs:' + params.get('udid') + ':0'
+    localStorage.setItem(key, JSON.stringify({
+        bitrate: 16000000, maxFps: 30, iFrameInterval: 1, bounds: { width: 2560, height: 2560 }
+    }))
+    window.WebSocket = class extends WebSocket {
+        constructor(...args) {
+            super(...args)
+            if (this.url !== params.get('ws')) return
+            this.addEventListener('message', () => parent.postMessage('connected', location.origin), { once: true })
+            this.addEventListener('close', () => parent.postMessage('disconnected', location.origin))
+        }
+    }
+</script>
+<script defer src="http://127.0.0.1:18088/bundle.js"></script>

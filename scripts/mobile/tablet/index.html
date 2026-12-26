@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>平板验收 · GiliGili</title>
+    <link rel="icon" href="/mark.svg">
+    <link rel="stylesheet" href="/tablet.css">
+    <script type="module" src="/tablet.js"></script>
+</head>
+<body>
+    <header>
+        <div class="group brand">
+            <img src="/mark.svg" alt=""><strong>GiliGili</strong><span>平板验收</span>
+        </div>
+        <nav class="segment">
+            <button id="live" data-icon="tv" aria-pressed="true">实时</button>
+            <button id="photos" data-icon="media-image" title="本页最近 12 张截图，刷新后清空">截图集 <span id="count">0</span></button>
+            <button id="compare" data-icon="layout-left" title="需要两张相同尺寸的截图">滑动对比</button>
+        </nav>
+        <div class="group end">
+            <input id="file" type="file" accept="image/png" hidden>
+            <button id="import" data-icon="folder" title="导入本地 PNG 作为基准"></button>
+            <button id="reconnect" data-icon="refresh" title="重新连接串流"></button>
+            <button id="fullscreen" data-icon="maximize" title="全屏 (F)"></button>
+            <button id="capture" data-icon="camera" title="截取设备原始 PNG (C)">截图</button>
+        </div>
+    </header>
+    <main>
+        <div id="viewport">
+            <div id="screen">
+                <iframe title="Android 平板"></iframe>
+                <img id="current" alt="当前截图" hidden>
+                <img id="baseline" alt="基准截图" hidden>
+                <div id="grid" hidden></div>
+                <div id="split" hidden>
+                    <div id="line"></div>
+                    <input type="range" min="0" max="100" value="50" aria-label="对比分界线">
+                </div>
+            </div>
+        </div>
+        <div id="waiting" role="status">正在连接平板…</div>
+        <button id="notice" role="status" hidden></button>
+    </main>
+    <div id="strip" hidden></div>
+    <footer>
+        <div class="group">
+            <div id="device" title="emulator-5588">
+                <span id="lamp"></span><span id="resolution">连接中</span>
+            </div>
+            <div class="segment" id="rotation">
+                <button data-action="landscape">横屏</button>
+                <button data-action="portrait">竖屏</button>
+                <button data-action="auto">自动</button>
+            </div>
+            <span id="timestamp" hidden></span>
+        </div>
+        <div class="group" id="controls">
+            <button data-action="back" data-icon="nav-arrow-left" title="返回"></button>
+            <button data-action="home" data-icon="home-simple" title="主屏幕"></button>
+            <button data-action="app_switch" data-icon="square" title="最近任务"></button>
+            <span class="divider"></span>
+            <button data-action="open" data-icon="play" title="将 GiliGili 切到前台">打开应用</button>
+        </div>
+        <div class="group" id="review" hidden>
+            <button id="pin" data-icon="bookmark">设为基准</button>
+            <a id="download" data-icon="download" download>下载 PNG</a>
+            <button id="remove" data-icon="trash" title="删除当前截图"></button>
+        </div>
+        <div class="group end">
+            <button id="toggleGrid" data-icon="view-grid" title="显示 32 px 网格 (G)" aria-pressed="false"></button>
+            <span class="divider"></span>
+            <button id="minus" data-icon="minus" title="缩小"></button>
+            <button id="fit" title="适应窗口 (0)">适应</button>
+            <button id="plus" data-icon="plus" title="放大，按住 Option 或 Alt 滚动可平移"></button>
+            <button id="actual" title="一个图像像素对应一个屏幕像素 (1)">1:1</button>
+        </div>
+    </footer>
+</body>
+</html>
