@@ -44,6 +44,23 @@ pub fn prepare_directory(path: &Path) -> Result<PathBuf, String> {
     Ok(path.to_path_buf())
 }
 
+pub fn display_path(path: &Path) -> String {
+    abbreviate_home(path, dirs::home_dir().as_deref())
+}
+
+fn abbreviate_home(path: &Path, home: Option<&Path>) -> String {
+    let Some(home) = home else {
+        return path.display().to_string();
+    };
+    if path == home {
+        return "~".to_owned();
+    }
+    match path.strip_prefix(home) {
+        Ok(relative) => format!("~{}{}", std::path::MAIN_SEPARATOR, relative.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
 pub fn prompt_directory(kind: ExportKind) -> PathBuf {
     if let Ok(root) = default_directory(kind) {
         let directory = root.join(ui_core::export::format_month_folder(ui_core::export::now()));
@@ -266,4 +283,28 @@ fn persist_png(path: &Path, write: impl FnOnce(&mut File) -> Result<(), String>)
         .persist(path)
         .map_err(|error| format!("无法保存 PNG 图片：{}", error.error))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abbreviate_home_shortens_paths_inside_home_and_keeps_external_paths() {
+        let home = Path::new("/Users/tester");
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(abbreviate_home(home, Some(home)), "~");
+        assert_eq!(
+            abbreviate_home(Path::new("/Users/tester/Pictures/GiliGili/2026-12/a.png"), Some(home)),
+            format!("~{sep}Pictures/GiliGili/2026-12/a.png")
+        );
+        assert_eq!(
+            abbreviate_home(Path::new("/Volumes/Drive/Shots/a.png"), Some(home)),
+            "/Volumes/Drive/Shots/a.png"
+        );
+        assert_eq!(
+            abbreviate_home(Path::new("/Users/tester/Pictures/a.png"), None),
+            "/Users/tester/Pictures/a.png"
+        );
+    }
 }

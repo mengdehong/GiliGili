@@ -373,7 +373,7 @@ fn save_as(image: Arc<Image>, name: &str, window: &mut Window, cx: &mut App) {
                         cx.background_executor()
                             .spawn(async move {
                                 export::save_png_bytes(&path, &image.bytes)?;
-                                Ok(format!("评论长图已保存到 {}", path.display()))
+                                Ok(format!("评论长图已保存到 {}", export::display_path(&path)))
                             })
                             .await
                     } else {

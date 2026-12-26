@@ -21,7 +21,7 @@ use gpui_kit::{
 use ui_core::export::{ScreenshotFormat, ScreenshotPrefs, screenshot_preview};
 use ui_kit::ui::{
     self, Palette,
-    export::{prepare_directory, screenshot_directory},
+    export::{display_path, prepare_directory, screenshot_directory},
     settings::{LABEL_SIZE, RowLayout, SettingRow, action_flow, hint, inset_input, row_inset},
 };
 
@@ -187,6 +187,9 @@ impl SettingsView {
         let resolved = screenshot_directory(self.settings.media.screenshot.directory.as_deref());
         let location = resolved
             .as_ref()
+            .map_or_else(|error| error.clone(), |path| display_path(path));
+        let tooltip_path = resolved
+            .as_ref()
             .map_or_else(|error| error.clone(), |path| path.display().to_string());
         let folder = resolved.ok();
         let weak = cx.weak_entity();
@@ -228,14 +231,15 @@ impl SettingsView {
         let actions = action_flow()
             .justify_end()
             .child(
-                hint(location.clone(), cx)
+                hint(location, cx)
                     .id("screenshot-location")
                     .font_family(cx.theme().mono_font_family.clone())
                     .max_w(rems(20.))
                     .whitespace_nowrap()
                     .text_ellipsis_middle()
                     .managed_tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(location.clone()).build(window, cx)
+                        gpui_kit::component::tooltip::Tooltip::new(tooltip_path.clone())
+                            .build(window, cx)
                     }),
             )
             .child(

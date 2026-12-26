@@ -630,7 +630,10 @@ impl DetailView {
                 view.subtitles.dialog = None;
                 view.subtitles.notice = match result {
                     Some(Ok(path)) => {
-                        window.push_notification(format!("字幕已导出到 {}", path.display()), cx);
+                        window.push_notification(
+                            format!("字幕已导出到 {}", ui_kit::ui::export::display_path(&path)),
+                            cx,
+                        );
                         None
                     }
                     Some(Err(error)) => Some(error),

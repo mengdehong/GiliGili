@@ -350,7 +350,10 @@ impl LiveView {
                 view.messages.export.take();
                 match result {
                     Some(Ok(path)) => {
-                        window.push_notification(format!("SuperChat 已保存到 {}", path.display()), cx);
+                        window.push_notification(
+                            format!("SuperChat 已保存到 {}", ui_kit::ui::export::display_path(&path)),
+                            cx,
+                        );
                     }
                     Some(Err(error)) => window.push_notification(error, cx),
                     None => {}

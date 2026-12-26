@@ -911,7 +911,10 @@ impl DetailView {
                                 .write_to(file.as_file_mut(), image::ImageFormat::Png)
                                 .map_err(|error| error.to_string())?;
                             file.persist(&path).map_err(|error| error.to_string())?;
-                            Ok::<_, String>(format!("封面已保存到 {}", path.display()))
+                            Ok::<_, String>(format!(
+                                "封面已保存到 {}",
+                                ui_kit::ui::export::display_path(&path)
+                            ))
                         })
                         .await,
                 ),

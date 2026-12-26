@@ -181,7 +181,10 @@ impl Save {
                     .write_live_photo(&url, &mut temp)
                     .map_err(|error| error.to_string())?;
                 temp.persist(path).map_err(|error| error.to_string())?;
-                Ok(SaveOutcome::Complete(format!("Live Photo 视频已保存到 {}", path.display())))
+                Ok(SaveOutcome::Complete(format!(
+                    "Live Photo 视频已保存到 {}",
+                    crate::ui::export::display_path(path)
+                )))
             }
             Self::All(urls) => {
                 let total = urls.len();
@@ -213,7 +216,10 @@ pub(super) fn temporary_file(path: &Path) -> Result<NamedTempFile, String> {
 
 fn persist_original(temp: NamedTempFile, path: &Path) -> Result<SaveOutcome, String> {
     temp.persist(path).map_err(|error| error.to_string())?;
-    Ok(SaveOutcome::Complete(format!("原图已保存到 {}", path.display())))
+    Ok(SaveOutcome::Complete(format!(
+        "原图已保存到 {}",
+        crate::ui::export::display_path(path)
+    )))
 }
 
 fn write_image(api: &Application, url: &str, file: &mut NamedTempFile) -> Result<(), String> {

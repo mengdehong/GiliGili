@@ -422,7 +422,10 @@ impl Login {
                 match result {
                     Ok(path) => {
                         this.notice = None;
-                        window.push_notification(format!("二维码已保存到 {}", path.display()), cx);
+                        window.push_notification(
+                            format!("二维码已保存到 {}", ui_kit::ui::export::display_path(&path)),
+                            cx,
+                        );
                     }
                     Err(error) => this.notice = Some(error),
                 }

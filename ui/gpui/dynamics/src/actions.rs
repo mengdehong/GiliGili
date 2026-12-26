@@ -680,7 +680,10 @@ impl DynamicsView {
                 view.work.take();
                 match result {
                     Ok(Some(path)) => {
-                        window.push_notification(format!("动态已保存到 {}", path.display()), cx);
+                        window.push_notification(
+                            format!("动态已保存到 {}", ui_kit::ui::export::display_path(&path)),
+                            cx,
+                        );
                         cx.notify();
                     }
                     Err(error) => view.status(format!("无法保存 PNG。{error}"), cx),
