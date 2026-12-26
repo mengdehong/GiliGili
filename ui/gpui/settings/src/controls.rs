@@ -79,6 +79,38 @@ pub(super) fn nested_rows(rows: impl IntoIterator<Item = SettingRow>, cx: &App) 
         .border_color(control_border(cx))
 }
 
+pub(super) fn inset_panel(palette: Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .mx(ui::rem(ui::settings::SECTION_PADDING))
+        .mb_3()
+        .rounded(CONTROL_RADIUS)
+        .bg(if palette.has_wallpaper() {
+            palette.surface_fill()
+        } else {
+            rgb(palette.ink).opacity(0.035)
+        })
+}
+
+pub(super) fn disclosure_row(
+    title: &'static str,
+    controls: Option<Div>,
+    details: Option<Div>,
+    palette: Palette,
+    cx: &App,
+) -> Option<Div> {
+    let Some(controls) = controls else {
+        return details;
+    };
+    Some(
+        div()
+            .child(SettingRow::new(title, controls).render(cx))
+            .when_some(details, |row, panel| row.child(inset_panel(palette).child(panel))),
+    )
+}
+
 pub(super) fn disclosure_button(
     id: &'static str,
     label: impl Into<SharedString>,
@@ -87,6 +119,7 @@ pub(super) fn disclosure_button(
     Button::new(id)
         .small()
         .ghost()
+        .h(CONTROL_HEIGHT)
         .label(label)
         .aria_expanded(expanded)
         .icon(ui::settings::disclosure_icon(expanded))
@@ -442,6 +475,42 @@ mod tests {
             assert!(gap >= px(0.) && gap <= px(5.), "{gap:?}");
             assert!(((number.left() + unit.right()) / 2. - row.center().x).abs() <= px(1.));
         }
+    }
+
+    #[test]
+    fn expanded_controls_are_inset_only_when_shown_with_their_parent() {
+        struct Form;
+        impl Render for Form {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(ui::BASE_REM_SIZE);
+                let palette = Palette::for_theme(&Default::default(), window);
+                let field = |name| SettingRow::new(name, div().size(CONTROL_HEIGHT)).render(cx);
+                div()
+                    .w(px(452.))
+                    .children(disclosure_row(
+                        "倍速",
+                        Some(div()),
+                        Some(field("自定义倍速")),
+                        palette,
+                        cx,
+                    ))
+                    .children(disclosure_row("卡片密度", None, Some(field("卡片最小宽度")), palette, cx))
+                    .children(disclosure_row("弹幕样式", Some(div()), None, palette, cx))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|_, _| Form);
+        cx.run_until_parked();
+        let speed = cx.debug_bounds("倍速").unwrap();
+        let custom = cx.debug_bounds("自定义倍速").unwrap();
+        let width = cx.debug_bounds("卡片最小宽度").unwrap();
+        assert!(custom.top() > speed.bottom() && custom.bottom() < width.top());
+        assert_eq!(custom.left(), speed.left() + px(ui::settings::SECTION_PADDING));
+        assert_eq!(width.left(), speed.left());
+        assert!(cx.debug_bounds("卡片密度").is_none());
+        assert_eq!(cx.debug_bounds("弹幕样式").unwrap().left(), speed.left());
     }
 
     struct Entries(bool);

@@ -2,7 +2,7 @@ use ui_core::services::DataWork;
 
 use app_core::{history::PlaybackSettings, system_media::MediaTrackButtons};
 use gpui_kit::{
-    AnyElement, App, Context, Div, Window,
+    App, Context, Div, Window,
     assets::IconName,
     component::{
         Disableable, Sizable,
@@ -23,15 +23,15 @@ use crate::{
 };
 
 use crate::ui::settings::{
-    CONTROL_HEIGHT, CONTROL_RADIUS, SettingRow, action_flow, control_border, row_inset, hint,
-    settings_switch,
+    CONTROL_HEIGHT, CONTROL_RADIUS, SettingRow, action_flow, control_border, row_inset, settings_switch,
 };
 
 use super::{
     Card,
     watching::{Detail, Row, WatchRows, render_row},
     controls::{
-        choice, nested_rows, numeric_input, removable_chip, segmented, toggle_chip, toggle_group,
+        choice, disclosure_row, nested_rows, numeric_input, removable_chip, segmented, toggle_chip,
+        toggle_group,
     },
 };
 
@@ -245,7 +245,7 @@ impl SettingsView {
             );
         }
         rows.add(mini_player_row, cx);
-        self.speed_rows(rows, &options, cx);
+        self.speed_rows(rows, &options, palette, cx);
         rows.add(seek_row, cx);
         rows.interaction_details(
             || self.interaction_rows(&options, palette, cx).into_iter().flatten(),
@@ -497,8 +497,17 @@ impl SettingsView {
         ]
     }
 
-    fn speed_rows(&self, rows: &mut WatchRows, options: &PlayerOptions, cx: &Context<Self>) {
+    fn speed_rows(
+        &self,
+        rows: &mut WatchRows,
+        options: &PlayerOptions,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) {
         let card = Card::PlaybackBehavior;
+        if !rows.matches(card, SPEED) {
+            return;
+        }
         let rate_width = rems(9.);
         let hold_label = |hold| match hold {
             HoldRate::Double => "当前倍速翻倍".into(),
@@ -544,46 +553,30 @@ impl SettingsView {
             )
             .child(div().flex().items_center().gap_2().text_sm().child("长按").child(hold))
             .when(!direct, |controls| controls.child(rows.toggle(Detail::Rates, cx)));
-        rows.add((card, SPEED, "", controls.into_any_element()), cx);
-        if rows.matches(card, SPEED) && (direct || rows.expanded(Detail::Rates, cx)) {
-            let (add, list) = self.custom_rates(options, cx);
-            rows.push(
-                card,
-                div()
-                    .id(CUSTOM_RATE_TITLE)
-                    .child(
-                        SettingRow::new(
-                            CUSTOM_RATE_TITLE,
-                            action_flow().child(add).child(Self::reset_speed_list(options, cx)),
-                        )
-                        .render(cx),
-                    )
-                    .child(row_inset().pt_0().child(list)),
-            );
+        let details =
+            (direct || rows.expanded(Detail::Rates, cx)).then(|| self.custom_rates(options, cx));
+        if let Some(row) = disclosure_row(SPEED, Some(controls), details, palette, cx) {
+            rows.push(card, row.id(SPEED));
         }
     }
 
-    fn reset_speed_list(options: &PlayerOptions, cx: &Context<Self>) -> AnyElement {
-        Button::new("reset-speeds")
-            .secondary()
-            .outline()
-            .small()
-            .h(rems(26. / 14.))
-            .icon(IconName::RotateCcw)
-            .label("恢复默认")
-            .disabled(options.rates == DEFAULT_RATES)
-            .accessibility_label("恢复默认倍速列表")
-            .on_click(cx.listener(|view, _, _, cx| {
-                view.edit_player_options(cx, |o| o.rates = DEFAULT_RATES.to_vec());
-            }))
-            .into_any_element()
-    }
-
-    fn custom_rates(&self, options: &PlayerOptions, cx: &Context<Self>) -> (AnyElement, AnyElement) {
+    fn custom_rates(&self, options: &PlayerOptions, cx: &Context<Self>) -> Div {
         let add = div()
             .flex()
             .items_center()
             .gap_2()
+            .when(options.rates != DEFAULT_RATES, |row| {
+                row.child(
+                    ui::page::RowActions::icon_button(
+                        "reset-speeds",
+                        IconName::RotateCcw,
+                        "恢复默认倍速列表",
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.edit_player_options(cx, |o| o.rates = DEFAULT_RATES.to_vec());
+                    })),
+                )
+            })
             .child(
                 numeric_input(&self.player_rate_input, "倍", cx)
                     .w(rems(7.))
@@ -613,14 +606,9 @@ impl SettingsView {
                                 .update(cx, |input, cx| input.set_value("", window, cx));
                         }
                     })),
-            )
-            .into_any_element();
-        let rates = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(hint("当前列表", cx))
+            );
+        let rates = action_flow()
+            .gap_1()
             .children(options.rates.iter().copied().map(|rate| {
                 let label = rate_label(rate);
                 if DEFAULT_RATES.contains(&rate) {
@@ -644,9 +632,10 @@ impl SettingsView {
                         }))
                         .into_any_element()
                 }
-            }))
-            .into_any_element();
-        (add, rates)
+            }));
+        div()
+            .child(SettingRow::new(CUSTOM_RATE_TITLE, add).render(cx))
+            .child(row_inset().min_h_0().pt_0().child(rates))
     }
 
     pub(super) fn edit_player_options(

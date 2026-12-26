@@ -27,7 +27,7 @@ use crate::{
 
 use super::{
     Card,
-    controls::{choice, segmented, step_control, toggle_chip, toggle_group},
+    controls::{choice, disclosure_row, segmented, step_control, toggle_chip, toggle_group},
     watching::{Detail, WatchRows},
 };
 
@@ -180,19 +180,13 @@ impl SettingsView {
             .when(!Style::PRESETS.iter().any(|&(style, _)| style == current), |button| {
                 button.text_color(rgb(palette.accent))
             });
-        rows.add(
-            (
-                defaults,
-                STYLE,
-                "",
-                action_flow()
-                    .justify_end()
-                    .child(presets)
-                    .when(!direct, |controls| controls.child(custom))
-                    .into_any_element(),
-            ),
-            cx,
-        );
+        let show_style = rows.matches(defaults, STYLE);
+        let controls = show_style.then(|| {
+            action_flow()
+                .justify_end()
+                .child(presets)
+                .when(!direct, |controls| controls.child(custom))
+        });
         let numbers = [
             (Numeric::WindowSize, "danmaku-font-size"),
             (Numeric::FullscreenSize, "danmaku-fullscreen-font-size"),
@@ -200,21 +194,20 @@ impl SettingsView {
             (Numeric::Outline, "danmaku-outline"),
             (Numeric::LineHeight, "danmaku-line-height"),
         ];
-        let expanded = direct || rows.expanded(Detail::Danmaku, cx) && rows.matches(defaults, STYLE);
-        for group in numbers.chunks(3) {
-            let fields = group
-                .iter()
-                .filter(|(kind, _)| {
-                    expanded || !rows.query.is_empty() && kind.setting().label.contains(rows.query)
-                })
-                .map(|&(kind, id)| {
-                    let (_, label, _, control) = number(defaults, kind, id);
-                    (label, control)
-                })
-                .collect::<Vec<_>>();
-            if !fields.is_empty() {
-                rows.push(defaults, crate::ui::settings::grouped_controls(fields).id(group[0].1));
-            }
+        let expanded = direct || show_style && rows.expanded(Detail::Danmaku, cx);
+        let fields = numbers
+            .into_iter()
+            .filter(|(kind, _)| {
+                expanded || !rows.query.is_empty() && kind.setting().label.contains(rows.query)
+            })
+            .map(|(kind, id)| {
+                let (_, label, _, control) = number(defaults, kind, id);
+                (label, control)
+            })
+            .collect::<Vec<_>>();
+        let details = (!fields.is_empty()).then(|| crate::ui::settings::grouped_controls(fields));
+        if let Some(row) = disclosure_row(STYLE, controls, details, palette, cx) {
+            rows.push(defaults, row.id(STYLE));
         }
         let motion = crate::SettingsDetail::DanmakuMotion;
         if rows.matches(defaults, motion.title())

@@ -17,14 +17,14 @@ use gpui_kit::{
 
 use crate::{
     Card, InterfaceFonts, SettingsView,
-    controls::{disclosure_button, segmented, segmented_control, toggle_chip},
+    controls::{
+        disclosure_button, disclosure_row, inset_panel, segmented, segmented_control, toggle_chip,
+    },
     preferences::{AppearanceMode, CardDensity, DarkTheme, LightTheme, ThemeColors, ThemePreset},
     ui::Palette,
 };
 
-use ui_kit::ui::settings::{
-    CONTROL_HEIGHT, CONTROL_RADIUS, SECTION_PADDING, SettingRow, action_flow, hint, row_inset,
-};
+use ui_kit::ui::settings::{CONTROL_HEIGHT, SettingRow, action_flow, hint, row_inset};
 
 const MODE_LABEL: &str = "外观模式";
 const SOURCE_LABEL: &str = "配色来源";
@@ -109,21 +109,6 @@ pub(super) fn matches_display(title: &str, query: &str) -> bool {
     }
 }
 
-fn inset(palette: Palette) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .min_w_0()
-        .mx(rems(SECTION_PADDING / 14.))
-        .mb_3()
-        .rounded(CONTROL_RADIUS)
-        .bg(if palette.has_wallpaper() {
-            palette.surface_fill()
-        } else {
-            rgb(palette.ink).opacity(0.035)
-        })
-}
-
 fn swatch(palette: Palette, label: impl IntoElement) -> Div {
     let colors = div()
         .flex()
@@ -174,7 +159,7 @@ impl SettingsView {
         if matches(Card::Wallpaper, wallpaper::LABEL) {
             let mut row = div().child(self.wallpaper.controls(palette, cx));
             if let Some(effects) = self.wallpaper.adjustment_rows(palette, cx) {
-                row = row.child(inset(palette).children(effects));
+                row = row.child(inset_panel(palette).children(effects));
             }
             rows.push((Card::Wallpaper, row.id(wallpaper::LABEL)));
         }
@@ -202,13 +187,13 @@ impl SettingsView {
             );
         }
         let show_density = matches(card, DENSITY_LABEL);
-        if show_density {
-            push(
-                DENSITY_LABEL,
-                SettingRow::new(DENSITY_LABEL, self.density_controls(palette, cx)).render(cx),
-            );
-        }
-        if (self.custom_density && show_density) || (!show_density && matches(card, WIDTH_LABEL)) {
+        let density = show_density.then(|| self.density_controls(palette, cx));
+        let show_width = if show_density {
+            self.custom_density
+        } else {
+            matches(card, WIDTH_LABEL)
+        };
+        let width = show_width.then(|| {
             let range = CardDensity::WIDTH_RANGE;
             let limits = (*range.start(), *range.end(), 1);
             let browse = Self::stepper(
@@ -234,12 +219,10 @@ impl SettingsView {
                     div().flex().items_center().gap_2().text_sm().child(name).child(stepper)
                 }),
             );
-            push(
-                WIDTH_LABEL,
-                inset(palette)
-                    .mt_2()
-                    .child(SettingRow::new(WIDTH_LABEL, controls).render(cx)),
-            );
+            SettingRow::new(WIDTH_LABEL, controls).render(cx)
+        });
+        if let Some(row) = disclosure_row(DENSITY_LABEL, density, width, palette, cx) {
+            push(if show_density { DENSITY_LABEL } else { WIDTH_LABEL }, row);
         }
         rows
     }
@@ -318,7 +301,7 @@ impl SettingsView {
             ));
         let row = div().child(SettingRow::new(SOURCE_LABEL, controls).render(cx));
         if let Some(generator) = generator {
-            return row.child(inset(palette).child(generator));
+            return row.child(inset_panel(palette).child(generator));
         }
 
         let options = action_flow().min_w_0().max_w_full().gap_1();
@@ -383,7 +366,7 @@ impl SettingsView {
                         })),
                 )
             });
-        let mut panel = inset(palette).child(summary);
+        let mut panel = inset_panel(palette).child(summary);
         if editable && let Some(ThemeEditor::Custom(editor)) = &self.theme_editor {
             panel = panel.child(editor.render(palette, cx));
         }

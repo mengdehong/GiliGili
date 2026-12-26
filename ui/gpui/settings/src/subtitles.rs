@@ -3,7 +3,7 @@ use media_core::playback::{SubtitleOptions, SubtitlePolicy};
 
 use crate::{
     Card, SettingsView,
-    controls::{segmented, step_control},
+    controls::{disclosure_row, segmented, step_control},
     ui::{
         Palette,
         player::subtitles::caption as subtitle_caption,
@@ -166,32 +166,13 @@ impl SettingsView {
             .when(!sizes.iter().any(|&(size, _)| size == current), |button| {
                 button.text_color(rgb(palette.accent))
             });
-        rows.add(
-            (
-                card,
-                SIZE,
-                "",
-                action_flow()
-                    .justify_end()
-                    .child(presets)
-                    .when(!direct, |controls| controls.child(custom))
-                    .into_any_element(),
-            ),
-            cx,
-        );
-        let opacity = step_control(
-            "subtitle-opacity",
-            OPACITY,
-            options.opacity,
-            (0, SubtitleOptions::MAX_OPACITY, 5),
-            format!("{}%", options.opacity),
-            |view, next, _, cx| {
-                view.edit_player_options(cx, |o| o.subtitles.opacity = next);
-            },
-            cx,
-        );
-        rows.add((card, OPACITY, "", opacity.into_any_element()), cx);
-        if precise {
+        let controls = rows.matches(card, SIZE).then(|| {
+            action_flow()
+                .justify_end()
+                .child(presets)
+                .when(!direct, |controls| controls.child(custom))
+        });
+        let details = precise.then(|| {
             let fields = Typography::ALL.map(|field| {
                 let value = *field.field(&mut options);
                 let label = field.label();
@@ -216,10 +197,23 @@ impl SettingsView {
                 );
                 (label, control.into_any_element())
             });
-            let [window, fullscreen, weight, outline, side, bottom] = fields;
-            rows.push(card, grouped_controls([window, fullscreen, weight]).id("subtitle-font"));
-            rows.push(card, grouped_controls([outline, side, bottom]).id("subtitle-spacing"));
+            grouped_controls(fields)
+        });
+        if let Some(row) = disclosure_row(SIZE, controls, details, palette, cx) {
+            rows.push(card, row.id(SIZE));
         }
+        let opacity = step_control(
+            "subtitle-opacity",
+            OPACITY,
+            options.opacity,
+            (0, SubtitleOptions::MAX_OPACITY, 5),
+            format!("{}%", options.opacity),
+            |view, next, _, cx| {
+                view.edit_player_options(cx, |o| o.subtitles.opacity = next);
+            },
+            cx,
+        );
+        rows.add((card, OPACITY, "", opacity.into_any_element()), cx);
     }
 
     fn subtitle_preview(
