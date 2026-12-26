@@ -11,6 +11,13 @@ fn tablet_weekly_popover_filters_by_issue_and_restores_the_trigger() -> Result<(
     expect(&mut ui, "id:video-card-0")?;
     ui.press("id:weekly-issue")?;
     expect(&mut ui, "id:weekly-search")?;
+    key(&mut ui, "down")?;
+    assert!(!ui.screen().accessibility_state("id:video-card-0")?.selected);
+    key(&mut ui, "back")?;
+    assert!(ui.screen().accessibility_state("id:weekly-issue")?.selected);
+    key(&mut ui, "ok")?;
+    ui.wait_for("id:weekly-search")?;
+    assert!(!ui.screen().accessibility_state("id:weekly-issue")?.selected);
     ui.type_text("id:weekly-search", "not-an-issue-0000000000")?;
     ui.wait_for("text:未找到匹配的期数")?;
     ui.press("id:weekly-reset")?;

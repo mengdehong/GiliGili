@@ -2431,7 +2431,10 @@ impl Browser {
     }
 
     fn focused(self, target: Focus) -> bool {
-        self.shell.keys.get() && self.focus.get() == target
+        self.shell.keys.get()
+            && self.focus.get() == target
+            && !(matches!(self.sheet.get(), Some(Sheet::Section(_)))
+                && self.shell.policy().is_tablet())
     }
 
     fn global_search(self) -> View {
