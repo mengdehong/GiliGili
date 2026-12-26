@@ -481,7 +481,11 @@ fn decode_index(bytes: &[u8]) -> Result<Index, prost::DecodeError> {
     })
 }
 
-pub(super) fn decode_segment(bytes: &[u8]) -> Result<Segment, prost::DecodeError> {
+pub(super) fn validate_segment(bytes: &[u8]) -> Result<(), prost::DecodeError> {
+    WireSegment::decode(bytes).map(drop)
+}
+
+fn decode_segment(bytes: &[u8]) -> Result<Segment, prost::DecodeError> {
     let segment = WireSegment::decode(bytes)?;
     let mut comments: Vec<_> = segment
         .comments

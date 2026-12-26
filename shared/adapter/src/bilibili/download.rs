@@ -155,7 +155,7 @@ impl OfflineDownloads for Api {
             let mut response =
                 self.authenticated_response(API, "/x/v2/dm/web/seg.so", &referer, &query, cookie)?;
             let bytes = response.read_bytes(4 * 1024 * 1024).map_err(http_error)?;
-            super::danmaku::decode_segment(&bytes)
+            super::danmaku::validate_segment(&bytes)
                 .map_err(|_| RequestError::InvalidResponse("哔哩哔哩返回的弹幕格式无效。".into()))?;
             data.extend(bytes);
         }
