@@ -20,7 +20,6 @@ jobs:
     timeout-minutes: 65
     outputs:
       version: ${{ steps.plan.outputs.version }}
-      previous: ${{ steps.plan.outputs.previous }}
       stable: ${{ steps.plan.outputs.stable }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -41,8 +40,8 @@ jobs:
           fi
           [[ "$version" =~ ^([0-9]+\.[0-9]+)\.([0-9]+)$ ]]
           prefix="v${BASH_REMATCH[1]}.$((BASH_REMATCH[2] + 1))-preview."
-          previous=$(gh release list --exclude-drafts --limit 30 --json tagName |
-            jq -r --arg prefix "$prefix" '[.[].tagName | select(startswith($prefix)) | ltrimstr($prefix) | select(test("^[1-9][0-9]*$")) | tonumber] | max // 0')
+          previous=$(gh release list --exclude-drafts --limit 30 --json tagName,isPrerelease |
+            jq -r --arg prefix "$prefix" '[.[] | select(.isPrerelease) | .tagName | select(startswith($prefix)) | ltrimstr($prefix) | select(test("^[1-9][0-9]*$")) | tonumber] | max // 0')
           (( GITHUB_RUN_NUMBER > previous ))
           base=$stable
           if (( previous > 0 )); then base="$prefix$previous"; fi
@@ -68,7 +67,6 @@ jobs:
           done
           {
             echo "stable=$stable"
-            echo "previous=$base"
             echo "version=${prefix#v}$GITHUB_RUN_NUMBER"
           } >> "$GITHUB_OUTPUT"
 
@@ -88,7 +86,6 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: v${{ needs.plan.outputs.version }}
       STABLE: ${{ needs.plan.outputs.stable }}
-      PREVIOUS: ${{ needs.plan.outputs.previous }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -107,16 +104,29 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/${TAG%.*}." |
             jq -e --argjson run "$GITHUB_RUN_NUMBER" 'all(.[].ref | split(".")[-1] | tonumber; . < $run)'
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --latest=false --generate-notes --notes-start-tag "$PREVIOUS" \
+            --prerelease --latest=false --generate-notes --notes-start-tag "$STABLE" \
             --notes "预览版可能存在尚未解决的问题。提交 \`$GITHUB_SHA\`" -- "${files[@]}"
+          expected=$(sha256sum "${files[@]}" | sed 's/^/sha256:/' | sort)
+          published=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" |
+            jq -er --arg tag "$TAG" '
+              select(.tag_name == $tag and .prerelease and (.draft | not))
+              | .assets[] | select(.state == "uploaded" and .size > 0)
+              | "\(.digest)  \(.name)"
+            ' | sort)
+          [[ "$published" == "$expected" ]]
 
-  mirror:
-    needs: [plan, publish]
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: write
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: v${{ needs.plan.outputs.version }}
-        run: gh workflow run release-publish.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
+      - name: Keep only the latest preview of this version
+        shell: bash
+        run: |
+          older=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -r --arg prefix "${TAG%.*}." --argjson run "$GITHUB_RUN_NUMBER" '
+              .[] | select(.prerelease and (.draft | not)) | .tag_name
+              | select(startswith($prefix)) | ltrimstr($prefix)
+              | select(test("^[1-9][0-9]*$")) | select(tonumber < $run)
+              | $prefix + .
+            ')
+          while read -r tag; do
+            if [[ -n "$tag" ]]; then
+              gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+            fi
+          done <<< "$older"
