@@ -312,3 +312,114 @@ fn tablet_rail_ends_above_the_system_bar_and_pins_utility_buttons() -> Result<()
     assert_eq!(name(&ui)?, "nine");
     Ok(())
 }
+
+const LONG_TERM: &str =
+    "超宽搜索关键词的显示可以省略但必须在窄栏中完整保留最后几个字用于无障碍按钮名称和提交内容";
+
+#[component]
+fn SearchWords() -> impl IntoElement {
+    use ui_nsh_widgets::search::{Group, word, words};
+
+    let keys = signal(false);
+    let ctx = reactive_context(DeviceKind::Handheld, keys, Some(800.));
+    let submitted = signal(String::new());
+    let sidebar = signal(56.);
+    on_host_event("giligili.key", move |_| keys.set(true));
+    let render = |group, id: &'static str, terms: &[String]| {
+        words(group, terms, false, |i, term| {
+            let label = term.clone();
+            let press = move || {
+                keys.set(false);
+                submitted.set(format!("提交 {term}"));
+            };
+            let mut item = word(ctx, group, i, label, move || i == 2 && keys.get(), press);
+            item.button = item.button.test_id(&format!("{id}-button-{i}"));
+            let remove = (group == Group::History).then(|| {
+                view()
+                    .size(px(28.))
+                    .test_id("remove")
+                    .on_press(move || submitted.set("移除".into()))
+            });
+            item.into_view(ctx, 290., remove)
+                .test_id(&format!("{id}-{i}"))
+        })
+        .test_id(id)
+    };
+    view()
+        .flex_row()
+        .child(
+            view()
+                .w(move || px(sidebar.get()))
+                .h(px(44.))
+                .test_id("rail")
+                .on_press(move || sidebar.set(128.)),
+        )
+        .child(view().flex_grow(2.).basis(px(0.)).min_w_0())
+        .child(
+            view()
+                .flex_1()
+                .min_w_0()
+                .p(px(10.))
+                .child(render(
+                    Group::Discovery,
+                    "discover",
+                    &["短词".into(), "另一个".into(), LONG_TERM.into()],
+                ))
+                .child(render(Group::History, "recent", &[LONG_TERM.into()]))
+                .child(render(Group::Hot, "hot", &[LONG_TERM.into()]))
+                .child(text(move || submitted.get()).number_of_lines(1)),
+        )
+}
+
+#[test]
+fn tablet_search_chips_fit_their_column_without_shortening_the_query() -> Result<(), String> {
+    let root = windowed_root::<SearchWords>().capabilities_json(r#"{"host":["giligili.key"]}"#);
+    let mut cfg = EngineConfig::new(root);
+    cfg.environment.os = Os::Android;
+    let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+    ui.first_render()?;
+    ui.send_host_event("giligili.key", serde_json::json!("down"))?;
+    for width in [800., 680., 390., 1280., 800.] {
+        ui.set_viewport(Size {
+            width: px(width),
+            height: px(800.),
+        })?;
+        let bounds = |id: &str| ui.screen().layout(id).unwrap().unwrap().bounds;
+        for (id, i) in [("discover", 2), ("recent", 0), ("hot", 0)] {
+            let panel = bounds(&format!("id:{id}"));
+            let item = bounds(&format!("id:{id}-{i}"));
+            let button = bounds(&format!("id:{id}-button-{i}"));
+            assert!(
+                item.right() <= panel.right() && button.right() <= item.right(),
+                "{width} {id}: {item:?} {panel:?}"
+            );
+            if id != "hot" {
+                assert!(item.size.width.0 <= 290.);
+            }
+        }
+        assert!(bounds("id:remove").right() <= bounds("id:recent").right());
+        if width >= 680. {
+            assert_eq!(
+                bounds("id:discover-0").origin.y,
+                bounds("id:discover-1").origin.y
+            );
+        }
+        assert!(
+            ui.screen()
+                .accessibility_state("id:discover-button-2")?
+                .selected
+        );
+        ui.press("id:rail")?;
+    }
+    let id = "id:discover-button-2";
+    assert_eq!(
+        ui.screen().accessibility(Some(id))?.unwrap().name,
+        LONG_TERM
+    );
+    ui.press(id)?;
+    assert!(ui.shows(&format!("提交 {LONG_TERM}")));
+    assert!(!ui.screen().accessibility_state(id)?.selected);
+    ui.press("id:remove")?;
+    assert!(ui.shows("移除"));
+    Ok(())
+}

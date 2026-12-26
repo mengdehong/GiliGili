@@ -85,6 +85,7 @@ impl Word {
         remove: Option<View>,
     ) -> View {
         let max_width = max_width.into_reactive();
+        let tablet = ctx.get_untracked().controls().layout == ControlLayout::Desktop;
         view()
             .flex_row()
             .min_w_0()
@@ -101,6 +102,7 @@ impl Word {
                 v.bg(tokens::HOVER)
                     .rounded(move || px(chip_radius(ctx)))
                     .max_w(move || px(max_width.get()))
+                    .when(tablet, |v| v.flex_shrink(1.))
             })
             .child(
                 self.button
