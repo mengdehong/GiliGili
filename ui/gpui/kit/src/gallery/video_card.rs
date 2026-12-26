@@ -290,9 +290,7 @@ impl CardMenu {
             .bottom_0()
             .right_0()
             .opacity(0.)
-            .group_hover(group, |trigger| trigger.opacity(0.72))
-            .hover(|trigger| trigger.opacity(1.))
-            .in_focus(|trigger| trigger.opacity(1.));
+            .group_hover(group, |trigger| trigger.opacity(0.72));
         self.bind(card.relative().child(more))
     }
 
@@ -1260,4 +1258,34 @@ fn favorite_submenu_loads_once_on_open_and_skips_unavailable_folders() {
             assert_eq!(view.writes, vec![NonZeroU64::new(3).unwrap(); index + 1])
         });
     }
+}
+
+#[cfg(test)]
+#[test]
+fn attach_on_hover_renders_without_duplicate_hover_style() {
+    use gpui_kit::{TestAppContext, TestDispatcher};
+
+    struct HoverCard;
+
+    impl Render for HoverCard {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let menu = CardMenu::new(None, |menu, _, _| menu);
+            menu.attach_on_hover(
+                div()
+                    .id("hover-entry")
+                    .group(CardOverlay::GROUP)
+                    .w(px(240.))
+                    .h(px(120.)),
+                CardOverlay::GROUP,
+            )
+        }
+    }
+
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(gpui_kit::init);
+    let (_, cx) = app.add_window_view(|_, _| HoverCard);
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        window.draw(app).clear(app);
+    });
 }
