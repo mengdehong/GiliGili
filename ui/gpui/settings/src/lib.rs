@@ -233,6 +233,8 @@ impl SettingsView {
                                 source.label().contains(query) || source.short_label().contains(query)
                             },
                         )
+                    || title == updates::CHANNEL
+                        && ["正式版", "预览版"].iter().any(|s| s.contains(query))
                     || content::matches(card, title, query)
                     || watching::matches_setting(card, title, query)
             } else {
@@ -561,6 +563,23 @@ impl SettingsView {
                 .into_iter()
                 .any(|title| matches(Card::AboutAndUpdates, title))
                 .then(|| (Card::AboutAndUpdates, self.update_card(cx).id("app-update-card"))),
+            (matches(Card::AboutAndUpdates, updates::CHANNEL) && updates::supports_channels()).then(
+                || {
+                    let help = match settings.update_channel {
+                        app_core::updates::UpdateChannel::Stable => "",
+                        app_core::updates::UpdateChannel::Preview => {
+                            "提前体验新功能，可能存在尚未解决的问题"
+                        }
+                    };
+                    (
+                        Card::AboutAndUpdates,
+                        SettingRow::new(updates::CHANNEL, self.channel_control(cx))
+                            .help(help)
+                            .render(cx)
+                            .id(updates::CHANNEL),
+                    )
+                },
+            ),
             updates::supports_automatic_check()
                 .then(|| {
                     row(

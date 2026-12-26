@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use app_core::updates::{Check, DownloadOutcome, DownloadProgress, Release, check_update};
+use app_core::updates::{Check, DownloadOutcome, DownloadProgress, Release, UpdateChannel, check_update};
 use chrono::{DateTime, Local};
 use gpui_kit::{
     App, Div, Global, Task,
@@ -38,6 +38,25 @@ impl Global for AppUpdate {}
 
 pub fn init(cx: &mut App) {
     cx.set_global(AppUpdate::default());
+    let mut channel = cx.global::<crate::CurrentSettings>().0.update_channel;
+    cx.observe_global::<crate::CurrentSettings>(move |cx| {
+        let next = cx.global::<crate::CurrentSettings>().0.update_channel;
+        if next != channel {
+            channel = next;
+            if supports_channels() && !AppUpdate::installing(cx) {
+                cx.set_global(AppUpdate::default());
+                start_check(cx);
+            }
+        }
+    })
+    .detach();
+}
+
+pub(super) const CHANNEL: &str = "更新通道";
+
+pub(super) fn supports_channels() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| UpdateTarget::detect().is_some())
 }
 
 pub fn check_on_startup(cx: &mut App) {
@@ -179,11 +198,12 @@ impl Card {
                 ..Self::new("已取消检查更新")
             },
             State::Checked {
-                result: result @ (Check::Current | Check::Unpublished),
+                result: result @ (Check::Current | Check::Unpublished | Check::WaitingForStable),
                 at,
             } => {
                 let status = match result {
                     Check::Current => "已是最新版本",
+                    Check::WaitingForStable => "当前为预览版，等待更高版本的正式版",
                     _ => "暂无正式发布",
                 };
                 let format = if at.date_naive() == Local::now().date_naive() {
@@ -373,6 +393,36 @@ impl Card {
 }
 
 impl SettingsView {
+    pub(super) fn channel_control(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let item = |channel| {
+            (
+                channel,
+                match channel {
+                    UpdateChannel::Stable => "正式版",
+                    UpdateChannel::Preview => "预览版",
+                },
+            )
+        };
+        let busy = |cx: &App| {
+            AppUpdate::installing(cx)
+                || matches!(cx.global::<AppUpdate>().0, State::Transferring { .. } | State::Ready { .. })
+        };
+        super::controls::choice(
+            "update-channel",
+            CHANNEL,
+            [UpdateChannel::Stable, UpdateChannel::Preview].map(item),
+            item(self.settings.update_channel),
+            move |view, channel, window, cx| {
+                if !busy(cx) && view.settings.update_channel != channel {
+                    view.edit_settings(window, cx, |settings| settings.update_channel = channel);
+                }
+            },
+            cx,
+        )
+        .dropdown(rems(8.))
+        .disabled(busy(cx))
+    }
+
     pub(super) fn update_card(&self, cx: &Context<Self>) -> Div {
         let state = &cx.global::<AppUpdate>().0;
         #[cfg(windows)]
@@ -426,12 +476,18 @@ fn start_check(cx: &mut App) {
         return;
     }
     let app = application(cx);
+    let channel = cx.global::<crate::CurrentSettings>().0.update_channel;
     let task = cx.spawn(async move |cx| {
         let result = cx
             .background_executor()
             .spawn(async move {
                 let kind = UpdateTarget::detect().map(|target| target.package_kind());
-                check_update(app.updates(), VERSION, kind)
+                let channel = if kind.is_some() {
+                    channel
+                } else {
+                    UpdateChannel::Stable
+                };
+                check_update(app.updates(), VERSION, channel, kind)
             })
             .await;
         cx.update(|cx| {
