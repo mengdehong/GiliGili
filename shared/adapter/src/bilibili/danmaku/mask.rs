@@ -1,4 +1,4 @@
-use std::{io::Read, num::NonZeroU32};
+use std::{io::Read, num::NonZeroU32, sync::Arc};
 
 use app_core::danmaku::mask::{Coverage, Frame, Segment, Track};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -16,7 +16,11 @@ const SVG_PREFIX: &[u8] = b"data:image/svg+xml;base64,";
 const WIDTH: usize = Coverage::WIDTH;
 const HEIGHT: usize = Coverage::HEIGHT;
 
-pub(super) fn parse_track(data: Vec<u8>, fps: NonZeroU32, budget: crate::MediaBudget) -> Option<Track> {
+pub(super) fn parse_track(
+    data: Arc<[u8]>,
+    fps: NonZeroU32,
+    budget: crate::MediaBudget,
+) -> Option<Track> {
     let (header, payload) = data.split_first_chunk::<16>()?;
     if !header.starts_with(b"MASK\0\0\0\x01\x02\0\0\0") {
         return None;
@@ -58,7 +62,7 @@ pub(super) fn parse_track(data: Vec<u8>, fps: NonZeroU32, budget: crate::MediaBu
 
 struct MaskBytes {
     budget: crate::MediaBudget,
-    data: Vec<u8>,
+    data: Arc<[u8]>,
     offsets: Vec<usize>,
     frame_period_ms: u64,
 }
@@ -179,7 +183,7 @@ mod tests {
         let decode = |records| {
             MaskBytes {
                 budget: crate::MediaBudget::Compact,
-                data: block(records),
+                data: block(records).into(),
                 offsets: vec![0],
                 frame_period_ms: 40,
             }
@@ -197,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    fn samples_protected_regions_at_the_current_playback_position() {
+    fn samples_protected_regions_at_the_current_playback_position() -> Result<(), &'static str> {
         let first = block(&[(4, 0)]);
         let mut bytes = b"MASK\0\0\0\x01\x02\0\0\0\0\0\0\x02".to_vec();
         for value in [4, 48, 44, 48 + first.len() as u64] {
@@ -207,15 +211,20 @@ mod tests {
         bytes.extend(block(&[(44, 50)]));
 
         let at = Duration::from_millis;
-        let track =
-            parse_track(bytes, NonZeroU32::new(25).unwrap(), crate::MediaBudget::Standard).unwrap();
+        let bytes: Arc<[u8]> = bytes.into();
+        let source = Arc::downgrade(&bytes);
+        let fps = NonZeroU32::new(25).ok_or("invalid frame rate")?;
+        let track = parse_track(bytes, fps, crate::MediaBudget::Standard).ok_or("invalid track")?;
+        assert!(source.upgrade().is_some());
         let left = [0., 0.3, 0.4, 0.6];
         let right = [0.6, 0.3, 1., 0.6];
         assert_eq!(track.segments_near(at(0)), [None, Some(0)]);
         assert_eq!(track.segments_near(at(4)), [Some(0), Some(1)]);
         assert_eq!(track.segments_near(at(44)), [Some(1), None]);
-        let first = track.segment(0).unwrap();
-        let second = track.segment(1).unwrap();
+        let first = track.segment(0).ok_or("missing first segment")?;
+        let second = track.segment(1).ok_or("missing second segment")?;
+        drop(track);
+        assert!(source.upgrade().is_none());
         assert!(first.at(at(3)).is_none());
         assert!(!first.at(at(43)).unwrap().overlaps(left));
         assert!(first.at(at(43)).unwrap().overlaps(right));
@@ -224,5 +233,6 @@ mod tests {
         assert!(!second.at(at(44)).unwrap().overlaps(right));
         assert!(!second.at(at(44)).unwrap().overlaps([-1., 0., 0., 1.]));
         assert!(second.at(at(85)).is_none());
+        Ok(())
     }
 }

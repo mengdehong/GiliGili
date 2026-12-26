@@ -320,16 +320,17 @@ impl DanmakuService for Api {
             crate::MediaBudget::Standard => 64 * 1024 * 1024,
             crate::MediaBudget::Compact => 16 * 1024 * 1024,
         };
-        let data = self
+        let (_, data) = self
             .transport
             .get(url)
             .limit(limit)
             .no_redirect()
             .header(header::REFERER, referer)
-            .call()
-            .map_err(http_error)?
-            .read_bytes(limit)
+            .bytes()
             .map_err(http_error)?;
+        if data.len() as u64 > limit {
+            return Err(http_error(HttpError::InvalidResponse));
+        }
         mask::parse_track(data, fps, self.budget)
             .map(Some)
             .ok_or_else(invalid_data)
