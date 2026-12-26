@@ -14,7 +14,7 @@ use nsh_core::element::ImageSrc;
 use std::sync::Arc;
 
 type Select = Rc<dyn Fn(Action)>;
-type CommentAction = (&'static str, Rc<dyn Fn()>);
+pub(super) type CommentAction = (&'static str, Rc<dyn Fn()>);
 
 #[derive(Clone)]
 enum Item {
@@ -68,7 +68,7 @@ impl Links {
         author: Option<(NonZeroU64, &str)>,
         pictures: &[Picture],
     ) -> bool {
-        self.content_menu(&body.choices, author, pictures, None)
+        self.content_menu(&body.choices, author, pictures, None, Vec::new())
     }
 
     pub fn content_menu(
@@ -77,6 +77,7 @@ impl Links {
         author: Option<(NonZeroU64, &str)>,
         pictures: &[Picture],
         comment: Option<CommentAction>,
+        extra: Vec<CommentAction>,
     ) -> bool {
         let mut entries = Vec::new();
         let mut labels = Vec::new();
@@ -84,12 +85,14 @@ impl Links {
             entries.push(item);
             labels.push(Choice::new(label, hint, false));
         };
-        let title = if let Some((label, open)) = comment {
-            add(Item::Comment(open), label.into(), "");
+        let title = if comment.is_some() || !extra.is_empty() {
             "评论操作"
         } else {
             "相关内容"
         };
+        if let Some((label, open)) = comment {
+            add(Item::Comment(open), label.into(), "");
+        }
         if !pictures.is_empty() {
             add(
                 Item::Pictures(pictures.to_vec()),
@@ -115,6 +118,9 @@ impl Links {
                 _ => "视频",
             };
             add(Item::Action(item.action.clone()), item.label.clone(), hint);
+        }
+        for (label, action) in extra {
+            add(Item::Comment(action), label.into(), "");
         }
         if labels.is_empty() {
             return false;

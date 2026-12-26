@@ -31,12 +31,17 @@ fn configurable(category: Category) -> bool {
 fn quick(ctx: UiContext) -> bool {
     ctx.family() == UiFamily::LargeScreen
 }
-pub(super) fn last(ctx: UiContext, category: Category) -> usize {
+
+fn can_reset(ctx: UiContext, query: &Query) -> bool {
+    ctx.is_tablet() && configurable(query.category) && query.filtered()
+}
+
+pub(super) fn last(ctx: UiContext, query: &Query) -> usize {
     CATEGORIES.len() - 1
         + if quick(ctx) {
-            Group::all(category).len()
+            Group::direct(query.category).len() + usize::from(can_reset(ctx, query))
         } else {
-            usize::from(configurable(category))
+            usize::from(configurable(query.category))
         }
 }
 
@@ -75,8 +80,20 @@ pub(super) fn select(b: Browser, query: Query, index: usize) {
         };
         b.go(Browse::Search(query.category(category)));
     } else if configurable(query.category) {
-        let direct = quick(b.shell.policy_untracked()).then(|| index - CATEGORIES.len());
-        b.sheet.set(Some(Sheet::Filters(direct)));
+        let ctx = b.shell.policy_untracked();
+        let group = index - CATEGORIES.len();
+        let count = Group::direct(query.category).len();
+        if !quick(ctx) {
+            b.sheet.set(Some(Sheet::Filters(None)));
+        } else if group < count {
+            b.sheet.set(Some(Sheet::Filters(Some(group))));
+        } else if group == count && can_reset(ctx, &query) {
+            let mut reset = query;
+            reset.reset_filters();
+            let active = self::index(&reset);
+            b.go(Browse::Search(reset));
+            b.focus.set(Focus::Filter(active));
+        }
     }
 }
 
@@ -199,6 +216,7 @@ fn large_toolbar(b: Browser) -> View {
     use crate::kit::navigation::SectionBar;
     let ctx = b.shell.ui_ctx;
     let bar = SectionBar::new(b.shell);
+    let compact = computed(move || ctx.get().content_width() < 1050.);
     let press_tab = b.grid_tab_press(
         move || {
             b.route.with_untracked(|r| match r {
@@ -212,9 +230,11 @@ fn large_toolbar(b: Browser) -> View {
             }
         },
     );
-    bar.view(
-        move || b.geometry.get().margin + TileMetrics::INSET,
-        dynamic(move || {
+    view()
+        .flex_none()
+        .min_w_0()
+        .test_id("search-categories")
+        .child(dynamic(move || {
             let Browse::Search(query) = b.route.get() else {
                 return view();
             };
@@ -224,6 +244,10 @@ fn large_toolbar(b: Browser) -> View {
                     select(b, q, i);
                 }
             };
+            let reset = can_reset(ctx.get_untracked(), &query);
+            let compact = compact.get();
+            let tight = compact && reset;
+            let mut actions = None;
             let mut line = bar.line();
             for (i, category) in CATEGORIES.iter().copied().enumerate() {
                 line = line.child(ui_nsh_widgets::browse::tab(
@@ -241,7 +265,6 @@ fn large_toolbar(b: Browser) -> View {
             }
             for (i, group) in groups.iter().copied().enumerate() {
                 let current = group.current_label(&query);
-                let compact = ctx.get().content_width() < 1050.;
                 let label = match (group, current) {
                     (Group::Duration, "不限") if compact => "时长",
                     (Group::Published, "不限") if compact => "日期",
@@ -254,6 +277,7 @@ fn large_toolbar(b: Browser) -> View {
                     (Group::Published, "不限") => "全部日期",
                     (Group::Region | Group::ArticleRegion, "全部") => "全部分区",
                     (Group::UserKind, "全部") => "全部类型",
+                    (_, "综合排序") if tight => "排序",
                     (_, "综合排序") => "默认排序",
                     _ => current,
                 };
@@ -271,7 +295,7 @@ fn large_toolbar(b: Browser) -> View {
                     }
                 });
                 let sort = i + 1 == groups.len();
-                if sort {
+                if sort && !reset {
                     line = line.child(view().flex_1());
                 }
                 let chosen = group.selected(&query) != group.values()[0].1;
@@ -279,13 +303,39 @@ fn large_toolbar(b: Browser) -> View {
                     .view(ctx, focused, move || press(idx))
                     .element_ref(&anchor)
                     .test_id(&format!("search-filter-{i}"))
-                    .px(px(if compact { 3. } else { 6. }));
-                line = line.child(control);
+                    .px(px(if compact { 3. } else { 6. }))
+                    .when(tight, |v| v.px(|| px(tokens::space::XS)).gap(px(0.)));
+                if sort && reset {
+                    let idx = idx + 1;
+                    let button = crate::kit::pill_button(
+                        ctx,
+                        None,
+                        "重置",
+                        move || b.focused(Focus::Filter(idx)),
+                        || false,
+                        move || press(idx),
+                    )
+                    .h(move || px(tokens::ControlScale::for_distance(ctx.get().distance).button))
+                    .when(compact, |v| v.px(px(tokens::space::SM)))
+                    .test_id("search-reset");
+                    actions = Some(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .when(tight, |v| v.pl(px(tokens::space::XS)))
+                            .child(control)
+                            .child(button),
+                    );
+                } else {
+                    line = line.child(control);
+                }
             }
-            line
-        }),
-    )
-    .test_id("search-categories")
+            bar.with_actions(
+                move || b.geometry.get().margin + TileMetrics::INSET,
+                line,
+                actions,
+            )
+        }))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

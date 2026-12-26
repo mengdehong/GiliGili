@@ -64,6 +64,7 @@ impl Discussion {
                             pinned,
                             move || {
                                 !self.in_replies()
+                                    && !self.links.visible()
                                     && kit::focus::shows_focus(self.shell.policy(), focused(index))
                             },
                             move || press(index),
@@ -85,6 +86,47 @@ impl Discussion {
                 move || self.composer(None, login),
             ))
             .child(self.reply_editor(panel))
+    }
+
+    pub(in crate::features) fn more_at(self, index: usize, press: impl Fn() + 'static) -> bool {
+        if self.sharing.is_none() {
+            return false;
+        }
+        let Some(row) = self.rows.with_untracked(|rows| rows.get(index).cloned()) else {
+            return false;
+        };
+        self.comment_menu(&row, None, press);
+        true
+    }
+
+    fn comment_menu(self, row: &Comment, root: Option<NonZeroU64>, press: impl Fn() + 'static) {
+        let photos = if row.folded {
+            vec![]
+        } else {
+            prose::pictures(row)
+        };
+        let open: CommentAction = (
+            if root.is_none()
+                && (row.reply_count > 0
+                    || self.my_reply(row.id).is_some()
+                    || self
+                        .anchor
+                        .get()
+                        .is_some_and(|a| a.root == Some(row.id) && a.id != row.id))
+            {
+                "查看回复"
+            } else {
+                "查看全文"
+            },
+            Rc::new(press),
+        );
+        self.links.content_menu(
+            &[],
+            row.author.id.map(|uid| (uid, row.author.name.as_str())),
+            &photos,
+            Some(open),
+            self.copy_actions(row, root),
+        );
     }
 
     pub(super) fn flat_row(
@@ -189,8 +231,6 @@ impl Discussion {
         } else {
             card.meta.push_str(&format!(" · {} 赞", number(row.likes)));
         }
-        let uid = row.author.id;
-        let photos = if folded { vec![] } else { prose::pictures(row) };
         card.render(
             ctx,
             focused,
@@ -223,19 +263,22 @@ impl Discussion {
                 ),
                 CardAction::Reply => self.reply(root, id, author.clone(), login),
                 CardAction::More => {
-                    self.links.content_menu(
-                        &[],
-                        uid.map(|uid| (uid, author.as_str())),
-                        &photos,
-                        Some((
-                            if preview {
-                                "查看回复"
-                            } else {
-                                "查看全文"
-                            },
-                            std::rc::Rc::new(press),
-                        )),
-                    );
+                    self.shell.note_touch_input();
+                    if let Some(panel) = panel {
+                        if let Some(row) = panel.menu_row(id) {
+                            self.comment_menu(&row, root, press);
+                        }
+                    } else if let Some((index, row)) = self.rows.with_untracked(|rows| {
+                        rows.iter()
+                            .enumerate()
+                            .find(|(_, row)| row.id == id)
+                            .map(|(i, row)| (i, row.clone()))
+                    }) {
+                        if let Some(sharing) = self.sharing {
+                            sharing.with(|s| (s.focus)(index));
+                        }
+                        self.comment_menu(&row, root, press);
+                    }
                 }
                 _ => press(),
             },

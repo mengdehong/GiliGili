@@ -47,6 +47,35 @@ pub fn hud_bar_container(ctx: Memo<UiContext>, fullscreen: bool) -> View {
         })
 }
 
+pub fn transcript_row(
+    ctx: Memo<UiContext>,
+    at: Position,
+    line: View,
+    shareable: bool,
+    focused: impl Fn(usize) -> bool + Copy + 'static,
+    copy: impl Fn(usize) + 'static,
+) -> View {
+    let line = line.bind_test_id(move || format!("caption-line-{}", at.index()));
+    if !shareable || !ctx.get_untracked().is_tablet() {
+        return line;
+    }
+    view()
+        .flex_row()
+        .items_center()
+        .child(view().flex_1().child(line))
+        .child(
+            super::controls::icon_button(
+                ctx,
+                crate::theme::icons::SHARE,
+                "复制时间戳链接",
+                move || focused(at.index()),
+                || false,
+                move || copy(at.index()),
+            )
+            .bind_test_id(move || format!("caption-link-{}", at.index())),
+        )
+}
+
 pub fn more_tools_sheet(
     ctx: Memo<UiContext>,
     title: impl Into<SharedString>,

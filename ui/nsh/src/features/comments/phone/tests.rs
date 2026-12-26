@@ -80,8 +80,26 @@ fn Fixture() -> impl IntoElement {
         let video = video();
         let topic = Topic::phone_video(&video).unwrap();
         let d = Discussion::new(shell, Some(topic), Links::new(shell, true, || {}));
-        let panel = element_ref();
         let selected = signal("准备");
+        let d = d.with_sharing(&video, signal(std::num::NonZeroU32::MIN), move |index| {
+            if index == 0 {
+                selected.set("当前主评论");
+            }
+        });
+        let panel = element_ref();
+        on_host_event("giligili.empty", move |_| {
+            let mut blank = item();
+            blank.message = "   ".into();
+            d.rows.set(vec![Arc::new(blank)]);
+        });
+        on_host_event("giligili.key", move |key| {
+            if let Some(key) = key.as_str()
+                && !d.links.key(key)
+                && key == "menu"
+            {
+                d.more_at(0, move || selected.set("打开回复"));
+            }
+        });
         on_host_event("giligili.testLatest", move |_| {
             d.sort.set(Sort::New);
             let mut row = item();
@@ -131,31 +149,71 @@ fn Fixture() -> impl IntoElement {
                 move |_| selected.set("打开回复"),
                 move || selected.set("登录"),
             ))
+            .child(d.replies(panel))
+            .child(d.links.layer())
     })
 }
 
-#[test]
-fn phone_comments_keep_guest_actions_local_and_reset_draft_on_account_change() -> Result<(), String>
-{
+fn comments_ui(width: u16, clipboard: bool) -> Result<(tempfile::TempDir, Headless), String> {
     let private = tempfile::tempdir().map_err(|e| e.to_string())?;
     let dir = private.path();
     let root = windowed_root::<Fixture>().capabilities_json(
-        r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.codecs"]}"#,
+        r#"{"clipboard":true,"host":["giligili.key","giligili.environment","giligili.getEnvironment","giligili.codecs"]}"#,
     );
     let mut cfg = EngineConfig::new(root);
     cfg.environment.os = Os::Android;
+    cfg.environment.clipboard_write_result = true;
     cfg.viewport = Size {
-        width: px(320.),
+        width: px(f32::from(width)),
         height: px(660.),
     };
     cfg.support_dir = Some(dir.join("runtime"));
     cfg.data_dir = Some(dir.join("state"));
-    cfg.host.send("giligili.environment",json!({"tv":false,"smallest_width_dp":320,"secure_storage":false,"files":crate::fixture_storage().join("files"),"cache":crate::fixture_storage().join("cache")})).map_err(|_|"launch")?;
+    cfg.host.send("giligili.environment",json!({"tv":false,"clipboard":clipboard,"smallest_width_dp":width,"secure_storage":false,"files":crate::fixture_storage().join("files"),"cache":crate::fixture_storage().join("cache")})).map_err(|_|"launch")?;
     cfg.host
         .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
     let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
     ui.first_render()?;
     ui.wait_for_within("id:comment-thread-1", Duration::from_secs(5))?;
+    Ok((private, ui))
+}
+
+#[test]
+fn tablet_shares_raw_long_comments_only_when_available() -> Result<(), String> {
+    for (width, clipboard) in [(320, true), (820, false)] {
+        let (_dir, mut ui) = comments_ui(width, clipboard)?;
+        ui.press("id:comment-more-1")?;
+        ui.wait_for("text:查看回复")?;
+        assert!(!ui.shows("复制整条评论") && !ui.shows("复制评论链接"));
+    }
+    let (_dir, mut ui) = comments_ui(820, true)?;
+    ui.send_host_event("giligili.testLatest", json!(true))?;
+    ui.press("id:comment-more-1")?;
+    ui.press("text:复制整条评论")?;
+    assert_eq!(ui.screen().clipboard(), Some("长评论".repeat(100).as_str()));
+    ui.engine().control().dispatch_event(
+        nsh_core::ROOT_ID,
+        nsh_core::EventKind::ClipboardWrite,
+        nsh_core::EventPayload::Map(vec![("written", nsh_core::PayloadValue::Bool(false))]),
+    );
+    ui.wait_for("text:复制失败")?;
+    assert!(ui.shows("当前主评论"));
+    ui.send_host_event("giligili.empty", json!(true))?;
+    ui.send_host_event("giligili.key", json!("menu"))?;
+    ui.wait_for("text:复制评论链接")?;
+    assert!(!ui.shows("复制整条评论"));
+    ui.press("text:复制评论链接")?;
+    assert_eq!(
+        ui.screen().clipboard(),
+        Some("https://www.bilibili.com/video/BV1B7411m7LV?comment_on=1&comment_root_id=1")
+    );
+    Ok(())
+}
+
+#[test]
+fn phone_comments_keep_guest_actions_local_and_reset_draft_on_account_change() -> Result<(), String>
+{
+    let (_dir, mut ui) = comments_ui(320, false)?;
     assert_eq!(ui.screen().count("label:[赞]")?, 2);
     for text in [
         "热门",

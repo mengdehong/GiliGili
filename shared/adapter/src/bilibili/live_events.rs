@@ -10,6 +10,7 @@ use std::{
 use app_core::live_events::{
     DanmakuMedal, DanmakuReport, DanmakuSender, Events, LiveDanmaku, LiveEvent, LiveEvents, SuperChat,
 };
+use app_core::network::{Priority, ReadScope};
 use async_channel::{Receiver, Sender};
 use flate2::read::ZlibDecoder;
 use futures_util::{SinkExt, StreamExt};
@@ -57,6 +58,7 @@ impl LiveEvents for Api {
             user,
             cookie,
             sender: sender.clone(),
+            reads: ReadScope::default(),
         };
         let started = thread::Builder::new()
             .name("bilibili-live-events".into())
@@ -86,6 +88,7 @@ struct EventStream {
     user: Option<NonZeroU64>,
     cookie: Option<HeaderValue>,
     sender: Sender<Events>,
+    reads: ReadScope,
 }
 
 impl EventStream {
@@ -93,14 +96,17 @@ impl EventStream {
         let api = self.api.clone();
         let room = self.room.to_string();
         let cookie = self.cookie.clone();
+        let context = self.reads.context(Priority::Interactive);
         let list = tokio::task::spawn_blocking(move || {
-            api.authenticated_get::<SuperChatList>(
-                LIVE_API,
-                "/av/v1/SuperChat/getMessageList",
-                &format!("{LIVE_SITE}/{room}"),
-                &[("room_id", &room)],
-                cookie.as_ref(),
-            )
+            context.run(|| {
+                api.authenticated_get::<SuperChatList>(
+                    LIVE_API,
+                    "/av/v1/SuperChat/getMessageList",
+                    &format!("{LIVE_SITE}/{room}"),
+                    &[("room_id", &room)],
+                    cookie.as_ref(),
+                )
+            })
         })
         .await;
         let Ok(Ok(list)) = list else { return };
@@ -141,19 +147,22 @@ impl EventStream {
         let api = self.api.clone();
         let room = self.room;
         let cookie = self.cookie.clone();
+        let context = self.reads.context(Priority::Interactive);
         let info = tokio::task::spawn_blocking(move || {
             let signed = api.sign_wbi_query(
                 [("id", room.to_string()), ("web_location", "444.8".into())],
                 cookie.as_ref(),
             )?;
             let query: Vec<_> = signed.iter().map(|(key, value)| (*key, value.as_str())).collect();
-            api.authenticated_get::<EventInfo>(
-                LIVE_API,
-                "/xlive/web-room/v1/index/getDanmuInfo",
-                &format!("{LIVE_SITE}/{room}"),
-                &query,
-                cookie.as_ref(),
-            )
+            context.run(|| {
+                api.authenticated_get::<EventInfo>(
+                    LIVE_API,
+                    "/xlive/web-room/v1/index/getDanmuInfo",
+                    &format!("{LIVE_SITE}/{room}"),
+                    &query,
+                    cookie.as_ref(),
+                )
+            })
         })
         .await
         .map_err(|_| unavailable_worker())??;

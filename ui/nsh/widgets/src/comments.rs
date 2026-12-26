@@ -253,6 +253,11 @@ impl Card {
             }
         };
         let more = self.actions.iter().any(|a| a.0 == Action::More);
+        let action_size = if phone || tv {
+            Some(40.)
+        } else {
+            more.then_some(style.scale.button)
+        };
         let avatar = view()
             .size(px(size))
             .flex_none()
@@ -326,8 +331,8 @@ impl Card {
                             .items_center()
                             .justify_center()
                             .gap(px(4.))
-                            .min_w(px(if phone || tv { 40. } else { 28. }))
-                            .h(px(if phone || tv { 40. } else { 22. }))
+                            .min_w(px(action_size.unwrap_or(28.)))
+                            .h(px(action_size.unwrap_or(22.)))
                             .px(px(3.))
                             .on_press(on(kind))
                             .child(icon(

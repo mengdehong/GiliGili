@@ -78,6 +78,7 @@ pub struct ScrollableTabs {
     items: Stored<Vec<ElementRef>>,
     touch: Option<TabTouch>,
     leading: bool,
+    keyboard_taps: KeyboardTaps,
 }
 
 impl Default for ScrollableTabs {
@@ -92,11 +93,17 @@ impl ScrollableTabs {
             items: stored(Vec::new()),
             touch: None,
             leading: false,
+            keyboard_taps: KeyboardTaps::default(),
         }
     }
 
     pub fn on_tab_touch(mut self, handler: impl Fn(usize, &TouchEvent) + 'static) -> Self {
         self.touch = Some(stored(Box::new(handler)));
+        self
+    }
+
+    pub fn keyboard_taps(mut self, taps: KeyboardTaps) -> Self {
+        self.keyboard_taps = taps;
         self
     }
 
@@ -150,6 +157,7 @@ impl ScrollableTabs {
             ControlLayout::Desktop => 3.,
             ControlLayout::Tv => 4.,
         });
+        let strip = scroll().horizontal().keyboard_taps(self.keyboard_taps);
         view()
             .flex_1()
             .min_w_0()
@@ -160,7 +168,7 @@ impl ScrollableTabs {
                 }
             })
             .child(
-                scroll().horizontal().scrollbar(false).w_full().child(
+                strip.scrollbar(false).w_full().child(
                     view()
                         .flex_row()
                         .items_center()

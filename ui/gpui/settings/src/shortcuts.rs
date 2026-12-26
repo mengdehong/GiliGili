@@ -1,6 +1,7 @@
 use ui_core::shortcuts::{
-    DISMISS, FIXED, FixedScope, GridCommand, PLAYER_GROUPS, Shortcut, ShortcutBindings, ShortcutSpec,
-    application_shortcuts, canonical_key, display_key, player_shortcuts,
+    DISMISS, FIXED, FixedScope, GridCommand, PLAYER_GROUPS, SecondaryModifier, Shortcut,
+    ShortcutBindings, ShortcutQuery, ShortcutSpec, application_shortcuts, canonical_key, display_key,
+    player_shortcuts,
 };
 
 use std::collections::BTreeMap;
@@ -645,10 +646,10 @@ fn fixed_shortcut_rows(
             let specs = FIXED.iter().filter(|fixed| group.includes(fixed.scope));
             let keys: Vec<_> = specs.clone().flat_map(|fixed| bindings.fixed_keys(fixed)).collect();
             let caps = group.keycaps(&keys, query.os);
-            (query.matches(label, keys.iter().copied(), &caps)
+            (query.search.matches(label, keys.iter().copied(), &caps)
                 || specs
                     .clone()
-                    .any(|fixed| query.matches(fixed.label, std::iter::empty(), &[])))
+                    .any(|fixed| query.search.matches(fixed.label, std::iter::empty(), &[])))
             .then(|| {
                 shortcut_row(SettingRow::new(label, render_caps(&caps, cx).opacity(0.78)), cx)
                     .into_any_element()
@@ -658,16 +659,21 @@ fn fixed_shortcut_rows(
 }
 
 struct Query {
-    name: String,
-    key: String,
+    search: ShortcutQuery,
     os: OperatingSystem,
 }
 
 impl Query {
     fn new(text: &str, os: OperatingSystem) -> Self {
         Self {
-            name: text.trim().to_lowercase(),
-            key: searchable_key(text, os),
+            search: ShortcutQuery::new(
+                text,
+                if os == OperatingSystem::Mac {
+                    SecondaryModifier::Command
+                } else {
+                    SecondaryModifier::Control
+                },
+            ),
             os,
         }
     }
@@ -679,86 +685,10 @@ impl Query {
     ) -> Option<Keycaps> {
         let keys: Vec<_> = bindings.keys(action, defaults).collect();
         let caps = keycaps(&keys, self.os);
-        self.matches(label, keys.iter().copied().chain(defaults.iter().copied()), &caps)
+        self.search
+            .matches(label, keys.iter().copied().chain(defaults.iter().copied()), &caps)
             .then_some(caps)
     }
-
-    fn matches<'a>(
-        &self,
-        label: &str,
-        keys: impl Iterator<Item = &'a str>,
-        caps: &[Vec<String>],
-    ) -> bool {
-        self.name.is_empty()
-            || label.to_lowercase().contains(&self.name)
-            || (!self.key.is_empty()
-                && (keys
-                    .map(|key| searchable_key(key, self.os))
-                    .any(|key| key.contains(&self.key))
-                    || caps
-                        .iter()
-                        .any(|group| searchable_key(&group.join(""), self.os).contains(&self.key))))
-    }
-}
-
-fn searchable_key(text: &str, os: OperatingSystem) -> String {
-    let mut text = text.to_lowercase();
-    for (alias, name) in [
-        ("secondary", "mod"),
-        ("command", "platform"),
-        ("cmd", "platform"),
-        ("super", "platform"),
-        ("meta", "platform"),
-        ("win", "platform"),
-        ("control", "ctrl"),
-        ("option", "alt"),
-        ("⌘", "platform"),
-        ("⌃", "ctrl"),
-        ("⌥", "alt"),
-        ("⇧", "shift"),
-        ("↩", "enter"),
-        ("⇥", "tab"),
-        ("⌫", "backspace"),
-        ("⎋", "escape"),
-        ("↑", "up"),
-        ("↓", "down"),
-        ("←", "left"),
-        ("→", "right"),
-        (
-            "mod",
-            if os == OperatingSystem::Mac {
-                "platform"
-            } else {
-                "ctrl"
-            },
-        ),
-    ] {
-        text = text.replace(alias, name);
-    }
-    let mut characters = text.chars().filter(|c| !c.is_whitespace()).peekable();
-    let mut key = String::new();
-    while let Some(c) = characters.next() {
-        if !matches!(c, '+' | '-' | '–') || characters.peek().is_none() {
-            key.push(c);
-        }
-    }
-    let order = ["ctrl", "alt", "platform", "shift", "fn"];
-    let mut modifiers = [false; 5];
-    let mut main_key = key.as_str();
-    while let Some((index, suffix)) = order
-        .iter()
-        .enumerate()
-        .find_map(|(index, &modifier)| main_key.strip_prefix(modifier).map(|suffix| (index, suffix)))
-    {
-        modifiers[index] = true;
-        main_key = suffix;
-    }
-    order
-        .into_iter()
-        .zip(modifiers)
-        .filter_map(|(modifier, used)| used.then_some(modifier))
-        .chain(std::iter::once(main_key))
-        .collect()
 }
 
 #[cfg(test)]
@@ -781,7 +711,11 @@ mod tests {
         let caps = keycaps(&keys, OperatingSystem::Mac);
         assert_eq!(caps, [["⌘", "⇧", "F"].to_vec(), ["G", "G"].to_vec()]);
         for search in ["⌘⇧F", "Command + Shift + F", "Shift+Cmd+F", "Mod-Shift-F", "GG"] {
-            assert!(Query::new(search, OperatingSystem::Mac).matches("播放", keys.into_iter(), &caps));
+            assert!(Query::new(search, OperatingSystem::Mac).search.matches(
+                "播放",
+                keys.into_iter(),
+                &caps
+            ));
         }
     }
 
@@ -790,7 +724,7 @@ mod tests {
         let keys = ["alt-1", "alt-2", "alt-3", "alt-4", "ctrl-tab", "ctrl-shift-tab"];
         let caps = FixedRow::Toolbar.keycaps(&keys, OperatingSystem::Mac);
         assert_eq!(caps[0], ["⌥", "1–4"]);
-        assert!(Query::new("Option+3", OperatingSystem::Mac).matches(
+        assert!(Query::new("Option+3", OperatingSystem::Mac).search.matches(
             "切换顶部标签",
             keys.into_iter(),
             &caps

@@ -15,6 +15,17 @@ fn Conversation() -> impl IntoElement {
     with_shell(|shell| {
         let topic = Topic::phone_video(&video()).unwrap();
         let discussion = Discussion::new(shell, Some(topic), Links::new(shell, true, || {}));
+        let mut upload = video();
+        upload.parts = (1..=2)
+            .map(|n| app_core::VideoPart {
+                number: NonZeroU32::new(n).unwrap(),
+                cid: NonZeroU64::MIN,
+                title: String::new(),
+                duration: None,
+            })
+            .collect();
+        let discussion =
+            discussion.with_sharing(&upload, signal(NonZeroU32::new(2).unwrap()), |_| {});
         let root = item();
         let list = element_ref();
         let mut other = item();
@@ -49,18 +60,36 @@ fn Conversation() -> impl IntoElement {
             row
         })
         .to_vec();
-        panel.thread.replace(Some(
-            Thread::new(
-                NonZeroU32::MIN,
-                Replies {
-                    root,
-                    items,
-                    next: None,
-                },
-            )
-            .unwrap(),
-        ));
-        panel.rebuild();
+        let load = move |location, empty| {
+            let replies = Replies {
+                root: root.clone(),
+                items: if empty { Vec::new() } else { items.clone() },
+                next: None,
+            };
+            panel.phase.set(PanelPhase::Idle);
+            assert!(
+                panel
+                    .receive(
+                        Request::Reset,
+                        Batch {
+                            pages: vec![(NonZeroU32::MIN, replies)],
+                            location,
+                            paused: None,
+                        }
+                    )
+                    .is_ok()
+            );
+        };
+        load(Location::Ordinary, false);
+        on_host_event("giligili.testDepth", move |value| {
+            let depth = value["depth"].as_u64().unwrap() as u16;
+            shell.preferences.update(|p| p.comments.fold_depth = depth);
+            let location = value["target"]
+                .as_u64()
+                .and_then(NonZeroU64::new)
+                .map_or(Location::Ordinary, Location::Found);
+            load(location, value["empty"] == true);
+        });
         on_host_event("giligili.testFailure", move |_| {
             panel.next.set(NonZeroU32::new(2));
             panel.failed(Request::Reset, RequestError::Unavailable("不可用".into()));
@@ -87,7 +116,9 @@ fn Conversation() -> impl IntoElement {
         });
         discussion.thread.set(Some(panel));
         on_host_event("giligili.key", move |value| {
-            if let Some(key) = value.as_str() {
+            if let Some(key) = value.as_str()
+                && !discussion.links.key(key)
+            {
                 discussion.key(key);
             }
         });
@@ -106,12 +137,13 @@ fn Conversation() -> impl IntoElement {
             )
             .child(discussion.reply_editor(list))
             .child(panel.reader())
+            .child(discussion.links.layer())
     })
 }
 
 fn start_ui(tv: bool, width: f32) -> Result<Headless, String> {
     let root = windowed_root::<Conversation>().capabilities_json(
-        r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.codecs"]}"#,
+        r#"{"clipboard":true,"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.codecs"]}"#,
     );
     let mut cfg = EngineConfig::new(root);
     cfg.environment.os = Os::Android;
@@ -120,13 +152,53 @@ fn start_ui(tv: bool, width: f32) -> Result<Headless, String> {
         height: px(800.),
     };
     let dir = crate::fixture_storage();
-    cfg.host.send("giligili.environment", json!({"tv":tv,"smallest_width_dp":width,"secure_storage":false,"files":dir.join("files"),"cache":dir.join("cache")})).map_err(|_|"launch")?;
+    cfg.host.send("giligili.environment", json!({"tv":tv,"clipboard":true,"smallest_width_dp":width,"secure_storage":false,"files":dir.join("files"),"cache":dir.join("cache")})).map_err(|_|"launch")?;
     cfg.host
         .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
     let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
     ui.first_render()?;
     ui.wait_for_within("id:reply-context-5", Duration::from_secs(5))?;
     Ok(ui)
+}
+
+#[test]
+fn tablet_copies_the_selected_reply_after_rotation_and_keeps_the_thread() -> Result<(), String> {
+    let mut ui = start_ui(false, 820.)?;
+    ui.press("id:comment-more-4")?;
+    ui.wait_for("text:复制评论链接")?;
+    ui.set_viewport(Size {
+        width: px(390.),
+        height: px(900.),
+    })?;
+    for key in ["down", "down", "down", "ok"] {
+        ui.send_host_event("giligili.key", json!(key))?;
+    }
+    assert!(ui.screen().accessibility_state("id:reply-2")?.selected);
+    assert_eq!(
+        ui.screen().clipboard(),
+        Some(
+            "https://www.bilibili.com/video/BV1B7411m7LV?p=2&comment_on=1&comment_root_id=1&comment_secondary_id=4"
+        )
+    );
+    assert!(ui.screen().id("id:comment-thread-close").is_ok());
+    ui.press("id:comment-more-4")?;
+    ui.press("text:查看全文")?;
+    ui.wait_for("id:full-comment")?;
+    ui.send_host_event("giligili.key", json!("menu"))?;
+    ui.press("text:复制整条评论")?;
+    assert_eq!(ui.screen().clipboard(), Some("第二层"));
+    assert!(ui.screen().id("id:full-comment").is_ok());
+    ui.send_host_event("giligili.key", json!("back"))?;
+    assert!(ui.screen().id("id:full-comment").is_err());
+    ui.set_viewport(Size {
+        width: px(1024.),
+        height: px(800.),
+    })?;
+    ui.send_host_event("giligili.testReply", json!(6))?;
+    ui.press("id:comment-more-6")?;
+    ui.wait_for("text:复制评论链接")?;
+    assert!(!ui.shows("复制整条评论"));
+    Ok(())
 }
 
 #[test]
@@ -261,5 +333,65 @@ fn interrupted_sort_keeps_loaded_rows_and_marks_partial_results() -> Result<(), 
     assert!(ui.shows("重试"));
     ui.press("id:reply-time")?;
     assert!(!ui.shows("仅对已加载的 4 条回复排序"));
+    Ok(())
+}
+
+#[test]
+fn tablet_tree_uses_current_depth_for_reloads_and_located_replies() -> Result<(), String> {
+    let mut ui = start_ui(false, 820.)?;
+    let branch = "id:reply-branch-2";
+    ui.send_host_event("giligili.testDepth", json!({"depth":1}))?;
+    assert!(ui.shows("第三层"));
+    ui.press("id:reply-tree")?;
+    assert_eq!(
+        ui.screen().accessibility_state(branch)?.expanded,
+        Some(false)
+    );
+    assert!(!ui.shows("第二层"));
+    ui.press(branch)?;
+    ui.press("id:reply-context-5")?;
+    assert!(ui.shows("第三层"));
+    ui.press("id:reply-context-back")?;
+    ui.press(branch)?;
+    ui.send_host_event("giligili.testDepth", json!({"depth":1, "target":5}))?;
+    assert_eq!(
+        ui.screen().accessibility_state(branch)?.expanded,
+        Some(true)
+    );
+    ui.press("id:reply-time")?;
+    ui.send_host_event("giligili.testDepth", json!({"depth":1, "target":5}))?;
+    ui.press("id:reply-tree")?;
+    assert!(ui.shows("第三层"));
+    assert_eq!(
+        ui.screen().accessibility_state(branch)?.expanded,
+        Some(true)
+    );
+    for depth in [0, 30] {
+        ui.send_host_event("giligili.testDepth", json!({"depth":depth, "target":5}))?;
+        assert!(ui.shows("第三层"));
+        assert!(ui.screen().id(branch).is_err());
+    }
+    ui.send_host_event("giligili.testDepth", json!({"depth":1, "empty":true}))?;
+    assert!(ui.shows("暂无回复"));
+    ui.send_host_event("giligili.testFailure", json!(true))?;
+    assert!(ui.shows("重试"));
+    ui.send_host_event("giligili.testDepth", json!({"depth":1}))?;
+    assert!(!ui.shows("重试"));
+    assert_eq!(
+        ui.screen().accessibility_state(branch)?.expanded,
+        Some(false)
+    );
+    Ok(())
+}
+
+#[test]
+fn phone_and_tv_ignore_imported_tablet_depth() -> Result<(), String> {
+    for (tv, width) in [(false, 390.), (true, 1280.)] {
+        let mut ui = start_ui(tv, width)?;
+        ui.send_host_event("giligili.testDepth", json!({"depth":1}))?;
+        ui.press("id:reply-tree")?;
+        assert!(ui.shows("第三层"));
+        assert!(ui.screen().id("id:reply-branch-2").is_err());
+    }
     Ok(())
 }

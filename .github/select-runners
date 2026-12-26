@@ -2,6 +2,7 @@ set -eo pipefail
 
 macos=giligili-mba
 linux=giligili-debian13
+arm64=giligili-ace3
 if [[ "$MODE" != local ]]; then
   if [[ -z "$GH_TOKEN" ]] || ! idle=$(timeout 10s gh api "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" |
     jq -r '.runners[] | select(.status == "online" and .busy == false) | .labels[].name'); then
@@ -17,4 +18,7 @@ if available "$macos"; then
 fi
 if available "$linux"; then
   echo "linux=$linux" >> "$GITHUB_OUTPUT"
+fi
+if available "$arm64"; then
+  echo "arm64=$arm64" >> "$GITHUB_OUTPUT"
 fi

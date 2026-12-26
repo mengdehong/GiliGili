@@ -26,7 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .flag("-fobjc-arc")
         .compile("giligili_scaler");
     #[cfg(target_os = "macos")]
-    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+    {
         let runtime = process::read(
             build
                 .get_compiler()
