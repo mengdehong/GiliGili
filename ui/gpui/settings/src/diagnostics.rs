@@ -118,7 +118,6 @@ impl SettingsView {
                 Textarea::new(input)
                     .readonly(true)
                     .bg(ui::settings::input_surface(cx))
-                    .border_color(ui::settings::control_border(cx))
                     .h(rems(if input.read(cx).value().is_empty() {
                         3.
                     } else {

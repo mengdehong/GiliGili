@@ -131,14 +131,17 @@ pub struct ExpandedSidebar {
 }
 
 impl ExpandedSidebar {
+    pub fn can_push_theater(viewport: f32, scale: f32) -> bool {
+        viewport / scale >= THEATER_MIN_STAGE_WIDTH + PlayerSidebarWidth::MAX as f32
+    }
+
     pub fn new(viewport: f32, width: f32, reveal: f32, theater: bool, scale: f32) -> Self {
         let width = width * scale;
-        let mode =
-            if theater && viewport / scale >= THEATER_MIN_STAGE_WIDTH + PlayerSidebarWidth::MAX as f32 {
-                TheaterDrawerMode::Push
-            } else {
-                TheaterDrawerMode::Overlay
-            };
+        let mode = if theater && Self::can_push_theater(viewport, scale) {
+            TheaterDrawerMode::Push
+        } else {
+            TheaterDrawerMode::Overlay
+        };
         Self { width, visible_width: width * reveal, mode }
     }
 

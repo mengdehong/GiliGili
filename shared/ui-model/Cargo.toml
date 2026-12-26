@@ -17,3 +17,6 @@ qrcode.workspace = true
 regex.workspace = true
 serde.workspace = true
 url.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

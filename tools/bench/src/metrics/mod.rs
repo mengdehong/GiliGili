@@ -70,11 +70,9 @@ pub struct Summary {
     pub steady_cpu_samples: usize,
 }
 
-#[cfg(any(target_os = "macos", test))]
 mod sampling;
 
-#[cfg(target_os = "macos")]
-pub use sampling::{sample, unix_micros};
+pub use sampling::{millis, sample, unix_micros};
 
 pub fn megabytes(bytes: u64) -> f64 {
     bytes as f64 / 1_000_000.0

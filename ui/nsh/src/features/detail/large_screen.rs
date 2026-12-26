@@ -71,7 +71,8 @@ impl Details {
     }
 
     pub(super) fn toggle_theater(self) {
-        self.player.toggle_theater();
+        self.player
+            .toggle_theater(self.inline.get_untracked().two_pane);
         self.focus.set(Focus::Player);
     }
 
@@ -124,7 +125,10 @@ impl Details {
                                         "关闭笔记",
                                         move || matches!(self.focus.get(), Focus::Tab(_)),
                                         || false,
-                                        move || self.toggle_notes(),
+                                        move || {
+                                            self.shell.note_touch_input();
+                                            self.toggle_notes();
+                                        },
                                     ))
                                     .child(label(
                                         "视频笔记",
@@ -472,7 +476,10 @@ impl Details {
                         false,
                         || true,
                         move || self.focus.get() == Focus::Back,
-                        move || self.back(),
+                        move || {
+                            self.shell.note_touch_input();
+                            self.back();
+                        },
                     )
                     .test_id("detail-back"),
                 )
@@ -483,6 +490,7 @@ impl Details {
                         move || b.detail_can_forward(),
                         move || self.focus.get() == Focus::Forward,
                         move || {
+                            self.shell.note_touch_input();
                             b.detail_forward();
                         },
                     )
@@ -506,7 +514,10 @@ impl Details {
                             "视频侧栏",
                             || false,
                             move || self.inspector_open.get(),
-                            move || self.inspector_open.update(|v| *v = !*v),
+                            move || {
+                                self.shell.note_touch_input();
+                                self.toggle_theater_sidebar();
+                            },
                         )
                         .test_id("detail-sidebar-toggle")
                     },
@@ -524,7 +535,10 @@ impl Details {
                             },
                             || false,
                             move || active,
-                            move || self.toggle_theater(),
+                            move || {
+                                self.shell.note_touch_input();
+                                self.toggle_theater();
+                            },
                         )
                         .test_id("detail-theater")
                     })
@@ -536,7 +550,10 @@ impl Details {
                         "搜索",
                         move || self.focus.get() == Focus::Search,
                         || false,
-                        move || b.detail_search(),
+                        move || {
+                            self.shell.note_touch_input();
+                            b.detail_search();
+                        },
                     )
                     .test_id("detail-search")
                 }))
@@ -547,7 +564,10 @@ impl Details {
                         "刷新",
                         move || self.focus.get() == Focus::Refresh,
                         || false,
-                        move || self.refresh_workspace(),
+                        move || {
+                            self.shell.note_touch_input();
+                            self.refresh_workspace();
+                        },
                     )
                     .test_id("detail-refresh"),
                 ),

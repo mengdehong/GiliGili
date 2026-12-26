@@ -2025,7 +2025,10 @@ impl Room {
                 move || self.levels.silent(),
                 false,
                 || true,
-                move || self.activate(Tool::Sound),
+                move || {
+                    self.shell.note_touch_input();
+                    self.activate(Tool::Sound);
+                },
             ));
             return if popup {
                 self.menu_popover(title, self.volume_button, 3, kind, has_parent, body)
@@ -2069,7 +2072,10 @@ impl Room {
                     move || entry().is_some_and(|e| e.2),
                     false,
                     || true,
-                    move || self.choose(at.index()),
+                    move || {
+                        self.shell.note_touch_input();
+                        self.choose(at.index());
+                    },
                     true,
                     false,
                 )
@@ -2155,11 +2161,14 @@ impl Room {
     }
 
     fn expanded(self) -> bool {
+        let ctx = self.shell.ui_ctx.get();
         self.shell.tv
             || self.full.get()
             || self.shell.in_pip.get()
             || self.overlay.get() == LiveOverlay::Locked
-            || (!self.split() && self.shell.ui_ctx.get().safe_height() < 420.)
+            || (!self.split()
+                && ctx.safe_height() < 420.
+                && keyboard_height().0 <= ctx.safe_area.bottom)
     }
 
     fn sidebar(self) -> f32 {
@@ -2192,6 +2201,7 @@ impl Room {
             || false,
             || false,
             move || {
+                self.shell.note_touch_input();
                 self.full.update(|v| *v = !*v);
                 self.reveal();
             },
@@ -2327,6 +2337,14 @@ impl Room {
                     .justify_center()
                     .test_id("live-stage")
                     .on_wheel(move |e: &WheelEvent| self.wheel(e))
+                    .on_context_menu(move |_: &ContextMenuEvent| {
+                        if self.overlay.get_untracked() != LiveOverlay::Locked
+                            && !self.shell.in_pip.get_untracked()
+                        {
+                            self.shell.note_touch_input();
+                            self.open_more_tools(None);
+                        }
+                    })
                     .on_press(move |e: &PressEvent| {
                         self.shell.note_touch_input();
                         if e.clicks == 2 {

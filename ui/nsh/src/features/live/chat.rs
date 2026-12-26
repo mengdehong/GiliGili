@@ -875,7 +875,7 @@ impl Chat {
                 })
             })
             .pt(move || px(if side() { ctx.get().safe_area.top } else { 0. }))
-            .pb(move || px(ctx.get().safe_area.bottom))
+            .pb(move || px(ctx.get().safe_area.bottom.max(keyboard_height().0)))
             .pr(move || px(ctx.get().safe_area.right))
             .bg(tokens::SURFACE)
             .border_l(move || {

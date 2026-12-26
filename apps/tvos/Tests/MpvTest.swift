@@ -1,5 +1,7 @@
-#if GILIGILI_TESTS && targetEnvironment(simulator)
+#if targetEnvironment(simulator)
 import UIKit
+
+#if GILIGILI_TESTS
 
 @MainActor
 enum MpvTest {
@@ -68,6 +70,41 @@ enum MpvTest {
         surface.command("stop", value: nil)
         guard state["released"] as? Bool == true else { return }
         fputs("[mpv-test] passed\n", stderr)
+    }
+}
+#endif
+
+@MainActor
+enum PlaybackBenchmark {
+    static func run(in parent: UIView) async {
+        for _ in 0..<100 where UIApplication.shared.applicationState != .active {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        guard UIApplication.shared.applicationState == .active, parent.window != nil else {
+            fputs("playback stopped\n", stderr)
+            return
+        }
+        var rendered = false
+        var playing = false
+        let surface = GiliGiliVideoSurface { name, value in
+            guard name == "status" else { return }
+            if !rendered, value["firstFrame"] as? Bool == true, let latency = value["firstFrameMs"] {
+                rendered = true
+                fputs("[mpv-test] firstFrameMs=\(latency)\n", stderr)
+            }
+            if !playing, rendered, value["playing"] as? Bool == true, (value["positionMs"] as? Int64 ?? 0) > 0 {
+                playing = true
+                fputs("playing 1.0\n", stderr)
+            }
+            if let phase = value["phase"] as? String, phase == "error" || phase == "ended" {
+                fputs("playback stopped\n", stderr)
+            }
+        }
+        surface.frame = parent.bounds
+        surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        parent.addSubview(surface)
+        surface.setProp("source", value: ["id": 1, "playing": true, "muted": true,
+            "video": ["https://fixture.invalid/video.mp4"]] as [String: Any])
     }
 }
 #endif

@@ -49,6 +49,9 @@ impl app_core::Repositories for PlaybackProfile {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    memory_allocator::initialize_linux();
+
     assert!(std::env::var_os("GILIGILI_PERF_WORKER").is_some());
     if let Ok(url) = std::env::var("GILIGILI_PERF_DANMAKU") {
         let Some(link) = app_core::links::VideoLink::parse(&url) else {
@@ -70,9 +73,12 @@ fn main() {
             |prefs| {
                 let cache = Cache::open_or_memory(prefs.cache_max_bytes);
                 let remote = adapter::connect(prefs, cache, adapter::MediaBudget::Standard)?;
-                let profile =
-                    PlaybackProfile::load(&remote).inspect_err(|_| println!("account-error"))?;
+                let profile = PlaybackProfile::load(&remote).inspect_err(|_| {
+                    println!("account-error");
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
+                })?;
                 println!("account-verified");
+                let _ = std::io::Write::flush(&mut std::io::stdout());
                 Ok(
                     app_core::Application::new(remote, profile, backup::WebDav, offline::LocalFiles)
                         .with_snapshots(storage::snapshots::PageSnapshots::open_or_memory()),

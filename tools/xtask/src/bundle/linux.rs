@@ -19,40 +19,75 @@ fn download(dir: &Path, name: &str, url: &str, checksum: &str) -> Result<PathBuf
     Ok(path)
 }
 
-fn build_xkbcommon(dir: &Path, app: &Path) -> Result<PathBuf> {
-    let archive = download(
-        dir,
-        "libxkbcommon.tar.gz",
-        "https://codeload.github.com/xkbcommon/libxkbcommon/tar.gz/refs/tags/xkbcommon-1.13.3",
-        "b50339154ec5351fe985cfa874cd3367e1e656b2688a1f23f3ed856fbb94d6f2",
-    )?;
-    let source = dir.join("libxkbcommon");
-    let build = dir.join("xkb-build");
-    fs::create_dir(&source)?;
-    execute(
-        Command::new("tar")
-            .arg("-xf")
-            .arg(archive)
-            .args(["--strip-components=1", "-C"])
-            .arg(&source),
-    )?;
-    execute(Command::new("meson").arg("setup").arg(&build).arg(&source).args([
-        "--prefix=/usr",
-        "--buildtype=minsize",
-        "-Ddebug=false",
-        "-Denable-tools=false",
-        "-Denable-xkbregistry=false",
-    ]))?;
-    execute(
-        Command::new("meson")
-            .args(["compile", "-C"])
-            .arg(&build)
-            .args(["xkbcommon", "xkbcommon-x11"]),
-    )?;
+const XKBCOMMON_URL: &str =
+    "https://codeload.github.com/xkbcommon/libxkbcommon/tar.gz/refs/tags/xkbcommon-1.13.3";
+const XKBCOMMON_SHA256: &str = "b50339154ec5351fe985cfa874cd3367e1e656b2688a1f23f3ed856fbb94d6f2";
+
+fn cache_root() -> Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        return Ok(dir.join("GiliGili"));
+    }
+    Ok(std::env::home_dir()
+        .context("Missing home directory for cache")?
+        .join(".cache/GiliGili"))
+}
+
+fn xkbcommon_cached(dir: &Path) -> bool {
+    dir.join("libxkbcommon.so.0").is_file()
+        && dir.join("libxkbcommon-x11.so.0").is_file()
+        && dir.join("LICENSE").is_file()
+}
+
+fn build_xkbcommon(app: &Path) -> Result<PathBuf> {
+    let parent = cache_root()?.join("xkbcommon");
+    fs::create_dir_all(&parent)?;
+    let cached = parent.join(format!("{}-{XKBCOMMON_SHA256}", std::env::consts::ARCH));
+    let lock = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(cached.with_extension("lock"))?;
+    lock.lock()?;
+    if !xkbcommon_cached(&cached) {
+        let staging = tempfile::tempdir_in(&parent)?;
+        let archive = download(staging.path(), "libxkbcommon.tar.gz", XKBCOMMON_URL, XKBCOMMON_SHA256)?;
+        let source = staging.path().join("libxkbcommon");
+        let build = staging.path().join("xkb-build");
+        fs::create_dir(&source)?;
+        execute(
+            Command::new("tar")
+                .arg("-xf")
+                .arg(archive)
+                .args(["--strip-components=1", "-C"])
+                .arg(&source),
+        )?;
+        execute(Command::new("meson").arg("setup").arg(&build).arg(&source).args([
+            "--prefix=/usr",
+            "--buildtype=minsize",
+            "-Ddebug=false",
+            "-Denable-tools=false",
+            "-Denable-xkbregistry=false",
+        ]))?;
+        execute(
+            Command::new("meson")
+                .args(["compile", "-C"])
+                .arg(&build)
+                .args(["xkbcommon", "xkbcommon-x11"]),
+        )?;
+        fs::copy(source.join("LICENSE"), build.join("LICENSE"))?;
+        ensure!(xkbcommon_cached(&build), "Missing built libxkbcommon artifacts");
+        if cached.try_exists()? {
+            fs::rename(&cached, staging.path().join("previous"))?;
+        }
+        fs::rename(&build, &cached)?;
+    }
     let licenses = app.join("usr/share/licenses/libxkbcommon");
     fs::create_dir_all(&licenses)?;
-    fs::copy(source.join("LICENSE"), licenses.join("LICENSE"))?;
-    Ok(build)
+    fs::copy(cached.join("LICENSE"), licenses.join("LICENSE"))?;
+    Ok(cached)
 }
 
 pub(super) fn bundle(bundle: Bundle<'_>) -> Result<()> {
@@ -128,7 +163,7 @@ pub(super) fn bundle(bundle: Bundle<'_>) -> Result<()> {
             .env("PATCHELF", dir.join("bin/patchelf"));
         cmd
     };
-    let xkb = build_xkbcommon(dir, &app)?;
+    let xkb = build_xkbcommon(&app)?;
     let mut deploy = tool(linuxdeploy);
     deploy.env("LD_LIBRARY_PATH", xkb);
     for name in dependencies::HOST {

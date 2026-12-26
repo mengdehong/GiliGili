@@ -238,7 +238,7 @@ pub fn identity(pid: i32) -> Option<ProcessIdentity> {
     process_info(pid).map(|proc| proc.identity)
 }
 
-fn read_usage(process: ProcessIdentity) -> ProcessSample {
+pub(crate) fn read_usage(process: ProcessIdentity) -> ProcessSample {
     let mut result = ProcessSample {
         identity: process,
         footprint_bytes: None,

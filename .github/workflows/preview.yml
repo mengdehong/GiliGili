@@ -29,11 +29,12 @@ jobs:
           persist-credentials: false
       - id: plan
         env:
+          RUSTUP_TOOLCHAIN: stable
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           stable=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          version=$(scripts/ci version)
           if [[ "v$version" != "$stable" ]]; then
             echo "Skipping preview while preparing a stable release."
             exit 0

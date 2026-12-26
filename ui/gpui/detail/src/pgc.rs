@@ -16,7 +16,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         Disableable, Icon,
-        button::{Button, ButtonVariants},
+        button::Button,
         menu::{DropdownMenu, PopupMenuItem},
     },
     div,
@@ -27,7 +27,7 @@ use gpui_kit::{
 use ui_core::snapshot::Load;
 use ui_core::accounts::AccountChanges;
 use ui_core::snapshot::publish_follow_change;
-use ui_kit::ui;
+use ui_kit::ui::{self, Palette};
 
 use super::{
     DetailView, PlaybackMode, PlaybackTitlePlacement, ReadyVideo, VideoIdentity, VideoTools,
@@ -509,14 +509,18 @@ impl DetailView {
     }
 
     pub(super) fn season_byline(&self, cx: &Context<Self>) -> Option<Div> {
+        self.season_byline_for(self.palette, cx)
+    }
+
+    pub(super) fn season_byline_for(&self, palette: Palette, cx: &Context<Self>) -> Option<Div> {
         let season = self.mode.season()?;
         if season.is_course() {
             return self
-                .video_owner_button("讲师", cx)
+                .video_owner_button_for(palette, cx)
                 .map(|owner| div().flex().min_w_0().items_center().child(owner));
         }
         let rating = season.work.rating.as_ref().and_then(|rating| {
-            self.season_reviews_button("season-score", format!("{:.1} 评价", rating.score), cx)
+            self.season_reviews_button("season-score", format!("{:.1} 评价", rating.score), palette, cx)
                 .map(|button| {
                     button
                         .accessibility_label(format!("评分 {:.1}，查看作品评价", rating.score))
@@ -530,7 +534,7 @@ impl DetailView {
                 .min_w_0()
                 .items_center()
                 .gap_1()
-                .child(self.season_follow(season, cx))
+                .child(self.season_follow(season, palette, cx))
                 .children(rating),
         )
     }
@@ -545,6 +549,14 @@ impl DetailView {
     }
 
     pub(super) fn course_description(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        self.course_description_for(self.palette, cx)
+    }
+
+    pub(super) fn course_description_for(
+        &self,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement> {
         let season = self.mode.season().filter(|season| season.is_course())?;
         let description = season.work.description.trim();
         (!description.is_empty()).then(|| {
@@ -554,28 +566,49 @@ impl DetailView {
                 .flex_col()
                 .gap_2()
                 .border_t_1()
-                .border_color(self.palette.panel_border())
+                .border_color(palette.panel_border())
                 .pt_3()
                 .child(div().text_base().font_weight(FontWeight::MEDIUM).child("课程简介"))
-                .child(self.description(description, cx))
+                .child(self.description(description, palette, palette != self.palette, cx))
         })
     }
 
-    fn season_follow(&self, season: &SeasonPlayback, cx: &Context<Self>) -> AnyElement {
+    fn season_follow(
+        &self,
+        season: &SeasonPlayback,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let (follow, followed, cancel) = if season.work.kind == SeasonKind::Anime {
             ("追番", "已追番", "取消追番")
         } else {
             ("追剧", "已追剧", "取消追剧")
         };
-        let button = |label, following| {
-            ui::chip("season-follow", label, following, self.palette)
+        let accent = rgb(palette.accent);
+        let button = |label, following: bool| {
+            ui::chip("season-follow", label, !following, palette)
                 .flex_none()
-                .rounded(px(12.))
+                .h(px(24.))
+                .px_2()
+                .rounded(px(5.))
+                .text_xs()
+                .border_1()
+                .when(!following, |button| {
+                    button
+                        .bg(accent.opacity(0.14))
+                        .border_color(accent.opacity(0.32))
+                        .text_color(rgb(palette.selection_ink()))
+                })
+                .when(following, |button| {
+                    button
+                        .bg(palette.subtle_fill())
+                        .border_color(palette.panel_border().opacity(0.45))
+                        .text_color(rgb(palette.muted))
+                })
                 .icon(IconName::Heart)
         };
         match &season.follow.status {
             None => button(follow.to_owned(), false)
-                .primary()
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(SeasonEvent::SignIn)))
                 .into_any_element(),
             Some(Load::Loading) => button(follow.to_owned(), false)
@@ -587,7 +620,6 @@ impl DetailView {
                 .on_click(cx.listener(|view, _, _, cx| view.refresh_season_follow(true, cx)))
                 .into_any_element(),
             Some(Load::Ready(FollowStatus::Unfollowed)) => button(follow.to_owned(), false)
-                .primary()
                 .disabled(season.follow.busy())
                 .on_click(cx.listener(|view, _, _, cx| {
                     view.set_season_follow(FollowStatus::Watching, cx);
@@ -628,18 +660,19 @@ impl DetailView {
         &self,
         id: &'static str,
         label: impl Into<gpui_kit::SharedString>,
+        palette: Palette,
         cx: &Context<Self>,
     ) -> Option<Button> {
         let season = self.mode.season().filter(|season| !season.is_course())?;
         let media = season.work.media_id?;
         let title = season.work.title.clone();
         let rating = season.work.rating;
-        Some(ui::chip(id, label, false, self.palette).on_click(cx.listener(
-            move |view, _, window, cx| {
+        Some(
+            ui::chip(id, label, false, palette).on_click(cx.listener(move |view, _, window, cx| {
                 view.dismiss_video_panel(window, cx);
                 cx.emit(SeasonEvent::Reviews { media, rating, title: title.clone() });
-            },
-        )))
+            })),
+        )
     }
 
     pub(super) fn season_share_card(&self) -> Option<ShareCard> {
@@ -661,10 +694,10 @@ impl DetailView {
             .is_some_and(|season| season.work.kind == SeasonKind::Anime)
     }
 
-    pub(super) fn season_metadata(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn season_metadata(&self, palette: Palette, cx: &Context<Self>) -> Option<Div> {
         let season = self.mode.season()?;
         let work = &season.work;
-        let caption = |value: String| div().text_sm().text_color(rgb(self.palette.muted)).child(value);
+        let caption = |value: String| div().text_sm().text_color(rgb(palette.muted)).child(value);
         if work.kind == SeasonKind::Anime {
             return anime_detail_metadata(work).map(caption);
         }
@@ -701,7 +734,7 @@ impl DetailView {
                         .gap_x_3()
                         .gap_y_1()
                         .children(metadata.into_iter().flatten().map(caption))
-                        .children(self.season_reviews_button("season-reviews", "作品评价", cx)),
+                        .children(self.season_reviews_button("season-reviews", "作品评价", palette, cx)),
                 ),
         )
     }

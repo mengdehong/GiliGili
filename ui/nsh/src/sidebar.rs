@@ -1,7 +1,9 @@
 use super::*;
-use mobile_client::preferences::{GridKind, GridWidth, GridWidths, Preferences, SidebarWidths};
+use mobile_client::preferences::{
+    GridKind, GridWidth, LayoutPrefs, PlaybackLayouts, PlaybackSurface, Preferences, SidebarWidths,
+};
 use policy::UiContext;
-use ui_model::design;
+use ui_model::{design, split_sidebar::SidebarMemory};
 use ui_nsh_widgets::nav_shell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,7 +92,7 @@ impl Sidebar {
             .test_id(id)
             .label(self.title())
             .tooltip(kit::controls::icon_hint(if self == Self::Navigation {
-                "拖动调整导航栏，双击展开到默认宽度"
+                "拖动调整导航栏，双击展开或收起"
             } else {
                 "拖动调整侧栏，双击恢复自动宽度"
             }))
@@ -106,11 +108,13 @@ impl Sidebar {
             let policy = ctx.get_untracked();
             match event {
                 Resize::Cancel => state.preview.set(None),
-                Resize::Reset => state.commit(
-                    shell,
-                    self,
-                    (self == Self::Navigation).then_some(SidebarWidths::RAIL_DEFAULT),
-                ),
+                Resize::Reset => {
+                    if self == Self::Navigation {
+                        state.toggle_navigation(shell);
+                    } else {
+                        state.commit(shell, self, None);
+                    }
+                }
                 Resize::Drag { start, delta, end } => {
                     let width = start
                         + if self == Self::Navigation {
@@ -161,37 +165,26 @@ pub(crate) fn width_handle(
     nav_shell::width_handle(handle, move || shell.note_touch_input(), width, change)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Widths {
-    sidebars: SidebarWidths,
-    grids: GridWidths,
-}
-
-impl From<&Preferences> for Widths {
-    fn from(p: &Preferences) -> Self {
-        Self {
-            sidebars: p.sidebars,
-            grids: p.grid_widths,
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct Sidebars {
-    pub(crate) playback: Stored<ui_model::split_sidebar::SidebarMemory>,
     owner: Owner,
     preview: Signal<Option<(Sidebar, Option<u16>)>>,
-    pending: Signal<Option<Widths>>,
+    pending: Signal<Option<LayoutPrefs>>,
 }
 
 impl Sidebars {
     pub(crate) fn new() -> Self {
         Self {
             owner: Owner::current(),
-            playback: stored(Default::default()),
             preview: signal(None),
             pending: signal(None),
         }
+    }
+
+    fn current(self, shell: Shell) -> LayoutPrefs {
+        self.pending
+            .get()
+            .unwrap_or_else(|| shell.preferences.with(Preferences::layout))
     }
 
     pub(crate) fn widths(self, prefs: Signal<Preferences>) -> SidebarWidths {
@@ -210,47 +203,90 @@ impl Sidebars {
         self.save(shell, |w| kind.set(&mut w.sidebars, width));
     }
 
+    pub(crate) fn toggle_navigation(self, shell: Shell) {
+        let policy = shell.ui_ctx.get_untracked();
+        if policy.is_phone() || policy.rail_limit() < f32::from(SidebarWidths::RAIL_MIN) {
+            return;
+        }
+        self.save(shell, |w| {
+            w.sidebars.toggle_navigation();
+        });
+    }
+
     pub(crate) fn grid(self, shell: Shell, kind: GridKind) -> GridWidth {
-        self.pending
-            .get()
-            .map(|w| w.grids)
-            .unwrap_or_else(|| shell.preferences.with(|p| p.grid_widths))
-            .get(kind)
+        self.current(shell).grid_widths.get(kind)
     }
 
     pub(crate) fn commit_grid(self, shell: Shell, kind: GridKind, value: Option<(f32, bool)>) {
         self.save(shell, |w| {
-            w.grids.set(kind, w.grids.get(kind).resized(kind, value))
+            w.grid_widths
+                .set(kind, w.grid_widths.get(kind).resized(kind, value))
         });
     }
 
-    fn save(self, shell: Shell, apply: impl FnOnce(&mut Widths)) {
+    pub(crate) fn playback_layouts(self, shell: Shell) -> PlaybackLayouts {
+        self.pending
+            .get_untracked()
+            .map(|w| w.playback_layouts)
+            .unwrap_or_else(|| shell.preferences.with_untracked(|p| p.playback_layouts))
+    }
+
+    pub(crate) fn commit_theater(self, shell: Shell, surface: PlaybackSurface, theater: bool) {
+        self.save(shell, |w| w.playback_layouts.set_theater(surface, theater));
+    }
+
+    pub(crate) fn theater_sidebar_open(self, shell: Shell) -> bool {
+        self.pending
+            .get_untracked()
+            .map(|w| w.theater_sidebar_open)
+            .unwrap_or_else(|| shell.preferences.with_untracked(|p| p.theater_sidebar_open))
+    }
+
+    pub(crate) fn commit_theater_sidebar(self, shell: Shell, open: bool) {
+        self.save(shell, |w| w.theater_sidebar_open = open);
+    }
+
+    pub(crate) fn split_sidebar(self, shell: Shell) -> SidebarMemory {
+        self.pending
+            .get_untracked()
+            .map(|w| w.split_sidebar)
+            .unwrap_or_else(|| shell.preferences.with_untracked(|p| p.split_sidebar))
+    }
+
+    pub(crate) fn commit_split_sidebar(self, shell: Shell, memory: SidebarMemory) {
+        self.save(shell, |w| w.split_sidebar = memory);
+    }
+
+    fn save(self, shell: Shell, apply: impl FnOnce(&mut LayoutPrefs)) {
         let pending = self.pending.get_untracked();
         let current =
-            pending.unwrap_or_else(|| shell.preferences.with_untracked(|p| Widths::from(p)));
-        let mut widths = current;
-        apply(&mut widths);
-        if widths == current {
+            pending.unwrap_or_else(|| shell.preferences.with_untracked(Preferences::layout));
+        let mut layout = current;
+        apply(&mut layout);
+        if layout == current {
             return;
         }
-        self.pending.set(Some(widths));
+        self.pending.set(Some(layout));
         if pending.is_some() {
             return;
         }
         self.owner.run(|| {
             spawn(async move {
                 let client = shell.client.get();
-                while let Some(widths) = self.pending.get_untracked() {
-                    let expected = shell.preferences.get_untracked();
-                    let mut next = expected.clone();
-                    next.sidebars = widths.sidebars;
-                    next.grid_widths = widths.grids;
-                    let saved = client.update_preferences(expected, next).await;
-                    shell.preferences.set(client.preferences());
-                    if saved.is_err() {
-                        log::warn!("unable to save layout widths");
+                while let Some(layout) = self.pending.get_untracked() {
+                    match client
+                        .update_layout(move |target| {
+                            *target = layout;
+                        })
+                        .await
+                    {
+                        Ok(updated) => shell.preferences.set(updated),
+                        Err(_) => {
+                            shell.preferences.set(client.preferences());
+                            log::warn!("unable to save layout preferences");
+                        }
                     }
-                    if self.pending.get_untracked() == Some(widths) {
+                    if self.pending.get_untracked() == Some(layout) {
                         self.pending.set(None);
                     }
                 }

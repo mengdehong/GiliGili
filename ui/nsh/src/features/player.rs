@@ -1167,6 +1167,10 @@ impl Player {
         self.presentation.get().is_theater()
     }
 
+    pub(in crate::features) fn is_theater_untracked(self) -> bool {
+        self.presentation.get_untracked().is_theater()
+    }
+
     pub(in crate::features) fn set_theater(self, yes: bool) {
         let next = match (self.presentation.get_untracked(), yes) {
             (Presentation::Fullscreen { .. }, true) => {
@@ -1184,11 +1188,18 @@ impl Player {
         self.presentation.set(next);
     }
 
-    pub(in crate::features) fn toggle_theater(self) {
+    pub(in crate::features) fn toggle_theater(self, can_enter: bool) {
         if self.is_fullscreen_untracked() {
+            if can_enter {
+                self.set_theater(true);
+            } else {
+                self.set_theater(false);
+                self.set_full(false);
+            }
+        } else if self.is_theater_untracked() {
+            self.set_theater(false);
+        } else if can_enter {
             self.set_theater(true);
-        } else {
-            self.set_theater(!self.presentation.get_untracked().is_theater());
         }
     }
 

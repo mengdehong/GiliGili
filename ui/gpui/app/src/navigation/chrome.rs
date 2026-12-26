@@ -29,7 +29,7 @@ pub(crate) use theater::TheaterView;
 use platform::desktop::SidebarPrefs;
 pub(crate) use ui_kit::ui::toolbar::{ToolbarButton, ToolbarTab};
 
-use super::{Destination, PrimaryNavigationPosition, reselect::Reselect};
+use super::{Destination, Library, PrimaryNavigationPosition, reselect::Reselect};
 use crate::{
     MainView, NavigatePrimary, account_view, messages_view,
     preferences::NavigationLayout,
@@ -713,6 +713,7 @@ impl MainView {
             ),
             key => (icon, key),
         };
+        let tooltip = destination.library().map_or(destination.label(), Library::label);
         let button = nav_button(
             ("navigate", destination as usize),
             icon,
@@ -722,8 +723,9 @@ impl MainView {
             scale,
             palette,
         )
+        .tooltip(tooltip)
         .when_some(position, |button, position| {
-            button.tooltip_with_action(destination.label(), &NavigatePrimary(position), Some("Global"))
+            button.tooltip_with_action(tooltip, &NavigatePrimary(position), Some("Global"))
         })
         .when(me, |button| button.tooltip(label.clone()))
         .on_hover(cx.listener(move |view, hovered, _, cx| {

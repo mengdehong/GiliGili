@@ -12,6 +12,7 @@ final class PlaybackLifecycle implements Application.ActivityLifecycleCallbacks 
     static final long ADMISSION_MS = 2000;
     static final long EXIT_GRACE_MS = 1500;
     private static final Map<Application, PlaybackLifecycle> applications = new WeakHashMap<>();
+    private final Map<Activity, Boolean> started = new WeakHashMap<>();
     private final Map<Activity, Boolean> resumed = new WeakHashMap<>();
     private final Map<VideoSurface, Boolean> videos = new WeakHashMap<>();
     private long audioTicket = SystemClock.elapsedRealtimeNanos();
@@ -153,6 +154,7 @@ final class PlaybackLifecycle implements Application.ActivityLifecycleCallbacks 
         return lifecycle;
     }
 
+    boolean started(Activity activity) { return activity != null && Boolean.TRUE.equals(started.get(activity)); }
     boolean resumed(Activity activity) { return activity != null && Boolean.TRUE.equals(resumed.get(activity)); }
     void add(VideoSurface video) { videos.put(video, true); }
     void remove(VideoSurface video) { videos.remove(video); }
@@ -208,23 +210,40 @@ final class PlaybackLifecycle implements Application.ActivityLifecycleCallbacks 
         return state.video() == video && state.source() == video.pipSource()
                 && keepLease(state, activity.isInPictureInPictureMode(), SystemClock.uptimeMillis());
     }
+    static boolean keepVisibleInMultiWindow(boolean started, boolean multiWindow, boolean pip, boolean finishing, boolean destroyed) {
+        return started && multiWindow && !pip && !finishing && !destroyed;
+    }
+    boolean keepMultiWindow(Activity activity) {
+        return activity != null && keepVisibleInMultiWindow(
+                started(activity),
+                activity.isInMultiWindowMode(),
+                activity.isInPictureInPictureMode(),
+                activity.isFinishing(),
+                activity.isDestroyed());
+    }
 
     void releasePaused(Activity activity) {
         if (resumed(activity)) return;
         for (VideoSurface video : videos.keySet()) if (video.pipActivity(activity)) video.onHostPause();
     }
     @Override public void onActivityResumed(Activity activity) {
+        started.put(activity, true);
         resumed.put(activity, true);
         onPipResumed(activity);
     }
     @Override public void onActivityPaused(Activity activity) { resumed.put(activity, false); }
     @Override public void onActivityDestroyed(Activity activity) {
+        started.remove(activity);
         resumed.remove(activity);
         disposePip(activity);
     }
-    @Override public void onActivityCreated(Activity activity, Bundle state) { resumed.put(activity, false); }
-    @Override public void onActivityStarted(Activity activity) {}
+    @Override public void onActivityCreated(Activity activity, Bundle state) {
+        started.put(activity, false);
+        resumed.put(activity, false);
+    }
+    @Override public void onActivityStarted(Activity activity) { started.put(activity, true); }
     @Override public void onActivityStopped(Activity activity) {
+        started.put(activity, false);
         resumed.put(activity, false);
         clearPip(activity);
     }

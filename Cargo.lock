@@ -806,7 +806,9 @@ name = "bench"
 version = "0.1.24"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "block2 0.6.2",
+ "chrono",
  "clap",
  "libc",
  "mach2 0.6.0",
@@ -820,10 +822,17 @@ dependencies = [
  "objc2-vision",
  "regex",
  "reqwest 0.13.5",
+ "roxmltree 0.21.2",
+ "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "shlex",
  "tempfile",
  "url",
+ "uuid",
+ "windows-sys 0.61.2",
+ "winreg",
 ]
 
 [[package]]
@@ -9081,6 +9090,7 @@ dependencies = [
  "qrcode",
  "regex",
  "serde",
+ "serde_json",
  "url",
 ]
 

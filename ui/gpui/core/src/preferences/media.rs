@@ -287,6 +287,18 @@ pub struct MediaPrefs {
     pub mini_player_width: Option<MiniPlayerWidth>,
     #[serde(rename = "fullscreen_sidebar_width")]
     pub player_sidebar_width: PlayerSidebarWidth,
+    pub theater_sidebar_open: bool,
+    pub theater_sidebar_tab: PlayerSidebarTab,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayerSidebarTab {
+    #[default]
+    Intro,
+    Comments,
+    Episodes,
+    Subtitles,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -401,6 +413,8 @@ pub enum MediaChange {
 
     PlaylistCovers(bool),
     PlayerSidebarWidth(PlayerSidebarWidth),
+    TheaterSidebarOpen(bool),
+    TheaterSidebarTab(PlayerSidebarTab),
 }
 
 impl MediaChange {
@@ -418,6 +432,8 @@ impl MediaChange {
 
             Self::PlaylistCovers(show) => prefs.playlist_covers = *show,
             Self::PlayerSidebarWidth(width) => prefs.player_sidebar_width = *width,
+            Self::TheaterSidebarOpen(open) => prefs.theater_sidebar_open = *open,
+            Self::TheaterSidebarTab(tab) => prefs.theater_sidebar_tab = *tab,
         }
     }
 }
@@ -446,6 +462,8 @@ impl Default for MediaPrefs {
             screenshot: ScreenshotPrefs::default(),
             mini_player_width: None,
             player_sidebar_width: PlayerSidebarWidth::default(),
+            theater_sidebar_open: false,
+            theater_sidebar_tab: PlayerSidebarTab::default(),
         }
     }
 }
@@ -578,7 +596,8 @@ impl SuperChatDisplay {
 mod tests {
     use super::{
         AudioQuality, AudioQualityPreference, Buffer, CdnKind, LiveQuality, LiveQualityPreference,
-        MediaChange, MediaPrefs, MiniPlayerWidth, PlaybackLayout, PlaybackLayouts, PlayerSidebarWidth,
+        MediaChange, MediaPrefs, MiniPlayerWidth, PlaybackLayout, PlaybackLayouts, PlayerSidebarTab,
+        PlayerSidebarWidth,
     };
 
     #[test]
@@ -766,6 +785,19 @@ mod tests {
         let restored: MediaPrefs = serde_json::from_value(saved).unwrap();
         assert_eq!(u16::from(restored.player_sidebar_width), 480);
         assert_eq!(u16::from(PlayerSidebarWidth::dragged(250., 1280.)), 320);
+    }
+
+    #[test]
+    fn theater_sidebar_state_defaults_and_persists() {
+        let mut prefs: MediaPrefs = serde_json::from_str("{}").unwrap();
+        assert!(!prefs.theater_sidebar_open);
+        assert_eq!(prefs.theater_sidebar_tab, PlayerSidebarTab::Intro);
+        MediaChange::TheaterSidebarOpen(true).apply(&mut prefs);
+        MediaChange::TheaterSidebarTab(PlayerSidebarTab::Comments).apply(&mut prefs);
+        let saved = serde_json::to_value(&prefs).unwrap();
+        let restored: MediaPrefs = serde_json::from_value(saved).unwrap();
+        assert!(restored.theater_sidebar_open);
+        assert_eq!(restored.theater_sidebar_tab, PlayerSidebarTab::Comments);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use ui_kit::ui::{
 };
 
 use crate::{
-    Card, Section, SettingsView, SettingsVisit, controls::disclosure_button, danmaku, media, playback,
+    Card, Section, SettingsView, SettingsVisit, controls::edit_toggle, danmaku, media, playback,
     screenshot, segments,
 };
 
@@ -37,8 +37,9 @@ pub(super) enum Detail {
 impl Detail {
     fn label(self) -> &'static str {
         match self {
-            Self::Rates | Self::Danmaku => "自定义",
-            Self::Subtitle => "精细排版",
+            Self::Rates => playback::CUSTOM_RATE_TITLE,
+            Self::Danmaku => "自定义弹幕样式",
+            Self::Subtitle => "字幕精细排版",
         }
     }
 }
@@ -57,7 +58,7 @@ pub(super) fn matches_setting(card: Card, title: &str, query: &str) -> bool {
                     ])
                 || title == "播完后" && any(&["跟随来源", "按播放入口"])
                 || title == playback::SPEED
-                    && any(&["默认倍速", "长按倍速", "自定义倍速", "恢复默认倍速列表"])
+                    && any(&["默认倍速", "长按倍速", Detail::Rates.label(), "恢复默认倍速列表"])
         }
         Card::AutoSkip => title == segments::SPONSOR_BLOCK_TITLE && segments::matches(query),
         Card::Screenshot => screenshot::matches_setting(title, query),
@@ -75,7 +76,8 @@ pub(super) fn matches_setting(card: Card, title: &str, query: &str) -> bool {
                 ])
         }
         Card::DanmakuDefaults => {
-            title == danmaku::STYLE && any(&["弹幕渲染", "精致", "标准", "醒目", "自定义"])
+            title == danmaku::STYLE
+                && any(&["弹幕渲染", "精致", "标准", "醒目", Detail::Danmaku.label()])
         }
         Card::DanmakuFilters => {
             title == danmaku::RULES_TITLE
@@ -97,7 +99,7 @@ pub(super) fn matches_setting(card: Card, title: &str, query: &str) -> bool {
                         .iter()
                         .any(|(_, label)| label.contains(query)))
         }
-        Card::SubtitleStyle => title == "字体大小" && any(&["精细排版", "字幕字号"]),
+        Card::SubtitleStyle => title == "字体大小" && any(&[Detail::Subtitle.label(), "字幕字号"]),
         _ => false,
     }
 }
@@ -197,7 +199,7 @@ impl<'a> WatchRows<'a> {
         let panel = self.panel.clone();
         let label = detail.label();
         let reveal = detail == Detail::Subtitle && self.query.is_empty();
-        disclosure_button(label, label, self.expanded(detail, cx)).on_click(cx.listener(
+        edit_toggle(label, label, self.expanded(detail, cx)).on_click(cx.listener(
             move |view, _, _, cx| {
                 let opened = panel.update(cx, |panel, _| panel.toggle(detail));
                 if opened
@@ -265,8 +267,14 @@ mod tests {
             (Card::PlaybackBehavior, playback::SPEED, "默认倍速"),
             (Card::PlaybackBehavior, playback::SPEED, "长按倍速"),
             (Card::PlaybackBehavior, playback::SPEED, "恢复默认倍速列表"),
+            (Card::PlaybackBehavior, playback::SPEED, "自定义倍速"),
+            (Card::DanmakuDefaults, danmaku::STYLE, "自定义弹幕样式"),
+            (Card::SubtitleStyle, "字体大小", "字幕精细排版"),
             (Card::AutoSkip, segments::SPONSOR_BLOCK_TITLE, "服务器地址"),
             (Card::Screenshot, "保存目录", "截图目录"),
+            (Card::Screenshot, "保存目录", "按月"),
+            (Card::Screenshot, "文件命名", "播放进度"),
+            (Card::Screenshot, "文件命名", "截图时间"),
             (Card::Screenshot, "图片格式", "webp"),
             (Card::Screenshot, "图片质量", "画质"),
             (Card::Screenshot, "文件命名", "命名模板"),

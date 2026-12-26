@@ -10,10 +10,32 @@ workspace = true
 
 [dependencies]
 anyhow = "1"
-clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+base64.workspace = true
+chrono.workspace = true
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "env"] }
+regex.workspace = true
+roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+shlex = "2"
 tempfile.workspace = true
+uuid.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+winreg.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
@@ -43,6 +65,8 @@ objc2-vision = { version = "0.3.2", default-features = false, features = [
     "VNRequest", "VNRequestHandler", "VNRecognizeTextRequest", "VNObservation",
     "objc2-core-graphics", "objc2-core-foundation",
 ] }
-regex.workspace = true
 reqwest = { workspace = true, features = ["native-tls"] }
 url.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true

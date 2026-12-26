@@ -31,8 +31,8 @@ use crate::{
     ui::{
         Palette,
         settings::{
-            input_surface, CONTROL_HEIGHT, CONTROL_RADIUS, SECTION_GAP, RowLayout, SettingRow,
-            control_border, hint, row_inset, section, settings_switch,
+            input_surface, CONTROL_HEIGHT, CONTROL_RADIUS, SECTION_GAP, RowLayout, SettingRow, hint,
+            row_inset, section, settings_switch,
         },
     },
 };
@@ -470,7 +470,6 @@ impl MessageSettings {
                 .small()
                 .h(CONTROL_HEIGHT)
                 .rounded(CONTROL_RADIUS)
-                .border_color(control_border(cx))
                 .bg(input_surface(cx))
                 .input(Input::new(&self.input).accessibility_id("message-keyword"))
                 .addon(
@@ -518,13 +517,17 @@ impl gpui_kit::Render for MessageSettings {
     }
 }
 
+fn badge_chip(source: BadgeSource, checked: bool, palette: Palette) -> Button {
+    let label = source.label();
+    toggle_chip(label, source.short_label(), label, checked, palette)
+        .compact()
+        .w(crate::ui::rem(53.))
+}
+
 impl SettingsView {
     pub(super) fn badge_choices(&self, palette: Palette, cx: &Context<Self>) -> Div {
-        let mut prefs = self.settings.messages;
         toggle_group().children(BadgeSource::ALL.map(|source| {
-            let checked = *source.flag(&mut prefs);
-            let label = source.label();
-            let chip = toggle_chip(label, source.short_label(), label, checked, palette);
+            let chip = badge_chip(source, source.enabled(self.settings.messages), palette);
             chip.on_click(cx.listener(move |view, _, window, cx| {
                 view.edit_settings(window, cx, |settings| {
                     let flag = source.flag(&mut settings.messages);
@@ -538,6 +541,46 @@ impl SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn unread_badges_keep_their_positions_in_a_narrow_row() {
+        use gpui_kit::{TestAppContext, TestDispatcher, component::Root, px};
+
+        struct Badges(bool);
+        impl Render for Badges {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(crate::ui::BASE_REM_SIZE);
+                let palette = Palette::for_theme(&Default::default(), window);
+                let chips = toggle_group().children(BadgeSource::ALL.map(|source| {
+                    badge_chip(source, self.0 || source != BadgeSource::Private, palette)
+                        .debug_selector(move || source.label().into())
+                }));
+                SettingRow::new(UNREAD_BADGES, chips).render(cx).w(px(452.))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let badges = app.update(|cx| cx.new(|_| Badges(true)));
+        let (_, cx) = app.add_window_view(|window, cx| Root::new(badges.clone(), window, cx));
+        cx.run_until_parked();
+        let title = cx.debug_bounds(UNREAD_BADGES).unwrap();
+        let initial = BadgeSource::ALL.map(|source| cx.debug_bounds(source.label()).unwrap());
+        for chip in initial {
+            assert!((chip.center().y - title.center().y).abs() <= px(1.));
+            assert!(chip.left() > title.right());
+        }
+        badges.update(cx, |view, cx| {
+            view.0 = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            initial,
+            BadgeSource::ALL.map(|source| cx.debug_bounds(source.label()).unwrap())
+        );
+    }
 
     #[test]
     fn folding_controls_require_their_own_enabled_parent() {

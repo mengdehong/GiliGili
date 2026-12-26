@@ -6,6 +6,7 @@ mod fixtures;
 mod local;
 mod metrics;
 mod online;
+mod perf;
 mod platform;
 mod report;
 mod scenarios;
@@ -25,7 +26,7 @@ use clap::ValueEnum;
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(version, about = "桌面客户端性能测试")]
+#[command(version, about = "客户端性能测试")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -44,9 +45,8 @@ enum Commands {
     #[cfg(target_os = "macos")]
     #[command(flatten)]
     Desktop(desktop::Scenario),
-    #[cfg(target_os = "macos")]
-    #[command(about = "本地发版体检与基线对比")]
-    Perf(desktop::perf::Options),
+    #[command(about = "跨平台性能测试与基线对比")]
+    Perf(perf::Options),
     #[cfg(target_os = "macos")]
     #[command(about = "从四端测试 JSON 导出 Markdown 和 PNG")]
     Export {
@@ -76,11 +76,78 @@ fn main() -> Result<()> {
         Commands::Install { package } => install::run(&package),
         #[cfg(target_os = "macos")]
         Commands::Desktop(scenario) => desktop::run(scenario),
-        #[cfg(target_os = "macos")]
-        Commands::Perf(options) => desktop::perf::run(options),
+        Commands::Perf(options) => perf::run(options),
         #[cfg(target_os = "macos")]
         Commands::Export { input, out } => benchmark::export(&input, &out),
         Commands::Diagnostics(cli) => diagnostics::execute(*cli),
+    }
+}
+
+#[cfg(test)]
+mod perf_cli_tests {
+    use super::*;
+
+    #[test]
+    fn perf_subcommands_and_flags_parse_on_all_platforms() {
+        for args in [
+            vec!["perf"],
+            vec!["perf", "ios", "--variant", "debug", "--only", "startup,idle"],
+            vec!["perf", "tvos", "--runs", "1", "--only", "package", "--out", "-"],
+            vec!["perf", "android", "journey", "--ace3", "--history-first-ms", "12000"],
+            vec!["perf", "android", "trace", "capture", "--serial", "emulator-5588"],
+            vec![
+                "perf",
+                "android",
+                "trace",
+                "analyze",
+                "--input",
+                "trace.pftrace",
+                "--window",
+                "0.2",
+            ],
+            vec!["perf", "remote", "--targets", "tvos-sim,ios-sim", "--dry-run"],
+            vec!["perf", "--only", "startup", "--runs", "1", "--display", "weston"],
+            vec!["perf", "--only", "startup,idle", "--runs", "1", "--display", "weston"],
+            vec![
+                "perf",
+                "--only",
+                "package,startup,1080p",
+                "--package",
+                "GiliGili.AppImage",
+            ],
+            vec!["perf", "--only", "package", "--package", "GiliGili.AppImage"],
+            vec!["perf", "--profile", "linux-x86_64-wayland", "--display", "native"],
+            vec!["perf", "baseline"],
+            vec!["perf", "baseline", "--profile", "linux-x86_64-weston"],
+            vec!["perf", "import", "report.json", "--profile", "android-device-exo"],
+            vec![
+                "perf",
+                "import",
+                "report.json",
+                "--profile",
+                "android-device-exo",
+                "--update-baseline",
+            ],
+            vec!["perf", "compare", "--profile", "tvos-sim"],
+            vec!["perf", "compare", "--profile", "tvos-sim", "candidate.json"],
+        ] {
+            assert!(
+                Cli::try_parse_from(std::iter::once("bench").chain(args.iter().copied())).is_ok(),
+                "{args:?}"
+            );
+        }
+        for args in [
+            vec!["perf", "--runs", "0"],
+            vec!["perf", "--display", "invalid"],
+            vec!["perf", "import", "report.json"],
+            vec!["perf", "compare"],
+            vec!["perf", "--only", "startup", "baseline"],
+        ] {
+            assert!(
+                Cli::try_parse_from(std::iter::once("bench").chain(args.iter().copied())).is_err(),
+                "{args:?}"
+            );
+        }
     }
 }
 

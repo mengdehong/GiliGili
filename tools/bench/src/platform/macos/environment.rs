@@ -33,6 +33,10 @@ impl EnvironmentProbe for Macos {
             gpus: gpu_metadata(&displays),
             memory_bytes: sysctl("hw.memsize").and_then(|v| v.parse().ok()),
             primary_display: primary_display(main_refresh_rate(&displays)),
+            display_server: None,
+            window_mode: None,
+            virtualized: None,
+            memory_metric: None,
         }
     }
 

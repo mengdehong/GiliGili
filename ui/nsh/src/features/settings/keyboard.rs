@@ -15,6 +15,7 @@ pub(super) const GROUPS: &[Group] = {
                 Binding(Search, "settings-key-search"),
                 Binding(OpenLink, "settings-key-open"),
                 Binding(RefreshPage, "settings-key-refresh"),
+                Binding(ToggleSidebar, "settings-key-sidebar"),
                 Binding(PlayerSettings, "settings-key-settings"),
                 Binding(Help, "settings-key-help"),
             ],
@@ -37,6 +38,7 @@ pub(super) const GROUPS: &[Group] = {
             "画面与字幕",
             &[
                 Binding(Fullscreen, "settings-key-fullscreen"),
+                Binding(PlayerSidebar, "settings-key-player-sidebar"),
                 Binding(Theater, "settings-key-theater"),
                 Binding(Pip, "settings-key-pip"),
                 Binding(Quality, "settings-key-quality"),

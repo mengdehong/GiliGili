@@ -1,39 +1,59 @@
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
 use gpui_kit::{
-    Anchor, Context, Div, Entity, Focusable, PathPromptOptions, Subscription, Window,
+    Anchor, Context, Div, Entity, FocusHandle, Focusable, PathPromptOptions, Subscription, Task, Window,
     assets::IconName,
     base::{
-        input::{InputEvent, InputState},
+        input::{Escape, InputEvent, InputState},
         slider::{SliderEvent, SliderState},
     },
     component::{
         ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
         slider::Slider,
         tooltip::ManagedTooltipExt as _,
     },
     div,
     prelude::*,
-    px, rems, rgb,
+    rems, rgb,
 };
-use ui_core::export::{ScreenshotFormat, ScreenshotPrefs, screenshot_preview};
+use ui_core::export::{ScreenshotFormat, ScreenshotPrefs, screenshot_preview, screenshot_variables};
 use ui_kit::ui::{
     self, Palette,
     export::{display_path, prepare_directory, screenshot_directory},
-    settings::{LABEL_SIZE, RowLayout, SettingRow, action_flow, hint, inset_input, row_inset},
+    page::RowActions,
+    settings::{CONTROL_HEIGHT, LABEL_SIZE, SettingRow, action_flow, hint, inset_input, row_inset},
 };
 
-use crate::{Card, SettingsView, controls::segmented, watching::WatchRows};
+use crate::{
+    Card, Dismiss, SettingsView,
+    controls::{edit_button, segmented},
+    watching::WatchRows,
+};
 
 pub(crate) struct ScreenshotSettings {
-    path_input: Entity<InputState>,
-    editing_path: bool,
     path_notice: Option<String>,
+    path_task: Option<Task<()>>,
     quality: Entity<SliderState>,
-    template_input: Entity<InputState>,
-    _subscriptions: [Subscription; 2],
+    _quality_sub: Subscription,
+    edit_button: FocusHandle,
+    editor: Option<TemplateEditor>,
+}
+
+struct TemplateEditor {
+    input: Entity<InputState>,
+    _subscription: Subscription,
+}
+
+impl TemplateEditor {
+    fn draft(&self, prefs: &ScreenshotPrefs, cx: &Context<SettingsView>) -> ScreenshotPrefs {
+        ScreenshotPrefs {
+            template: self.input.read(cx).value().to_string(),
+            format: prefs.format,
+            ..ScreenshotPrefs::default()
+        }
+    }
 }
 
 impl ScreenshotSettings {
@@ -50,34 +70,19 @@ impl ScreenshotSettings {
                 .step(1.)
                 .default_value(f32::from(prefs.quality))
         });
-        let template_value = prefs.effective_template().to_owned();
-        let template_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(ScreenshotPrefs::DEFAULT_TEMPLATE)
-                .default_value(template_value)
-        });
-        let path_input = cx.new(|cx| InputState::new(window, cx).placeholder("截图保存目录的完整路径"));
         let quality_sub = cx.subscribe_in(&quality, window, |view, _, event, window, cx| match event {
             SliderEvent::Change(_) => cx.notify(),
             SliderEvent::Release(value) => {
                 view.set_screenshot_quality(value.end().round() as u8, window, cx);
             }
         });
-        let template_sub =
-            cx.subscribe_in(&template_input, window, |view, _, event, window, cx| match event {
-                InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                    view.commit_screenshot_template(window, cx);
-                }
-                InputEvent::Focus => {}
-            });
         Self {
-            path_input,
-            editing_path: false,
             path_notice: None,
+            path_task: None,
             quality,
-            template_input,
-            _subscriptions: [quality_sub, template_sub],
+            _quality_sub: quality_sub,
+            edit_button: cx.focus_handle(),
+            editor: None,
         }
     }
 
@@ -92,33 +97,21 @@ impl ScreenshotSettings {
             self.quality
                 .update(cx, |slider, cx| slider.set_value(quality, window, cx));
         }
-        let template = prefs.effective_template();
-        if self.template_input.read(cx).value().as_ref() != template {
-            self.template_input
-                .update(cx, |input, cx| input.set_value(template, window, cx));
-        }
     }
 }
 
 pub(super) fn matches_setting(title: &str, query: &str) -> bool {
     let any = |labels: &[&str]| labels.iter().any(|label| label.contains(query));
     match title {
-        "保存目录" => any(&["截图目录", "截图路径", "图片目录"]),
+        "保存目录" => any(&["截图目录", "截图路径", "图片目录", "按月归档"]),
         "图片格式" => any(&["png", "jpg", "jpeg", "webp", "截图格式"]),
         "图片质量" => any(&["截图质量", "画质", "压缩"]),
-        "文件命名" => any(&[
-            "命名模板",
-            "文件名",
-            "截图命名",
-            "按月",
-            "类型",
-            "{title}",
-            "{author}",
-            "{pos}",
-            "{type}",
-            "{id}",
-            "{time}",
-        ]),
+        "文件命名" => {
+            any(&["命名模板", "文件名", "截图命名", "插入变量"])
+                || ScreenshotPrefs::PLACEHOLDERS
+                    .iter()
+                    .any(|(token, label)| any(&[token, label]))
+        }
         _ => false,
     }
 }
@@ -129,21 +122,10 @@ impl SettingsView {
         let prefs = &self.settings.media.screenshot;
 
         if rows.matches(card, "保存目录") {
-            let (actions, details) = self.screenshot_path_controls(cx);
-            rows.push(
-                card,
-                div()
-                    .id("screenshot-directory-row")
-                    .child(SettingRow::new("保存目录", actions).render(cx))
-                    .child(details),
-            );
+            rows.push(card, self.screenshot_directory_row(cx));
         }
 
-        let format_options = [
-            (ScreenshotFormat::Png, ScreenshotFormat::Png.label()),
-            (ScreenshotFormat::Jpeg, ScreenshotFormat::Jpeg.label()),
-            (ScreenshotFormat::Webp, ScreenshotFormat::Webp.label()),
-        ];
+        let format_options = ScreenshotFormat::ALL.map(|format| (format, format.label()));
         rows.add(
             (
                 card,
@@ -178,131 +160,74 @@ impl SettingsView {
         }
 
         if rows.matches(card, "文件命名") {
-            rows.push(card, self.screenshot_template_row(palette, cx));
+            rows.push(card, self.screenshot_template_row(cx));
         }
     }
 
-    fn screenshot_path_controls(&self, cx: &Context<Self>) -> (Div, Div) {
-        let editor = &self.screenshot_settings;
-        let resolved = screenshot_directory(self.settings.media.screenshot.directory.as_deref());
-        let location = resolved
-            .as_ref()
-            .map_or_else(|error| error.clone(), |path| display_path(path));
-        let tooltip_path = resolved
-            .as_ref()
-            .map_or_else(|error| error.clone(), |path| path.display().to_string());
-        let folder = resolved.ok();
-        let weak = cx.weak_entity();
-        let customized = self.settings.media.screenshot.directory.is_some();
-        let more = ui::page::icon_button("screenshot-path-options", IconName::Ellipsis, "目录操作")
-            .dropdown_menu_with_anchor(Anchor::TopCenter, move |menu, _, _| {
-                let edit = weak.clone();
-                let reset = weak.clone();
-                menu.item(PopupMenuItem::new("手动输入路径").on_click(move |_, window, cx| {
-                    let _ = edit.update(cx, |view, cx| view.edit_screenshot_path(window, cx));
-                }))
-                .when_some(folder.as_ref(), |menu, path| {
-                    let open = path.clone();
-                    let copy = path.clone();
-                    let view = weak.clone();
-                    menu.item(PopupMenuItem::new("打开路径").on_click(move |_, _, cx| {
-                        match fs::create_dir_all(&open) {
-                            Ok(()) => cx.open_with_system(&open),
-                            Err(error) => {
-                                let _ = view.update(cx, |view, cx| {
-                                    view.screenshot_settings.path_notice = Some(error.to_string());
-                                    cx.notify();
-                                });
-                            }
-                        }
-                    }))
-                    .item(ui::feedback::copy_text_item("复制路径", copy.display().to_string()))
-                })
-                .item(
-                    PopupMenuItem::new("恢复默认目录")
-                        .danger()
-                        .disabled(!customized)
-                        .on_click(move |_, window, cx| {
-                            let _ =
-                                reset.update(cx, |view, cx| view.set_screenshot_path(None, window, cx));
-                        }),
-                )
-            });
-        let actions = action_flow()
-            .justify_end()
-            .child(
-                hint(location, cx)
-                    .id("screenshot-location")
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .max_w(rems(20.))
-                    .whitespace_nowrap()
-                    .text_ellipsis_middle()
-                    .managed_tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tooltip_path.clone())
-                            .build(window, cx)
-                    }),
-            )
-            .child(
-                Button::new("pick-screenshot-path")
-                    .secondary()
-                    .outline()
+    fn screenshot_directory_row(&self, cx: &Context<Self>) -> gpui_kit::Stateful<Div> {
+        let custom = self.settings.media.screenshot.directory.as_deref();
+        let busy = self.screenshot_settings.path_task.is_some();
+        let mut actions = action_flow().justify_end().gap_0();
+        match screenshot_directory(custom) {
+            Ok(path) => {
+                let full = path.display().to_string();
+                let location = Button::new("screenshot-location")
                     .small()
-                    .label("更改…")
-                    .on_click(cx.listener(|view, _, window, cx| view.pick_screenshot_path(window, cx))),
-            )
-            .child(more);
-        let details = div()
-            .when(editor.editing_path, |column| {
-                let controls = div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .min_w_0()
+                    .ghost()
+                    .icon(IconName::Folder)
+                    .disabled(busy)
+                    .accessibility_label(format!("打开文件夹 {full}"))
+                    .tooltip(format!("打开 {full}"))
                     .child(
-                        div().flex_1().min_w_0().child(
-                            inset_input(&editor.path_input, cx)
-                                .w_full()
-                                .accessibility_id("screenshot-path-input"),
-                        ),
+                        hint(display_path(&path), cx)
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .max_w(rems(20.))
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .text_ellipsis_middle(),
                     )
-                    .child(
-                        Button::new("cancel-screenshot-path")
-                            .secondary()
-                            .outline()
-                            .small()
-                            .label("取消")
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.screenshot_settings.editing_path = false;
-                                view.screenshot_settings.path_notice = None;
-                                cx.notify();
-                            })),
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.prepare_screenshot_path(path.clone(), window, cx, |_, path, _, cx| {
+                            cx.open_with_system(&path);
+                        });
+                    }));
+                actions = actions.child(div().min_w_0().max_w_full().child(location).context_menu(
+                    move |menu, _, _| menu.item(ui::feedback::copy_text_item("复制路径", full.clone())),
+                ));
+            }
+            Err(error) => actions = actions.child(hint(error, cx).text_color(cx.theme().danger)),
+        }
+        let actions = actions
+            .when(custom.is_some(), |actions| {
+                actions.child(
+                    RowActions::icon_button(
+                        "reset-screenshot-path",
+                        IconName::RotateCcw,
+                        "恢复默认目录",
                     )
-                    .child(
-                        Button::new("apply-screenshot-path")
-                            .secondary()
-                            .outline()
-                            .small()
-                            .label("应用路径")
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                let path = PathBuf::from(
-                                    view.screenshot_settings.path_input.read(cx).value().trim(),
-                                );
-                                view.set_screenshot_path(Some(path), window, cx);
-                            })),
-                    );
-                column.child(
-                    SettingRow::new("新截图目录", controls)
-                        .layout(RowLayout::Editor)
-                        .render(cx),
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.screenshot_settings.path_task = None;
+                        view.screenshot_settings.path_notice = None;
+                        view.edit_settings(window, cx, |settings| {
+                            settings.media.screenshot.directory = None
+                        });
+                    })),
                 )
             })
+            .child(
+                edit_button("pick-screenshot-path", "更改保存目录")
+                    .disabled(busy)
+                    .on_click(cx.listener(|view, _, window, cx| view.pick_screenshot_path(window, cx))),
+            );
+        div()
+            .id("screenshot-directory-row")
+            .child(SettingRow::new("保存目录", actions).render(cx))
             .children(
-                editor
+                self.screenshot_settings
                     .path_notice
                     .as_ref()
                     .map(|notice| hint(notice.clone(), cx).px_4().pb_2().text_color(cx.theme().danger)),
-            );
-        (actions, details)
+            )
     }
 
     fn screenshot_quality_control(&self, palette: Palette, cx: &Context<Self>) -> Div {
@@ -335,116 +260,190 @@ impl SettingsView {
             )
     }
 
-    fn screenshot_template_row(&self, _palette: Palette, cx: &Context<Self>) -> gpui_kit::Stateful<Div> {
-        let draft = self.screenshot_settings.template_input.read(cx).value();
-        let preview_prefs = ScreenshotPrefs {
-            template: draft.to_string(),
-            ..self.settings.media.screenshot.clone()
+    fn screenshot_template_row(&self, cx: &Context<Self>) -> gpui_kit::Stateful<Div> {
+        let prefs = &self.settings.media.screenshot;
+        let preview = |prefs: &ScreenshotPrefs| {
+            let name = screenshot_preview(prefs);
+            hint(name.clone(), cx)
+                .id("screenshot-template-preview")
+                .font_family(cx.theme().mono_font_family.clone())
+                .max_w(rems(24.))
+                .min_w_0()
+                .whitespace_nowrap()
+                .text_ellipsis_middle()
+                .managed_tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(format!("示例  {name}")).build(window, cx)
+                })
         };
-        let preview = screenshot_preview(&preview_prefs);
-        let is_default = draft.trim() == ScreenshotPrefs::DEFAULT_TEMPLATE || draft.trim().is_empty();
-        let controls = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .w(rems(20.))
-            .max_w_full()
-            .child(
-                div().flex_1().min_w_0().child(
-                    inset_input(&self.screenshot_settings.template_input, cx)
-                        .w_full()
-                        .accessibility_id("screenshot-template-input"),
-                ),
-            )
-            .child(
-                Button::new("reset-screenshot-template")
-                    .small()
-                    .ghost()
-                    .icon(IconName::RefreshCw)
-                    .tooltip("恢复默认命名")
-                    .accessibility_label("恢复默认命名")
-                    .disabled(is_default)
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.set_screenshot_template(
-                            ScreenshotPrefs::DEFAULT_TEMPLATE.to_owned(),
-                            window,
-                            cx,
-                        );
-                    })),
+        let Some(editor) = &self.screenshot_settings.editor else {
+            let actions = action_flow().justify_end().child(preview(prefs)).child(
+                edit_button("edit-screenshot-template", "编辑文件命名")
+                    .track_focus(&self.screenshot_settings.edit_button)
+                    .on_click(
+                        cx.listener(|view, _, window, cx| view.edit_screenshot_template(window, cx)),
+                    ),
             );
-        let chip_fill = cx.theme().foreground.alpha(0.06);
-        let tokens = div().flex().flex_wrap().items_center().justify_end().gap_1().children(
-            ScreenshotPrefs::PLACEHOLDERS
-                .into_iter()
-                .enumerate()
-                .map(|(index, (token, label))| {
-                    Button::new(("screenshot-token", index))
-                        .ghost()
-                        .h(rems(20. / 14.))
-                        .px_1p5()
-                        .rounded(px(4.))
-                        .bg(chip_fill)
-                        .text_xs()
-                        .label(format!("+{label}"))
-                        .tooltip(format!("插入 {token}"))
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.append_screenshot_token(token, window, cx);
-                        }))
-                }),
-        );
-        let preview_tooltip = preview.clone();
+            return SettingRow::new("文件命名", actions)
+                .render(cx)
+                .id("screenshot-template-row");
+        };
+        let draft = editor.draft(prefs, cx);
+        let reset = draft.effective_template() != ScreenshotPrefs::DEFAULT_TEMPLATE;
         row_inset()
             .id("screenshot-template-row")
+            .on_action(
+                cx.listener(|view, _: &Escape, window, cx| view.close_screenshot_template(window, cx)),
+            )
+            .on_action(
+                cx.listener(|view, _: &Dismiss, window, cx| view.close_screenshot_template(window, cx)),
+            )
             .flex()
             .flex_col()
-            .gap_1p5()
+            .gap_2()
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(div().text_size(LABEL_SIZE).child("文件命名"))
-                    .child(controls),
+                action_flow()
+                    .child(div().flex_1().text_size(LABEL_SIZE).child("文件命名"))
+                    .child(
+                        Button::new("cancel-screenshot-template")
+                            .small()
+                            .ghost()
+                            .label("取消")
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.close_screenshot_template(window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("save-screenshot-template")
+                            .small()
+                            .primary()
+                            .label("完成")
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.commit_screenshot_template(window, cx)
+                            })),
+                    ),
             )
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
                     .items_center()
-                    .justify_between()
-                    .gap_x_3()
-                    .gap_y_1()
+                    .gap_2()
                     .child(
-                        hint(preview, cx)
-                            .id("screenshot-template-preview")
+                        div()
+                            .min_w_0()
+                            .flex_1()
                             .font_family(cx.theme().mono_font_family.clone())
-                            .max_w(rems(20.))
-                            .whitespace_nowrap()
-                            .text_ellipsis_middle()
-                            .managed_tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(preview_tooltip.clone())
-                                    .build(window, cx)
-                            }),
+                            .child(
+                                inset_input(&editor.input, cx)
+                                    .w_full()
+                                    .accessibility_id("screenshot-template-input"),
+                            ),
                     )
-                    .child(tokens),
+                    .child(self.screenshot_variable_menu(cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_h(rems(1.5))
+                    .child(hint("示例", cx).flex_none())
+                    .child(preview(&draft))
+                    .when(reset, |row| {
+                        let input = editor.input.clone();
+                        row.child(
+                            Button::new("reset-screenshot-template")
+                                .small()
+                                .ghost()
+                                .ml_auto()
+                                .flex_none()
+                                .label("恢复默认")
+                                .on_click(cx.listener(move |_, _, window, cx| {
+                                    input.update(cx, |input, cx| {
+                                        input.replace_all(ScreenshotPrefs::DEFAULT_TEMPLATE, window, cx);
+                                        input.focus(window, cx);
+                                    });
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
     }
 
-    fn edit_screenshot_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let location = screenshot_directory(self.settings.media.screenshot.directory.as_deref())
-            .map_or_else(|_| String::new(), |path| path.display().to_string());
-        let editor = &mut self.screenshot_settings;
-        if !editor.editing_path {
-            editor.editing_path = true;
-            editor
-                .path_input
-                .update(cx, |input, cx| input.set_value(location, window, cx));
-        }
-        let focus = editor.path_input.read(cx).focus_handle(cx);
+    fn screenshot_variable_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let weak = cx.weak_entity();
+        Button::new("screenshot-variables")
+            .secondary()
+            .outline()
+            .small()
+            .h(CONTROL_HEIGHT)
+            .label("插入变量")
+            .dropdown_caret(true)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                for (token, label, sample) in screenshot_variables() {
+                    let weak = weak.clone();
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, cx| {
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_4()
+                                .child(label)
+                                .child(
+                                    hint(sample.clone(), cx)
+                                        .font_family(cx.theme().mono_font_family.clone()),
+                                )
+                        })
+                        .accessibility_label(label)
+                        .on_click(move |_, window, cx| {
+                            let _ = weak.update(cx, |view, cx| {
+                                if let Some(editor) = &view.screenshot_settings.editor {
+                                    editor.input.update(cx, |input, cx| {
+                                        insert_variable(input, token, window, cx)
+                                    });
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                    );
+                }
+                menu
+            })
+    }
+
+    fn edit_screenshot_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| template_input(&self.settings.media.screenshot, window, cx));
+        let subscription = cx.subscribe_in(&input, window, |view, _, event, window, cx| match event {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => view.commit_screenshot_template(window, cx),
+            InputEvent::Focus | InputEvent::Blur => {}
+        });
+        let focus = input.read(cx).focus_handle(cx);
+        self.screenshot_settings.editor = Some(TemplateEditor { input, _subscription: subscription });
         window.defer(cx, move |window, cx| window.focus(&focus, cx));
         cx.notify();
+    }
+
+    fn close_screenshot_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.screenshot_settings.editor = None;
+        window.focus(&self.screenshot_settings.edit_button, cx);
+        cx.notify();
+    }
+
+    fn commit_screenshot_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.screenshot_settings.editor else {
+            return;
+        };
+        let draft = editor.draft(&self.settings.media.screenshot, cx);
+        let template = draft.effective_template().to_owned();
+        if template != self.settings.media.screenshot.template {
+            self.edit_settings(window, cx, |settings| settings.media.screenshot.template = template);
+            if self.settings_error.is_some() {
+                return;
+            }
+        }
+        self.close_screenshot_template(window, cx);
     }
 
     fn pick_screenshot_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -460,7 +459,11 @@ impl SettingsView {
                 Ok(Ok(Some(paths))) => {
                     if let Some(path) = paths.into_iter().next() {
                         let _ = view.update_in(cx, |view, window, cx| {
-                            view.set_screenshot_path(Some(path), window, cx)
+                            view.prepare_screenshot_path(path, window, cx, |view, path, window, cx| {
+                                view.edit_settings(window, cx, |settings| {
+                                    settings.media.screenshot.directory = Some(path)
+                                });
+                            });
                         });
                     }
                 }
@@ -476,32 +479,35 @@ impl SettingsView {
         .detach();
     }
 
-    fn set_screenshot_path(
+    fn prepare_screenshot_path(
         &mut self,
-        path: Option<PathBuf>,
+        path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
+        on_ready: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let directory = match path.as_ref() {
-            Some(path) if path.is_absolute() => Ok(path.clone()),
-            Some(_) => Err("请输入完整的截图保存目录路径。".into()),
-            None => screenshot_directory(None),
-        };
-        let result = directory.and_then(|directory| {
-            prepare_directory(&directory).map_err(|error| format!("无法使用该目录。{error}"))
-        });
-        match result {
-            Ok(directory) => {
-                self.edit_settings(window, cx, move |settings| {
-                    settings.media.screenshot.directory = path.map(|_| directory);
-                });
-                if self.settings_error.is_none() {
-                    self.screenshot_settings.editing_path = false;
-                    self.screenshot_settings.path_notice = None;
+        self.screenshot_settings.path_task = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if !path.is_absolute() {
+                        return Err("请选择完整的截图保存目录路径。".into());
+                    }
+                    prepare_directory(&path).map_err(|error| format!("无法使用该目录。{error}"))
+                })
+                .await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.screenshot_settings.path_task = None;
+                match result {
+                    Ok(path) => {
+                        view.screenshot_settings.path_notice = None;
+                        on_ready(view, path, window, cx);
+                    }
+                    Err(error) => view.screenshot_settings.path_notice = Some(error),
                 }
-            }
-            Err(error) => self.screenshot_settings.path_notice = Some(error),
-        }
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
@@ -521,53 +527,63 @@ impl SettingsView {
         self.screenshot_settings
             .sync(&self.settings.media.screenshot, window, cx);
     }
+}
 
-    fn commit_screenshot_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let value = self
-            .screenshot_settings
-            .template_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_owned();
-        let next = if value.is_empty() {
-            ScreenshotPrefs::DEFAULT_TEMPLATE.to_owned()
-        } else {
-            value
-        };
-        self.set_screenshot_template(next, window, cx);
+fn insert_variable(
+    input: &mut InputState,
+    token: &'static str,
+    window: &mut Window,
+    cx: &mut Context<InputState>,
+) {
+    let range = input.selected_range();
+    let text = input.value();
+    if range.is_empty()
+        && range.start == text.len()
+        && !text.is_empty()
+        && !text.ends_with(['_', '-', ' '])
+    {
+        input.replace(format!("_{token}"), window, cx);
+    } else {
+        input.replace(token, window, cx);
     }
+    let focus = input.focus_handle(cx);
+    window.defer(cx, move |window, cx| window.focus(&focus, cx));
+}
 
-    fn set_screenshot_template(
-        &mut self,
-        template: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.settings.media.screenshot.template != template {
-            self.edit_settings(window, cx, |settings| {
-                settings.media.screenshot.template = template;
+fn template_input(
+    prefs: &ScreenshotPrefs,
+    window: &mut Window,
+    cx: &mut Context<InputState>,
+) -> InputState {
+    let mut input = InputState::new(window, cx).placeholder(ScreenshotPrefs::DEFAULT_TEMPLATE);
+    input.set_value(prefs.effective_template().to_owned(), window, cx);
+    input
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{TestAppContext, TestDispatcher};
+
+    #[test]
+    fn variables_append_by_default_and_respect_the_caret_and_selection() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let cx = app.add_empty_window();
+        cx.update(|window, cx| {
+            let input = cx.new(|cx| template_input(&ScreenshotPrefs::default(), window, cx));
+            input.update(cx, |input, cx| {
+                insert_variable(input, "{time}", window, cx);
+                assert_eq!(input.value().as_ref(), "{title}_{pos}_{time}");
+                input.set_selected_range(0..7, cx);
+                insert_variable(input, "{author}", window, cx);
+                assert_eq!(input.value().as_ref(), "{author}_{pos}_{time}");
+                input.set_value("截图--封面", window, cx);
+                let cursor = "截图-".len();
+                input.set_selected_range(cursor..cursor, cx);
+                insert_variable(input, "{id}", window, cx);
+                assert_eq!(input.value().as_ref(), "截图-{id}-封面");
             });
-        }
-        self.screenshot_settings
-            .sync(&self.settings.media.screenshot, window, cx);
-    }
-
-    fn append_screenshot_token(&mut self, token: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self
-            .screenshot_settings
-            .template_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_owned();
-        let next = if current.is_empty() {
-            token.to_owned()
-        } else if current.ends_with(['_', '-', ' ']) {
-            format!("{current}{token}")
-        } else {
-            format!("{current}_{token}")
-        };
-        self.set_screenshot_template(next, window, cx);
+        });
     }
 }

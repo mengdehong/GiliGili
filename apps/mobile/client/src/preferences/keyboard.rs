@@ -6,7 +6,14 @@ use ui_model::shortcuts::{self, Shortcut, ShortcutSpec, app};
 #[serde(transparent)]
 pub struct Bindings(BTreeMap<Shortcut, Option<String>>);
 
-const APP: [ShortcutSpec; 5] = [app::FIND, app::OPEN, app::REFRESH, app::SETTINGS, app::HELP];
+const APP: [ShortcutSpec; 6] = [
+    app::FIND,
+    app::OPEN,
+    app::REFRESH,
+    app::SETTINGS,
+    app::HELP,
+    app::TOGGLE_SIDEBAR,
+];
 
 pub fn specs() -> impl Iterator<Item = ShortcutSpec> {
     APP.into_iter().chain(
@@ -20,6 +27,7 @@ pub fn specs() -> impl Iterator<Item = ShortcutSpec> {
                         | Shortcut::RateNormal
                         | Shortcut::SkipSegment
                         | Shortcut::Fullscreen
+                        | Shortcut::PlayerSidebar
                         | Shortcut::Theater
                         | Shortcut::Like
                         | Shortcut::Coin
@@ -73,6 +81,7 @@ const EXTRA: &[&str] = &[
     "secondary-o",
     "secondary-r",
     "secondary-,",
+    "secondary-b",
 ];
 
 pub fn choices() -> impl Iterator<Item = String> {
@@ -237,5 +246,12 @@ mod tests {
                 assert_eq!(keys.resolve(key), Some(action));
             }
         }
+        assert_eq!(keys.resolve("b"), Some(Shortcut::PlayerSidebar));
+        assert_eq!(keys.resolve_app("b"), None);
+        assert_eq!(keys.resolve("secondary-b"), Some(Shortcut::ToggleSidebar));
+        assert_eq!(
+            keys.resolve_app("secondary-b"),
+            Some(Shortcut::ToggleSidebar)
+        );
     }
 }

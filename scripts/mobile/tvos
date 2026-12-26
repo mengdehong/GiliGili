@@ -52,6 +52,7 @@ setup() {
         rustup toolchain install "$RUST" --profile minimal --component clippy,rustfmt
     fi
     rustup target add --toolchain "$RUST" aarch64-apple-tvos-sim aarch64-apple-tvos aarch64-apple-ios-sim aarch64-apple-ios
+    cargo fetch --manifest-path tools/ci/Cargo.toml --locked --target aarch64-apple-darwin
     cargo --version
 }
 
@@ -73,42 +74,7 @@ stage() {
         mv "$staging" "$WORK/.mobile/build/sources/nsh-runtime"
     fi
     cp Cargo.toml Cargo.lock clippy.toml "$WORK/"
-    # Replace the trees together. Deleted source files must not survive
-    # between builds. TemporaryDirectory only removes its own private backup.
-    python3 - "$ROOT" "$WORK" <<'PYTHON'
-from pathlib import Path
-import filecmp, shutil, sys, tempfile
-root, work = map(Path, sys.argv[1:])
-# Cargo checks modification times. Tar and restored snapshots can supply a
-# changed dependency with an older timestamp than the last build artifact.
-marker = work / ".content-staged"
-trusted = marker.is_file()
-def stage_file(src, target):
-    previous = work / Path(src).relative_to(root)
-    if trusted and previous.is_file() and filecmp.cmp(src, previous, shallow=False):
-        return shutil.copy2(previous, target)
-    return shutil.copy(src, target)
-with tempfile.TemporaryDirectory(dir=work, prefix=".stage-") as temp:
-    tmp = Path(temp)
-    trees = ("apps/android", "apps/mobile", "apps/tvos", "ui/nsh", "shared", "assets")
-    ignore = shutil.ignore_patterns("dist", "target", ".gradle", "__pycache__", "local.properties")
-    def skip_outputs(directory, names):
-        skipped = ignore(directory, names)
-        if Path(directory).is_relative_to(root / "apps/android"):
-            skipped.add("build")
-        return skipped
-    for name in trees:
-        (tmp / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(root / name, tmp / name, copy_function=stage_file,
-                        ignore=skip_outputs)
-    for name in trees:
-        (work / name).parent.mkdir(parents=True, exist_ok=True)
-        if (work / name).exists():
-            (work / name).rename(tmp / (name + ".old"))
-        (tmp / name).rename(work / name)
-marker.touch()
-PYTHON
-
+    scripts/ci mobile stage "$WORK"
 }
 
 bundle_path() {
@@ -143,7 +109,7 @@ build() {
     local arch="$OS-arm64" libraries="$MOBILE/build/tvos/$triple.libs"
     if [[ $target == simulator ]]; then arch="${arch}_x86_64-simulator"
     elif [[ $OS == tvos ]]; then arch=tvos-arm64_arm64e; fi
-    python3 scripts/mobile/mpv-apple.py "$MOBILE/build/mpv" "$arch" > "$libraries"
+    env -u SDKROOT scripts/ci mobile mpv-apple "$MOBILE/build/mpv" "$arch" > "$libraries"
     local -a media=()
     while IFS= read -r file; do media+=("$file"); done < "$libraries"
     cargo rustc --manifest-path apps/mobile/mpv/Cargo.toml --locked --target "$triple" --crate-type staticlib $release
@@ -181,7 +147,7 @@ simctl() { xcrun simctl --set "$SIM" "$@"; }
 boot() {
     local runtime id
     if [[ ! -s "$MOBILE/runtime/$device_id" ]]; then
-        runtime=$(simctl list runtimes -j | python3 -c 'import json,sys; print(next(r["identifier"] for r in reversed(json.load(sys.stdin)["runtimes"]) if r["isAvailable"] and sys.argv[1] in r["identifier"]))' "$runtime_name")
+        runtime=$(simctl list runtimes -j | env -u SDKROOT scripts/ci mobile runtime "$runtime_name")
         simctl create "GiliGili $runtime_name" "${GILIGILI_TV_MODEL:-com.apple.CoreSimulator.SimDeviceType.$model}" "$runtime" >"$MOBILE/runtime/$device_id"
     fi
     id=$(cat "$MOBILE/runtime/$device_id")
@@ -271,7 +237,7 @@ ui_tests() (
     [[ -f "$bundle/GiliGili" ]] || fail 'Build the simulator app first'
     # xcodebuild does not discover the private simctl set. Only target
     # the disposable simulator returned by this invocation.
-    runtime=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; print(next(r["identifier"] for r in reversed(json.load(sys.stdin)["runtimes"]) if r["isAvailable"] and sys.argv[1] in r["identifier"]))' "$runtime_name")
+    runtime=$(xcrun simctl list runtimes -j | env -u SDKROOT scripts/ci mobile runtime "$runtime_name")
     id=$(xcrun simctl create "GiliGili NSH UI $(uuidgen)" "${GILIGILI_TV_MODEL:-com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-4th-generation-1080p}" "$runtime")
     [[ $id =~ ^[A-Fa-f0-9-]{36}$ ]] || fail 'No simulator created'
     trap 'xcrun simctl shutdown "$id" >/dev/null 2>&1 || true; xcrun simctl delete "$id"' EXIT

@@ -80,11 +80,11 @@ impl ScreenshotPrefs {
     pub const DEFAULT_TEMPLATE: &'static str = "{title}_{pos}";
     pub const PLACEHOLDERS: [(&'static str, &'static str); 6] = [
         ("{title}", "标题"),
+        ("{pos}", "播放进度"),
+        ("{time}", "截图时间"),
         ("{author}", "作者"),
-        ("{pos}", "进度"),
+        ("{id}", "视频编号"),
         ("{type}", "类型"),
-        ("{id}", "编号"),
-        ("{time}", "时间"),
     ];
 
     pub fn normalize(&mut self) {
@@ -365,7 +365,7 @@ pub fn screenshot_filename(
     format!("{stem}.{}", prefs.format.extension())
 }
 
-pub fn screenshot_preview(prefs: &ScreenshotPrefs) -> String {
+fn screenshot_sample() -> (ScreenshotContext<'static>, NaiveDateTime) {
     let sample_time = NaiveDate::from_ymd_opt(2026, 12, 26)
         .and_then(|date| date.and_hms_opt(2, 15, 30))
         .unwrap_or_default();
@@ -376,11 +376,19 @@ pub fn screenshot_preview(prefs: &ScreenshotPrefs) -> String {
         position: Some(Duration::from_secs(83)),
         kind: ScreenshotKind::Video,
     };
-    format!(
-        "{}/{}",
-        format_month_folder(sample_time),
-        screenshot_filename(prefs, &context, sample_time)
-    )
+    (context, sample_time)
+}
+
+pub fn screenshot_preview(prefs: &ScreenshotPrefs) -> String {
+    let (context, time) = screenshot_sample();
+    screenshot_filename(prefs, &context, time)
+}
+
+pub fn screenshot_variables() -> impl Iterator<Item = (&'static str, &'static str, String)> {
+    let (context, time) = screenshot_sample();
+    ScreenshotPrefs::PLACEHOLDERS
+        .into_iter()
+        .map(move |(token, label)| (token, label, render_screenshot_stem(token, &context, time)))
 }
 
 pub fn cover_filename(title: Option<&str>, id: &str, extension: &str) -> String {
@@ -479,7 +487,13 @@ mod tests {
             screenshot_filename(&prefs, &vod, sample_time()),
             "这是一个非常非常非常长而且带非法字符 的视频标题_01-35.png"
         );
-        assert_eq!(screenshot_preview(&prefs), "2026-12/视频标题_01-23.png");
+        assert_eq!(screenshot_preview(&prefs), "视频标题_01-23.png");
+        let custom = ScreenshotPrefs {
+            template: "{author}_{time}".into(),
+            format: ScreenshotFormat::Webp,
+            ..prefs
+        };
+        assert_eq!(screenshot_preview(&custom), "UP主_20261226-021530.webp");
     }
 
     #[test]

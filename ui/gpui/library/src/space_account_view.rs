@@ -471,7 +471,6 @@ impl SpaceAccountView {
             .max_w_full()
             .h(rems(5.))
             .bg(settings::input_surface(cx))
-            .border_color(settings::control_border(cx))
             .rounded(settings::CONTROL_RADIUS)
             .disabled(locked);
         let birthday = settings::inset_input(&self.birthday, cx)

@@ -25,8 +25,8 @@ use crate::ui::{
     self, Palette,
     page::icon_button,
     settings::{
-        CONTROL_RADIUS, LABEL_SIZE, SECTION_PADDING, SettingRow, action_flow, control_border, hint,
-        inset_input, input_surface, segmented_control, row_inset,
+        CONTROL_RADIUS, LABEL_SIZE, SECTION_PADDING, SettingRow, action_flow, hint, inset_input,
+        input_surface, segmented_control, row_inset,
     },
 };
 
@@ -602,7 +602,7 @@ impl RuleList {
             .flex_col()
             .rounded(CONTROL_RADIUS)
             .border_1()
-            .border_color(control_border(cx))
+            .border_color(cx.theme().border)
             .bg(input_surface(cx))
             .overflow_hidden()
             .child(
@@ -610,7 +610,7 @@ impl RuleList {
                     .px_1()
                     .py_1()
                     .border_b_1()
-                    .border_color(control_border(cx))
+                    .border_color(cx.theme().border)
                     .child(toolbar),
             );
         if count == 0 {
@@ -792,7 +792,7 @@ impl SettingsView {
             .gap_2()
             .items_center()
             .border_t_1()
-            .border_color(control_border(cx))
+            .border_color(cx.theme().border)
             .when(enabled && !sync.guest, |row| row.child(sources))
             .when(!enabled || sync.guest, |row| row.child(format!("本地 {local_count} 条")));
         let status = if !enabled {

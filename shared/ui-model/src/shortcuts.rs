@@ -175,6 +175,7 @@ pub mod app {
     pub const FIND: ShortcutSpec = (Shortcut::Search, "聚焦搜索", &[SEARCH]);
     pub const OPEN: ShortcutSpec = (Shortcut::OpenLink, "打开链接或 BV 号", &["secondary-o"]);
     pub const REFRESH: ShortcutSpec = (Shortcut::RefreshPage, "刷新当前页面", &["secondary-r"]);
+    pub const TOGGLE_SIDEBAR: ShortcutSpec = (Shortcut::ToggleSidebar, "切换导航侧栏", &["secondary-b"]);
     pub const PRIMARY: [ShortcutSpec; 9] = [
         (Shortcut::FirstPrimary, "切换到第 1 个主入口", &["secondary-1"]),
         (Shortcut::SecondPrimary, "切换到第 2 个主入口", &["secondary-2"]),
@@ -222,10 +223,17 @@ pub fn default_player(key: &str) -> Option<Shortcut> {
 }
 
 pub fn default_app(key: &str) -> Option<Shortcut> {
-    [app::HELP, app::SETTINGS, app::FIND, app::OPEN, app::REFRESH]
-        .into_iter()
-        .chain(app::PRIMARY)
-        .find_map(|(action, _, keys)| keys.contains(&key).then_some(action))
+    [
+        app::HELP,
+        app::SETTINGS,
+        app::FIND,
+        app::OPEN,
+        app::REFRESH,
+        app::TOGGLE_SIDEBAR,
+    ]
+    .into_iter()
+    .chain(app::PRIMARY)
+    .find_map(|(action, _, keys)| keys.contains(&key).then_some(action))
 }
 
 pub fn seek_fraction(key: &str) -> Option<f64> {
@@ -260,8 +268,10 @@ mod tests {
             assert_eq!(default_app(keys[0]), Some(action));
         }
         assert_eq!(default_player("shift-q"), Some(Shortcut::Quality));
+        assert_eq!(default_player("b"), Some(Shortcut::PlayerSidebar));
         assert_eq!(default_player("M"), None);
         assert_eq!(default_app("secondary-f"), Some(Shortcut::Search));
+        assert_eq!(default_app("secondary-b"), Some(Shortcut::ToggleSidebar));
         assert_eq!(default_app("f"), None);
         assert_eq!(seek_fraction("0"), Some(0.));
         assert_eq!(seek_fraction("9"), Some(0.9));

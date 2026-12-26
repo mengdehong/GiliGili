@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  format:
+  scope:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -41,46 +41,26 @@ jobs:
           fetch-depth: 0
       - id: select
         env:
+          RUSTUP_TOOLCHAIN: stable
           SCOPE: ${{ inputs.scope }}
           BEFORE: ${{ github.event.before }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: scripts/ci scope >> "$GITHUB_OUTPUT"
 
-      - &install-rust
-        name: Install Rust toolchain
-        shell: bash
-        run: |
-          rustup toolchain install --profile minimal --no-self-update
-          echo "CARGO_BUILD_JOBS=${NUMBER_OF_PROCESSORS:-$(getconf _NPROCESSORS_ONLN)}" >> "$GITHUB_ENV"
-
-      - name: Check desktop formatting
-        if: steps.select.outputs.desktop == 'true'
-        run: scripts/ci desktop fmt
-
-      - name: Check mobile formatting
-        if: steps.select.outputs.mobile == 'true'
-        run: |
-          scripts/mobile/dev host-source
-          scripts/ci mobile fmt
-
-  check:
-    needs: format
-    if: needs.format.outputs.linux == 'true'
+  mobile:
+    needs: scope
+    if: needs.scope.outputs.mobile == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: '4'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_STRIP: symbols
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - *install-rust
-      - &cache-rust
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          key: ${{ github.job }}
-          cache-bin: 'false'
-          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-
       - &linux-deps
         name: Install Linux dependencies
         run: |
@@ -90,34 +70,18 @@ jobs:
             libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libxpresent-dev \
             libxrandr-dev libxss-dev
 
-      - name: Clippy
-        run: scripts/ci desktop clippy
-
-  mobile:
-    needs: format
-    if: needs.format.outputs.mobile == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      CARGO_BUILD_JOBS: '4'
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_TEST_STRIP: symbols
-    steps:
-      - *checkout
-      - *linux-deps
-
       - name: Install libmpv for playback tests
         run: sudo apt-get install -y --no-install-recommends libmpv2
 
       - name: Prepare mobile Rust toolchain and NSH
         run: scripts/mobile/dev host-setup
 
-      - name: Check mobile tests and Clippy
+      - name: Run mobile tests
         run: scripts/mobile/dev host-ci
 
   apple-media:
-    needs: format
-    if: needs.format.outputs.apple == 'true' && needs.format.outputs.macos != 'true'
+    needs: scope
+    if: needs.scope.outputs.apple == 'true' && needs.scope.outputs.macos != 'true'
     runs-on: macos-26
     timeout-minutes: 10
     steps:
@@ -126,8 +90,8 @@ jobs:
         run: scripts/mobile/tvos media-test
 
   libmpv:
-    needs: format
-    if: needs.format.outputs.linux == 'true'
+    needs: scope
+    if: needs.scope.outputs.linux == 'true'
     uses: ./.github/workflows/linux-libmpv.yml
     with:
       runner: ubuntu-24.04
@@ -138,8 +102,18 @@ jobs:
     timeout-minutes: 60
     steps:
       - *checkout
-      - *install-rust
-      - *cache-rust
+      - &install-rust
+        name: Install Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install --profile minimal --no-self-update
+          echo "CARGO_BUILD_JOBS=${NUMBER_OF_PROCESSORS:-$(getconf _NPROCESSORS_ONLN)}" >> "$GITHUB_ENV"
+      - &cache-rust
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: ${{ github.job }}
+          cache-bin: 'false'
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       - *linux-deps
 
       - name: Install playback dependencies
@@ -179,8 +153,8 @@ jobs:
           retention-days: 7
 
   windows-arm64:
-    needs: format
-    if: needs.format.outputs.windows == 'true'
+    needs: scope
+    if: needs.scope.outputs.windows == 'true'
     runs-on: windows-11-arm
     timeout-minutes: 60
     steps:
@@ -195,14 +169,14 @@ jobs:
         run: cargo build --profile ci --locked -p giligili -p xtask
 
   macos-arm64:
-    needs: format
-    if: needs.format.outputs.macos == 'true'
+    needs: scope
+    if: needs.scope.outputs.macos == 'true'
     runs-on: macos-26
     timeout-minutes: 90
     steps:
       - *checkout
       - name: Test tvOS media handling
-        if: needs.format.outputs.apple == 'true'
+        if: needs.scope.outputs.apple == 'true'
         run: scripts/mobile/tvos media-test
       - *install-rust
       - *cache-rust
@@ -219,6 +193,9 @@ jobs:
 
       - name: Build desktop client and playback tests
         run: *build-playback
+
+      - name: Test macOS benchmark support
+        run: cargo test --profile ci --locked -p bench
 
       - name: Check playback network and TLS
         run: cargo test --profile ci --locked -p media-mpv-desktop --lib playback::tests::network

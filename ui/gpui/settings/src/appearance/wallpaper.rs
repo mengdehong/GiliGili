@@ -19,7 +19,7 @@ use ui_kit::ui::{
     wallpaper::{PreparedWallpaper, WallpaperFrame, WallpaperTarget},
 };
 
-use crate::{SettingsView, controls::disclosure_button, data};
+use crate::{SettingsView, controls::edit_toggle, data};
 
 pub(super) const LABEL: &str = "背景图片";
 pub(super) const BLUR: &str = "背景模糊";
@@ -329,7 +329,7 @@ impl WallpaperEditor {
                 )
             })
             .when(self.displayed.is_some(), |row| {
-                row.child(disclosure_button("adjust-wallpaper", "效果", self.expanded).on_click(
+                row.child(edit_toggle("adjust-wallpaper", "壁纸效果", self.expanded).on_click(
                     cx.listener(|view, _, _, cx| {
                         view.wallpaper.expanded = !view.wallpaper.expanded;
                         cx.notify();

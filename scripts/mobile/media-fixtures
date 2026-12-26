@@ -15,17 +15,7 @@ if [[ $# == 1 && $1 == --playback ]]; then
     out="$root/.mobile/build/playback"
     mkdir -p "$out"
     generate_video 1920x1080 20 -crf 23 -threads 2
-    python3 - > "$out/timeline.json" <<'PY'
-import json
-
-lines = ["中文弹幕：沿着时钟匀速移动", "合成画面与固定时间轴", "字幕区域保持清楚可读", "相同输入进行离线对照"]
-colors = [0xffffff, 0xffe082, 0x90caf9, 0xa5d6a7]
-comments = [{"timeMs": 500 + i * 333, "text": lines[i % len(lines)], "mode": "scroll",
-             "color": colors[i % len(colors)]} for i in range(58)]
-subtitles = [{"startMs": i * 4000, "endMs": (i + 1) * 4000,
-              "text": "固定合成字幕：同画面、同输入、同速率\n本装置不读取网络或用户数据"} for i in range(5)]
-print(json.dumps({"id": 1, "danmaku": comments, "subtitles": subtitles}, ensure_ascii=False))
-PY
+    "$root/scripts/ci" mobile timeline > "$out/timeline.json"
     printf 'Generated playback video and timeline in %s\n' "$out"
     exit 0
 elif (( $# )); then

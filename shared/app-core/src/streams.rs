@@ -102,6 +102,14 @@ impl Codec {
     }
 }
 
+pub fn order_codecs(supported: &[Codec], preferred: Option<Codec>) -> Vec<Codec> {
+    let mut order = supported.to_vec();
+    if let Some(codec) = preferred {
+        order.sort_by_key(|&candidate| candidate != codec);
+    }
+    order
+}
+
 qualities!(LiveQuality, Original, {
     Dolby = 30000 => "杜比",
     Original4k = 25000 => "4K 原画",
@@ -841,6 +849,15 @@ mod tests {
             assert_eq!(order.len(), Codec::ALL.len());
             assert!(Codec::ALL.iter().all(|item| order.contains(item)));
         }
+        assert_eq!(order_codecs(&[Codec::Hevc, Codec::Avc], None), [Codec::Hevc, Codec::Avc]);
+        assert_eq!(
+            order_codecs(&[Codec::Hevc, Codec::Avc], Some(Codec::Avc)),
+            [Codec::Avc, Codec::Hevc]
+        );
+        assert_eq!(
+            order_codecs(&[Codec::Hevc, Codec::Avc], Some(Codec::Av1)),
+            [Codec::Hevc, Codec::Avc]
+        );
     }
 
     #[test]

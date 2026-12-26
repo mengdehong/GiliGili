@@ -99,11 +99,7 @@ impl SettingsView {
                     }),
             )
             .child(
-                Button::new("pick-cache-path")
-                    .secondary()
-                    .outline()
-                    .small()
-                    .label("更改…")
+                crate::controls::edit_button("pick-cache-path", "更改目录")
                     .disabled(DataWork::busy(cx))
                     .on_click(cx.listener(|view, _, window, cx| view.pick_cache_path(window, cx))),
             )

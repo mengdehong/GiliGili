@@ -226,7 +226,24 @@ final class GiliGiliMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sen
         }
     }
 
+    #if targetEnvironment(simulator)
+    static let benchmarkVideo: URL? = {
+        let env = ProcessInfo.processInfo.environment
+        guard env["GILIGILI_PERF_WORKER"] == "1", let scene = env["GILIGILI_PERF_SCENE"],
+              ["1080p", "4k", "opening"].contains(scene),
+              let raw = env["GILIGILI_PERF_VIDEO"], let url = URL(string: raw),
+              let port = url.port, (1024...65535).contains(port),
+              raw == "http://127.0.0.1:\(port)/video.mp4" else { return nil }
+        return url
+    }()
+    #endif
+
     func localURL(base: URL, track: String, index: Int) -> URL {
+        #if targetEnvironment(simulator)
+        if let url = Self.benchmarkVideo, track == "video", source.video.first?.host == "fixture.invalid" {
+            return url
+        }
+        #endif
         let ext = track == "audio" ? "m4a" : source.hls ? "m3u8" : "mp4"
         return base.appendingPathComponent("\(capability)/\(track)/\(index).\(ext)")
     }

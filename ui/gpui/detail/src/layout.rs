@@ -57,24 +57,8 @@ struct PageLayout {
 }
 
 impl PageLayout {
-    fn theater(self) -> Option<ExpandedLayout> {
-        match self.player {
-            PlayerLayout::Expanded(layout) => Some(layout),
-            PlayerLayout::Inline(_) => None,
-        }
-    }
-
-    fn is_theater(self) -> bool {
-        self.theater().is_some()
-    }
-
     fn comment_width(self) -> f32 {
-        let [width, _] = self.player.stage();
-        if self.is_theater() {
-            (width - 2. * self.shell.inset()).max(1.)
-        } else {
-            width
-        }
+        self.player.stage()[0]
     }
 }
 
@@ -112,13 +96,13 @@ impl Render for DetailView {
             self.close_control_panel();
             window.focus(&self.focus, cx);
         }
-        self.sync_player_sidebar(mode.is_some(), window, cx);
+        self.sync_player_sidebar(mode, window, cx);
         self.sync_control_visibility(false, window, cx);
         if !self.playback.is_history_deferred() {
             if !self.tools.load_secondary_content && matches!(self.detail, Load::Ready(_)) {
                 self.tools.load_secondary_content = !self.starting_video(cx);
             }
-            if self.player_sidebar_related_visible() {
+            if self.player_sidebar_intro_visible() && self.has_page_related() {
                 self.ensure_recommendations(ContentAccess::Requested, cx);
             }
             self.warm_finished_recommendations(cx);
@@ -138,14 +122,15 @@ impl Render for DetailView {
                 let guide = self.list_guide(layout.sidebar.map(|sidebar| sidebar.width), window, cx);
                 self.fullscreen_content(root.children(guide.map(gpui_kit::deferred)), layout, window, cx)
             }
-            mode => {
-                let theater = mode.map(|mode| self.expanded_layout(mode, window, cx));
-                let layout = self.page_layout(theater, cx);
-                let sidebar = theater
-                    .and_then(|layout| layout.sidebar)
-                    .map(|sidebar| sidebar.width)
-                    .or(layout.sidebar_width);
-                let guide = self.list_guide(sidebar, window, cx);
+            Some(ExpandedPlayerMode::Theater) => {
+                self.comment_resize.cancel();
+                let layout = self.expanded_layout(ExpandedPlayerMode::Theater, window, cx);
+                let guide = self.list_guide(layout.sidebar.map(|sidebar| sidebar.width), window, cx);
+                self.theater_content(root.children(guide.map(gpui_kit::deferred)), layout, window, cx)
+            }
+            None => {
+                let layout = self.page_layout(cx);
+                let guide = self.list_guide(layout.sidebar_width, window, cx);
                 self.page_content(root.children(guide.map(gpui_kit::deferred)), layout, window, cx)
             }
         }
@@ -212,20 +197,49 @@ impl DetailView {
         .into_any_element()
     }
 
-    fn page_layout(&self, theater: Option<ExpandedLayout>, cx: &App) -> PageLayout {
-        let shell = PlaybackShell::new(cx.global::<ui_core::services::CurrentSettings>().0.scale());
-        let (player, sidebar_width) = if let Some(layout) = theater {
-            (PlayerLayout::Expanded(layout), None)
+    fn theater_content(
+        &mut self,
+        root: Stateful<Div>,
+        layout: ExpandedLayout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let player = self.player(PlayerLayout::Expanded(layout), window, cx);
+        let pushed_sidebar = layout.sidebar.filter(|sidebar| sidebar.pushes_stage());
+        if let Some(sidebar) = pushed_sidebar {
+            let [width, _] = layout.stage;
+            let pane = self.player_pane(window, cx).w(px(width)).h_full().child(player);
+            PlaybackShell::expanded(
+                root.size_full().min_h_0().min_w_0(),
+                ExpandedSurface::Page,
+                pane,
+                Some(self.render_player_sidebar(sidebar, window, cx)),
+            )
         } else {
-            let ColumnWidths { main: width, sidebar } = self.video_columns(shell);
-            let height = if self.audio_status().is_some() {
-                0.
-            } else {
-                (width / player::ASPECT_RATIO).min(self.inline_stage_height_limit())
-            };
-            (PlayerLayout::Inline([width, height]), sidebar)
+            let pane = self.player_pane(window, cx).size_full().child(player);
+            PlaybackShell::expanded(
+                root.size_full().min_h_0().min_w_0(),
+                ExpandedSurface::Page,
+                self.expanded_stage(layout, pane, window, cx),
+                None::<Div>,
+            )
+        }
+        .into_any_element()
+    }
+
+    fn page_layout(&self, cx: &App) -> PageLayout {
+        let shell = PlaybackShell::new(cx.global::<ui_core::services::CurrentSettings>().0.scale());
+        let ColumnWidths { main: width, sidebar } = self.video_columns(shell);
+        let height = if self.audio_status().is_some() {
+            0.
+        } else {
+            (width / player::ASPECT_RATIO).min(self.inline_stage_height_limit())
         };
-        PageLayout { player, sidebar_width, shell }
+        PageLayout {
+            player: PlayerLayout::Inline([width, height]),
+            sidebar_width: sidebar,
+            shell,
+        }
     }
 
     fn page_content(
@@ -237,14 +251,10 @@ impl DetailView {
     ) -> AnyElement {
         let [stage_width, _] = layout.player.stage();
         let inset = px(layout.shell.inset());
-        let root = root
-            .size_full()
-            .min_h_0()
-            .min_w_0()
-            .when(!layout.is_theater(), |root| root.px(inset).py(inset));
+        let root = root.size_full().min_h_0().min_w_0().px(inset).py(inset);
         if let Some(path) = self.mode.file_path() {
             let summary = self
-                .summary_column(layout)
+                .summary_column()
                 .children(self.page_playback_title())
                 .children(self.file_information(path, cx));
             return self.local_page(root, summary, layout, window, cx);
@@ -263,8 +273,6 @@ impl DetailView {
             self.page_lower_content(layout, has_related, &page_scroll_frame, window, cx);
         let (below_player, beside_player) = if let Some(width) = layout.sidebar_width {
             (None, Some(self.page_side_column(width, layout.shell, window, cx)))
-        } else if layout.is_theater() {
-            (None, None)
         } else {
             (
                 self.page_episode_rail(false, has_related, &page_scroll_frame, window, cx),
@@ -289,24 +297,15 @@ impl DetailView {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .when(layout.is_theater(), |details| details.px(inset).pb(inset))
                     .children(below_player)
                     .children(lower_content),
             );
-        let pushed_sidebar = layout
-            .theater()
-            .and_then(|layout| layout.sidebar)
-            .filter(|sidebar| sidebar.pushes_stage());
-        let columns_width = if layout.is_theater() {
-            self.content_width
-        } else {
-            stage_width + layout.sidebar_width.map_or(0., |width| width + layout.shell.inset())
-        };
+        let columns_width =
+            stage_width + layout.sidebar_width.map_or(0., |width| width + layout.shell.inset());
         let left = page_scroll_frame
             .scroll_area(&self.scroll, div().id("video-main-scroll").child(main), false)
             .id("video-main-viewport")
             .children(width_hud)
-            .when(pushed_sidebar.is_some(), |left| left.flex_none().w(px(stage_width)))
             .children(
                 (show_scroll_mini_player && !self.media.audio_only)
                     .then(|| {
@@ -319,17 +318,7 @@ impl DetailView {
             left,
             beside_player,
         );
-        if let Some(sidebar) = pushed_sidebar {
-            PlaybackShell::expanded(
-                root,
-                ExpandedSurface::Page,
-                columns,
-                Some(self.render_player_sidebar(sidebar, window, cx)),
-            )
-        } else {
-            root.child(columns)
-        }
-        .into_any_element()
+        root.child(columns).into_any_element()
     }
 
     fn detail_error(&self, palette: ui::Palette, error: &RequestError, cx: &Context<Self>) -> Div {
@@ -402,11 +391,6 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let player = self.player(layout.player, window, cx);
-        let player = if let Some(layout) = layout.theater() {
-            self.expanded_stage(layout, player, window, cx).into_any_element()
-        } else {
-            player
-        };
         if let Load::Ready(video) = &self.detail
             && let Err(notice) = &video.saved
         {
@@ -454,11 +438,8 @@ impl DetailView {
         .into_any_element()
     }
 
-    fn summary_column(&self, layout: PageLayout) -> Div {
-        footer_section().gap_2().when(layout.is_theater(), |details| {
-            let inset = px(layout.shell.inset());
-            details.px(inset).pb(inset)
-        })
+    fn summary_column(&self) -> Div {
+        footer_section().gap_2()
     }
 
     fn page_summary(&self, layout: PageLayout, cx: &Context<Self>) -> Div {
@@ -469,7 +450,7 @@ impl DetailView {
                 .anchor_scroll(Some(self.interaction_anchor.clone()))
                 .child(actions)
         });
-        self.summary_column(layout)
+        self.summary_column()
             .children(self.page_playback_title())
             .children(self.video_preview_byline(logical_width, cx))
             .children(actions)
@@ -493,9 +474,7 @@ impl DetailView {
     ) -> (Option<AnyElement>, bool, Option<Div>) {
         let [stage_width, _] = layout.player.stage();
 
-        let sidebar_has_comments = layout.theater().is_some_and(|layout| layout.sidebar.is_some())
-            && self.player_sidebar_shows_comments();
-        let narrow_page = !layout.is_theater() && layout.sidebar_width.is_none();
+        let narrow_page = layout.sidebar_width.is_none();
         if narrow_page
             && has_related
             && let Some(access) = self
@@ -525,10 +504,7 @@ impl DetailView {
         let preview = self.comment_resize.preview(pane);
         let saved = self.comment_width;
         let (width, fill) = preview.unwrap_or_else(|| (pane.fit(saved), saved.is_auto()));
-        let Some(comments) = (!sidebar_has_comments)
-            .then(|| self.comments_for_video(width, frame, window, cx))
-            .flatten()
-        else {
+        let Some(comments) = self.comments_for_video(width, frame, window, cx) else {
             self.comment_resize.cancel();
             return (None, false, None);
         };
@@ -550,7 +526,7 @@ impl DetailView {
         } else {
             None
         };
-        (Some(section.into_any_element()), !layout.is_theater(), hud)
+        (Some(section.into_any_element()), true, hud)
     }
 
     fn page_episode_rail(

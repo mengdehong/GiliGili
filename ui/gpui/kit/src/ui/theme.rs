@@ -45,8 +45,8 @@ pub fn apply(theme: &ThemeSettings, window: &Window, family: &str, cx: &mut App)
     });
     let player_palette = palette.player();
     cx.set_global(PlayerTheme {
-        standard: palette_scope(player_palette, false, cx),
-        sidebar: palette_scope(player_palette, true, cx),
+        standard: palette_scope(player_palette, false, cx).with_global(player_palette),
+        sidebar: palette_scope(player_palette, true, cx).with_global(player_palette),
     });
     cx.set_global(GalleryTheme(palette_scope(palette.gallery(), false, cx)));
 
@@ -237,10 +237,10 @@ fn apply_colors(theme: &mut Theme, palette: Palette) {
         border
     };
     colors.sidebar_border = colors.title_bar_border;
-    colors.input = if palette.has_wallpaper() {
+    colors.input = if palette.has_wallpaper() || palette.is_dark() {
         border
     } else {
-        rgb(palette.input).into()
+        black().opacity(0.12)
     };
     colors.scrollbar = gpui_kit::transparent_black();
     colors.scrollbar_thumb = rgb(palette.input).into();
@@ -372,6 +372,27 @@ mod tests {
             assert!(theme.segmented_thumb.is_none());
             assert!(theme.primary_button_weight.is_none());
             assert!(theme.selected_tab_weight.is_none());
+        }
+    }
+
+    #[test]
+    fn control_input_border_uses_subtle_border_instead_of_scrollbar_token() {
+        for base in [Palette::LIGHT, Palette::DARK, Palette::DARK.player()] {
+            let mut theme = Theme::default();
+            theme.mode = if base.is_dark() {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            };
+            apply_colors(&mut theme, base);
+            let scrollbar: gpui_kit::Hsla = rgb(base.input).into();
+            assert_ne!(theme.input, scrollbar);
+            assert_eq!(theme.colors.scrollbar_thumb, scrollbar);
+            if base.is_dark() {
+                assert_eq!(theme.input, theme.border);
+            } else {
+                assert_eq!(theme.input, black().opacity(0.12));
+            }
         }
     }
 }
