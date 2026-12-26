@@ -53,10 +53,11 @@ fn affected(path: &str) -> Jobs {
         return Jobs::from(["linux"]);
     }
     if path.starts_with("tools/xtask/") {
-        return if path.ends_with("/bundle/windows.rs") {
-            Jobs::from(["windows"])
-        } else {
-            Jobs::from(["linux", "windows"])
+        return match path {
+            "tools/xtask/src/bundle/windows.rs" => Jobs::from(["windows"]),
+            "tools/xtask/src/bundle/macos.rs" => Jobs::from(["macos"]),
+            "tools/xtask/src/mpv.rs" | "tools/xtask/src/bundle.rs" => DESKTOP.into(),
+            _ => Jobs::from(["linux", "windows"]),
         };
     }
     if under(&["apps/desktop/", "scripts/desktop/"]) {
@@ -88,7 +89,38 @@ fn affected(path: &str) -> Jobs {
     all()
 }
 
-pub fn changes(base: &str, head: &str, pre_push: bool) -> Result<Jobs> {
+fn classify(path: &str) -> (Jobs, bool) {
+    let jobs = affected(path);
+    let desktop_input = [
+        ".cargo/",
+        "apps/desktop/",
+        "assets/",
+        "shared/",
+        "ui/gpui/",
+        "vendor/",
+        "tools/xtask/src/bundle",
+        "scripts/desktop/macos/",
+        "scripts/desktop/windows/",
+        "scripts/desktop/linux/libmpv-",
+    ]
+    .iter()
+    .any(|prefix| path.starts_with(prefix))
+        || matches!(
+            path,
+            "Cargo.toml"
+                | "Cargo.lock"
+                | "rust-toolchain.toml"
+                | "tools/xtask/src/mpv.rs"
+                | "scripts/desktop/build-libmpv"
+                | "scripts/desktop/fetch-source"
+                | "scripts/desktop/linux/AppRun"
+                | "scripts/desktop/linux/giligili.desktop"
+        );
+    let preview = desktop_input && DESKTOP.iter().any(|job| jobs.contains(job));
+    (jobs, preview)
+}
+
+pub fn changes(base: &str, head: &str, pre_push: bool) -> Result<(Jobs, bool)> {
     if base.trim_matches('0').is_empty()
         || !Command::new("git")
             .args(["cat-file", "-e", &format!("{base}^{{commit}}")])
@@ -96,7 +128,7 @@ pub fn changes(base: &str, head: &str, pre_push: bool) -> Result<Jobs> {
             .status()?
             .success()
     {
-        return Ok(all());
+        return Ok((all(), true));
     }
     if pre_push {
         run(Command::new("git").args(["diff", "--check", base, head, "--"]))?;
@@ -110,11 +142,14 @@ pub fn changes(base: &str, head: &str, pre_push: bool) -> Result<Jobs> {
         head,
         "--",
     ]))?;
-    Ok(paths
-        .split(|&b| b == 0)
-        .filter(|p| !p.is_empty())
-        .flat_map(|path| affected(&String::from_utf8_lossy(path)))
-        .collect())
+    let mut jobs = Jobs::new();
+    let mut preview = false;
+    for bytes in paths.split(|&b| b == 0).filter(|p| !p.is_empty()) {
+        let (affected, ships) = classify(&String::from_utf8_lossy(bytes));
+        jobs.extend(affected);
+        preview |= ships;
+    }
+    Ok((jobs, preview))
 }
 
 pub fn print() -> Result<()> {
@@ -128,7 +163,9 @@ pub fn print() -> Result<()> {
                 .filter(|s| !s.is_empty())
                 .or_else(|| env::var("BEFORE").ok())
                 .unwrap_or_default();
-            changes(&base, &env::var("GITHUB_SHA")?, false)?
+            let (jobs, preview) = changes(&base, &env::var("GITHUB_SHA")?, false)?;
+            println!("preview={preview}");
+            jobs
         }
         scope => bail!("Unknown scope {scope}"),
     };
@@ -141,6 +178,32 @@ pub fn print() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_requires_a_desktop_change() {
+        for path in [
+            ".github/workflows/release.yml",
+            "tools/bench/src/main.rs",
+            "tools/xtask/src/github.rs",
+            "scripts/desktop/build-rife",
+            "assets/brand/mobile/icon.png",
+            "scripts/desktop/check-playback",
+            "ui/nsh/src/lib.rs",
+            "README.md",
+        ] {
+            assert!(!classify(path).1, "{path}");
+        }
+        for path in [
+            "ui/gpui/app/src/lib.rs",
+            "shared/media-core/src/lib.rs",
+            "scripts/desktop/build-libmpv",
+            "tools/xtask/src/bundle/macos.rs",
+            "scripts/desktop/linux/AppRun",
+            "Cargo.lock",
+        ] {
+            assert!(classify(path).1, "{path}");
+        }
+    }
 
     #[test]
     fn select_affected_platforms() {
@@ -163,6 +226,8 @@ mod tests {
             ("tools/bench/src/perf/android/mod.rs", Jobs::from(["linux"])),
             ("tools/bench/src/perf/apple.rs", Jobs::from(["linux", "macos"])),
             ("tools/xtask/src/bundle/windows.rs", Jobs::from(["windows"])),
+            ("tools/xtask/src/bundle/macos.rs", Jobs::from(["macos"])),
+            ("tools/xtask/src/mpv.rs", DESKTOP.into()),
             ("tools/ci/src/main.rs", all()),
             ("Cargo.lock", DESKTOP.into()),
             ("scripts/ci", all()),
