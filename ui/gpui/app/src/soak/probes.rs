@@ -406,12 +406,10 @@ async fn run_detail_ui(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext) 
 struct AnimGroupView {
     ids: [&'static str; 2],
     images: [Arc<RenderImage>; 2],
-    renders: Rc<Cell<u64>>,
 }
 
 impl Render for AnimGroupView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.renders.set(self.renders.get().saturating_add(1));
         div()
             .flex()
             .gap_2()
@@ -435,8 +433,8 @@ struct IdleAnimProbeView {
 
 impl IdleAnimProbeView {
     fn new(
-        visible_renders: Rc<Cell<u64>>,
-        offscreen_renders: Rc<Cell<u64>>,
+        visible_wakes: Rc<Cell<u64>>,
+        offscreen_wakes: Rc<Cell<u64>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let visible_a = ui::emote::probe_animation(IDLE_ANIM_FRAME_DELAY_MS, 4);
@@ -446,13 +444,15 @@ impl IdleAnimProbeView {
         let visible = cx.new(|_| AnimGroupView {
             ids: ["probe-visible-0", "probe-visible-1"],
             images: [visible_a, visible_b],
-            renders: visible_renders,
         });
         let offscreen = cx.new(|_| AnimGroupView {
             ids: ["probe-offscreen-0", "probe-offscreen-1"],
             images: [offscreen_a, offscreen_b],
-            renders: offscreen_renders,
         });
+        for (group, wakes) in [(&visible, visible_wakes), (&offscreen, offscreen_wakes)] {
+            cx.observe(group, move |_, _, _| wakes.set(wakes.get().saturating_add(1)))
+                .detach();
+        }
         Self { visible, offscreen }
     }
 }
@@ -534,23 +534,22 @@ pub fn run_idle_anim_probe() {
             #[cfg(any(target_os = "macos", windows))]
             platform::desktop::present_in_background(window, cx);
             ui::emote::set_probe_window_active(window, true, cx);
-            let visible_renders = Rc::new(Cell::new(0u64));
-            let offscreen_renders = Rc::new(Cell::new(0u64));
+            let visible_wakes = Rc::new(Cell::new(0u64));
+            let offscreen_wakes = Rc::new(Cell::new(0u64));
             cx.new(|cx| {
-                let view =
-                    IdleAnimProbeView::new(visible_renders.clone(), offscreen_renders.clone(), cx);
+                let view = IdleAnimProbeView::new(visible_wakes.clone(), offscreen_wakes.clone(), cx);
                 cx.spawn_in(window, async move |_, cx| {
                     let result: Result<()> = async {
                         drawn(cx).await?;
                         cx.background_executor().timer(IDLE_ANIM_SETTLE).await;
-                        visible_renders.set(0);
-                        offscreen_renders.set(0);
+                        visible_wakes.set(0);
+                        offscreen_wakes.set(0);
                         let t0 = Instant::now();
                         emit_probe_sample_start();
                         cx.background_executor().timer(IDLE_ANIM_STEADY_HOLD).await;
                         let elapsed_s = t0.elapsed().as_secs_f64().max(f64::EPSILON);
-                        let visible_wakes_per_s = visible_renders.get() as f64 / elapsed_s;
-                        let offscreen_wakes_per_s = offscreen_renders.get() as f64 / elapsed_s;
+                        let visible_wakes_per_s = visible_wakes.get() as f64 / elapsed_s;
+                        let offscreen_wakes_per_s = offscreen_wakes.get() as f64 / elapsed_s;
                         emit_probe_metrics(&[
                             ("Visible wakes / s", visible_wakes_per_s),
                             ("Offscreen wakes / s", offscreen_wakes_per_s),
@@ -639,26 +638,26 @@ mod tests {
     #[test]
     fn idle_anim_probe_view_wakes_visible_group_at_delay_cadence_and_never_wakes_offscreen() {
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
-        let visible_renders = Rc::new(Cell::new(0u64));
-        let offscreen_renders = Rc::new(Cell::new(0u64));
+        let visible_wakes = Rc::new(Cell::new(0u64));
+        let offscreen_wakes = Rc::new(Cell::new(0u64));
         let (_view, cx) = app.add_window_view({
-            let visible_renders = visible_renders.clone();
-            let offscreen_renders = offscreen_renders.clone();
+            let visible_wakes = visible_wakes.clone();
+            let offscreen_wakes = offscreen_wakes.clone();
             move |window, cx| {
                 ui::emote::set_probe_window_active(window, true, cx);
-                IdleAnimProbeView::new(visible_renders, offscreen_renders, cx)
+                IdleAnimProbeView::new(visible_wakes, offscreen_wakes, cx)
             }
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();
-        visible_renders.set(0);
-        offscreen_renders.set(0);
+        visible_wakes.set(0);
+        offscreen_wakes.set(0);
 
         for _ in 0..5 {
             cx.dispatcher.advance_clock(Duration::from_millis(200));
             cx.run_until_parked();
         }
-        assert_eq!(visible_renders.get(), 5);
-        assert_eq!(offscreen_renders.get(), 0);
+        assert_eq!(visible_wakes.get(), 5);
+        assert_eq!(offscreen_wakes.get(), 0);
     }
 }
