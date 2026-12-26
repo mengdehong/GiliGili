@@ -3,7 +3,7 @@ use std::{
     num::{NonZeroU32, NonZeroU64},
     sync::Arc,
 };
-use ui_model::comments::{DEFAULT_FOLD_DEPTH, ReplyRow, ThreadMode, reply_rows};
+use ui_model::comments::{ReplyRow, ThreadMode, reply_rows};
 
 use app_core::{
     Application, RequestError, VideoDetail,
@@ -479,15 +479,17 @@ fn validate(root: NonZeroU64, replies: &Replies) -> Result<(), RequestError> {
 
 pub struct Thread {
     window: ReplyWindow,
+    fold_depth: usize,
     open: HashSet<NonZeroU64>,
     ordered: bool,
 }
 
 impl Thread {
-    pub fn new(page: NonZeroU32, replies: Replies) -> Result<Self, RequestError> {
+    pub fn new(page: NonZeroU32, replies: Replies, fold_depth: u16) -> Result<Self, RequestError> {
         validate(replies.root.id, &replies)?;
         Ok(Self {
             window: ReplyWindow::new(page, replies),
+            fold_depth: usize::from(fold_depth),
             open: HashSet::new(),
             ordered: false,
         })
@@ -538,10 +540,12 @@ impl Thread {
     }
 
     pub fn reveal(&mut self, id: NonZeroU64) {
-        let depth = usize::from(DEFAULT_FOLD_DEPTH);
+        if self.fold_depth == 0 {
+            return;
+        }
         let path = self.rows(Sort::New, ThreadMode::Context(id));
-        if depth > 0 && path.len() > depth {
-            self.open.insert(path[depth - 1].id);
+        if path.len() > self.fold_depth {
+            self.open.insert(path[self.fold_depth - 1].id);
         }
     }
 
@@ -550,7 +554,7 @@ impl Thread {
             &self.window.replies,
             sort,
             mode,
-            usize::from(DEFAULT_FOLD_DEPTH),
+            self.fold_depth,
             &self.open,
             |_| true,
         )
@@ -562,6 +566,7 @@ mod tests {
     use super::*;
     use app_core::comments::{Author, Vote};
     use std::collections::BTreeMap;
+    use ui_model::comments::DEFAULT_FOLD_DEPTH;
 
     #[test]
     fn display_filters_comments_and_metadata_without_losing_the_remaining_rows() {
@@ -734,7 +739,7 @@ mod tests {
 
     #[test]
     fn time_order_keeps_older_replies_before_new_pages() {
-        let mut thread = Thread::new(NonZeroU32::MIN, page(1)).unwrap();
+        let mut thread = Thread::new(NonZeroU32::MIN, page(1), DEFAULT_FOLD_DEPTH).unwrap();
         thread
             .receive(NonZeroU32::new(2).unwrap(), page(2))
             .unwrap();
@@ -750,7 +755,7 @@ mod tests {
         for (i, item) in data.items.iter_mut().enumerate() {
             item.parent = Some(if i == 0 { id(1) } else { id(item.id.get() - 1) });
         }
-        let mut thread = Thread::new(NonZeroU32::MIN, data).unwrap();
+        let mut thread = Thread::new(NonZeroU32::MIN, data, DEFAULT_FOLD_DEPTH).unwrap();
         let rows = thread.rows(Sort::New, ThreadMode::Tree);
         assert_eq!(rows.len(), 3);
         assert!(rows[2].branch);
@@ -765,7 +770,7 @@ mod tests {
 
     #[test]
     fn ordered_replies_keep_ancestors_and_top_votes_across_window_edges() {
-        let mut thread = Thread::new(NonZeroU32::MIN, page(1)).unwrap();
+        let mut thread = Thread::new(NonZeroU32::MIN, page(1), DEFAULT_FOLD_DEPTH).unwrap();
         for number in 2..=13 {
             thread
                 .receive(NonZeroU32::new(number).unwrap(), page(number))
@@ -788,7 +793,7 @@ mod tests {
 
     #[test]
     fn replies_share_the_bounded_window_and_restore_preceding_pages() {
-        let mut thread = Thread::new(NonZeroU32::MIN, page(1)).unwrap();
+        let mut thread = Thread::new(NonZeroU32::MIN, page(1), DEFAULT_FOLD_DEPTH).unwrap();
         for number in 2..=14 {
             thread
                 .receive(NonZeroU32::new(number).unwrap(), page(number))
@@ -813,7 +818,7 @@ mod tests {
     fn replies_reject_a_different_thread_and_use_shared_sorting_without_duplicates() {
         let mut incoming = page(1);
         incoming.items.push(incoming.items[0].clone());
-        let mut thread = Thread::new(NonZeroU32::MIN, incoming).unwrap();
+        let mut thread = Thread::new(NonZeroU32::MIN, incoming, DEFAULT_FOLD_DEPTH).unwrap();
         assert_eq!(thread.rows(Sort::New, ThreadMode::List).len(), 20);
         let hot = thread.rows(Sort::Hot, ThreadMode::List);
         assert!(

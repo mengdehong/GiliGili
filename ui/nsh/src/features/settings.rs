@@ -726,6 +726,7 @@ impl Editor {
             Setting::Feedback | Setting::Repository => !self.shell.tv,
             Setting::CopyInfo => self.shell.clipboard,
             Setting::CardWidth(_)
+            | Setting::FoldDepth
             | Setting::EnterFullscreen
             | Setting::ExitFullscreen
             | Setting::ProgressStyle => self.shell.policy_untracked().is_tablet(),
