@@ -415,3 +415,25 @@ fn only_valid_empty_account_rules_clear_the_previous_snapshot() {
     assert!(decode(r#"{"valid":10,"rule":[{"id":14,"mid":7,"type":0,"filter":"abc"}]}"#).is_none());
     assert!(decode(r#"{"valid":10,"rule":[{"id":13,"mid":42,"type":2,"filter":"xyz"}]}"#).is_none());
 }
+
+#[test]
+fn binary_limit_does_not_mask_json_errors() -> Result<(), http::Error> {
+    use super::{RequestError, danmaku_bytes};
+
+    let limit = 4 * 1024 * 1024;
+    let mut bytes = br#"{"code":-101}"#.to_vec();
+    bytes.resize(limit + 1, b' ');
+    let bytes = hyper::body::Bytes::from(bytes);
+    let binary = http::Response::new(bytes.slice(..limit));
+    assert!(danmaku_bytes(binary.into(), &bytes[..limit]).is_ok());
+    let oversized = http::Response::new(bytes.clone());
+    assert!(matches!(
+        danmaku_bytes(oversized.into(), &bytes),
+        Err(RequestError::InvalidResponse(_))
+    ));
+    let json = http::Response::builder()
+        .header(http::header::CONTENT_TYPE, "application/json")
+        .body(bytes.clone())?;
+    assert!(matches!(danmaku_bytes(json.into(), &bytes), Err(RequestError::SignIn(_))));
+    Ok(())
+}
