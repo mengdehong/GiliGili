@@ -53,7 +53,9 @@ jobs:
           SCOPE: ${{ inputs.scope }}
           BEFORE: ${{ github.event.before }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: scripts/ci scope >> "$GITHUB_OUTPUT"
+        run: |
+          scripts/ci scope >> "$GITHUB_OUTPUT"
+          cargo test --locked --manifest-path tools/ci/Cargo.toml --bins
       - name: Select local runners
         id: route
         shell: bash
@@ -64,7 +66,7 @@ jobs:
           inputs.runner != 'hosted'
         env:
           MODE: ${{ inputs.runner || 'auto' }}
-          GH_TOKEN: ${{ inputs.runner != 'local' && secrets.CI_RUNNERS_READ_TOKEN || '' }}
+          GH_TOKEN: ${{ secrets.CI_RUNNERS_READ_TOKEN }}
         run: bash .github/select-runners
 
   mobile:
@@ -172,6 +174,7 @@ jobs:
         if: failure()
         with:
           name: playback-${{ github.job }}
+          overwrite: true
           path: playback-results/
           if-no-files-found: ignore
           retention-days: 7
@@ -209,7 +212,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           test "$(uname -m)" = arm64
-          brew install ffmpeg autoconf automake libtool pkgconf uv
+          brew install ffmpeg
 
       - uses: ./.github/actions/build-libmpv
         env:
@@ -219,8 +222,8 @@ jobs:
       - name: Build desktop client and playback tests
         run: *build-playback
 
-      - name: Test macOS benchmark support
-        run: cargo test --profile ci --locked -p bench
+      - name: Test macOS benchmarks and packaging
+        run: cargo test --profile ci --locked -p bench -p xtask
 
       - name: Check playback network and TLS
         run: cargo test --profile ci --locked -p media-mpv-desktop --lib playback::tests::network

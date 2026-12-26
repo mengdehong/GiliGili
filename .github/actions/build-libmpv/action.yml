@@ -21,6 +21,7 @@ runs:
         if [[ "$RUNNER_OS" != macOS ]]; then
           versions=$(pkg-config --modversion lcms2 zimg "${packages[@]}" | tr -d '\r' | paste -sd- -)
         fi
+        echo "platform=$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
         echo "versions=$versions" >> "$GITHUB_OUTPUT"
         mpv="$RUNNER_TEMP/mpv"
         echo "root=$mpv" >> "$GITHUB_OUTPUT"
@@ -29,23 +30,39 @@ runs:
           echo "GILIGILI_PATCHED_LIBMPV=$mpv/build/libmpv.2.dylib" >> "$GITHUB_ENV"
         fi
 
+    - name: Restore playback library
+      id: library
+      uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
+      with:
+        path: ${{ env.MPV_DIR }}
+        key: libmpv-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ steps.playback-deps.outputs.versions }}-${{ hashFiles('scripts/desktop/build-libmpv', 'scripts/desktop/fetch-source', 'tools/xtask/src/mpv.rs', format('scripts/desktop/{0}/libmpv-*', steps.playback-deps.outputs.platform)) }}
+
+    - name: Install macOS playback build tools
+      if: steps.library.outputs.cache-hit != 'true' && runner.os == 'macOS' && runner.arch == 'ARM64' && runner.environment == 'github-hosted'
+      shell: bash
+      run: brew install autoconf automake libtool pkgconf ninja
+
     - name: Cache libmpv sources
+      if: steps.library.outputs.cache-hit != 'true'
       uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
       with:
         path: ${{ runner.temp }}/mpv-sources
         key: mpv-sources-${{ env.RUST_TARGET }}-${{ hashFiles('scripts/desktop/build-libmpv', 'scripts/desktop/fetch-source') }}
         restore-keys: mpv-sources-${{ env.RUST_TARGET }}-
 
-    - name: Cache playback libraries
-      id: playback-cache
-      uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
-      with:
-        path: ${{ steps.playback-deps.outputs.root }}/build
-        key: libmpv-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ steps.playback-deps.outputs.versions }}-${{ hashFiles('scripts/desktop/build-libmpv', 'scripts/desktop/macos/libmpv-videotoolbox.patch', 'scripts/desktop/linux/libmpv-vulkan.c', 'scripts/desktop/linux/libmpv-vulkan.patch', 'tools/xtask/src/mpv.rs') }}
-
-    - name: Build playback libraries
-      if: steps.playback-cache.outputs.cache-hit != 'true'
+    - name: Build playback library
+      if: steps.library.outputs.cache-hit != 'true'
       env:
         GILIGILI_SOURCE_CACHE: ${{ runner.temp }}/mpv-sources
       shell: bash
-      run: cargo run --locked -p xtask -- build-libmpv "${{ steps.playback-deps.outputs.root }}"
+      run: |
+        args=()
+        if [[ $RUNNER_OS == macOS ]]; then args=(--target "$RUST_TARGET"); fi
+        cargo run --locked -p xtask "${args[@]}" -- build-libmpv "${{ steps.playback-deps.outputs.root }}"
+
+    - name: Save playback library before building the app
+      if: steps.library.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809
+      with:
+        path: ${{ env.MPV_DIR }}
+        key: ${{ steps.library.outputs.cache-primary-key }}

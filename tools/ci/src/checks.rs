@@ -158,7 +158,7 @@ pub fn pre_push() -> Result<()> {
         let (local, remote) = (fields[1], fields[3]);
         if !local.trim_matches('0').is_empty() {
             let head = git(&["rev-parse", &format!("{local}^{{commit}}")])?;
-            let jobs = scope::changes(remote, &head, true)?;
+            let (jobs, _) = scope::changes(remote, &head, true)?;
             pending.entry(head).or_default().extend(jobs);
         }
     }

@@ -1,0 +1,85 @@
+set -euo pipefail
+
+tag=$1
+commit=$2
+previous=$3
+notes=$4
+shift 4
+repo=$GITHUB_REPOSITORY
+api="repos/$repo"
+preview=false
+publish=()
+flags=(--verify-tag)
+if [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+-preview\.([1-9][0-9]*)$ ]]; then
+  preview=true
+  publish=(-f make_latest=false)
+  number=${BASH_REMATCH[1]}
+  flags=(--prerelease --latest=false)
+else
+  [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && $tag == "$GITHUB_REF_NAME" ]]
+fi
+
+check_target() {
+  if [[ $preview == false ]]; then
+    [[ $(gh api "$api/commits/refs/tags/$tag" --jq .sha) == "$commit" ]]
+  else
+    [[ $(gh api "$api/releases/latest" --jq .tag_name) == "$previous" ]]
+    gh api "$api/git/matching-refs/tags/${tag%.*}." |
+      jq -e --argjson run "$number" --arg sha "$commit" '
+        all(.[] | {n: (.ref | split(".")[-1] | tonumber), sha: .object.sha};
+          .n < $run or (.n == $run and .sha == $sha))' >/dev/null
+  fi
+}
+
+release() {
+  gh api --paginate --slurp "$api/releases?per_page=100" |
+    jq -ce --arg tag "$tag" '
+      [.[][] | select(.tag_name == $tag)]
+      | if length > 1 then error("Ambiguous release") else .[0] // {} end'
+}
+
+declare -A hashes
+for asset in "$@"; do
+  file=${asset%%#*}
+  test -s "$file"
+  hash=$(sha256sum "$file")
+  hashes[${file##*/}]="sha256:${hash%% *}"
+done
+[[ ${#hashes[@]} == "$#" && $# -gt 0 ]]
+check_target
+current=$(release)
+if [[ $current == '{}' ]]; then
+  gh release create "$tag" -R "$repo" --draft --target "$commit" "${flags[@]}" \
+    --generate-notes --notes-start-tag "$previous" --notes "$notes"
+  current=$(release)
+fi
+id=$(jq -er --arg sha "$commit" --argjson preview "$preview" '
+  select(.prerelease == $preview and ($preview == false or .target_commitish == $sha)) | .id // empty' <<< "$current")
+
+pending=()
+for asset in "$@"; do
+  file=${asset%%#*}
+  name=${file##*/}
+  if ! jq -e --arg name "$name" --arg digest "${hashes[$name]}" '
+    any(.assets[]; .name == $name and .state == "uploaded" and .digest == $digest)' <<< "$current" >/dev/null; then
+    pending+=("$asset")
+  fi
+done
+if (( ${#pending[@]} )); then
+  jq -e '.draft' <<< "$current" >/dev/null
+  gh release upload "$tag" -R "$repo" --clobber -- "${pending[@]}"
+fi
+expected=$(for name in "${!hashes[@]}"; do echo "${hashes[$name]}  $name"; done | sort)
+current=$(gh api "$api/releases/$id")
+jq -e --arg tag "$tag" --arg sha "$commit" --argjson preview "$preview" '
+  .tag_name == $tag and .prerelease == $preview and ($preview == false or .target_commitish == $sha)
+' <<< "$current" >/dev/null
+actual=$(jq -er '.assets[] | if .state != "uploaded" or .size <= 0 then error("Incomplete release asset") else . end | "\(.digest)  \(.name)"' <<< "$current" | sort)
+[[ $actual == "$expected" ]] || { echo "Release assets or SHA-256 digests differ" >&2; exit 1; }
+check_target
+if jq -e '.draft' <<< "$current" >/dev/null; then
+  gh api --method PATCH "$api/releases/$id" -F draft=false -F prerelease="$preview" \
+    "${publish[@]}" |
+    jq -er --arg tag "$tag" --argjson preview "$preview" '
+      select(.tag_name == $tag and .prerelease == $preview and .draft == false) | .html_url'
+fi

@@ -26,7 +26,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential ca-certificates cmake curl git hwdata bison ninja-build pkg-config python3-jinja2 python3-pip zstd \
+            build-essential ca-certificates cmake curl git hwdata bison ninja-build pkg-config python3 zstd \
             libfontconfig-dev libgbm-dev libglib2.0-dev libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
             libxpresent-dev libxrandr-dev libxss-dev \
             libasound2-dev libfribidi-dev libharfbuzz-dev libdrm-dev libgnutls28-dev liblcms2-dev libzimg-dev nasm patchelf xz-utils zlib1g-dev \
@@ -62,4 +62,5 @@ jobs:
             ${{ env.MPV_DIR }}/glslang.LICENSE
             ${{ env.MPV_DIR }}/libass.LICENSE
           if-no-files-found: error
-          retention-days: 1
+          overwrite: true
+          retention-days: 7

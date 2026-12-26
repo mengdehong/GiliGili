@@ -231,16 +231,9 @@ fn json<T: DeserializeOwned>(command: Command, operation: &str) -> Result<T> {
 }
 
 fn has_desktop_installers(artifacts: &[Artifact]) -> bool {
-    [
-        "giligili-linux-x64.AppImage",
-        "giligili-linux-arm64.AppImage",
-        "giligili-macos-x64.dmg",
-        "giligili-macos-arm64.dmg",
-        "giligili-windows-x64.exe",
-        "giligili-windows-arm64.exe",
-    ]
-    .iter()
-    .all(|name| artifacts.iter().any(|artifact| artifact.name == *name))
+    include_str!("../../../.github/desktop-installers")
+        .lines()
+        .all(|name| artifacts.iter().any(|artifact| artifact.name == name))
 }
 
 fn artifact_directory(name: &str) -> Option<&'static str> {

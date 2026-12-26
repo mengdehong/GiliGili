@@ -1,4 +1,4 @@
-use super::{Bundle, execute, read, scripts};
+use super::{Bundle, download, execute, read, scripts};
 use crate::mpv::{self, LIBRARY, verify_mpv};
 use anyhow::{Result, ensure};
 use std::{collections::HashSet, fs, path::Path, process::Command};
@@ -192,9 +192,30 @@ font-family="PingFang SC, sans-serif" font-size="16" fill="#494d56">将 GiliGili
         &config,
         serde_json::to_vec(&installer_config(staging, app, width, center, y))?,
     )?;
+    let wheels = [
+        download(
+            staging,
+            "dmgbuild-2.0.0-py3-none-any.whl",
+            "https://files.pythonhosted.org/packages/c7/e6/c05f595fd48046d85e8dd47f6ef9d0f2ce82ad2c263f8e04c2fdf8fdcae3/dmgbuild-2.0.0-py3-none-any.whl",
+            "3d4f33f3a0def7ae2a43701a40aa6ae341f90445433694abd4bc67aab779d2f8",
+        )?,
+        download(
+            staging,
+            "ds_store-1.3.4-py3-none-any.whl",
+            "https://files.pythonhosted.org/packages/48/9d/ced6d5b2d74d6b30e8afbb384fe7425e521ce963053a72984865aa6a326c/ds_store-1.3.4-py3-none-any.whl",
+            "6d8ae662921846c96b03c244a92aab19a5b4fb3d9cada118fc83cace9250f049",
+        )?,
+        download(
+            staging,
+            "mac_alias-2.2.4-py3-none-any.whl",
+            "https://files.pythonhosted.org/packages/ef/5f/27dfff0e5ae012b4ddcf9db0357f64d51213b881dcef7d9acdedbf5ba42b/mac_alias-2.2.4-py3-none-any.whl",
+            "c20f95f75d7f966dd8ea2f84c317d4ff4abee0db9cc8a13b454891c15aa04226",
+        )?,
+    ];
     execute(
-        Command::new("uvx")
-            .args(["dmgbuild@2.0.0", "-s"])
+        Command::new("python3")
+            .env("PYTHONPATH", std::env::join_paths(wheels)?)
+            .args(["-sP", "-m", "dmgbuild", "-s"])
             .arg(config)
             .arg("GiliGili")
             .arg(output),
