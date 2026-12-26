@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Cursor,
     sync::{Arc, Weak},
     time::{Duration, Instant},
@@ -152,6 +152,7 @@ struct ScheduledEntry {
 struct WindowSchedule {
     handle: AnyWindowHandle,
     entries: HashMap<u64, ScheduledEntry>,
+    rearm_pending: bool,
     armed_at: Option<Instant>,
     generation: u64,
     timer: Option<Task<()>>,
@@ -217,6 +218,7 @@ impl AnimationScheduler {
             .or_insert_with(|| WindowSchedule {
                 handle,
                 entries: HashMap::new(),
+                rearm_pending: false,
                 armed_at: None,
                 generation: 0,
                 timer: None,
@@ -282,16 +284,36 @@ impl AnimationScheduler {
                 .entries
                 .insert(slot, ScheduledEntry { view, deadline, suspended_at: None, alive });
         }
-        Self::rearm(window_id, now, cx);
+        Self::queue_rearm(window_id, cx);
     }
 
-    fn cancel(window_id: WindowId, slot: u64, now: Instant, cx: &mut App) {
+    fn cancel(window_id: WindowId, slot: u64, cx: &mut App) {
         let removed = Self::try_mut(cx)
             .and_then(|scheduler| scheduler.windows.get_mut(&window_id))
             .is_some_and(|schedule| schedule.entries.remove(&slot).is_some());
         if removed {
-            Self::rearm(window_id, now, cx);
+            Self::queue_rearm(window_id, cx);
         }
+    }
+
+    fn queue_rearm(window_id: WindowId, cx: &mut App) {
+        let Some(schedule) =
+            Self::try_mut(cx).and_then(|scheduler| scheduler.windows.get_mut(&window_id))
+        else {
+            return;
+        };
+        if std::mem::replace(&mut schedule.rearm_pending, true) {
+            return;
+        }
+        cx.defer(move |cx| {
+            let Some(schedule) =
+                Self::try_mut(cx).and_then(|scheduler| scheduler.windows.get_mut(&window_id))
+            else {
+                return;
+            };
+            schedule.rearm_pending = false;
+            Self::rearm(window_id, cx.background_executor().now(), cx);
+        });
     }
 
     fn rearm(window_id: WindowId, now: Instant, cx: &mut App) {
@@ -375,13 +397,11 @@ impl AnimationScheduler {
                 return;
             }
             schedule.entries.retain(|_, entry| entry.alive.strong_count() > 0);
-            let mut views = Vec::new();
+            let mut views = HashSet::new();
             for entry in schedule.entries.values_mut() {
                 if entry.deadline.is_some_and(|deadline| deadline <= now) {
                     entry.deadline = None;
-                    if !views.contains(&entry.view) {
-                        views.push(entry.view);
-                    }
+                    views.insert(entry.view);
                 }
             }
             views
@@ -415,10 +435,10 @@ impl AnimationScheduler {
                 }
                 return;
             }
-            let mut views = Vec::new();
+            let mut views = HashSet::new();
             for entry in schedule.entries.values() {
-                if entry.deadline.is_none() && !views.contains(&entry.view) {
-                    views.push(entry.view);
+                if entry.deadline.is_none() {
+                    views.insert(entry.view);
                 }
             }
             views
@@ -557,7 +577,7 @@ fn cancel_element_playback(global_id: Option<&GlobalElementId>, window: &mut Win
             playback.elapsed = playback.elapsed.saturating_add(end.saturating_duration_since(resumed));
         }
         if let Some(slot) = playback.slot {
-            AnimationScheduler::cancel(window_id, slot, now, cx);
+            AnimationScheduler::cancel(window_id, slot, cx);
         }
         ((), Some(Some(playback)))
     });
@@ -678,7 +698,7 @@ impl Element for AnimatedImage {
                             cx,
                         );
                     } else if let Some(slot) = playback.slot {
-                        AnimationScheduler::cancel(window_id, slot, now, cx);
+                        AnimationScheduler::cancel(window_id, slot, cx);
                     }
                 }
                 (frame, has_id.then_some(Some(playback)))
@@ -999,6 +1019,10 @@ mod tests {
         assert_eq!(
             cx.update(|_, cx| AnimationScheduler::armed_deadline(id, cx)),
             Some(start + Duration::from_millis(60))
+        );
+        assert_eq!(
+            cx.update(|_, cx| cx.global::<AnimationScheduler>().windows[&id].generation),
+            1
         );
         let initial_slow = slow_notifies.get();
         let initial_fast = fast_notifies.get();
