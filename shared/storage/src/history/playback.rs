@@ -392,7 +392,7 @@ impl PlaybackHistory for HistoryStore {
         let mut query = self.connection.prepare(
             "SELECT bvid, part, cid, recency, position_ms, watched_at_ms, review FROM playback_activity
              WHERE account_uid = ?1 AND bvid IN (SELECT value FROM json_each(?2))
-             ORDER BY recency DESC",
+             ORDER BY bvid, recency DESC",
         )?;
         let mut rows = query.query(params![account.as_ref(), serde_json::to_string(bvids)?])?;
         let mut activity = HashMap::<_, Vec<_>>::new();
