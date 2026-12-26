@@ -1,0 +1,121 @@
+name: Preview
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 19 * * *'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: preview
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      previous: ${{ steps.plan.outputs.previous }}
+      stable: ${{ steps.plan.outputs.stable }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          stable=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if [[ "v$version" != "$stable" ]]; then
+            echo "Skipping preview while preparing a stable release."
+            exit 0
+          fi
+          [[ "$version" =~ ^([0-9]+\.[0-9]+)\.([0-9]+)$ ]]
+          prefix="v${BASH_REMATCH[1]}.$((BASH_REMATCH[2] + 1))-preview."
+          previous=$(gh release list --exclude-drafts --limit 30 --json tagName |
+            jq -r --arg prefix "$prefix" '[.[].tagName | select(startswith($prefix)) | ltrimstr($prefix) | select(test("^[1-9][0-9]*$")) | tonumber] | max // 0')
+          (( GITHUB_RUN_NUMBER > previous ))
+          base=$stable
+          if (( previous > 0 )); then base="$prefix$previous"; fi
+          git merge-base --is-ancestor "$base" HEAD
+          scope=$(BEFORE="$base" scripts/ci scope)
+          if ! grep -Eq '^(macos|windows|linux)=true$' <<< "$scope"; then
+            echo "No desktop changes since $base."
+            exit 0
+          fi
+          commit=$GITHUB_SHA
+          while true; do
+            result=$(gh run list --workflow ci.yml --branch main --commit "$commit" --event push --limit 1 \
+              --json conclusion | jq -r 'if length == 0 then "missing" else .[0].conclusion // "" end')
+            case "$result" in
+              success) break ;;
+              "") sleep 30 ;;
+              missing)
+                previous_commit=$(git log -1 --first-parent --format=%H -- . ':(exclude,top,glob)*.md' ':!docs/**')
+                [[ "$previous_commit" != "$commit" ]]
+                commit=$previous_commit ;;
+              *) echo "CI for $commit ended with $result"; exit 1 ;;
+            esac
+          done
+          {
+            echo "stable=$stable"
+            echo "previous=$base"
+            echo "version=${prefix#v}$GITHUB_RUN_NUMBER"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    uses: ./.github/workflows/release.yml
+    with:
+      preview_version: ${{ needs.plan.outputs.version }}
+
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v${{ needs.plan.outputs.version }}
+      STABLE: ${{ needs.plan.outputs.stable }}
+      PREVIOUS: ${{ needs.plan.outputs.previous }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: '{giligili-*.AppImage,giligili-*.exe,giligili-*.dmg,rife-*.ggf}'
+          merge-multiple: true
+          skip-decompress: true
+          path: packages
+      - name: Publish complete desktop preview
+        shell: bash
+        run: |
+          cd packages
+          files=(giligili-{linux-{x64,arm64}.AppImage,macos-{x64,arm64}.dmg,windows-{x64,arm64}.exe} rife-{linux,windows}-x64.ggf)
+          for file in "${files[@]}"; do test -s "$file"; done
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          [[ "$latest" == "$STABLE" ]]
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/${TAG%.*}." |
+            jq -e --argjson run "$GITHUB_RUN_NUMBER" 'all(.[].ref | split(".")[-1] | tonumber; . < $run)'
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false --generate-notes --notes-start-tag "$PREVIOUS" \
+            --notes "预览版可能存在尚未解决的问题。提交 \`$GITHUB_SHA\`" -- "${files[@]}"
+
+  mirror:
+    needs: [plan, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.plan.outputs.version }}
+        run: gh workflow run release-publish.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"

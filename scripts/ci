@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-import fcntl
+import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -152,7 +153,36 @@ def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
 
 
+def preview_version(version):
+    manifest = Path("Cargo.toml")
+    lock = Path("Cargo.lock")
+    source = manifest.read_text()
+    metadata = subprocess.check_output(["cargo", "metadata", "--format-version=1", "--no-deps", "--locked"])
+    packages = json.loads(metadata)["packages"]
+    current = next(p["version"] for p in packages if p["name"] == "giligili")
+    major, minor, patch = current.split(".")
+    prefix = f"{major}.{minor}.{int(patch) + 1}-preview."
+    if not re.fullmatch(re.escape(prefix) + r"[1-9][0-9]*", version):
+        sys.exit(f"Invalid preview version {version} for {current}")
+    field = f'version = "{current}"'
+    if source.count(field) != 1:
+        sys.exit("Cannot locate workspace version")
+    updated = f'version = "{version}"'
+    contents = lock.read_text()
+    for package in packages:
+        if package["version"] == current:
+            entry = f'[[package]]\nname = "{package["name"]}"\n'
+            key = entry + field + "\n"
+            if contents.count(key) != 1 or key + "source =" in contents:
+                sys.exit(f"Ambiguous local lock entry for {package['name']}")
+            contents = contents.replace(key, entry + updated + "\n")
+    manifest.write_text(source.replace(field, updated))
+    lock.write_text(contents)
+
+
 def pre_push():
+    import fcntl
+
     pending = {}
     for line in sys.stdin:
         _, local, _, remote = line.split()
@@ -200,11 +230,13 @@ if __name__ == "__main__":
     try:
         if Path(sys.argv[0]).name == "pre-push":
             pre_push()
+        elif len(sys.argv) == 3 and sys.argv[1] == "preview-version":
+            preview_version(sys.argv[2])
         elif sys.argv[1:] == ["scope"]:
             scope()
         elif sys.argv[1:] in ([group, mode] for group in ("desktop", "mobile") for mode in ("fmt", "clippy")):
             check(*sys.argv[1:])
         else:
-            sys.exit("Usage: scripts/ci scope | {desktop|mobile} {fmt|clippy}")
+            sys.exit("Usage: scripts/ci scope | preview-version VERSION | {desktop|mobile} {fmt|clippy}")
     except subprocess.CalledProcessError as error:
         sys.exit(error.returncode)
