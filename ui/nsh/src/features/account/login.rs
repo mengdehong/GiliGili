@@ -18,11 +18,9 @@ struct Challenge {
 #[derive(Clone, Copy)]
 pub(super) struct Form {
     fields: Fields,
-    pub(super) open: Signal<bool>,
     phone: Stored<Option<PhoneChallenge>>,
     ticket: Stored<Option<Ticket>>,
     challenge: Stored<Option<Challenge>>,
-    captcha: Signal<bool>,
     work: Task,
     timer: Task,
     scroll: ElementRef,
@@ -38,11 +36,9 @@ impl Form {
     pub(super) fn new() -> Self {
         Self {
             fields: Fields::new(Method::Sms),
-            open: signal(false),
             phone: stored(None),
             ticket: stored(None),
             challenge: stored(None),
-            captcha: signal(false),
             work: Task::new(),
             timer: Task::new(),
             scroll: element_ref(),
@@ -63,10 +59,7 @@ impl Form {
         self.work.cancel();
         self.editing.set(None);
         self.challenge.replace(None);
-        self.captcha.set(false);
-        self.busy.set(false);
         self.phone.replace(None);
-        self.masked.set(String::new());
         self.ticket.replace(None);
         self.secret.set(String::new());
         self.reveal.set(false);
@@ -74,23 +67,8 @@ impl Form {
 
     pub(super) fn close(self) {
         self.reset();
-        self.open.set(false);
         self.account.set(String::new());
         self.agreed.set(false);
-    }
-
-    pub(super) fn back(self) -> bool {
-        if self.captcha.get_untracked() {
-            self.challenge.replace(None);
-            self.captcha.set(false);
-        } else if !self.masked.get_untracked().is_empty() {
-            self.reset();
-            self.method.set(Method::Password);
-            self.item.set(Item::Password);
-        } else {
-            return false;
-        }
-        true
     }
 
     fn countdown(self) {
@@ -112,9 +90,39 @@ impl Form {
 }
 
 impl<C: Fn() + Copy + 'static> AccountPage<C> {
+    fn password_input(self) -> bool {
+        self.form.method.get_untracked() == Method::Password
+            && self.mode.with_untracked(|m| m.phone_confirm().is_none())
+    }
+
+    pub(super) fn step_back_native(self, step: NativeStep) -> bool {
+        let f = self.form;
+        match step {
+            NativeStep::Captcha { phone_confirm } => {
+                f.challenge.replace(None);
+                self.mode.set(AccountMode::Login(LoginState::Native(
+                    match phone_confirm {
+                        Some(masked) => NativeStep::PhoneConfirm(masked),
+                        None => NativeStep::Input,
+                    },
+                )));
+                true
+            }
+            NativeStep::PhoneConfirm(_) => {
+                f.reset();
+                f.method.set(Method::Password);
+                f.item.set(Item::Password);
+                self.mode
+                    .set(AccountMode::Login(LoginState::Native(NativeStep::Input)));
+                true
+            }
+            NativeStep::Input | NativeStep::Submitting { .. } => false,
+        }
+    }
+
     pub(super) fn select_method(self, method: Method) {
         let f = self.form;
-        if self.phase.get_untracked() == Phase::Saving || f.busy.get_untracked() {
+        if self.mode.with_untracked(AccountMode::is_busy) {
             return;
         }
         self.stop_qr();
@@ -124,8 +132,12 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         self.message.set(String::new());
         if method == Method::Qr {
             self.begin_qr();
-        } else if method == Method::Sms && f.account.get_untracked().contains('@') {
-            f.account.set(String::new());
+        } else {
+            self.mode
+                .set(AccountMode::Login(LoginState::Native(NativeStep::Input)));
+            if method == Method::Sms && f.account.get_untracked().contains('@') {
+                f.account.set(String::new());
+            }
         }
     }
 
@@ -155,7 +167,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
     fn submit(self) -> Result<LoginAction, String> {
         let f = self.form;
         let secret = f.secret.get_untracked();
-        if f.password() {
+        if self.password_input() {
             let password = PasswordCredentials::parse(&f.account.get_untracked(), &secret)
                 .map_err(|e| e.to_string())?;
             return Ok(LoginAction::Start(Attempt::Password(password), None));
@@ -167,16 +179,18 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
 
     fn run_login(self, action: LoginAction) {
         let f = self.form;
-        if f.busy.get_untracked()
-            || lifecycle() != Lifecycle::Active
-            || self.phase.get_untracked() == Phase::Saving
-            || !f.open.get_untracked()
-        {
+        let current = self.mode.get_untracked();
+        if current.is_busy() || lifecycle() != Lifecycle::Active || !current.is_login() {
             return;
         }
+        let phone_confirm = current.phone_confirm();
         self.stop_qr();
         f.blur();
-        f.busy.set(true);
+        self.mode.set(AccountMode::Login(LoginState::Native(
+            NativeStep::Submitting {
+                phone_confirm: phone_confirm.clone(),
+            },
+        )));
         f.reveal.set(false);
         self.message.set("正在验证…".into());
         let client = self.shell.client.get();
@@ -188,24 +202,34 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                 .await;
             let unavailable = matches!(result, Ok(Step::Captcha(..)))
                 && (self.shell.ui_ctx.get_untracked().is_apple_tv() || !web_view_available().await);
-            f.busy.set(false);
+            let restore_step = || match phone_confirm.clone() {
+                Some(masked) => NativeStep::PhoneConfirm(masked),
+                None => NativeStep::Input,
+            };
             match result {
                 Ok(Step::Captcha(captcha, attempt)) => {
                     if unavailable {
+                        self.mode
+                            .set(AccountMode::Login(LoginState::Native(restore_step())));
                         self.message
                             .set("此设备无法显示安全验证，请改用扫码登录。".into());
                         return;
                     }
                     f.challenge.replace(Some(Challenge { captcha, attempt }));
                     self.message.set(String::new());
-                    f.captcha.set(true);
+                    self.mode.set(AccountMode::Login(LoginState::Native(
+                        NativeStep::Captcha { phone_confirm },
+                    )));
                 }
                 Ok(Step::Phone(phone)) => {
                     f.secret.set(String::new());
-                    f.masked.set(phone.masked_number.clone());
+                    let masked = phone.masked_number.clone();
                     f.phone.replace(Some(phone));
                     f.ticket.replace(None);
                     f.item.set(Item::Send);
+                    self.mode.set(AccountMode::Login(LoginState::Native(
+                        NativeStep::PhoneConfirm(masked),
+                    )));
                     self.message.set("请验证绑定的手机号。".into());
                 }
                 Ok(Step::Sent(ticket)) => {
@@ -213,6 +237,8 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                     f.secret.set(String::new());
                     f.countdown();
                     f.item.set(Item::Secret);
+                    self.mode
+                        .set(AccountMode::Login(LoginState::Native(restore_step())));
                     self.message.set("短信已发送，请输入验证码。".into());
                     if lifecycle() == Lifecycle::Active {
                         f.secret_input.focus();
@@ -223,17 +249,18 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                     let request = self.login_request();
                     self.save(move |app| account::save_login(app, request, session));
                 }
-                Err(error) => self.message.set(message(&error)),
+                Err(error) => {
+                    self.mode
+                        .set(AccountMode::Login(LoginState::Native(restore_step())));
+                    self.message.set(message(&error));
+                }
             }
         });
     }
 
     fn activate_login(self, item: Item) {
         let f = self.form;
-        if f.busy.get_untracked()
-            || self.phase.get_untracked() == Phase::Saving
-            || f.captcha.get_untracked()
-        {
+        if self.mode.with_untracked(AccountMode::is_busy) {
             return;
         }
         if !matches!(item, Item::Qr | Item::Refresh | Item::Sms | Item::Password) {
@@ -243,7 +270,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         match item {
             Item::Qr | Item::Refresh => self.select_method(Method::Qr),
             Item::Sms if f.method.get_untracked() != Method::Sms => self.select_method(Method::Sms),
-            Item::Password if !f.password() => self.select_method(Method::Password),
+            Item::Password if !self.password_input() => self.select_method(Method::Password),
             Item::Sms | Item::Password | Item::Cookie => {}
             Item::Country => f.country_input.focus(),
             Item::Account => f.account_input.focus(),
@@ -294,23 +321,25 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
 
     pub(super) fn login_key(self, key: &str) {
         let f = self.form;
-        if f.captcha.get_untracked() || f.busy.get_untracked() {
+        if self.mode.with_untracked(AccountMode::is_busy) {
             return;
         }
+        let confirming_phone = self.mode.with_untracked(|m| m.phone_confirm().is_some());
+        let password_input = self.password_input();
         let mut items = self.methods().map(Method::item).to_vec();
         if f.method.get_untracked() == Method::Qr {
             items.push(Item::Refresh);
         }
         if f.method.get_untracked() != Method::Qr || self.wide_login() {
-            if f.masked.get_untracked().is_empty() {
-                if !f.password() {
+            if !confirming_phone {
+                if !password_input {
                     items.push(Item::Country);
                 }
                 items.push(Item::Account);
             }
             items.extend([
                 Item::Secret,
-                if f.password() {
+                if password_input {
                     Item::Reveal
                 } else {
                     Item::Send
@@ -328,18 +357,14 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         let target = match (key, items[at]) {
             ("down", Item::Qr | Item::Sms | Item::Password) => match f.method.get_untracked() {
                 Method::Qr => Item::Refresh,
-                _ if !f.masked.get_untracked().is_empty() => Item::Secret,
+                _ if confirming_phone => Item::Secret,
                 _ => Item::Account,
             },
             ("up", Item::Refresh | Item::Country | Item::Account) => {
                 f.method.get_untracked().item()
             }
             ("down", Item::Country | Item::Account) => Item::Secret,
-            ("up", Item::Secret | Item::Send | Item::Reveal)
-                if !f.masked.get_untracked().is_empty() =>
-            {
-                Item::Password
-            }
+            ("up", Item::Secret | Item::Send | Item::Reveal) if confirming_phone => Item::Password,
             ("up", Item::Secret | Item::Send | Item::Reveal) => Item::Account,
             ("down", Item::Secret | Item::Send | Item::Reveal) => Item::Agree,
             ("up", Item::Agree | Item::Terms | Item::Privacy) => Item::Secret,
@@ -374,7 +399,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             self.shell.ui_ctx,
             &modes,
             f.method,
-            move || !f.busy.get() && self.phase.get() != Phase::Saving,
+            move || !self.mode.with(AccountMode::is_busy),
             move |m| self.shell.keys.get() && f.item.get() == m.item(),
             move |m| {
                 self.shell.note_touch_input();
@@ -386,9 +411,10 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         Manual {
             ctx: computed(move || self.shell.ui_ctx.get().controls()),
             form: self.form.fields,
+            phone_confirm: computed(move || self.mode.with(AccountMode::phone_confirm)),
+            busy: computed(move || self.mode.with(AccountMode::is_busy)),
             message: self.message,
             keys: self.shell.keys,
-            saving: computed(move || self.phase.get() == Phase::Saving),
             event: move |event| match event {
                 FieldEvent::Activate(item) => self.activate_login(item),
                 FieldEvent::Manual => self.manual(),
@@ -417,17 +443,20 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         let ctx = self.shell.ui_ctx;
         login::qr_panel(
             ctx,
-            move || match self.phase.get() {
-                Phase::Waiting => self
+            move || match self.mode.get() {
+                AccountMode::Login(LoginState::Qr(QrStage::Waiting)) => self
                     .image
                     .get()
                     .map(Qr::Ready)
                     .unwrap_or_else(|| Qr::Error("无法绘制登录二维码".into())),
-                Phase::Preparing => Qr::Loading,
-                Phase::Scanned => Qr::Scanned,
-                Phase::Expired => Qr::Expired,
-                Phase::Saving => Qr::Saving,
-                Phase::Idle => Qr::Error(self.message.get()),
+                AccountMode::Login(LoginState::Qr(QrStage::Preparing)) => Qr::Loading,
+                AccountMode::Login(LoginState::Qr(QrStage::Scanned)) => Qr::Scanned,
+                AccountMode::Login(LoginState::Qr(QrStage::Expired)) => Qr::Expired,
+                AccountMode::Saving => Qr::Saving,
+                AccountMode::Directory { .. }
+                | AccountMode::Login(LoginState::Qr(QrStage::Idle) | LoginState::Native(_)) => {
+                    Qr::Error(self.message.get())
+                }
             },
             move || {
                 let ctx = ctx.get();
@@ -444,6 +473,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
     pub(super) fn login_view(self) -> impl IntoElement {
         let f = self.form;
         let ctx = self.shell.ui_ctx;
+        let in_captcha = move || self.mode.with(AccountMode::is_captcha);
         let expanded = move || self.wide_login() && f.method.get() == Method::Qr;
         let top = move || {
             let c = ctx.get();
@@ -462,7 +492,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             .pb(move || px(ctx.get().overscan_padding().bottom + keyboard_height().0))
             .pr(move || px(ctx.get().overscan_padding().right))
             .child(when(
-                move || !f.captcha.get(),
+                move || !in_captcha(),
                 move || {
                     scroll()
                         .flex_1()
@@ -518,7 +548,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                         )
                 },
             ))
-            .child(when(move || f.captcha.get(), move || self.captcha_view()))
+            .child(when(in_captcha, move || self.captcha_view()))
     }
 }
 
@@ -537,8 +567,10 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             .with(|c| c.as_ref().map(|c| captcha_page(&c.captcha)))
             .unwrap_or_default();
         let fail = move || {
-            if f.captcha.get_untracked() {
-                f.back();
+            if let AccountMode::Login(LoginState::Native(step @ NativeStep::Captcha { .. })) =
+                self.mode.get_untracked()
+            {
+                self.step_back_native(step);
                 self.message
                     .set("安全验证未完成，请重试或改用扫码登录。".into());
             }
@@ -570,7 +602,13 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                 ) else {
                     return fail();
                 };
-                f.captcha.set(false);
+                let phone_confirm = self.mode.with_untracked(AccountMode::phone_confirm);
+                self.mode.set(AccountMode::Login(LoginState::Native(
+                    match phone_confirm {
+                        Some(masked) => NativeStep::PhoneConfirm(masked),
+                        None => NativeStep::Input,
+                    },
+                )));
                 self.run_login(LoginAction::Start(challenge.attempt, Some(proof)));
             })
     }

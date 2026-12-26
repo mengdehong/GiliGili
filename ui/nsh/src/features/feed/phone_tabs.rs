@@ -178,7 +178,7 @@ impl Browser {
                     }),
                     Browse::Channel(Channel::Weekly(issue)) => Some(weekly_caption(
                         &issue,
-                        (count > 0 || (!self.loading.get() && self.error.get().is_none()))
+                        (count > 0 || self.load.with(|l| !l.is_loading() && l.error().is_none()))
                             .then_some(count),
                     )),
                     _ => None,
@@ -222,8 +222,7 @@ impl Browser {
             (Focus::Card(i), "menu") if i < n => self.options(i),
             (Focus::Card(i), "up") if i < columns => return controls.get(1).copied(),
             (Focus::Card(i), "down" | "pageDown")
-                if self.retry.get() == Load::More
-                    && self.error.get_untracked().is_some()
+                if self.load.with_untracked(|l| l.more_error().is_some())
                     && i / columns == n.saturating_sub(1) / columns =>
             {
                 self.fetch(Load::More)

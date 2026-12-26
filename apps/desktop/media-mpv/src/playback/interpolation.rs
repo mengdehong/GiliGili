@@ -64,11 +64,18 @@ impl Drop for WorkerSlot {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkerPhase {
+    ColdIdle,
+    ColdInFlight { started: Instant },
+    WarmIdle,
+    WarmInFlight { started: Instant },
+}
+
 struct Worker<I> {
     send: SyncSender<Pair<I>>,
     receive: Receiver<(Output<I>, Duration)>,
-    pending: Option<Instant>,
-    warm: bool,
+    phase: WorkerPhase,
     quality: Quality,
 }
 
@@ -94,54 +101,74 @@ impl<I: Send + 'static> Worker<I> {
         Ok(Self {
             send,
             receive,
-            pending: None,
-            warm: false,
+            phase: WorkerPhase::ColdIdle,
             quality: Quality::Adaptive,
         })
     }
 
     fn run(&mut self, pair: Pair<I>, budget: Duration) -> Result<(I, State, Duration), State> {
-        if let Some(started) = self.pending {
-            let timeout = if self.warm {
-                WORKER_TIMEOUT
-            } else {
-                STARTUP_TIMEOUT
-            };
-            match self.receive.try_recv() {
+        let mut warm = match self.phase {
+            WorkerPhase::ColdIdle => false,
+            WorkerPhase::WarmIdle => true,
+            WorkerPhase::ColdInFlight { started } => match self.receive.try_recv() {
                 Ok((output, _)) => {
-                    self.pending = None;
+                    self.phase = WorkerPhase::ColdIdle;
                     let (_, state) = output?;
-                    self.warm |= state == State::Active;
+                    let now_warm = state == State::Active;
+                    self.phase = if now_warm {
+                        WorkerPhase::WarmIdle
+                    } else {
+                        WorkerPhase::ColdIdle
+                    };
+                    now_warm
                 }
                 Err(mpsc::TryRecvError::Disconnected) => return Err(State::Failed),
-                Err(mpsc::TryRecvError::Empty) if started.elapsed() > timeout => {
+                Err(mpsc::TryRecvError::Empty) if started.elapsed() > STARTUP_TIMEOUT => {
                     return Err(State::Failed);
                 }
-                Err(mpsc::TryRecvError::Empty) => {
-                    return Err(if self.warm { State::Late } else { State::Warming });
+                Err(mpsc::TryRecvError::Empty) => return Err(State::Warming),
+            },
+            WorkerPhase::WarmInFlight { started } => match self.receive.try_recv() {
+                Ok((output, _)) => {
+                    self.phase = WorkerPhase::WarmIdle;
+                    let _ = output?;
+                    true
                 }
-            }
-        }
+                Err(mpsc::TryRecvError::Disconnected) => return Err(State::Failed),
+                Err(mpsc::TryRecvError::Empty) if started.elapsed() > WORKER_TIMEOUT => {
+                    return Err(State::Failed);
+                }
+                Err(mpsc::TryRecvError::Empty) => return Err(State::Late),
+            },
+        };
         if pair.quality != self.quality {
             self.quality = pair.quality;
-            self.warm = false;
+            warm = false;
         }
-        self.pending = Some(Instant::now());
+        let started = Instant::now();
+        self.phase = if warm {
+            WorkerPhase::WarmInFlight { started }
+        } else {
+            WorkerPhase::ColdInFlight { started }
+        };
         self.send.try_send(pair).map_err(|_| State::Failed)?;
-        let wait = if self.warm {
+        let wait = if warm {
             budget
         } else {
             Duration::from_millis(1).min(budget)
         };
         match self.receive.recv_timeout(wait) {
             Ok((output, elapsed)) => {
-                self.pending = None;
                 let (image, state) = output?;
-                self.warm |= state == State::Active;
+                self.phase = if warm || state == State::Active {
+                    WorkerPhase::WarmIdle
+                } else {
+                    WorkerPhase::ColdIdle
+                };
                 Ok((image, state, elapsed))
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(State::Failed),
-            Err(mpsc::RecvTimeoutError::Timeout) if !self.warm => Err(State::Warming),
+            Err(mpsc::RecvTimeoutError::Timeout) if !warm => Err(State::Warming),
             Err(mpsc::RecvTimeoutError::Timeout) => Err(State::Late),
         }
     }
@@ -297,8 +324,7 @@ mod tests {
         let mut worker = Worker {
             send,
             receive,
-            pending: Some(Instant::now()),
-            warm: true,
+            phase: WorkerPhase::WarmInFlight { started: Instant::now() },
             quality: Quality::High,
         };
         let generation = thread::spawn(move || {

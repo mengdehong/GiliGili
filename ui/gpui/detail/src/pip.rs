@@ -22,7 +22,7 @@ use gpui_kit::{
 
 use media_core::playback::PictureFit;
 
-use super::{DetailView, MediaCommand, Phase, Playback, TrackCommand};
+use super::{DetailView, MediaCommand, Phase, PlaybackSession, TrackCommand};
 
 impl DetailView {
     pub(super) fn player_pin_button(&self, cx: &Context<Self>) -> Option<Button> {
@@ -41,8 +41,9 @@ impl DetailView {
     pub fn toggle_player_pin(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.player_window.toggle_parent_pin(window, cx);
         #[cfg(target_os = "macos")]
-        if let Playback::Active { media_track, .. } = &self.playback {
-            media_track
+        if let Some(active) = self.playback.active() {
+            active
+                .media_track
                 .update_menu_controls(|controls| controls.pinned = self.player_window.is_pinned());
         }
         cx.notify();
@@ -52,7 +53,7 @@ impl DetailView {
         if self.player_window.in_pip()
             || self.surface == PlaybackSurface::Embedded
             || self.is_player_fullscreen(window)
-            || !matches!(self.playback, Playback::Active { .. })
+            || !self.playback.is_active()
         {
             return;
         }
@@ -76,20 +77,23 @@ impl DetailView {
 
     pub fn mini_player(&self, available: [f32; 2], window: &Window, cx: &App) -> MiniPlayerContent {
         let notice = match &self.playback {
-            Playback::Idle if self.play_on_load => Some("正在加载视频…"),
-            Playback::Resolving(_) => Some(self.loading_label("正在加载视频…")),
-            Playback::Active { .. } if self.interaction_waiting() => Some("返回播放页继续互动"),
-            Playback::Active { status, .. } => match status.phase {
+            PlaybackSession::PendingAutoplay => Some("正在加载视频…"),
+            PlaybackSession::Resolving { .. } => Some(self.loading_label("正在加载视频…")),
+            PlaybackSession::Active { .. } if self.interaction_waiting() => Some("返回播放页继续互动"),
+            PlaybackSession::Active { active, .. } => match active.status.phase {
                 Phase::Loading => Some("正在加载视频…"),
                 Phase::Buffering => Some("正在缓冲…"),
                 Phase::Ended => Some("播放已结束"),
                 Phase::Failed(_) => Some("无法播放视频"),
                 Phase::Paused if self.media.audio_only => Some("音频已暂停"),
                 Phase::Playing if self.media.audio_only => Some("正在播放音频"),
-                _ => None,
+                Phase::Paused | Phase::Playing => None,
             },
-            Playback::Failed { .. } => Some("无法播放视频"),
-            _ => None,
+            PlaybackSession::Failed { .. } => Some("无法播放视频"),
+            PlaybackSession::Idle
+            | PlaybackSession::PendingRestart(_)
+            | PlaybackSession::HistoryDeferred { .. }
+            | PlaybackSession::SuspendedHot { .. } => None,
         };
         MiniPlayerContent {
             stage: self.compact_stage(
@@ -120,7 +124,7 @@ impl DetailView {
             return None;
         }
         Some(match &self.playback {
-            Playback::Active { status, .. } => match status.phase {
+            PlaybackSession::Active { active, .. } => match active.status.phase {
                 Phase::Loading => "加载中",
                 Phase::Buffering => "缓冲中",
                 Phase::Paused => "已暂停",
@@ -128,9 +132,13 @@ impl DetailView {
                 Phase::Ended => "播放结束",
                 Phase::Failed(_) => "播放失败",
             },
-            Playback::Idle if self.play_on_load => "加载中",
-            Playback::Resolving(_) => self.loading_label("加载中"),
-            _ => return None,
+            PlaybackSession::PendingAutoplay => "加载中",
+            PlaybackSession::Resolving { .. } => self.loading_label("加载中"),
+            PlaybackSession::Idle
+            | PlaybackSession::PendingRestart(_)
+            | PlaybackSession::HistoryDeferred { .. }
+            | PlaybackSession::SuspendedHot { .. }
+            | PlaybackSession::Failed { .. } => return None,
         })
     }
 
@@ -145,18 +153,17 @@ impl DetailView {
                 self.video_options().rate
             }),
             volume: self.player_volume().level,
-            timeline: match &self.playback {
-                Playback::Active { status, progress, .. } if status.duration > 0. => {
-                    Some(AudioTimeline {
-                        elapsed: progress.position(status.position) as u64,
-                        total: status.duration.ceil() as u64,
-                        buffered: super::audio::buffered_until(status),
-                        step: self.settings.seek_seconds,
-                        seekable: super::seek::can_seek(status),
-                    })
-                }
-                _ => None,
-            },
+            timeline: self
+                .playback
+                .active()
+                .filter(|active| active.status.duration > 0.)
+                .map(|active| AudioTimeline {
+                    elapsed: active.progress.position(active.status.position) as u64,
+                    total: active.status.duration.ceil() as u64,
+                    buffered: super::audio::buffered_until(&active.status),
+                    step: self.settings.seek_seconds,
+                    seekable: super::seek::can_seek(&active.status),
+                }),
             episodes: self.media_episode_neighbors(),
             restore: self.can_toggle_audio(),
             title,
@@ -170,13 +177,11 @@ impl DetailView {
         if self.interaction_waiting() {
             return None;
         }
-        match &self.playback {
-            Playback::Active { status, .. } => match status.phase {
-                Phase::Paused | Phase::Ended => Some(MiniPlayerToggle::Resume),
-                Phase::Playing | Phase::Buffering => Some(MiniPlayerToggle::Pause),
-                _ => None,
-            },
-            _ => None,
+        let active = self.playback.active()?;
+        match active.status.phase {
+            Phase::Paused | Phase::Ended => Some(MiniPlayerToggle::Resume),
+            Phase::Playing | Phase::Buffering => Some(MiniPlayerToggle::Pause),
+            Phase::Loading | Phase::Failed(_) => None,
         }
     }
 
@@ -203,9 +208,9 @@ impl DetailView {
             .overflow_hidden()
             .children(held)
             .children(background);
-        let Playback::Active { player, status, progress, .. } = &self.playback else {
-            let failed = matches!(self.playback, Playback::Failed { .. })
-                || matches!(self.detail, super::Load::Failed(_));
+        let Some(active) = self.playback.active() else {
+            let failed =
+                self.playback.is_failed() || matches!(self.detail, super::Load::Failed(_));
             return stage.when(failed, |stage| {
                 stage.child(
                     div()
@@ -221,10 +226,17 @@ impl DetailView {
                 )
             });
         };
-        let (frame, picture) =
-            render_frame(player.as_ref(), fit, status.display_size, &self.frame, available, output, cx);
+        let (frame, picture) = render_frame(
+            active.player.as_ref(),
+            fit,
+            active.status.display_size,
+            &self.frame,
+            available,
+            output,
+            cx,
+        );
         stage.flex().items_center().justify_center().child(frame).children(
-            self.danmaku_overlay(status, progress, false, picture, None, cx)
+            self.danmaku_overlay(&active.status, &active.progress, false, picture, None, cx)
                 .map(|overlay| div().absolute().inset_0().child(overlay)),
         )
     }
@@ -257,33 +269,51 @@ impl PipSource for DetailView {
     }
 
     fn pip_display_size(&self, cx: &App) -> Option<[u32; 2]> {
-        let Playback::Active { status, .. } = &self.playback else {
-            return None;
-        };
+        let active = self.playback.active()?;
         self.frame.read(cx).current.as_ref()?;
-        status.display_size
+        active.status.display_size
     }
 
     fn pip_content(&self, available: [f32; 2], window: &mut Window, cx: &App) -> PipContent {
         let waiting = self.interaction_waiting();
         let (playback, volume, timeline) = match &self.playback {
-            Playback::Active { status, progress, .. } => (
-                match status.phase {
+            PlaybackSession::Active { active, .. } => (
+                match active.status.phase {
                     Phase::Playing | Phase::Buffering if !waiting => Some(PipPlayback::Playing),
                     Phase::Paused | Phase::Ended if !waiting => Some(PipPlayback::Paused),
-                    _ => None,
+                    Phase::Playing
+                    | Phase::Buffering
+                    | Phase::Paused
+                    | Phase::Ended
+                    | Phase::Loading
+                    | Phase::Failed(_) => None,
                 },
                 Some(self.player_volume().level),
-                (!waiting && super::seek::can_seek(status))
-                    .then(|| PipTimeline::new(progress.position(status.position), status.duration)),
+                (!waiting && super::seek::can_seek(&active.status)).then(|| {
+                    PipTimeline::new(
+                        active.progress.position(active.status.position),
+                        active.status.duration,
+                    )
+                }),
             ),
-            Playback::Failed { error, .. } if error.can_retry() => {
+            PlaybackSession::Failed { error, .. } if error.can_retry() => {
                 (Some(PipPlayback::Retry), None, None)
             }
-            Playback::Idle if matches!(&self.detail, super::Load::Failed(error) if error.can_retry()) => {
+            PlaybackSession::Idle
+            | PlaybackSession::PendingAutoplay
+            | PlaybackSession::PendingRestart(_)
+            | PlaybackSession::HistoryDeferred { .. }
+                if matches!(&self.detail, super::Load::Failed(error) if error.can_retry()) =>
+            {
                 (Some(PipPlayback::Retry), None, None)
             }
-            _ => (None, None, None),
+            PlaybackSession::Idle
+            | PlaybackSession::PendingAutoplay
+            | PlaybackSession::PendingRestart(_)
+            | PlaybackSession::HistoryDeferred { .. }
+            | PlaybackSession::Resolving { .. }
+            | PlaybackSession::SuspendedHot { .. }
+            | PlaybackSession::Failed { .. } => (None, None, None),
         };
         PipContent {
             stage: self.compact_stage(
@@ -306,24 +336,29 @@ impl PipSource for DetailView {
 
     fn pip_action(&mut self, action: PipAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            PipAction::PlayPause if matches!(self.playback, Playback::Active { .. }) => {
-                self.toggle(window, cx)
-            }
+            PipAction::PlayPause if self.playback.is_active() => self.toggle(window, cx),
             PipAction::Pause => {
-                if matches!(&self.playback, Playback::Active { status, .. } if matches!(status.phase, Phase::Playing | Phase::Buffering))
-                {
+                if self.playback.active().is_some_and(|active| {
+                    matches!(active.status.phase, Phase::Playing | Phase::Buffering)
+                }) {
                     self.media_command(TrackCommand::System(MediaCommand::Pause), window, cx);
                 }
             }
             PipAction::Skip(seconds) => {
-                if matches!(&self.playback, Playback::Active { status, .. } if super::seek::can_seek(status))
+                if self
+                    .playback
+                    .active()
+                    .is_some_and(|active| super::seek::can_seek(&active.status))
                     && self.seek_relative(seconds, cx).is_some()
                 {
                     self.sync_progress(true, window, cx);
                 }
             }
             PipAction::Seek(fraction) => {
-                if matches!(&self.playback, Playback::Active { status, .. } if super::seek::can_seek(status))
+                if self
+                    .playback
+                    .active()
+                    .is_some_and(|active| super::seek::can_seek(&active.status))
                 {
                     self.scrub(&SliderEvent::Release(SliderValue::Single(fraction)), cx);
                     self.sync_progress(true, window, cx);
@@ -332,9 +367,7 @@ impl PipSource for DetailView {
             PipAction::Refresh if matches!(self.detail, super::Load::Failed(_)) => {
                 self.fetch_detail(window, cx)
             }
-            PipAction::Refresh if matches!(self.playback, Playback::Failed { .. }) => {
-                self.play(window, cx)
-            }
+            PipAction::Refresh if self.playback.is_failed() => self.play(window, cx),
             PipAction::ToggleDanmaku => self.toggle_danmaku(cx),
             PipAction::ToggleMute => self.on_volume_action(VolumeAction::ToggleMute, window, cx),
             PipAction::VolumeStep(delta) => self.on_volume_action(VolumeAction::Step(delta), window, cx),

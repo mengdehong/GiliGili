@@ -132,7 +132,7 @@ impl Entry {
 
 #[derive(Clone, Copy)]
 pub(super) struct Panel {
-    step: Signal<Option<Step>>,
+    step: Signal<Step>,
     picker: Picker,
     rows: Signal<Vec<Entry>>,
     focus: Signal<usize>,
@@ -143,7 +143,7 @@ pub(super) struct Panel {
 impl Panel {
     pub(super) fn new(shell: Shell) -> Self {
         Self {
-            step: signal(None),
+            step: signal(Step::Start),
             picker: Picker::for_shell(shell),
             rows: signal(vec![]),
             focus: signal(0),
@@ -152,8 +152,8 @@ impl Panel {
         }
     }
 
-    pub(super) fn open(self) -> bool {
-        self.step.get().is_some()
+    pub(super) fn reset(self) {
+        self.reveal.cancel();
     }
 
     fn select(self, index: usize) {
@@ -260,7 +260,8 @@ impl Editor {
                 }
             }
         });
-        panel.step.set(Some(step));
+        panel.step.set(step);
+        self.open_overlay(Overlay::Navigation);
     }
 
     pub(super) fn navigation_back(self) {
@@ -272,11 +273,10 @@ impl Editor {
             self.message.set(String::new());
         }
         match panel.step.get_untracked() {
-            Some(Step::Start | Step::Order(_) | Step::Width(_)) | None => {
-                panel.reveal.cancel();
-                panel.step.set(None);
+            Step::Start | Step::Order(_) | Step::Width(_) => {
+                self.close_overlay();
             }
-            Some(Step::Restore(group)) => {
+            Step::Restore(group) => {
                 self.show_navigation(Step::Order(group), panel.focus.get_untracked())
             }
         }
@@ -286,9 +286,7 @@ impl Editor {
         if self.busy.get_untracked() {
             return;
         }
-        let Some(step) = self.navigation.step.get_untracked() else {
-            return;
-        };
+        let step = self.navigation.step.get_untracked();
         let phone = self.shell.family == UiFamily::Phone;
         let mut prefs = self.shell.preferences.get_untracked();
         let nav = &mut prefs.navigation;
@@ -372,7 +370,7 @@ impl Editor {
             return;
         }
         let panel = self.navigation;
-        let Some(Step::Order(group)) = panel.step.get_untracked() else {
+        let Step::Order(group) = panel.step.get_untracked() else {
             panel.picker.key(
                 key,
                 || self.navigation_back(),
@@ -407,8 +405,8 @@ impl Editor {
             .absolute()
             .inset_0()
             .child(dynamic(move || match panel.step.get() {
-                Some(Step::Order(group)) => self.order_view(group),
-                _ => panel.picker.view(
+                Step::Order(group) => self.order_view(group),
+                Step::Start | Step::Restore(_) | Step::Width(_) => panel.picker.view(
                     move || self.navigation_back(),
                     move |i| self.choose_navigation(i),
                 ),

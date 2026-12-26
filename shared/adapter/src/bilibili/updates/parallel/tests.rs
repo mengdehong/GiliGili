@@ -441,3 +441,76 @@ fn invalid_ranges_and_unsupported_sources_do_not_force_a_full_download() {
     assert_eq!(result.unwrap(), DownloadOutcome::Verified);
     assert_eq!(staged, data);
 }
+
+#[test]
+fn raced_part_returns_to_pending_and_can_be_raced_again_after_all_active_lanes_fail() {
+    let t0 = Instant::now();
+    let mut parts = vec![Part {
+        path: PathBuf::new(),
+        range: 0..100,
+        file: None,
+        state: PartState::Pending,
+        complete: Arc::default(),
+    }];
+    let mut lanes = (0..4).map(|_| Lane::new(t0)).collect::<Vec<_>>();
+
+    assert_eq!(assignment(&lanes, &parts, t0), Some((0, 0)));
+    parts[0].state.assign(0, t0);
+    lanes[0].active += 1;
+
+    let t1 = t0 + RACE_AFTER;
+    assert_eq!(assignment(&lanes, &parts, t1), Some((1, 0)));
+    parts[0].state.assign(1, t1);
+    lanes[1].active += 1;
+    assert!(matches!(parts[0].state, PartState::Raced { .. }));
+    assert_eq!(assignment(&lanes, &parts, t1 + RACE_AFTER), None);
+
+    parts[0].state.release(0, t1 + Duration::from_millis(10));
+    lanes[0].active -= 1;
+    lanes[0].mark_failed("a", "err");
+    parts[0].state.release(1, t1 + Duration::from_millis(20));
+    lanes[1].active -= 1;
+    lanes[1].mark_failed("b", "err");
+    assert!(parts[0].state.is_pending());
+
+    let t2 = t1 + Duration::from_millis(30);
+    assert_eq!(assignment(&lanes, &parts, t2), Some((2, 0)));
+    parts[0].state.assign(2, t2);
+    lanes[2].active += 1;
+
+    let t3 = t2 + RACE_AFTER;
+    assert_eq!(assignment(&lanes, &parts, t3), Some((3, 0)));
+    parts[0].state.assign(3, t3);
+    assert!(matches!(parts[0].state, PartState::Raced { .. }));
+}
+
+#[test]
+fn cancellation_during_retry_backoff_exits_promptly_without_deadlock() {
+    let (package, _data) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    let cache = Cache::open(root.path(), &package).unwrap();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let cancel_flag = cancelled.clone();
+    let started = Instant::now();
+    let (result, _) = with_staging(|output| {
+        let flag = cancel_flag.clone();
+        download_source(
+            &package,
+            &cache,
+            output,
+            &|| cancelled.load(Ordering::Relaxed),
+            &mut |_| {},
+            move |_range, _| {
+                flag.store(true, Ordering::Relaxed);
+                Ok(http::Response::builder()
+                    .status(429)
+                    .header(header::RETRY_AFTER, "20")
+                    .body("")
+                    .unwrap()
+                    .into())
+            },
+        )
+    });
+    assert_eq!(result.unwrap(), DownloadOutcome::Cancelled);
+    assert!(started.elapsed() < Duration::from_secs(2));
+}

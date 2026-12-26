@@ -20,7 +20,7 @@ use crate::Progress;
 use ui_core::format::{format_time, parse_time};
 use ui_kit::ui;
 
-use super::{DetailView, Playback, Write, buttons, describe_time};
+use super::{DetailView, Write, buttons, describe_time};
 
 pub(super) struct Draft {
     id: usize,
@@ -236,13 +236,12 @@ impl DetailView {
         let panel = &mut self.segments.panel;
         let id = panel.next_draft;
         panel.next_draft += 1;
-        let position = match &self.playback {
-            Playback::Active { status, .. } => status
-                .confirmed_position
-                .map(|position| position.as_secs_f64())
-                .unwrap_or_default(),
-            _ => 0.,
-        };
+        let position = self
+            .playback
+            .active()
+            .and_then(|active| active.status.confirmed_position)
+            .map(|position| position.as_secs_f64())
+            .unwrap_or_default();
         let time = format_time(position);
         let start = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder("秒或 分:秒");
@@ -272,9 +271,10 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Playback::Active { status, progress, .. } = &self.playback else {
+        let Some(active) = self.playback.active() else {
             return;
         };
+        let (status, progress) = (&active.status, &active.progress);
         let value = match fill {
             Fill::Beginning => 0.,
             Fill::End => status.duration,

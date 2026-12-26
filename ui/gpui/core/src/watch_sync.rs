@@ -63,11 +63,45 @@ pub struct RecentWatchSnapshot {
     pub entries: Arc<app_core::watch_sync::RecentWatches>,
 }
 
-struct RecentWatchHistory {
-    uid: NonZeroU64,
-    requested_at: Instant,
-    snapshot: Option<RecentWatchSnapshot>,
-    request: Option<Task<()>>,
+enum RecentWatchState {
+    Idle,
+    Loading {
+        uid: NonZeroU64,
+        requested_at: Instant,
+        snapshot: Option<RecentWatchSnapshot>,
+        _task: Task<()>,
+    },
+    Loaded {
+        uid: NonZeroU64,
+        requested_at: Instant,
+        snapshot: Option<RecentWatchSnapshot>,
+    },
+}
+
+impl RecentWatchState {
+    fn snapshot(&self) -> Option<&RecentWatchSnapshot> {
+        match self {
+            Self::Idle => None,
+            Self::Loading { snapshot, .. } | Self::Loaded { snapshot, .. } => snapshot.as_ref(),
+        }
+    }
+
+    fn is_fresh_or_loading(&self, target: NonZeroU64) -> bool {
+        match self {
+            Self::Idle => false,
+            Self::Loading { uid, .. } => *uid == target,
+            Self::Loaded { uid, requested_at, .. } => {
+                *uid == target && requested_at.elapsed() < RECENT_HISTORY_TTL
+            }
+        }
+    }
+
+    fn matches_uid(&self, target: NonZeroU64) -> bool {
+        match self {
+            Self::Idle => false,
+            Self::Loading { uid, .. } | Self::Loaded { uid, .. } => *uid == target,
+        }
+    }
 }
 
 struct WatchSyncGlobal(Entity<WatchSync>);
@@ -80,12 +114,10 @@ pub fn init(cx: &mut App) {
         version: 0,
         permit: Arc::new(AtomicBool::new(true)),
         pending: Pending::default(),
-        shadow: None,
-        recent: None,
-        refresh_shadow: false,
+        shadow: ShadowState::Unknown,
+        recent: RecentWatchState::Idle,
         report_error: None,
-        active: None,
-        retry: None,
+        runner: Runner::Idle,
         sequence: 0,
         mutation: None,
         data_revision: 0,
@@ -148,16 +180,13 @@ pub fn scope(cx: &App) -> Option<Scope> {
 
 pub fn recent_watch_history(cx: &App) -> Option<&RecentWatchSnapshot> {
     scope(cx)?;
-    global(cx).read(cx).recent.as_ref()?.snapshot.as_ref()
+    global(cx).read(cx).recent.snapshot()
 }
 
 pub fn refresh_recent_watch_history(uid: NonZeroU64, cx: &mut App) {
     let Some(scope) = scope(cx) else { return };
     global(cx).clone().update(cx, |sync, cx| {
-        if sync.recent.as_ref().is_some_and(|recent| {
-            recent.uid == uid
-                && (recent.request.is_some() || recent.requested_at.elapsed() < RECENT_HISTORY_TTL)
-        }) {
+        if sync.recent.is_fresh_or_loading(uid) {
             return;
         }
         let api = application(cx);
@@ -171,21 +200,45 @@ pub fn refresh_recent_watch_history(uid: NonZeroU64, cx: &mut App) {
                 if scope != sync.scope() || Policy::read(cx) != sync.policy {
                     return;
                 }
-                let Some(recent) = sync.recent.as_mut().filter(|recent| recent.uid == uid) else {
-                    return;
-                };
-                recent.request.take();
+                let (requested_at, previous_snapshot) =
+                    match std::mem::replace(&mut sync.recent, RecentWatchState::Idle) {
+                        RecentWatchState::Loading {
+                            uid: current,
+                            requested_at,
+                            snapshot,
+                            ..
+                        } if current == uid => (requested_at, snapshot),
+                        other => {
+                            sync.recent = other;
+                            return;
+                        }
+                    };
                 match result {
                     Ok(entries) => {
-                        recent.snapshot = Some(RecentWatchSnapshot {
+                        sync.recent = RecentWatchState::Loaded {
                             uid,
-                            loaded_at: Instant::now(),
-                            entries: Arc::new(entries),
-                        });
+                            requested_at,
+                            snapshot: Some(RecentWatchSnapshot {
+                                uid,
+                                loaded_at: Instant::now(),
+                                entries: Arc::new(entries),
+                            }),
+                        };
                         cx.notify();
                     }
                     Err(error) => {
-                        if matches!(error, RequestError::SignIn(_)) && recent.snapshot.take().is_some() {
+                        let cleared =
+                            matches!(error, RequestError::SignIn(_)) && previous_snapshot.is_some();
+                        sync.recent = RecentWatchState::Loaded {
+                            uid,
+                            requested_at,
+                            snapshot: if matches!(error, RequestError::SignIn(_)) {
+                                None
+                            } else {
+                                previous_snapshot
+                            },
+                        };
+                        if cleared {
                             cx.notify();
                         }
                         local_data(cx).record_error("无法读取 B 站观看历史", &error.to_string());
@@ -193,17 +246,23 @@ pub fn refresh_recent_watch_history(uid: NonZeroU64, cx: &mut App) {
                 }
             });
         });
-        let snapshot = sync
-            .recent
-            .take()
-            .filter(|recent| recent.uid == uid)
-            .and_then(|recent| recent.snapshot);
-        sync.recent = Some(RecentWatchHistory {
+        let snapshot = match std::mem::replace(&mut sync.recent, RecentWatchState::Idle) {
+            RecentWatchState::Loading { uid: current, snapshot, .. }
+            | RecentWatchState::Loaded { uid: current, snapshot, .. }
+                if current == uid =>
+            {
+                snapshot
+            }
+            RecentWatchState::Idle
+            | RecentWatchState::Loading { .. }
+            | RecentWatchState::Loaded { .. } => None,
+        };
+        sync.recent = RecentWatchState::Loading {
             uid,
             requested_at: Instant::now(),
             snapshot,
-            request: Some(task),
-        });
+            _task: task,
+        };
     });
 }
 
@@ -213,13 +272,13 @@ pub fn enqueue(scope: Scope, uid: NonZeroU64, report: WatchReport, cx: &mut App)
         if sync.scope() != scope || !sync.policy.allows_sync() || sync.mutating() {
             return;
         }
-        if let Some(shadow) = sync.fresh_shadow()
+        if let Some(shadow) = sync.shadow.fresh()
             && !shadow.allows(uid)
         {
             return;
         }
         sync.sequence = sync.sequence.wrapping_add(1);
-        sync.retry.take();
+        sync.cancel_retry();
         sync.pending.push(Queued {
             uid,
             report,
@@ -233,13 +292,8 @@ pub fn enqueue(scope: Scope, uid: NonZeroU64, report: WatchReport, cx: &mut App)
 pub fn refresh(force: bool, cx: &mut App) {
     global(cx).clone().update(cx, |sync, cx| {
         sync.policy_changed(cx);
-        if (force || sync.fresh_shadow().is_none())
-            && !sync
-                .active
-                .as_ref()
-                .is_some_and(|active| active.phase == Phase::Shadow(sync.scope()))
-        {
-            sync.refresh_shadow = true;
+        if (force || sync.shadow.fresh().is_none()) && !sync.running_shadow(sync.scope()) {
+            sync.shadow.request_refresh();
             sync.advance(cx);
         }
     });
@@ -260,11 +314,10 @@ pub fn history_revision(uid: NonZeroU64, cx: &App) -> u64 {
 
 pub fn history_paused(uid: NonZeroU64, cx: &App) -> Option<Result<bool, &RequestError>> {
     let sync = global(cx).read(cx);
-    let result = &sync.shadow_for_account(cx)?.result;
-    match result {
-        Ok(Some(shadow)) if shadow.uid == uid => Some(Ok(shadow.paused)),
-        Ok(_) => None,
-        Err(error) => Some(Err(error)),
+    match &sync.shadow_for_account(cx)?.value {
+        ShadowValue::Active { uid: owner, paused } if *owner == uid => Some(Ok(*paused)),
+        ShadowValue::Active { .. } | ShadowValue::SignedOut => None,
+        ShadowValue::SignInRequired(error) | ShadowValue::Failed(error) => Some(Err(error)),
     }
 }
 
@@ -288,13 +341,14 @@ pub fn status(cx: &App) -> Status<'_> {
         return Status::Off;
     }
     let sync = global(cx).read(cx);
-    match sync.shadow_for_account(cx).map(|cached| &cached.result) {
+    match sync.shadow_for_account(cx).map(|cached| &cached.value) {
         None => Status::Checking,
-        Some(Ok(None)) => Status::SignIn,
-        Some(Ok(Some(Shadow { paused: true, .. }))) => Status::Paused,
-        Some(Ok(Some(_))) => sync.report_error.as_ref().map_or(Status::On, Status::ReportFailed),
-        Some(Err(error)) if error.needs_sign_in() => Status::SignIn,
-        Some(Err(error)) => Status::ShadowFailed(error),
+        Some(ShadowValue::SignedOut | ShadowValue::SignInRequired(_)) => Status::SignIn,
+        Some(ShadowValue::Active { paused: true, .. }) => Status::Paused,
+        Some(ShadowValue::Active { paused: false, .. }) => {
+            sync.report_error.as_ref().map_or(Status::On, Status::ReportFailed)
+        }
+        Some(ShadowValue::Failed(error)) => Status::ShadowFailed(error),
     }
 }
 
@@ -310,7 +364,7 @@ pub fn mutate_history(
             return Err(RequestError::Unavailable("正在处理另一项观看记录操作。".into()));
         }
         let (reply, response) = async_channel::bounded(1);
-        sync.retry.take();
+        sync.cancel_retry();
         sync.pending.0.retain(|entry| entry.uid != uid);
         sync.mutation = Some(Mutation {
             uid,
@@ -352,19 +406,101 @@ impl Pending {
     }
 }
 
-struct Shadow {
-    uid: NonZeroU64,
-    paused: bool,
+enum ShadowValue {
+    SignedOut,
+    Active { uid: NonZeroU64, paused: bool },
+    SignInRequired(RequestError),
+    Failed(RequestError),
+}
+
+impl ShadowValue {
+    fn from_result(result: Result<Option<(NonZeroU64, bool)>, RequestError>) -> Self {
+        match result {
+            Ok(None) => Self::SignedOut,
+            Ok(Some((uid, paused))) => Self::Active { uid, paused },
+            Err(error) if error.needs_sign_in() => Self::SignInRequired(error),
+            Err(error) => Self::Failed(error),
+        }
+    }
+
+    fn allows(&self, uid: NonZeroU64) -> bool {
+        match self {
+            Self::Active { uid: owner, paused } => *owner == uid && !*paused,
+            Self::SignedOut | Self::SignInRequired(_) | Self::Failed(_) => false,
+        }
+    }
 }
 
 struct CachedShadow {
     checked_at: Instant,
-    result: Result<Option<Shadow>, RequestError>,
+    value: ShadowValue,
 }
 
 impl CachedShadow {
     fn allows(&self, uid: NonZeroU64) -> bool {
-        matches!(&self.result, Ok(Some(shadow)) if shadow.uid == uid && !shadow.paused)
+        self.value.allows(uid)
+    }
+
+    fn is_fresh(&self) -> bool {
+        self.checked_at.elapsed() < SHADOW_TTL
+    }
+}
+
+enum ShadowState {
+    Unknown,
+    CheckQueued,
+    Cached(CachedShadow),
+    RefreshQueued(CachedShadow),
+}
+
+impl ShadowState {
+    fn cached(&self) -> Option<&CachedShadow> {
+        match self {
+            Self::Unknown | Self::CheckQueued => None,
+            Self::Cached(cached) | Self::RefreshQueued(cached) => Some(cached),
+        }
+    }
+
+    fn fresh(&self) -> Option<&CachedShadow> {
+        match self {
+            Self::Cached(cached) if cached.is_fresh() => Some(cached),
+            Self::Unknown | Self::CheckQueued | Self::Cached(_) | Self::RefreshQueued(_) => None,
+        }
+    }
+
+    fn request_refresh(&mut self) {
+        *self = match std::mem::replace(self, Self::Unknown) {
+            Self::Unknown | Self::CheckQueued => Self::CheckQueued,
+            Self::Cached(cached) | Self::RefreshQueued(cached) => Self::RefreshQueued(cached),
+        };
+    }
+
+    fn clear(&mut self, queue_check: bool) {
+        *self = if queue_check { Self::CheckQueued } else { Self::Unknown };
+    }
+
+    fn take_check_needed(&mut self, has_pending: bool) -> bool {
+        match std::mem::replace(self, Self::Unknown) {
+            Self::CheckQueued => true,
+            Self::RefreshQueued(cached) => {
+                *self = Self::Cached(cached);
+                true
+            }
+            Self::Unknown => has_pending,
+            Self::Cached(cached) => {
+                let stale = has_pending && !cached.is_fresh();
+                *self = Self::Cached(cached);
+                stale
+            }
+        }
+    }
+
+    fn record(&mut self, value: ShadowValue) -> &CachedShadow {
+        *self = Self::Cached(CachedShadow { checked_at: Instant::now(), value });
+        match self {
+            Self::Cached(cached) => cached,
+            Self::Unknown | Self::CheckQueued | Self::RefreshQueued(_) => unreachable!(),
+        }
     }
 }
 
@@ -383,9 +519,10 @@ enum Phase {
     Mutation,
 }
 
-struct Active {
-    phase: Phase,
-    _task: Task<()>,
+enum Runner {
+    Idle,
+    Running { phase: Phase, _task: Task<()> },
+    RetryWait { _task: Task<()> },
 }
 
 enum Work {
@@ -396,7 +533,7 @@ enum Work {
 
 enum Finished {
     Canceled,
-    Shadow(Scope, Result<Option<Shadow>, RequestError>),
+    Shadow(Scope, ShadowValue),
     Report(Scope, Queued, ReportResult),
     Mutation {
         uid: NonZeroU64,
@@ -455,10 +592,10 @@ impl Work {
             Self::Shadow(_) if !permit.load(Ordering::Acquire) => Finished::Canceled,
             Self::Shadow(scope) => Finished::Shadow(
                 scope,
-                api.watch_sync_uid().and_then(|uid| {
-                    uid.map(|uid| api.watch_shadow(uid).map(|paused| Shadow { uid, paused }))
+                ShadowValue::from_result(api.watch_sync_uid().and_then(|uid| {
+                    uid.map(|uid| api.watch_shadow(uid).map(|paused| (uid, paused)))
                         .transpose()
-                }),
+                })),
             ),
             Self::Report(scope, queued) => {
                 let result = queued.post(&api, permit);
@@ -486,12 +623,10 @@ pub struct WatchSync {
     version: u64,
     permit: Arc<AtomicBool>,
     pending: Pending,
-    shadow: Option<CachedShadow>,
-    recent: Option<RecentWatchHistory>,
-    refresh_shadow: bool,
+    shadow: ShadowState,
+    recent: RecentWatchState,
     report_error: Option<RequestError>,
-    active: Option<Active>,
-    retry: Option<Task<()>>,
+    runner: Runner,
     sequence: u64,
     mutation: Option<Mutation>,
     data_revision: u64,
@@ -506,14 +641,21 @@ impl WatchSync {
 
     fn shadow_for_account(&self, cx: &App) -> Option<&CachedShadow> {
         (self.policy.account_revision == AccountChanges::revision(cx, Purpose::History))
-            .then_some(self.shadow.as_ref())
+            .then(|| self.shadow.cached())
             .flatten()
     }
 
-    fn fresh_shadow(&self) -> Option<&CachedShadow> {
-        self.shadow
-            .as_ref()
-            .filter(|shadow| shadow.checked_at.elapsed() < SHADOW_TTL)
+    fn running_shadow(&self, scope: Scope) -> bool {
+        match &self.runner {
+            Runner::Running { phase, .. } => *phase == Phase::Shadow(scope),
+            Runner::Idle | Runner::RetryWait { .. } => false,
+        }
+    }
+
+    fn cancel_retry(&mut self) {
+        if matches!(self.runner, Runner::RetryWait { .. }) {
+            self.runner = Runner::Idle;
+        }
     }
 
     fn policy_changed(&mut self, cx: &mut Context<Self>) {
@@ -531,26 +673,29 @@ impl WatchSync {
         if self.policy.account_revision != next.account_revision
             || (!self.policy.allows_sync() && next.allows_sync())
         {
-            self.shadow = None;
+            self.shadow.clear(next.allows_sync());
+        } else if next.allows_sync() {
+            self.shadow.request_refresh();
         }
         self.policy = next;
         self.version = self.version.wrapping_add(1);
-        self.recent = None;
+        self.recent = RecentWatchState::Idle;
         self.permit.store(false, Ordering::Release);
         self.permit = Arc::new(AtomicBool::new(true));
         self.pending.0.clear();
-        self.retry.take();
+        self.cancel_retry();
         self.report_error = None;
-        self.refresh_shadow = next.allows_sync();
         true
     }
 
     fn mutating(&self) -> bool {
         self.mutation.is_some()
-            || self
-                .active
-                .as_ref()
-                .is_some_and(|active| active.phase == Phase::Mutation)
+            || match &self.runner {
+                Runner::Running { phase: Phase::Mutation, .. } => true,
+                Runner::Idle
+                | Runner::Running { phase: Phase::Shadow(_) | Phase::Report, .. }
+                | Runner::RetryWait { .. } => false,
+            }
     }
 
     fn next(&mut self) -> Option<Work> {
@@ -563,14 +708,14 @@ impl WatchSync {
                 .try_send(Err(RequestError::SignIn("观看记录账号已切换。".into())));
         }
         let has_pending = self.policy.allows_sync() && !self.pending.0.is_empty();
-        if std::mem::take(&mut self.refresh_shadow) || (has_pending && self.fresh_shadow().is_none()) {
+        if self.shadow.take_check_needed(has_pending) {
             return Some(Work::Shadow(self.scope()));
         }
         if !has_pending {
             return None;
         }
         while let Some(queued) = self.pending.0.pop_front() {
-            if self.shadow.as_ref().is_some_and(|shadow| shadow.allows(queued.uid)) {
+            if self.shadow.cached().is_some_and(|shadow| shadow.allows(queued.uid)) {
                 return Some(Work::Report(self.scope(), queued));
             }
         }
@@ -578,8 +723,9 @@ impl WatchSync {
     }
 
     fn advance(&mut self, cx: &mut Context<Self>) {
-        if self.active.is_some() {
-            return;
+        match &self.runner {
+            Runner::Idle => {}
+            Runner::Running { .. } | Runner::RetryWait { .. } => return,
         }
         let Some(work) = self.next() else {
             return;
@@ -592,17 +738,19 @@ impl WatchSync {
             let finished = request.await;
             let _ = sync.update(cx, |sync, cx| sync.finish(finished, cx));
         });
-        self.active = Some(Active { phase, _task: task });
+        self.runner = Runner::Running { phase, _task: task };
     }
 
     fn finish(&mut self, finished: Finished, cx: &mut Context<Self>) {
-        self.active = None;
+        self.runner = Runner::Idle;
         self.update_policy(cx);
         match finished {
-            Finished::Shadow(scope, result) if self.scope() == scope => {
-                let cached = CachedShadow { checked_at: Instant::now(), result };
-                self.pending.0.retain(|queued| cached.allows(queued.uid));
-                self.shadow = Some(cached);
+            Finished::Canceled => {}
+            Finished::Shadow(scope, value) => {
+                if self.scope() == scope {
+                    let cached = self.shadow.record(value);
+                    self.pending.0.retain(|queued| cached.allows(queued.uid));
+                }
             }
             Finished::Report(scope, queued, result) => {
                 if matches!(result, ReportResult::Posted(_)) {
@@ -621,19 +769,17 @@ impl WatchSync {
             } => {
                 if account_revision == self.policy.account_revision {
                     if refresh_shadow {
-                        self.shadow = None;
-                        self.refresh_shadow = true;
+                        self.shadow.clear(true);
                     }
                     if result.is_ok() {
                         self.bump_data_revision(uid);
-                        if self.recent.as_ref().is_some_and(|recent| recent.uid == uid) {
-                            self.recent = None;
+                        if self.recent.matches_uid(uid) {
+                            self.recent = RecentWatchState::Idle;
                         }
                     }
                 }
                 let _ = reply.try_send(result);
             }
-            _ => {}
         }
         self.advance(cx);
         cx.notify();
@@ -660,7 +806,7 @@ impl WatchSync {
             }
             ReportResult::Failed(error) if error.needs_sign_in() => {
                 self.pending.0.clear();
-                self.shadow = Some(CachedShadow { checked_at: Instant::now(), result: Err(error) });
+                self.shadow.record(ShadowValue::SignInRequired(error));
                 self.report_error = None;
             }
             ReportResult::Failed(error @ (RequestError::Network(_) | RequestError::Retryable(_))) => {
@@ -678,17 +824,20 @@ impl WatchSync {
 
     fn retry_report(&mut self, scope: Scope, mut queued: Queued, cx: &mut Context<Self>) {
         queued.retried = true;
-        self.retry = Some(cx.spawn(async move |sync, cx| {
+        let task = cx.spawn(async move |sync, cx| {
             cx.background_executor().timer(REPORT_RETRY_DELAY).await;
             let _ = sync.update(cx, |sync, cx| {
-                sync.retry.take();
+                if matches!(sync.runner, Runner::RetryWait { .. }) {
+                    sync.runner = Runner::Idle;
+                }
                 sync.update_policy(cx);
                 if sync.scope() == scope && queued.sequence == sync.sequence && !sync.mutating() {
                     sync.pending.push(queued);
                 }
                 sync.advance(cx);
             });
-        }));
+        });
+        self.runner = Runner::RetryWait { _task: task };
     }
 
     fn bump_data_revision(&mut self, uid: NonZeroU64) {
@@ -785,5 +934,31 @@ mod tests {
         assert_eq!(pending.0.len(), MAX_PENDING);
         assert_eq!(pending.0[0].report.aid, id(2));
         assert_eq!(pending.0[MAX_PENDING - 1].report.aid, id(MAX_PENDING as u64 + 1));
+    }
+
+    #[test]
+    fn shadow_state_preserves_cached_value_across_queued_refresh() {
+        let mut shadow = ShadowState::Unknown;
+        assert!(!shadow.take_check_needed(false));
+        assert!(shadow.take_check_needed(true));
+
+        shadow.request_refresh();
+        assert!(shadow.cached().is_none());
+        assert!(shadow.take_check_needed(false));
+        assert!(!shadow.take_check_needed(false));
+
+        let uid = id(42);
+        shadow.record(ShadowValue::Active { uid, paused: false });
+        assert!(shadow.fresh().is_some_and(|cached| cached.allows(uid)));
+
+        shadow.request_refresh();
+        assert!(shadow.cached().is_some_and(|cached| cached.allows(uid)));
+        assert!(shadow.fresh().is_none());
+        assert!(shadow.take_check_needed(false));
+        assert!(shadow.fresh().is_some_and(|cached| cached.allows(uid)));
+
+        shadow.clear(true);
+        assert!(shadow.cached().is_none());
+        assert!(shadow.take_check_needed(false));
     }
 }

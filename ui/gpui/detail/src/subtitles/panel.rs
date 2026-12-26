@@ -15,7 +15,7 @@ use media_core::playback::SubtitlePolicy;
 use ui_kit::ui::{self, Palette, player};
 
 use crate::chrome::ControlPanel;
-use super::{DetailView, Playback, Selection, Subtitles, Track, TrackSource};
+use super::{CatalogState, DetailView, Selection, Subtitles, Track, TrackSource};
 
 const MENU_WIDTH: f32 = 252.;
 
@@ -35,9 +35,9 @@ impl Track {
 }
 
 impl Subtitles {
-    fn menu_tracks(&self) -> Vec<(usize, &Track)> {
-        let mut tracks: Vec<_> = self.tracks.iter().enumerate().collect();
-        tracks.sort_by_cached_key(|(_, track)| (track.automatic(), language_order(track.display().0)));
+    fn menu_tracks(&self) -> Vec<&Track> {
+        let mut tracks: Vec<_> = self.tracks.iter().collect();
+        tracks.sort_by_cached_key(|track| (track.automatic(), language_order(track.display().0)));
         tracks
     }
 }
@@ -83,10 +83,10 @@ impl DetailView {
 
     fn subtitle_options(&self, window: &Window, cx: &Context<Self>) -> Div {
         let palette = self.palette.player();
-        let status = match &self.playback {
-            Playback::Active { status, .. } => self.subtitles.status(status),
-            _ => None,
-        };
+        let status = self
+            .playback
+            .active()
+            .and_then(|active| self.subtitles.status(&active.status));
         let message = self
             .subtitles
             .notice
@@ -96,10 +96,13 @@ impl DetailView {
                     .and_then(|status| status.subtitle_error.as_ref())
                     .map(|error| format!("字幕加载失败。{error}"))
             })
-            .or_else(|| self.subtitles.catalog_error.is_some().then(|| "在线字幕不可用".into()))
             .or_else(|| {
-                (self.subtitles.catalog.is_some()
-                    || self.subtitles.pending.is_some()
+                matches!(self.subtitles.catalog, CatalogState::Failed(_))
+                    .then(|| "在线字幕不可用".into())
+            })
+            .or_else(|| {
+                (matches!(self.subtitles.catalog, CatalogState::Loading { .. })
+                    || self.subtitles.has_loading_track()
                     || self.subtitles.dialog.is_some())
                 .then(|| "正在处理字幕…".into())
             })
@@ -184,27 +187,28 @@ impl DetailView {
             .flex_col()
             .gap_1();
         let mut previous = None;
-        for (index, track) in self.subtitles.menu_tracks() {
+        for track in self.subtitles.menu_tracks() {
+            let id = track.id;
             let ai = track.automatic();
             if previous == Some(false) && ai {
                 languages = languages.child(div().flex_none().h(px(1.)).bg(palette.panel_border()));
             }
             previous = Some(ai);
-            let selected = selection == Selection::Track(index);
+            let selected = selection == Selection::Track(id);
             let title = div()
                 .flex()
                 .items_center()
                 .gap_1()
                 .child(track.caption(palette).flex_1().justify_between())
-                .when(!selected && target == Some(index), |row| {
+                .when(!selected && target == Some(id), |row| {
                     row.child(ui::caption(palette).text_xs().child("使用中"))
                 });
             languages = languages.child(
-                player::menu_choice(("subtitle-track", index), selected, palette, title)
+                player::menu_choice(("subtitle-track", id.0 as usize), selected, palette, title)
                     .accessibility_label(track.title())
                     .when(matches!(track.source, TrackSource::Local), |row| row.tooltip(track.title()))
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        view.select_subtitle(Selection::Track(index), cx)
+                        view.select_subtitle(Selection::Track(id), cx)
                     })),
             );
         }
@@ -222,13 +226,13 @@ impl DetailView {
             .subtitles
             .menu_tracks()
             .into_iter()
-            .filter(|(_, track)| matches!(track.source, TrackSource::Online(_)))
-            .map(|(index, track)| (index, track.title()))
+            .filter(|track| matches!(track.source, TrackSource::Online(_)))
+            .map(|track| (track.id, track.title()))
             .collect();
         let &(first, _) = tracks.first()?;
         let video = self.subtitles.video.clone();
         let owner = cx.weak_entity();
-        let formats = move |menu: PopupMenu, index| {
+        let formats = move |menu: PopupMenu, id| {
             [
                 ("WebVTT (.vtt)", SubtitleFormat::WebVtt),
                 ("SubRip (.srt)", SubtitleFormat::Srt),
@@ -241,7 +245,7 @@ impl DetailView {
                 menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
                     let _ = owner.update(cx, |view, cx| {
                         if view.subtitles.video == video {
-                            view.export_subtitle(index, format, window, cx);
+                            view.export_subtitle(id, format, window, cx);
                         }
                     });
                 }))
@@ -257,11 +261,11 @@ impl DetailView {
                     if tracks.len() == 1 {
                         return formats(menu, first);
                     }
-                    for (index, label) in &tracks {
-                        let index = *index;
+                    for (id, label) in &tracks {
+                        let id = *id;
                         let formats = formats.clone();
                         menu = menu
-                            .submenu(label.clone(), window, cx, move |menu, _, _| formats(menu, index));
+                            .submenu(label.clone(), window, cx, move |menu, _, _| formats(menu, id));
                     }
                     menu.max_h(px(280.)).scrollable(true)
                 }),
@@ -290,14 +294,13 @@ mod tests {
                 vtt: String::new(),
             }),
         );
-        let labels: Vec<_> = subtitles.tracks.iter().map(|track| track.label.clone()).collect();
         let items = subtitles.menu_tracks();
         assert_eq!(
-            items.iter().map(|(_, track)| track.title()).collect::<Vec<_>>(),
+            items.iter().map(|track| track.title()).collect::<Vec<_>>(),
             ["中文（简体）", "英语（美国）", "中文 · AI 翻译", "英语 · AI 生成"]
         );
-        for (index, track) in items {
-            assert_eq!(track.label, labels[index]);
+        for track in items {
+            assert_eq!(subtitles.track(track.id).map(|t| t.label.as_str()), Some(track.label.as_str()));
         }
     }
 }

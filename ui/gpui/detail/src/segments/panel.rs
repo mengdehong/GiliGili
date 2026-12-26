@@ -16,7 +16,7 @@ use gpui_kit::{
     px, rems, rgb,
 };
 
-use super::{Clip, DetailView, Playback};
+use super::{Clip, DetailView};
 use crate::chrome::ControlPanel;
 use ui_core::format::format_time;
 use ui_kit::ui;
@@ -124,9 +124,7 @@ impl DetailView {
     }
 
     pub(crate) fn segment_panel(&self, cx: &Context<Self>) -> Option<Div> {
-        let Playback::Active { status, .. } = &self.playback else {
-            return None;
-        };
+        let status = &self.playback.active()?.status;
         if !self.segment_panel_open() || status.duration <= 0. {
             return None;
         }

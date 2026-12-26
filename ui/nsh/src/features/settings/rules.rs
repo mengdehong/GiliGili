@@ -33,7 +33,7 @@ enum Focus {
 
 #[derive(Clone, Copy)]
 pub(super) struct Rules {
-    pub(super) open: Signal<bool>,
+    overlay: Signal<Option<Overlay>>,
     shell: Shell,
     input: ElementRef,
     list: ElementRef,
@@ -54,12 +54,11 @@ pub(super) struct Rules {
 }
 
 impl Rules {
-    pub(super) fn new(shell: Shell) -> Self {
-        let open = signal(false);
+    pub(super) fn new(shell: Shell, overlay: Signal<Option<Overlay>>) -> Self {
         let query = signal(String::new());
         let filter = signal(None);
         let matched = computed(move || {
-            if !open.get() {
+            if overlay.get() != Some(Overlay::Rules) {
                 return Vec::new();
             }
             shell.preferences.with(|p| {
@@ -69,7 +68,7 @@ impl Rules {
             })
         });
         Self {
-            open,
+            overlay,
             shell,
             query,
             filter,
@@ -90,11 +89,15 @@ impl Rules {
         }
     }
 
+    fn is_open_untracked(self) -> bool {
+        self.overlay.get_untracked() == Some(Overlay::Rules)
+    }
+
     pub(super) fn show(self) {
         self.reset();
         self.clear_filter();
         self.focus.set(Focus::Input);
-        self.open.set(true);
+        self.overlay.set(Some(Overlay::Rules));
     }
 
     fn reset(self) {
@@ -149,7 +152,7 @@ impl Rules {
         if let Focus::Row(i) | Focus::Delete(i) = f {
             self.scroll.start(async move {
                 next_frame().await;
-                if self.open.get_untracked() {
+                if self.is_open_untracked() {
                     self.list
                         .scroll_to_index(i as u32, Percentage(0.5), px(0.), false);
                 }
@@ -185,12 +188,12 @@ impl Rules {
         } else {
             self.select(Focus::Input);
             self.reset();
-            self.open.set(false);
+            self.overlay.set(None);
         }
     }
 
     fn persist(self, index: Option<usize>, next: Option<Rule>) {
-        if self.busy.get_untracked() || !self.open.get_untracked() {
+        if self.busy.get_untracked() || !self.is_open_untracked() {
             return;
         }
         let source = self.shell.preferences.get_untracked().danmaku;

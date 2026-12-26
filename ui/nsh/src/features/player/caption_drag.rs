@@ -51,13 +51,15 @@ impl Player {
             && self.shell.policy().is_tablet()
             && self.shell.preferences.with(|p| p.drag_captions)
             && self.captions.active.get().is_some()
-            && !self.lock.active.get()
+            && !self.is_locked()
             && !self.shell.in_pip.get()
             && !self.audio_only()
     }
 
     pub(super) fn caption_rect(self, data: &Value) {
-        if self.id.get() != 0 && data["id"].as_i64() == Some(self.id.get()) {
+        if let Some(id) = self.session_id()
+            && data["id"].as_i64() == Some(id)
+        {
             self.caption_bounds
                 .replace(serde_json::from_value(data.clone()).ok());
         }
@@ -70,10 +72,7 @@ impl Player {
         height: f32,
     ) -> Option<Drag> {
         let bounds = self.caption_bounds.get()?;
-        if !untracked(|| self.drag_captions())
-            || self.selecting()
-            || self.error.get_untracked().is_some()
-        {
+        if !untracked(|| self.drag_captions()) || self.selecting() || self.has_error_untracked() {
             return None;
         }
         bounds.hit(point.x.0 / width, point.y.0 / height, height)

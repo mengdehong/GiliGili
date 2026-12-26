@@ -4,7 +4,7 @@ use ui_model::shortcuts::Shortcut;
 impl Browser {
     pub(super) fn listen_for_shortcuts(self) {
         on_host_event("giligili.shortcut", move |e| {
-            if self.detail.current.get_untracked().is_some()
+            if self.detail.is_open_untracked()
                 || self.gallery.visible()
                 || self.search.get_untracked()
                 || self.history.editing.get_untracked()

@@ -19,19 +19,57 @@ use objc2_media_player::*;
 
 use super::{Command, Playback, Snapshot, Source};
 
+enum NowPlayingState {
+    Inactive,
+    Active {
+        session: Session,
+        last_published: (Snapshot, Instant),
+    },
+}
+
+enum ArtworkState {
+    Empty,
+    Loading {
+        url: String,
+        task: Task<Option<Vec<u8>>>,
+    },
+    Ready {
+        url: String,
+        artwork: Retained<MPMediaItemArtwork>,
+    },
+    Failed {
+        url: String,
+    },
+}
+
+impl ArtworkState {
+    fn url(&self) -> Option<&str> {
+        match self {
+            Self::Empty => None,
+            Self::Loading { url, .. } | Self::Ready { url, .. } | Self::Failed { url } => Some(url),
+        }
+    }
+
+    fn artwork(&self) -> Option<&MPMediaItemArtwork> {
+        match self {
+            Self::Ready { artwork, .. } => Some(artwork),
+            Self::Empty | Self::Loading { .. } | Self::Failed { .. } => None,
+        }
+    }
+}
+
 pub(super) fn start(source: impl Source, changes: Receiver<()>, _: &Window, cx: &App) -> Task<()> {
     cx.spawn(async move |cx| {
-        let mut session = None;
-        let mut previous: Option<(Snapshot, Instant)> = None;
-        let mut artwork_url = None;
-        let mut artwork = None;
-        let mut load = None;
+        let mut now_playing = NowPlayingState::Inactive;
+        let mut artwork = ArtworkState::Empty;
         loop {
             let result = {
                 let loaded = async {
-                    match &mut load {
-                        Some(task) => task.await,
-                        None => pending::<Option<Vec<u8>>>().await,
+                    match &mut artwork {
+                        ArtworkState::Loading { task, .. } => task.await,
+                        ArtworkState::Empty
+                        | ArtworkState::Ready { .. }
+                        | ArtworkState::Failed { .. } => pending::<Option<Vec<u8>>>().await,
                     }
                 };
                 let changed = changes.recv();
@@ -42,38 +80,55 @@ pub(super) fn start(source: impl Source, changes: Receiver<()>, _: &Window, cx: 
                     Either::Right((bytes, _)) => Some(bytes),
                 }
             };
-            if result.is_some() {
-                load = None;
-            }
             let next = source.snapshot();
-            let next_url = next.as_ref().and_then(|state| state.metadata.cover_url.clone());
+            let next_url = next.as_ref().and_then(|state| state.metadata.cover_url.as_deref());
             let mut artwork_changed = false;
-            if next_url != artwork_url {
-                artwork = None;
-                artwork_url = next_url;
-                load = artwork_url.clone().map(|url| {
-                    let source = source.clone();
-                    cx.background_executor().spawn(async move { source.artwork(&url) })
-                });
-            } else if let Some(Some(bytes)) = result {
-                artwork = make_artwork(&bytes);
-                artwork_changed = artwork.is_some();
+            if next_url != artwork.url() {
+                artwork = match next_url {
+                    Some(url) => {
+                        let url = url.to_owned();
+                        let fetch_url = url.clone();
+                        let source = source.clone();
+                        let task = cx
+                            .background_executor()
+                            .spawn(async move { source.artwork(&fetch_url) });
+                        ArtworkState::Loading { url, task }
+                    }
+                    None => ArtworkState::Empty,
+                };
+            } else if let Some(bytes) = result
+                && let ArtworkState::Loading { url, .. } =
+                    std::mem::replace(&mut artwork, ArtworkState::Empty)
+            {
+                artwork = match bytes.as_deref().and_then(make_artwork) {
+                    Some(image) => {
+                        artwork_changed = true;
+                        ArtworkState::Ready { url, artwork: image }
+                    }
+                    None => ArtworkState::Failed { url },
+                };
             }
-            if let Some(next) = next {
-                let session = session.get_or_insert_with(|| Session::new(source.clone()));
-                let now = Instant::now();
-                if artwork_changed
-                    || previous
-                        .as_ref()
-                        .is_none_or(|(old, at)| changed(old, &next, now.duration_since(*at)))
-                {
-                    session.publish(&next, artwork.as_deref());
-                    previous = Some((next, now));
+            now_playing = match (now_playing, next) {
+                (NowPlayingState::Inactive, None) | (NowPlayingState::Active { .. }, None) => {
+                    NowPlayingState::Inactive
                 }
-            } else {
-                session = None;
-                previous = None;
-            }
+                (NowPlayingState::Inactive, Some(next)) => {
+                    let session = Session::new(source.clone());
+                    let now = Instant::now();
+                    session.publish(&next, artwork.artwork());
+                    NowPlayingState::Active { session, last_published: (next, now) }
+                }
+                (NowPlayingState::Active { session, mut last_published }, Some(next)) => {
+                    let now = Instant::now();
+                    if artwork_changed
+                        || changed(&last_published.0, &next, now.duration_since(last_published.1))
+                    {
+                        session.publish(&next, artwork.artwork());
+                        last_published = (next, now);
+                    }
+                    NowPlayingState::Active { session, last_published }
+                }
+            };
         }
     })
 }

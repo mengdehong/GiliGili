@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 use http::HeaderValue;
 
-use ui_core::snapshot::{LoadMode, Read};
+use ui_core::snapshot::LoadMode;
 use ui_core::{accounts::AccountChanges, watch_sync};
 use ui_core::navigation::Library;
 use ui_kit::ui::{Palette, page::MediaLayout};
@@ -180,12 +180,57 @@ impl Entries {
     }
 }
 
+#[derive(Default)]
+enum Revalidation {
+    #[default]
+    Fresh,
+    Refreshing {
+        _task: Task<()>,
+    },
+    Failed,
+}
+
+#[derive(Default)]
+enum ContentsState {
+    #[default]
+    Idle,
+    Loading {
+        _task: Task<()>,
+    },
+    Ready {
+        contents: Contents,
+        revalidation: Revalidation,
+    },
+    Failed(RequestError),
+}
+
+impl ContentsState {
+    fn from_result(result: Result<Contents, RequestError>) -> Self {
+        match result {
+            Ok(contents) => Self::Ready { contents, revalidation: Revalidation::Fresh },
+            Err(error) => Self::Failed(error),
+        }
+    }
+
+    fn is_revalidating(&self) -> bool {
+        matches!(self, Self::Ready { revalidation: Revalidation::Refreshing { .. }, .. })
+    }
+
+    fn preview_failed(&self) -> bool {
+        matches!(self, Self::Ready { revalidation: Revalidation::Failed, .. })
+    }
+
+    fn cancel_revalidation(&mut self) {
+        if let Self::Ready { revalidation, .. } = self {
+            *revalidation = Revalidation::Fresh;
+        }
+    }
+}
+
 pub struct LibraryView {
     preview: bool,
-    revalidation: Option<Task<()>>,
     last_checked: std::time::Instant,
     restore_offset: Option<f32>,
-    preview_failed: bool,
     list: LibraryList,
     search: Entity<InputState>,
     _search_events: Subscription,
@@ -198,7 +243,7 @@ pub struct LibraryView {
     account_revision: u64,
     history_watermark: u64,
     hovered: Option<usize>,
-    contents: Read<Contents>,
+    contents: ContentsState,
     actions: actions::Actions,
     selection: Option<BTreeSet<ListKey>>,
     layout: MediaLayout,
@@ -252,10 +297,8 @@ impl LibraryView {
         });
         Self {
             preview,
-            revalidation: None,
             last_checked: std::time::Instant::now(),
             restore_offset: None,
-            preview_failed: false,
             account_revision: AccountChanges::revision(cx, list.purpose()),
             history_watermark: 0,
             hovered: None,
@@ -268,7 +311,7 @@ impl LibraryView {
             history_category: history.map(|(_, category)| category),
             history_categories: Vec::new(),
             account: None,
-            contents: Read::Idle,
+            contents: ContentsState::Idle,
             actions: actions::Actions::default(),
             selection: None,
             layout,
@@ -284,11 +327,7 @@ impl LibraryView {
     }
 
     pub fn activate_preview(&mut self, entering: bool, cx: &mut Context<Self>) {
-        if entering
-            && self.can_refresh()
-            && self.revalidation.is_none()
-            && !matches!(self.contents, Read::Loading { .. })
-        {
+        if entering && self.can_refresh() && !self.refreshing() {
             let previous = self.account.as_ref().map(|account| account.uid);
             self.load_first_page(&[], previous, LoadMode::Open, true, cx);
         } else {
@@ -355,7 +394,7 @@ impl LibraryView {
             self.actions = actions::Actions::default();
             self.first_page(&[], cx);
         } else if !self.actions.working()
-            && self.revalidation.is_none()
+            && !self.contents.is_revalidating()
             && self.entries().is_some()
             && (self.local_history()
                 || self.last_checked.elapsed() >= app_core::snapshots::LIBRARY_FRESH
@@ -386,7 +425,7 @@ impl LibraryView {
     }
 
     pub fn refreshing(&self) -> bool {
-        matches!(self.contents, Read::Loading { .. }) || self.revalidation.is_some()
+        matches!(self.contents, ContentsState::Loading { .. }) || self.contents.is_revalidating()
     }
 
     pub fn can_refresh(&self) -> bool {
@@ -420,11 +459,10 @@ impl LibraryView {
         }
         let revision = AccountChanges::revision(cx, list.purpose());
         let keep = background && revision == self.account_revision && self.entries().is_some();
-        self.revalidation = None;
+        self.contents.cancel_revalidation();
         self.last_checked = std::time::Instant::now();
         if revision != self.account_revision {
             self.account = None;
-            self.preview_failed = false;
             self.selection = None;
         } else if !keep && let Some(selection) = &mut self.selection {
             selection.clear();
@@ -480,8 +518,7 @@ impl LibraryView {
                 if revision != AccountChanges::revision(cx, list.purpose()) {
                     return;
                 }
-                view.revalidation = None;
-                view.preview_failed = false;
+                view.contents.cancel_revalidation();
                 let current = result
                     .as_ref()
                     .ok()
@@ -503,7 +540,9 @@ impl LibraryView {
                                     | RequestError::Retryable(_)
                                     | RequestError::Cooldown { .. })
                             ) {
-                                view.preview_failed = true;
+                                if let ContentsState::Ready { revalidation, .. } = &mut view.contents {
+                                    *revalidation = Revalidation::Failed;
+                                }
                                 cx.notify();
                                 return;
                             }
@@ -521,20 +560,19 @@ impl LibraryView {
                                 return;
                             }
                         }
-                        page.map(|(mut page, stale)| {
+                        ContentsState::from_result(page.map(|(mut page, stale)| {
                             revalidate = stale;
                             if let Some(categories) = page.categories.take() {
                                 view.history_categories = categories;
                             }
                             let removed = if current == previous { removed } else { Vec::new() };
                             Contents::Entries(Entries::new(page, removed, view.preview.then_some(list)))
-                        })
-                        .into()
+                        }))
                     }
                     result => {
                         view.account = None;
                         view.actions = actions::Actions::default();
-                        result.map(|_| Contents::Guest).into()
+                        ContentsState::from_result(result.map(|_| Contents::Guest))
                     }
                 };
                 if let Some(offset) = view.restore_offset.take()
@@ -550,10 +588,10 @@ impl LibraryView {
                 }
             });
         });
-        if keep {
-            self.revalidation = Some(task);
+        if keep && let ContentsState::Ready { revalidation, .. } = &mut self.contents {
+            *revalidation = Revalidation::Refreshing { _task: task };
         } else {
-            self.contents = Read::Loading { _task: task };
+            self.contents = ContentsState::Loading { _task: task };
         }
         cx.notify();
     }
@@ -564,8 +602,11 @@ impl LibraryView {
 
     fn entries(&self) -> Option<&Entries> {
         match &self.contents {
-            Read::Ready(Contents::Entries(entries)) => Some(entries),
-            _ => None,
+            ContentsState::Ready { contents: Contents::Entries(entries), .. } => Some(entries),
+            ContentsState::Idle
+            | ContentsState::Loading { .. }
+            | ContentsState::Ready { contents: Contents::Guest, .. }
+            | ContentsState::Failed(_) => None,
         }
     }
 
@@ -573,11 +614,12 @@ impl LibraryView {
         let revision = self.account_revision;
         if revision != AccountChanges::revision(cx, self.list.purpose())
             || self.actions.working()
-            || self.revalidation.is_some()
+            || self.contents.is_revalidating()
         {
             return;
         }
-        let Read::Ready(Contents::Entries(entries)) = &mut self.contents else {
+        let ContentsState::Ready { contents: Contents::Entries(entries), .. } = &mut self.contents
+        else {
             return;
         };
         let Append::Ready(cursor) = &entries.next else {
@@ -613,7 +655,9 @@ impl LibraryView {
                 if revision != AccountChanges::revision(cx, list.purpose()) {
                     return;
                 }
-                let Read::Ready(Contents::Entries(entries)) = &mut view.contents else {
+                let ContentsState::Ready { contents: Contents::Entries(entries), .. } =
+                    &mut view.contents
+                else {
                     return;
                 };
                 match result {
@@ -631,7 +675,9 @@ impl LibraryView {
     }
 
     fn retry_append(&mut self, cx: &mut Context<Self>) {
-        if let Read::Ready(Contents::Entries(entries)) = &mut self.contents {
+        if let ContentsState::Ready { contents: Contents::Entries(entries), .. } =
+            &mut self.contents
+        {
             if let Append::Failed { cursor, .. } = &entries.next {
                 entries.next = Append::Ready(cursor.clone());
             }
@@ -723,7 +769,10 @@ mod tests {
                         kid: NonZeroU64::new(index as u64 + 1).unwrap(),
                     }));
                 }
-                view.contents = Read::Ready(Contents::Entries(Entries::new(page, vec![], Some(list))));
+                view.contents = ContentsState::Ready {
+                    contents: Contents::Entries(Entries::new(page, vec![], Some(list))),
+                    revalidation: Revalidation::Fresh,
+                };
                 view
             });
             Root::new(view, window, cx)
@@ -776,11 +825,14 @@ mod tests {
                     }));
                     item.target = Some(target.clone());
                     item.progress = progress;
-                    view.contents = Read::Ready(Contents::Entries(Entries::new(
-                        page,
-                        vec![],
-                        view.preview.then_some(list),
-                    )));
+                    view.contents = ContentsState::Ready {
+                        contents: Contents::Entries(Entries::new(
+                            page,
+                            vec![],
+                            view.preview.then_some(list),
+                        )),
+                        revalidation: Revalidation::Fresh,
+                    };
                     view
                 });
                 let events = opened.clone();
@@ -829,8 +881,10 @@ mod tests {
                             kid: NonZeroU64::MIN,
                         }));
                     }
-                    view.contents =
-                        Read::Ready(Contents::Entries(Entries::new(page, vec![], Some(list))));
+                    view.contents = ContentsState::Ready {
+                        contents: Contents::Entries(Entries::new(page, vec![], Some(list))),
+                        revalidation: Revalidation::Fresh,
+                    };
                     view
                 });
                 cx.subscribe(&view, |_, _, event, _| {

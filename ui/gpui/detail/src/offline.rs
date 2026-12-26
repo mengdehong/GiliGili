@@ -39,7 +39,7 @@ use ui_kit::ui::{
 };
 
 use super::{
-    DetailView, Playback, PlaybackKind, PlaybackMode, PlaybackStart, ReadyVideo, SidebarTab,
+    DetailView, PlaybackKind, PlaybackMode, PlaybackSession, PlaybackStart, ReadyVideo, SidebarTab,
     episodes::{EpisodeListLayout, EpisodeList, QueueRows},
     join_metadata, timestamp,
 };
@@ -49,7 +49,6 @@ pub(super) struct CachedPlayback {
     pub(super) completed: Vec<CachedEpisode>,
     pub(super) info: Metadata,
     pub(super) cover: Option<PathBuf>,
-    pub(super) waiting_for_queue: bool,
     _events: [Subscription; 2],
 }
 
@@ -105,9 +104,9 @@ impl DetailView {
     ) -> Self {
         let mut view = Self::build_offline(playlist, timer, window, cx);
         view.load_cached(cx);
-        view.play_on_load = true;
+        view.playback = PlaybackSession::PendingAutoplay;
         cx.defer_in(window, |view, window, cx| {
-            if std::mem::take(&mut view.play_on_load) {
+            if view.playback.take_pending_autoplay() {
                 view.play(window, cx);
             }
         });
@@ -156,16 +155,20 @@ impl DetailView {
         });
         let completed = completed_episodes(&playlist, queue.read(cx).entries().unwrap_or_default());
         let observed = cx.observe_in(&queue, window, |view, queue, window, cx| {
-            if let Some(playback) = view.mode.cached_mut() {
+            let ready = {
                 let queue = queue.read(cx);
-                playback.completed =
-                    completed_episodes(&playback.playlist, queue.entries().unwrap_or_default());
-                if playback.waiting_for_queue && !queue.opening() {
-                    playback.waiting_for_queue = false;
-                    view.activate(window, cx);
+                if let Some(playback) = view.mode.cached_mut() {
+                    playback.completed =
+                        completed_episodes(&playback.playlist, queue.entries().unwrap_or_default());
+                    !queue.opening()
+                } else {
+                    return;
                 }
-                cx.notify();
+            };
+            if ready && view.playback.take_waiting_for_queue() {
+                view.activate(window, cx);
             }
+            cx.notify();
         });
         let mut view = Self::build(
             PlaybackMode::Offline {
@@ -175,7 +178,6 @@ impl DetailView {
                     completed,
                     info: Metadata::default(),
                     cover: None,
-                    waiting_for_queue: false,
                     _events: [refreshed, observed],
                 },
                 info: LocalInfo::new(cx),
@@ -289,8 +291,7 @@ impl DetailView {
         if index == cached.playlist.current_index() {
             return;
         }
-        self.history_pending = false;
-        self.return_playback = None;
+        self.playback.clear_deferred_start();
         self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
         self.stop_for_episode_switch(false, window, cx);
         if let Some(cached) = self.mode.cached_mut() {
@@ -727,10 +728,7 @@ impl DetailView {
     }
 
     fn local_status(&self) -> Option<&Status> {
-        match &self.playback {
-            Playback::Active { status, .. } => Some(status),
-            _ => None,
-        }
+        self.playback.active().map(|active| active.status.as_ref())
     }
 
     fn local_badge(&self, label: &'static str) -> Div {

@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use app_core::danmaku::mask::{Segment, Track};
 use gpui_kit::{Context, Task};
 
-use super::{Account, DetailView};
+use super::{Account, DanmakuSource, DetailView};
 
 #[derive(Default)]
 pub(super) enum Mask {
@@ -36,7 +36,7 @@ impl Mask {
         };
         let mut segments = timeline.segments.values().filter_map(|segment| match segment {
             SegmentLoad::Ready(segment) => Some(segment.clone()),
-            _ => None,
+            SegmentLoad::Loading { .. } | SegmentLoad::Failed => None,
         });
         std::array::from_fn(|_| segments.next())
     }
@@ -47,13 +47,13 @@ impl DetailView {
         if !self.danmaku.avoid_subjects() {
             return;
         }
-        let state = &mut self.danmaku;
-        match &mut state.mask {
+        let DanmakuSource::Online(online) = &mut self.danmaku.source else {
+            return;
+        };
+        match &mut online.mask {
             Mask::Idle => {
-                let Some(video) = state.video.clone() else {
-                    return;
-                };
-                let cookie = state.account.as_ref().ok().and_then(Account::cookie);
+                let video = online.video.clone();
+                let cookie = online.account.as_ref().ok().and_then(Account::cookie);
                 let api = self.api.clone();
                 let task = cx.spawn(async move |view, cx| {
                     let result = cx
@@ -63,19 +63,21 @@ impl DetailView {
                         })
                         .await;
                     let _ = view.update(cx, |view, cx| {
-                        view.danmaku.mask = match result {
-                            Ok(Some(track)) => Mask::Ready(Timeline {
-                                track: Arc::new(track),
-                                segments: BTreeMap::new(),
-                            }),
-                            Ok(None) => Mask::Missing,
-                            Err(_) => Mask::Failed,
-                        };
-                        view.update_danmaku(cx);
-                        cx.notify();
+                        if let DanmakuSource::Online(online) = &mut view.danmaku.source {
+                            online.mask = match result {
+                                Ok(Some(track)) => Mask::Ready(Timeline {
+                                    track: Arc::new(track),
+                                    segments: BTreeMap::new(),
+                                }),
+                                Ok(None) => Mask::Missing,
+                                Err(_) => Mask::Failed,
+                            };
+                            view.update_danmaku(cx);
+                            cx.notify();
+                        }
                     });
                 });
-                state.mask = Mask::Loading { _task: task };
+                online.mask = Mask::Loading { _task: task };
             }
             Mask::Ready(timeline) => {
                 let indexes = timeline.track.segments_near(position);
@@ -90,7 +92,8 @@ impl DetailView {
                                     .spawn(async move { track.segment(index) })
                                     .await;
                                 let _ = view.update(cx, |view, cx| {
-                                    if let Mask::Ready(timeline) = &mut view.danmaku.mask
+                                    if let DanmakuSource::Online(online) = &mut view.danmaku.source
+                                        && let Mask::Ready(timeline) = &mut online.mask
                                         && let Some(load) = timeline.segments.get_mut(&index)
                                     {
                                         *load = segment.map_or(SegmentLoad::Failed, |segment| {

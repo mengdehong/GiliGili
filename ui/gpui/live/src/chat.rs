@@ -101,8 +101,7 @@ struct RoomSession {
     pane: Option<Pane>,
     selected: Option<Selection>,
     reply: Option<(DanmakuSender, ReplyTo)>,
-    clients: Option<Clients>,
-    accounts: Option<Task<()>>,
+    auth: SessionAuth,
     history_update: Option<Task<()>>,
     send: Option<Task<()>>,
     send_confirmation: Option<Task<()>>,
@@ -123,13 +122,109 @@ struct RoomSession {
 }
 
 #[derive(Default)]
+enum SessionAuth {
+    #[default]
+    Unbound,
+    LoadingAccounts {
+        _task: Task<()>,
+    },
+    Ready(Clients),
+}
+
+#[derive(Default)]
 struct Likes {
-    pending: u32,
-    sending: u32,
-    confirmed: Option<(u32, Task<()>)>,
-    confirmation_id: usize,
-    debounce: Option<Task<()>>,
-    request: Option<Task<()>>,
+    delivery: LikeDelivery,
+    confirmed: Option<TimedBadge<u32>>,
+}
+
+#[derive(Default)]
+enum LikeDelivery {
+    #[default]
+    Idle,
+    Debouncing {
+        pending: u32,
+        _timer: Task<()>,
+    },
+    Sending {
+        sending: u32,
+        queued_pending: u32,
+        _task: Task<()>,
+    },
+}
+
+struct TimedBadge<T> {
+    value: T,
+    generation: usize,
+    _expiry: Task<()>,
+}
+
+impl Likes {
+    fn pending_count(&self) -> u32 {
+        match &self.delivery {
+            LikeDelivery::Idle => 0,
+            LikeDelivery::Debouncing { pending, .. } => *pending,
+            LikeDelivery::Sending { sending, queued_pending, .. } => {
+                sending.saturating_add(*queued_pending)
+            }
+        }
+    }
+
+    fn record_click(&mut self, start_timer: impl FnOnce() -> Task<()>) {
+        self.delivery = match std::mem::take(&mut self.delivery) {
+            LikeDelivery::Idle => LikeDelivery::Debouncing { pending: 1, _timer: start_timer() },
+            LikeDelivery::Debouncing { pending, .. } => LikeDelivery::Debouncing {
+                pending: pending.saturating_add(1),
+                _timer: start_timer(),
+            },
+            LikeDelivery::Sending { sending, queued_pending, _task } => LikeDelivery::Sending {
+                sending,
+                queued_pending: queued_pending.saturating_add(1),
+                _task,
+            },
+        };
+    }
+
+    fn begin_send(&mut self, start_request: impl FnOnce(u32) -> Task<()>) -> Option<u32> {
+        match std::mem::take(&mut self.delivery) {
+            LikeDelivery::Debouncing { pending, .. } if pending > 0 => {
+                self.delivery = LikeDelivery::Sending {
+                    sending: pending,
+                    queued_pending: 0,
+                    _task: start_request(pending),
+                };
+                Some(pending)
+            }
+            delivery => {
+                self.delivery = delivery;
+                None
+            }
+        }
+    }
+
+    fn finish_send(
+        &mut self,
+        confirmed_expiry: Option<Task<()>>,
+        next_timer: impl FnOnce() -> Task<()>,
+    ) {
+        match std::mem::take(&mut self.delivery) {
+            LikeDelivery::Sending { sending, queued_pending, .. } => {
+                if let Some(expiry) = confirmed_expiry {
+                    let generation = self
+                        .confirmed
+                        .as_ref()
+                        .map_or(0, |previous| previous.generation.wrapping_add(1));
+                    self.confirmed = Some(TimedBadge { value: sending, generation, _expiry: expiry });
+                }
+                if queued_pending > 0 {
+                    self.delivery = LikeDelivery::Debouncing {
+                        pending: queued_pending,
+                        _timer: next_timer(),
+                    };
+                }
+            }
+            delivery => self.delivery = delivery,
+        }
+    }
 }
 
 struct Clients {
@@ -210,8 +305,10 @@ impl RoomSession {
         let Some(room) = self.room else {
             return Err("直播间尚未就绪".into());
         };
-        let Some(clients) = &self.clients else {
-            return Err("正在读取直播账号…".into());
+        let clients = match &self.auth {
+            SessionAuth::Unbound => return Err("直播间尚未就绪".into()),
+            SessionAuth::LoadingAccounts { .. } => return Err("正在读取直播账号…".into()),
+            SessionAuth::Ready(clients) => clients,
         };
         match &clients.main {
             Ok(client) if !authenticated || client.uid().is_some() => Ok((client, room)),
@@ -293,37 +390,40 @@ impl LiveView {
         self.chat.reset(Some(window), cx);
         self.chat.session.room = Some(room);
         let api = ui_core::services::application(cx);
-        self.chat.session.accounts = Some(Self::chat_request(
-            window,
-            cx,
-            move || {
-                Ok(Clients {
-                    main: api.live_client(Purpose::Main),
-                    history: api.live_client(Purpose::History),
-                })
-            },
-            |view, clients, window, cx| {
-                view.chat.session.accounts.take();
-                view.chat.session.clients = clients.ok();
-                if view
-                    .chat
-                    .session
-                    .clients
-                    .as_ref()
-                    .and_then(|accounts| accounts.main.as_ref().ok())
-                    .and_then(|client| client.uid())
-                    .is_some()
-                {
-                    view.load_shields(window, cx);
-                    view.load_medal_list(None, window, cx);
-                    view.maybe_auto_wear(window, cx);
-                }
-                if let Some(pane) = view.chat.session.pane {
-                    view.load_pane(pane, window, cx);
-                }
-                view.sync_trace(window, cx);
-            },
-        ));
+        self.chat.session.auth = SessionAuth::LoadingAccounts {
+            _task: Self::chat_request(
+                window,
+                cx,
+                move || {
+                    Ok(Clients {
+                        main: api.live_client(Purpose::Main),
+                        history: api.live_client(Purpose::History),
+                    })
+                },
+                |view, clients, window, cx| {
+                    let Ok(clients) = clients else {
+                        view.chat.session.auth = SessionAuth::Unbound;
+                        return;
+                    };
+                    let authenticated = clients
+                        .main
+                        .as_ref()
+                        .ok()
+                        .and_then(|client| client.uid())
+                        .is_some();
+                    view.chat.session.auth = SessionAuth::Ready(clients);
+                    if authenticated {
+                        view.load_shields(window, cx);
+                        view.load_medal_list(None, window, cx);
+                        view.maybe_auto_wear(window, cx);
+                    }
+                    if let Some(pane) = view.chat.session.pane {
+                        view.load_pane(pane, window, cx);
+                    }
+                    view.sync_trace(window, cx);
+                },
+            ),
+        };
     }
 
     pub(super) fn refresh_history(
@@ -333,7 +433,7 @@ impl LiveView {
         cx: &mut Context<Self>,
     ) {
         self.stop_trace();
-        if self.chat.session.clients.is_none() {
+        if !matches!(self.chat.session.auth, SessionAuth::Ready(_)) {
             self.chat.reset(Some(window), cx);
             self.start_chat(room, window, cx);
             return;
@@ -345,7 +445,7 @@ impl LiveView {
             move || api.live_client(Purpose::History),
             |view, history, window, cx| {
                 view.chat.session.history_update.take();
-                if let Some(clients) = &mut view.chat.session.clients {
+                if let SessionAuth::Ready(clients) = &mut view.chat.session.auth {
                     clients.history = history;
                 }
                 view.sync_trace(window, cx);
@@ -563,6 +663,15 @@ impl LiveView {
         cx.notify();
     }
 
+    fn spawn_like_debounce(window: &Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async |view, cx| {
+            cx.background_executor().timer(Duration::from_millis(800)).await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.flush_likes(window, cx);
+            });
+        })
+    }
+
     fn like_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.main_client(true).is_none() {
             if let Some(message) = self.chat.session.feedback.take() {
@@ -572,62 +681,59 @@ impl LiveView {
             return;
         }
         self.chat.session.feedback = None;
-        let likes = &mut self.chat.session.likes;
-        likes.pending = likes.pending.saturating_add(1);
-        likes.debounce = Some(cx.spawn_in(window, async |view, cx| {
-            cx.background_executor().timer(Duration::from_millis(800)).await;
-            let _ = view.update_in(cx, |view, window, cx| {
-                view.chat.session.likes.debounce.take();
-                view.flush_likes(window, cx);
-            });
-        }));
+        self.chat
+            .session
+            .likes
+            .record_click(|| Self::spawn_like_debounce(window, cx));
         cx.notify();
     }
 
     fn flush_likes(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let likes = &self.chat.session.likes;
-        if likes.request.is_some() || likes.debounce.is_some() || likes.pending == 0 {
+        if !matches!(self.chat.session.likes.delivery, LikeDelivery::Debouncing { .. }) {
             return;
         }
         let Some((client, room)) = self.main_client(true) else {
+            self.chat.session.likes.delivery = LikeDelivery::Idle;
+            cx.notify();
             return;
         };
         let anchor = self.info.as_ref().and_then(|info| info.anchor);
-        let likes = &mut self.chat.session.likes;
-        let count = std::mem::take(&mut likes.pending);
-        likes.sending = count;
-        likes.request = Some(cx.spawn_in(window, async move |view, cx| {
-            let signer = client.clone();
-            let prepared = cx
-                .background_executor()
-                .spawn(async move { signer.prepare_like(room, anchor, count) })
-                .await;
-            let result = match prepared {
-                Ok(prepared) => cx.background_executor().spawn(async move { prepared() }).await,
-                Err(error) => Err(error),
-            };
-            let _ = view.update_in(cx, |view, window, cx| {
-                let likes = &mut view.chat.session.likes;
-                likes.request.take();
-                likes.sending = 0;
-                match result {
-                    Ok(()) => {
-                        likes.confirmation_id = likes.confirmation_id.wrapping_add(1);
-                        let clear = cx.spawn(async |view, cx| {
+        self.chat.session.likes.begin_send(|count| {
+            cx.spawn_in(window, async move |view, cx| {
+                let signer = client.clone();
+                let prepared = cx
+                    .background_executor()
+                    .spawn(async move { signer.prepare_like(room, anchor, count) })
+                    .await;
+                let result = match prepared {
+                    Ok(prepared) => cx.background_executor().spawn(async move { prepared() }).await,
+                    Err(error) => Err(error),
+                };
+                let _ = view.update_in(cx, |view, window, cx| {
+                    let succeeded = match result {
+                        Ok(()) => true,
+                        Err(error) => {
+                            window.push_notification(error.to_string(), cx);
+                            false
+                        }
+                    };
+                    let confirmed_expiry = succeeded.then(|| {
+                        cx.spawn(async |view, cx| {
                             cx.background_executor().timer(LIKE_CONFIRMATION_DURATION).await;
                             let _ = view.update(cx, |view, cx| {
                                 view.chat.session.likes.confirmed = None;
                                 cx.notify();
                             });
-                        });
-                        likes.confirmed = Some((count, clear));
-                    }
-                    Err(error) => window.push_notification(error.to_string(), cx),
-                }
-                view.flush_likes(window, cx);
-                cx.notify();
-            });
-        }));
+                        })
+                    });
+                    view.chat
+                        .session
+                        .likes
+                        .finish_send(confirmed_expiry, || Self::spawn_like_debounce(window, cx));
+                    cx.notify();
+                });
+            })
+        });
         cx.notify();
     }
 
@@ -649,7 +755,8 @@ impl LiveView {
         let (Some(anchor), Some(area)) = (info.anchor, info.area) else {
             return;
         };
-        let Some(Ok(client)) = self.chat.session.clients.as_ref().map(|clients| &clients.history) else {
+        let SessionAuth::Ready(Clients { history: Ok(client), .. }) = &self.chat.session.auth
+        else {
             return;
         };
         if client.uid().is_none() {

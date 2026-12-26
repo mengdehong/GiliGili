@@ -5,7 +5,7 @@ use std::{
 use gpui_kit::{Context, Window};
 use media_core::playback::Phase;
 use media_output::Update;
-use super::{DetailView, Playback};
+use super::DetailView;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Step {
@@ -88,10 +88,10 @@ impl DetailView {
             timeline: self.slider.read(cx).bounds(),
             shown: self.controls_shown(window),
             holding: self.speed_hold.applied(),
-            dragging: matches!(
-                self.playback,
-                Playback::Active { progress: super::Progress::Dragging(_), .. }
-            ),
+            dragging: self
+                .playback
+                .active()
+                .is_some_and(|active| matches!(active.progress, super::Progress::Dragging(_))),
             revision: self.seek_revision,
         }
     }
@@ -106,8 +106,8 @@ impl DetailView {
         let mut revision = None;
         let target = match step {
             Step::Open => {
-                if let Playback::Active { player, .. } = &self.playback {
-                    player.output_gate().set_video_visible(true);
+                if let Some(active) = self.playback.active() {
+                    active.player.output_gate().set_video_visible(true);
                 }
                 0.
             }
@@ -123,9 +123,10 @@ impl DetailView {
                 jump.to
             }
             Step::Refresh => {
-                let Playback::Active { status, .. } = &self.playback else {
+                let Some(active) = self.playback.active() else {
                     return Err(io::Error::other("刷新时未在播放"));
                 };
+                let status = &active.status;
                 if self.playback_kind().is_local_file() {
                     0.
                 } else {
@@ -154,7 +155,9 @@ impl DetailView {
     }
 
     pub fn player_running(&self) -> bool {
-        matches!(&self.playback,Playback::Active { player, .. } if player.is_running())
+        self.playback
+            .active()
+            .is_some_and(|active| active.player.is_running())
     }
 
     pub fn sampled_frames(&self) -> usize {
@@ -163,7 +166,7 @@ impl DetailView {
 
     pub fn take_sample(&mut self) -> io::Result<Option<Sample>> {
         let sample = self.probe.as_ref().ok_or_else(|| io::Error::other("尚未开始采样"))?;
-        if matches!(self.playback, Playback::Failed { .. })
+        if self.playback.is_failed()
             || matches!(self.detail, ui_core::snapshot::Load::Failed(_))
         {
             return Err(io::Error::other(format!("{:?} 加载失败", sample.step)));

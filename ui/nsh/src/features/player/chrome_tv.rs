@@ -14,18 +14,20 @@ use crate::tokens::TypeScale;
 impl Player {
     pub(super) fn chrome_tv(self, height: Signal<f32>) -> View {
         let ctx = self.shell.ui_ctx;
-        let visible = move || self.tools.get() || self.error.get().is_some();
-        let overlay_open = move || {
-            self.drawer.get().is_some()
-                || (self.more_open.get() && !self.use_popover())
-                || self
-                    .menu
-                    .get()
-                    .is_some_and(|m| self.popover_tool(m).is_none())
-                || self.statistics.visible.get()
-                || self.sleep_menu.showing()
+        let visible = move || self.chrome.is_visible() || self.has_error();
+        let overlay_open = move || match self.surface.get() {
+            PlayerSurface::None => false,
+            PlayerSurface::MoreTools => !self.use_popover(),
+            PlayerSurface::Menu { kind, .. } => self.popover_tool(kind).is_none(),
+            PlayerSurface::LockShield
+            | PlayerSurface::Settings
+            | PlayerSurface::Story
+            | PlayerSurface::SleepTimer
+            | PlayerSurface::Statistics
+            | PlayerSurface::Drawer(_)
+            | PlayerSurface::Transcript { .. } => true,
         };
-        let is_full = self.full;
+        let is_full = move || self.is_fullscreen();
         view()
             .absolute()
             .inset_0()
@@ -37,13 +39,13 @@ impl Player {
                     .label("播放区域")
                     .on_wheel(move |e: &WheelEvent| self.wheel(e, height.get_untracked()))
                     .on_press(move || {
-                        if !is_full.get_untracked() {
+                        if !self.is_fullscreen_untracked() {
                             self.set_full(true);
                         } else if !self.audio_only()
-                            && self.tools.get_untracked()
-                            && self.status.with_untracked(|s| s.playing)
+                            && self.chrome.is_visible_untracked()
+                            && self.is_playing_untracked()
                         {
-                            self.tools.set(false);
+                            self.chrome.hide();
                         } else {
                             self.reveal();
                         }
@@ -51,7 +53,7 @@ impl Player {
             )
             .child(self.buffering_message())
             .child(dynamic(move || {
-                let (message, cta) = self.error.get()?.notice();
+                let (message, cta) = self.error_snapshot()?.notice();
                 Some(status_overlay(
                     ctx,
                     message,
@@ -61,16 +63,16 @@ impl Player {
             }))
             // Minimalist TV inline preview state: thin progress hairline + subtle focus badge.
             .child(when(
-                move || !is_full.get() && self.error.get().is_none(),
+                move || !is_full() && !self.has_error(),
                 move || self.tv_inline_preview_chrome(),
             ))
             // Fullscreen: hide BOTH top title bar AND bottom HUD whenever ANY drawer/overlay is open.
             .child(when(
-                move || is_full.get() && tv_overlay_visible(visible(), overlay_open()),
+                move || is_full() && tv_overlay_visible(visible(), overlay_open()),
                 move || self.tv_top_bar(),
             ))
             .child(when(
-                move || is_full.get() && tv_overlay_visible(visible(), overlay_open()),
+                move || is_full() && tv_overlay_visible(visible(), overlay_open()),
                 move || self.large_controls(),
             ))
             .child(self.skip_button())
@@ -78,7 +80,7 @@ impl Player {
                 let PlaybackAccess::Partial { available, total } = self.access.get() else {
                     return None;
                 };
-                (is_full.get() && tv_overlay_visible(visible(), overlay_open())).then(|| {
+                (is_full() && tv_overlay_visible(visible(), overlay_open())).then(|| {
                     view()
                         .test_id("partial-source")
                         .absolute()
@@ -134,7 +136,7 @@ impl Player {
             .inset_0()
             .pointer_events(PointerEvents::None)
             .child(when(
-                move || self.inline_focused.get(),
+                move || self.inline_focused(),
                 move || {
                     view()
                         .test_id("tv-inline-fullscreen-hint")

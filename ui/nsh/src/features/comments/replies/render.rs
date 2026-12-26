@@ -49,9 +49,7 @@ impl Panel {
                 .test_id(&format!("reply-context-{id}"))
                 .role(AccessibilityRole::Button)
                 .label(format!("查看对话，{title}"))
-                .disabled(move || {
-                    self.loading.get() && !matches!(self.pending.get(), Request::Fill(..))
-                })
+                .disabled(move || self.phase.with(PanelPhase::is_non_fill_loading))
                 .on_press(move || self.press(focus))
                 .flex_row()
                 .items_center()
@@ -266,8 +264,8 @@ impl Panel {
                     self.order.get() != Order::Time
                         && self.context.get().is_none()
                         && self.loaded.get() > 0
-                        && !self.loading.get()
-                        && (self.has_more() || self.error.get().is_some())
+                        && !self.phase.with(PanelPhase::is_loading)
+                        && (self.has_more() || self.phase.with(|p| p.error().is_some()))
                 },
                 move || {
                     label(
@@ -361,25 +359,28 @@ impl Panel {
                 if self.context.get().is_some() {
                     return None;
                 }
-                if self.loading.get() {
-                    return Some(Notice::Loading.inline(ctx, "正在加载回复…"));
-                }
-                if let Some(error) = self.error.get() {
-                    return Some(
-                        view()
-                            .flex_1()
-                            .flex_row()
-                            .items_center()
-                            .child(label(error, 13., MUTED).min_w_0().flex_1())
-                            .child(pill_button(
-                                ctx,
-                                None,
-                                "重试",
-                                move || self.focused(Focus::Retry),
-                                || false,
-                                move || self.press(Focus::Retry),
-                            )),
-                    );
+                match self.phase.get() {
+                    PanelPhase::Loading(_) => {
+                        return Some(Notice::Loading.inline(ctx, "正在加载回复…"));
+                    }
+                    PanelPhase::Failed { message, .. } => {
+                        return Some(
+                            view()
+                                .flex_1()
+                                .flex_row()
+                                .items_center()
+                                .child(label(message, 13., MUTED).min_w_0().flex_1())
+                                .child(pill_button(
+                                    ctx,
+                                    None,
+                                    "重试",
+                                    move || self.focused(Focus::Retry),
+                                    || false,
+                                    move || self.press(Focus::Retry),
+                                )),
+                        );
+                    }
+                    PanelPhase::Idle | PanelPhase::Closed => {}
                 }
                 if self.has_more() {
                     let caption = if self.location.get() == Location::More {
@@ -475,8 +476,7 @@ impl Panel {
         if self.order.get_untracked() != Order::Time
             || self.context.get_untracked().is_some()
             || self.location.get_untracked() != Location::Ordinary
-            || self.loading.get_untracked()
-            || self.error.get_untracked().is_some()
+            || !self.phase.with_untracked(|p| matches!(p, PanelPhase::Idle))
             || !self.shell.policy_untracked().is_touch()
         {
             return;

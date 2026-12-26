@@ -6,7 +6,6 @@ use std::num::NonZeroU64;
 
 #[derive(Clone, Copy)]
 pub(super) struct Panel {
-    pub(super) open: Signal<bool>,
     picker: Picker,
     profile: Signal<Option<Result<AccountSnapshot, RequestError>>>,
     choices: Signal<Vec<Folder>>,
@@ -17,7 +16,6 @@ pub(super) struct Panel {
 impl Panel {
     pub(super) fn new(shell: Shell) -> Self {
         Self {
-            open: signal(false),
             picker: Picker::for_shell(shell).searchable("搜索收藏夹"),
             profile: signal_with(None, SignalEquals::Never),
             choices: signal_with(vec![], SignalEquals::Never),
@@ -36,10 +34,9 @@ impl Panel {
         })
     }
 
-    fn close(self) {
+    pub(super) fn reset(self) {
         self.folders.cancel();
         self.loading.set(false);
-        self.open.set(false);
         self.picker.set("", Vec::new(), None);
     }
 
@@ -87,25 +84,38 @@ impl Editor {
         let request = Task::new();
         effect(move || {
             let epoch = self.shell.identity_epoch.get();
-            self.cloud.close();
-            if self.feed.drop_platform() {
-                self.feed_open.set(false);
-            }
-            if matches!(
-                self.text.setting.get_untracked(),
-                Some(Setting::AddBlock(blocks::Kind::Platform))
-            ) {
-                self.close_text();
-            }
-            if matches!(
-                self.confirm.get_untracked(),
-                Some(Confirm::Block(mobile_client::blocks::Scope::Platform(_), _))
-            ) {
-                self.confirm.set(None);
+            self.cloud.reset();
+            let dropped_feed = self.feed.drop_platform();
+            match self.overlay.get_untracked() {
+                Some(Overlay::Cloud | Overlay::Folders) => self.close_overlay(),
+                Some(Overlay::Feed) if dropped_feed => self.close_overlay(),
+                Some(Overlay::Text(Setting::AddBlock(blocks::Kind::Platform))) => {
+                    self.close_overlay();
+                }
+                Some(Overlay::Confirm(Confirm::Block(
+                    mobile_client::blocks::Scope::Platform(_),
+                    _,
+                ))) => {
+                    self.close_overlay();
+                }
+                Some(
+                    Overlay::Picker(_)
+                    | Overlay::Navigation
+                    | Overlay::Confirm(_)
+                    | Overlay::Messages(_)
+                    | Overlay::Keyboard(_)
+                    | Overlay::Shortcuts
+                    | Overlay::Account
+                    | Overlay::Text(_)
+                    | Overlay::Search
+                    | Overlay::Rules
+                    | Overlay::Feed,
+                )
+                | None => {}
             }
             self.accounts.profile.set(None);
             self.accounts.choices.set(vec![]);
-            self.accounts.close();
+            self.accounts.reset();
             self.shell.load(
                 request,
                 Priority::Interactive,
@@ -126,27 +136,30 @@ impl Editor {
         let panel = self.accounts;
         let Some(main) = panel.main() else {
             self.focus.set(FocusArea::Item(Setting::FavoriteFolder));
-            self.account_open.set(true);
+            self.open_overlay(Overlay::Account);
             return;
         };
         let selected = self
             .shell
             .preferences
             .with_untracked(|p| p.video.default_folders.get(&main).copied());
+        self.close_overlay();
         panel.loading.set(true);
-        panel.open.set(true);
         panel.choices.set(vec![]);
         panel.picker.set(
             "默认收藏夹",
             vec![Choice::new("正在读取收藏夹…", "", false)],
             Some(0),
         );
+        self.open_overlay(Overlay::Folders);
         self.shell.load(
             panel.folders,
             Priority::Interactive,
             mobile_client::library::folders,
             move |result| {
-                if !panel.open.get_untracked() || panel.main() != Some(main) {
+                if self.overlay.get_untracked() != Some(Overlay::Folders)
+                    || panel.main() != Some(main)
+                {
                     return;
                 }
                 panel.loading.set(false);
@@ -174,7 +187,7 @@ impl Editor {
         if self.busy.get_untracked() {
             return;
         }
-        self.accounts.close();
+        self.close_overlay();
     }
 
     fn choose_folder(self, index: usize) {

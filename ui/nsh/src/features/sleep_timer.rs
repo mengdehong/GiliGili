@@ -178,12 +178,6 @@ impl Menu {
         menu
     }
 
-    pub fn showing(self) -> bool {
-        self.visible.get() != Mode::Closed
-    }
-    pub fn active(self) -> bool {
-        self.visible.get_untracked() != Mode::Closed
-    }
     pub fn dismiss(self) {
         self.visible.set(Mode::Closed);
     }

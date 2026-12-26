@@ -403,7 +403,7 @@ impl Browser {
             Reselect::Open
         } else if self.away.get() {
             Reselect::Top
-        } else if self.loading.get() {
+        } else if self.load.with(FeedLoad::is_loading) {
             Reselect::Loading
         } else {
             Reselect::Refresh
@@ -515,7 +515,7 @@ impl Browser {
 
     pub(super) fn browse_rail(self) -> impl IntoElement {
         self.workspace_rail(RailOwner::Browse, move || {
-            self.search.get() || self.page_open() || self.detail.current.get().is_some()
+            self.search.get() || self.page_open() || self.detail.is_open()
         })
     }
 
@@ -557,8 +557,8 @@ impl Browser {
         if !self.detail_can_forward() {
             return false;
         }
-        self.departed.replace(self.detail.depart());
-        self.travel(true)
+        let departed = self.detail.depart();
+        self.travel_with(true, departed)
     }
 
     pub(in crate::features) fn detail_nav_key(self, key: &str) -> bool {
@@ -704,7 +704,7 @@ impl Browser {
                     }
                     if !reselect || self.rail_action(item) == Reselect::Open {
                         self.select_rail(item);
-                    } else if double(item) && !self.loading.get_untracked() {
+                    } else if double(item) && !self.load.with_untracked(FeedLoad::is_loading) {
                         self.select_tool(REFRESH_TOOL);
                     } else if item == Primary::Mine {
                         self.mine_top();

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use app_core::streams::{Codec, PlaybackAccess, Selection, StreamCatalog, VideoQualityPreference};
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Stalls(Option<Instant>);
 
 impl Stalls {

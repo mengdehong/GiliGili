@@ -95,14 +95,11 @@ pub(super) enum RowSource {
 impl RowSource {
     fn get(self, view: &CommentsView) -> Option<&Comment> {
         match self {
-            Self::Page(index) => match &view.page {
-                Load::Ready(page) => page.items.get(index),
-                _ => None,
-            },
+            Self::Page(index) => view.page.page().and_then(|page| page.items.get(index)),
             Self::Sent(index) => view.sent.rows().get(index),
             Self::Thread => match &view.inline_thread()?.data {
                 Load::Ready(data) => Some(&data.replies.root),
-                _ => None,
+                Load::Loading | Load::Failed(_) => None,
             },
         }
     }
@@ -119,10 +116,7 @@ impl CommentsView {
                 .map(|(i, row)| (RowSource::Sent(i), row))
                 .collect();
         }
-        let rows = match &self.page {
-            Load::Ready(page) => page.items.as_slice(),
-            _ => &[],
-        };
+        let rows = self.page.page().map_or(&[][..], |page| page.items.as_slice());
         let root = self.inline_thread().map(|thread| thread.root);
         let mut entries = Vec::with_capacity(rows.len() + usize::from(root.is_some()));
         if let Some(row) = RowSource::Thread.get(self)

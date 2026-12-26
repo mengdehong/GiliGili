@@ -188,7 +188,7 @@ impl CommentsView {
                 .map(|author| author.uid)
                 .chain(self.platform.0.iter().copied())
                 .collect(),
-            description: self.source.is_none().then(|| content.description.clone()),
+            description: self.content.source().is_none().then(|| content.description.clone()),
             root,
         };
         let job = cx.new(|_| Progress { phase, task: None });

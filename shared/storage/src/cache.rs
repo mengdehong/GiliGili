@@ -42,19 +42,30 @@ struct Entry {
     on_disk: bool,
 }
 
+enum DiskState {
+    Opening {
+        discard_on_open: bool,
+    },
+    Attached {
+        disk: Disk,
+        path: PathBuf,
+        pending_accesses: HashMap<Key, u64>,
+    },
+    Failed {
+        path: PathBuf,
+    },
+}
+
 struct State {
     entries: HashMap<Slot, Entry>,
     recency: BTreeMap<u64, Slot>,
     expirations: BTreeSet<(SystemTime, Slot)>,
     hot: BTreeMap<u64, Arc<[u8]>>,
-    disk: Option<Disk>,
-    disk_path: Option<PathBuf>,
-    pending_accesses: HashMap<Key, u64>,
+    disk: DiskState,
     stats: CacheStats,
     generation: u64,
     latest_access: u64,
     persist_enabled: bool,
-    discard_on_open: bool,
 }
 
 impl State {
@@ -64,9 +75,7 @@ impl State {
             recency: BTreeMap::new(),
             expirations: BTreeSet::new(),
             hot: BTreeMap::new(),
-            disk: None,
-            disk_path: None,
-            pending_accesses: HashMap::new(),
+            disk: DiskState::Opening { discard_on_open: false },
             stats: CacheStats {
                 image_bytes: 0,
                 network_bytes: 0,
@@ -77,11 +86,14 @@ impl State {
             generation: 0,
             latest_access: 0,
             persist_enabled: true,
-            discard_on_open: false,
         }
     }
 
-    fn attach(&mut self, disk: Disk, records: VecDeque<Record>) {
+    fn attach(&mut self, path: PathBuf, disk: Disk, records: VecDeque<Record>) {
+        let discard = match &self.disk {
+            DiskState::Opening { discard_on_open } => *discard_on_open,
+            DiskState::Attached { .. } | DiskState::Failed { .. } => false,
+        };
         let pending = self
             .hot
             .iter()
@@ -94,8 +106,12 @@ impl State {
                 Some((key, Arc::clone(bytes), self.entries.get(&slot)?.expires))
             })
             .collect::<Vec<_>>();
-        self.disk = Some(disk);
-        if self.discard_on_open {
+        self.disk = DiskState::Attached {
+            disk,
+            path,
+            pending_accesses: HashMap::new(),
+        };
+        if discard {
             self.clear_disk();
         } else {
             for record in records {
@@ -113,6 +129,17 @@ impl State {
             self.store(self.generation, key, bytes, expires);
         }
         self.trim();
+    }
+
+    fn attach_failed(&mut self, path: PathBuf) {
+        let discard = match &self.disk {
+            DiskState::Opening { discard_on_open } => *discard_on_open,
+            DiskState::Attached { .. } | DiskState::Failed { .. } => false,
+        };
+        self.disk = DiskState::Failed { path };
+        if discard {
+            self.clear_disk();
+        }
     }
 
     fn total_bytes(&self) -> u64 {
@@ -157,17 +184,25 @@ impl State {
         *self.kind_bytes(slot.key().kind) -= entry.size;
         if entry.on_disk {
             self.stats.disk_bytes -= entry.size;
-            self.pending_accesses.remove(&slot.key());
+            match &mut self.disk {
+                DiskState::Attached { pending_accesses, .. } => {
+                    pending_accesses.remove(&slot.key());
+                }
+                DiskState::Opening { .. } | DiskState::Failed { .. } => {}
+            }
         }
         Some(entry)
     }
 
     fn remove(&mut self, slot: Slot) {
-        if self.take(slot).is_some_and(|entry| entry.on_disk)
-            && let Some(disk) = &self.disk
-            && let Err(error) = disk.remove(slot.key())
-        {
-            self.disk_failed("淘汰", error);
+        if self.take(slot).is_some_and(|entry| entry.on_disk) {
+            let failure = match &self.disk {
+                DiskState::Attached { disk, .. } => disk.remove(slot.key()).err(),
+                DiskState::Opening { .. } | DiskState::Failed { .. } => None,
+            };
+            if let Some(error) = failure {
+                self.disk_failed("淘汰", error);
+            }
         }
     }
 
@@ -213,8 +248,14 @@ impl State {
             entry.accessed = accessed;
             self.recency.insert(accessed, slot);
             if entry.on_disk {
-                self.pending_accesses.insert(slot.key(), accessed);
-                if self.pending_accesses.len() >= ACCESS_BATCH {
+                let flush = match &mut self.disk {
+                    DiskState::Attached { pending_accesses, .. } => {
+                        pending_accesses.insert(slot.key(), accessed);
+                        pending_accesses.len() >= ACCESS_BATCH
+                    }
+                    DiskState::Opening { .. } | DiskState::Failed { .. } => false,
+                };
+                if flush {
                     self.flush_accesses();
                 }
             }
@@ -255,18 +296,30 @@ impl State {
     }
 
     fn flush_accesses(&mut self) {
-        if let Some(disk) = &mut self.disk
-            && let Err(error) = disk.touch(&self.pending_accesses)
-        {
+        let failure = match &mut self.disk {
+            DiskState::Attached { disk, pending_accesses, .. } => {
+                let result = disk.touch(pending_accesses).err();
+                pending_accesses.clear();
+                result
+            }
+            DiskState::Opening { .. } | DiskState::Failed { .. } => None,
+        };
+        if let Some(error) = failure {
             self.disk_failed("更新访问时间", error);
         }
-        self.pending_accesses.clear();
     }
 
     fn disk_failed(&mut self, operation: &str, error: io::Error) {
         report(operation, &error);
-        self.disk = None;
-        self.pending_accesses.clear();
+        self.disk = match std::mem::replace(
+            &mut self.disk,
+            DiskState::Opening { discard_on_open: false },
+        ) {
+            DiskState::Attached { path, .. } | DiskState::Failed { path } => {
+                DiskState::Failed { path }
+            }
+            DiskState::Opening { discard_on_open } => DiskState::Opening { discard_on_open },
+        };
         let mut cold = Vec::new();
         for (&slot, entry) in &mut self.entries {
             if !entry.on_disk {
@@ -285,27 +338,37 @@ impl State {
     }
 
     fn clear_disk(&mut self) {
-        if let Some(disk) = &self.disk {
-            match disk.clear() {
+        let failure = match &self.disk {
+            DiskState::Attached { disk, .. } => match disk.clear() {
                 Ok(()) => return,
-                Err(error) => self.disk_failed("清空", error),
-            }
+                Err(error) => Some(error),
+            },
+            DiskState::Opening { .. } | DiskState::Failed { .. } => None,
+        };
+        if let Some(error) = failure {
+            self.disk_failed("清空", error);
         }
-        if let Some(path) = &self.disk_path
-            && let Err(error) = remove_directory(path)
-        {
-            report("清理磁盘文件", &error);
+        match &self.disk {
+            DiskState::Failed { path } => {
+                if let Err(error) = remove_directory(path) {
+                    report("清理磁盘文件", &error);
+                }
+            }
+            DiskState::Opening { .. } | DiskState::Attached { .. } => {}
         }
     }
 
     fn clear(&mut self) {
         self.generation = self.generation.wrapping_add(1);
-        self.discard_on_open = true;
+        match &mut self.disk {
+            DiskState::Opening { discard_on_open } => *discard_on_open = true,
+            DiskState::Attached { pending_accesses, .. } => pending_accesses.clear(),
+            DiskState::Failed { .. } => {}
+        }
         self.entries.clear();
         self.recency.clear();
         self.expirations.clear();
         self.hot.clear();
-        self.pending_accesses.clear();
         self.stats.image_bytes = 0;
         self.stats.network_bytes = 0;
         self.stats.memory_bytes = 0;
@@ -334,8 +397,11 @@ impl State {
             return Some(bytes);
         }
 
-        let disk = self.disk.as_ref()?;
-        let bytes = match disk.get(key, entry.size) {
+        let result = match &self.disk {
+            DiskState::Attached { disk, .. } => disk.get(key, entry.size),
+            DiskState::Opening { .. } | DiskState::Failed { .. } => return None,
+        };
+        let bytes = match result {
             Ok(Some(bytes)) => bytes,
             Ok(None) => {
                 self.remove(slot);
@@ -357,7 +423,11 @@ impl State {
         if generation != self.generation || size == 0 || size > self.stats.max_bytes || expires <= now {
             return;
         }
-        let can_persist = self.persist_enabled && key.kind == Kind::Image && self.disk.is_some();
+        let has_disk = match &self.disk {
+            DiskState::Attached { .. } => true,
+            DiskState::Opening { .. } | DiskState::Failed { .. } => false,
+        };
+        let can_persist = self.persist_enabled && key.kind == Kind::Image && has_disk;
         let hot_limit = self.stats.max_bytes.min(MAX_HOT_BYTES);
         if !can_persist
             && (size > hot_limit
@@ -373,11 +443,16 @@ impl State {
         self.make_room(size);
         let accessed = self.next_access();
         let mut on_disk = false;
-        if can_persist && let Some(disk) = &self.disk {
+        if can_persist {
             let record = Record { key, size, expires, last_accessed: accessed };
-            match disk.put(&record, &bytes) {
-                Ok(()) => on_disk = true,
-                Err(error) => self.disk_failed("写入", error),
+            let result = match &self.disk {
+                DiskState::Attached { disk, .. } => Some(disk.put(&record, &bytes)),
+                DiskState::Opening { .. } | DiskState::Failed { .. } => None,
+            };
+            match result {
+                Some(Ok(())) => on_disk = true,
+                Some(Err(error)) => self.disk_failed("写入", error),
+                None => {}
             }
         }
         if size <= hot_limit || on_disk {
@@ -414,16 +489,13 @@ impl Cache {
     fn attach_disk(&self, path: &Path, max_bytes: u64) -> io::Result<()> {
         let disk = Disk::open(path, max_bytes.min(NetworkPrefs::MAX_CACHE_BYTES));
         let mut state = self.lock();
-        state.disk_path = Some(path.to_path_buf());
         match disk {
             Ok((disk, records)) => {
-                state.attach(disk, records);
+                state.attach(path.to_path_buf(), disk, records);
                 Ok(())
             }
             Err(error) => {
-                if state.discard_on_open {
-                    state.clear_disk();
-                }
+                state.attach_failed(path.to_path_buf());
                 Err(error)
             }
         }
@@ -536,7 +608,17 @@ mod tests {
     }
 
     fn blob(cache: &Cache, key: Key) -> std::path::PathBuf {
-        cache.lock().disk.as_ref().unwrap().path(key)
+        match &cache.lock().disk {
+            DiskState::Attached { disk, .. } => disk.path(key),
+            DiskState::Opening { .. } | DiskState::Failed { .. } => panic!("disk not attached"),
+        }
+    }
+
+    fn pending_access_count(cache: &Cache) -> usize {
+        match &cache.lock().disk {
+            DiskState::Attached { pending_accesses, .. } => pending_accesses.len(),
+            DiskState::Opening { .. } | DiskState::Failed { .. } => 0,
+        }
     }
 
     #[test]
@@ -562,11 +644,11 @@ mod tests {
         let cache = Cache::open(dir.path(), 128).unwrap();
         for id in 0..ACCESS_BATCH as u8 {
             assert!(cache.lookup(image(id)).1.is_some());
-            assert_eq!(cache.lock().pending_accesses.len(), (id as usize + 1) % ACCESS_BATCH);
+            assert_eq!(pending_access_count(&cache), (id as usize + 1) % ACCESS_BATCH);
         }
         cache.lookup(image(0));
         cache.lookup(image(0));
-        assert_eq!(cache.lock().pending_accesses.len(), 1);
+        assert_eq!(pending_access_count(&cache), 1);
         drop(cache);
         let cache = Cache::open(dir.path(), 1).unwrap();
         assert!(cache.lookup(image(0)).1.is_some());
@@ -735,10 +817,13 @@ mod tests {
         let pending = Cache::new(32);
         let (disk, records) = Disk::open(dir.path(), 32).unwrap();
         pending.clear();
-        pending.lock().attach(disk, records);
+        pending.lock().attach(dir.path().to_path_buf(), disk, records);
         assert!(!path.exists());
         assert!(pending.lookup(image(1)).1.is_none());
         assert_eq!(pending.stats().disk_bytes, 0);
+        store(&pending, image(2), b"after-clear");
+        assert!(blob(&pending, image(2)).is_file());
+        assert_eq!(pending.stats().disk_bytes, 11);
     }
 
     #[test]

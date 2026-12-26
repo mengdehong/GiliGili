@@ -27,7 +27,6 @@ use super::{
     NoteKind, Page, Panel, Resources,
     reorder::{Direction, OrderItem, OrderList, OrderRow},
 };
-use ui_core::snapshot::Read;
 use ui_core::services::CurrentSettings;
 use ui_kit::{
     gallery::{CardMenu, CardRemoval, VideoCardMenu, VideoCreator},
@@ -518,8 +517,10 @@ impl FavoritesView {
 
     fn body(&self, window: &Window, cx: &Context<Self>) -> Div {
         match &self.data {
-            Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载…", None),
-            Read::Failed(error) if error.needs_sign_in() => {
+            super::PageState::Idle | super::PageState::Loading { .. } => {
+                ui::notice(self.palette, "正在加载…", None)
+            }
+            super::PageState::Failed(error) if error.needs_sign_in() => {
                 ui::status(self.palette, ui::Notice::SignIn, "登录后查看收藏", None).child(
                     ui_account::login_button(
                         "login-favorites",
@@ -531,7 +532,7 @@ impl FavoritesView {
                     ),
                 )
             }
-            Read::Failed(error) => ui::request_notice(
+            super::PageState::Failed(error) => ui::request_notice(
                 self.palette,
                 "无法加载收藏",
                 error,
@@ -539,23 +540,27 @@ impl FavoritesView {
                     .label("重试")
                     .on_click(cx.listener(|view, _, _, cx| view.load(cx))),
             ),
-            Read::Ready(Page::Guest) => {
+            super::PageState::Ready { page: Page::Guest, .. } => {
                 AuthGateEmptyState::Favorites.render(self.palette, cx, ui_account::open_guest_login)
             }
-            Read::Ready(Page::Resources(resources)) => self.resource_rows(resources, window, cx),
-            Read::Ready(Page::Entries { items, .. }) if !items.is_empty() => {
+            super::PageState::Ready { page: Page::Resources(resources), .. } => {
+                self.resource_rows(resources, window, cx)
+            }
+            super::PageState::Ready { page: Page::Entries { items, .. }, .. }
+                if !items.is_empty() =>
+            {
                 let width = self
                     .content_width
                     .unwrap_or_else(|| library_body_width(self.detail_width(cx), window));
                 let grid = CardGrid::fit(width, 8. * cx.global::<CurrentSettings>().0.scale(), 1);
                 div().child(grid.items(items.len(), self.media_row(cx).height, cx, |view, index, cx| {
-                    let Read::Ready(Page::Entries { items, .. }) = &view.data else {
+                    let Some(Page::Entries { items, .. }) = view.data.page() else {
                         return None;
                     };
                     Some(view.category_entry(index, items.get(index)?, cx).into_any_element())
                 }))
             }
-            _ => self.empty(),
+            super::PageState::Ready { page: Page::Entries { .. }, .. } => self.empty(),
         }
     }
 
@@ -730,7 +735,7 @@ impl FavoritesView {
 
     fn results(&self, window: &Window, cx: &Context<Self>) -> Div {
         let body = self.body(window, cx);
-        let Read::Ready(data) = &self.data else {
+        let Some(data) = self.data.page() else {
             return body;
         };
         if self.panel.is_some() {
@@ -780,7 +785,7 @@ impl Render for FavoritesView {
                 input.set_value("", window, cx);
             });
         }
-        if matches!(self.data, Read::Ready(Page::Guest)) {
+        if matches!(self.data.page(), Some(Page::Guest)) {
             return self.body(window, cx);
         }
         let reveal = match self.panel.as_mut() {
@@ -800,9 +805,9 @@ impl Render for FavoritesView {
         let header = match &self.location {
             Location::Favorites => self.root_header(cx).into_any_element(),
             Location::Detail { title, .. } => {
-                let resources = match &self.data {
-                    Read::Ready(Page::Resources(resources)) => Some(resources),
-                    _ => None,
+                let resources = match self.data.page() {
+                    Some(Page::Resources(resources)) => Some(resources),
+                    Some(Page::Guest | Page::Entries { .. }) | None => None,
                 };
                 self.detail_header(title, resources, cx).into_any_element()
             }

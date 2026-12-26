@@ -12,6 +12,13 @@ const MAX_BYTES: usize = 5 * 1024 * 1024;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SnapshotRevision(u64);
 
+#[cfg(test)]
+impl SnapshotRevision {
+    pub(super) const fn test(value: u64) -> Self {
+        Self(value)
+    }
+}
+
 pub(crate) enum PageSnapshot {
     Detail(Box<DetailSnapshot>),
     Live(Box<LiveSnapshot>),

@@ -63,7 +63,7 @@ fn Conversation() -> impl IntoElement {
         panel.rebuild();
         on_host_event("giligili.testFailure", move |_| {
             panel.next.set(NonZeroU32::new(2));
-            panel.failed(RequestError::Unavailable("不可用".into()));
+            panel.failed(Request::Reset, RequestError::Unavailable("不可用".into()));
         });
         on_host_event("giligili.testReply", move |value| {
             let mut row = item();

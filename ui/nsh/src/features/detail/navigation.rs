@@ -1,5 +1,5 @@
 //! Preserve navigation state without retaining a view, decoder, task or signed stream.
-use std::{collections::VecDeque, num::NonZeroU64, rc::Rc};
+use std::{cell::RefCell, collections::VecDeque, num::NonZeroU64, rc::Rc};
 
 use app_core::pgc_browse::FollowResume;
 use mobile_client::playlist::Queue;
@@ -36,12 +36,91 @@ pub(super) enum Previous {
     Article(article::Location),
 }
 
+#[derive(Clone)]
+pub(in crate::features) struct RestorePayload(Rc<RefCell<Option<Previous>>>);
+
+impl RestorePayload {
+    fn new(previous: Previous) -> Self {
+        Self(Rc::new(RefCell::new(Some(previous))))
+    }
+
+    pub(super) fn take(&self) -> Option<Previous> {
+        self.0.borrow_mut().take()
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum LaunchMode {
+    Fresh {
+        start_audio: bool,
+        follow: Option<FollowResume>,
+    },
+    Transfer(Rc<RefCell<Option<player::Transfer>>>),
+}
+
+impl LaunchMode {
+    fn fresh(start_audio: bool, follow: Option<FollowResume>) -> Self {
+        Self::Fresh {
+            start_audio,
+            follow,
+        }
+    }
+
+    fn transfer(transfer: player::Transfer) -> Self {
+        Self::Transfer(Rc::new(RefCell::new(Some(transfer))))
+    }
+
+    fn unconsumed_fullscreen_transfer(&self) -> bool {
+        match self {
+            Self::Fresh { .. } => false,
+            Self::Transfer(slot) => slot.borrow().as_ref().is_some_and(|t| t.full),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum DetailRoute {
+    Closed,
+    Open {
+        target: Target,
+        launch: LaunchMode,
+        queue: Rc<RefCell<Option<Queue>>>,
+        skip_progress: bool,
+    },
+    Restoring {
+        target: Target,
+        previous: RestorePayload,
+        skip_progress: bool,
+    },
+}
+
+impl DetailRoute {
+    pub(crate) fn is_open(&self) -> bool {
+        match self {
+            Self::Closed => false,
+            Self::Open { .. } | Self::Restoring { .. } => true,
+        }
+    }
+
+    pub(crate) fn target(&self) -> Option<&Target> {
+        match self {
+            Self::Closed => None,
+            Self::Open { target, .. } | Self::Restoring { target, .. } => Some(target),
+        }
+    }
+
+    fn unconsumed_fullscreen_transfer(&self) -> bool {
+        match self {
+            Self::Open { launch, .. } => launch.unconsumed_fullscreen_transfer(),
+            Self::Closed | Self::Restoring { .. } => false,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ReturnPath {
     parents: VecDeque<Previous>,
     skip_progress: bool,
-    start_audio: bool,
-    follow: Option<FollowResume>,
 }
 
 impl ReturnPath {
@@ -58,9 +137,8 @@ type Departure = Stored<Box<dyn Fn() -> Option<Previous>>>;
 #[derive(Clone, Copy)]
 pub(crate) struct Navigation {
     departure: Stored<Option<Departure>>,
-    pub current: Signal<Option<Target>>,
+    pub route: Signal<DetailRoute>,
     path: Stored<ReturnPath>,
-    restoring: Stored<Option<Previous>>,
     pub(super) plain_collection: Signal<bool>,
     pub(super) playlist: player::Playlist,
 }
@@ -68,13 +146,34 @@ pub(crate) struct Navigation {
 impl Navigation {
     pub fn new() -> Self {
         Self {
-            current: signal_with(None, SignalEquals::Never),
+            route: signal_with(DetailRoute::Closed, SignalEquals::Never),
             departure: stored(None),
             path: stored(ReturnPath::default()),
-            restoring: stored(None),
             plain_collection: signal(false),
             playlist: player::Playlist::new(),
         }
+    }
+
+    pub fn is_open(self) -> bool {
+        self.route.with(DetailRoute::is_open)
+    }
+
+    pub fn is_open_untracked(self) -> bool {
+        self.route.with_untracked(DetailRoute::is_open)
+    }
+
+    pub fn current_target_untracked(self) -> Option<Target> {
+        self.route.with_untracked(|r| r.target().cloned())
+    }
+
+    fn set_route(self, next: DetailRoute) {
+        if self
+            .route
+            .with_untracked(DetailRoute::unconsumed_fullscreen_transfer)
+        {
+            host_post("giligili.fullscreen", Value::Bool(false));
+        }
+        self.route.set(next);
     }
 
     // A page owns this hook. During a load or after disposal try_with
@@ -110,56 +209,44 @@ impl Navigation {
     pub(in crate::features) fn depart(self) -> Option<ReturnPath> {
         self.capture();
         let path = self.path.replace(ReturnPath::default());
-        self.current.set(None);
+        self.set_route(DetailRoute::Closed);
         (!path.parents.is_empty()).then_some(path)
     }
 
     fn capture(self) {
-        self.path.with(|p| p.start_audio = false);
         if let Some(hook) = self.departure.replace(None)
             && let Some(Some(previous)) = hook.try_with(|f| f())
         {
             self.path.with(|path| path.push(previous));
         }
-        if self.playlist.transfer.replace(None).is_some_and(|t| t.full) {
-            host_post("giligili.fullscreen", Value::Bool(false));
-        }
         self.playlist.queue.replace(None);
-        self.restoring.replace(None);
     }
 
     pub fn start(self, target: Target) {
-        self.begin(target, ReturnPath::default(), None);
+        self.begin(
+            target,
+            LaunchMode::fresh(false, None),
+            ReturnPath::default(),
+            None,
+        );
     }
 
     pub fn resume_season(self, id: NonZeroU64, resume: FollowResume) {
         self.begin(
             Target::Series(SeasonLink::Season(id)),
-            ReturnPath {
-                follow: Some(resume),
-                ..Default::default()
-            },
+            LaunchMode::fresh(false, Some(resume)),
+            ReturnPath::default(),
             None,
         );
-    }
-
-    pub(super) fn take_follow(self) -> Option<FollowResume> {
-        self.path.with(|path| path.follow.take())
     }
 
     pub fn listen(self, target: Target) {
         self.begin(
             target,
-            ReturnPath {
-                start_audio: true,
-                ..Default::default()
-            },
+            LaunchMode::fresh(true, None),
+            ReturnPath::default(),
             None,
         );
-    }
-
-    pub(super) fn take_audio_start(self) -> bool {
-        self.path.with(|path| std::mem::take(&mut path.start_audio))
     }
 
     /// The whole detail path, including re-tries, next episodes, related
@@ -167,6 +254,7 @@ impl Navigation {
     pub fn without_progress(self, target: Target) {
         self.begin(
             target,
+            LaunchMode::fresh(false, None),
             ReturnPath {
                 skip_progress: true,
                 ..Default::default()
@@ -185,38 +273,56 @@ impl Navigation {
         self.path.with(|path| path.skip_progress)
     }
 
-    fn begin(self, target: Target, path: ReturnPath, queue: Option<Queue>) {
-        self.playlist.queue.replace(queue);
-        self.playlist.transfer.replace(None);
+    fn begin(self, target: Target, launch: LaunchMode, path: ReturnPath, queue: Option<Queue>) {
+        let skip_progress = path.skip_progress;
+        self.playlist.queue.replace(None);
         self.path.replace(path);
-        self.replace(target);
+        self.set_route(DetailRoute::Open {
+            target,
+            launch,
+            queue: Rc::new(RefCell::new(queue)),
+            skip_progress,
+        });
     }
 
     pub fn read(self, document: Arc<mobile_client::article::Document>) {
         let source = document.source;
         self.playlist.queue.replace(None);
-        self.playlist.transfer.replace(None);
         self.path.replace(ReturnPath::default());
-        self.restoring
-            .replace(Some(Previous::Article(article::Location::start(document))));
-        self.current.set(Some(Target::Reading(source)));
+        self.set_route(DetailRoute::Restoring {
+            target: Target::Reading(source),
+            previous: RestorePayload::new(Previous::Article(article::Location::start(document))),
+            skip_progress: false,
+        });
     }
 
     pub fn start_queue(self, queue: Queue) {
-        let path = ReturnPath {
-            start_audio: queue.start_audio(),
-            ..Default::default()
-        };
-        self.begin(queue.target(), path, Some(queue));
-    }
-
-    pub(super) fn take(self) -> Option<Previous> {
-        self.restoring.replace(None)
+        let start_audio = queue.start_audio();
+        let target = queue.target();
+        self.begin(
+            target,
+            LaunchMode::fresh(start_audio, None),
+            ReturnPath::default(),
+            Some(queue),
+        );
     }
 
     pub(super) fn replace(self, target: Target) {
-        self.restoring.replace(None);
-        self.current.set(Some(target));
+        self.set_route(DetailRoute::Open {
+            target,
+            launch: LaunchMode::fresh(false, None),
+            queue: Rc::new(RefCell::new(None)),
+            skip_progress: self.skip_progress(),
+        });
+    }
+
+    pub(super) fn replace_with_transfer(self, target: Target, transfer: player::Transfer) {
+        self.set_route(DetailRoute::Open {
+            target,
+            launch: LaunchMode::transfer(transfer),
+            queue: Rc::new(RefCell::new(None)),
+            skip_progress: self.skip_progress(),
+        });
     }
 
     pub(super) fn follow_article(
@@ -233,7 +339,7 @@ impl Navigation {
     fn follow_target(self, target: Target, grid_link: GridLink) {
         if let Some(route) = target.grid() {
             let path = self.path.replace(ReturnPath::default());
-            self.current.set(None);
+            self.set_route(DetailRoute::Closed);
             grid_link.get()(route, path);
         } else {
             self.replace(target);
@@ -246,16 +352,12 @@ impl Navigation {
     }
 
     pub fn pop(self) {
-        if self.playlist.transfer.replace(None).is_some_and(|t| t.full) {
-            host_post("giligili.fullscreen", Value::Bool(false));
-        }
-        let mut resume = self.path.with(|history| {
+        let (mut resume, skip_progress) = self.path.with(|history| {
             let item = history.parents.pop_back();
             if item.is_none() {
                 history.skip_progress = false;
-                history.start_audio = false;
             }
-            item
+            (item, history.skip_progress)
         });
         let (target, queue) = match &mut resume {
             Some(Previous::Video(bookmark)) => {
@@ -267,8 +369,15 @@ impl Navigation {
             None => (None, None),
         };
         self.playlist.queue.replace(queue);
-        self.restoring.replace(resume);
-        self.current.set(target);
+        let next = match (target, resume) {
+            (Some(target), Some(previous)) => DetailRoute::Restoring {
+                target,
+                previous: RestorePayload::new(previous),
+                skip_progress,
+            },
+            _ => DetailRoute::Closed,
+        };
+        self.set_route(next);
     }
 }
 
@@ -287,7 +396,7 @@ impl Details {
     }
 
     fn bookmark(self, focus: Focus) -> Option<Bookmark> {
-        let target = self.nav.current.get_untracked()?;
+        let target = self.nav.current_target_untracked()?;
         let data = self.data.get();
         if data.local().is_some() {
             return None;
@@ -346,19 +455,16 @@ impl Details {
     pub(super) fn play_collection(self, queue: Queue) {
         if let Some(previous) = self.bookmark(Focus::Row(0)) {
             let target = queue.target();
-            self.nav
-                .playlist
-                .transfer
-                .replace(Some(player::Transfer::manual(
-                    previous.player.clone(),
-                    self.shell.sleep,
-                    previous.drawer.is_some(),
-                )));
+            let transfer = player::Transfer::manual(
+                previous.player.clone(),
+                self.shell.sleep,
+                previous.drawer.is_some(),
+            );
             self.nav
                 .path
                 .with(|path| path.push(Previous::Video(Box::new(previous))));
             self.nav.playlist.queue.replace(Some(queue));
-            self.nav.replace(target);
+            self.nav.replace_with_transfer(target, transfer);
         }
     }
 
@@ -406,7 +512,7 @@ impl Details {
         if let Some(previous) = self.bookmark(self.focus.get_untracked()) {
             let mut path = self.nav.path.replace(ReturnPath::default());
             path.push(Previous::Video(Box::new(previous)));
-            self.nav.current.set(None);
+            self.nav.set_route(DetailRoute::Closed);
             self.grid_link.get()(
                 catalog::Browse::Search(mobile_client::search::Query {
                     term,
@@ -520,5 +626,38 @@ impl Details {
                 self.panel.scroll_to_offset(px(resume.offset), false);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detail_route_carries_launch_and_restore_states_exhaustively() {
+        let closed = DetailRoute::Closed;
+        assert!(!closed.is_open());
+        assert!(closed.target().is_none());
+        assert!(!closed.unconsumed_fullscreen_transfer());
+
+        let target = Target::Series(SeasonLink::Season(NonZeroU64::MIN));
+        let open = DetailRoute::Open {
+            target: target.clone(),
+            launch: LaunchMode::fresh(true, None),
+            queue: Rc::new(RefCell::new(None)),
+            skip_progress: true,
+        };
+        assert!(open.is_open());
+        assert!(open.target().is_some());
+        assert!(!open.unconsumed_fullscreen_transfer());
+
+        let restoring = DetailRoute::Restoring {
+            target,
+            previous: RestorePayload(Rc::new(RefCell::new(None))),
+            skip_progress: false,
+        };
+        assert!(restoring.is_open());
+        assert!(restoring.target().is_some());
+        assert!(!restoring.unconsumed_fullscreen_transfer());
     }
 }

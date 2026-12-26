@@ -38,7 +38,7 @@ impl Connections {
 
 impl RelationsView {
     pub fn can_refresh_connections(&self) -> bool {
-        !self.editing
+        !self.edit.is_editing()
     }
 
     pub fn refreshing_connections(&self) -> bool {
@@ -48,10 +48,7 @@ impl RelationsView {
     }
 
     pub fn refresh_connections(&mut self, cx: &mut Context<Self>) {
-        if !self.can_refresh_connections()
-            || self.refreshing_connections()
-            || self.confirmation_request.is_some()
-        {
+        if self.edit.is_busy() || self.refreshing_connections() {
             return;
         }
         self.notice = None;
@@ -61,7 +58,7 @@ impl RelationsView {
     }
 
     pub(super) fn set_mutual_filter(&mut self, mutual: bool, cx: &mut Context<Self>) {
-        if !self.editing && self.connections.mutual_only != mutual {
+        if !self.edit.is_editing() && self.connections.mutual_only != mutual {
             self.connections.mutual_only = mutual;
             self.go_to_page(NonZeroU64::MIN, cx);
         }
@@ -73,7 +70,7 @@ impl RelationsView {
         }
         self.close_editor(cx);
         self.connections.menu = menu;
-        if menu.is_none() && !self.editing && self.connections.refresh_after_menu {
+        if menu.is_none() && !self.edit.is_editing() && self.connections.refresh_after_menu {
             self.connections.refresh_after_menu = false;
             self.refresh_relation_feed(cx);
         }
@@ -95,7 +92,7 @@ impl RelationsView {
     }
 
     pub(super) fn stage_unfollow(&mut self, uid: NonZeroU64, cx: &mut Context<Self>) {
-        if self.editing || self.connections.staged(uid).is_some() {
+        if self.edit.is_editing() || self.connections.staged(uid).is_some() {
             return;
         }
         let deadline = Instant::now() + UNFOLLOW_GRACE;
@@ -126,7 +123,7 @@ impl RelationsView {
     }
 
     pub(super) fn submit_due_unfollows(&mut self, cx: &mut Context<Self>) {
-        if !self.editing && self.confirmation_request.is_none() {
+        if !self.edit.is_busy() {
             let now = Instant::now();
             let targets = self
                 .connections
@@ -147,7 +144,7 @@ impl RelationsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if targets.is_empty() || self.editing || self.confirmation_request.is_some() {
+        if targets.is_empty() || self.edit.is_busy() {
             return;
         }
         let scope = self.relation_list();
@@ -158,16 +155,18 @@ impl RelationsView {
             Some(detail.into()),
             ConfirmAction::Danger(label),
         );
-        self.confirmation_request = Some(cx.spawn(async move |view, cx| {
-            let confirmed = response.recv().await == Ok(true);
-            let _ = view.update(cx, |view, cx| {
-                view.confirmation_request = None;
-                if confirmed && view.relation_list() == scope {
-                    view.edit_feed(targets, ConnectionEdit::Relationship(change), cx);
-                }
-                view.submit_due_unfollows(cx);
-            });
-        }));
+        self.edit = super::EditState::Confirming {
+            _task: cx.spawn(async move |view, cx| {
+                let confirmed = response.recv().await == Ok(true);
+                let _ = view.update(cx, |view, cx| {
+                    view.edit = super::EditState::Idle;
+                    if confirmed && view.relation_list() == scope {
+                        view.edit_feed(targets, ConnectionEdit::Relationship(change), cx);
+                    }
+                    view.submit_due_unfollows(cx);
+                });
+            }),
+        };
     }
 
     pub(super) fn edit_feed(
@@ -177,7 +176,7 @@ impl RelationsView {
         cx: &mut Context<Self>,
     ) {
         let Some(owner) = self.viewer else { return };
-        if targets.is_empty() || self.editing {
+        if targets.is_empty() || self.edit.is_editing() {
             return;
         }
         self.notice = None;
@@ -199,14 +198,12 @@ impl RelationsView {
                 false
             }
         });
-        self.editing = true;
-        self.batch_size = (targets.len() > 1).then_some(targets.len());
-        self.request(
+        let target_count = targets.len();
+        let task = self.request(
             cx,
             move |client| client.edit_connections(owner, request_edit, request_targets),
             move |view, result, cx| {
-                view.editing = false;
-                view.batch_size = None;
+                view.edit = super::EditState::Idle;
                 if matches!(edit, ConnectionEdit::Relationship(RelationshipChange::Unfollow)) {
                     for uid in &targets {
                         view.connections.staged_unfollows.remove(uid);
@@ -290,8 +287,12 @@ impl RelationsView {
                 view.submit_due_unfollows(cx);
                 cx.notify();
             },
-        )
-        .detach();
+        );
+        self.edit = if target_count > 1 {
+            super::EditState::Batch { count: target_count, _task: task }
+        } else {
+            super::EditState::Single { _task: task }
+        };
         cx.notify();
     }
 

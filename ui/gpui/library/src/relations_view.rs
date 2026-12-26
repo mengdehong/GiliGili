@@ -102,6 +102,38 @@ enum Editor {
     FollowTime,
 }
 
+#[derive(Default)]
+enum EditState {
+    #[default]
+    Idle,
+    Confirming {
+        _task: Task<()>,
+    },
+    Single {
+        _task: Task<()>,
+    },
+    Batch {
+        count: usize,
+        _task: Task<()>,
+    },
+}
+
+impl EditState {
+    fn is_editing(&self) -> bool {
+        match self {
+            Self::Single { .. } | Self::Batch { .. } => true,
+            Self::Idle | Self::Confirming { .. } => false,
+        }
+    }
+
+    fn is_busy(&self) -> bool {
+        match self {
+            Self::Idle => false,
+            Self::Confirming { .. } | Self::Single { .. } | Self::Batch { .. } => true,
+        }
+    }
+}
+
 pub struct RelationsView {
     uid: NonZeroU64,
     viewer: Option<NonZeroU64>,
@@ -127,9 +159,7 @@ pub struct RelationsView {
     name_input: Entity<InputState>,
     _input_events: [Subscription; 2],
     count_request: Option<Task<()>>,
-    confirmation_request: Option<Task<()>>,
-    editing: bool,
-    batch_size: Option<usize>,
+    edit: EditState,
 }
 
 impl EventEmitter<RelationsEvent> for RelationsView {}
@@ -186,9 +216,7 @@ impl RelationsView {
             name_input,
             _input_events: [search, name],
             count_request: None,
-            confirmation_request: None,
-            editing: false,
-            batch_size: None,
+            edit: EditState::Idle,
         }
     }
 
@@ -270,7 +298,7 @@ impl RelationsView {
 
     pub fn activate(&mut self, cx: &mut Context<Self>) {
         self.hidden = Self::read_hidden(cx);
-        if !self.editing {
+        if !self.edit.is_editing() {
             if !matches!(self.status, Read::Loading { .. }) {
                 self.load_status(cx);
             }
@@ -349,7 +377,7 @@ impl RelationsView {
     }
 
     fn select_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
-        if self.editing {
+        if self.edit.is_editing() {
             return;
         }
         self.set_panel((self.panel != Some(panel)).then_some(panel), cx);
@@ -486,7 +514,7 @@ impl RelationsView {
     }
 
     fn set_following(&mut self, filter: Following, cx: &mut Context<Self>) {
-        if !self.editing {
+        if !self.edit.is_editing() {
             self.following = filter;
             self.managing_groups = false;
             self.go_to_page(NonZeroU64::MIN, cx);
@@ -506,7 +534,7 @@ impl RelationsView {
     }
 
     fn change_order(&mut self, order: FollowOrder, cx: &mut Context<Self>) {
-        if !self.editing && self.order != order {
+        if !self.edit.is_editing() && self.order != order {
             self.order = order;
             self.go_to_page(NonZeroU64::MIN, cx);
         }
@@ -607,7 +635,7 @@ impl RelationsView {
 
     fn run_edit(&mut self, edit: RelationEdit, window: &mut Window, cx: &mut Context<Self>) {
         let Some(owner) = self.viewer else { return };
-        if self.editing {
+        if self.edit.is_editing() {
             return;
         }
         let deleted_current_group = matches!(
@@ -635,12 +663,11 @@ impl RelationsView {
         );
         let window = window.window_handle();
         self.notice = None;
-        self.editing = true;
-        self.request(
+        let task = self.request(
             cx,
             move |client| client.edit_relations(owner, edit),
             move |view, result, cx| {
-                view.editing = false;
+                view.edit = EditState::Idle;
                 match result {
                     Ok(()) => {
                         if let Some((uid, change)) = relationship {
@@ -691,8 +718,8 @@ impl RelationsView {
                 view.submit_due_unfollows(cx);
                 cx.notify();
             },
-        )
-        .detach();
+        );
+        self.edit = EditState::Single { _task: task };
         cx.notify();
     }
 

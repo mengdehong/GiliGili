@@ -62,13 +62,21 @@ struct MediaTests {
         try testIndexes()
         let relay = GiliGiliMediaRelay(source: source)
         let base = try await relay.start()
-        defer { relay.stop() }
         let url = relay.localURL(base: base, track: "video", index: 0)
         // Both requests must be refused entirely inside the loopback relay.
         var range = URLRequest(url: url)
         range.setValue("bytes=0-3,6-7", forHTTPHeaderField: "Range")
         try await expect(range, status: 416)
         try await expect(URLRequest(url: base.appendingPathComponent("video/0.mp4")), status: 404)
+        relay.stop()
+        relay.stop()
+        var startAfterStopFailed = false
+        do {
+            _ = try await relay.start()
+        } catch GiliGiliMediaFailure.network {
+            startAfterStopFailed = true
+        }
+        precondition(startAfterStopFailed)
         print("Media policy, split tracks, indexes, durations, ranges and unregistered routes passed")
     }
 
@@ -205,6 +213,44 @@ struct MediaTests {
         precondition(!request(b, muted: false))
         completions.removeFirst()(true)
         precondition(results == [true, false, true])
+
+        var sameModeChanges: [PlaybackAudio.Mode?] = []
+        var sameModeCompletions: [PlaybackAudio.Completed] = []
+        let handoff = PlaybackAudio { _, mode, done in
+            sameModeChanges.append(mode)
+            sameModeCompletions.append(done)
+        }
+        var ownerAResults: [Bool] = []
+        var ownerBResults: [Bool] = []
+        precondition(!handoff.activate(a, mixing: false) { ownerAResults.append($0) })
+        precondition(!handoff.activate(b, mixing: false) { ownerBResults.append($0) })
+        precondition(sameModeCompletions.count == 1)
+        sameModeCompletions.removeFirst()(false)
+        precondition(ownerAResults.isEmpty && ownerBResults.isEmpty)
+        precondition(sameModeChanges == [.movie, .movie] && sameModeCompletions.count == 1)
+        sameModeCompletions.removeFirst()(true)
+        precondition(ownerBResults == [true] && handoff.isActive(for: b) && !handoff.isActive(for: a))
+        precondition(handoff.activate(a, mixing: false) { ownerAResults.append($0) })
+        precondition(handoff.isActive(for: a) && !handoff.isActive(for: b))
+        handoff.deactivate(a)
+        sameModeCompletions.removeFirst()(true)
+        precondition(sameModeChanges == [.movie, .movie, nil])
+
+        var releasedChanges: [PlaybackAudio.Mode?] = []
+        var releasedCompletions: [PlaybackAudio.Completed] = []
+        let transient = PlaybackAudio { _, mode, done in
+            releasedChanges.append(mode)
+            releasedCompletions.append(done)
+        }
+        var transientResults: [Bool] = []
+        do {
+            let temp = NSObject()
+            precondition(!transient.activate(temp, mixing: false) { transientResults.append($0) })
+        }
+        releasedCompletions.removeFirst()(true)
+        precondition(transientResults.isEmpty && releasedChanges == [.movie, nil])
+        releasedCompletions.removeFirst()(true)
+        precondition(releasedCompletions.isEmpty)
 
         // CoreAudio HAL POSIX 35 and AudioQueue startup errors classify as audio_output.
         let posix35 = NSError(domain: NSPOSIXErrorDomain, code: 35, userInfo: nil)

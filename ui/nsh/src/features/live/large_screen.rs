@@ -7,32 +7,28 @@ impl Room {
             && self.shell.ui_ctx.get().safe_width() >= 500.
     }
 
-    pub(super) fn volume_menu(self) -> bool {
-        self.settings
-            .with(|settings| matches!(settings.first(), Some(Setting::Volume(_))))
-    }
-
     pub(super) fn menu_popover(
         self,
         title: SharedString,
         anchor: ElementRef,
         rows: usize,
+        kind: LiveMenuKind,
+        has_parent: bool,
         body: impl IntoElement + 'static,
     ) -> View {
         crate::kit::sheet::Popover {
             id: "live-options",
             anchor,
             title,
-            back: self.more_parent.get().is_some(),
+            back: has_parent,
             width: if self.shell.tv { 330. } else { 270. },
             rows,
         }
         .view_with_row_height(
             self.shell.ui_ctx,
-            (!self.shell.tv).then_some(if self.volume_menu() {
-                self.shell.ui_ctx.get_untracked().sheet_row_height()
-            } else {
-                36.
+            (!self.shell.tv).then_some(match kind {
+                LiveMenuKind::Volume => self.shell.ui_ctx.get_untracked().sheet_row_height(),
+                LiveMenuKind::Quality => 36.,
             }),
             body,
             |_| {},

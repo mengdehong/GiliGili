@@ -1,6 +1,7 @@
 mod batch;
 mod editor;
 use super::*;
+use crate::kit::paging::{LoadPhase, TailState};
 use app_core::{
     favorites::{FavoriteCategory as Category, Folder, NoteKind, SubscriptionId, default_folder},
     pgc::FollowStatus,
@@ -75,10 +76,8 @@ struct Data {
     default: Option<NonZeroU64>,
     folders: Vec<Folder>,
     subscriptions: Vec<Entry>,
-    next: Option<NonZeroU32>,
-    failed: bool,
-    loading: bool,
-    more_failed: bool,
+    folder_load: LoadPhase,
+    subscriptions_tail: TailState<NonZeroU32>,
 }
 
 #[derive(Clone, Copy)]
@@ -112,7 +111,7 @@ impl Directory {
                         name: f.title.clone(),
                         count: Some(f.media_count),
                     }));
-                    if d.failed {
+                    if d.folder_load.is_failed() {
                         rows.push(Entry::new(Row::Retry, "加载失败，重试"));
                     } else if d.folders.is_empty() {
                         rows.push(Entry::new(
@@ -126,25 +125,27 @@ impl Directory {
                     }
                 }
                 let mut heading = Entry::new(Row::Group(1), "订阅合集");
-                if d.account.is_some() && d.next.is_none() {
+                if d.account.is_some() && !d.subscriptions_tail.has_more() {
                     heading.count = Some(d.subscriptions.len() as u64);
                 }
                 rows.push(heading);
                 if groups[1] {
                     rows.extend_from_slice(&d.subscriptions);
-                    if d.loading {
-                        rows.push(Entry::new(Row::Status, "正在加载…"));
-                    } else if d.next.is_some() {
-                        rows.push(Entry::new(
-                            Row::More,
-                            if d.more_failed {
-                                "加载失败，重试"
-                            } else {
-                                "加载更多"
-                            },
-                        ));
-                    } else if d.subscriptions.is_empty() {
-                        rows.push(Entry::new(Row::Status, "暂无订阅"));
+                    match &d.subscriptions_tail {
+                        TailState::LoadingMore(_) => {
+                            rows.push(Entry::new(Row::Status, "正在加载…"));
+                        }
+                        TailState::LoadMoreFailed { .. } => {
+                            rows.push(Entry::new(Row::More, "加载失败，重试"));
+                        }
+                        TailState::Ready(_) | TailState::Paused(_) => {
+                            rows.push(Entry::new(Row::More, "加载更多"));
+                        }
+                        TailState::Exhausted => {
+                            if d.subscriptions.is_empty() {
+                                rows.push(Entry::new(Row::Status, "暂无订阅"));
+                            }
+                        }
                     }
                 }
                 rows.push(Entry::new(Row::Group(2), "其他收藏"));
@@ -192,10 +193,12 @@ impl Directory {
         }
         if root {
             b.request.cancel();
-            b.loading.set(true);
-            b.error.set(None);
-            b.retry.replace(Load::Refresh);
+            b.load.set(FeedLoad::Loading {
+                mode: Load::Refresh,
+                refreshing: false,
+            });
         }
+        self.data.with(|d| d.folder_load = LoadPhase::Loading);
         let epoch = b.shell.identity_epoch.get_untracked();
         b.shell.load(
             self.folders,
@@ -213,12 +216,14 @@ impl Directory {
                         if error.needs_sign_in() {
                             self.clear();
                         }
-                        self.data.with(|d| d.failed = true);
+                        self.data.with(|d| d.folder_load = LoadPhase::Failed);
                         self.changed();
                         if opening {
-                            b.error.set(Some(describe(&error)));
-                            b.locked.set(error.needs_sign_in());
-                            b.loading.set(false);
+                            b.load.set(FeedLoad::Failed {
+                                mode: Load::Refresh,
+                                message: describe(&error),
+                                needs_sign_in: error.needs_sign_in(),
+                            });
                         }
                         return;
                     }
@@ -227,20 +232,21 @@ impl Directory {
                 self.data.with(|d| {
                     d.account = Some(uid);
                     d.default = default.as_ref().map(|(id, _)| *id);
-                    d.failed = false;
+                    d.folder_load = LoadPhase::Idle;
                     d.folders = folders;
                     if refresh || d.subscriptions.is_empty() {
-                        d.next = Some(NonZeroU32::MIN);
-                        d.loading = false;
+                        d.subscriptions_tail = TailState::Ready(NonZeroU32::MIN);
                     }
                 });
                 self.changed();
-                if self.data.with(|d| d.next == Some(NonZeroU32::MIN)) {
+                if self
+                    .data
+                    .with(|d| d.subscriptions_tail == TailState::Ready(NonZeroU32::MIN))
+                {
                     self.more(b);
                 }
                 if opening {
-                    b.loading.set(false);
-                    b.locked.set(false);
+                    b.load.set(FeedLoad::Idle);
                     if let Some((id, name)) = default {
                         b.route.set(Browse::Library(
                             Query::Collection(Collection::new(uid, SubscriptionId::Folder(id))),
@@ -255,12 +261,9 @@ impl Directory {
 
     fn more(self, b: Browser) {
         let Some((uid, page)) = self.data.with(|d| {
-            if d.loading {
-                return None;
-            }
-            let request = (d.account?, d.next?);
-            d.loading = true;
-            Some(request)
+            let uid = d.account?;
+            let page = d.subscriptions_tail.begin_append()?;
+            Some((uid, page))
         }) else {
             return;
         };
@@ -274,8 +277,6 @@ impl Directory {
                     if d.account != Some(uid) {
                         return;
                     }
-                    d.loading = false;
-                    d.more_failed = result.is_err();
                     match result {
                         Ok(data) => {
                             if page == NonZeroU32::MIN {
@@ -296,13 +297,17 @@ impl Directory {
                                     });
                                 }
                             }
-                            d.next = page.checked_add(1).filter(|_| {
+                            let next = page.checked_add(1).filter(|_| {
                                 data.has_more
                                     && d.subscriptions.len() > before
                                     && d.subscriptions.len() < MAX_CARDS
                             });
+                            d.subscriptions_tail.finish_append(next, false);
                         }
-                        Err(error) => log::warn!("favorite subscriptions: {}", error.diagnostic()),
+                        Err(error) => {
+                            log::warn!("favorite subscriptions: {}", error.diagnostic());
+                            d.subscriptions_tail.fail_append(describe(&error));
+                        }
                     }
                 });
                 self.changed();
@@ -525,7 +530,7 @@ impl Directory {
                     controls.push(Control::Play);
                 }
                 b.revision.get();
-                if !b.refreshing.get()
+                if !b.load.with(FeedLoad::is_refreshing)
                     && c.search_all.is_none()
                     && !c.season()
                     && b.rows.with(|r| !r.favorite_ids.is_empty())

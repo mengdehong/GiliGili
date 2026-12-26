@@ -2,7 +2,7 @@ use gpui_kit::{Context, Window};
 
 use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
 
-use super::{DetailView, Load, Playback};
+use super::{DetailView, Load};
 
 #[derive(Clone, Copy)]
 pub enum VideoCommand {
@@ -68,7 +68,7 @@ impl VideoCommand {
 
 impl DetailView {
     pub(super) fn playback_available(&self) -> bool {
-        matches!(self.playback, Playback::Active { .. })
+        self.playback.is_active()
             || self.playback_kind().is_local_file()
             || matches!(&self.detail, Load::Ready(video) if video.start.is_ok())
     }

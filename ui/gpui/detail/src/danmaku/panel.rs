@@ -17,10 +17,9 @@ use gpui_kit::{
     px, rgb, uniform_list, white,
 };
 
-use super::{DanmakuPreferences, Fetch, Id, SegmentRequest};
-use ui_core::snapshot::Load;
+use super::{DanmakuPreferences, DanmakuSource, Fetch, Id, SegmentRequest};
 use crate::{
-    DetailView, Phase, Playback, Progress,
+    DetailView, Phase, Progress,
     chrome::{ControlLayout, ControlPanel},
     episodes::SidebarTab,
     timestamp,
@@ -223,7 +222,11 @@ impl DetailView {
 
     pub(crate) fn ensure_cached_danmaku_list(&mut self, cx: &mut Context<Self>) {
         if self.danmaku.list.is_none() {
-            let page = self.danmaku.pages.first_key_value().map_or(1, |(&page, _)| page);
+            let page = self
+                .danmaku
+                .pages()
+                .and_then(|pages| pages.first_key_value().map(|(&page, _)| page))
+                .unwrap_or(1);
             self.open_danmaku_list(page, cx);
         }
     }
@@ -240,8 +243,8 @@ impl DetailView {
     pub(crate) fn has_keyboard_danmaku(&self) -> bool {
         self.danmaku.list.as_ref().is_some_and(|list| {
             self.danmaku
-                .pages
-                .get(&list.page)
+                .pages()
+                .and_then(|pages| pages.get(&list.page))
                 .is_some_and(|page| list.keyboard_index(&page.rows).is_some())
         })
     }
@@ -254,23 +257,37 @@ impl DetailView {
     ) {
         let last = self.danmaku_page_count();
         let writing = self.danmaku.write.is_some();
-        let Some(list) = &mut self.danmaku.list else {
-            return;
+        let (list_page, current, ready, rows_len, target_row) = {
+            let Some(list) = &self.danmaku.list else {
+                return;
+            };
+            let Some(page) = self.danmaku.pages().and_then(|pages| pages.get(&list.page)) else {
+                return;
+            };
+            let current = list.keyboard_index(&page.rows);
+            let ready = matches!(page.fetch, Fetch::Ready);
+            let target_row = current.and_then(|current| {
+                let index = match command {
+                    SidebarCommand::Previous => current.saturating_sub(1),
+                    SidebarCommand::Next => (current + 1).min(page.rows.len() - 1),
+                    SidebarCommand::Open => current,
+                    _ => return None,
+                };
+                let row = &page.rows[index];
+                Some((row.id, row.position))
+            });
+            (list.page, current, ready, page.rows.len(), target_row)
         };
-        let Some(page) = self.danmaku.pages.get(&list.page) else {
-            return;
-        };
-        let current = list.keyboard_index(&page.rows);
-        if !writing && matches!(page.fetch, Fetch::Ready) {
+        if !writing && ready {
             let next = match command {
-                SidebarCommand::Previous if current.unwrap_or(0) == 0 && list.page > 1 => {
-                    Some((list.page - 1, PageEdge::Last))
+                SidebarCommand::Previous if current.unwrap_or(0) == 0 && list_page > 1 => {
+                    Some((list_page - 1, PageEdge::Last))
                 }
                 SidebarCommand::Next
-                    if current == page.rows.len().checked_sub(1)
-                        && last.is_some_and(|last| list.page < last) =>
+                    if current == rows_len.checked_sub(1)
+                        && last.is_some_and(|last| list_page < last) =>
                 {
-                    Some((list.page + 1, PageEdge::First))
+                    Some((list_page + 1, PageEdge::First))
                 }
                 _ => None,
             };
@@ -279,19 +296,14 @@ impl DetailView {
                 return;
             }
         }
-        let Some(current) = current else {
+        let Some((row_id, position)) = target_row else {
             return;
         };
-        let index = match command {
-            SidebarCommand::Previous => current.saturating_sub(1),
-            SidebarCommand::Next => (current + 1).min(page.rows.len() - 1),
-            SidebarCommand::Open => current,
-            _ => return,
+        let Some(list) = &mut self.danmaku.list else {
+            return;
         };
-        let row = &page.rows[index];
-        let position = row.position;
-        if list.selected != Some(row.id) {
-            list.selected = Some(row.id);
+        if list.selected != Some(row_id) {
+            list.selected = Some(row_id);
             list.report = None;
             self.danmaku.notice = None;
         }
@@ -342,26 +354,27 @@ impl DetailView {
     }
 
     pub(super) fn danmaku_position(&self) -> Option<Duration> {
-        let Playback::Active { status, progress: Progress::Following, .. } = &self.playback else {
-            return None;
-        };
+        let active = self
+            .playback
+            .active()
+            .filter(|active| matches!(active.progress, Progress::Following))?;
+        let status = &active.status;
         status.confirmed_position
     }
 
     fn danmaku_page_count(&self) -> Option<u64> {
-        if let Some(Load::Ready(index)) = &self.danmaku.index {
+        if let Some(index) = self.danmaku.index() {
             return Some(index.segments.max(1));
         }
-        if let Playback::Active { status, .. } = &self.playback
-            && let Ok(duration) = Duration::try_from_secs_f64(status.duration)
+        if let Some(active) = self.playback.active()
+            && let Ok(duration) = Duration::try_from_secs_f64(active.status.duration)
             && !duration.is_zero()
         {
             return Some(segment_index(duration.saturating_sub(Duration::from_millis(1))));
         }
         self.danmaku
-            .pages
-            .last_key_value()
-            .map(|(&page, _)| page)
+            .pages()
+            .and_then(|pages| pages.last_key_value().map(|(&page, _)| page))
             .filter(|_| self.playback_kind().uses_cached_danmaku())
     }
 
@@ -394,7 +407,7 @@ impl DetailView {
     ) -> Div {
         let cached = self.playback_kind().uses_cached_danmaku();
         let state = &self.danmaku;
-        let data = state.pages.get(&list.page);
+        let data = state.pages().and_then(|pages| pages.get(&list.page));
         let fetch = data.map(|data| &data.fetch);
         let (caption, refresh_disabled) = match fetch {
             Some(Fetch::Loading { .. }) => ("正在加载弹幕…".into(), true),
@@ -428,7 +441,7 @@ impl DetailView {
             ListSurface::Popover => None,
         };
         let weak = cx.weak_entity();
-        let video = state.video.clone();
+        let video = state.video().cloned();
         let palette = match surface {
             ListSurface::Popover => self.palette.player(),
             ListSurface::Sidebar { .. } => self.palette,
@@ -524,7 +537,9 @@ impl DetailView {
                                                         .on_click(move |_, _, cx| {
                                                             cx.stop_propagation();
                                                             let _ = block_view.update(cx, |view, cx| {
-                                                                if view.danmaku.video == block_video {
+                                                                if view.danmaku.video()
+                                                                    == block_video.as_ref()
+                                                                {
                                                                     view.block_exact_danmaku(
                                                                         &block_text,
                                                                         cx,
@@ -580,7 +595,7 @@ impl DetailView {
                                         menu.item(PopupMenuItem::new(action.label()).on_click(
                                             move |_, window, cx| {
                                                 let _ = view.update(cx, |view, cx| {
-                                                    if view.danmaku.video == video {
+                                                    if view.danmaku.video() == video.as_ref() {
                                                         match action {
                                                             BlockContent::Exact => {
                                                                 view.block_exact_danmaku(&content, cx);
@@ -665,8 +680,7 @@ impl DetailView {
             .gap_1()
             .child(sidebar_toolbar(caption, actions, palette))
             .when(
-                matches!(state.index, Some(Load::Failed(_)))
-                    && !matches!(fetch, Some(Fetch::Failed { .. })),
+                state.index_failed() && !matches!(fetch, Some(Fetch::Failed { .. })),
                 |panel| {
                     panel.child(div().text_xs().text_color(rgb(palette.muted)).child("弹幕分页暂不可用"))
                 },
@@ -960,8 +974,9 @@ impl DetailView {
     }
 
     pub(super) fn hovered_danmaku(&self, id: Id, cx: &App) -> Option<&Danmaku> {
-        if !matches!(&self.playback, Playback::Active { status, progress, .. }
-            if status.phase != Phase::Ended && !matches!(progress, Progress::Seeking { .. }))
+        if !self.playback.active().is_some_and(|active| {
+            active.status.phase != Phase::Ended && !matches!(active.progress, Progress::Seeking { .. })
+        })
             || !self.danmaku.prefs.enabled
             || !self.danmaku.prefs.hover_actions
             || !self.danmaku.overlay.read(cx).is_hovering(id)
@@ -973,7 +988,7 @@ impl DetailView {
 
     fn danmaku_row(&self, id: Id) -> Option<&Danmaku> {
         self.danmaku
-            .pages
+            .pages()?
             .values()
             .find_map(|page| page.rows.iter().find(|row| row.id == id))
     }
@@ -1022,9 +1037,12 @@ impl DetailView {
     }
 
     fn danmaku_liked(&self, id: Id) -> bool {
+        let DanmakuSource::Online(online) = &self.danmaku.source else {
+            return false;
+        };
         self.danmaku
             .uid()
-            .is_some_and(|uid| self.danmaku.liked.contains(&(uid, id)))
+            .is_some_and(|uid| online.liked.contains(&(uid, id)))
     }
 
     fn toggle_danmaku_like(&mut self, id: Id, window: &Window, cx: &mut Context<Self>) {
@@ -1038,14 +1056,14 @@ impl DetailView {
         let Some(session) = account.session else {
             return;
         };
-        let Some(video) = self.danmaku.video.clone() else {
+        let Some(video) = self.danmaku.video().cloned() else {
             return;
         };
         let uid = session.account().mid;
         let api = self.api.clone();
         let liked = match action {
             Action::Like(liked) => Some(liked),
-            _ => None,
+            Action::Recall | Action::Report { .. } => None,
         };
         let recall = matches!(action, Action::Recall);
         self.danmaku.notice = None;
@@ -1069,14 +1087,16 @@ impl DetailView {
                 let success = result.is_ok();
                 match result {
                     Ok(_) if recall => {
-                        state.sent.remove(&id);
-                        state.recalled.insert(id);
-                        for page in state
-                            .pages
-                            .values_mut()
-                            .filter(|page| page.rows.iter().any(|row| row.id == id))
-                        {
-                            Arc::make_mut(&mut page.rows).retain(|row| row.id != id);
+                        if let DanmakuSource::Online(online) = &mut state.source {
+                            online.sent.remove(&id);
+                            online.recalled.insert(id);
+                            for page in online
+                                .pages
+                                .values_mut()
+                                .filter(|page| page.rows.iter().any(|row| row.id == id))
+                            {
+                                Arc::make_mut(&mut page.rows).retain(|row| row.id != id);
+                            }
                         }
                         state.rebuild_cues();
                         if let Some(list) = &mut state.list
@@ -1085,21 +1105,25 @@ impl DetailView {
                             list.selected = None;
                         }
                     }
-                    Ok(outcome) if let Some(liked) = liked => {
-                        if liked {
-                            state.liked.insert((uid, id));
-                        } else {
-                            state.liked.remove(&(uid, id));
-                        }
-                        if outcome == ActionResult::Applied {
-                            for page in state.pages.values_mut() {
-                                if let Some(index) = page.rows.iter().position(|row| row.id == id) {
-                                    let row = &mut Arc::make_mut(&mut page.rows)[index];
-                                    row.likes = if liked {
-                                        row.likes.saturating_add(1)
-                                    } else {
-                                        row.likes.saturating_sub(1)
-                                    };
+                    Ok(outcome) if let Some(liked_value) = liked => {
+                        if let DanmakuSource::Online(online) = &mut state.source {
+                            if liked_value {
+                                online.liked.insert((uid, id));
+                            } else {
+                                online.liked.remove(&(uid, id));
+                            }
+                            if outcome == ActionResult::Applied {
+                                for page in online.pages.values_mut() {
+                                    if let Some(index) =
+                                        page.rows.iter().position(|row| row.id == id)
+                                    {
+                                        let row = &mut Arc::make_mut(&mut page.rows)[index];
+                                        row.likes = if liked_value {
+                                            row.likes.saturating_add(1)
+                                        } else {
+                                            row.likes.saturating_sub(1)
+                                        };
+                                    }
                                 }
                             }
                         }

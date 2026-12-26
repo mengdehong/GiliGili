@@ -260,7 +260,9 @@ impl Editor {
                 self.persist(next);
             }
             Source::Wallpaper if next.visuals.seed().is_none() => {
-                self.picker.set(None);
+                if matches!(self.overlay.get_untracked(), Some(Overlay::Picker(_))) {
+                    self.close_overlay();
+                }
                 self.message.set("请先选择有明显主色的壁纸".into());
             }
             _ => self.persist(next),

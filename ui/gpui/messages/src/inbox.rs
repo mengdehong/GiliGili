@@ -25,7 +25,7 @@ use gpui_kit::{
 
 use ui_kit::ui::ConfirmAction;
 
-use super::{Load, MessageEvent, MessageTab, MessagesView, Paged, Screen, input};
+use super::{MessageEvent, MessageTab, MessagesView, Paged, Read, Screen, input};
 
 pub(super) struct InboxState {
     group: SessionGroup,
@@ -204,7 +204,7 @@ impl From<&Conversation> for Peer {
 
 enum ChatPane {
     Messages,
-    Settings(Load<ChatSettings>),
+    Settings(Read<ChatSettings>),
     Report {
         message: Option<Box<Message>>,
         reason: ReportReason,
@@ -220,14 +220,12 @@ struct Chat {
     deleted_messages: HashSet<NonZeroU64>,
     expanded: HashSet<NonZeroU64>,
     pane: ChatPane,
-    settings_request: Option<Task<()>>,
     composer: Entity<TextareaState>,
     _composer_events: Subscription,
     picture: Option<PathBuf>,
     picture_prompt: Option<Task<()>>,
     emoji_open: bool,
-    emotes: Option<Load<Vec<Emote>>>,
-    emote_request: Option<Task<()>>,
+    emotes: Read<Vec<Emote>>,
 }
 
 #[derive(Clone, Copy)]
@@ -380,14 +378,12 @@ impl MessagesView {
             deleted_messages: HashSet::new(),
             expanded: HashSet::new(),
             pane: ChatPane::Messages,
-            settings_request: None,
             composer,
             _composer_events: composer_events,
             picture: None,
             picture_prompt: None,
             emoji_open: false,
-            emotes: None,
-            emote_request: None,
+            emotes: Read::Idle,
         });
         self.inbox.fill_chat_peer();
         self.load_history(true, cx);
@@ -547,7 +543,7 @@ impl MessagesView {
             return;
         };
         chat.emoji_open = !chat.emoji_open;
-        if chat.emoji_open && !matches!(chat.emotes, Some(Load::Ready(_) | Load::Loading)) {
+        if chat.emoji_open && !matches!(chat.emotes, Read::Ready(_) | Read::Loading { .. }) {
             self.load_emotes(cx);
         }
         cx.notify();
@@ -558,19 +554,19 @@ impl MessagesView {
         else {
             return;
         };
-        chat.emotes = Some(Load::Loading);
-        chat.emote_request = Some(Self::fetch(
-            cx,
-            client,
-            |client| client.emotes(),
-            |view, result, cx| {
-                if let Some(chat) = &mut view.inbox.chat {
-                    chat.emote_request = None;
-                    chat.emotes = Some(result.into());
-                    cx.notify();
-                }
-            },
-        ));
+        chat.emotes = Read::Loading {
+            _task: Self::fetch(
+                cx,
+                client,
+                |client| client.emotes(),
+                |view, result, cx| {
+                    if let Some(chat) = &mut view.inbox.chat {
+                        chat.emotes = result.into();
+                        cx.notify();
+                    }
+                },
+            ),
+        };
         cx.notify();
     }
 
@@ -695,27 +691,26 @@ impl MessagesView {
             return;
         };
         let id = chat.peer.id;
-        chat.pane = ChatPane::Settings(Load::Loading);
-        chat.settings_request = Some(Self::fetch(
-            cx,
-            client,
-            move |client| client.chat_settings(id),
-            |view, result, cx| {
-                if let Some(chat) = &mut view.inbox.chat
-                    && matches!(chat.pane, ChatPane::Settings(_))
-                {
-                    chat.settings_request = None;
-                    chat.pane = ChatPane::Settings(result.into());
-                    cx.notify();
-                }
-            },
-        ));
+        chat.pane = ChatPane::Settings(Read::Loading {
+            _task: Self::fetch(
+                cx,
+                client,
+                move |client| client.chat_settings(id),
+                |view, result, cx| {
+                    if let Some(chat) = &mut view.inbox.chat
+                        && matches!(chat.pane, ChatPane::Settings(_))
+                    {
+                        chat.pane = ChatPane::Settings(result.into());
+                        cx.notify();
+                    }
+                },
+            ),
+        });
         cx.notify();
     }
 
     fn close_chat_pane(&mut self, cx: &mut Context<Self>) {
         if let Some(chat) = &mut self.inbox.chat {
-            chat.settings_request = None;
             chat.pane = ChatPane::Messages;
             chat.messages.rows.scroll_to_end();
             cx.notify();
@@ -788,7 +783,6 @@ impl MessagesView {
 
     fn open_report(&mut self, message: Option<Message>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(chat) = &mut self.inbox.chat {
-            chat.settings_request = None;
             chat.pane = ChatPane::Report {
                 message: message.map(Box::new),
                 reason: ReportReason::Spam,

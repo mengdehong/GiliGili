@@ -9,7 +9,7 @@ impl Player {
             Menu::Order => Some("播完后"),
             Menu::Caption(c) if c != captions::Panel::Tracks => Some("字幕"),
             Menu::Comments(Some(_)) => Some("弹幕"),
-            _ => self.more_parent.get().map(|_| "返回播放工具"),
+            _ => self.menu_parent_untracked().map(|_| "返回播放工具"),
         }
     }
     pub(super) fn popup_sheet(self, menu: Menu, tool: Option<Tool>) -> View {
@@ -24,7 +24,7 @@ impl Player {
             }
             _ => menu.title(),
         };
-        let is_sub = self.more_parent.get().is_some()
+        let is_sub = self.menu_parent_untracked().is_some()
             || matches!(menu, Menu::Audio | Menu::Order | Menu::Comments(Some(_)));
         let mut config = SheetConfig::new("player-options", title).translucent();
         if is_sub {

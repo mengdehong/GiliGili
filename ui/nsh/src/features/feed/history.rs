@@ -65,7 +65,7 @@ impl Manager {
     pub(super) fn listen(self, browser: Browser) {
         let covered = stored(false);
         effect(move || {
-            if browser.detail.current.with(Option::is_some) {
+            if browser.detail.is_open() {
                 covered.replace(true);
                 self.cancel_update();
             } else if covered.replace(false) {

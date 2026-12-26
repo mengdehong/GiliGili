@@ -19,14 +19,103 @@ use crate::{
 };
 
 use ui_nsh_widgets::account::{Command, Manager, Profile, Role, Row};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase {
+enum QrStage {
     Idle,
     Preparing,
     Waiting,
     Scanned,
     Expired,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum NativeStep {
+    Input,
+    PhoneConfirm(String),
+    Submitting { phone_confirm: Option<String> },
+    Captcha { phone_confirm: Option<String> },
+}
+
+impl NativeStep {
+    fn phone_confirm(&self) -> Option<&str> {
+        match self {
+            Self::Input => None,
+            Self::PhoneConfirm(masked) => Some(masked.as_str()),
+            Self::Submitting { phone_confirm } | Self::Captcha { phone_confirm } => {
+                phone_confirm.as_deref()
+            }
+        }
+    }
+
+    fn is_submitting(&self) -> bool {
+        matches!(self, Self::Submitting { .. })
+    }
+
+    fn is_captcha(&self) -> bool {
+        matches!(self, Self::Captcha { .. })
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum LoginState {
+    Qr(QrStage),
+    Native(NativeStep),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum AccountMode {
+    Directory { remove: Option<NonZeroU64> },
+    Login(LoginState),
     Saving,
+}
+
+impl AccountMode {
+    fn is_login(&self) -> bool {
+        matches!(self, Self::Login(_))
+    }
+
+    fn is_saving(&self) -> bool {
+        matches!(self, Self::Saving)
+    }
+
+    fn is_busy(&self) -> bool {
+        match self {
+            Self::Saving => true,
+            Self::Login(LoginState::Native(step)) => step.is_submitting() || step.is_captcha(),
+            Self::Directory { .. } | Self::Login(LoginState::Qr(_)) => false,
+        }
+    }
+
+    fn is_qr_live(&self) -> bool {
+        matches!(
+            self,
+            Self::Login(LoginState::Qr(
+                QrStage::Preparing | QrStage::Waiting | QrStage::Scanned
+            ))
+        )
+    }
+
+    fn remove_target(&self) -> Option<NonZeroU64> {
+        match self {
+            Self::Directory { remove } => *remove,
+            Self::Login(_) | Self::Saving => None,
+        }
+    }
+
+    fn phone_confirm(&self) -> Option<String> {
+        match self {
+            Self::Login(LoginState::Native(step)) => step.phone_confirm().map(str::to_owned),
+            Self::Directory { .. } | Self::Login(LoginState::Qr(_)) | Self::Saving => None,
+        }
+    }
+
+    fn is_captcha(&self) -> bool {
+        match self {
+            Self::Login(LoginState::Native(step)) => step.is_captcha(),
+            Self::Directory { .. } | Self::Login(LoginState::Qr(_)) | Self::Saving => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,12 +138,11 @@ struct AccountPage<C: Fn() + Copy + 'static> {
     rows: Signal<Vec<Row<Purpose>>>,
     scope: Signal<Option<Purpose>>,
     initial_scope: Option<Purpose>,
-    remove: Signal<Option<NonZeroU64>>,
+    mode: Signal<AccountMode>,
     focus: Signal<usize>,
     message: Signal<String>,
     reading: Signal<bool>,
     form: Form,
-    phase: Signal<Phase>,
     image: Signal<Option<Matrix>>,
     flow: Stored<Option<QrLogin>>,
     foreground: Stored<Option<QrForeground>>,
@@ -81,11 +169,13 @@ pub(super) fn scoped_page(
     purpose: Option<Purpose>,
     close: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
-    let phase = signal(Phase::Idle);
+    let mode = signal(AccountMode::Directory { remove: None });
     let form = Form::new();
     let page = AccountPage {
         form,
-        rail: PageRail::new(browser, Primary::Mine, move || phase.get() == Phase::Saving),
+        rail: PageRail::new(browser, Primary::Mine, move || {
+            mode.with(AccountMode::is_busy)
+        }),
         shell,
         close,
         from_prompt: stored(false),
@@ -94,11 +184,10 @@ pub(super) fn scoped_page(
         rows: signal_with(Vec::new(), SignalEquals::Never),
         scope: signal(purpose),
         initial_scope: purpose,
-        remove: signal(None),
+        mode,
         focus: signal(2),
         message: signal(String::new()),
         reading: signal(true),
-        phase,
         image: signal_with(None, SignalEquals::Never),
         flow: stored(None),
         foreground: stored(None),
@@ -113,7 +202,11 @@ pub(super) fn scoped_page(
     if login {
         let pending = stored(true);
         effect(move || {
-            if lifecycle() != Lifecycle::Active || page.phase.get() != Phase::Idle {
+            if lifecycle() != Lifecycle::Active
+                || page
+                    .mode
+                    .with(|m| !matches!(m, AccountMode::Directory { .. }))
+            {
                 pending.replace(false);
             } else if !page.reading.get()
                 && page.display.get() != LoginDisplay::Unavailable
@@ -144,12 +237,7 @@ pub(super) fn scoped_page(
         if lifecycle() != Lifecycle::Active {
             form.hide_sensitive();
         }
-        if lifecycle() != Lifecycle::Active
-            && matches!(
-                page.phase.get(),
-                Phase::Preparing | Phase::Waiting | Phase::Scanned
-            )
-        {
+        if lifecycle() != Lifecycle::Active && page.mode.with(AccountMode::is_qr_live) {
             page.stop_qr();
             page.message
                 .set("登录已取消，请在前台重新生成二维码。".into());
@@ -168,7 +256,7 @@ pub(super) fn scoped_page(
             page.leave();
             return;
         }
-        if form.open.get_untracked() {
+        if page.mode.with_untracked(AccountMode::is_login) {
             page.login_key(key);
             return;
         }
@@ -203,38 +291,36 @@ pub(super) fn scoped_page(
         true
     });
     let ctx = shell.ui_ctx;
+    let in_login = move || page.mode.with(AccountMode::is_login);
 
     view()
         .absolute()
         .inset_0()
         .bg(tokens::BG)
-        .child(when(
-            move || form.open.get(),
-            move || {
-                view()
-                    .w_full()
-                    .flex_none()
-                    .flex_row()
-                    .pt(move || px(ctx.get().overscan_padding().top))
-                    .pl(move || px(ctx.get().overscan_padding().left + 8.))
-                    .child(
-                        toolbar_button(
-                            ctx,
-                            BACK,
-                            "返回",
-                            || false,
-                            || false,
-                            move || {
-                                shell.note_touch_input();
-                                page.leave();
-                            },
-                        )
-                        .test_id("account-back"),
+        .child(when(in_login, move || {
+            view()
+                .w_full()
+                .flex_none()
+                .flex_row()
+                .pt(move || px(ctx.get().overscan_padding().top))
+                .pl(move || px(ctx.get().overscan_padding().left + 8.))
+                .child(
+                    toolbar_button(
+                        ctx,
+                        BACK,
+                        "返回",
+                        || false,
+                        || false,
+                        move || {
+                            shell.note_touch_input();
+                            page.leave();
+                        },
                     )
-            },
-        ))
+                    .test_id("account-back"),
+                )
+        }))
         .child(when(
-            move || !form.open.get(),
+            move || !in_login(),
             move || {
                 toolbar(
                     ctx,
@@ -278,8 +364,7 @@ pub(super) fn scoped_page(
                     .min_h_0()
                     .child(when(
                         move || {
-                            !form.open.get()
-                                && (page.reading.get() || !page.message.get().is_empty())
+                            !in_login() && (page.reading.get() || !page.message.get().is_empty())
                         },
                         move || {
                             view()
@@ -303,9 +388,9 @@ pub(super) fn scoped_page(
                                 )
                         },
                     ))
-                    .child(when(move || form.open.get(), move || page.login_view()))
+                    .child(when(in_login, move || page.login_view()))
                     .child(when(
-                        move || !form.open.get(),
+                        move || !in_login(),
                         move || {
                             view()
                                 .flex_1()
@@ -363,40 +448,48 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         self.polling.cancel();
         self.expiry.cancel();
         self.image.set(None);
-        if self.phase.get_untracked() != Phase::Saving {
-            self.phase.set(Phase::Idle);
+        if matches!(
+            self.mode.get_untracked(),
+            AccountMode::Login(LoginState::Qr(_))
+        ) {
+            self.mode
+                .set(AccountMode::Login(LoginState::Qr(QrStage::Idle)));
         }
     }
 
     fn leave(self) {
-        if self.phase.get_untracked() == Phase::Saving {
-            return;
-        }
-        if self.form.open.get_untracked() {
-            if self.form.back() {
+        match self.mode.get_untracked() {
+            AccountMode::Saving => {}
+            AccountMode::Login(state) => {
+                if let LoginState::Native(step) = state
+                    && self.step_back_native(step)
+                {
+                    self.message.set(String::new());
+                    return;
+                }
+                self.stop_qr();
+                self.form.close();
+                self.mode.set(AccountMode::Directory { remove: None });
+                if self.from_prompt.replace(false) {
+                    (self.close)();
+                    return;
+                }
                 self.message.set(String::new());
-                return;
+                self.focus.set(2);
             }
-            self.stop_qr();
-            self.form.close();
-            if self.from_prompt.replace(false) {
+            AccountMode::Directory { remove } => {
+                if self.rail.key("back", false) {
+                    return;
+                }
+                if self.shell.family == UiFamily::LargeScreen && remove.is_some() {
+                    self.mode.set(AccountMode::Directory { remove: None });
+                    self.rebuild();
+                    return;
+                }
+                self.stop_qr();
                 (self.close)();
-                return;
             }
-            self.message.set(String::new());
-            self.focus.set(2);
-            return;
         }
-        if self.rail.key("back", false) {
-            return;
-        }
-        if self.shell.family == UiFamily::LargeScreen && self.remove.get_untracked().is_some() {
-            self.remove.set(None);
-            self.rebuild();
-            return;
-        }
-        self.stop_qr();
-        (self.close)();
     }
 
     fn login_request(self) -> LoginRequest {
@@ -449,7 +542,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                 .to_vec();
             Manager { profiles, roles }.rows(
                 scope,
-                self.remove.get_untracked(),
+                self.mode.with_untracked(AccountMode::remove_target),
                 self.shell.family == UiFamily::LargeScreen,
                 saved.is_some(),
                 target,
@@ -483,7 +576,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             self.leave();
             return;
         }
-        if self.phase.get_untracked() == Phase::Saving {
+        if self.mode.with_untracked(AccountMode::is_saving) {
             return;
         }
         if at == 1 {
@@ -507,7 +600,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                     Some(Purpose::Main) => "跟随原主账号的用途将同步切换".into(),
                     Some(purpose) => format!("仅更改「{}」的账号", purpose.label()),
                 });
-                self.remove.set(None);
+                self.mode.set(AccountMode::Directory { remove: None });
                 self.rebuild();
             }
             Command::Select(uid) => {
@@ -521,7 +614,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             }
             Command::Remove(mid) => {
                 self.stop_qr();
-                self.remove.set(Some(mid));
+                self.mode.set(AccountMode::Directory { remove: Some(mid) });
                 self.rebuild();
             }
             Command::ConfirmRemove(mid) => {
@@ -535,7 +628,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         write: impl FnOnce(&app_core::Application) -> Result<(), RequestError> + Send + 'static,
     ) {
         self.stop_qr();
-        self.phase.set(Phase::Saving);
+        self.mode.set(AccountMode::Saving);
         self.message.set("正在保存账号选择…".into());
         let client = self.shell.client.get();
         Owner::detached().run(|| {
@@ -545,8 +638,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                     self.shell.identity_epoch.try_set(epoch.wrapping_add(1));
                 }
                 if self.owner.is_live() {
-                    self.phase.set(Phase::Idle);
-                    self.remove.set(None);
+                    self.mode.set(AccountMode::Directory { remove: None });
                     self.message.set(
                         result
                             .as_ref()
@@ -567,8 +659,6 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                 .set("安全凭据存储或画面保护不可用，请稍后重试。".into());
             return;
         }
-        self.form.open.set(true);
-        self.remove.set(None);
         self.select_method(if self.shell.ui_ctx.get_untracked().is_phone() {
             Method::Sms
         } else {
@@ -581,7 +671,8 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         let flow = QrLogin::default();
         self.foreground.replace(Some(flow.foreground()));
         self.flow.replace(Some(flow.clone()));
-        self.phase.set(Phase::Preparing);
+        self.mode
+            .set(AccountMode::Login(LoginState::Qr(QrStage::Preparing)));
         let request = self.login_request();
         self.shell.load(
             self.polling,
@@ -599,11 +690,18 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                         return;
                     }
                     self.image.set(Some(matrix));
-                    self.phase.set(Phase::Waiting);
+                    self.mode
+                        .set(AccountMode::Login(LoginState::Qr(QrStage::Waiting)));
                     self.expiry.start(async move {
                         timer(deadline.saturating_duration_since(Instant::now())).await;
                         self.stop_qr();
-                        self.phase.set(Phase::Expired);
+                        if matches!(
+                            self.mode.get_untracked(),
+                            AccountMode::Login(LoginState::Qr(_))
+                        ) {
+                            self.mode
+                                .set(AccountMode::Login(LoginState::Qr(QrStage::Expired)));
+                        }
                     });
                     self.poll_later();
                 }
@@ -634,13 +732,20 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             match result {
                 Ok(QrStatus::WaitingForScan) => self.poll_later(),
                 Ok(QrStatus::WaitingForConfirmation) => {
-                    self.phase.set(Phase::Scanned);
+                    self.mode
+                        .set(AccountMode::Login(LoginState::Qr(QrStage::Scanned)));
                     self.poll_later();
                 }
                 Ok(QrStatus::Confirmed) => self.finish(),
                 Ok(QrStatus::Expired) => {
                     self.stop_qr();
-                    self.phase.set(Phase::Expired);
+                    if matches!(
+                        self.mode.get_untracked(),
+                        AccountMode::Login(LoginState::Qr(_))
+                    ) {
+                        self.mode
+                            .set(AccountMode::Login(LoginState::Qr(QrStage::Expired)));
+                    }
                 }
                 Err(error) => {
                     self.stop_qr();
@@ -671,7 +776,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
     ) {
         self.image.set(None);
         self.expiry.cancel();
-        self.phase.set(Phase::Saving);
+        self.mode.set(AccountMode::Saving);
         self.message.set("已确认，正在安全保存账号…".into());
         let client = self.shell.client.get();
         Owner::detached().run(|| {
@@ -684,7 +789,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                 }
                 if self.owner.is_live() {
                     self.form.close();
-                    self.phase.set(Phase::Idle);
+                    self.mode.set(AccountMode::Directory { remove: None });
                     self.foreground.replace(None);
                     self.flow.replace(None);
                     if self.from_prompt.replace(false) && result.is_ok() {
@@ -706,7 +811,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         let focused = move || {
             self.shell.keys.get() && !self.rail.focused() && self.focus.get() == at.index() + 2
         };
-        let enabled = move || self.phase.get() != Phase::Saving;
+        let enabled = move || !self.mode.with(AccountMode::is_saving);
         let press = move || {
             self.shell.note_touch_input();
             let index = at.index() + 2;

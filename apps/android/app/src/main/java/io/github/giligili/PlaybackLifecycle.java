@@ -15,17 +15,132 @@ final class PlaybackLifecycle implements Application.ActivityLifecycleCallbacks 
     private final Map<Activity, Boolean> resumed = new WeakHashMap<>();
     private final Map<VideoSurface, Boolean> videos = new WeakHashMap<>();
     private long audioTicket = SystemClock.elapsedRealtimeNanos();
-    private final Map<Activity, Lease> pip = new WeakHashMap<>();
-    private static final class Lease {
-        final WeakReference<VideoSurface> video;
-        final long source, deadline;
-        boolean entered;
-        long exitingUntil;
-        Lease(VideoSurface video, long now) {
-            this.video = new WeakReference<>(video);
-            source = video.pipSource();
-            deadline = now + ADMISSION_MS;
+    private final Map<Activity, PipState> pip = new WeakHashMap<>();
+
+    sealed interface PipState permits PipState.Idle, PipState.Entering,
+            PipState.Active, PipState.ExitingGrace, PipState.Disposed {
+        enum Kind { IDLE, ENTERING, ACTIVE, EXITING_GRACE, DISPOSED }
+        Kind kind();
+        VideoSurface video();
+        long source();
+
+        final class Idle implements PipState {
+            static final Idle INSTANCE = new Idle();
+            private Idle() {}
+            @Override public Kind kind() { return Kind.IDLE; }
+            @Override public VideoSurface video() { return null; }
+            @Override public long source() { return -1; }
         }
+        record Entering(WeakReference<VideoSurface> ref, long source, long deadline) implements PipState {
+            @Override public Kind kind() { return Kind.ENTERING; }
+            @Override public VideoSurface video() { return ref == null ? null : ref.get(); }
+        }
+        record Active(WeakReference<VideoSurface> ref, long source) implements PipState {
+            @Override public Kind kind() { return Kind.ACTIVE; }
+            @Override public VideoSurface video() { return ref == null ? null : ref.get(); }
+        }
+        record ExitingGrace(WeakReference<VideoSurface> ref, long source, long until) implements PipState {
+            @Override public Kind kind() { return Kind.EXITING_GRACE; }
+            @Override public VideoSurface video() { return ref == null ? null : ref.get(); }
+        }
+        final class Disposed implements PipState {
+            static final Disposed INSTANCE = new Disposed();
+            private Disposed() {}
+            @Override public Kind kind() { return Kind.DISPOSED; }
+            @Override public VideoSurface video() { return null; }
+            @Override public long source() { return -1; }
+        }
+    }
+
+    sealed interface PipEvent permits PipEvent.Request, PipEvent.Confirm,
+            PipEvent.Exit, PipEvent.Resumed, PipEvent.Clear, PipEvent.Dispose {
+        enum Kind { REQUEST, CONFIRM, EXIT, RESUMED, CLEAR, DISPOSE }
+        Kind kind();
+
+        record Request(WeakReference<VideoSurface> ref, long source) implements PipEvent {
+            @Override public Kind kind() { return Kind.REQUEST; }
+        }
+        final class Confirm implements PipEvent {
+            static final Confirm INSTANCE = new Confirm();
+            private Confirm() {}
+            @Override public Kind kind() { return Kind.CONFIRM; }
+        }
+        record Exit(boolean keepGrace) implements PipEvent {
+            @Override public Kind kind() { return Kind.EXIT; }
+        }
+        record Resumed(boolean inPip) implements PipEvent {
+            @Override public Kind kind() { return Kind.RESUMED; }
+        }
+        final class Clear implements PipEvent {
+            static final Clear INSTANCE = new Clear();
+            private Clear() {}
+            @Override public Kind kind() { return Kind.CLEAR; }
+        }
+        final class Dispose implements PipEvent {
+            static final Dispose INSTANCE = new Dispose();
+            private Dispose() {}
+            @Override public Kind kind() { return Kind.DISPOSE; }
+        }
+    }
+
+    static PipState reduce(PipState current, PipEvent event, long now) {
+        return switch (event.kind()) {
+            case REQUEST -> switch (current.kind()) {
+                case IDLE, EXITING_GRACE -> {
+                    PipEvent.Request req = (PipEvent.Request) event;
+                    yield new PipState.Entering(req.ref(), req.source(), now + ADMISSION_MS);
+                }
+                case ENTERING, ACTIVE, DISPOSED -> current;
+            };
+            case CONFIRM -> switch (current.kind()) {
+                case ENTERING -> {
+                    PipState.Entering entering = (PipState.Entering) current;
+                    yield new PipState.Active(entering.ref(), entering.source());
+                }
+                case ACTIVE, IDLE, EXITING_GRACE, DISPOSED -> current;
+            };
+            case EXIT -> {
+                boolean keepGrace = ((PipEvent.Exit) event).keepGrace();
+                yield switch (current.kind()) {
+                    case ENTERING -> {
+                        PipState.Entering entering = (PipState.Entering) current;
+                        yield keepGrace
+                                ? new PipState.ExitingGrace(entering.ref(), entering.source(), now + EXIT_GRACE_MS)
+                                : PipState.Idle.INSTANCE;
+                    }
+                    case ACTIVE -> {
+                        PipState.Active active = (PipState.Active) current;
+                        yield keepGrace
+                                ? new PipState.ExitingGrace(active.ref(), active.source(), now + EXIT_GRACE_MS)
+                                : PipState.Idle.INSTANCE;
+                    }
+                    case EXITING_GRACE -> keepGrace ? current : PipState.Idle.INSTANCE;
+                    case IDLE -> PipState.Idle.INSTANCE;
+                    case DISPOSED -> PipState.Disposed.INSTANCE;
+                };
+            }
+            case RESUMED -> {
+                boolean inPip = ((PipEvent.Resumed) event).inPip();
+                yield switch (current.kind()) {
+                    case EXITING_GRACE -> inPip ? current : PipState.Idle.INSTANCE;
+                    case IDLE, ENTERING, ACTIVE, DISPOSED -> current;
+                };
+            }
+            case CLEAR -> switch (current.kind()) {
+                case IDLE, ENTERING, ACTIVE, EXITING_GRACE -> PipState.Idle.INSTANCE;
+                case DISPOSED -> PipState.Disposed.INSTANCE;
+            };
+            case DISPOSE -> PipState.Disposed.INSTANCE;
+        };
+    }
+
+    static boolean keepLease(PipState state, boolean inPip, long now) {
+        return switch (state.kind()) {
+            case IDLE, DISPOSED -> false;
+            case ENTERING -> inPip || now < ((PipState.Entering) state).deadline();
+            case ACTIVE -> inPip;
+            case EXITING_GRACE -> inPip || now < ((PipState.ExitingGrace) state).until();
+        };
     }
 
     static synchronized PlaybackLifecycle install(Application application) {
@@ -58,52 +173,60 @@ final class PlaybackLifecycle implements Application.ActivityLifecycleCallbacks 
         }
         return result;
     }
-    void requestPip(Activity activity, VideoSurface video) { pip.put(activity, new Lease(video, SystemClock.uptimeMillis())); }
-    void confirmPip(Activity activity) {
-        Lease lease = pip.get(activity);
-        if (lease != null) {
-            lease.entered = true;
-            lease.exitingUntil = 0;
-        }
+
+    PipState pipState(Activity activity) {
+        if (activity == null) return PipState.Idle.INSTANCE;
+        PipState state = pip.get(activity);
+        return state == null ? PipState.Idle.INSTANCE : state;
     }
-    void beginExitingPip(Activity activity) {
-        if (activity == null) return;
-        Lease lease = pip.get(activity);
-        if (lease == null) return;
-        if (activity.isFinishing() || activity.isDestroyed()) {
-            pip.remove(activity);
-            return;
-        }
-        lease.exitingUntil = SystemClock.uptimeMillis() + EXIT_GRACE_MS;
+
+    private PipState dispatchPip(Activity activity, PipEvent event) {
+        if (activity == null) return PipState.Idle.INSTANCE;
+        PipState next = reduce(pipState(activity), event, SystemClock.uptimeMillis());
+        if (next.kind() == PipState.Kind.IDLE) pip.remove(activity);
+        else pip.put(activity, next);
+        return next;
     }
-    void clearPip(Activity activity) { pip.remove(activity); }
+
+    PipState requestPip(Activity activity, VideoSurface video) {
+        return dispatchPip(activity, new PipEvent.Request(new WeakReference<>(video), video.pipSource()));
+    }
+    PipState confirmPip(Activity activity) { return dispatchPip(activity, PipEvent.Confirm.INSTANCE); }
+    PipState exitPip(Activity activity, boolean keepGrace) {
+        boolean grace = keepGrace && activity != null && !activity.isFinishing() && !activity.isDestroyed();
+        return dispatchPip(activity, new PipEvent.Exit(grace));
+    }
+    PipState onPipResumed(Activity activity) {
+        return dispatchPip(activity, new PipEvent.Resumed(activity != null && activity.isInPictureInPictureMode()));
+    }
+    PipState clearPip(Activity activity) { return dispatchPip(activity, PipEvent.Clear.INSTANCE); }
+    PipState disposePip(Activity activity) { return dispatchPip(activity, PipEvent.Dispose.INSTANCE); }
+
     boolean keepPlaying(Activity activity, VideoSurface video) {
-        Lease lease = activity == null ? null : pip.get(activity);
-        return lease != null && lease.video.get() == video && lease.source == video.pipSource()
-                && !activity.isFinishing() && !activity.isDestroyed()
-                && keepLease(activity.isInPictureInPictureMode(), lease.entered, lease.deadline,
-                        lease.exitingUntil, SystemClock.uptimeMillis());
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return false;
+        PipState state = pipState(activity);
+        return state.video() == video && state.source() == video.pipSource()
+                && keepLease(state, activity.isInPictureInPictureMode(), SystemClock.uptimeMillis());
     }
-    static boolean keepLease(boolean inPip, boolean entered, long deadline, long exitingUntil, long now) {
-        if (inPip) return true;
-        if (exitingUntil > 0) return now < exitingUntil;
-        return !entered && now < deadline;
-    }
+
     void releasePaused(Activity activity) {
         if (resumed(activity)) return;
         for (VideoSurface video : videos.keySet()) if (video.pipActivity(activity)) video.onHostPause();
     }
     @Override public void onActivityResumed(Activity activity) {
         resumed.put(activity, true);
-        Lease lease = pip.get(activity);
-        if (lease != null && lease.exitingUntil > 0 && !activity.isInPictureInPictureMode()) {
-            pip.remove(activity);
-        }
+        onPipResumed(activity);
     }
     @Override public void onActivityPaused(Activity activity) { resumed.put(activity, false); }
-    @Override public void onActivityDestroyed(Activity activity) { resumed.remove(activity); pip.remove(activity); }
+    @Override public void onActivityDestroyed(Activity activity) {
+        resumed.remove(activity);
+        disposePip(activity);
+    }
     @Override public void onActivityCreated(Activity activity, Bundle state) { resumed.put(activity, false); }
     @Override public void onActivityStarted(Activity activity) {}
-    @Override public void onActivityStopped(Activity activity) { resumed.put(activity, false); pip.remove(activity); }
+    @Override public void onActivityStopped(Activity activity) {
+        resumed.put(activity, false);
+        clearPip(activity);
+    }
     @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) {}
 }

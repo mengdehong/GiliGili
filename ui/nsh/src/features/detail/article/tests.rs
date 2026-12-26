@@ -79,10 +79,17 @@ fn Fixture() -> impl IntoElement {
         view()
             .size_full()
             .child(dynamic(move || {
-                nav.current.get()?;
-                let saved = match nav.take() {
-                    Some(navigation::Previous::Article(location)) => location,
-                    _ => Location {
+                let saved = match nav.route.get() {
+                    navigation::DetailRoute::Closed => return None,
+                    navigation::DetailRoute::Restoring { previous, .. } => match previous.take() {
+                        Some(navigation::Previous::Article(location)) => location,
+                        _ => Location {
+                            document: doc.clone(),
+                            top: 0,
+                            scale: 1,
+                        },
+                    },
+                    navigation::DetailRoute::Open { .. } => Location {
                         document: doc.clone(),
                         top: 0,
                         scale: 1,

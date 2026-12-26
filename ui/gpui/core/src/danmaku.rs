@@ -19,15 +19,39 @@ use crate::{
 pub use danmaku_core::cloud::{CloudRules, Matcher};
 use danmaku_core::cloud::cloud_regex;
 
+struct SyncError {
+    message: &'static str,
+    retry_after: Instant,
+}
+
+#[derive(Default)]
+enum RuleSyncState {
+    #[default]
+    Disabled,
+    Guest,
+    Idle {
+        rules: Option<Arc<CloudRules>>,
+        sync_error: Option<SyncError>,
+        write_error: Option<&'static str>,
+    },
+    Refreshing {
+        rules: Option<Arc<CloudRules>>,
+        _task: Task<()>,
+    },
+    Mutating {
+        rules: Arc<CloudRules>,
+        change: Arc<RuleChange>,
+        _task: Task<()>,
+    },
+}
+
 #[derive(Default)]
 pub struct RuleSync {
     revision: u64,
-    enabled: bool,
+    state: RuleSyncState,
     pub rules: Option<Arc<CloudRules>>,
     pub guest: bool,
     pub error: Option<&'static str>,
-    retry_after: Option<Instant>,
-    request: Option<Task<()>>,
     pub pending: Option<Arc<RuleChange>>,
     pub write_error: Option<&'static str>,
 }
@@ -42,12 +66,66 @@ impl RuleSync {
         Self::reconcile(cx);
     }
 
+    fn set_state(&mut self, next: RuleSyncState) {
+        self.state = next;
+        self.sync_projection();
+    }
+
+    fn sync_projection(&mut self) {
+        match &self.state {
+            RuleSyncState::Disabled => {
+                self.rules = None;
+                self.guest = false;
+                self.error = None;
+                self.pending = None;
+                self.write_error = None;
+            }
+            RuleSyncState::Guest => {
+                self.rules = None;
+                self.guest = true;
+                self.error = None;
+                self.pending = None;
+                self.write_error = None;
+            }
+            RuleSyncState::Idle { rules, sync_error, write_error } => {
+                self.rules = rules.clone();
+                self.guest = false;
+                self.error = sync_error.as_ref().map(|err| err.message);
+                self.pending = None;
+                self.write_error = *write_error;
+            }
+            RuleSyncState::Refreshing { rules, .. } => {
+                self.rules = rules.clone();
+                self.guest = false;
+                self.error = None;
+                self.pending = None;
+                self.write_error = None;
+            }
+            RuleSyncState::Mutating { rules, change, .. } => {
+                self.rules = Some(rules.clone());
+                self.guest = false;
+                self.error = None;
+                self.pending = Some(change.clone());
+                self.write_error = None;
+            }
+        }
+    }
+
     fn reconcile(cx: &mut App) {
         let revision = AccountChanges::revision(cx, Purpose::Main);
         let enabled = cx.global::<CurrentSettings>().0.danmaku.sync_rules;
         let state = cx.global::<Self>();
-        if state.revision != revision || state.enabled != enabled {
-            cx.set_global(Self { revision, enabled, ..Self::default() });
+        let was_enabled = !matches!(state.state, RuleSyncState::Disabled);
+        if state.revision != revision || was_enabled != enabled {
+            let mut next = Self { revision, ..Self::default() };
+            if enabled {
+                next.set_state(RuleSyncState::Idle {
+                    rules: None,
+                    sync_error: None,
+                    write_error: None,
+                });
+            }
+            cx.set_global(next);
             if enabled {
                 Self::refresh(cx);
             }
@@ -55,55 +133,119 @@ impl RuleSync {
     }
 
     pub fn loading(&self) -> bool {
-        self.request.is_some()
+        match &self.state {
+            RuleSyncState::Refreshing { .. } => true,
+            RuleSyncState::Disabled
+            | RuleSyncState::Guest
+            | RuleSyncState::Idle { .. }
+            | RuleSyncState::Mutating { .. } => false,
+        }
     }
 
     pub fn on_video(cx: &mut App) {
         let Some(state) = cx.try_global::<Self>() else {
             return;
         };
-        if !state.guest
-            && !state.rules.as_ref().is_some_and(|rules| rules.data.fresh())
-            && !state.retry_after.is_some_and(|deadline| deadline > Instant::now())
-        {
+        let should_refresh = match &state.state {
+            RuleSyncState::Idle { rules, sync_error, .. } => {
+                !rules.as_ref().is_some_and(|rules| rules.data.fresh())
+                    && !sync_error
+                        .as_ref()
+                        .is_some_and(|err| err.retry_after > Instant::now())
+            }
+            RuleSyncState::Disabled
+            | RuleSyncState::Guest
+            | RuleSyncState::Refreshing { .. }
+            | RuleSyncState::Mutating { .. } => false,
+        };
+        if should_refresh {
             Self::refresh(cx);
         }
     }
 
+    fn attach_cached_rules(&mut self, cached: Arc<CloudRules>) {
+        if let RuleSyncState::Refreshing { rules, .. } = &mut self.state {
+            *rules = Some(cached);
+            self.sync_projection();
+        }
+    }
+
     fn finish(&mut self, result: Result<Option<Arc<CloudRules>>, &'static str>) {
-        self.request = None;
+        let existing = match std::mem::take(&mut self.state) {
+            RuleSyncState::Disabled | RuleSyncState::Guest => None,
+            RuleSyncState::Idle { rules, .. } | RuleSyncState::Refreshing { rules, .. } => rules,
+            RuleSyncState::Mutating { rules, .. } => Some(rules),
+        };
+        let next = match result {
+            Ok(Some(rules)) => RuleSyncState::Idle {
+                rules: Some(rules),
+                sync_error: None,
+                write_error: None,
+            },
+            Ok(None) => RuleSyncState::Guest,
+            Err(message) => RuleSyncState::Idle {
+                rules: existing,
+                sync_error: Some(SyncError {
+                    message,
+                    retry_after: Instant::now() + Duration::from_mins(1),
+                }),
+                write_error: None,
+            },
+        };
+        self.set_state(next);
+    }
+
+    fn finish_change(
+        &mut self,
+        result: Result<Arc<CloudRules>, &'static str>,
+    ) -> Option<Result<(), &'static str>> {
+        let previous = match std::mem::take(&mut self.state) {
+            RuleSyncState::Mutating { rules, .. } => rules,
+            other => {
+                self.set_state(other);
+                return None;
+            }
+        };
         match result {
-            Ok(rules) => {
-                self.guest = rules.is_none();
-                self.rules = rules;
-                self.error = None;
-                self.retry_after = None;
+            Ok(updated) => {
+                self.set_state(RuleSyncState::Idle {
+                    rules: Some(updated),
+                    sync_error: None,
+                    write_error: None,
+                });
+                Some(Ok(()))
             }
             Err(error) => {
-                self.error = Some(error);
-                self.retry_after = Some(Instant::now() + Duration::from_mins(1));
+                self.set_state(RuleSyncState::Idle {
+                    rules: Some(previous),
+                    sync_error: None,
+                    write_error: Some(error),
+                });
+                Some(Err(error))
             }
         }
     }
 
     pub fn change(source: &Arc<CloudRules>, change: RuleChange, cx: &mut App) -> bool {
         let state = cx.global::<Self>();
-        if state.loading()
-            || state.pending.is_some()
-            || !state.enabled
-            || state.revision != AccountChanges::revision(cx, Purpose::Main)
-            || !state.rules.as_ref().is_some_and(|rules| Arc::ptr_eq(rules, source))
-        {
+        let can_change = state.revision == AccountChanges::revision(cx, Purpose::Main)
+            && match &state.state {
+                RuleSyncState::Idle { rules: Some(rules), .. } => Arc::ptr_eq(rules, source),
+                RuleSyncState::Disabled
+                | RuleSyncState::Guest
+                | RuleSyncState::Idle { rules: None, .. }
+                | RuleSyncState::Refreshing { .. }
+                | RuleSyncState::Mutating { .. } => false,
+            };
+        if !can_change {
             return false;
         }
         let change = Arc::new(change);
         let source = source.clone();
         let api = application(cx);
-        let state = cx.global_mut::<Self>();
-        state.pending = Some(change.clone());
-        state.write_error = None;
-        cx.spawn(async move |cx| {
-            let write = change.clone();
+        let write = change.clone();
+        let request_source = source.clone();
+        let task = cx.spawn(async move |cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -112,45 +254,40 @@ impl RuleSync {
                     {
                         return Err("正则表达式无效或不兼容");
                     }
-                    api.change_danmaku_rule(&source.data, &write)
+                    api.change_danmaku_rule(&request_source.data, &write)
                         .map(CloudRules::compile)
                         .map_err(|error| error.diagnostic())
                 })
                 .await;
             cx.update(|cx| {
-                let state = cx.global_mut::<Self>();
-                if !state
-                    .pending
-                    .as_ref()
-                    .is_some_and(|pending| Arc::ptr_eq(pending, &change))
-                {
-                    return;
-                }
-                state.pending = None;
-                match result {
-                    Ok(updated) => {
-                        state.rules = Some(updated);
-                        Self::refresh(cx);
-                    }
-                    Err(error) => {
-                        state.write_error = Some(error);
+                match cx.global_mut::<Self>().finish_change(result) {
+                    Some(Ok(())) => Self::refresh(cx),
+                    Some(Err(error)) => {
                         local_data(cx).record_error("修改 B 站弹幕屏蔽规则失败", error);
                     }
+                    None => {}
                 }
             });
-        })
-        .detach();
+        });
+        cx.global_mut::<Self>().set_state(RuleSyncState::Mutating {
+            rules: source,
+            change,
+            _task: task,
+        });
         true
     }
 
     pub fn refresh(cx: &mut App) {
-        let state = cx.global::<Self>();
-        if !state.enabled || state.loading() || state.pending.is_some() {
-            return;
-        }
-        let load_cache = state.rules.is_none();
+        let existing = match &cx.global::<Self>().state {
+            RuleSyncState::Guest => None,
+            RuleSyncState::Idle { rules, .. } => rules.clone(),
+            RuleSyncState::Disabled
+            | RuleSyncState::Refreshing { .. }
+            | RuleSyncState::Mutating { .. } => return,
+        };
+        let load_cache = existing.is_none();
         let api = application(cx);
-        let request = cx.spawn(async move |cx| {
+        let task = cx.spawn(async move |cx| {
             let reader = api.clone();
             let cached = cx
                 .background_executor()
@@ -171,8 +308,8 @@ impl RuleSync {
                 Ok((Identity::Guest, _)) => Ok(None),
                 Err(_) => Err("无法读取主账号"),
                 Ok((Identity::Saved(uid), rules)) => {
-                    if rules.is_some() {
-                        cx.update(|cx| cx.global_mut::<Self>().rules = rules);
+                    if let Some(rules) = rules {
+                        cx.update(|cx| cx.global_mut::<Self>().attach_cached_rules(rules));
                     }
                     cx.background_executor()
                         .spawn_read(Priority::Background, async move {
@@ -191,10 +328,10 @@ impl RuleSync {
                 cx.global_mut::<Self>().finish(result);
             });
         });
-        let state = cx.global_mut::<Self>();
-        state.error = None;
-        state.write_error = None;
-        state.request = Some(request);
+        cx.global_mut::<Self>().set_state(RuleSyncState::Refreshing {
+            rules: existing,
+            _task: task,
+        });
     }
 }
 
@@ -230,5 +367,28 @@ mod tests {
         assert!(sync.error.is_none());
         sync.finish(Ok(None));
         assert!(sync.guest && sync.rules.is_none());
+    }
+
+    #[test]
+    fn failed_mutation_preserves_rules_and_records_write_error() {
+        let mut sync = RuleSync::default();
+        let compiled = CloudRules::compile(BlockRules {
+            owner: NonZeroU64::MIN,
+            rules: entries(vec![BlockRule::Keyword("剧透".into())]),
+            synced_at: SystemTime::now(),
+            valid_for: Duration::from_hours(1),
+        });
+        sync.set_state(RuleSyncState::Mutating {
+            rules: compiled.clone(),
+            change: Arc::new(RuleChange::AddKeyword("测试".into())),
+            _task: Task::ready(()),
+        });
+        assert!(sync.pending.is_some());
+        assert!(!sync.loading());
+
+        assert_eq!(sync.finish_change(Err("写入失败")), Some(Err("写入失败")));
+        assert!(sync.pending.is_none());
+        assert_eq!(sync.write_error, Some("写入失败"));
+        assert!(Arc::ptr_eq(sync.rules.as_ref().unwrap(), &compiled));
     }
 }

@@ -2,18 +2,14 @@ use gpui_kit::{Context, Div, Window, ObjectFit};
 use media_core::playback::{Phase, Status};
 use media_output::OutputGate;
 
-use super::{DetailView, Playback};
+use super::DetailView;
 
 impl DetailView {
     pub fn audio_meter(&self) -> Option<OutputGate> {
-        match &self.playback {
-            Playback::Active { player, status, .. }
-                if self.media.audio_only && status.phase == Phase::Playing =>
-            {
-                Some(player.output_gate())
-            }
-            _ => None,
-        }
+        self.playback
+            .active()
+            .filter(|active| self.media.audio_only && active.status.phase == Phase::Playing)
+            .map(|active| active.player.output_gate())
     }
 
     pub fn audio_cover(&self) -> Option<Div> {
@@ -30,11 +26,11 @@ impl DetailView {
     }
 
     pub fn seek_audio(&mut self, fraction: f32, cx: &mut Context<Self>) {
-        if let Playback::Active { status, .. } = &self.playback
-            && super::seek::can_seek(status)
+        if let Some(active) = self.playback.active()
+            && super::seek::can_seek(&active.status)
             && fraction.is_finite()
         {
-            self.seek_to(status.duration * f64::from(fraction.clamp(0., 1.)));
+            self.seek_to(active.status.duration * f64::from(fraction.clamp(0., 1.)));
             cx.notify();
         }
     }
@@ -47,7 +43,6 @@ impl DetailView {
             start.paused = true;
             self.restart_at(start, None, window, cx);
         } else {
-            self.play_on_load = false;
             self.stop_for_restart(Some(window), cx);
             self.media.audio_only = !self.can_toggle_audio();
         }

@@ -67,10 +67,15 @@ pub(super) struct Source {
 type Sink = unsafe extern "C" fn(*mut c_void, *const NativeFrame) -> bool;
 type Render = unsafe extern "C" fn(*mut mpv_render_context, Sink, *mut c_void) -> i32;
 
+pub(super) enum FrameResult {
+    Frame(Source),
+    Empty,
+    PoolExhausted,
+}
+
 pub(super) struct CoreVideo {
     render: Render,
     pub(super) pool: Option<Pool>,
-    pub(super) blocked: bool,
     pub(super) feedback: Arc<ImportFeedback>,
 }
 
@@ -84,7 +89,6 @@ impl CoreVideo {
         };
         Some(Self {
             render,
-            blocked: false,
             pool: None,
             feedback: Arc::default(),
         })
@@ -94,10 +98,9 @@ impl CoreVideo {
         self.feedback.failure().is_some()
     }
 
-    pub(super) fn frame(&mut self, context: &RenderContext<'_>) -> Result<Option<Source>, String> {
-        self.blocked = false;
+    pub(super) fn frame(&mut self, context: &RenderContext<'_>) -> Result<FrameResult, String> {
         let target = context.next_target();
-        let mut request = Request { source: self, frame: Ok(None) };
+        let mut request = Request { source: self, frame: Ok(FrameResult::Empty) };
         let start = std::time::Instant::now();
         let result = unsafe {
             (request.source.render)(context.context.as_ptr(), receive_frame, (&raw mut request).cast())
@@ -115,7 +118,7 @@ impl CoreVideo {
 
 struct Request<'a> {
     source: &'a mut CoreVideo,
-    frame: Result<Option<Source>, String>,
+    frame: Result<FrameResult, String>,
 }
 
 unsafe extern "C" fn receive_frame(request: *mut c_void, frame: *const NativeFrame) -> bool {
@@ -126,7 +129,7 @@ unsafe extern "C" fn receive_frame(request: *mut c_void, frame: *const NativeFra
 }
 
 impl NativeFrame {
-    unsafe fn receive(&self, source: &mut CoreVideo) -> Result<Option<Source>, String> {
+    unsafe fn receive(&self, source: &mut CoreVideo) -> Result<FrameResult, String> {
         if !self.pts.is_finite() || self.pts <= i64::MIN as f64 {
             return Err("视频帧时间戳无效".into());
         }
@@ -140,8 +143,7 @@ impl NativeFrame {
             }
             let pool = Pool::get(&mut source.pool, size, self.format)?;
             let Some(buffer) = pool.allocate()? else {
-                source.blocked = true;
-                return Ok(None);
+                return Ok(FrameResult::PoolExhausted);
             };
             let flags = CVPixelBufferLockFlags::empty();
             if unsafe { CVPixelBufferLockBaseAddress(&buffer, flags) } != kCVReturnSuccess {
@@ -156,7 +158,7 @@ impl NativeFrame {
         };
         Frame::new_yuv(buffer, color, self.pts, self.generation, source.feedback.clone())
             .map(|frame| {
-                Some(Source {
+                FrameResult::Frame(Source {
                     frame: Arc::new(frame),
                     dovi: unsafe { self.dovi.as_ref() }.map(|mapping| Arc::new(*mapping)),
                 })

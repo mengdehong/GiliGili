@@ -11,7 +11,7 @@ use gpui_kit::{
     rgb,
 };
 
-use ui_core::snapshot::Load;
+use ui_core::snapshot::Read;
 use crate::{
     DynamicsEvent, DynamicsView, Pages, Screen,
     actions::{Panel, ReactionKind, vote_ended},
@@ -87,11 +87,11 @@ impl DynamicsView {
         let busy = self.work.is_some();
         match panel {
             Panel::Folded(items) => match items {
-                Load::Loading => ui::notice(self.palette, "正在加载折叠动态…", None),
-                Load::Failed(error) => {
+                Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载折叠动态…", None),
+                Read::Failed(error) => {
                     ui::notice(self.palette, "无法加载折叠动态", Some(&error.to_string()))
                 }
-                Load::Ready(items) => {
+                Read::Ready(items) => {
                     let visible: Vec<_> = items
                         .iter()
                         .filter(|post| self.allows_post(post))
@@ -149,8 +149,8 @@ impl DynamicsView {
                         ),
                 ),
             Panel::Vote { details, selected, .. } => match details {
-                Load::Loading => ui::notice(self.palette, "正在加载投票…", None),
-                Load::Failed(error) => ui::request_notice(
+                Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载投票…", None),
+                Read::Failed(error) => ui::request_notice(
                     self.palette,
                     "无法加载投票",
                     error,
@@ -158,7 +158,7 @@ impl DynamicsView {
                         .label("重试")
                         .on_click(cx.listener(|view, _, _, cx| view.load_vote(cx))),
                 ),
-                Load::Ready(vote) => {
+                Read::Ready(vote) => {
                     let voted = !vote.selected.is_empty();
                     let ended = vote_ended(vote);
                     let closed = voted || ended;

@@ -521,7 +521,7 @@ impl Reader {
             }
             (Focus::Discussion(0), "up" | "shiftTab") => self.focus.set(Focus::Toolbar(last)),
             (Focus::Discussion(i), "ok") => {
-                if self.discussion.failed.get_untracked() {
+                if self.discussion.has_failed_untracked() {
                     self.discussion.retry();
                 } else {
                     self.discussion.open(i);

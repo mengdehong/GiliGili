@@ -327,7 +327,7 @@ async fn respond(
         return Ok(reply(StatusCode::METHOD_NOT_ALLOWED));
     }
     let range = request.headers().get(header::RANGE);
-    let (start, end) = if let Some(range) = range {
+    let (start, requested_end) = if let Some(range) = range {
         let Some((start, end)) = range
             .to_str()
             .ok()
@@ -336,17 +336,23 @@ async fn respond(
         else {
             return Ok(reply(StatusCode::RANGE_NOT_SATISFIABLE));
         };
-        let (Ok(start), Ok(end)) =
-            (start.parse::<u64>(), if end.is_empty() { Ok(u64::MAX) } else { end.parse() })
-        else {
+        let Ok(start) = start.parse::<u64>() else {
             return Ok(reply(StatusCode::RANGE_NOT_SATISFIABLE));
         };
-        if end < start {
-            return Ok(reply(StatusCode::RANGE_NOT_SATISFIABLE));
-        }
-        (start, end)
+        let requested_end = if end.is_empty() {
+            RequestedEnd::Open
+        } else {
+            let Ok(end) = end.parse::<u64>() else {
+                return Ok(reply(StatusCode::RANGE_NOT_SATISFIABLE));
+            };
+            if end < start {
+                return Ok(reply(StatusCode::RANGE_NOT_SATISFIABLE));
+            }
+            RequestedEnd::Bounded(end)
+        };
+        (start, requested_end)
     } else {
-        (0, u64::MAX)
+        (0, RequestedEnd::Open)
     };
     let known_size = track.identity.lock().ok().and_then(|i| i.as_ref().map(|i| i.total));
     if let Some(size) = known_size.filter(|size| start >= *size) {
@@ -356,15 +362,12 @@ async fn respond(
         }
         return Ok(response);
     }
-    let mut transfer = Transfer::new(track, start, end);
-    transfer.prefix = transfer.cached();
-    if transfer.prefix.is_none() && !transfer.open().await {
-        return Ok(reply(if transfer.stale() {
-            StatusCode::CONFLICT
-        } else {
-            StatusCode::BAD_GATEWAY
-        }));
-    }
+    let transfer = match Transfer::prepare(track, start, requested_end).await {
+        Ok(transfer) => transfer,
+        Err(status) => return Ok(reply(status)),
+    };
+    let end = transfer.resolved_end();
+    let total = transfer.total().unwrap_or_default();
     let mut response = reply(if range.is_some() {
         StatusCode::PARTIAL_CONTENT
     } else {
@@ -373,11 +376,9 @@ async fn respond(
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp4"));
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    headers.insert(header::CONTENT_LENGTH, (transfer.end - start + 1).into());
+    headers.insert(header::CONTENT_LENGTH, (end - start + 1).into());
     if range.is_some() {
-        let Ok(value) =
-            HeaderValue::from_str(&format!("bytes {start}-{}/{}", transfer.end, transfer.total))
-        else {
+        let Ok(value) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")) else {
             return Ok(reply(StatusCode::BAD_GATEWAY));
         };
         headers.insert(header::CONTENT_RANGE, value);
@@ -402,13 +403,9 @@ impl Track {
         &self,
         index: usize,
         start: u64,
-        end: u64,
+        end: RequestedEnd,
     ) -> Result<(reqwest::Response, u64), RouteError> {
-        let range = if end == u64::MAX {
-            format!("bytes={start}-")
-        } else {
-            format!("bytes={start}-{end}")
-        };
+        let range = end.range_header(start);
         let mut url = self.urls[index].clone();
         for _ in 0..=2 {
             let response = self
@@ -434,7 +431,13 @@ impl Track {
         Err(RouteError::Invalid)
     }
 
-    fn validate(&self, index: usize, start: u64, end: u64, response: &reqwest::Response) -> Option<u64> {
+    fn validate(
+        &self,
+        index: usize,
+        start: u64,
+        end: RequestedEnd,
+        response: &reqwest::Response,
+    ) -> Option<u64> {
         let headers = response.headers();
         if !is_identity(headers) {
             return None;
@@ -444,7 +447,7 @@ impl Track {
         else {
             return None;
         };
-        if first != start || last != end.min(total - 1) {
+        if first != start || !end.matches_last(last, total) {
             return None;
         }
         let length = response.content_length();
@@ -525,22 +528,62 @@ fn route_budget(remaining: Duration, backups: usize, preferred: bool) -> Duratio
     remaining / (attempts as u32 + 1)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RequestedEnd {
+    Open,
+    Bounded(u64),
+}
+
+impl RequestedEnd {
+    fn resolve(self, total: u64) -> u64 {
+        match self {
+            Self::Open => total - 1,
+            Self::Bounded(end) => end.min(total - 1),
+        }
+    }
+
+    fn range_header(self, start: u64) -> String {
+        match self {
+            Self::Open => format!("bytes={start}-"),
+            Self::Bounded(end) => format!("bytes={start}-{end}"),
+        }
+    }
+
+    fn matches_last(self, last: u64, total: u64) -> bool {
+        last == self.resolve(total)
+    }
+
+    fn cache_end(self) -> u64 {
+        match self {
+            Self::Open => u64::MAX,
+            Self::Bounded(end) => end,
+        }
+    }
+}
+
+enum Source {
+    PrimedCache(Bytes),
+    Cache,
+    Upstream {
+        response: reqwest::Response,
+        retry: Option<watch::Receiver<()>>,
+        read_deadline: Option<Instant>,
+    },
+}
+
 struct Transfer {
     track: Arc<Track>,
     generation: watch::Receiver<()>,
     routes: VecDeque<usize>,
     attempts: usize,
     offset: u64,
-    end: u64,
-    total: u64,
-    prefix: Option<Bytes>,
-    remote: Option<reqwest::Response>,
-    retry: Option<watch::Receiver<()>>,
-    deadline: Option<Instant>,
+    requested_end: RequestedEnd,
+    total: Option<u64>,
+    source: Source,
 }
 
 impl Transfer {
-    fn new(track: Arc<Track>, offset: u64, end: u64) -> Self {
+    fn new(track: Arc<Track>, offset: u64, requested_end: RequestedEnd) -> Self {
         let current = track.current.load(Ordering::Acquire);
         let routes = route_attempts(&track.urls, current);
         let mut generation = track.generation.clone();
@@ -551,13 +594,42 @@ impl Transfer {
             routes: routes.into(),
             attempts: 0,
             offset,
-            end,
-            total: 0,
-            prefix: None,
-            remote: None,
-            retry: None,
-            deadline: Some(Instant::now() + RESPONSE_BUDGET),
+            requested_end,
+            total: None,
+            source: Source::Cache,
         }
+    }
+
+    async fn prepare(
+        track: Arc<Track>,
+        offset: u64,
+        requested_end: RequestedEnd,
+    ) -> Result<Self, StatusCode> {
+        let mut transfer = Self::new(track, offset, requested_end);
+        if let Some(bytes) = transfer.cached() {
+            transfer.source = Source::PrimedCache(bytes);
+            return Ok(transfer);
+        }
+        let deadline = Instant::now() + RESPONSE_BUDGET;
+        if transfer.open(requested_end, deadline, true).await {
+            Ok(transfer)
+        } else if transfer.stale() {
+            Err(StatusCode::CONFLICT)
+        } else {
+            Err(StatusCode::BAD_GATEWAY)
+        }
+    }
+
+    fn resolved_end(&self) -> u64 {
+        match (self.requested_end, self.total) {
+            (end, Some(total)) => end.resolve(total),
+            (RequestedEnd::Bounded(end), None) => end,
+            (RequestedEnd::Open, None) => u64::MAX,
+        }
+    }
+
+    fn total(&self) -> Option<u64> {
+        self.total
     }
 
     fn cached(&mut self) -> Option<Bytes> {
@@ -568,10 +640,13 @@ impl Transfer {
         if known.as_ref().is_some_and(|old| !old.matches(identity)) {
             return None;
         }
-        let bytes = slot.read(self.offset, self.end)?;
+        let cache_end = match self.total {
+            Some(total) => self.requested_end.resolve(total),
+            None => self.requested_end.cache_end(),
+        };
+        let bytes = slot.read(self.offset, cache_end)?;
         known.get_or_insert_with(|| identity.clone());
-        self.total = identity.total;
-        self.end = self.end.min(identity.total - 1);
+        self.total = Some(identity.total);
         self.track.exhausted.store(false, Ordering::Release);
         Some(bytes)
     }
@@ -580,16 +655,13 @@ impl Transfer {
         self.generation.has_changed().unwrap_or(true)
     }
 
-    async fn open(&mut self) -> bool {
-        let mut preferred = self.remote.take().is_none();
-        self.retry = None;
+    async fn open(&mut self, request_end: RequestedEnd, deadline: Instant, mut preferred: bool) -> bool {
+        self.source = Source::Cache;
         while let Some(i) = self.routes.pop_front() {
             if self.stale() {
                 return false;
             }
-            let remaining = self
-                .deadline
-                .map_or(RESPONSE_BUDGET, |deadline| deadline.saturating_duration_since(Instant::now()));
+            let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 break;
             }
@@ -601,7 +673,7 @@ impl Transfer {
             let result = tokio::select! {
                 biased;
                 _ = cancelled.changed() => return false,
-                result = timeout(budget,self.track.request(i,self.offset,self.end)) => result,
+                result = timeout(budget, self.track.request(i, self.offset, request_end)) => result,
             };
             let host = self.track.urls[i].host_str().unwrap_or_default();
             let (response, total) = match result.unwrap_or(Err(RouteError::Timeout)) {
@@ -628,12 +700,11 @@ impl Transfer {
             if attempt > 1 || i != self.track.current.load(Ordering::Acquire) {
                 eprintln!("CDN 请求恢复 host={host} attempt={attempt}");
             }
-            self.total = total;
-            self.end = self.end.min(total - 1);
+            self.total = Some(total);
             self.track.current.store(i, Ordering::Release);
             self.track.exhausted.store(false, Ordering::Release);
-            self.retry = (!self.routes.is_empty()).then(|| self.track.retry.subscribe());
-            self.remote = Some(response);
+            let retry = (!self.routes.is_empty()).then(|| self.track.retry.subscribe());
+            self.source = Source::Upstream { response, retry, read_deadline: Some(deadline) };
             return true;
         }
         if !self.stale() {
@@ -643,86 +714,100 @@ impl Transfer {
     }
 
     async fn next(&mut self) -> io::Result<Option<Bytes>> {
-        while self.offset <= self.end {
-            if self.remote.is_none() {
-                if self.stale() {
-                    return Err(io::ErrorKind::Interrupted.into());
-                }
-                if let Some(bytes) = self.prefix.take().or_else(|| self.cached()) {
-                    self.offset += bytes.len() as u64;
-                    self.deadline = None;
-                    return Ok(Some(bytes));
-                }
-                if self.end.checked_add(1) == Some(self.total) {
-                    self.end = u64::MAX;
-                }
-                self.deadline = Some(Instant::now() + RESPONSE_BUDGET);
-                if !self.open().await {
-                    return Err(io::ErrorKind::UnexpectedEof.into());
-                }
-            }
+        while self.offset <= self.resolved_end() {
             if self.stale() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            let remote = self.remote.as_mut().ok_or(io::ErrorKind::UnexpectedEof)?;
-            let read = {
-                let mut chunk = std::pin::pin!(remote.chunk());
-                let retry = self.retry.as_ref().is_some_and(|rx| rx.has_changed().unwrap_or(true));
-                if !retry && let std::task::Poll::Ready(result) = futures_util::poll!(&mut chunk) {
-                    Ok(result)
-                } else {
-                    let now = Instant::now();
-                    let deadline = *self.deadline.get_or_insert(now + RESPONSE_BUDGET);
-                    let remaining = deadline.saturating_duration_since(now);
-                    let wait = if self.routes.is_empty() {
-                        remaining
-                    } else {
-                        remaining / 2
-                    };
-                    tokio::select! {
-                        biased;
-                        _ = self.generation.changed() => return Err(io::ErrorKind::Interrupted.into()),
-                        _ = async {
-                            if let Some(retry) = &mut self.retry {
-                                let _ = retry.changed().await;
-                            } else {
-                                std::future::pending::<()>().await;
-                            }
-                        } => {
-                            self.deadline = Some(Instant::now() + RESPONSE_BUDGET);
-                            Err("seek")
-                        }
-                        result = timeout(wait, chunk) => result.map_err(|_| "timeout"),
+            match std::mem::replace(&mut self.source, Source::Cache) {
+                Source::PrimedCache(bytes) => {
+                    self.offset += bytes.len() as u64;
+                    return Ok(Some(bytes));
+                }
+                Source::Cache => {
+                    if let Some(bytes) = self.cached() {
+                        self.offset += bytes.len() as u64;
+                        return Ok(Some(bytes));
+                    }
+                    let deadline = Instant::now() + RESPONSE_BUDGET;
+                    if !self.open(self.requested_end, deadline, true).await {
+                        return Err(io::ErrorKind::UnexpectedEof.into());
                     }
                 }
-            };
-            let read = match read {
-                Ok(Ok(Some(bytes))) if bytes.len() as u64 <= self.end - self.offset + 1 => Ok(bytes),
-                Ok(Ok(Some(_))) => Err("invalid length"),
-                Ok(Ok(None)) => Err("unexpected EOF"),
-                Ok(Err(_)) => Err("network"),
-                Err(reason) => Err(reason),
-            };
-            if let Ok(bytes) = read {
-                if let Some(cache) = &self.track.cache
-                    && let Ok(known) = self.track.identity.lock()
-                    && let Some(mut slot) = cache.lock()
-                    && let (Some(a), Some(b)) = (known.as_ref(), slot.identity.as_ref())
-                    && a.matches(b)
-                {
-                    slot.write(self.offset, &bytes);
+                Source::Upstream { mut response, mut retry, mut read_deadline } => {
+                    let read = {
+                        let mut chunk = std::pin::pin!(response.chunk());
+                        let retry_signaled =
+                            retry.as_ref().is_some_and(|rx| rx.has_changed().unwrap_or(true));
+                        if !retry_signaled
+                            && let std::task::Poll::Ready(result) = futures_util::poll!(&mut chunk)
+                        {
+                            Ok(result)
+                        } else {
+                            let now = Instant::now();
+                            let deadline = *read_deadline.get_or_insert(now + RESPONSE_BUDGET);
+                            let remaining = deadline.saturating_duration_since(now);
+                            let wait = if self.routes.is_empty() {
+                                remaining
+                            } else {
+                                remaining / 2
+                            };
+                            tokio::select! {
+                                biased;
+                                _ = self.generation.changed() => {
+                                    return Err(io::ErrorKind::Interrupted.into());
+                                }
+                                _ = async {
+                                    if let Some(retry) = &mut retry {
+                                        let _ = retry.changed().await;
+                                    } else {
+                                        std::future::pending::<()>().await;
+                                    }
+                                } => {
+                                    read_deadline = Some(Instant::now() + RESPONSE_BUDGET);
+                                    Err("seek")
+                                }
+                                result = timeout(wait, chunk) => result.map_err(|_| "timeout"),
+                            }
+                        }
+                    };
+                    let remaining_bytes = self.resolved_end() - self.offset + 1;
+                    let read = match read {
+                        Ok(Ok(Some(bytes))) if bytes.len() as u64 <= remaining_bytes => Ok(bytes),
+                        Ok(Ok(Some(_))) => Err("invalid length"),
+                        Ok(Ok(None)) => Err("unexpected EOF"),
+                        Ok(Err(_)) => Err("network"),
+                        Err(reason) => Err(reason),
+                    };
+                    match read {
+                        Ok(bytes) => {
+                            if let Some(cache) = &self.track.cache
+                                && let Ok(known) = self.track.identity.lock()
+                                && let Some(mut slot) = cache.lock()
+                                && let (Some(a), Some(b)) = (known.as_ref(), slot.identity.as_ref())
+                                && a.matches(b)
+                            {
+                                slot.write(self.offset, &bytes);
+                            }
+                            self.offset += bytes.len() as u64;
+                            self.source =
+                                Source::Upstream { response, retry, read_deadline: None };
+                            return Ok(Some(bytes));
+                        }
+                        Err(reason) => {
+                            let deadline =
+                                read_deadline.unwrap_or_else(|| Instant::now() + RESPONSE_BUDGET);
+                            let host = response.url().host_str().unwrap_or_default();
+                            eprintln!(
+                                "CDN 读取中断 host={host} attempt={} reason={reason}",
+                                self.attempts
+                            );
+                            let retry_end = RequestedEnd::Bounded(self.resolved_end());
+                            if !self.open(retry_end, deadline, false).await {
+                                return Err(io::ErrorKind::UnexpectedEof.into());
+                            }
+                        }
+                    }
                 }
-                self.deadline = None;
-                self.offset += bytes.len() as u64;
-                return Ok(Some(bytes));
-            }
-            if let Err(reason) = read {
-                self.deadline.get_or_insert_with(|| Instant::now() + RESPONSE_BUDGET);
-                let host = remote.url().host_str().unwrap_or_default();
-                eprintln!("CDN 读取中断 host={host} attempt={} reason={reason}", self.attempts);
-            }
-            if !self.open().await {
-                return Err(io::ErrorKind::UnexpectedEof.into());
             }
         }
         Ok(None)
@@ -914,7 +999,7 @@ mod tests {
             .unwrap()
             .block_on(async {
                 for cancel in [false, true] {
-                    let mut transfer = Transfer::new(relay.main.clone(), 0, u64::MAX);
+                    let mut transfer = Transfer::new(relay.main.clone(), 0, RequestedEnd::Open);
                     assert_eq!(transfer.next().await.unwrap().unwrap(), "head");
                     if cancel {
                         relay.cancel_pending();
@@ -1105,8 +1190,12 @@ mod tests {
                     Ok::<_, io::Error>(Frame::data(Bytes::from_static(bytes.as_bytes())))
                 });
                 let body = reqwest::Body::wrap(StreamBody::new(stream::iter(chunks)));
-                let mut transfer = Transfer::new(relay.main.clone(), 2, 5);
-                transfer.remote = Some(Response::new(body).into());
+                let mut transfer = Transfer::new(relay.main.clone(), 2, RequestedEnd::Bounded(5));
+                transfer.source = Source::Upstream {
+                    response: Response::new(body).into(),
+                    retry: None,
+                    read_deadline: Some(Instant::now() + RESPONSE_BUDGET),
+                };
                 assert_eq!(transfer.next().await.unwrap().unwrap(), "ab");
                 assert_eq!(polls.load(Ordering::Relaxed), 1);
                 if cancel {
@@ -1133,10 +1222,13 @@ mod tests {
             .build()
             .unwrap()
             .block_on(async {
-                let mut transfer = Transfer::new(relay.main.clone(), 5, 9);
+                let mut transfer = Transfer::new(relay.main.clone(), 5, RequestedEnd::Bounded(9));
                 transfer.routes = VecDeque::from([1]);
-                transfer.remote = Some(Response::new(reqwest::Body::from("stale")).into());
-                transfer.retry = Some(relay.main.retry.subscribe());
+                transfer.source = Source::Upstream {
+                    response: Response::new(reqwest::Body::from("stale")).into(),
+                    retry: Some(relay.main.retry.subscribe()),
+                    read_deadline: Some(Instant::now() + RESPONSE_BUDGET),
+                };
                 assert!(relay.retry_video_range());
                 let mut bytes = Vec::new();
                 while let Some(chunk) = transfer.next().await.unwrap() {
@@ -1349,6 +1441,30 @@ mod tests {
         assert_eq!(get(&relay.candidate().url, "bytes=0-").status(), StatusCode::BAD_GATEWAY);
         assert_eq!(relay.exhausted(false), Some(RouteTrack::Video));
         assert_eq!(relay.exhausted(true), Some(RouteTrack::Audio));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn cancel_pending_during_weak_network_retries_recovers_without_leaking_exhaustion() {
+        let (relay, listener) = fixture(&["slow", "backup"]);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            let held = request(&listener, "slow", "bytes=0-");
+            started_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(VOD_TIMEOUT);
+            drop(held);
+            partial(request(&listener, "slow", "bytes=0-"), 0, "same", "0123456789");
+        });
+        let url = relay.candidate().url;
+        let first = thread::spawn(move || get(&url, "bytes=0-").status());
+        started_rx.recv_timeout(VOD_TIMEOUT).unwrap();
+        relay.cancel_pending();
+        assert_eq!(first.join().unwrap(), StatusCode::CONFLICT);
+        assert_eq!(relay.exhausted(false), None);
+        release_tx.send(()).unwrap();
+        assert_eq!(get(&relay.candidate().url, "bytes=0-").text().unwrap(), "0123456789");
+        assert_eq!(relay.exhausted(false), None);
         server.join().unwrap();
     }
 }

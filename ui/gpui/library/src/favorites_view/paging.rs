@@ -266,7 +266,7 @@ impl FavoritesView {
                     view.refresh_account(cx);
                     return;
                 }
-                view.page_refresh = None;
+                view.data.cancel_refresh();
                 if background
                     && (view.batch_selection.is_some()
                         || view.panel.is_some()
@@ -295,7 +295,7 @@ impl FavoritesView {
                         let mut resources = Resources { next, ..Default::default() };
                         resources.extend(page.items);
                         view.details = CollectionDetails { info: page.info, subscribed: None };
-                        view.data = Read::Ready(Page::Resources(resources));
+                        view.data = super::PageState::ready(Page::Resources(resources));
                         if stale {
                             view.load_folder_head(id, identity, LoadMode::Refresh, true, cx);
                         }
@@ -307,15 +307,15 @@ impl FavoritesView {
                     ) if background => {
                         cx.emit(FavoritesEvent::RefreshFailed("刷新失败，已保留上次的收藏"));
                     }
-                    Err(error) => view.data = Read::Failed(error),
+                    Err(error) => view.data = super::PageState::Failed(error),
                 }
                 cx.notify();
             });
         });
-        if background {
-            self.page_refresh = Some(task);
+        if background && let super::PageState::Ready { refresh, .. } = &mut self.data {
+            *refresh = Some(task);
         } else {
-            self.data = Read::Loading { _task: task };
+            self.data = super::PageState::Loading { _task: task };
         }
         cx.notify();
     }
@@ -327,12 +327,12 @@ impl FavoritesView {
         let source = self.source();
         let category = self.tab.category(self.follow, self.notes);
         let reverse = self.reversed();
-        let Read::Ready(data) = &mut self.data else { return };
+        let Some(data) = self.data.page() else { return };
         if !matches!(data.next(), Append::Ready(page) | Append::Failed { page, .. } if *page == number) {
             return;
         }
         let api = ui_core::services::application(cx);
-        self.page_refresh = None;
+        self.data.cancel_refresh();
         let uid = self.uid;
         let revision = self.revision;
         let task = cx.spawn(async move |view, cx| {
@@ -363,7 +363,7 @@ impl FavoritesView {
                     view.refresh_account(cx);
                     return;
                 }
-                if let Read::Ready(data) = &mut view.data {
+                if let Some(data) = view.data.page_mut() {
                     match request {
                         Ok(batch) => data.extend(batch),
                         Err(error) => data.set_next(Append::Failed { page: number, error }),
@@ -372,7 +372,9 @@ impl FavoritesView {
                 }
             });
         });
-        data.set_next(Append::Loading { page: number, _task: task });
+        if let Some(data) = self.data.page_mut() {
+            data.set_next(Append::Loading { page: number, _task: task });
+        }
         cx.notify();
     }
 }

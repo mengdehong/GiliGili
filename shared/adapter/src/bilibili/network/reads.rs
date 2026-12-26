@@ -53,12 +53,22 @@ impl Query {
     }
 }
 
+enum JobState {
+    Pending,
+    Running {
+        task: AbortHandle,
+        attempt: u8,
+    },
+    WaitingRetry {
+        attempts: u8,
+        ready_at: Instant,
+    },
+}
+
 struct Job {
     query: Query,
     readers: Vec<Reader>,
-    running: Option<AbortHandle>,
-    attempts: u8,
-    ready: Instant,
+    state: JobState,
 }
 
 impl Job {
@@ -148,7 +158,10 @@ impl Queue {
 
     async fn run(mut self, recv: Receiver<Submission>) {
         loop {
-            let retry_pending = self.jobs.iter().any(|job| job.running.is_none() && job.attempts > 0);
+            let retry_pending = self.jobs.iter().any(|job| match job.state {
+                JobState::WaitingRetry { .. } => true,
+                JobState::Pending | JobState::Running { .. } => false,
+            });
             tokio::select! {
                 item = recv.recv() => {
                     let Ok(item) = item else { break };
@@ -171,27 +184,40 @@ impl Queue {
         }
     }
 
-    fn complete(&mut self, id: tokio::task::Id, attempt: Attempt) {
-        let Some(index) = self
-            .jobs
-            .iter()
-            .position(|job| job.running.as_ref().is_some_and(|task| task.id() == id))
-        else {
+    fn complete(&mut self, id: tokio::task::Id, outcome: Attempt) {
+        let Some(index) = self.jobs.iter().position(|job| match &job.state {
+            JobState::Running { task, .. } => task.id() == id,
+            JobState::Pending | JobState::WaitingRetry { .. } => false,
+        }) else {
             return;
         };
         let job = &mut self.jobs[index];
-        job.running = None;
-        match attempt {
+        let attempt = match std::mem::replace(&mut job.state, JobState::Pending) {
+            JobState::Running { attempt, .. } => attempt,
+            other @ (JobState::Pending | JobState::WaitingRetry { .. }) => {
+                job.state = other;
+                return;
+            }
+        };
+        match outcome {
             Attempt::Done(Err(HttpError::InvalidResponse))
                 if job.readers.iter().any(|r| r.limit > job.query.limit) =>
             {
                 job.query.limit = job.readers.iter().map(|r| r.limit).max().unwrap_or_default();
-                job.attempts -= 1;
+                let prior = attempt.saturating_sub(1);
+                job.state = if prior == 0 {
+                    JobState::Pending
+                } else {
+                    JobState::WaitingRetry { attempts: prior, ready_at: Instant::now() }
+                };
             }
             Attempt::Done(result) => self.jobs.remove(index).finish(result),
             Attempt::Retry(delay) => {
-                let backoff = job.query.retry.delay * (1 << (job.attempts - 1).min(3));
-                job.ready = Instant::now() + delay.max(backoff);
+                let backoff = job.query.retry.delay * (1 << attempt.saturating_sub(1).min(3));
+                job.state = JobState::WaitingRetry {
+                    attempts: attempt,
+                    ready_at: Instant::now() + delay.max(backoff),
+                };
             }
         }
     }
@@ -209,8 +235,9 @@ impl Queue {
             if !job.readers.is_empty() {
                 return true;
             }
-            if let Some(task) = &job.running {
-                task.abort();
+            match &job.state {
+                JobState::Running { task, .. } => task.abort(),
+                JobState::Pending | JobState::WaitingRetry { .. } => {}
             }
             false
         });
@@ -219,17 +246,18 @@ impl Queue {
     fn submit(&mut self, item: Submission) {
         item.reader.context.notify_on_change(&self.change_tx);
         if let Some(job) = self.jobs.iter_mut().find(|job| job.query.matches(&item.query)) {
-            if job.running.is_none() {
-                job.query.limit = job.query.limit.max(item.query.limit);
+            match job.state {
+                JobState::Pending | JobState::WaitingRetry { .. } => {
+                    job.query.limit = job.query.limit.max(item.query.limit);
+                }
+                JobState::Running { .. } => {}
             }
             job.readers.push(item.reader);
         } else {
             self.jobs.push(Job {
                 query: item.query,
                 readers: vec![item.reader],
-                running: None,
-                attempts: 0,
-                ready: Instant::now(),
+                state: JobState::Pending,
             });
         }
     }
@@ -239,10 +267,14 @@ impl Queue {
             .iter()
             .enumerate()
             .filter_map(|(index, job)| {
-                if job.running.is_some()
-                    || now < job.ready
-                    || (job.attempts > 0 && now < self.next_retry)
-                {
+                let ready = match job.state {
+                    JobState::Pending => true,
+                    JobState::WaitingRetry { ready_at, .. } => {
+                        now >= ready_at && now >= self.next_retry
+                    }
+                    JobState::Running { .. } => false,
+                };
+                if !ready {
                     return None;
                 }
                 let priority = job.priority()?;
@@ -259,24 +291,29 @@ impl Queue {
                 self.jobs.remove(index).finish(Err(error));
                 continue;
             }
-            if job.attempts > 0 {
-                self.next_retry = Instant::now() + RETRY_SPACING;
-            }
+            let prior_attempts = match job.state {
+                JobState::Pending => 0,
+                JobState::WaitingRetry { attempts, .. } => {
+                    self.next_retry = Instant::now() + RETRY_SPACING;
+                    attempts
+                }
+                JobState::Running { .. } => continue,
+            };
             let query = &job.query;
             let request = query
                 .client
                 .get(query.request.url().clone())
                 .headers(query.request.headers().clone())
                 .timeout(query.request.timeout().copied().unwrap_or(REQUEST_TIMEOUT));
-            job.running = Some(self.running.spawn(fetch(
+            let task = self.running.spawn(fetch(
                 request,
                 query.request.url().clone(),
                 query.limit,
-                job.attempts < query.retry.count,
+                prior_attempts < query.retry.count,
                 query.allow_not_found,
                 self.cooldowns.clone(),
-            )));
-            job.attempts += 1;
+            ));
+            job.state = JobState::Running { task, attempt: prior_attempts + 1 };
         }
     }
 }
@@ -466,15 +503,54 @@ mod tests {
         let mut queue = queue();
         queue.submit(submission("https://example.org/a", Priority::Cover).0);
         queue.submit(submission("https://example.org/b", Priority::Cover).0);
-        for job in &mut queue.jobs {
-            job.attempts = 1;
-        }
         let now = Instant::now();
+        for job in &mut queue.jobs {
+            job.state = JobState::WaitingRetry { attempts: 1, ready_at: now };
+        }
         queue.next_retry = now + RETRY_SPACING;
         assert_eq!(queue.next(now, 0), None);
         assert_eq!(queue.next(queue.next_retry, 0), Some(0));
         queue.submit(submission("https://example.org/play", Priority::Playback).0);
         assert_eq!(queue.next(Instant::now(), 0), Some(2));
+    }
+
+    #[test]
+    fn job_state_handles_limit_upgrade_and_retry_backoff_transitions() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut queue = queue();
+            let (first, _rx1) = submission("https://example.org/item", Priority::Interactive);
+            queue.submit(first);
+            let task = queue.running.spawn(std::future::pending::<Attempt>());
+            let id = task.id();
+            queue.jobs[0].state = JobState::Running { task, attempt: 1 };
+
+            let (mut larger, _rx2) = submission("https://example.org/item", Priority::Interactive);
+            larger.query.limit = 64;
+            larger.reader.limit = 64;
+            queue.submit(larger);
+            assert_eq!(queue.jobs[0].query.limit, 16);
+
+            queue.complete(id, Attempt::Done(Err(HttpError::InvalidResponse)));
+            assert_eq!(queue.jobs[0].query.limit, 64);
+            assert!(matches!(queue.jobs[0].state, JobState::Pending));
+
+            let task = queue.running.spawn(std::future::pending::<Attempt>());
+            let id = task.id();
+            queue.jobs[0].state = JobState::Running { task, attempt: 1 };
+            queue.complete(id, Attempt::Retry(Duration::from_millis(200)));
+            let ready_at = match queue.jobs[0].state {
+                JobState::WaitingRetry { attempts: 1, ready_at } => ready_at,
+                JobState::Pending | JobState::Running { .. } | JobState::WaitingRetry { .. } => {
+                    panic!("expected waiting retry state")
+                }
+            };
+            assert_eq!(queue.next(ready_at - Duration::from_millis(1), 0), None);
+            assert_eq!(queue.next(ready_at, 0), Some(0));
+        });
     }
 
     #[test]

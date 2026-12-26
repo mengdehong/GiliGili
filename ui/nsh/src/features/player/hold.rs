@@ -98,15 +98,14 @@ impl Player {
     }
 
     fn accepts_hold(self) -> bool {
-        self.id.get() != 0
-            && self
-                .status
-                .with_untracked(|s| s.output_ready() && s.playing && s.foreground && !s.released)
-            && self.menu.get_untracked().is_none()
-            && !self.reader.open.get_untracked()
+        self.session_id().is_some()
+            && self.with_native_untracked(|s| {
+                s.is_some_and(|s| s.output_ready() && s.playing && s.foreground && !s.is_released())
+            })
+            && !self.surface.get_untracked().blocks_hold()
             && !self.downloading.get_untracked()
             && !self.shell.in_pip.get_untracked()
-            && self.error.get_untracked().is_none()
+            && !self.has_error_untracked()
     }
 
     // A paused arrow retains immediate, repeatable seeking.
@@ -145,7 +144,7 @@ impl Player {
         let rate = self.shell.preferences.with_untracked(|p| p.held_rate(base));
         self.hold.state.set(state(rate));
         self.video.command("hold", json!(f64::from(rate) / 100.));
-        self.tools.set(false);
+        self.chrome.hide();
     }
 
     pub(super) fn release_touch(self) {

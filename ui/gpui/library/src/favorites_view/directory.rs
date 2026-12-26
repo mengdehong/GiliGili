@@ -86,7 +86,7 @@ impl FavoritesView {
             self.order == FavoriteOrder::Added && self.keyword.is_empty() && !self.reversed()
         });
         let revision = ui_core::services::application(cx).favorites_revision();
-        self.page_refresh = None;
+        self.data.cancel_refresh();
         if let Some(directory) = &mut self.directory {
             directory.expanded = false;
             directory.restore_offset = None;
@@ -94,8 +94,9 @@ impl FavoritesView {
                 directory.recent.clear();
             } else if let Some(id) = previous
                 && let Some(loaded) = directory.loaded.take()
-                && matches!(&self.data, Read::Ready(Page::Resources(resources)) if !matches!(resources.next, Append::Loading { .. }) && resources.items.len() <= 200)
-                && let Read::Ready(Page::Resources(resources)) = std::mem::take(&mut self.data)
+                && matches!(self.data.page(), Some(Page::Resources(resources)) if !matches!(resources.next, Append::Loading { .. }) && resources.items.len() <= 200)
+                && let super::PageState::Ready { page: Page::Resources(resources), .. } =
+                    std::mem::take(&mut self.data)
             {
                 directory.recent.retain(|item| item.id != id);
                 directory.recent.push_front(FolderPage {
@@ -117,7 +118,7 @@ impl FavoritesView {
             directory.loaded = Some(page.loaded);
             self.scroll.set_offset(page.scroll);
             self.details = page.details;
-            self.data = Read::Ready(Page::Resources(page.resources));
+            self.data = super::PageState::ready(Page::Resources(page.resources));
             self.refresh_stale_folder(cx);
             cx.notify();
         } else {

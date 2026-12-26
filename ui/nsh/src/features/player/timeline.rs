@@ -8,6 +8,40 @@ use nsh_core::{ResizeMode, element::ImageSrc};
 
 use super::*;
 
+#[derive(Clone)]
+enum SheetCache {
+    Empty,
+    Fetching { url: String },
+    Ready { url: String, image: ImageSrc },
+    Failed { url: String },
+}
+
+impl SheetCache {
+    fn image(&self) -> Option<ImageSrc> {
+        match self {
+            Self::Ready { image, .. } => Some(image.clone()),
+            Self::Empty | Self::Fetching { .. } | Self::Failed { .. } => None,
+        }
+    }
+
+    fn matches_url(&self, url: &str) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::Fetching { url: current }
+            | Self::Ready { url: current, .. }
+            | Self::Failed { url: current } => current == url,
+        }
+    }
+
+    fn is_fetching(&self) -> bool {
+        matches!(self, Self::Fetching { .. })
+    }
+
+    fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready { .. })
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Guide {
     started: Stored<bool>,
@@ -18,14 +52,11 @@ pub(super) struct Guide {
     load_heat: Task,
     load_board: Task,
     load_sheet: Task,
-    fetching: Stored<bool>,
-    loaded: Stored<Option<String>>,
-    sheet: Signal<Option<ImageSrc>>,
+    sheet_cache: Signal<SheetCache>,
     cell: Signal<Option<(u32, u32)>>,
     clear: Task,
     discard: Task,
-    gesture: Stored<Option<Gesture>>,
-    moved: Stored<bool>,
+    gesture: Stored<ActiveGesture>,
 }
 
 impl Guide {
@@ -39,19 +70,17 @@ impl Guide {
             load_heat: Task::new(),
             load_board: Task::new(),
             load_sheet: Task::new(),
-            fetching: stored(false),
-            loaded: stored(None),
-            sheet: signal(None),
+            sheet_cache: signal_with(SheetCache::Empty, SignalEquals::Never),
             cell: signal(None),
             clear: Task::new(),
             discard: Task::new(),
-            gesture: stored(None),
-            moved: stored(false),
+            gesture: stored(ActiveGesture::Idle {
+                suppress_click: false,
+            }),
         }
     }
 
     pub(super) fn reset(self) {
-        self.moved.replace(false);
         self.load_chapters.cancel();
         self.load_heat.cancel();
         self.load_board.cancel();
@@ -62,23 +91,39 @@ impl Guide {
         self.chapters.set(None);
         self.heat.set(None);
         self.board.replace(None);
-        self.fetching.replace(false);
-        self.gesture.replace(None);
+        self.gesture.replace(ActiveGesture::Idle {
+            suppress_click: false,
+        });
         self.drop_sheet();
     }
 
     fn drop_sheet(self) {
-        self.loaded.replace(None);
-        self.sheet.set(None);
+        self.sheet_cache.set(SheetCache::Empty);
         self.cell.set(None);
     }
 
     pub(super) fn can_hold(self) -> bool {
-        self.gesture.get().is_some_and(|g| g.mode == Mode::Pending)
+        matches!(self.gesture.get(), ActiveGesture::Pending { .. })
     }
 
     pub(super) fn suppress_click(self) -> bool {
-        self.moved.replace(false)
+        match self.gesture.get() {
+            ActiveGesture::Idle {
+                suppress_click: true,
+            } => {
+                self.gesture.replace(ActiveGesture::Idle {
+                    suppress_click: false,
+                });
+                true
+            }
+            ActiveGesture::Idle {
+                suppress_click: false,
+            }
+            | ActiveGesture::Bar { .. }
+            | ActiveGesture::Pending { .. }
+            | ActiveGesture::Relative { .. }
+            | ActiveGesture::Vertical { .. } => false,
+        }
     }
 
     fn current_chapter(self, seconds: f64) -> Option<String> {
@@ -113,7 +158,7 @@ impl Player {
             return;
         }
         let heat = index.clone();
-        let duration = self.status.with_untracked(|s| s.duration_ms);
+        let duration = self.duration_ms_untracked();
         self.shell.load(
             guide.load_heat,
             Priority::Background,
@@ -211,18 +256,22 @@ impl Player {
         let action = guide.board.with(|board| {
             let board = board.as_ref()?;
             let frame = board.frame_at(position as f64 / 1000.)?;
-            let resident = guide
-                .loaded
-                .with(|key| key.as_deref() == Some(frame.sheet.as_str()));
-            let cell = resident.then_some((frame.column, frame.row));
-            let load =
-                (!resident && !guide.fetching.get()).then(|| (frame.sheet.clone(), board.grid()));
+            let (cell, load) = guide.sheet_cache.with_untracked(|cache| {
+                let resident = cache.matches_url(frame.sheet.as_str());
+                let cell = (resident && cache.is_ready()).then_some((frame.column, frame.row));
+                let load = (!resident && !cache.is_fetching())
+                    .then(|| (frame.sheet.clone(), board.grid()));
+                (cell, load)
+            });
             Some((cell, load))
         });
         let (cell, load) = action.unwrap_or_default();
         guide.cell.set(cell);
         let Some((url, grid)) = load else { return };
-        guide.fetching.replace(true);
+        let key = url.as_str().to_owned();
+        guide
+            .sheet_cache
+            .set(SheetCache::Fetching { url: key.clone() });
         let client = self.shell.client.get();
         guide.load_sheet.start(async move {
             timer(Duration::from_millis(65)).await;
@@ -236,7 +285,6 @@ impl Player {
                         .is_some_and(|f| *f.sheet == url)
                 })
             }) {
-                let key = url.as_str().to_owned();
                 let result = client
                     .read(Priority::Background, move |app| {
                         decode_sheet(app, &url, grid)
@@ -247,15 +295,23 @@ impl Player {
                 if cfg!(debug_assertions) && result.is_err() {
                     log::info!("storyboard sheet unavailable");
                 }
-                guide.loaded.replace(Some(key));
-                guide.sheet.set(result.ok().map(|s| {
-                    if cfg!(debug_assertions) {
-                        log::info!("storyboard sheet={}x{}", s.width, s.height);
+                match result {
+                    Ok(s) => {
+                        if cfg!(debug_assertions) {
+                            log::info!("storyboard sheet={}x{}", s.width, s.height);
+                        }
+                        guide.sheet_cache.set(SheetCache::Ready {
+                            url: key,
+                            image: ImageSrc::rgba(s.width, s.height, s.rgba),
+                        });
                     }
-                    ImageSrc::rgba(s.width, s.height, s.rgba)
-                }));
+                    Err(_) => {
+                        guide.sheet_cache.set(SheetCache::Failed { url: key });
+                    }
+                }
+            } else if guide.sheet_cache.with_untracked(SheetCache::is_fetching) {
+                guide.sheet_cache.set(SheetCache::Empty);
             }
-            guide.fetching.replace(false);
             self.update_tile();
         });
     }
@@ -278,10 +334,19 @@ impl Player {
     }
 
     pub(super) fn end_sample(self) {
-        if let Some(drag) = self.guide.gesture.replace(None)
-            && drag.mode == Mode::Vertical
+        let suppress_click = match self.guide.gesture.get() {
+            ActiveGesture::Idle { suppress_click } => suppress_click,
+            ActiveGesture::Bar { .. }
+            | ActiveGesture::Pending { .. }
+            | ActiveGesture::Relative { .. }
+            | ActiveGesture::Vertical { .. } => false,
+        };
+        if let ActiveGesture::Vertical { vertical, .. } = self
+            .guide
+            .gesture
+            .replace(ActiveGesture::Idle { suppress_click })
         {
-            match drag.vertical {
+            match vertical {
                 Some(Vertical::Level(level)) => level.cancel(self),
                 Some(Vertical::Caption(_)) => self.caption_preview.set(None),
                 None => {}
@@ -295,7 +360,6 @@ impl Player {
         self.guide.discard.start(async move {
             timer(Duration::from_secs(12)).await;
             self.guide.load_sheet.cancel();
-            self.guide.fetching.replace(false);
             self.guide.drop_sheet();
         });
         self.reveal();
@@ -312,72 +376,82 @@ impl Player {
             return;
         }
         let [point] = event.points.as_slice() else {
-            guide.moved.replace(true);
             self.end_sample();
+            guide.gesture.replace(ActiveGesture::Idle {
+                suppress_click: true,
+            });
             return;
         };
         if event.phase == TouchPhase::Cancel {
-            guide.moved.replace(true);
             self.end_sample();
+            guide.gesture.replace(ActiveGesture::Idle {
+                suppress_click: true,
+            });
             return;
         }
         if event.phase == TouchPhase::Start {
             self.cancel_hold();
-            guide.moved.replace(false);
-            let duration = self.status.with_untracked(|s| s.duration_ms);
+            let duration = self.duration_ms_untracked();
             if duration == 0 {
+                guide.gesture.replace(ActiveGesture::Idle {
+                    suppress_click: false,
+                });
                 return;
             }
             guide.clear.cancel();
             self.end_sample();
             self.levels.clear();
             let width = bar.unwrap_or_else(|| self.width.get_untracked()).max(1.);
-            let vertical = if bar.is_some() {
-                None
-            } else if let Some(drag) = self.start_caption_drag(point.location, width, height) {
-                Some(Vertical::Caption(drag))
+            let next = if bar.is_some() {
+                ActiveGesture::Bar {
+                    id: point.id,
+                    width,
+                    duration,
+                }
             } else {
-                self.start_level(point.location.x.0 / width, height)
-                    .map(Vertical::Level)
+                let vertical =
+                    if let Some(drag) = self.start_caption_drag(point.location, width, height) {
+                        Some(Vertical::Caption(drag))
+                    } else {
+                        self.start_level(point.location.x.0 / width, height)
+                            .map(Vertical::Level)
+                    };
+                ActiveGesture::Pending {
+                    id: point.id,
+                    x: point.page.x.0,
+                    y: point.page.y.0,
+                    width,
+                    position: self.position(),
+                    duration,
+                    vertical,
+                }
             };
-            guide.gesture.replace(Some(Gesture {
-                vertical,
-                id: point.id,
-                x: point.page.x.0,
-                y: point.page.y.0,
-                width,
-                position: self.position(),
-                duration,
-                mode: if bar.is_some() {
-                    Mode::Bar
-                } else {
-                    Mode::Pending
-                },
-            }));
+            guide.gesture.replace(next);
         }
-        let Some(mut gesture) = guide.gesture.get() else {
+        let mut gesture = guide.gesture.get();
+        let Some(gesture_id) = gesture.pointer_id() else {
             return;
         };
-        if gesture.id != point.id {
+        if gesture_id != point.id {
             self.end_sample();
             return;
         }
         let target = gesture.update(point.page.x.0, point.page.y.0, point.location.x.0);
-        if gesture.mode != Mode::Pending {
-            guide.moved.replace(true);
-        }
-        if gesture.mode == Mode::Vertical {
-            let dy = point.page.y.0 - gesture.y;
-            match gesture.vertical {
+        let moved = !matches!(gesture, ActiveGesture::Pending { .. });
+        if let ActiveGesture::Vertical { y, vertical, .. } = gesture {
+            let dy = point.page.y.0 - y;
+            match vertical {
                 Some(Vertical::Level(level)) => level.update(self, dy),
                 Some(Vertical::Caption(drag)) => drag.update(self, dy),
                 None => {}
             }
         }
         if event.phase == TouchPhase::End {
-            guide.gesture.replace(None);
-            if gesture.mode == Mode::Vertical {
-                match gesture.vertical {
+            guide.gesture.replace(ActiveGesture::Idle {
+                suppress_click: moved,
+            });
+            if let ActiveGesture::Vertical { vertical, .. } = gesture {
+                match vertical {
                     Some(Vertical::Level(_)) => self.levels.finish(),
                     Some(Vertical::Caption(_)) => self.finish_caption_drag(),
                     None => {}
@@ -388,7 +462,7 @@ impl Player {
                 self.command("seek", json!(target));
             }
         } else {
-            guide.gesture.replace(Some(gesture));
+            guide.gesture.replace(gesture);
             if let Some(target) = target {
                 self.shell.keys.set(false);
                 self.tool.set(None);
@@ -398,7 +472,7 @@ impl Player {
     }
 
     pub(super) fn preview_mounted(self) -> bool {
-        self.scrub.with(Option::is_some) || self.guide.sheet.with(Option::is_some)
+        self.scrub.with(Option::is_some) || self.guide.sheet_cache.with(SheetCache::is_ready)
     }
 
     pub(super) fn preview_card(self) -> View {
@@ -430,7 +504,7 @@ impl Player {
             })
             .child(timeline::preview_card(
                 dynamic(move || {
-                    let src = guide.sheet.get()?;
+                    let src = guide.sheet_cache.with(SheetCache::image)?;
                     let grid = guide
                         .board
                         .with(|board| board.as_ref().map(Storyboard::grid))?;
@@ -504,21 +578,13 @@ impl Player {
     }
 
     pub(super) fn chapter_ticks(self) -> impl IntoElement {
-        let duration = computed(move || self.status.with(|s| s.duration_ms / 1000));
+        let duration = computed(move || self.duration_ms() / 1000);
         dynamic(move || {
             let total = duration.get() as f64;
             let state = self.guide.chapters.get()?.ok()?;
             timeline::chapter_ticks(state.iter().map(|chapter| chapter.start), total)
         })
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Bar,
-    Pending,
-    Relative,
-    Vertical,
 }
 
 #[derive(Clone, Copy)]
@@ -528,40 +594,97 @@ enum Vertical {
 }
 
 #[derive(Clone, Copy)]
-struct Gesture {
-    vertical: Option<Vertical>,
-    id: u32,
-    width: f32,
-    x: f32,
-    y: f32,
-    position: u64,
-    duration: u64,
-    mode: Mode,
+enum ActiveGesture {
+    Idle {
+        suppress_click: bool,
+    },
+    Bar {
+        id: u32,
+        width: f32,
+        duration: u64,
+    },
+    Pending {
+        id: u32,
+        x: f32,
+        y: f32,
+        width: f32,
+        position: u64,
+        duration: u64,
+        vertical: Option<Vertical>,
+    },
+    Relative {
+        id: u32,
+        x: f32,
+        width: f32,
+        position: u64,
+        duration: u64,
+    },
+    Vertical {
+        id: u32,
+        y: f32,
+        vertical: Option<Vertical>,
+    },
 }
 
-impl Gesture {
-    fn update(&mut self, x: f32, y: f32, local_x: f32) -> Option<u64> {
-        let dx = x - self.x;
-        let dy = y - self.y;
-        if self.mode == Mode::Pending && dx.abs().max(dy.abs()) >= 14. {
-            self.mode = if dx.abs() > dy.abs() * 1.2 {
-                Mode::Relative
-            } else {
-                Mode::Vertical
-            };
+impl ActiveGesture {
+    fn pointer_id(self) -> Option<u32> {
+        match self {
+            Self::Idle { .. } => None,
+            Self::Bar { id, .. }
+            | Self::Pending { id, .. }
+            | Self::Relative { id, .. }
+            | Self::Vertical { id, .. } => Some(id),
         }
-        match self.mode {
-            Mode::Bar => Some(timeline::scrub(local_x, self.width, self.duration)),
-            Mode::Relative => {
-                let span = self.duration.min(120_000);
-                let delta = (dx / self.width * span as f32) as i64;
-                Some(
-                    self.position
-                        .saturating_add_signed(delta)
-                        .min(self.duration),
-                )
+    }
+
+    fn update(&mut self, x: f32, y: f32, local_x: f32) -> Option<u64> {
+        if let Self::Pending {
+            id,
+            x: ox,
+            y: oy,
+            width,
+            position,
+            duration,
+            vertical,
+        } = *self
+        {
+            let dx = x - ox;
+            let dy = y - oy;
+            if dx.abs().max(dy.abs()) >= 14. {
+                *self = if dx.abs() > dy.abs() * 1.2 {
+                    Self::Relative {
+                        id,
+                        x: ox,
+                        width,
+                        position,
+                        duration,
+                    }
+                } else {
+                    Self::Vertical {
+                        id,
+                        y: oy,
+                        vertical,
+                    }
+                };
             }
-            Mode::Pending | Mode::Vertical => None,
+        }
+        match *self {
+            Self::Bar {
+                width, duration, ..
+            } => Some(timeline::scrub(local_x, width, duration)),
+            Self::Relative {
+                x: ox,
+                width,
+                position,
+                duration,
+                ..
+            } => {
+                let dx = x - ox;
+                let span = duration.min(120_000);
+                let delta = (dx / width * span as f32) as i64;
+                Some(position.saturating_add_signed(delta).min(duration))
+            }
+            Self::Idle { .. } | Self::Pending { .. } | Self::Vertical { .. } => None,
         }
     }
 }
@@ -574,44 +697,67 @@ fn graph(heat: &Heatmap, duration_ms: u64) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn input(mode: Mode) -> Gesture {
-        Gesture {
-            vertical: None,
+    fn pending(duration: u64) -> ActiveGesture {
+        ActiveGesture::Pending {
             id: 1,
-            width: 1000.,
             x: 500.,
             y: 500.,
+            width: 1000.,
             position: 50_000,
-            duration: 200_000,
-            mode,
+            duration,
+            vertical: None,
         }
     }
 
     #[test]
     fn gesture_locks_first_direction_and_uses_a_stable_origin() {
-        let mut drag = input(Mode::Pending);
+        let mut drag = pending(200_000);
         assert_eq!(drag.update(510., 504., 12.), None);
         assert_eq!(drag.update(750., 504., 12.), Some(80_000));
         assert_eq!(drag.update(750., 0., 900.), Some(80_000));
         assert_eq!(drag.update(250., 0., 999.), Some(20_000));
         assert_eq!(drag.update(0., 0., 300.), Some(0));
-        let mut vertical = input(Mode::Pending);
+        let mut vertical = pending(200_000);
         assert_eq!(vertical.update(509., 525., 650.), None);
         assert_eq!(vertical.update(900., 512., 650.), None);
     }
 
     #[test]
     fn bar_clamps_to_media_and_short_clip_fits_a_swipe() {
-        let mut bar = input(Mode::Bar);
+        let mut bar = ActiveGesture::Bar {
+            id: 1,
+            width: 1000.,
+            duration: 200_000,
+        };
         assert_eq!(bar.update(20., 0., -50.), Some(0));
         assert_eq!(bar.update(20., 0., 500.), Some(100_000));
         assert_eq!(bar.update(20., 0., 1003.), Some(200_000));
-        let mut drag = Gesture {
-            duration: 60_000,
-            ..input(Mode::Pending)
-        };
+        let mut drag = pending(60_000);
         assert_eq!(drag.update(250., 500., 100.), Some(35_000));
         assert_eq!(drag.update(890., 500., 100.), Some(60_000));
+    }
+
+    #[test]
+    fn sheet_cache_distinguishes_fetching_ready_and_failed_urls() {
+        let empty = SheetCache::Empty;
+        assert!(!empty.is_fetching());
+        assert!(!empty.is_ready());
+        assert!(!empty.matches_url("https://example.invalid/s1"));
+
+        let fetching = SheetCache::Fetching {
+            url: "https://example.invalid/s1".into(),
+        };
+        assert!(fetching.is_fetching());
+        assert!(!fetching.is_ready());
+        assert!(fetching.matches_url("https://example.invalid/s1"));
+
+        let failed = SheetCache::Failed {
+            url: "https://example.invalid/s1".into(),
+        };
+        assert!(!failed.is_fetching());
+        assert!(!failed.is_ready());
+        assert!(failed.matches_url("https://example.invalid/s1"));
+        assert!(!failed.matches_url("https://example.invalid/s2"));
     }
 
     #[test]

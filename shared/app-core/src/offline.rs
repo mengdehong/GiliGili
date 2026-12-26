@@ -505,8 +505,68 @@ pub trait QueueStore: Send {
 
 #[derive(Default)]
 pub struct Scheduler {
-    running: Option<Running>,
+    active: ActiveTransfer,
     next: Option<Key>,
+}
+
+#[derive(Default)]
+enum ActiveTransfer {
+    #[default]
+    Idle,
+    Running(Running),
+    Stopping(Running),
+}
+
+impl ActiveTransfer {
+    fn is_idle(&self) -> bool {
+        match self {
+            Self::Idle => true,
+            Self::Running(_) | Self::Stopping(_) => false,
+        }
+    }
+
+    fn matches(&self, key: &Key) -> bool {
+        match self {
+            Self::Idle => false,
+            Self::Running(running) | Self::Stopping(running) => running.key == *key,
+        }
+    }
+
+    fn stop_any(&mut self) {
+        match std::mem::take(self) {
+            Self::Idle => {}
+            Self::Running(running) | Self::Stopping(running) => {
+                running.stop.store(true, Ordering::Relaxed);
+                *self = Self::Stopping(running);
+            }
+        }
+    }
+
+    fn stop_matching(&mut self, key: &Key) -> bool {
+        match std::mem::take(self) {
+            Self::Idle => false,
+            Self::Running(running) | Self::Stopping(running) if running.key == *key => {
+                running.stop.store(true, Ordering::Relaxed);
+                *self = Self::Stopping(running);
+                true
+            }
+            other @ (Self::Running(_) | Self::Stopping(_)) => {
+                *self = other;
+                false
+            }
+        }
+    }
+
+    fn take_matching(&mut self, key: &Key) -> Option<Running> {
+        match std::mem::take(self) {
+            Self::Idle => None,
+            Self::Running(running) | Self::Stopping(running) if running.key == *key => Some(running),
+            other @ (Self::Running(_) | Self::Stopping(_)) => {
+                *self = other;
+                None
+            }
+        }
+    }
 }
 
 struct Running {
@@ -525,9 +585,7 @@ impl Scheduler {
     /// the disk is full. Resuming never retries failed or removed entries.
     pub fn set_paused(&mut self, queue: &mut dyn QueueStore, paused: bool) -> Result<(), String> {
         if paused {
-            if let Some(running) = &self.running {
-                running.stop.store(true, Ordering::Relaxed);
-            }
+            self.active.stop_any();
             self.next = None;
             queue.update_entries(|e| {
                 matches!(e.state, State::Queued | State::Downloading)
@@ -548,7 +606,7 @@ impl Scheduler {
         &mut self,
         queue: &mut dyn QueueStore,
     ) -> Result<Option<(Entry, Arc<AtomicBool>)>, String> {
-        if self.running.is_some() {
+        if !self.active.is_idle() {
             return Ok(None);
         }
         let next = self.next.take();
@@ -565,7 +623,7 @@ impl Scheduler {
         let key = entry.key();
         edit(queue, &key, |entry| entry.state = State::Downloading)?;
         let stop = Arc::new(AtomicBool::new(false));
-        self.running = Some(Running { key, stop: stop.clone() });
+        self.active = ActiveTransfer::Running(Running { key, stop: stop.clone() });
         Ok(Some((entry, stop)))
     }
 
@@ -576,7 +634,7 @@ impl Scheduler {
         match entry.state {
             State::Downloading => {
                 edit(queue, key, |entry| entry.state = State::Paused)?;
-                self.stop(key);
+                self.active.stop_matching(key);
                 Ok(true)
             }
             State::Queued | State::Paused | State::Failed(_) => self.prioritize(queue, key),
@@ -597,22 +655,15 @@ impl Scheduler {
         Ok(true)
     }
 
-    pub fn remove(&self, queue: &mut dyn QueueStore, key: &Key) -> Result<(), String> {
+    pub fn remove(&mut self, queue: &mut dyn QueueStore, key: &Key) -> Result<(), String> {
         edit(queue, key, |entry| entry.state = State::Removing)?;
-        if !self.stop(key) {
+        if self.next.as_ref() == Some(key) {
+            self.next = None;
+        }
+        if !self.active.stop_matching(key) {
             queue.finish_removal(key)?;
         }
         Ok(())
-    }
-
-    fn stop(&self, key: &Key) -> bool {
-        if let Some(running) = &self.running
-            && running.key == *key
-        {
-            running.stop.store(true, Ordering::Relaxed);
-            return true;
-        }
-        false
     }
 
     pub fn save_position(
@@ -636,7 +687,10 @@ impl Scheduler {
         key: &Key,
         result: Result<u64, String>,
     ) -> Result<(), String> {
-        self.running.take();
+        let Some(finished) = self.active.take_matching(key) else {
+            return Ok(());
+        };
+        drop(finished);
         queue.refresh_progress(key);
         if matches!(queue.get(key).map(|entry| &entry.state), Some(State::Removing)) {
             queue.finish_removal(key)
@@ -662,7 +716,9 @@ impl Scheduler {
     ) -> Result<(), String> {
         match event {
             TransferEvent::Progress(progress) => {
-                queue.progress(key, progress);
+                if self.active.matches(key) {
+                    queue.progress(key, progress);
+                }
                 Ok(())
             }
             TransferEvent::Finished(result) => self.finish(queue, key, result),
@@ -830,5 +886,182 @@ mod tests {
                 .unwrap_err()
                 .contains("已移除")
         );
+    }
+
+    #[derive(Default)]
+    struct MemoryQueue {
+        entries: Vec<Entry>,
+        refreshed: Vec<Key>,
+        removed: Vec<Key>,
+    }
+
+    impl MemoryQueue {
+        fn with_cids(cids: &[u64]) -> Self {
+            let mut queue = Self::default();
+            let episodes = cids
+                .iter()
+                .map(|&cid| Episode {
+                    bvid: Bvid::parse("BV1B7411m7LV").unwrap(),
+                    aid: None,
+                    cid: NonZeroU64::new(cid).unwrap(),
+                    part: std::num::NonZeroU32::MIN,
+                    episode_id: None,
+                    video_title: "video".into(),
+                    title: format!("ep {cid}"),
+                    cover: None,
+                    duration_ms: 1_000,
+                    group: None,
+                })
+                .collect();
+            queue
+                .enqueue(
+                    episodes,
+                    Options::Audio { audio_quality: 30280 },
+                    Identity::Guest,
+                    Path::new("/tmp"),
+                )
+                .unwrap();
+            queue
+        }
+    }
+
+    impl QueueStore for MemoryQueue {
+        fn entries(&self) -> &[Entry] {
+            &self.entries
+        }
+
+        fn enqueue(
+            &mut self,
+            episodes: Vec<Episode>,
+            options: Options,
+            account: Identity,
+            root: &Path,
+        ) -> Result<usize, String> {
+            let mut added = 0;
+            for episode in episodes {
+                let entry = Entry::new(episode, options, account, root.to_path_buf());
+                if self.get(&entry.key()).is_none() {
+                    self.entries.push(entry);
+                    added += 1;
+                }
+            }
+            Ok(added)
+        }
+
+        fn replace(&mut self, entry: Entry) -> Result<(), String> {
+            let key = entry.key();
+            if let Some(slot) = self.entries.iter_mut().find(|item| item.has_key(&key)) {
+                *slot = entry;
+            }
+            Ok(())
+        }
+
+        fn update_entries(&mut self, change: fn(&Entry) -> Option<Entry>) -> Result<(), String> {
+            for slot in &mut self.entries {
+                if let Some(updated) = change(slot) {
+                    *slot = updated;
+                }
+            }
+            Ok(())
+        }
+
+        fn progress(&mut self, key: &Key, progress: Progress) {
+            if let Some(slot) = self.entries.iter_mut().find(|item| item.has_key(key)) {
+                slot.progress = progress;
+            }
+        }
+
+        fn refresh_progress(&mut self, key: &Key) {
+            self.refreshed.push(key.clone());
+        }
+
+        fn finish_removal(&mut self, key: &Key) -> Result<(), String> {
+            self.removed.push(key.clone());
+            self.entries.retain(|item| !item.has_key(key));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn stale_finish_for_other_key_does_not_cancel_or_clear_active_transfer() {
+        let mut queue = MemoryQueue::with_cids(&[1, 2]);
+        let first = queue.entries()[0].key();
+        let second = queue.entries()[1].key();
+        let mut scheduler = Scheduler::default();
+
+        let (started, stop) = scheduler.start(&mut queue).unwrap().unwrap();
+        assert_eq!(started.key(), first);
+        assert!(!stop.load(Ordering::Relaxed));
+
+        scheduler
+            .transfer_event(
+                &mut queue,
+                &second,
+                TransferEvent::Progress(Progress { bytes: 512, total: Some(1024) }),
+            )
+            .unwrap();
+        assert_eq!(queue.get(&second).unwrap().progress, Progress::default());
+
+        scheduler.finish(&mut queue, &second, Ok(9_999)).unwrap();
+        scheduler
+            .finish(&mut queue, &second, Err("stale".into()))
+            .unwrap();
+
+        assert!(!stop.load(Ordering::Relaxed));
+        assert!(scheduler.start(&mut queue).unwrap().is_none());
+        assert_eq!(queue.get(&first).unwrap().state, State::Downloading);
+        assert_eq!(queue.get(&second).unwrap().state, State::Queued);
+        assert_eq!(queue.get(&second).unwrap().episode.duration_ms, 1_000);
+        assert!(queue.refreshed.is_empty());
+
+        scheduler.finish(&mut queue, &first, Ok(2_500)).unwrap();
+        assert_eq!(queue.get(&first).unwrap().state, State::Complete);
+        assert_eq!(queue.get(&first).unwrap().episode.duration_ms, 2_500);
+        assert_eq!(queue.refreshed, vec![first]);
+
+        let (next, next_stop) = scheduler.start(&mut queue).unwrap().unwrap();
+        assert_eq!(next.key(), second);
+        assert!(!next_stop.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn finish_while_idle_does_not_mutate_unrelated_entry() {
+        let mut queue = MemoryQueue::with_cids(&[1]);
+        let first = queue.entries()[0].key();
+        let mut scheduler = Scheduler::default();
+
+        scheduler.finish(&mut queue, &first, Ok(5_000)).unwrap();
+        assert_eq!(queue.get(&first).unwrap().state, State::Queued);
+        assert_eq!(queue.get(&first).unwrap().episode.duration_ms, 1_000);
+        assert!(queue.refreshed.is_empty());
+    }
+
+    #[test]
+    fn stale_finish_does_not_interrupt_stopping_transfer_waiting_for_removal() {
+        let mut queue = MemoryQueue::with_cids(&[1, 2]);
+        let first = queue.entries()[0].key();
+        let second = queue.entries()[1].key();
+        let mut scheduler = Scheduler::default();
+
+        let (_, stop) = scheduler.start(&mut queue).unwrap().unwrap();
+        scheduler.remove(&mut queue, &first).unwrap();
+        assert!(stop.load(Ordering::Relaxed));
+        assert_eq!(queue.get(&first).unwrap().state, State::Removing);
+        assert!(queue.removed.is_empty());
+
+        scheduler.finish(&mut queue, &second, Ok(3_000)).unwrap();
+        assert!(scheduler.start(&mut queue).unwrap().is_none());
+        assert_eq!(queue.get(&first).unwrap().state, State::Removing);
+        assert_eq!(queue.get(&second).unwrap().state, State::Queued);
+        assert!(queue.removed.is_empty());
+
+        scheduler
+            .finish(&mut queue, &first, Err("cancelled".into()))
+            .unwrap();
+        assert!(queue.get(&first).is_none());
+        assert_eq!(queue.removed, vec![first]);
+
+        let (next, _) = scheduler.start(&mut queue).unwrap().unwrap();
+        assert_eq!(next.key(), second);
     }
 }

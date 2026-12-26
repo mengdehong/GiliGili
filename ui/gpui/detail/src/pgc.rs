@@ -338,8 +338,7 @@ impl DetailView {
             return;
         };
         self.episode_queue.reveal_current.set(true);
-        self.history_pending = false;
-        self.return_playback = None;
+        self.playback.clear_deferred_start();
         link.start = start;
         self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
         self.stop_for_episode_switch(false, window, cx);

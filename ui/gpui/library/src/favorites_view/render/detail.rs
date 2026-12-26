@@ -342,10 +342,8 @@ impl FavoritesView {
             .checkbox("select-loaded-favorites", "全选已加载")
             .disabled(busy || loaded == 0)
             .on_click(cx.listener(|view, &checked: &bool, _, cx| {
-                if let (
-                    Some(selection),
-                    ui_core::snapshot::Read::Ready(super::Page::Resources(resources)),
-                ) = (&mut view.batch_selection, &view.data)
+                if let (Some(selection), Some(super::Page::Resources(resources))) =
+                    (&mut view.batch_selection, view.data.page())
                 {
                     if checked {
                         selection.clone_from(&resources.positions);
@@ -444,8 +442,7 @@ impl FavoritesView {
             px(row_gap),
             cx,
             move |view, index, cx| {
-                let ui_core::snapshot::Read::Ready(super::Page::Resources(resources)) = &view.data
-                else {
+                let Some(super::Page::Resources(resources)) = view.data.page() else {
                     return None;
                 };
                 let item = resources.items.get(index)?;

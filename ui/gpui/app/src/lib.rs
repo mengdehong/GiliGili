@@ -224,11 +224,11 @@ struct MainView {
     opening_external_target: bool,
     page_fade: navigation::chrome::PageFade,
     theater_view: Option<TheaterView>,
-    playback_return: navigation::PlaybackReturn,
+    playback: navigation::PlaybackCoordinator,
+    poster_capture: navigation::PosterCapture,
     history_swipe: HistorySwipe,
     refresh_observer: Option<(gpui_kit::EntityId, Subscription)>,
     scale_feedback: Entity<ui::feedback::Feedback>,
-    background_playback: Option<BackgroundPlayback>,
     audio_focus: FocusHandle,
     audio_menu: ui::player::menu::ControlMenu<background_playback::AudioPanel>,
     last_home_tab: HomeTab,
@@ -346,7 +346,7 @@ impl MainView {
         });
         let timer = shutdown::init(window, cx);
         cx.observe(&timer, |view, _, cx| {
-            if view.background_playback.is_some() {
+            if view.background_playback().is_some() {
                 cx.notify();
             }
         })
@@ -486,11 +486,11 @@ impl MainView {
             opening_external_target: false,
             page_fade: Default::default(),
             theater_view: None,
-            playback_return: navigation::PlaybackReturn::default(),
+            playback: navigation::PlaybackCoordinator::default(),
+            poster_capture: navigation::PosterCapture::default(),
             history_swipe: HistorySwipe::default(),
             refresh_observer: None,
             scale_feedback: cx.new(|_| ui::feedback::Feedback::default()),
-            background_playback: None,
             audio_focus: cx.focus_handle().tab_stop(true),
             audio_menu: Default::default(),
             last_home_tab: startup.home_tab,
@@ -1503,7 +1503,7 @@ impl MainView {
                     cx.notify();
                 }
             }
-            if let Some(background) = &owner.background_playback
+            if let Some(background) = owner.background_playback()
                 && background.is_external()
                 && matches!(&background.route, Route::Detail { view, .. } if *view == detail)
                 && !detail.read(cx).has_external_presentation()
@@ -1616,7 +1616,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         self.set_theater_view(None, window, cx);
-        self.playback_return.cancel();
+        self.playback.cancel_settling();
         self.remember_current_subpage(cx);
         if let Some(view) = self.settings_panel.view() {
             view.update(cx, |settings, _| settings.deactivate());
@@ -1695,23 +1695,31 @@ impl MainView {
         };
         if let Some(presentation) = background {
             self.stop_background_playback(Some(window), cx);
-            self.background_playback =
-                Some(BackgroundPlayback::new(visit_id, route.clone(), presentation, window, cx));
+            self.playback
+                .set_background(BackgroundPlayback::new(visit_id, route.clone(), presentation, window, cx));
         }
         if exit_fullscreen {
             window.toggle_fullscreen();
         }
     }
 
+    pub(crate) fn background_playback(&self) -> Option<&BackgroundPlayback> {
+        self.playback.background()
+    }
+
+    pub(crate) fn background_playback_mut(&mut self) -> Option<&mut BackgroundPlayback> {
+        self.playback.background_mut()
+    }
+
     fn playback_route(&self) -> Option<&Route> {
         match self.history.current() {
             route @ (Route::Detail { .. } | Route::Live { .. }) => Some(route),
-            _ => self.background_playback.as_ref().map(|playback| &playback.route),
+            _ => self.background_playback().map(|playback| &playback.route),
         }
     }
 
     fn stop_background_playback(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
-        if let Some(playback) = self.background_playback.take() {
+        if let Some(playback) = self.playback.take_background() {
             match playback.route {
                 Route::Detail { view, .. } => {
                     if let Some(window) = window.as_deref_mut() {
@@ -1980,7 +1988,7 @@ impl MainView {
         let mut delayed = false;
         if self.history.current().is_playback() {
             self.enter_playback_history(window, cx);
-            if let Some(playback) = self.background_playback.take_if(|playback| {
+            if let Some(playback) = self.playback.take_background_if(|playback| {
                 playback.visit_id == key.id || playback.route.same_player(self.history.current())
             }) {
                 self.history.replace_current(playback.route);

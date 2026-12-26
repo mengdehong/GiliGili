@@ -135,16 +135,62 @@ impl Drop for QrForeground {
 #[derive(Default)]
 struct Flow {
     generation: u64,
-    active: Option<Pending>,
-    closed: bool,
+    state: QrFlowState,
 }
 
-struct Pending {
+#[derive(Default)]
+enum QrFlowState {
+    #[default]
+    Idle,
+    Active(Box<QrActive>),
+    Closed,
+}
+
+struct QrActive {
     request: LoginRequest,
     challenge: QrChallenge,
-    next_poll: Instant,
-    polling: bool,
-    confirmed: Option<Session>,
+    pending: QrPending,
+}
+
+enum QrPending {
+    Waiting { next_poll: Instant },
+    Polling { next_poll: Instant },
+    Confirmed(Session),
+}
+
+impl Flow {
+    fn reserve_generation(&mut self) -> Result<u64, AccountError> {
+        match self.state {
+            QrFlowState::Closed => Err(AccountError::Cancelled),
+            QrFlowState::Idle | QrFlowState::Active(_) => {
+                self.generation = self.generation.wrapping_add(1);
+                self.state = QrFlowState::Idle;
+                Ok(self.generation)
+            }
+        }
+    }
+
+    fn take_confirmed(&mut self, now: Instant) -> Result<(LoginRequest, Session), AccountError> {
+        match std::mem::replace(&mut self.state, QrFlowState::Idle) {
+            QrFlowState::Idle => Err(AccountError::Cancelled),
+            QrFlowState::Closed => {
+                self.state = QrFlowState::Closed;
+                Err(AccountError::Cancelled)
+            }
+            QrFlowState::Active(active) => {
+                if now >= active.challenge.expires_at() {
+                    return Err(AccountError::Expired);
+                }
+                match active.pending {
+                    QrPending::Confirmed(session) => Ok((active.request, session)),
+                    QrPending::Waiting { .. } | QrPending::Polling { .. } => {
+                        self.state = QrFlowState::Active(active);
+                        Err(AccountError::State)
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl QrLogin {
@@ -159,23 +205,14 @@ impl QrLogin {
     }
 
     pub fn cancel(&self) {
-        if let Ok(mut state) = self.flow.lock() {
-            state.generation = state.generation.wrapping_add(1);
-            state.active = None;
-            state.closed = true;
+        if let Ok(mut flow) = self.flow.lock() {
+            flow.generation = flow.generation.wrapping_add(1);
+            flow.state = QrFlowState::Closed;
         }
     }
 
     pub fn begin(&self, app: &Application, request: LoginRequest) -> Result<QrImage, AccountError> {
-        let generation = {
-            let mut state = self.state()?;
-            if state.closed {
-                return Err(AccountError::Cancelled);
-            }
-            state.generation = state.generation.wrapping_add(1);
-            state.active = None;
-            state.generation
-        };
+        let generation = self.state()?.reserve_generation()?;
         app.accounts()
             .map_err(|_| AccountError::Storage)?
             .preview_login(request)
@@ -185,87 +222,97 @@ impl QrLogin {
             .begin_qr()
             .map_err(AccountError::Authentication)?;
         let image = qr_image(challenge.url().as_str(), challenge.expires_at())?;
-        let mut state = self.state()?;
-        if state.generation != generation {
+        let mut flow = self.state()?;
+        if flow.generation != generation || matches!(flow.state, QrFlowState::Closed) {
             return Err(AccountError::Cancelled);
         }
         if Instant::now() >= challenge.expires_at() {
             return Err(AccountError::Expired);
         }
-        state.active = Some(Pending {
+        flow.state = QrFlowState::Active(Box::new(QrActive {
             request,
             challenge,
-            next_poll: Instant::now(),
-            polling: false,
-            confirmed: None,
-        });
+            pending: QrPending::Waiting {
+                next_poll: Instant::now(),
+            },
+        }));
         Ok(image)
     }
 
     pub fn poll(&self, app: &Application) -> Result<QrStatus, AccountError> {
         let (generation, challenge) = {
-            let mut state = self.state()?;
-            let generation = state.generation;
-            let pending = state.active.as_mut().ok_or(AccountError::Cancelled)?;
+            let mut flow = self.state()?;
+            let generation = flow.generation;
             let now = Instant::now();
-            if now >= pending.challenge.expires_at() {
-                state.active = None;
-                return Ok(QrStatus::Expired);
+            match &mut flow.state {
+                QrFlowState::Idle | QrFlowState::Closed => return Err(AccountError::Cancelled),
+                QrFlowState::Active(active) => {
+                    if now >= active.challenge.expires_at() {
+                        flow.state = QrFlowState::Idle;
+                        return Ok(QrStatus::Expired);
+                    }
+                    match active.pending {
+                        QrPending::Confirmed(_) => return Ok(QrStatus::Confirmed),
+                        QrPending::Polling { .. } => return Err(AccountError::Busy),
+                        QrPending::Waiting { next_poll } if now < next_poll => {
+                            return Err(AccountError::Busy);
+                        }
+                        QrPending::Waiting { .. } => {
+                            active.pending = QrPending::Polling {
+                                next_poll: now + Duration::from_secs(2),
+                            };
+                            (generation, active.challenge.clone())
+                        }
+                    }
+                }
             }
-            if pending.confirmed.is_some() {
-                return Ok(QrStatus::Confirmed);
-            }
-            if pending.polling || now < pending.next_poll {
-                return Err(AccountError::Busy);
-            }
-            pending.polling = true;
-            pending.next_poll = now + Duration::from_secs(2);
-            (generation, pending.challenge.clone())
         };
         let response = app.authentication().poll_qr(&challenge);
-        let mut state = self.state()?;
-        if state.generation != generation {
+        let mut flow = self.state()?;
+        if flow.generation != generation {
             return Err(AccountError::Cancelled);
         }
-        let Some(pending) = state.active.as_mut() else {
-            return Err(AccountError::Cancelled);
-        };
-        pending.polling = false;
-        if Instant::now() >= pending.challenge.expires_at() {
-            state.active = None;
-            return Ok(QrStatus::Expired);
-        }
-        match response {
-            Ok(QrPoll::WaitingForScan) => Ok(QrStatus::WaitingForScan),
-            Ok(QrPoll::WaitingForConfirmation) => Ok(QrStatus::WaitingForConfirmation),
-            Ok(QrPoll::Expired) => {
-                state.active = None;
-                Ok(QrStatus::Expired)
-            }
-            Err(error) => {
-                state.active = None;
-                Err(AccountError::Authentication(error))
-            }
-            Ok(QrPoll::Confirmed(session)) => {
-                pending.confirmed = Some(session);
-                Ok(QrStatus::Confirmed)
+        match &mut flow.state {
+            QrFlowState::Idle | QrFlowState::Closed => Err(AccountError::Cancelled),
+            QrFlowState::Active(active) => {
+                let next_poll = match active.pending {
+                    QrPending::Polling { next_poll } | QrPending::Waiting { next_poll } => {
+                        next_poll
+                    }
+                    QrPending::Confirmed(_) => return Ok(QrStatus::Confirmed),
+                };
+                if Instant::now() >= active.challenge.expires_at() {
+                    flow.state = QrFlowState::Idle;
+                    return Ok(QrStatus::Expired);
+                }
+                match response {
+                    Ok(QrPoll::WaitingForScan) => {
+                        active.pending = QrPending::Waiting { next_poll };
+                        Ok(QrStatus::WaitingForScan)
+                    }
+                    Ok(QrPoll::WaitingForConfirmation) => {
+                        active.pending = QrPending::Waiting { next_poll };
+                        Ok(QrStatus::WaitingForConfirmation)
+                    }
+                    Ok(QrPoll::Expired) => {
+                        flow.state = QrFlowState::Idle;
+                        Ok(QrStatus::Expired)
+                    }
+                    Err(error) => {
+                        flow.state = QrFlowState::Idle;
+                        Err(AccountError::Authentication(error))
+                    }
+                    Ok(QrPoll::Confirmed(session)) => {
+                        active.pending = QrPending::Confirmed(session);
+                        Ok(QrStatus::Confirmed)
+                    }
+                }
             }
         }
     }
 
     pub fn finish(&self, app: &Application) -> Result<Account, AccountError> {
-        let (request, session) = {
-            let mut state = self.state()?;
-            let pending = state.active.as_mut().ok_or(AccountError::Cancelled)?;
-            if Instant::now() >= pending.challenge.expires_at() {
-                state.active = None;
-                return Err(AccountError::Expired);
-            }
-            let session = pending.confirmed.take().ok_or(AccountError::State)?;
-            let request = pending.request;
-            state.active = None;
-            (request, session)
-        };
+        let (request, session) = self.state()?.take_confirmed(Instant::now())?;
         save_login(app, request, session)
     }
 }
@@ -306,7 +353,7 @@ mod tests {
         let generation = flow.state()?.generation;
         clone.cancel();
         assert_ne!(flow.state()?.generation, generation);
-        assert!(flow.state()?.active.is_none());
+        assert!(matches!(flow.state()?.state, QrFlowState::Closed));
         Ok(())
     }
 
@@ -317,6 +364,31 @@ mod tests {
         let foreground = flow.foreground();
         drop(foreground);
         assert_ne!(flow.state()?.generation, generation);
+        assert!(matches!(flow.state()?.state, QrFlowState::Closed));
+        Ok(())
+    }
+
+    #[test]
+    fn qr_flow_state_rejects_finish_when_idle_or_closed_and_blocks_restart_after_close()
+    -> Result<(), AccountError> {
+        let flow = QrLogin::default();
+        assert_eq!(
+            flow.state()?.take_confirmed(Instant::now()).err(),
+            Some(AccountError::Cancelled)
+        );
+        let gen1 = flow.state()?.reserve_generation()?;
+        let gen2 = flow.state()?.reserve_generation()?;
+        assert_ne!(gen1, gen2);
+        flow.cancel();
+        assert_eq!(
+            flow.state()?.reserve_generation().err(),
+            Some(AccountError::Cancelled)
+        );
+        assert_eq!(
+            flow.state()?.take_confirmed(Instant::now()).err(),
+            Some(AccountError::Cancelled)
+        );
+        assert!(matches!(flow.state()?.state, QrFlowState::Closed));
         Ok(())
     }
 }

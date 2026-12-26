@@ -28,7 +28,7 @@ use ui_kit::ui::{
 };
 
 use super::{
-    DetailView, Playback,
+    DetailView,
     progress::{ProgressViews, STRIP_INSET},
     video::ActionSite,
 };
@@ -220,10 +220,7 @@ impl Render for ControlStrip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.owner
             .update(cx, |detail, cx| {
-                let active = match &detail.playback {
-                    Playback::Active { status, .. } => Some(status.as_ref()),
-                    _ => None,
-                };
+                let active = detail.playback.active().map(|active| active.status.as_ref());
                 detail.controls(active, self, window, cx)
             })
             .unwrap_or_else(|_| div())
@@ -472,7 +469,7 @@ impl DetailView {
                                         Some(Shortcut::PlayPause),
                                         cx,
                                     )
-                                    .disabled(matches!(view.playback, super::Playback::Resolving(_)))
+                                    .disabled(view.playback.is_resolving())
                                     .on_click(cx.listener(
                                         |view, event, window, cx| {
                                             focus_after_pointer(event, &view.focus, window, cx);
@@ -922,8 +919,10 @@ impl DetailView {
         trigger: impl FnOnce(&'static str, &'static str, String) -> Button,
         cx: &Context<Self>,
     ) -> (Button, Option<Div>) {
-        let background_muted =
-            matches!(&self.playback, Playback::Active { player, .. } if player.output_gate().muted());
+        let background_muted = self
+            .playback
+            .active()
+            .is_some_and(|active| active.player.output_gate().muted());
         self.volume.menu(
             self.media_prefs.volume,
             menu,

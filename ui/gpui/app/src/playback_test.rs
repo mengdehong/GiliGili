@@ -958,7 +958,7 @@ async fn check_detach(
         .is_some();
         if restored
             && main.read_with(cx, |view, _| {
-                !view.history.current().is_playback() && view.background_playback.is_none()
+                !view.history.current().is_playback() && view.background_playback().is_none()
             })?
         {
             println!(

@@ -4,38 +4,126 @@ use gpui_kit::{Context, Entity, Task, Window};
 
 use crate::{
     MainView,
+    background_playback::BackgroundPlayback,
     detail::DetailView,
     live_view::LiveView,
-    navigation::{ArchivedRoute, PageSnapshot, PageSnapshotCache, VisitKey},
+    navigation::{ArchivedRoute, PageSnapshot, PageSnapshotCache, VisitKey, snapshots::SnapshotRevision},
 };
 
 const SETTLE: Duration = Duration::from_millis(190);
 
 #[derive(Default)]
-pub(crate) struct PlaybackReturn {
-    generation: u64,
-    resume: Option<Task<()>>,
-    capture: Option<Task<()>>,
+pub(crate) enum PlaybackCoordinator {
+    #[default]
+    Idle,
+    Background(BackgroundPlayback),
+    SettlingHistory {
+        visit_id: u64,
+        _task: Task<()>,
+    },
 }
 
-impl PlaybackReturn {
-    pub(crate) fn cancel(&mut self) {
-        self.resume.take();
-        self.generation = self.generation.wrapping_add(1);
+impl PlaybackCoordinator {
+    pub(crate) fn background(&self) -> Option<&BackgroundPlayback> {
+        match self {
+            Self::Background(playback) => Some(playback),
+            Self::Idle | Self::SettlingHistory { .. } => None,
+        }
     }
 
-    pub(crate) fn pending(&self) -> bool {
-        self.resume.is_some()
+    pub(crate) fn background_mut(&mut self) -> Option<&mut BackgroundPlayback> {
+        match self {
+            Self::Background(playback) => Some(playback),
+            Self::Idle | Self::SettlingHistory { .. } => None,
+        }
     }
 
-    fn matches(&self, generation: u64, current: u64, visit: u64) -> bool {
-        self.generation == generation && current == visit
+    pub(crate) fn take_background(&mut self) -> Option<BackgroundPlayback> {
+        if !matches!(self, Self::Background(_)) {
+            return None;
+        }
+        match std::mem::replace(self, Self::Idle) {
+            Self::Background(playback) => Some(playback),
+            Self::Idle | Self::SettlingHistory { .. } => unreachable!(),
+        }
+    }
+
+    pub(crate) fn take_background_if(
+        &mut self,
+        predicate: impl FnOnce(&BackgroundPlayback) -> bool,
+    ) -> Option<BackgroundPlayback> {
+        match self {
+            Self::Background(playback) if predicate(playback) => self.take_background(),
+            Self::Idle | Self::Background(_) | Self::SettlingHistory { .. } => None,
+        }
+    }
+
+    pub(crate) fn set_background(&mut self, playback: BackgroundPlayback) {
+        *self = Self::Background(playback);
+    }
+
+    pub(crate) fn is_settling(&self) -> bool {
+        match self {
+            Self::SettlingHistory { .. } => true,
+            Self::Idle | Self::Background(_) => false,
+        }
+    }
+
+    pub(crate) fn cancel_settling(&mut self) {
+        if matches!(self, Self::SettlingHistory { .. }) {
+            *self = Self::Idle;
+        }
+    }
+
+    pub(crate) fn start_settling(&mut self, visit_id: u64, task: Task<()>) {
+        *self = Self::SettlingHistory { visit_id, _task: task };
+    }
+
+    pub(crate) fn finish_settling(&mut self, visit_id: u64, current_visit_id: u64) -> bool {
+        match self {
+            Self::SettlingHistory { visit_id: pending, .. }
+                if *pending == visit_id && current_visit_id == visit_id =>
+            {
+                *self = Self::Idle;
+                true
+            }
+            Self::Idle | Self::Background(_) | Self::SettlingHistory { .. } => false,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) enum PosterCapture {
+    #[default]
+    Idle,
+    Capturing {
+        key: VisitKey,
+        revision: SnapshotRevision,
+        _task: Task<()>,
+    },
+}
+
+impl PosterCapture {
+    fn start(&mut self, key: VisitKey, revision: SnapshotRevision, task: Task<()>) {
+        *self = Self::Capturing { key, revision, _task: task };
+    }
+
+    fn finish(&mut self, key: VisitKey, revision: SnapshotRevision) -> bool {
+        match self {
+            Self::Capturing { key: active_key, revision: active_revision, .. }
+                if *active_key == key && *active_revision == revision =>
+            {
+                *self = Self::Idle;
+                true
+            }
+            Self::Idle | Self::Capturing { .. } => false,
+        }
     }
 }
 
 impl MainView {
     pub(crate) fn history_activation_pending(&self, cx: &gpui_kit::App) -> bool {
-        self.playback_return.pending() && self.current_waits_for_history(cx)
+        self.playback.is_settling() && self.current_waits_for_history(cx)
     }
 
     fn current_waits_for_history(&self, cx: &gpui_kit::App) -> bool {
@@ -57,7 +145,7 @@ impl MainView {
             crate::navigation::Route::Live { view, .. } => ArchivedRoute::Live(view.read(cx).visit()),
             _ => return,
         };
-        self.playback_return.cancel();
+        self.playback.cancel_settling();
         self.history
             .replace_current(crate::navigation::Route::Archived(archived));
         self.show_current_on_entry(true, window, cx);
@@ -77,11 +165,7 @@ impl MainView {
         let detail = view.read(cx);
         let visit = detail.visit(cx);
         let snapshot = detail.snapshot(cx);
-        let capture = if snapshot.is_some() && self.playback_return.capture.is_none() {
-            detail.capture_history_frame(cx)
-        } else {
-            None
-        };
+        let capture = snapshot.as_ref().and_then(|_| detail.capture_history_frame(cx));
         self.history.archive(id, ArchivedRoute::Detail(Rc::new(visit)));
         if let Some(snapshot) = snapshot
             && let Some(revision) =
@@ -89,17 +173,18 @@ impl MainView {
             && let Some(capture) = capture
         {
             let capture = cx.background_executor().spawn(capture);
-            self.playback_return.capture = Some(cx.spawn(async move |view, cx| {
+            let task = cx.spawn(async move |view, cx| {
                 let jpeg = capture.await;
                 let _ = view.update(cx, |view, cx| {
-                    view.playback_return.capture.take();
-                    if let Some(jpeg) = jpeg
+                    if view.poster_capture.finish(key, revision)
+                        && let Some(jpeg) = jpeg
                         && view.history.contains_visit(id)
                     {
                         PageSnapshotCache::attach_poster(key, revision, jpeg, cx);
                     }
                 });
-            }));
+            });
+            self.poster_capture.start(key, revision, task);
         }
     }
 
@@ -127,21 +212,16 @@ impl MainView {
 
     pub(crate) fn schedule_history_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.history.current_visit_id();
-        let generation = self.playback_return.generation;
-        self.playback_return.resume = Some(cx.spawn_in(window, async move |view, cx| {
+        let task = cx.spawn_in(window, async move |view, cx| {
             cx.background_executor().timer(SETTLE).await;
             let _ = view.update_in(cx, |view, window, cx| {
-                if view
-                    .playback_return
-                    .matches(generation, view.history.current_visit_id(), id)
-                {
-                    view.playback_return.resume.take();
-                    if view.current_waits_for_history(cx) {
-                        view.show_current(window, cx);
-                    }
+                let current = view.history.current_visit_id();
+                if view.playback.finish_settling(id, current) && view.current_waits_for_history(cx) {
+                    view.show_current(window, cx);
                 }
             });
-        }));
+        });
+        self.playback.start_settling(id, task);
     }
 
     pub(crate) fn prune_history_snapshots(&self, window: &Window, cx: &mut Context<Self>) {
@@ -159,12 +239,31 @@ mod tests {
 
     #[test]
     fn a_cancelled_travel_cannot_activate_even_if_its_visit_is_current_again() {
-        let mut entry = PlaybackReturn::default();
-        let initial = entry.generation;
-        assert!(entry.matches(initial, 4, 4));
-        assert!(!entry.matches(initial, 3, 4));
-        entry.cancel();
-        assert!(!entry.matches(initial, 4, 4));
-        assert!(entry.matches(entry.generation, 4, 4));
+        let mut coordinator = PlaybackCoordinator::default();
+        coordinator.start_settling(4, Task::ready(()));
+        assert!(coordinator.is_settling());
+        assert!(!coordinator.finish_settling(4, 3));
+        assert!(coordinator.is_settling());
+        coordinator.cancel_settling();
+        assert!(!coordinator.is_settling());
+        assert!(!coordinator.finish_settling(4, 4));
+        coordinator.start_settling(4, Task::ready(()));
+        assert!(coordinator.finish_settling(4, 4));
+        assert!(!coordinator.is_settling());
+    }
+
+    #[test]
+    fn poster_capture_replaces_stale_capture_and_checks_key_and_revision() {
+        let key_a = VisitKey { window: gpui_kit::WindowId::from(1), id: 10 };
+        let key_b = VisitKey { window: gpui_kit::WindowId::from(1), id: 11 };
+        let rev_1 = SnapshotRevision::test(1);
+        let rev_2 = SnapshotRevision::test(2);
+        let mut capture = PosterCapture::default();
+        capture.start(key_a, rev_1, Task::ready(()));
+        capture.start(key_b, rev_2, Task::ready(()));
+        assert!(!capture.finish(key_a, rev_1));
+        assert!(!capture.finish(key_b, rev_1));
+        assert!(capture.finish(key_b, rev_2));
+        assert!(!capture.finish(key_b, rev_2));
     }
 }

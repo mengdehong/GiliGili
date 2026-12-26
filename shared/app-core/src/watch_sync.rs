@@ -217,13 +217,46 @@ pub fn same_checkpoint(left: WatchPoint, right: WatchPoint) -> bool {
 
 #[derive(Default)]
 pub struct WatchSession {
+    state: SessionState,
+}
+
+#[derive(Default)]
+enum SessionState {
+    #[default]
+    Idle,
+    Active(ActiveWatch),
+    Completed {
+        started: Option<(i64, uuid::Uuid)>,
+        furthest: Duration,
+        played: Duration,
+        ended_at_revision: u64,
+    },
+}
+
+#[derive(Default)]
+struct ActiveWatch {
     started: Option<(i64, uuid::Uuid)>,
     furthest: Duration,
     playing: Option<PlaybackSample>,
     played: Duration,
     staged: Option<Duration>,
     checkpoint: Option<Checkpoint>,
-    ended_at_revision: Option<u64>,
+}
+
+impl ActiveWatch {
+    fn emit_checkpoint(&mut self) -> Option<WatchProgress> {
+        let position = self.staged?;
+        if self.played < MINIMUM_PLAYBACK
+            || self
+                .checkpoint
+                .as_ref()
+                .is_some_and(|checkpoint| checkpoint.position == position)
+        {
+            return None;
+        }
+        self.checkpoint = Some(Checkpoint { played: self.played, position });
+        Some(WatchProgress::At(position))
+    }
 }
 
 struct PlaybackSample {
@@ -252,14 +285,29 @@ struct Checkpoint {
 
 impl WatchSession {
     pub fn heartbeat(&self, target: SeasonWatch) -> Option<SeasonHeartbeat> {
-        let (started_at, session) = self.started?;
-        Some(SeasonHeartbeat {
-            target,
-            session,
-            started_at,
-            played: self.played,
-            furthest: self.furthest,
-        })
+        match &self.state {
+            SessionState::Idle => None,
+            SessionState::Active(active) => {
+                let (started_at, session) = active.started?;
+                Some(SeasonHeartbeat {
+                    target,
+                    session,
+                    started_at,
+                    played: active.played,
+                    furthest: active.furthest,
+                })
+            }
+            SessionState::Completed { started, furthest, played, .. } => {
+                let (started_at, session) = (*started)?;
+                Some(SeasonHeartbeat {
+                    target,
+                    session,
+                    started_at,
+                    played: *played,
+                    furthest: *furthest,
+                })
+            }
+        }
     }
 
     pub fn observe(&mut self, now: Instant, status: &Status) -> Option<WatchProgress> {
@@ -280,80 +328,101 @@ impl WatchSession {
         seek_revision: u64,
         speed: f64,
     ) -> Option<WatchProgress> {
-        let previous = self.playing.take();
+        let previous = match &mut self.state {
+            SessionState::Active(active) => active.playing.take(),
+            SessionState::Idle | SessionState::Completed { .. } => None,
+        };
         let position = confirmed?;
-        if let Some(ended_at_revision) = self.ended_at_revision {
-            if seek_revision <= ended_at_revision || !matches!(*phase, Phase::Playing | Phase::Paused) {
-                return None;
+        match self.state {
+            SessionState::Completed { ended_at_revision, .. } => {
+                if seek_revision <= ended_at_revision
+                    || !matches!(*phase, Phase::Playing | Phase::Paused)
+                {
+                    return None;
+                }
+                self.state = SessionState::Idle;
             }
-            *self = Self::default();
+            SessionState::Idle | SessionState::Active(_) => {}
         }
+        if matches!(*phase, Phase::Loading | Phase::Failed(_)) {
+            return None;
+        }
+        let active = match &mut self.state {
+            SessionState::Active(active) => active,
+            SessionState::Idle | SessionState::Completed { .. } => {
+                self.state = SessionState::Active(ActiveWatch::default());
+                match &mut self.state {
+                    SessionState::Active(active) => active,
+                    SessionState::Idle | SessionState::Completed { .. } => return None,
+                }
+            }
+        };
 
-        if speed.is_finite()
-            && speed > 0.
-            && matches!(*phase, Phase::Playing | Phase::Paused | Phase::Buffering | Phase::Ended)
-        {
+        if speed.is_finite() && speed > 0. {
             if *phase == Phase::Playing {
-                self.started
+                active
+                    .started
                     .get_or_insert_with(|| (chrono::Utc::now().timestamp(), uuid::Uuid::new_v4()));
             }
-            self.furthest = self.furthest.max(position);
+            active.furthest = active.furthest.max(position);
             let sample = PlaybackSample { at: now, position, revision: seek_revision, speed };
             if let Some(played) = previous.and_then(|previous| previous.advance_to(&sample)) {
-                self.played = self.played.saturating_add(played);
+                active.played = active.played.saturating_add(played);
             }
             if *phase == Phase::Playing {
-                self.playing = Some(sample);
+                active.playing = Some(sample);
             }
         }
 
         match *phase {
             Phase::Playing => {
-                self.staged = Some(position);
-                if self
+                active.staged = Some(position);
+                if active
                     .checkpoint
                     .as_ref()
-                    .is_none_or(|checkpoint| self.played - checkpoint.played >= CHECKPOINT_INTERVAL)
+                    .is_none_or(|checkpoint| active.played - checkpoint.played >= CHECKPOINT_INTERVAL)
                 {
-                    self.emit_checkpoint()
+                    active.emit_checkpoint()
                 } else {
                     None
                 }
             }
             Phase::Paused => {
-                self.staged = Some(position);
-                self.flush()
+                active.staged = Some(position);
+                active.playing = None;
+                active.emit_checkpoint()
             }
             Phase::Ended => {
-                self.staged = None;
-                self.ended_at_revision = Some(seek_revision);
-                (self.played >= MINIMUM_PLAYBACK).then_some(WatchProgress::Completed)
+                let started = active.started;
+                let furthest = active.furthest;
+                let played = active.played;
+                self.state = SessionState::Completed {
+                    started,
+                    furthest,
+                    played,
+                    ended_at_revision: seek_revision,
+                };
+                (played >= MINIMUM_PLAYBACK).then_some(WatchProgress::Completed)
             }
             Phase::Loading | Phase::Buffering | Phase::Failed(_) => None,
         }
     }
 
     pub fn suspend(&mut self) {
-        self.playing = None;
+        match &mut self.state {
+            SessionState::Active(active) => active.playing = None,
+            SessionState::Idle | SessionState::Completed { .. } => {}
+        }
     }
 
     pub fn flush(&mut self) -> Option<WatchProgress> {
-        self.suspend();
-        self.emit_checkpoint()
-    }
-
-    fn emit_checkpoint(&mut self) -> Option<WatchProgress> {
-        let position = self.staged?;
-        if self.played < MINIMUM_PLAYBACK
-            || self
-                .checkpoint
-                .as_ref()
-                .is_some_and(|checkpoint| checkpoint.position == position)
-        {
-            return None;
+        match &mut self.state {
+            SessionState::Active(active) => {
+                active.playing = None;
+                active.emit_checkpoint()
+            }
+            SessionState::Idle | SessionState::Completed { .. } => None,
         }
-        self.checkpoint = Some(Checkpoint { played: self.played, position });
-        Some(WatchProgress::At(position))
     }
 }
 
@@ -544,5 +613,31 @@ mod tests {
             ResumeMerge::UseRemote(completed)
         );
         assert_eq!(merge_resume(Some(completed), Some(base), Some(later)), ResumeMerge::Conflict);
+    }
+
+    #[test]
+    fn flush_after_completed_cannot_emit_post_completion_checkpoints() {
+        let mut session = WatchSession::default();
+        let start = Instant::now();
+        assert_eq!(session.observe(start, &status(Phase::Playing, 0, 0, 1.)), None);
+        assert_eq!(
+            session.observe(start + millis(4_000), &status(Phase::Playing, 4_000, 0, 1.)),
+            Some(WatchProgress::At(millis(4_000)))
+        );
+        assert_eq!(
+            session.observe(start + millis(6_000), &status(Phase::Playing, 6_000, 0, 1.)),
+            None
+        );
+        assert_eq!(
+            session.observe(start + millis(8_000), &status(Phase::Ended, 8_000, 0, 1.)),
+            Some(WatchProgress::Completed)
+        );
+        assert!(matches!(session.state, SessionState::Completed { ended_at_revision: 0, .. }));
+        assert_eq!(session.flush(), None);
+        assert_eq!(
+            session.observe(start + millis(9_000), &status(Phase::Paused, 7_000, 0, 1.)),
+            None
+        );
+        assert_eq!(session.flush(), None);
     }
 }

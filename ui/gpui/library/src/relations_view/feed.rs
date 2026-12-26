@@ -102,7 +102,7 @@ impl RelationsView {
         request: FeedRequest,
         cx: &mut Context<Self>,
     ) {
-        if !self.editing
+        if !self.edit.is_editing()
             && self
                 .feed
                 .as_ref()

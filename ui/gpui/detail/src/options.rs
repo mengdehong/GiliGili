@@ -20,7 +20,7 @@ use ui_core::services::LocalHistory;
 use ui_kit::ui::{self, settings::segmented_control};
 use ui_core::playback::FITS;
 
-use super::{DetailView, Playback};
+use super::DetailView;
 
 pub(super) use media_core::playback::Picture;
 
@@ -110,7 +110,8 @@ impl DetailView {
 
     fn apply_video_options(&self, before: VideoOptions) {
         let after = self.video_options();
-        if let Playback::Active { player, .. } = &self.playback {
+        if let Some(active) = self.playback.active() {
+            let player = &active.player;
             if before.rate != after.rate {
                 player.send(Command::SetSpeed(f64::from(after.rate) / 100.));
             }
@@ -228,8 +229,8 @@ impl DetailView {
 
     #[cfg(target_os = "macos")]
     fn sync_repeat_menu(&self) {
-        if let Playback::Active { media_track, .. } = &self.playback {
-            media_track.update_menu_controls(|controls| {
+        if let Some(active) = self.playback.active() {
+            active.media_track.update_menu_controls(|controls| {
                 controls.repeat = self.repeat_menu_state();
             });
         }

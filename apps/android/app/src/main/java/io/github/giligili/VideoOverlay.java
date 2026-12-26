@@ -76,8 +76,8 @@ public final class VideoOverlay extends ViewGroup {
     private final ArrayList<Active> visible = new ArrayList<>();
     private final ArrayDeque<Glyph> pool = new ArrayDeque<>();
     private final Choreographer choreographer;
-    private final Choreographer.FrameCallback frame = time -> { framePending = false; tick(time); };
-    private final Runnable boundary = () -> { boundaryPending = false; tick(); };
+    private final Choreographer.FrameCallback frame = time -> { clockMode = ClockMode.Stopped.INSTANCE; tick(time); };
+    private final Runnable boundary = () -> { clockMode = ClockMode.Stopped.INSTANCE; tick(); };
     private final Player.Listener listener = new Player.Listener() {
         @Override public void onEvents(Player source, Player.Events events) {
             if (source != player) return;
@@ -87,13 +87,171 @@ public final class VideoOverlay extends ViewGroup {
             tick();
         }
     };
+
+    record Crop(double x, double y, double width, double height, PictureTransform transform) {}
+
+    sealed interface SubjectMaskState permits SubjectMaskState.None,
+            SubjectMaskState.Computing, SubjectMaskState.Ready {
+        enum Kind { NONE, COMPUTING, READY }
+        Kind kind();
+
+        final class None implements SubjectMaskState {
+            static final None INSTANCE = new None();
+            private None() {}
+            @Override public Kind kind() { return Kind.NONE; }
+        }
+        record Computing(int ticket, long key, Crop crop) implements SubjectMaskState {
+            @Override public Kind kind() { return Kind.COMPUTING; }
+        }
+        record Ready(long key, Crop crop, double[] edges) implements SubjectMaskState {
+            @Override public Kind kind() { return Kind.READY; }
+        }
+
+        static double[] activeEdges(SubjectMaskState mask) {
+            return switch (mask.kind()) {
+                case READY -> ((Ready) mask).edges();
+                case NONE, COMPUTING -> null;
+            };
+        }
+
+        static boolean matches(SubjectMaskState mask, long key, Crop crop) {
+            return switch (mask.kind()) {
+                case NONE -> false;
+                case COMPUTING -> {
+                    Computing c = (Computing) mask;
+                    yield c.key() == key && c.crop().equals(crop);
+                }
+                case READY -> {
+                    Ready r = (Ready) mask;
+                    yield r.key() == key && r.crop().equals(crop);
+                }
+            };
+        }
+    }
+
+    sealed interface PlanState permits PlanState.None, PlanState.Building, PlanState.Ready {
+        enum Kind { NONE, BUILDING, READY }
+        Kind kind();
+        Plan activePlan();
+
+        final class None implements PlanState {
+            static final None INSTANCE = new None();
+            private None() {}
+            @Override public Kind kind() { return Kind.NONE; }
+            @Override public Plan activePlan() { return null; }
+        }
+        record Building(int ticket, Plan retained) implements PlanState {
+            @Override public Kind kind() { return Kind.BUILDING; }
+            @Override public Plan activePlan() { return retained; }
+        }
+        record Ready(Plan plan, SubjectMaskState mask) implements PlanState {
+            @Override public Kind kind() { return Kind.READY; }
+            @Override public Plan activePlan() { return plan; }
+        }
+
+        static PlanState cancel(PlanState state) {
+            return switch (state.kind()) {
+                case NONE, BUILDING -> None.INSTANCE;
+                case READY -> {
+                    Ready ready = (Ready) state;
+                    yield switch (ready.mask().kind()) {
+                        case NONE, READY -> ready;
+                        case COMPUTING -> new Ready(ready.plan(), SubjectMaskState.None.INSTANCE);
+                    };
+                }
+            };
+        }
+
+        static PlanState invalidateMask(PlanState state) {
+            return switch (state.kind()) {
+                case NONE, BUILDING -> state;
+                case READY -> {
+                    Ready ready = (Ready) state;
+                    yield ready.mask().kind() == SubjectMaskState.Kind.NONE
+                            ? ready : new Ready(ready.plan(), SubjectMaskState.None.INSTANCE);
+                }
+            };
+        }
+
+        static boolean isPlanReady(PlanState state) {
+            return switch (state.kind()) {
+                case NONE, BUILDING -> false;
+                case READY -> switch (((Ready) state).mask().kind()) {
+                    case NONE, READY -> true;
+                    case COMPUTING -> false;
+                };
+            };
+        }
+
+        static double[] activeSubjects(PlanState state) {
+            return switch (state.kind()) {
+                case NONE, BUILDING -> null;
+                case READY -> SubjectMaskState.activeEdges(((Ready) state).mask());
+            };
+        }
+
+        static PlanState completeBuild(PlanState current, int ticket, Plan result,
+                                       long builtKey, Crop builtCrop, double[] edges,
+                                       long currentKey, Crop currentCrop) {
+            if (!(current instanceof Building building) || building.ticket() != ticket) return current;
+            if (result == null) return None.INSTANCE;
+            SubjectMaskState mask;
+            if (currentKey == 0) {
+                mask = SubjectMaskState.None.INSTANCE;
+            } else if (builtKey == currentKey && builtCrop.equals(currentCrop)) {
+                mask = new SubjectMaskState.Ready(builtKey, builtCrop, edges);
+            } else {
+                mask = SubjectMaskState.None.INSTANCE;
+            }
+            return new Ready(result, mask);
+        }
+
+        static PlanState completeMask(PlanState current, int ticket, double[] edges,
+                                      long currentKey, Crop currentCrop) {
+            if (!(current instanceof Ready ready)
+                    || !(ready.mask() instanceof SubjectMaskState.Computing computing)
+                    || computing.ticket() != ticket) {
+                return current;
+            }
+            if (currentKey != 0 && computing.key() == currentKey && computing.crop().equals(currentCrop)) {
+                return new Ready(ready.plan(), new SubjectMaskState.Ready(currentKey, currentCrop, edges));
+            }
+            return new Ready(ready.plan(), SubjectMaskState.None.INSTANCE);
+        }
+
+        static boolean needsMaskRefresh(PlanState state, long currentKey, Crop currentCrop) {
+            return switch (state.kind()) {
+                case NONE, BUILDING -> false;
+                case READY -> currentKey != 0
+                        && !SubjectMaskState.matches(((Ready) state).mask(), currentKey, currentCrop);
+            };
+        }
+    }
+
+    sealed interface ClockMode permits ClockMode.Stopped, ClockMode.AnimatingFrame, ClockMode.WaitingBoundary {
+        enum Kind { STOPPED, ANIMATING_FRAME, WAITING_BOUNDARY }
+        Kind kind();
+
+        final class Stopped implements ClockMode {
+            static final Stopped INSTANCE = new Stopped();
+            private Stopped() {}
+            @Override public Kind kind() { return Kind.STOPPED; }
+        }
+        final class AnimatingFrame implements ClockMode {
+            static final AnimatingFrame INSTANCE = new AnimatingFrame();
+            private AnimatingFrame() {}
+            @Override public Kind kind() { return Kind.ANIMATING_FRAME; }
+        }
+        record WaitingBoundary(long timeMs) implements ClockMode {
+            @Override public Kind kind() { return Kind.WAITING_BOUNDARY; }
+        }
+    }
+
     private Player player;
-    private Plan plan;
-    private record Crop(double x, double y, double width, double height, PictureTransform transform) {}
+    private PlanState planState = PlanState.None.INSTANCE;
+    private ClockMode clockMode = ClockMode.Stopped.INSTANCE;
     private Crop crop = new Crop(0, 0, 1, 1, PictureTransform.IDENTITY);
     private long subjectKey;
-    private double[] subjects;
-    private boolean preparing;
     private String json;
     private Glyph subtitle;
     private Cue currentCue;
@@ -107,7 +265,7 @@ public final class VideoOverlay extends ViewGroup {
     private long sessionId = -1, lastPosition = -1, subtitleBoundary = Long.MAX_VALUE, layerBytes;
     private int cursor;
     private boolean active = true, danmakuEnabled = true, subtitlesEnabled = true;
-    private boolean released, ready, rebuild = true, framePending, boundaryPending;
+    private boolean released, ready, rebuild = true;
     private long ticks, transforms, recordings, loadDropped;
 
     private record Draft(long start, String text, int color, float width) {}
@@ -127,7 +285,7 @@ public final class VideoOverlay extends ViewGroup {
                     bounded(style, "outline", 1, 0, 4), alpha << 24, width * (1 - 2 * inset), margin);
         }
     }
-    private record Plan(long id, int width, int height, float density, float textSize,
+    record Plan(long id, int width, int height, float density, float textSize,
                         float laneHeight, Typeface typeface, float outline, float opacity, float ascent, float descent,
                         float subtitleSize, float subtitleLane, float subtitleAscent, float subtitleDescent,
                         CaptionStyle caption, long maxDuration,
@@ -163,7 +321,8 @@ public final class VideoOverlay extends ViewGroup {
         if (next != null) next.addListener(listener);
         else cancelPlan();
         rebuild = true;
-        if (next != null && plan == null) requestPlan(); else tick();
+        if (next != null) resumePlanOrTick();
+        else tick();
     }
 
     public void setTimeline(String value) {
@@ -184,19 +343,19 @@ public final class VideoOverlay extends ViewGroup {
                 (double) (right - left) / w, (double) (bottom - top) / h, transform);
         boolean changed = !next.equals(crop);
         crop = next;
-        if (changed) subjects = null;
+        if (changed) planState = PlanState.invalidateMask(planState);
         layout(left, top, right, bottom);
-        if (sameSize && changed && subjectKey != 0) requestPlan(preparing ? null : plan);
+        if (sameSize && changed && subjectKey != 0) requestSubjectMask();
     }
 
     public void setSubjects(long key) {
         if (released || subjectKey == key) return;
         subjectKey = key;
         if (key == 0) {
-            subjects = null;
+            planState = PlanState.invalidateMask(planState);
             tick();
-        } else if (!preparing && plan != null) {
-            requestPlan(plan);
+        } else {
+            requestSubjectMask();
         }
     }
 
@@ -220,8 +379,12 @@ public final class VideoOverlay extends ViewGroup {
         if (released) return;
         active = value;
         rebuild = true;
-        if (!value) cancelPlan();
-        if (value && plan == null) requestPlan(); else tick();
+        if (!value) {
+            cancelPlan();
+            tick();
+        } else {
+            resumePlanOrTick();
+        }
     }
 
     void onCaptionBounds(Consumer<Map<String, Object>> listener) {
@@ -236,7 +399,7 @@ public final class VideoOverlay extends ViewGroup {
         insetTop = Float.isFinite(top) ? Math.max(0, Math.min(1, top)) : 0;
         insetBottom = Float.isFinite(bottom) ? Math.max(0, Math.min(1, bottom)) : 0;
         placeCaption();
-        if (!framePending && !visible.isEmpty() && player != null && player.isPlaying()) tick();
+        if (clockMode.kind() != ClockMode.Kind.ANIMATING_FRAME && !visible.isEmpty() && player != null && player.isPlaying()) tick();
     }
 
     public void release() {
@@ -252,18 +415,27 @@ public final class VideoOverlay extends ViewGroup {
         removeAllViews();
         pool.clear();
         subtitle = null;
-        plan = null;
-        subjects = null;
+        planState = PlanState.None.INSTANCE;
         json = null;
     }
 
-    private void requestPlan() {
-        requestPlan(null);
+    private void resumePlanOrTick() {
+        switch (planState.kind()) {
+            case NONE -> requestPlan();
+            case BUILDING -> tick();
+            case READY -> {
+                if (PlanState.needsMaskRefresh(planState, subjectKey, crop)) requestSubjectMask();
+                tick();
+            }
+        }
     }
 
-    // A new subject segment needs only visibility edges. Keep the existing
-    // glyphs and clock alive during both mask updates and window refreshes.
-    private void requestPlan(Plan reuse) {
+    private boolean canBuildPlan() {
+        return json != null && !json.isEmpty() && getWidth() > 0 && getHeight() > 0
+                && active && isAttachedToWindow() && isShown();
+    }
+
+    private void requestPlan() {
         if (!ready || released) return;
         int ticket = generation.incrementAndGet();
         worker.getQueue().clear();
@@ -275,33 +447,66 @@ public final class VideoOverlay extends ViewGroup {
         boolean reserveSubtitles = subtitlesEnabled;
         long key = subjectKey;
         Crop viewport = crop;
-        boolean available = input != null && !input.isEmpty() && width > 0 && height > 0
-                && active && isAttachedToWindow() && isShown();
-        if (!available || plan == null || plan.width != width || plan.height != height || plan.id != sessionId) {
-            plan = null;
-            subjects = null;
+        boolean available = canBuildPlan();
+        Plan current = planState.activePlan();
+        boolean keepRetained = available && current != null
+                && current.width == width && current.height == height && current.id == sessionId;
+        if (!keepRetained) {
             rebuild = true;
             clearVisible();
             stopScheduling();
         }
-        preparing = available;
-        if (!available) return;
+        if (!available) {
+            planState = PlanState.None.INSTANCE;
+            return;
+        }
+        Plan retained = keepRetained ? current : null;
+        planState = new PlanState.Building(ticket, retained);
         worker.execute(() -> {
             if (generation.get() != ticket) return;
             Plan next;
-            try { next = reuse != null ? reuse : parse(input, width, height, density, fontScale, reserveSubtitles, ticket); }
+            try { next = parse(input, width, height, density, fontScale, reserveSubtitles, ticket); }
             catch (Exception ignored) { next = null; }
             if (generation.get() != ticket || Thread.currentThread().isInterrupted()) return;
             Plan result = next;
             double[] edges = visibilityEdges(result, key, viewport);
             main.postAtTime(() -> {
                 if (released || generation.get() != ticket) return;
-                preparing = false;
-                if (result != plan) rebuild = true;
-                plan = result;
-                subjects = key == subjectKey ? edges : null;
+                Plan previous = planState.activePlan();
+                planState = PlanState.completeBuild(planState, ticket, result, key, viewport, edges, subjectKey, crop);
+                if (planState.activePlan() != previous) rebuild = true;
                 tick();
-                if (plan != null && subjectKey != 0 && subjectKey != key) requestPlan(plan);
+                if (PlanState.needsMaskRefresh(planState, subjectKey, crop)) requestSubjectMask();
+            }, this, SystemClock.uptimeMillis());
+        });
+    }
+
+    private void requestSubjectMask() {
+        if (!ready || released) return;
+        if (!(planState instanceof PlanState.Ready readyState)) return;
+        if (subjectKey == 0) {
+            planState = new PlanState.Ready(readyState.plan(), SubjectMaskState.None.INSTANCE);
+            tick();
+            return;
+        }
+        if (!active || !isAttachedToWindow() || !isShown()) return;
+        long key = subjectKey;
+        Crop viewport = crop;
+        if (SubjectMaskState.matches(readyState.mask(), key, viewport)) return;
+        int ticket = generation.incrementAndGet();
+        worker.getQueue().clear();
+        main.removeCallbacksAndMessages(this);
+        Plan targetPlan = readyState.plan();
+        planState = new PlanState.Ready(targetPlan, new SubjectMaskState.Computing(ticket, key, viewport));
+        worker.execute(() -> {
+            if (generation.get() != ticket) return;
+            double[] edges = visibilityEdges(targetPlan, key, viewport);
+            if (generation.get() != ticket || Thread.currentThread().isInterrupted()) return;
+            main.postAtTime(() -> {
+                if (released || generation.get() != ticket) return;
+                planState = PlanState.completeMask(planState, ticket, edges, subjectKey, crop);
+                tick();
+                if (PlanState.needsMaskRefresh(planState, subjectKey, crop)) requestSubjectMask();
             }, this, SystemClock.uptimeMillis());
         });
     }
@@ -310,11 +515,7 @@ public final class VideoOverlay extends ViewGroup {
         generation.incrementAndGet();
         worker.getQueue().clear();
         main.removeCallbacksAndMessages(this);
-        if (preparing) {
-            preparing = false;
-            plan = null;
-            subjects = null;
-        }
+        planState = PlanState.cancel(planState);
     }
 
     private static final int MASK_HEADER = 10;
@@ -485,15 +686,18 @@ public final class VideoOverlay extends ViewGroup {
         return count;
     }
 
-    private boolean drawable() {
+    private boolean drawable(Plan plan) {
         return !released && player != null && active && isAttachedToWindow() && isShown()
                 && getWindowVisibility() == VISIBLE && plan != null && sessionId == plan.id && sessionId >= 0;
     }
 
     private void stopScheduling() {
-        if (framePending) choreographer.removeFrameCallback(frame);
-        if (boundaryPending) main.removeCallbacks(boundary);
-        framePending = boundaryPending = false;
+        switch (clockMode.kind()) {
+            case STOPPED -> {}
+            case ANIMATING_FRAME -> choreographer.removeFrameCallback(frame);
+            case WAITING_BOUNDARY -> main.removeCallbacks(boundary);
+        }
+        clockMode = ClockMode.Stopped.INSTANCE;
     }
 
     private void tick() {
@@ -503,7 +707,8 @@ public final class VideoOverlay extends ViewGroup {
     private void tick(long frameNs) {
         if (!ready || released) return;
         stopScheduling();
-        if (!drawable()) { clearVisible(); rebuild = true; return; }
+        Plan plan = planState.activePlan();
+        if (!drawable(plan)) { clearVisible(); rebuild = true; return; }
         ticks++;
         long now = Math.max(0, player.getCurrentPosition());
         if (lastPosition > now || (lastPosition >= 0 && now - lastPosition > 1000)) rebuild = true;
@@ -524,17 +729,16 @@ public final class VideoOverlay extends ViewGroup {
             if (visible.size() == MAX_ACTIVE) { loadDropped++; continue; }
             Glyph glyph = pool.pollFirst();
             if (glyph == null) { glyph = new Glyph(getContext()); addView(glyph, new LayoutParams(0, 0)); }
-            glyph.bind(c.text, c.width, c.color, c.baseline);
-            maskBehindCaption(glyph);
+            glyph.bind(plan, c.text, c.width, c.color, c.baseline);
+            maskBehindCaption(plan, glyph);
             visible.add(new Active(c, glyph, cursor - 1));
         }
-        if (subtitlesEnabled && now >= subtitleBoundary) syncSubtitle(now);
-        // The player is authoritative for admissions, masks, cues and exits.
-        // Interpolate only the horizontal coordinate of scrolling comments.
+        if (subtitlesEnabled && now >= subtitleBoundary) syncSubtitle(plan, now);
         boolean playing = player.isPlaying();
         if (!playing) motion.reset();
         double projected = -1;
         boolean moving = false;
+        double[] subjects = PlanState.activeSubjects(planState);
         long next = cursor < plan.comments.length && danmakuEnabled ? plan.comments[cursor].start : Long.MAX_VALUE;
         for (Active item : visible) {
             Comment c = item.comment;
@@ -550,7 +754,7 @@ public final class VideoOverlay extends ViewGroup {
             }
             if (item.glyph.hiddenBySubject != hidden) {
                 item.glyph.hiddenBySubject = hidden;
-                maskBehindCaption(item.glyph);
+                maskBehindCaption(plan, item.glyph);
             }
             next = Math.min(next, c.end);
             if (hidden) continue;
@@ -568,12 +772,12 @@ public final class VideoOverlay extends ViewGroup {
         if (subtitlesEnabled) next = Math.min(next, subtitleBoundary);
         if (!playing) return;
         if (moving) {
-            framePending = true;
+            clockMode = ClockMode.AnimatingFrame.INSTANCE;
             choreographer.postFrameCallback(frame);
         } else if (next != Long.MAX_VALUE) {
             float rate = Math.max(.1f, player.getPlaybackParameters().speed);
             long delay = Math.max(1, (long) Math.min(Long.MAX_VALUE / 2.0, Math.ceil((next - now) / (double) rate)));
-            boundaryPending = true;
+            clockMode = new ClockMode.WaitingBoundary(next);
             main.postDelayed(boundary, delay);
         }
     }
@@ -587,7 +791,7 @@ public final class VideoOverlay extends ViewGroup {
         return low;
     }
 
-    private void syncSubtitle(long now) {
+    private void syncSubtitle(Plan plan, long now) {
         Cue selected = null;
         subtitleBoundary = Long.MAX_VALUE;
         for (Cue cue : plan.cues) {
@@ -601,15 +805,13 @@ public final class VideoOverlay extends ViewGroup {
         if (subtitle != null) subtitle.clear();
         if (selected != null) {
             if (subtitle == null) { subtitle = new Glyph(getContext()); addView(subtitle, new LayoutParams(0, 0)); }
-            subtitle.bind(selected);
+            subtitle.bind(plan, selected);
         }
         placeCaption();
     }
 
-    // Controls occupy the stage, while this view covers only the fitted
-    // picture. A letterbox can absorb some or all of the controls' height.
-    // Move the recorded layer on chrome changes, even while playback is paused.
     private void placeCaption() {
+        Plan plan = planState.activePlan();
         if (plan == null) return;
         if (currentCue != null && subtitle != null) {
             float h = plan.height;
@@ -641,7 +843,7 @@ public final class VideoOverlay extends ViewGroup {
                         Math.max(0, Math.min(1, start)), travel / stage.getHeight()));
             } else publishHit(null);
         } else publishHit(null);
-        for (Active item : visible) maskBehindCaption(item.glyph);
+        for (Active item : visible) maskBehindCaption(plan, item.glyph);
     }
 
     private void publishHit(CaptionHit hit) {
@@ -663,7 +865,7 @@ public final class VideoOverlay extends ViewGroup {
     private float clearTop() { return insetTop * stageHeight() - getTop(); }
     private float clearBottom() { return (1 - insetBottom) * stageHeight() - getTop(); }
 
-    private void maskBehindCaption(Glyph glyph) {
+    private void maskBehindCaption(Plan plan, Glyph glyph) {
         float y = glyph.getTranslationY();
         boolean covered = glyph.hiddenBySubject || y < clearTop() || y + glyph.boxHeight > clearBottom()
                 || (currentCue != null && subtitle != null
@@ -705,12 +907,12 @@ public final class VideoOverlay extends ViewGroup {
             setClickable(false);
         }
 
-        void bind(String text, float width, int color, float y) {
+        void bind(Plan plan, String text, float width, int color, float y) {
             caption = false;
             hiddenBySubject = false;
             lines = new String[] {text};
             widths = new float[] {width};
-            configure(plan.textSize, plan.ascent, plan.descent, color);
+            configure(plan, plan.textSize, plan.ascent, plan.descent, color);
             setTranslationY(y - baseline);
             long estimate = (long) boxWidth * boxHeight * 4;
             if (isHardwareAccelerated() && boxWidth <= 2048 && boxHeight <= 512 && layerBytes + estimate <= LAYER_BUDGET) {
@@ -720,17 +922,17 @@ public final class VideoOverlay extends ViewGroup {
             }
         }
 
-        void bind(Cue cue) {
+        void bind(Plan plan, Cue cue) {
             caption = true;
             lines = cue.lines;
             widths = cue.widths;
-            configure(plan.subtitleSize, plan.subtitleAscent, plan.subtitleDescent, Color.WHITE);
+            configure(plan, plan.subtitleSize, plan.subtitleAscent, plan.subtitleDescent, Color.WHITE);
             float width = 0;
             for (float value : widths) width = Math.max(width, value);
             setTranslationX((plan.width - width) / 2 - padding);
         }
 
-        private void configure(float size, float ascent, float descent, int color) {
+        private void configure(Plan plan, float size, float ascent, float descent, int color) {
             paint.setTypeface(caption ? plan.caption.typeface : plan.typeface);
             paint.setTextSize(size);
             stroke = Math.max(2 * plan.density, size * .1f) * (caption ? plan.caption.outline : plan.outline);
@@ -757,6 +959,8 @@ public final class VideoOverlay extends ViewGroup {
         }
 
         @Override protected void onDraw(Canvas canvas) {
+            Plan plan = planState.activePlan();
+            if (plan == null) return;
             recordings++;
             for (int i = 0; i < lines.length; i++) {
                 float x = caption ? (boxWidth - widths[i]) / 2 : padding;
@@ -807,19 +1011,26 @@ public final class VideoOverlay extends ViewGroup {
             stopScheduling();
             clearVisible();
             rebuild = true;
-        } else if (plan == null) requestPlan();
-        else { rebuild = true; tick(); }
+        } else {
+            rebuild = true;
+            resumePlanOrTick();
+        }
     }
     @Override protected void onVisibilityChanged(View changed, int visibility) { super.onVisibilityChanged(changed, visibility); visibilityChanged(); }
     @Override protected void onWindowVisibilityChanged(int visibility) { super.onWindowVisibilityChanged(visibility); visibilityChanged(); }
-    @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); if (plan == null) requestPlan(); else { rebuild = true; tick(); } }
+    @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); rebuild = true; resumePlanOrTick(); }
     @Override protected void onDetachedFromWindow() { stopScheduling(); cancelPlan(); clearVisible(); rebuild = true; super.onDetachedFromWindow(); }
 
     record Metrics(int activeComments, int retainedViews, long estimatedLayerBytes, boolean frameScheduled,
                    boolean boundaryScheduled, long clockUpdates, long translations, long textRecordings,
                    long loadDropped, int rejected, boolean planReady) {}
     Metrics metrics() {
-        return new Metrics(visible.size(), getChildCount(), layerBytes, framePending, boundaryPending,
-                ticks, transforms, recordings, loadDropped, plan == null ? 0 : plan.rejected, plan != null && !preparing);
+        Plan current = planState.activePlan();
+        return new Metrics(visible.size(), getChildCount(), layerBytes,
+                clockMode.kind() == ClockMode.Kind.ANIMATING_FRAME,
+                clockMode.kind() == ClockMode.Kind.WAITING_BOUNDARY,
+                ticks, transforms, recordings, loadDropped,
+                current == null ? 0 : current.rejected,
+                PlanState.isPlanReady(planState));
     }
 }

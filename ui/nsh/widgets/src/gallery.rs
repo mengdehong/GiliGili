@@ -24,13 +24,38 @@ fn label(s: impl IntoReactive<SharedString>, size: f32, color: impl Into<tokens:
         .text_color(color.into())
         .number_of_lines(1)
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImageLoadState {
+    Loading,
+    Ready,
+    Failed,
+}
+
+impl ImageLoadState {
+    fn is_ready(self) -> bool {
+        matches!(self, Self::Ready)
+    }
+
+    fn is_failed(self) -> bool {
+        matches!(self, Self::Failed)
+    }
+}
+
 #[derive(Clone, Copy)]
-struct Gesture {
-    origin: Camera,
-    center: [f32; 2],
-    distance: f32,
-    moved: bool,
-    turn: bool,
+enum TouchGesture {
+    Idle,
+    OneFinger {
+        origin: Camera,
+        start: [f32; 2],
+        moved: bool,
+        can_turn: bool,
+    },
+    Pinch {
+        origin: Camera,
+        center: [f32; 2],
+        distance: f32,
+        moved: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -41,9 +66,8 @@ pub struct Lightbox {
     pictures: Stored<Vec<Picture>>,
     index: Signal<Option<usize>>,
     camera: Signal<Camera>,
-    gesture: Stored<Option<Gesture>>,
-    failed: Signal<bool>,
-    ready: Signal<bool>,
+    gesture: Stored<TouchGesture>,
+    load: Signal<ImageLoadState>,
     chrome: Signal<bool>,
     generation: Stored<u64>,
 }
@@ -57,9 +81,8 @@ impl Lightbox {
             pictures: stored(vec![]),
             index: signal_with(None, SignalEquals::Never),
             camera: signal(Camera::default()),
-            gesture: stored(None),
-            failed: signal(false),
-            ready: signal(false),
+            gesture: stored(TouchGesture::Idle),
+            load: signal(ImageLoadState::Loading),
             chrome: signal(true),
             generation: stored(0),
         }
@@ -79,9 +102,8 @@ impl Lightbox {
     }
 
     fn present(self, index: Option<usize>) {
-        self.gesture.replace(None);
-        self.failed.set(false);
-        self.ready.set(false);
+        self.gesture.replace(TouchGesture::Idle);
+        self.load.set(ImageLoadState::Loading);
         self.camera.update(|at| {
             let viewport = at.view;
             *at = Camera::default();
@@ -105,15 +127,16 @@ impl Lightbox {
             self.present(Some(next));
             return;
         }
+        let ready = self.load.get_untracked().is_ready();
         match action {
             Action::Close => self.close(),
             Action::Fit => self.toggle(None),
-            Action::Rotate if self.ready.get_untracked() => {
-                self.gesture.replace(None);
+            Action::Rotate if ready => {
+                self.gesture.replace(TouchGesture::Idle);
                 self.camera.update(Camera::rotate);
             }
-            Action::Smaller | Action::Larger if self.ready.get_untracked() => {
-                self.gesture.replace(None);
+            Action::Smaller | Action::Larger if ready => {
+                self.gesture.replace(TouchGesture::Idle);
                 self.camera.update(|at| {
                     at.zoom_by(
                         if action == Action::Smaller { 0.8 } else { 1.25 },
@@ -126,10 +149,10 @@ impl Lightbox {
     }
 
     fn toggle(self, anchor: Option<[f32; 2]>) {
-        if self.failed.get_untracked() {
-            self.present(self.index.get_untracked());
-        } else if self.ready.get_untracked() {
-            self.camera.update(|at| at.toggle(anchor));
+        match self.load.get_untracked() {
+            ImageLoadState::Failed => self.present(self.index.get_untracked()),
+            ImageLoadState::Ready => self.camera.update(|at| at.toggle(anchor)),
+            ImageLoadState::Loading => {}
         }
     }
 
@@ -141,17 +164,16 @@ impl Lightbox {
             self.dispatch(action);
             return true;
         }
+        let ready = self.load.get_untracked().is_ready();
         match key {
-            "left" | "right"
-                if !self.ready.get_untracked() || self.camera.get_untracked().can_turn() =>
-            {
+            "left" | "right" if !ready || self.camera.get_untracked().can_turn() => {
                 self.dispatch(if key == "left" {
                     Action::Previous
                 } else {
                     Action::Next
                 });
             }
-            "left" | "right" | "up" | "down" if self.ready.get_untracked() => {
+            "left" | "right" | "up" | "down" if ready => {
                 self.camera.update(|at| at.direction(key));
             }
             _ => {}
@@ -160,7 +182,7 @@ impl Lightbox {
     }
 
     fn wheel(self, event: &WheelEvent) {
-        if !self.ready.get_untracked() {
+        if !self.load.get_untracked().is_ready() {
             return;
         }
         let zoom = event.modifiers.ctrl || event.modifiers.cmd;
@@ -173,7 +195,7 @@ impl Lightbox {
         }
         let points = if event.delta.precise() { 1. } else { 24. };
         self.keys.set(false);
-        self.gesture.replace(None);
+        self.gesture.replace(TouchGesture::Idle);
         self.camera.update(|at| {
             if !zoom && (at.reading() || dx.abs() > dy.abs()) {
                 at.pan([-dx * points, -dy * points]);
@@ -188,72 +210,131 @@ impl Lightbox {
 
     fn touch(self, event: &TouchEvent) {
         if event.phase == TouchPhase::Cancel || event.points.len() > 2 || event.points.is_empty() {
-            self.gesture.replace(None);
+            self.gesture.replace(TouchGesture::Idle);
             return;
         }
-        let first = &event.points[0];
-        let (mut x, mut y) = (first.location.x.0, first.location.y.0);
-        let mut distance = 0.;
-        if let Some(other) = event.points.get(1) {
-            let (u, v) = (other.location.x.0, other.location.y.0);
-            distance = (u - x).hypot(v - y).max(1.);
-            x = (x + u) * 0.5;
-            y = (y + v) * 0.5;
-        }
+        let ready = self.load.get_untracked().is_ready();
         let origin = self.camera.get_untracked();
         if event.phase == TouchPhase::Start {
             self.keys.set(false);
-            self.gesture.replace(Some(Gesture {
-                origin,
-                center: [x, y],
-                distance,
-                moved: false,
-                turn: distance == 0. && (!self.ready.get_untracked() || origin.can_turn()),
-            }));
+            let next = match event.points.as_slice() {
+                [first] => TouchGesture::OneFinger {
+                    origin,
+                    start: [first.location.x.0, first.location.y.0],
+                    moved: false,
+                    can_turn: !ready || origin.can_turn(),
+                },
+                [first, second] => {
+                    let (x, y) = (first.location.x.0, first.location.y.0);
+                    let (u, v) = (second.location.x.0, second.location.y.0);
+                    TouchGesture::Pinch {
+                        origin,
+                        center: [(x + u) * 0.5, (y + v) * 0.5],
+                        distance: (u - x).hypot(v - y).max(1.),
+                        moved: false,
+                    }
+                }
+                _ => TouchGesture::Idle,
+            };
+            self.gesture.replace(next);
             return;
         }
-        let Some(mut gesture) = self.gesture.get() else {
-            return;
-        };
-        let (dx, dy) = (x - gesture.center[0], y - gesture.center[1]);
+        let gesture = self.gesture.get();
         if event.phase == TouchPhase::End {
-            self.gesture
-                .replace(event.points.iter().find(|p| !p.changed).map(|p| Gesture {
+            let next = event
+                .points
+                .iter()
+                .find(|p| !p.changed)
+                .map_or(TouchGesture::Idle, |p| TouchGesture::OneFinger {
                     origin,
-                    center: [p.location.x.0, p.location.y.0],
-                    distance: 0.,
+                    start: [p.location.x.0, p.location.y.0],
                     moved: true,
-                    turn: false,
-                }));
-            if gesture.turn && distance == 0. && dx.abs() > 55. && dx.abs() > dy.abs() * 1.2 {
-                self.dispatch(if dx > 0. {
-                    Action::Previous
-                } else {
-                    Action::Next
+                    can_turn: false,
                 });
+            self.gesture.replace(next);
+            if let (
+                TouchGesture::OneFinger {
+                    start,
+                    can_turn: true,
+                    ..
+                },
+                [first],
+            ) = (gesture, event.points.as_slice())
+            {
+                let dx = first.location.x.0 - start[0];
+                let dy = first.location.y.0 - start[1];
+                if dx.abs() > 55. && dx.abs() > dy.abs() * 1.2 {
+                    self.dispatch(if dx > 0. {
+                        Action::Previous
+                    } else {
+                        Action::Next
+                    });
+                }
             }
             return;
         }
-        if !self.ready.get_untracked() || (gesture.distance == 0.) != (distance == 0.) {
+        if !ready {
             return;
         }
-        if !gesture.moved
-            && dx
-                .abs()
-                .max(dy.abs())
-                .max((gesture.distance - distance).abs())
-                < 3.
-        {
-            return;
+        match (gesture, event.points.as_slice()) {
+            (
+                TouchGesture::OneFinger {
+                    origin,
+                    start,
+                    moved,
+                    can_turn,
+                },
+                [first],
+            ) => {
+                let dx = first.location.x.0 - start[0];
+                let dy = first.location.y.0 - start[1];
+                if !moved && dx.abs().max(dy.abs()) < 3. {
+                    return;
+                }
+                self.gesture.replace(TouchGesture::OneFinger {
+                    origin,
+                    start,
+                    moved: true,
+                    can_turn,
+                });
+                let mut at = origin;
+                at.pan([dx, dy]);
+                self.camera.set(at);
+            }
+            (
+                TouchGesture::Pinch {
+                    origin,
+                    center,
+                    distance,
+                    moved,
+                },
+                [first, second],
+            ) => {
+                let (x, y) = (first.location.x.0, first.location.y.0);
+                let (u, v) = (second.location.x.0, second.location.y.0);
+                let cur_center = [(x + u) * 0.5, (y + v) * 0.5];
+                let cur_distance = (u - x).hypot(v - y).max(1.);
+                let dx = cur_center[0] - center[0];
+                let dy = cur_center[1] - center[1];
+                if !moved && dx.abs().max(dy.abs()).max((distance - cur_distance).abs()) < 3. {
+                    return;
+                }
+                self.gesture.replace(TouchGesture::Pinch {
+                    origin,
+                    center,
+                    distance,
+                    moved: true,
+                });
+                let mut at = origin;
+                at.zoom_by(cur_distance / distance, center);
+                at.pan([dx, dy]);
+                self.camera.set(at);
+            }
+            (
+                TouchGesture::Idle | TouchGesture::OneFinger { .. } | TouchGesture::Pinch { .. },
+                _,
+            ) => {}
         }
-        gesture.moved = true;
-        self.gesture.replace(Some(gesture));
-        let mut at = gesture.origin;
-        if distance > 0. {
-            at.zoom_by(distance / gesture.distance, gesture.center);
-        }
-        at.pan([dx, dy]);
-        self.camera.set(at);
     }
 
     fn picture(self, index: usize, picture: Picture) -> impl IntoElement {
@@ -283,18 +364,18 @@ impl Lightbox {
                 let native = [size.width.0.max(1) as f32, size.height.0.max(1) as f32];
                 layout.set(decode_size(native, density));
                 self.camera.update(|at| at.photo(native, density));
-                self.gesture.replace(None);
-                self.ready.set(true);
+                self.gesture.replace(TouchGesture::Idle);
+                self.load.set(ImageLoadState::Ready);
             })
             .on_error(move |_: &str| {
                 if self.generation.get() == generation && self.index.get_untracked() == Some(index)
                 {
-                    self.failed.set(true);
+                    self.load.set(ImageLoadState::Failed);
                 }
             })
             .rotate(move || deg(self.camera.get().degrees()))
             .scale(move || {
-                if self.ready.get() {
+                if self.load.get().is_ready() {
                     self.camera.get().scale(layout.get())
                 } else {
                     1.
@@ -306,8 +387,9 @@ impl Lightbox {
 
     fn stage(self, index: usize, picture: Picture) -> View {
         let thumb = computed(move || {
-            self.ready
+            self.load
                 .get()
+                .is_ready()
                 .then(|| self.camera.get().thumb())
                 .flatten()
         });
@@ -320,7 +402,7 @@ impl Lightbox {
             .on_layout(move |bounds: &Bounds<Points>| {
                 let viewport = [bounds.size.width.0, bounds.size.height.0];
                 if self.camera.get_untracked().view != viewport {
-                    self.gesture.replace(None);
+                    self.gesture.replace(TouchGesture::Idle);
                     self.camera.update(|at| at.resize(viewport));
                 }
             })
@@ -341,11 +423,11 @@ impl Lightbox {
                     .inset_0()
                     .items_center()
                     .justify_center()
-                    .child(when(
-                        move || !self.ready.get() && !self.failed.get(),
-                        || label("正在载入图片", 17., MUTED),
-                    ))
-                    .child(when(self.failed, || label("图片暂时无法显示", 17., MUTED)))
+                    .child(dynamic(move || match self.load.get() {
+                        ImageLoadState::Loading => Some(label("正在载入图片", 17., MUTED)),
+                        ImageLoadState::Failed => Some(label("图片暂时无法显示", 17., MUTED)),
+                        ImageLoadState::Ready => None,
+                    }))
                     .child(when(
                         move || thumb.get().is_some(),
                         move || {
@@ -462,7 +544,7 @@ impl Lightbox {
                                                     .justify_center()
                                                     .role(AccessibilityRole::Button)
                                                     .label(move || {
-                                                        if self.failed.get() {
+                                                        if self.load.get().is_failed() {
                                                             "重试"
                                                         } else {
                                                             self.camera.get().button()
@@ -470,14 +552,12 @@ impl Lightbox {
                                                     })
                                                     .on_press(move || self.toggle(None))
                                                     .child(label(
-                                                        move || {
-                                                            if self.failed.get() {
-                                                                "重试"
-                                                            } else if self.ready.get() {
+                                                        move || match self.load.get() {
+                                                            ImageLoadState::Failed => "重试",
+                                                            ImageLoadState::Ready => {
                                                                 self.camera.get().button()
-                                                            } else {
-                                                                "放大"
                                                             }
+                                                            ImageLoadState::Loading => "放大",
                                                         },
                                                         if tv { 18. } else { 15. },
                                                         0xffffff,

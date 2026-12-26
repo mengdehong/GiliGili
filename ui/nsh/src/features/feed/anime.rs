@@ -45,8 +45,8 @@ impl Featured {
         effect(move || {
             let series = b
                 .detail
-                .current
-                .with(|target| matches!(target, Some(Target::Series(_))));
+                .route
+                .with(|route| matches!(route.target(), Some(Target::Series(_))));
             if watching.replace(series) && !series {
                 self.loaded.replace(None);
                 if b.route.get_untracked() == Browse::Home(Home::Anime) {
@@ -288,8 +288,8 @@ mod tests {
                 .size_full()
                 .child(b.large_workspace())
                 .child(dynamic(move || {
-                    let Target::Series(app_core::pgc::SeasonLink::Season(id)) =
-                        b.detail.current.get()?
+                    let Some(Target::Series(app_core::pgc::SeasonLink::Season(id))) =
+                        b.detail.route.with(|r| r.target().cloned())
                     else {
                         return None;
                     };

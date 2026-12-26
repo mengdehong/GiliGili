@@ -198,7 +198,7 @@ pub struct Playback {
 
 /// State for one room. Re-resolve only qualities advertised by the service.
 /// A manual quality or transport selection takes precedence over adaptation.
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Quality {
     requested: Option<u32>,
     fixed: bool,
@@ -339,7 +339,7 @@ fn select(mut sources: Vec<Candidate>, diverse: bool) -> Vec<String> {
 }
 
 impl Playback {
-    fn from_stream(stream: LiveStream, codecs: &[Codec]) -> Self {
+    pub fn from_stream(stream: LiveStream, codecs: &[Codec]) -> Self {
         let quality = stream.quality;
         let qualities = stream.qualities.clone();
         let (media, metadata) = stream.into_parts();

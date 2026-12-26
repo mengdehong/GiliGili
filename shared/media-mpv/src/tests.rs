@@ -84,3 +84,237 @@ fn slower_seek_repeats_extend_the_window_and_replay_cancels_the_target() {
     ));
     assert!(queue.deadline().is_none());
 }
+
+#[test]
+fn output_mode_and_open_phase_enforce_valid_transitions() {
+    let deadline = Instant::now() + VIDEO_RESTORE_TIMEOUT;
+    let mut mode = OutputMode::Video { visible: false, restoring_until: Some(deadline) };
+    assert!(mode.is_video());
+    assert!(!mode.is_audio_only());
+    assert!(!mode.video_visible());
+    assert_eq!(mode.restoring_until(), Some(deadline));
+
+    mode.clear_restore();
+    assert_eq!(mode.restoring_until(), None);
+    assert!(!mode.video_visible());
+
+    mode.reset_for_stream();
+    assert!(mode.video_visible());
+    assert_eq!(mode.restoring_until(), None);
+
+    let mut audio = OutputMode::AudioOnly(AudioMeter::default());
+    assert!(!audio.is_video());
+    assert!(audio.is_audio_only());
+    assert!(audio.video_visible());
+    assert_eq!(audio.restoring_until(), None);
+    audio.clear_restore();
+    audio.reset_for_stream();
+    assert!(audio.is_audio_only());
+
+    let mut open: OpenPhase<'_, u32> = OpenPhase::new(true);
+    assert!(open.is_awaiting_start_file());
+    assert!(!open.has_pending_frame());
+    assert!(!open.store_pending_frame(1));
+    open.defer_seek(12.5);
+    open.defer_seek(25.0);
+
+    open.on_start_file();
+    assert!(!open.is_awaiting_start_file());
+    assert_eq!(open.take_pending_seek(), Some(25.0));
+    assert_eq!(open.take_pending_seek(), None);
+    open.defer_seek(40.0);
+    assert_eq!(open.take_pending_seek(), Some(40.0));
+    assert!(open.store_pending_frame(42));
+    assert!(!open.store_pending_frame(43));
+    assert!(open.has_pending_frame());
+
+    open.discard_pending_frame();
+    assert!(!open.has_pending_frame());
+    assert!(open.store_pending_frame(99));
+    assert_eq!(open.mark_running(), Some(99));
+    assert!(!open.has_pending_frame());
+    assert!(!open.store_pending_frame(100));
+    assert_eq!(open.mark_running(), None);
+}
+
+fn load_test_libmpv() {
+    if libmpv2_sys::library().is_some() {
+        return;
+    }
+    let mut candidates = Vec::new();
+    if let Some(configured) =
+        std::env::var_os("GILIGILI_PATCHED_LIBMPV").filter(|path| !path.is_empty())
+    {
+        candidates.push(std::path::PathBuf::from(configured));
+    }
+    if cfg!(target_os = "macos") {
+        candidates.extend(
+            [
+                "/opt/homebrew/opt/mpv/lib/libmpv.2.dylib",
+                "/opt/homebrew/lib/libmpv.2.dylib",
+                "/usr/local/opt/mpv/lib/libmpv.2.dylib",
+                "libmpv.2.dylib",
+            ]
+            .into_iter()
+            .map(std::path::PathBuf::from),
+        );
+    } else if cfg!(windows) {
+        candidates.push(std::path::PathBuf::from("libmpv-2.dll"));
+    } else {
+        candidates.push(std::path::PathBuf::from("libmpv.so.2"));
+    }
+    let mut last_error = None;
+    for path in candidates {
+        match unsafe { libmpv2_sys::load(&path) } {
+            Ok(()) => return,
+            Err(error) => last_error = Some((path, error)),
+        }
+    }
+    let (path, error) = last_error.unwrap();
+    panic!("failed to load libmpv (last tried {}): {error}", path.display());
+}
+
+#[test]
+fn seek_during_opening_defers_until_file_loaded_without_failing() {
+    use std::{
+        convert::Infallible,
+        future::Future,
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+    use media_core::{
+        playback::{Buffer, OutputOptions, Start, VideoCommand, VideoOptions, Volume, session::Updates},
+        source::LocalMedia,
+    };
+
+    struct NullOutput;
+    impl VideoOutput for NullOutput {
+        type Frame = ();
+        type Capture = Infallible;
+        fn command(&mut self, _: VideoCommand, _: &Phase, _: &mut Measurements) -> Changes {
+            Changes::default()
+        }
+        fn capture(&self, request: Infallible) {
+            match request {}
+        }
+        fn can_fallback(&self) -> bool {
+            false
+        }
+        fn fallback(&mut self) -> Result<(), String> {
+            Err("null".into())
+        }
+        fn render(&mut self, _: &mut Render<()>) -> Result<Option<()>, String> {
+            Ok(None)
+        }
+    }
+
+    let sample_rate: u32 = 8000;
+    let seconds: u32 = 6;
+    let data_len = sample_rate * seconds * 2;
+    let mut wav = Vec::with_capacity(44 + data_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.resize(44 + data_len as usize, 0);
+
+    let path = std::env::temp_dir().join(format!(
+        "giligili-mpv-opening-seek-{}.wav",
+        std::process::id()
+    ));
+    std::fs::write(&path, &wav).unwrap();
+
+    load_test_libmpv();
+
+    let mpv = Mpv::with_initializer(|init| {
+        init.set_option("vo", "null")?;
+        init.set_option("ao", "null")?;
+        init.set_option("vid", "no")?;
+        init.set_option("config", "no")?;
+        init.set_option("terminal", "no")?;
+        Ok(())
+    })
+    .unwrap();
+    let (mut updates, reporter) = Updates::channel();
+    let reporter = Arc::new(reporter);
+    let (tx, rx) = mpsc::channel();
+    tx.send(Command::SeekTo { position: 2.0, revision: 1 }).unwrap();
+    tx.send(Command::SeekTo { position: 3.5, revision: 2 }).unwrap();
+
+    let job = Job {
+        relay: None,
+        media: Source::Local(LocalMedia {
+            tracks: LocalTracks::Audio(path.clone()),
+            volume: None,
+        }),
+        options: Options {
+            window_id: 0,
+            target: None::<()>,
+            mode: Mode::vod(true),
+            output: OutputOptions {
+                hardware: Default::default(),
+                super_resolution: Default::default(),
+                hdr: Default::default(),
+                interpolation: Default::default(),
+                buffer: Buffer::VOD,
+                volume: Volume::default(),
+            },
+            mode_switch: false,
+            startup_trace: None,
+            start: Start { position: None, paused: true },
+            video: VideoOptions::default(),
+        },
+        initial_read_ahead: None,
+        title: "test".into(),
+        reporter: reporter.clone(),
+        commands: rx,
+        gate: OutputGate::default(),
+    };
+
+    let worker = std::thread::spawn(move || {
+        let mut session = Session::new(&mpv, 0.0)?;
+        session.play(job, |_, _| Ok(NullOutput))
+    });
+    updates.wake_worker_on_close(worker.thread().clone());
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut confirmed = None;
+    let mut failed = None;
+    while Instant::now() < deadline {
+        let mut next = pin!(updates.next());
+        let mut cx = Context::from_waker(Waker::noop());
+        if let Poll::Ready(Some(update)) = next.as_mut().poll(&mut cx)
+            && let Some(status) = update.status
+        {
+            if let Phase::Failed(message) = status.phase {
+                failed = Some(message);
+                break;
+            }
+            if status.seek_revision == 2 && status.position >= 3.0 {
+                confirmed = Some(status);
+                break;
+            }
+        }
+        if worker.is_finished() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(updates);
+    drop(tx);
+    let outcome = worker.join().unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert!(failed.is_none(), "pre-load seek failed playback: {failed:?}");
+    assert!(outcome.is_ok(), "unexpected playback error: {outcome:?}");
+    let status = confirmed.expect("pre-load seek revision 2 should confirm at >= 3.0s");
+    assert!(status.phase == Phase::Paused);
+    assert!(status.position >= 3.0 && status.position <= 4.5);
+}

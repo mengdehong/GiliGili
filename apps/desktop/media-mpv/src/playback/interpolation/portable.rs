@@ -54,17 +54,27 @@ impl Generator for Rife {
     }
 }
 
-struct Delivery {
-    mid: Option<(Instant, Frame)>,
-    target: Instant,
-    original: Frame,
+#[derive(Default)]
+enum DeliveryState {
+    #[default]
+    Idle,
+    PendingMidpoint {
+        mid_at: Instant,
+        mid: Frame,
+        target: Instant,
+        original: Frame,
+    },
+    PendingOriginal {
+        target: Instant,
+        original: Frame,
+    },
 }
 
 pub(in crate::playback) struct Session<'a> {
     mpv: &'a Mpv,
     pipeline: Pipeline<Rife>,
     previous: Option<(f64, Arc<RgbaImage>)>,
-    delivery: Option<Delivery>,
+    delivery: DeliveryState,
     revision: usize,
     pub(in crate::playback) prefs: Interpolation,
 }
@@ -75,7 +85,7 @@ impl<'a> Session<'a> {
             mpv,
             pipeline: Pipeline::default(),
             previous: None,
-            delivery: None,
+            delivery: DeliveryState::Idle,
             revision: REVISION.load(Ordering::Acquire),
             prefs,
         }
@@ -87,7 +97,7 @@ impl<'a> Session<'a> {
 
     pub(in crate::playback) fn discard(&mut self) {
         self.previous = None;
-        self.delivery = None;
+        self.delivery = DeliveryState::Idle;
     }
 
     pub(in crate::playback) fn update(
@@ -115,24 +125,38 @@ impl<'a> Session<'a> {
     }
 
     pub(in crate::playback) fn deadline(&self) -> Option<Instant> {
-        self.delivery
-            .as_ref()
-            .map(|d| d.mid.as_ref().map_or(d.target, |(at, _)| *at))
+        match &self.delivery {
+            DeliveryState::Idle => None,
+            DeliveryState::PendingMidpoint { mid_at, .. } => Some(*mid_at),
+            DeliveryState::PendingOriginal { target, .. } => Some(*target),
+        }
     }
 
     pub(in crate::playback) fn due(&mut self) -> Option<Frame> {
-        let delivery = self.delivery.as_mut()?;
         let now = Instant::now();
-        if now >= delivery.target {
-            return Some(self.delivery.take()?.original);
-        }
-        if delivery.mid.as_ref().is_some_and(|(at, _)| *at <= now) {
-            let (_, mid) = delivery.mid.take()?;
-            if delivery.target.duration_since(now) > Duration::from_millis(4) {
-                return Some(mid);
+        match std::mem::take(&mut self.delivery) {
+            DeliveryState::Idle => None,
+            DeliveryState::PendingOriginal { target, original } => {
+                if now >= target {
+                    Some(original)
+                } else {
+                    self.delivery = DeliveryState::PendingOriginal { target, original };
+                    None
+                }
+            }
+            DeliveryState::PendingMidpoint { mid_at, mid, target, original } => {
+                if now >= target {
+                    Some(original)
+                } else if mid_at <= now {
+                    self.delivery = DeliveryState::PendingOriginal { target, original };
+                    (target.duration_since(now) > Duration::from_millis(4)).then_some(mid)
+                } else {
+                    self.delivery =
+                        DeliveryState::PendingMidpoint { mid_at, mid, target, original };
+                    None
+                }
             }
         }
-        None
     }
 
     pub(in crate::playback) fn timing(&mut self, renderer: &mut Renderer<'_>) -> Option<(Instant, f64)> {
@@ -199,7 +223,15 @@ impl<'a> Session<'a> {
             let pixels = self.pipeline.generate(previous, current, [start, pts], budget)?;
             Some((at, Frame::Pixels(BgraImage::from_bgra(Arc::unwrap_or_clone(pixels)))))
         })();
-        self.delivery = Some(Delivery { mid, target, original: frame });
+        self.delivery = match mid {
+            Some((mid_at, mid)) => DeliveryState::PendingMidpoint {
+                mid_at,
+                mid,
+                target,
+                original: frame,
+            },
+            None => DeliveryState::PendingOriginal { target, original: frame },
+        };
         self.due()
     }
 }

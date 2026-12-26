@@ -303,14 +303,67 @@ enum FocusArea {
     Item(Setting),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Overlay {
+    Picker(Setting),
+    Navigation,
+    Confirm(Confirm),
+    Folders,
+    Cloud,
+    Messages(messages::Item),
+    Keyboard(ui_model::shortcuts::Shortcut),
+    Shortcuts,
+    Account,
+    Text(Setting),
+    Search,
+    Rules,
+    Feed,
+}
+
+impl Overlay {
+    fn delegates_events(self) -> bool {
+        match self {
+            Self::Account | Self::Shortcuts => true,
+            Self::Picker(_)
+            | Self::Navigation
+            | Self::Confirm(_)
+            | Self::Folders
+            | Self::Cloud
+            | Self::Messages(_)
+            | Self::Keyboard(_)
+            | Self::Text(_)
+            | Self::Search
+            | Self::Rules
+            | Self::Feed => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SurfaceAction {
+    Delegated,
+    BlockedByBusy,
+    Overlay(Overlay),
+    Base,
+}
+
+fn route_surface(overlay: Option<Overlay>, busy: bool) -> SurfaceAction {
+    match overlay {
+        Some(active) if active.delegates_events() => SurfaceAction::Delegated,
+        _ if busy => SurfaceAction::BlockedByBusy,
+        Some(active) => SurfaceAction::Overlay(active),
+        None => SurfaceAction::Base,
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Editor {
     rail: PageRail,
     shell: Shell,
+    overlay: Signal<Option<Overlay>>,
     rules: rules::Rules,
     feed: feed::Panel,
     navigation: navigation::Panel,
-    feed_open: Signal<bool>,
     category: Signal<Category>,
     viewing: Stored<ui_model::settings::SettingsSection>,
     system: Stored<ui_model::settings::SettingsSection>,
@@ -326,7 +379,6 @@ struct Editor {
     system_controls: Memo<bool>,
     backup: backup::Panel,
     cloud: cloud::Panel,
-    confirm: Signal<Option<Confirm>>,
     yes: Signal<bool>,
     search: search::Search,
     offset: Stored<Points>,
@@ -334,10 +386,7 @@ struct Editor {
     restore: Task,
     text: TextEdit,
     highlight: Signal<Option<Setting>>,
-    account_open: Signal<bool>,
-    shortcuts_open: Signal<bool>,
     focus: Signal<FocusArea>,
-    picker: Signal<Option<Setting>>,
     choice: Signal<usize>,
     busy: Signal<bool>,
     message: Signal<String>,
@@ -348,13 +397,14 @@ struct Editor {
 
 fn editor(shell: Shell, browser: Option<Browser>) -> Editor {
     let busy = signal(false);
+    let overlay = signal(None);
     Editor {
         rail: PageRail::new(browser, Primary::Settings, move || busy.get()),
         shell,
-        rules: rules::Rules::new(shell),
+        overlay,
+        rules: rules::Rules::new(shell, overlay),
         feed: feed::Panel::new(shell),
         navigation: navigation::Panel::new(shell),
-        feed_open: signal(false),
         category: signal(Category::Playback),
         viewing: stored(ui_model::settings::SettingsSection::Playback),
         system: stored(ui_model::settings::SettingsSection::General),
@@ -370,7 +420,6 @@ fn editor(shell: Shell, browser: Option<Browser>) -> Editor {
         system_controls: computed(move || shell.preferences.with(|p| p.system_media.enabled)),
         backup: backup::Panel::new(),
         cloud: cloud::Panel::new(shell),
-        confirm: signal(None),
         yes: signal(false),
         search: search::Search::new(),
         offset: stored(px(0.)),
@@ -378,10 +427,7 @@ fn editor(shell: Shell, browser: Option<Browser>) -> Editor {
         restore: Task::new(),
         text: TextEdit::new(),
         highlight: signal(None),
-        account_open: signal(false),
-        shortcuts_open: signal(false),
         focus: signal(FocusArea::Item(Setting::Autoplay)),
-        picker: signal(None),
         choice: signal(0),
         busy,
         message: signal(String::new()),
@@ -471,18 +517,14 @@ pub(super) fn page_for(
     editor.observe_accounts();
     on_host_event("giligili.key", move |event| {
         if lifecycle() != Lifecycle::Background
-            && !editor.account_open.get_untracked()
-            && !editor.shortcuts_open.get_untracked()
+            && !editor.overlay_delegates_events()
             && let Some(key) = event.as_str()
         {
             editor.key(step_key(key, false), close);
         }
     });
     on_back_press(move || {
-        if lifecycle() == Lifecycle::Background
-            || editor.account_open.get_untracked()
-            || editor.shortcuts_open.get_untracked()
-        {
+        if lifecycle() == Lifecycle::Background || editor.overlay_delegates_events() {
             return false;
         }
         editor.back(close);
@@ -506,21 +548,7 @@ pub(super) fn page_for(
             view()
                 .flex_1()
                 .flex_col()
-                .accessibility_elements_hidden(move || {
-                    editor.account_open.get()
-                        || editor.accounts.open.get()
-                        || editor.messages.open.get().is_some()
-                        || editor.keyboard.open.get().is_some()
-                        || editor.cloud.open.get()
-                        || editor.confirm.get().is_some()
-                        || editor.shortcuts_open.get()
-                        || editor.text.setting.get().is_some()
-                        || editor.search.open.get()
-                        || editor.picker.get().is_some()
-                        || editor.rules.open.get()
-                        || editor.feed_open.get()
-                        || editor.navigation.open()
-                })
+                .accessibility_elements_hidden(move || editor.overlay.get().is_some())
                 .child(toolbar(
                     ctx,
                     toolbar_button(
@@ -592,60 +620,84 @@ pub(super) fn page_for(
                         editor.rail.body(
                             ctx,
                             settings::shell(Some(rail), editor.settings_body()),
-                            move || editor.account_open.get(),
+                            move || editor.overlay.get() == Some(Overlay::Account),
                         )
                     }
                 }),
         )
         .child(dynamic(move || {
             editor
-                .picker
+                .overlay
                 .get()
-                .map(|setting| untracked(|| editor.dialog(setting)))
-        }))
-        .child(when(
-            move || editor.navigation.open(),
-            move || editor.navigation_view(),
-        ))
-        .child(dynamic(move || {
-            editor
-                .confirm
-                .get()
-                .map(|action| editor.confirm_dialog(action))
-        }))
-        .child(when(editor.accounts.open, move || editor.folder_view()))
-        .child(when(editor.cloud.open, move || editor.cloud_view()))
-        .child(when(
-            move || editor.messages.open.get().is_some(),
-            move || editor.message_picker(),
-        ))
-        .child(when(
-            move || editor.keyboard.open.get().is_some(),
-            move || editor.binding_picker(),
-        ))
-        .child(when(editor.shortcuts_open, move || {
-            super::shortcuts::help(shell, move || editor.shortcuts_open.set(false))
-        }))
-        .child(when(editor.account_open, move || {
-            account::page(shell, browser, false, move || {
-                editor.account_open.set(false)
-            })
-        }))
-        .child(dynamic(move || {
-            editor
-                .text
-                .setting
-                .get()
-                .map(|setting| untracked(|| editor.text_dialog(setting)))
-        }))
-        .child(when(editor.search.open, move || editor.search_view()))
-        .child(when(editor.rules.open, move || editor.rules.view()))
-        .child(when(editor.feed_open, move || {
-            editor.feed.view(move || editor.feed_open.set(false))
+                .map(|overlay| untracked(|| editor.overlay_view(overlay, browser)))
         }))
 }
 
 impl Editor {
+    fn overlay_delegates_events(self) -> bool {
+        self.overlay
+            .get_untracked()
+            .is_some_and(Overlay::delegates_events)
+    }
+
+    fn open_overlay(self, next: Overlay) {
+        if self.overlay.get_untracked() != Some(next) {
+            self.close_overlay();
+            self.overlay.set(Some(next));
+        }
+    }
+
+    fn close_overlay(self) {
+        match self.overlay.get_untracked() {
+            Some(Overlay::Text(_)) => self.text.reset(),
+            Some(Overlay::Search) => self.search.reset(),
+            Some(Overlay::Folders) => self.accounts.reset(),
+            Some(Overlay::Cloud) => self.cloud.reset(),
+            Some(Overlay::Messages(_)) => self.messages.reset(),
+            Some(Overlay::Navigation) => self.navigation.reset(),
+            Some(Overlay::Confirm(_)) => self.backup.clear_candidate(),
+            Some(
+                Overlay::Picker(_)
+                | Overlay::Keyboard(_)
+                | Overlay::Shortcuts
+                | Overlay::Account
+                | Overlay::Rules
+                | Overlay::Feed,
+            )
+            | None => {}
+        }
+        self.overlay.set(None);
+    }
+
+    fn dismiss_overlay(self) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.close_overlay();
+    }
+
+    fn overlay_view(self, overlay: Overlay, browser: Option<Browser>) -> AnyElement {
+        match overlay {
+            Overlay::Picker(setting) => self.dialog(setting).into_element(),
+            Overlay::Navigation => self.navigation_view().into_element(),
+            Overlay::Confirm(action) => self.confirm_dialog(action).into_element(),
+            Overlay::Folders => self.folder_view().into_element(),
+            Overlay::Cloud => self.cloud_view().into_element(),
+            Overlay::Messages(_) => self.message_picker().into_element(),
+            Overlay::Keyboard(_) => self.binding_picker().into_element(),
+            Overlay::Shortcuts => {
+                super::shortcuts::help(self.shell, move || self.close_overlay()).into_element()
+            }
+            Overlay::Account => {
+                account::page(self.shell, browser, false, move || self.close_overlay())
+                    .into_element()
+            }
+            Overlay::Text(setting) => self.text_dialog(setting).into_element(),
+            Overlay::Search => self.search_view().into_element(),
+            Overlay::Rules => self.rules.view().into_element(),
+            Overlay::Feed => self.feed.view(move || self.close_overlay()).into_element(),
+        }
+    }
     fn visible(self, setting: Setting) -> bool {
         self.available(setting)
             && (!matches!(setting, Setting::Visual(item) if item.effect()) || self.effects.get())
@@ -1002,15 +1054,7 @@ impl Editor {
         self.shell.keys.get()
             && !self.rail.focused()
             && self.focus.get() == area
-            && self.picker.get().is_none()
-            && !self.accounts.open.get()
-            && self.messages.open.get().is_none()
-            && self.keyboard.open.get().is_none()
-            && !self.cloud.open.get()
-            && self.confirm.get().is_none()
-            && !self.shortcuts_open.get()
-            && !self.search.open.get()
-            && self.text.setting.get().is_none()
+            && self.overlay.get().is_none()
     }
 
     fn inline_choices(self, setting: Setting) -> bool {
@@ -1038,50 +1082,31 @@ impl Editor {
     }
 
     fn back(self, close: impl Fn()) {
-        if self.keyboard.open.get_untracked().is_some() {
-            self.keyboard.open.set(None);
-            return;
-        }
-        if self.messages.open.get_untracked().is_some() {
-            return self.message_back();
-        }
-        if self.cloud.open.get_untracked() {
-            return self.cloud_back();
-        }
-        if self.confirm.get_untracked().is_some() {
-            self.confirm_action(false);
-            return;
-        }
-        if self.accounts.open.get_untracked() {
-            self.close_folders();
-            return;
-        }
-        if self.text.setting.get_untracked().is_some() {
-            self.close_text();
-            return;
-        }
-        if self.search.open.get_untracked() {
-            self.close_search();
-            return;
-        }
-        if self.rail.key("back", false) {
-            return;
-        }
-        if self.busy.get_untracked() {
-            return;
-        }
-        if self.navigation.open() {
-            self.navigation_back();
-        } else if self.feed_open.get_untracked() {
-            self.feed.back(|| self.feed_open.set(false));
-        } else if self.rules.open.get_untracked() {
-            self.rules.back();
-        } else if self.picker.get_untracked().is_some() {
-            self.picker.set(None);
-        } else if let Category::Detail(detail) = self.category.get_untracked() {
-            self.leave_detail(detail);
-        } else {
-            close();
+        match route_surface(self.overlay.get_untracked(), self.busy.get_untracked()) {
+            SurfaceAction::Delegated | SurfaceAction::BlockedByBusy => {}
+            SurfaceAction::Overlay(overlay) => match overlay {
+                Overlay::Keyboard(_) | Overlay::Picker(_) => self.close_overlay(),
+                Overlay::Messages(_) => self.message_back(),
+                Overlay::Cloud => self.cloud_back(),
+                Overlay::Confirm(_) => self.confirm_action(false),
+                Overlay::Folders => self.close_folders(),
+                Overlay::Text(_) => self.close_text(),
+                Overlay::Search => self.close_search(),
+                Overlay::Navigation => self.navigation_back(),
+                Overlay::Feed => self.feed.back(|| self.close_overlay()),
+                Overlay::Rules => self.rules.back(),
+                Overlay::Account | Overlay::Shortcuts => {}
+            },
+            SurfaceAction::Base => {
+                if self.rail.key("back", false) {
+                    return;
+                }
+                if let Category::Detail(detail) = self.category.get_untracked() {
+                    self.leave_detail(detail);
+                } else {
+                    close();
+                }
+            }
         }
     }
 
@@ -1093,7 +1118,11 @@ impl Editor {
     }
 
     fn persist(self, prefs: Preferences) {
-        self.persist_then(prefs, move || self.picker.set(None));
+        self.persist_then(prefs, move || {
+            if matches!(self.overlay.get_untracked(), Some(Overlay::Picker(_))) {
+                self.close_overlay();
+            }
+        });
     }
 
     fn persist_then(self, prefs: Preferences, saved: impl FnOnce() + 'static) {
@@ -1119,9 +1148,23 @@ impl Editor {
                 }
                 Err(error) => {
                     self.shell.preferences.set(client.preferences());
-                    self.picker.set(None);
-                    if self.text.setting.get_untracked().is_some() {
-                        self.text.error.set("保存失败，请重试".into())
+                    match self.overlay.get_untracked() {
+                        Some(Overlay::Picker(_)) => self.close_overlay(),
+                        Some(Overlay::Text(_)) => self.text.error.set("保存失败，请重试".into()),
+                        Some(
+                            Overlay::Navigation
+                            | Overlay::Confirm(_)
+                            | Overlay::Folders
+                            | Overlay::Cloud
+                            | Overlay::Messages(_)
+                            | Overlay::Keyboard(_)
+                            | Overlay::Shortcuts
+                            | Overlay::Account
+                            | Overlay::Search
+                            | Overlay::Rules
+                            | Overlay::Feed,
+                        )
+                        | None => {}
                     }
                     self.settings_error(error);
                 }
@@ -1169,7 +1212,7 @@ impl Editor {
                 if let Some(uid) = self.accounts.main() {
                     self.rail.open_space(uid, section);
                 } else {
-                    self.account_open.set(true);
+                    self.open_overlay(Overlay::Account);
                 }
                 return;
             }
@@ -1213,11 +1256,11 @@ impl Editor {
             return;
         }
         if setting == Setting::ManageAccounts {
-            self.account_open.set(true);
+            self.open_overlay(Overlay::Account);
             return;
         }
         if setting == Setting::Shortcuts {
-            self.shortcuts_open.set(true);
+            self.open_overlay(Overlay::Shortcuts);
             return;
         }
         if setting == Setting::Navigation {
@@ -1225,11 +1268,13 @@ impl Editor {
             return;
         }
         if setting == Setting::Feed {
+            self.close_overlay();
             self.feed.show(0);
-            self.feed_open.set(true);
+            self.open_overlay(Overlay::Feed);
             return;
         }
         if setting == Setting::Rules {
+            self.close_overlay();
             self.rules.show();
             return;
         }
@@ -1238,7 +1283,7 @@ impl Editor {
             Field::Switch(checked, _) => self.persist(setting.apply(&prefs, usize::from(!checked))),
             Field::Menu { selected, .. } => {
                 self.choice.set(selected);
-                self.picker.set(Some(setting));
+                self.open_overlay(Overlay::Picker(setting));
             }
             Field::Link(_) => {}
         }
@@ -1270,82 +1315,67 @@ impl Editor {
 
     fn key(self, key: &str, close: impl Fn()) {
         self.shell.note_key_event(key);
-        if self.keyboard.open.get_untracked().is_some() {
-            return self.binding_key(key);
-        }
-        if self.messages.open.get_untracked().is_some() {
-            return self.message_key(key);
-        }
-        if self.cloud.open.get_untracked() {
-            return self.cloud_key(key);
-        }
-        if self.confirm.get_untracked().is_some() {
-            return crate::kit::sheet::confirmation_key(key, self.yes, move |yes| {
-                self.confirm_action(yes)
-            });
-        }
-        if self.accounts.open.get_untracked() {
-            return self.folder_key(key);
-        }
-        if let Some(setting) = self.text.setting.get_untracked() {
-            return self.text_key(setting, key);
-        }
-        if self.search.open.get_untracked() {
-            self.search_key(key);
-            return;
-        }
-        if self.navigation.open() {
-            self.navigation_key(key);
-            return;
-        }
-        if self.feed_open.get_untracked() {
-            self.feed.key(key, || self.feed_open.set(false));
-            return;
-        }
-        if self.rules.open.get_untracked() {
-            self.rules.key(key);
-            return;
-        }
-        if key == "back" {
-            self.back(close);
-            return;
-        }
-        if self.busy.get_untracked() {
-            return;
-        }
-        if let Some(setting) = self.picker.get_untracked() {
-            let count = self
-                .shell
-                .preferences
-                .with_untracked(|p| setting.field(p).count());
-            let selected = self.choice.get_untracked();
-            match key {
-                "up" | "left" => self.choice.set(selected.saturating_sub(1)),
-                "down" | "right" => self.choice.set((selected + 1).min(count - 1)),
-                "ok" => self.choose_option(setting, selected),
-                _ => {}
+        match route_surface(self.overlay.get_untracked(), self.busy.get_untracked()) {
+            SurfaceAction::Delegated | SurfaceAction::BlockedByBusy => {}
+            SurfaceAction::Overlay(overlay) => match overlay {
+                Overlay::Keyboard(_) => self.binding_key(key),
+                Overlay::Messages(_) => self.message_key(key),
+                Overlay::Cloud => self.cloud_key(key),
+                Overlay::Confirm(_) => {
+                    crate::kit::sheet::confirmation_key(key, self.yes, move |yes| {
+                        self.confirm_action(yes)
+                    });
+                }
+                Overlay::Folders => self.folder_key(key),
+                Overlay::Text(setting) => self.text_key(setting, key),
+                Overlay::Search => self.search_key(key),
+                Overlay::Navigation => self.navigation_key(key),
+                Overlay::Feed => self.feed.key(key, || self.close_overlay()),
+                Overlay::Rules => self.rules.key(key),
+                Overlay::Picker(setting) => {
+                    if key == "back" {
+                        self.close_overlay();
+                        return;
+                    }
+                    let count = self
+                        .shell
+                        .preferences
+                        .with_untracked(|p| setting.field(p).count());
+                    let selected = self.choice.get_untracked();
+                    match key {
+                        "up" | "left" => self.choice.set(selected.saturating_sub(1)),
+                        "down" | "right" => self.choice.set((selected + 1).min(count - 1)),
+                        "ok" => self.choose_option(setting, selected),
+                        _ => {}
+                    }
+                    self.choices.scroll_to_index(
+                        self.choice.get_untracked() as u32,
+                        Percentage(0.5),
+                        px(0.),
+                        false,
+                    );
+                }
+                Overlay::Account | Overlay::Shortcuts => {}
+            },
+            SurfaceAction::Base => {
+                if key == "back" {
+                    self.back(close);
+                    return;
+                }
+                let focus = self.focus.get_untracked();
+                if self.rail.key(key, focus == FocusArea::Back) {
+                    return;
+                }
+                if self.large_key(key, focus) {
+                    return;
+                }
+                match (focus, key) {
+                    (FocusArea::Back, "ok") => self.back(close),
+                    (FocusArea::Item(item), "left" | "right") => self.adjust(item, key == "right"),
+                    (FocusArea::Item(item), "ok" | "toggle") => self.activate(item),
+                    _ => {}
+                }
             }
-            self.choices.scroll_to_index(
-                self.choice.get_untracked() as u32,
-                Percentage(0.5),
-                px(0.),
-                false,
-            );
-            return;
-        }
-
-        let focus = self.focus.get_untracked();
-        if self.rail.key(key, focus == FocusArea::Back) {
-            return;
-        }
-        if self.large_key(key, focus) {
-            return;
-        }
-        match (focus, key) {
-            (FocusArea::Back, "ok") => self.back(close),
-            (FocusArea::Item(item), "left" | "right") => self.adjust(item, key == "right"),
-            (FocusArea::Item(item), "ok" | "toggle") => self.activate(item),
-            _ => {}
         }
     }
 
@@ -1369,7 +1399,7 @@ impl Editor {
         let labels = stored(labels);
         let dismiss = move || {
             self.shell.note_touch_input();
-            self.picker.set(None);
+            self.dismiss_overlay();
         };
 
         let rows = settings::choice_list(
@@ -1513,5 +1543,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn overlay_routing_enforces_uniform_busy_gating_and_single_active_surface() {
+        let managed = [
+            Overlay::Picker(Setting::Quality),
+            Overlay::Navigation,
+            Overlay::Confirm(Confirm::Reset),
+            Overlay::Folders,
+            Overlay::Cloud,
+            Overlay::Messages(messages::Item::Words),
+            Overlay::Keyboard(ui_model::shortcuts::Shortcut::Mute),
+            Overlay::Text(Setting::Proxy),
+            Overlay::Search,
+            Overlay::Rules,
+            Overlay::Feed,
+        ];
+        for overlay in managed {
+            assert!(!overlay.delegates_events(), "{overlay:?}");
+            assert_eq!(
+                route_surface(Some(overlay), false),
+                SurfaceAction::Overlay(overlay)
+            );
+            assert_eq!(
+                route_surface(Some(overlay), true),
+                SurfaceAction::BlockedByBusy
+            );
+        }
+
+        for delegated in [Overlay::Account, Overlay::Shortcuts] {
+            assert!(delegated.delegates_events(), "{delegated:?}");
+            assert_eq!(
+                route_surface(Some(delegated), false),
+                SurfaceAction::Delegated
+            );
+            assert_eq!(
+                route_surface(Some(delegated), true),
+                SurfaceAction::Delegated
+            );
+        }
+
+        assert_eq!(route_surface(None, false), SurfaceAction::Base);
+        assert_eq!(route_surface(None, true), SurfaceAction::BlockedByBusy);
     }
 }

@@ -264,8 +264,6 @@ pub struct Fields {
     pub secret: Signal<String>,
     pub reveal: Signal<bool>,
     pub agreed: Signal<bool>,
-    pub masked: Signal<String>,
-    pub busy: Signal<bool>,
     pub cooldown: Signal<u64>,
     pub country_input: ElementRef,
     pub account_input: ElementRef,
@@ -282,16 +280,11 @@ impl Fields {
             secret: signal(String::new()),
             reveal: signal(false),
             agreed: signal(false),
-            masked: signal(String::new()),
-            busy: signal(false),
             cooldown: signal(0),
             country_input: element_ref(),
             account_input: element_ref(),
             secret_input: element_ref(),
         }
-    }
-    pub fn password(self) -> bool {
-        self.method.get() == Method::Password && self.masked.get().is_empty()
     }
 }
 impl Method {
@@ -315,16 +308,19 @@ pub enum FieldEvent {
 pub struct Manual<F> {
     pub ctx: Memo<ControlStyle>,
     pub form: Fields,
+    pub phone_confirm: Memo<Option<String>>,
+    pub busy: Memo<bool>,
     pub message: Signal<String>,
     pub keys: Signal<bool>,
-    pub saving: Memo<bool>,
     pub event: F,
 }
 impl<F: Fn(FieldEvent) + Copy + 'static> Manual<F> {
+    fn is_password(self) -> bool {
+        self.form.method.get() == Method::Password && self.phone_confirm.with(Option::is_none)
+    }
+
     fn enabled(self, item: Item) -> bool {
-        !self.form.busy.get()
-            && !self.saving.get()
-            && (item != Item::Send || self.form.cooldown.get() == 0)
+        !self.busy.get() && (item != Item::Send || self.form.cooldown.get() == 0)
     }
 
     fn focused(self, item: Item) -> bool {
@@ -445,8 +441,8 @@ impl<F: Fn(FieldEvent) + Copy + 'static> Manual<F> {
             } else {
                 ReturnKeyType::Next
             })
-            .masked(move || item == Item::Secret && f.password() && !f.reveal.get())
-            .disabled(move || f.busy.get() || self.saving.get())
+            .masked(move || item == Item::Secret && self.is_password() && !f.reveal.get())
+            .disabled(move || self.busy.get())
             .value(move || value.get())
             .on_focus(move || {
                 (self.event)(FieldEvent::Manual);
@@ -461,7 +457,7 @@ impl<F: Fn(FieldEvent) + Copy + 'static> Manual<F> {
             .on_change(move |s: &str| {
                 if item != Item::Secret && value.get_untracked() != s {
                     (self.event)(FieldEvent::InvalidateTicket);
-                    if !f.password() {
+                    if !untracked(|| self.is_password()) {
                         f.secret.set(String::new());
                     }
                 }
@@ -544,7 +540,7 @@ impl<F: Fn(FieldEvent) + Copy + 'static> Manual<F> {
     pub fn fields(self) -> View {
         let f = self.form;
         let ctx = self.ctx;
-        let password = computed(move || f.password());
+        let password = computed(move || self.is_password());
         let divider = || view().w(px(1.)).h(px(21.)).bg(tokens::hairline_strong);
         let message = move || {
             if f.method.get() == Method::Qr {
@@ -559,13 +555,16 @@ impl<F: Fn(FieldEvent) + Copy + 'static> Manual<F> {
             .max_w(px(420.))
             .gap(px(12.))
             .child(when(
-                move || !f.masked.get().is_empty(),
+                move || self.phone_confirm.with(Option::is_some),
                 move || {
-                    text(move || format!("绑定手机  {}", f.masked.get())).text_color(tokens::INK)
+                    text(move || {
+                        format!("绑定手机  {}", self.phone_confirm.get().unwrap_or_default())
+                    })
+                    .text_color(tokens::INK)
                 },
             ))
             .child(when(
-                move || f.masked.get().is_empty(),
+                move || self.phone_confirm.with(Option::is_none),
                 move || {
                     self.field_row(Item::Country, Item::Account)
                         .child(when(
@@ -707,7 +706,7 @@ impl<F: Fn(FieldEvent) + Copy + 'static> Manual<F> {
                         let note = message();
                         if !note.is_empty() {
                             note
-                        } else if !password.get() && f.masked.get().is_empty() {
+                        } else if !password.get() && self.phone_confirm.with(Option::is_none) {
                             "未注册号码验证后自动注册".into()
                         } else {
                             String::new()
@@ -730,7 +729,7 @@ impl<F: Fn(FieldEvent) + Copy + 'static> Manual<F> {
                     ctx,
                     None,
                     move || {
-                        if f.busy.get() {
+                        if self.busy.get() {
                             "验证中…"
                         } else {
                             "登录"

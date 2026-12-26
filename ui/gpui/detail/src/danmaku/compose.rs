@@ -21,13 +21,13 @@ use gpui_kit::{
     px, rgb,
 };
 
-use ui_core::snapshot::Load;
+use ui_core::snapshot::Read;
 use crate::DetailView;
 use crate::chrome::ControlPanel;
 use ui_core::shortcuts::ShowDanmakuStyle;
 use ui_kit::ui::player::{self, compose, vod};
 
-use super::{Account, Id, Phase, Playback};
+use super::{Account, DanmakuSource, Id, Phase};
 
 const DEFAULT_COLOR: u32 = 0xffffff;
 const COLORS: [(u32, &str); 8] = [
@@ -171,8 +171,8 @@ impl DetailView {
         );
         let unavailable = self.danmaku_unavailable();
         let focused = unavailable.is_none() && composer.input.focus_handle(cx).is_focused(window);
-        let preview = match &self.danmaku.index {
-            Some(Load::Ready(index)) if focused => self
+        let preview = match self.danmaku.index() {
+            Some(index) if focused => self
                 .danmaku_position()
                 .and_then(|position| index.preview(composer.input.read(cx).value().trim(), position)),
             _ => None,
@@ -327,8 +327,8 @@ impl DetailView {
     }
 
     fn expression_choices(&self, cx: &gpui_kit::App) -> impl Iterator<Item = (&str, &url::Url)> {
-        let source = match (&self.danmaku.index, self.danmaku_position()) {
-            (Some(Load::Ready(index)), Some(position)) if self.danmaku_composer_available() => {
+        let source = match (self.danmaku.index(), self.danmaku_position()) {
+            (Some(index), Some(position)) if self.danmaku_composer_available() => {
                 Some((index, position))
             }
             _ => None,
@@ -382,7 +382,7 @@ impl DetailView {
             .chain(MODES.map(|(mode, label)| (StyleChoice::Position(mode), label)))
             .chain(COLORS.map(|(color, label)| (StyleChoice::Color(SendColor::Rgb(color)), label)))
             .chain(
-                matches!(self.danmaku.membership, Some(Load::Ready(true)))
+                matches!(self.danmaku.membership(), Some(Read::Ready(true)))
                     .then_some((StyleChoice::Color(SendColor::Vip), "会员彩色")),
             )
             .chain(
@@ -432,33 +432,40 @@ impl DetailView {
     pub(crate) fn load_danmaku_style_options(&mut self, cx: &mut Context<Self>) {
         self.danmaku.refresh_account(&self.api);
         self.fetch_danmaku_index(false, cx);
-        let state = &mut self.danmaku;
-        if state.membership_request.is_some() || matches!(state.membership, Some(Load::Ready(_))) {
-            return;
-        }
-        let Some(Account { session: Some(session), buvid }) = state.account.as_ref().ok().cloned()
-        else {
-            return;
+        let (session, buvid) = match &self.danmaku.source {
+            DanmakuSource::Online(online) => match (&online.membership, &online.account) {
+                (Read::Loading { .. } | Read::Ready(_), _) => return,
+                (Read::Idle | Read::Failed(_), Ok(Account { session: Some(session), buvid })) => {
+                    (session.clone(), buvid.clone())
+                }
+                (Read::Idle | Read::Failed(_), Ok(Account { session: None, .. }) | Err(_)) => {
+                    return;
+                }
+            },
+            DanmakuSource::Unbound | DanmakuSource::Cached { .. } => return,
         };
         let api = self.api.clone();
-        state.membership = Some(Load::Loading);
-        state.membership_request = Some(cx.spawn(async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { api.danmaku().danmaku_vip(&session, buvid.as_ref()) })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                view.danmaku.membership_request.take();
-                view.danmaku.membership = Some(result.into());
-                cx.notify();
+                if let DanmakuSource::Online(online) = &mut view.danmaku.source {
+                    online.membership = result.into();
+                    cx.notify();
+                }
             });
-        }));
+        });
+        if let DanmakuSource::Online(online) = &mut self.danmaku.source {
+            online.membership = Read::Loading { _task: task };
+        }
     }
 
     fn danmaku_unavailable(&self) -> Option<&str> {
         if self.danmaku.has_closed_danmaku() {
             Some("此分 P 已关闭弹幕。")
-        } else if let Err(error) = &self.danmaku.account {
+        } else if let Some(Err(error)) = self.danmaku.account() {
             Some(error.as_str())
         } else if self.danmaku.uid().is_none() {
             Some("登录后发送")
@@ -545,7 +552,7 @@ impl DetailView {
                         preset(StyleChoice::Position(mode), label, composer.mode == mode)
                     })),
                 ));
-        let membership = matches!(self.danmaku.membership, Some(Load::Ready(true)));
+        let membership = matches!(self.danmaku.membership(), Some(Read::Ready(true)));
         let swatch = |choice, label: &'static str| {
             let selected = color == choice;
             ui_kit::ui::chip(label, "", false, palette)
@@ -593,14 +600,14 @@ impl DetailView {
                         )),
                     ))
                     .child(colors)
-                    .when_some(self.danmaku.membership.as_ref(), |row, membership| match membership {
-                        Load::Failed(error) => row.child(
+                    .when_some(self.danmaku.membership(), |row, membership| match membership {
+                        Read::Failed(error) => row.child(
                             div()
                                 .text_xs()
                                 .text_color(rgb(palette.muted))
                                 .child(format!("无法确认会员状态。{error}")),
                         ),
-                        _ => row,
+                        Read::Idle | Read::Loading { .. } | Read::Ready(_) => row,
                     }),
             );
         let mut expressions = self.expression_choices(cx).peekable();
@@ -672,17 +679,17 @@ impl DetailView {
                 self.load_danmaku_style_options(cx);
             }
         } else {
-            match &self.danmaku.account {
-                Ok(account)
+            match self.danmaku.account() {
+                Some(Ok(account))
                     if account.session.as_ref().is_some_and(|session| session.csrf().is_some()) =>
                 {
                     return Some(account.clone());
                 }
-                Ok(account) if account.session.is_some() => {
+                Some(Ok(account)) if account.session.is_some() => {
                     self.danmaku.notice = Some("当前账号缺少发送凭据，请重新登录。".into())
                 }
-                Ok(_) => self.danmaku.notice = Some("请登录主账号。".into()),
-                Err(error) => self.danmaku.notice = Some(error.clone()),
+                Some(Ok(_)) | None => self.danmaku.notice = Some("请登录主账号。".into()),
+                Some(Err(error)) => self.danmaku.notice = Some(error.clone()),
             }
         }
         cx.notify();
@@ -721,7 +728,7 @@ impl DetailView {
         let Some(session) = account.session else {
             return;
         };
-        let Some(video) = self.danmaku.video.clone() else {
+        let Some(video) = self.danmaku.video().cloned() else {
             return;
         };
         if self.control_menu.active() == Some(ControlPanel::DanmakuStyle) {
@@ -762,14 +769,16 @@ impl DetailView {
                         let id = sent.id;
                         let row = sent_row(sent, uid, draft);
                         let mode = row.mode;
-                        let page = state.pages.entry(segment_index(row.position)).or_default();
-                        let rows = Arc::make_mut(&mut page.rows);
-                        if !rows.iter().any(|existing| existing.id == id) {
-                            let index =
-                                rows.partition_point(|existing| existing.position <= row.position);
-                            rows.insert(index, row.clone());
+                        if let DanmakuSource::Online(online) = &mut state.source {
+                            let page = online.pages.entry(segment_index(row.position)).or_default();
+                            let rows = Arc::make_mut(&mut page.rows);
+                            if !rows.iter().any(|existing| existing.id == id) {
+                                let index =
+                                    rows.partition_point(|existing| existing.position <= row.position);
+                                rows.insert(index, row.clone());
+                            }
+                            online.sent.insert(id, row);
                         }
-                        state.sent.insert(id, row);
                         state.rebuild_cues();
                         let style = state.style(fullscreen);
                         let visible_duration = match mode {
@@ -783,11 +792,12 @@ impl DetailView {
                             && style.opacity > 0.
                             && !state.has_closed_danmaku()
                             && state.cues.iter().any(|cue| cue.occurrences.iter().any(|entry| entry.id == id))
-                            && matches!(&view.playback, Playback::Active { status, .. }
-                                if status.phase != Phase::Ended
-                                    && status.danmaku_clock.position(Instant::now()).is_some_and(|(now, _)|
+                            && view.playback.active().is_some_and(|active| {
+                                active.status.phase != Phase::Ended
+                                    && active.status.danmaku_clock.position(Instant::now()).is_some_and(|(now, _)|
                                         (0. ..f64::from(visible_duration))
-                                            .contains(&(now - position.as_secs_f64()))));
+                                            .contains(&(now - position.as_secs_f64())))
+                            });
                         if !visible {
                             view.danmaku.send_confirmation = Some(cx.spawn(async |view, cx| {
                                 cx.background_executor()

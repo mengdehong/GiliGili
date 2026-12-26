@@ -176,33 +176,96 @@ impl From<CloseBehavior> for bool {
     }
 }
 
-#[derive(Clone, Copy)]
-enum MainWindow {
-    Closed(Option<AnyWindowHandle>),
-    Shown(AnyWindowHandle),
-    Hidden(Option<AnyWindowHandle>),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HideIntent {
+    KeepRunning,
+    QuitWhenIdle,
 }
 
-impl MainWindow {
-    fn needs_tray(self, pinned: bool, pending: bool) -> bool {
-        pinned || pending || self.keeps_running()
+impl From<CloseBehavior> for HideIntent {
+    fn from(behavior: CloseBehavior) -> Self {
+        match behavior {
+            CloseBehavior::KeepRunning => Self::KeepRunning,
+            CloseBehavior::Quit => Self::QuitWhenIdle,
+        }
     }
+}
 
-    fn keeps_running(self) -> bool {
-        matches!(self, Self::Hidden(_))
-    }
+enum HiddenBacking {
+    Detached,
+    Retained {
+        handle: AnyWindowHandle,
+        _observers: [Subscription; 4],
+    },
+}
 
-    fn handle(self) -> Option<AnyWindowHandle> {
+enum MainWindowState {
+    Uninitialized,
+    Shown {
+        handle: AnyWindowHandle,
+        _observers: [Subscription; 4],
+        pending_hide: Option<Task<()>>,
+    },
+    Hidden {
+        backing: HiddenBacking,
+        intent: HideIntent,
+    },
+    Reopening {
+        intent: HideIntent,
+        queued: Vec<WindowRequest>,
+    },
+}
+
+impl MainWindowState {
+    fn needs_tray(&self, pinned: bool) -> bool {
         match self {
-            Self::Shown(handle) => Some(handle),
-            Self::Closed(handle) | Self::Hidden(handle) => handle,
+            Self::Uninitialized => pinned,
+            Self::Shown { pending_hide, .. } => pinned || pending_hide.is_some(),
+            Self::Hidden { intent, .. } | Self::Reopening { intent, .. } => {
+                pinned || *intent == HideIntent::KeepRunning
+            }
         }
     }
 
-    fn shown(self) -> Option<AnyWindowHandle> {
+    fn keeps_running(&self) -> bool {
         match self {
-            Self::Shown(handle) => Some(handle),
-            Self::Closed(_) | Self::Hidden(_) => None,
+            Self::Hidden { intent: HideIntent::KeepRunning, .. }
+            | Self::Reopening { intent: HideIntent::KeepRunning, .. } => true,
+            Self::Uninitialized
+            | Self::Shown { .. }
+            | Self::Hidden { intent: HideIntent::QuitWhenIdle, .. }
+            | Self::Reopening { intent: HideIntent::QuitWhenIdle, .. } => false,
+        }
+    }
+
+    fn handle(&self) -> Option<AnyWindowHandle> {
+        match self {
+            Self::Shown { handle, .. }
+            | Self::Hidden { backing: HiddenBacking::Retained { handle, .. }, .. } => Some(*handle),
+            Self::Uninitialized
+            | Self::Hidden { backing: HiddenBacking::Detached, .. }
+            | Self::Reopening { .. } => None,
+        }
+    }
+
+    fn shown(&self) -> Option<AnyWindowHandle> {
+        match self {
+            Self::Shown { handle, .. } => Some(*handle),
+            Self::Uninitialized | Self::Hidden { .. } | Self::Reopening { .. } => None,
+        }
+    }
+
+    fn has_pending_hide(&self) -> bool {
+        match self {
+            Self::Shown { pending_hide, .. } => pending_hide.is_some(),
+            Self::Uninitialized | Self::Hidden { .. } | Self::Reopening { .. } => false,
+        }
+    }
+
+    fn clear_pending_hide(&mut self) -> bool {
+        match self {
+            Self::Shown { pending_hide, .. } => pending_hide.take().is_some(),
+            Self::Uninitialized | Self::Hidden { .. } | Self::Reopening { .. } => false,
         }
     }
 }
@@ -214,15 +277,12 @@ pub struct Desktop<T: DesktopView> {
     placement: Option<Placement>,
     screens: Vec<Screen>,
     view: Option<Entity<T>>,
-    main: MainWindow,
-    reopening: Option<Vec<WindowRequest>>,
+    main: MainWindowState,
     browsers: HashMap<AnyWindowHandle, WeakEntity<T>>,
-    _main_observers: Option<[Subscription; 4]>,
     _capture: Option<Task<()>>,
     _displays: Option<Subscription>,
     _quit: Option<Subscription>,
     tray: tray::Tray<T::TrayAction>,
-    pending_hide: Option<Task<()>>,
 }
 
 impl<T: DesktopView> Global for Desktop<T> {}
@@ -281,10 +341,8 @@ impl<T: DesktopView> Desktop<T> {
             placement,
             screens: Screen::all(cx),
             view: None,
-            main: MainWindow::Closed(None),
-            reopening: None,
+            main: MainWindowState::Uninitialized,
             browsers: HashMap::new(),
-            _main_observers: None,
             _capture: None,
             _displays: Some(cx.observe_displays(|_, cx| {
                 cx.global_mut::<Self>().screens = Screen::all(cx);
@@ -296,7 +354,6 @@ impl<T: DesktopView> Desktop<T> {
                 Self::save(cx);
                 async {}
             })),
-            pending_hide: None,
             tray: tray::start(
                 cx,
                 Self::on_tray_command,
@@ -305,7 +362,7 @@ impl<T: DesktopView> Desktop<T> {
                     if !desktop.tray.current_session(session) {
                         return;
                     }
-                    if desktop.pending_hide.is_some() {
+                    if desktop.main.has_pending_hide() {
                         Self::finish_hide(cx);
                     } else if !desktop.tray.is_online() {
                         Self::recover_main(cx);
@@ -319,6 +376,46 @@ impl<T: DesktopView> Desktop<T> {
         #[cfg(unix)]
         listen_for_terminal_exit(cx);
         Self::attach(cx, background, build)
+    }
+
+    fn set_main_state(next: MainWindowState, cx: &mut App) -> MainWindowState {
+        #[cfg(target_os = "linux")]
+        if cx.compositor_name() == "Wayland" {
+            let attached = match &next {
+                MainWindowState::Shown { handle, .. } => Some(*handle),
+                MainWindowState::Uninitialized
+                | MainWindowState::Hidden { .. }
+                | MainWindowState::Reopening { .. } => None,
+            };
+            wayland::sync_main(attached, Self::show, cx);
+        }
+        std::mem::replace(&mut cx.global_mut::<Self>().main, next)
+    }
+
+    fn promote_retained_to_shown(target: AnyWindowHandle, cx: &mut App) -> bool {
+        let matches_hidden = matches!(
+            cx.global::<Self>().main,
+            MainWindowState::Hidden { backing: HiddenBacking::Retained { handle, .. }, .. }
+                if handle == target
+        );
+        if !matches_hidden {
+            return false;
+        }
+        let previous = Self::set_main_state(MainWindowState::Uninitialized, cx);
+        if let MainWindowState::Hidden {
+            backing: HiddenBacking::Retained { handle, _observers },
+            ..
+        } = previous
+        {
+            Self::set_main_state(
+                MainWindowState::Shown { handle, _observers, pending_hide: None },
+                cx,
+            );
+            true
+        } else {
+            Self::set_main_state(previous, cx);
+            false
+        }
     }
 
     fn attach(
@@ -352,10 +449,6 @@ impl<T: DesktopView> Desktop<T> {
             if !background {
                 native_window::present_after_draw(window, cx);
             }
-            #[cfg(target_os = "linux")]
-            if cx.compositor_name() == "Wayland" {
-                wayland::attach_main(window, Self::show, cx);
-            }
             let view = build(window, cx);
             let observers = view.update(cx, |view, cx| {
                 view.attach_window(window, cx);
@@ -367,17 +460,22 @@ impl<T: DesktopView> Desktop<T> {
                     cx.observe_window_activation(window, |_, window, cx| {
                         if cfg!(target_os = "macos") && window.is_window_active() {
                             let handle = window.window_handle();
-                            let main = cx.global::<Self>().main;
-                            if main.handle() == Some(handle) && main.shown().is_none() {
+                            if matches!(
+                                cx.global::<Self>().main,
+                                MainWindowState::Hidden {
+                                    backing: HiddenBacking::Retained { handle: retained, .. },
+                                    ..
+                                } if retained == handle
+                            ) {
                                 Self::leaving_tray(cx);
-                                cx.global_mut::<Self>().main = MainWindow::Shown(handle);
+                                Self::promote_retained_to_shown(handle, cx);
                             }
                         }
                         Self::refresh_tray(cx);
                     }),
                     window.observe_window_visibility(|visibility, window, cx| {
                         if visibility.is_visible() {
-                            cx.global_mut::<Self>().pending_hide = None;
+                            cx.global_mut::<Self>().main.clear_pending_hide();
                         } else if Self::minimize_to_tray(window, cx)
                             && native_window::is_minimized(window, cx)
                         {
@@ -387,10 +485,24 @@ impl<T: DesktopView> Desktop<T> {
                     }),
                 ]
             });
-            let desktop = cx.global_mut::<Self>();
-            desktop.main = MainWindow::Shown(window.window_handle());
-            desktop.view = Some(view.clone());
-            desktop._main_observers = Some(observers);
+            cx.global_mut::<Self>().view = Some(view.clone());
+            let previous = Self::set_main_state(
+                MainWindowState::Shown {
+                    handle: window.window_handle(),
+                    _observers: observers,
+                    pending_hide: None,
+                },
+                cx,
+            );
+            if let MainWindowState::Reopening { queued, .. } = previous {
+                window.defer(cx, move |window, cx| {
+                    for request in queued {
+                        request(window, cx);
+                    }
+                    cx.activate(true);
+                    Self::refresh_tray(cx);
+                });
+            }
             window.on_window_should_close(cx, Self::should_close);
             #[cfg(target_os = "linux")]
             if let Some(origin) = position {
@@ -534,44 +646,91 @@ impl<T: DesktopView> Desktop<T> {
             return;
         }
         let desktop = cx.global_mut::<Self>();
-        desktop.pending_hide = None;
-        if let Some(requests) = &mut desktop.reopening {
-            requests.push(Box::new(open));
-            return;
-        }
-        if desktop.main.handle().is_none() {
-            let Some(view) = desktop.view.clone() else {
+        desktop.main.clear_pending_hide();
+        match &mut desktop.main {
+            MainWindowState::Reopening { queued, .. } => {
+                queued.push(Box::new(open));
                 return;
-            };
-            let screens = Screen::all(cx);
-            let desktop = cx.global_mut::<Self>();
-            desktop.screens = screens;
-            desktop.reopening = Some(vec![Box::new(open)]);
-            let opening = Self::attach(cx, false, move |_, _| view);
-            cx.spawn(async move |cx| {
-                let result = opening.await;
-                cx.update(|cx| {
-                    let requests = cx.global_mut::<Self>().reopening.take();
-                    match result {
-                        Ok(()) => {
-                            for request in requests.into_iter().flatten() {
-                                Self::restore_window(cx, request);
+            }
+            MainWindowState::Hidden { backing: HiddenBacking::Detached, intent } => {
+                let intent = *intent;
+                let Some(view) = desktop.view.clone() else {
+                    return;
+                };
+                let screens = Screen::all(cx);
+                cx.global_mut::<Self>().screens = screens;
+                Self::set_main_state(
+                    MainWindowState::Reopening { intent, queued: vec![Box::new(open)] },
+                    cx,
+                );
+                let opening = Self::attach(cx, false, move |_, _| view);
+                cx.spawn(async move |cx| {
+                    if let Err(error) = opening.await {
+                        cx.update(|cx| {
+                            if let MainWindowState::Reopening { intent, .. } =
+                                &cx.global::<Self>().main
+                            {
+                                let intent = *intent;
+                                Self::set_main_state(
+                                    MainWindowState::Hidden {
+                                        backing: HiddenBacking::Detached,
+                                        intent,
+                                    },
+                                    cx,
+                                );
                             }
-                        }
-                        Err(error) => eprintln!("无法显示主窗口：{error:#}"),
+                            eprintln!("无法显示主窗口：{error:#}");
+                        });
                     }
-                });
-            })
-            .detach();
-        } else {
-            Self::restore_window(cx, open);
+                })
+                .detach();
+                return;
+            }
+            MainWindowState::Uninitialized => {
+                let Some(view) = desktop.view.clone() else {
+                    return;
+                };
+                let screens = Screen::all(cx);
+                cx.global_mut::<Self>().screens = screens;
+                Self::set_main_state(
+                    MainWindowState::Reopening {
+                        intent: HideIntent::QuitWhenIdle,
+                        queued: vec![Box::new(open)],
+                    },
+                    cx,
+                );
+                let opening = Self::attach(cx, false, move |_, _| view);
+                cx.spawn(async move |cx| {
+                    if let Err(error) = opening.await {
+                        cx.update(|cx| {
+                            if matches!(cx.global::<Self>().main, MainWindowState::Reopening { .. })
+                            {
+                                Self::set_main_state(MainWindowState::Uninitialized, cx);
+                            }
+                            eprintln!("无法显示主窗口：{error:#}");
+                        });
+                    }
+                })
+                .detach();
+                return;
+            }
+            MainWindowState::Shown { .. }
+            | MainWindowState::Hidden { backing: HiddenBacking::Retained { .. }, .. } => {}
         }
+        Self::restore_window(cx, open);
     }
 
     fn restore_window(cx: &mut App, open: impl FnOnce(&mut Window, &mut App)) {
-        let main = cx.global::<Self>().main;
-        let was_hidden = main.shown().is_none();
-        if let Some(handle) = main.handle()
+        let (handle, was_hidden) = match &cx.global::<Self>().main {
+            MainWindowState::Shown { handle, .. } => (Some(*handle), false),
+            MainWindowState::Hidden { backing: HiddenBacking::Retained { handle, .. }, .. } => {
+                (Some(*handle), true)
+            }
+            MainWindowState::Uninitialized
+            | MainWindowState::Hidden { backing: HiddenBacking::Detached, .. }
+            | MainWindowState::Reopening { .. } => (None, false),
+        };
+        if let Some(handle) = handle
             && handle
                 .update(cx, |_, window, cx| {
                     Self::leaving_tray(cx);
@@ -580,7 +739,7 @@ impl<T: DesktopView> Desktop<T> {
                         return;
                     }
                     if was_hidden {
-                        cx.global_mut::<Self>().main = MainWindow::Shown(handle);
+                        Self::promote_retained_to_shown(handle, cx);
                     }
                     open(window, cx);
                 })
@@ -614,7 +773,7 @@ impl<T: DesktopView> Desktop<T> {
     }
 
     fn needs_tray(&self) -> bool {
-        self.main.needs_tray(self.prefs.tray, self.pending_hide.is_some())
+        self.main.needs_tray(self.prefs.tray)
     }
 
     pub fn refresh_tray(cx: &mut App) {
@@ -711,7 +870,7 @@ impl<T: DesktopView> Desktop<T> {
 
     fn request_hide(window: &mut Window, cx: &mut App) {
         let desktop = cx.global::<Self>();
-        if desktop.pending_hide.is_some() {
+        if desktop.main.has_pending_hide() {
             return;
         }
         if desktop.tray.is_online() {
@@ -719,16 +878,19 @@ impl<T: DesktopView> Desktop<T> {
             return;
         }
         let timeout = cx.background_executor().timer(TRAY_START_TIMEOUT);
-        cx.global_mut::<Self>().pending_hide = Some(cx.spawn(async move |cx| {
+        let task = cx.spawn(async move |cx| {
             timeout.await;
             cx.update(Self::finish_hide);
-        }));
+        });
+        if let MainWindowState::Shown { pending_hide, .. } = &mut cx.global_mut::<Self>().main {
+            *pending_hide = Some(task);
+        }
         Self::refresh_tray(cx);
     }
 
     fn finish_hide(cx: &mut App) {
         let desktop = cx.global_mut::<Self>();
-        if desktop.pending_hide.take().is_none() {
+        if !desktop.main.clear_pending_hide() {
             return;
         }
         if let Some(handle) = desktop.main.shown() {
@@ -787,23 +949,35 @@ impl<T: DesktopView> Desktop<T> {
     fn hide_main(window: &mut Window, behavior: CloseBehavior, cx: &mut App) {
         Self::remember(window, cx);
         Self::save(cx);
-        let handle = if cfg!(target_os = "linux") && cx.compositor_name() == "Wayland" {
-            cx.global_mut::<Self>()._main_observers = None;
-            #[cfg(target_os = "linux")]
-            wayland::detach_main(cx);
+        let intent = HideIntent::from(behavior);
+        let next = if cfg!(target_os = "linux") && cx.compositor_name() == "Wayland" {
             window.remove_window();
-            None
+            MainWindowState::Hidden { backing: HiddenBacking::Detached, intent }
         } else {
             if !native_window::hide(window, cx) {
                 eprintln!("无法隐藏主窗口");
                 return;
             }
-            Some(window.window_handle())
+            let handle = window.window_handle();
+            let previous = Self::set_main_state(MainWindowState::Uninitialized, cx);
+            match previous {
+                MainWindowState::Shown { _observers, .. }
+                | MainWindowState::Hidden {
+                    backing: HiddenBacking::Retained { _observers, .. },
+                    ..
+                } => MainWindowState::Hidden {
+                    backing: HiddenBacking::Retained { handle, _observers },
+                    intent,
+                },
+                MainWindowState::Uninitialized
+                | MainWindowState::Hidden { backing: HiddenBacking::Detached, .. }
+                | MainWindowState::Reopening { .. } => MainWindowState::Hidden {
+                    backing: HiddenBacking::Detached,
+                    intent,
+                },
+            }
         };
-        cx.global_mut::<Self>().main = match behavior {
-            CloseBehavior::KeepRunning => MainWindow::Hidden(handle),
-            CloseBehavior::Quit => MainWindow::Closed(handle),
-        };
+        Self::set_main_state(next, cx);
         Self::update_view(window, cx, |view, window, cx| view.window_hidden(window, cx));
         cx.global_mut::<Self>()._capture = None;
         if cx.global::<Self>().browsers.is_empty() {
@@ -900,16 +1074,28 @@ mod tests {
 
     #[test]
     fn tray_follows_window_lifetime_unless_pinned() {
-        use super::MainWindow;
-        let hidden = MainWindow::Hidden(None);
-        let closed = MainWindow::Closed(None);
+        use super::{HiddenBacking, HideIntent, MainWindowState};
+        let keep_running = MainWindowState::Hidden {
+            backing: HiddenBacking::Detached,
+            intent: HideIntent::KeepRunning,
+        };
+        let quit_when_idle = MainWindowState::Hidden {
+            backing: HiddenBacking::Detached,
+            intent: HideIntent::QuitWhenIdle,
+        };
+        let reopening = MainWindowState::Reopening {
+            intent: HideIntent::KeepRunning,
+            queued: Vec::new(),
+        };
         for pinned in [false, true] {
-            assert_eq!(closed.needs_tray(pinned, false), pinned);
-            assert!(closed.needs_tray(pinned, true));
-            assert!(hidden.needs_tray(pinned, false));
+            assert_eq!(quit_when_idle.needs_tray(pinned), pinned);
+            assert!(keep_running.needs_tray(pinned));
+            assert!(reopening.needs_tray(pinned));
+            assert_eq!(MainWindowState::Uninitialized.needs_tray(pinned), pinned);
         }
-        assert!(!closed.keeps_running());
-        assert!(hidden.keeps_running());
+        assert!(!quit_when_idle.keeps_running());
+        assert!(keep_running.keeps_running());
+        assert!(reopening.keeps_running());
     }
 
     #[test]

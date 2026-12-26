@@ -15,26 +15,24 @@ enum Focus {
 
 #[derive(Clone, Copy)]
 pub(super) struct Reader {
-    pub(super) open: Signal<bool>,
-    pub(super) restore_full: Stored<bool>,
+    surface: Signal<PlayerSurface>,
     focus: Signal<Focus>,
-    input: ElementRef,
+    pub(super) input: ElementRef,
     list: ElementRef,
     query: Signal<String>,
     following: Signal<bool>,
     results: Signal<Option<Arc<[usize]>>>,
     pending: Signal<bool>,
     pub(super) load: Task,
-    document: Signal<Option<Arc<Transcript>>>,
+    pub(super) document: Signal<Option<Arc<Transcript>>>,
     search: Task,
     scroll: Task,
 }
 
 impl Reader {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(surface: Signal<PlayerSurface>) -> Self {
         Self {
-            open: signal(false),
-            restore_full: stored(false),
+            surface,
             focus: signal(Focus::Close),
             input: element_ref(),
             list: element_ref(),
@@ -49,7 +47,14 @@ impl Reader {
         }
     }
 
-    fn reset(self) {
+    fn is_open_untracked(self) -> bool {
+        matches!(
+            self.surface.get_untracked(),
+            PlayerSurface::Transcript { .. }
+        )
+    }
+
+    pub(super) fn reset(self) {
         self.search.cancel();
         self.scroll.cancel();
         self.query.set(String::new());
@@ -82,7 +87,7 @@ impl Reader {
     fn reveal(self, row: usize) {
         self.scroll.start(async move {
             next_frame().await;
-            if self.open.get_untracked() {
+            if self.is_open_untracked() {
                 self.list
                     .scroll_to_index(row as u32, Percentage(0.37), px(0.), false);
             }
@@ -105,7 +110,7 @@ impl Player {
             let reader = self.reader;
             spawn(async move {
                 next_frame().await;
-                if reader.open.get_untracked() {
+                if reader.is_open_untracked() {
                     reader.focus(Focus::Search);
                 }
             });
@@ -119,18 +124,16 @@ impl Player {
             return;
         }
         let reader = self.reader;
-        reader.document.set(Some(doc.clone()));
-        if !reader.open.get_untracked() {
-            self.drawer.set(None);
-            let exit = self.full.get_untracked() && !self.shell.policy_untracked().is_tablet();
-            reader.restore_full.replace(exit);
+        if !reader.is_open_untracked() {
+            let exit = self.is_fullscreen_untracked() && !self.shell.policy_untracked().is_tablet();
             if exit {
                 self.set_full(false);
             }
+            self.set_surface(PlayerSurface::Transcript { restore_full: exit });
         }
+        reader.document.set(Some(doc.clone()));
         reader.reset();
         self.tool.set(None);
-        reader.open.set(true);
         reader.focus(Focus::Row(
             doc.nearest(self.position(), self.captions.delay.get_untracked()),
         ));
@@ -139,20 +142,17 @@ impl Player {
     pub(in crate::features) fn close_reader(self) {
         self.reader.load.cancel();
         self.reader.document.set(None);
-        if !self.reader.open.get_untracked() {
+        let PlayerSurface::Transcript { restore_full } = self.surface.get_untracked() else {
             return;
-        }
-        self.reader.open.set(false);
-        self.reader.input.blur();
-        self.reader.reset();
-        dismiss_keyboard();
-        if self.reader.restore_full.replace(false) {
+        };
+        self.set_surface(PlayerSurface::None);
+        if restore_full {
             self.set_full(true);
         }
     }
 
     pub(in crate::features) fn reading(self) -> bool {
-        self.reader.open.get()
+        matches!(self.surface.get(), PlayerSurface::Transcript { .. })
     }
 
     fn count_lines(self) -> usize {
@@ -231,7 +231,7 @@ impl Player {
         let Some(ms) = doc.start(index, self.captions.delay.get_untracked()) else {
             return;
         };
-        let duration = self.status.with_untracked(|s| s.duration_ms);
+        let duration = self.duration_ms_untracked();
         if duration != 0 && ms >= duration {
             self.message("此条字幕超出可播放范围");
             return;
@@ -245,7 +245,7 @@ impl Player {
 
     pub(super) fn reader_key(self, key: &str) -> bool {
         let reader = self.reader;
-        if !reader.open.get_untracked() {
+        if !reader.is_open_untracked() {
             return false;
         }
         let at = reader.focus.get_untracked();
@@ -303,7 +303,7 @@ impl Player {
         let active = computed(move || {
             let doc = self.transcript()?;
             doc.active(
-                self.status.with(|s| s.position_ms),
+                self.session.with(SessionState::position_ms),
                 self.captions.delay.get(),
             )
         });

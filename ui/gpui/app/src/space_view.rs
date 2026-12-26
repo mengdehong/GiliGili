@@ -29,7 +29,7 @@ use gpui_kit::{
     base::input::{InputEvent, InputState},
 };
 
-use ui_core::snapshot::{Load, LoadMode, Read};
+use ui_core::snapshot::{LoadMode, Read};
 use ui_core::accounts::AccountChanges;
 use ui_core::{playback::ListPlayback, preferences::Settings, services::CurrentSettings};
 use ui_kit::ui::{Palette, grid::CardGrid, page::PAGE_INSET as INSET};
@@ -274,6 +274,152 @@ impl ReactionRail {
     }
 }
 
+enum ProfileRefresh {
+    Idle,
+    Notice(RequestError),
+    Refreshing {
+        _task: Task<()>,
+        notice: Option<RequestError>,
+    },
+}
+
+enum ProfileState {
+    Idle,
+    Loading {
+        _task: Task<()>,
+    },
+    Failed {
+        error: RequestError,
+        retrying: Option<Task<()>>,
+    },
+    Ready {
+        profile: Box<Profile>,
+        refresh: ProfileRefresh,
+    },
+}
+
+impl ProfileState {
+    fn ready(&self) -> Option<&Profile> {
+        match self {
+            Self::Ready { profile, .. } => Some(profile),
+            Self::Idle | Self::Loading { .. } | Self::Failed { .. } => None,
+        }
+    }
+
+    fn ready_mut(&mut self) -> Option<&mut Profile> {
+        match self {
+            Self::Ready { profile, .. } => Some(profile),
+            Self::Idle | Self::Loading { .. } | Self::Failed { .. } => None,
+        }
+    }
+
+    fn is_refreshing(&self) -> bool {
+        match self {
+            Self::Loading { .. }
+            | Self::Failed { retrying: Some(_), .. }
+            | Self::Ready { refresh: ProfileRefresh::Refreshing { .. }, .. } => true,
+            Self::Idle
+            | Self::Failed { retrying: None, .. }
+            | Self::Ready {
+                refresh: ProfileRefresh::Idle | ProfileRefresh::Notice(_),
+                ..
+            } => false,
+        }
+    }
+
+    fn notice(&self) -> Option<&RequestError> {
+        match self {
+            Self::Ready {
+                refresh:
+                    ProfileRefresh::Notice(error)
+                    | ProfileRefresh::Refreshing { notice: Some(error), .. },
+                ..
+            } => Some(error),
+            Self::Idle
+            | Self::Loading { .. }
+            | Self::Failed { .. }
+            | Self::Ready {
+                refresh: ProfileRefresh::Idle | ProfileRefresh::Refreshing { notice: None, .. },
+                ..
+            } => None,
+        }
+    }
+
+    fn clear_notice(&mut self) {
+        if let Self::Ready { refresh, .. } = self {
+            match refresh {
+                ProfileRefresh::Notice(_) => *refresh = ProfileRefresh::Idle,
+                ProfileRefresh::Refreshing { notice, .. } => *notice = None,
+                ProfileRefresh::Idle => {}
+            }
+        }
+    }
+
+    fn start_request(&mut self, task: Task<()>) {
+        *self = match std::mem::replace(self, Self::Idle) {
+            Self::Idle | Self::Loading { .. } => Self::Loading { _task: task },
+            Self::Failed { error, .. } => Self::Failed { error, retrying: Some(task) },
+            Self::Ready { profile, .. } => Self::Ready {
+                profile,
+                refresh: ProfileRefresh::Refreshing { _task: task, notice: None },
+            },
+        };
+    }
+
+    fn install(&mut self, profile: Profile) {
+        let refresh = match std::mem::replace(self, Self::Idle) {
+            Self::Loading { _task }
+            | Self::Failed { retrying: Some(_task), .. }
+            | Self::Ready { refresh: ProfileRefresh::Refreshing { _task, .. }, .. } => {
+                ProfileRefresh::Refreshing { _task, notice: None }
+            }
+            Self::Idle
+            | Self::Failed { retrying: None, .. }
+            | Self::Ready {
+                refresh: ProfileRefresh::Idle | ProfileRefresh::Notice(_),
+                ..
+            } => ProfileRefresh::Idle,
+        };
+        *self = Self::Ready { profile: Box::new(profile), refresh };
+    }
+
+    fn fail(&mut self, error: RequestError) {
+        *self = match std::mem::replace(self, Self::Idle) {
+            Self::Idle => Self::Failed { error, retrying: None },
+            Self::Loading { _task } => Self::Failed { error, retrying: Some(_task) },
+            Self::Failed { retrying, .. } => Self::Failed { error, retrying },
+            Self::Ready { profile, refresh } => {
+                let refresh = match refresh {
+                    ProfileRefresh::Refreshing { _task, .. } => {
+                        ProfileRefresh::Refreshing { _task, notice: Some(error) }
+                    }
+                    ProfileRefresh::Idle | ProfileRefresh::Notice(_) => {
+                        ProfileRefresh::Notice(error)
+                    }
+                };
+                Self::Ready { profile, refresh }
+            }
+        };
+    }
+
+    fn finish_request(&mut self) {
+        *self = match std::mem::replace(self, Self::Idle) {
+            Self::Idle | Self::Loading { .. } => Self::Idle,
+            Self::Failed { error, .. } => Self::Failed { error, retrying: None },
+            Self::Ready { profile, refresh } => {
+                let refresh = match refresh {
+                    ProfileRefresh::Refreshing { notice: Some(error), .. } => {
+                        ProfileRefresh::Notice(error)
+                    }
+                    ProfileRefresh::Refreshing { notice: None, .. } => ProfileRefresh::Idle,
+                    other @ (ProfileRefresh::Idle | ProfileRefresh::Notice(_)) => other,
+                };
+                Self::Ready { profile, refresh }
+            }
+        };
+    }
+}
+
 pub struct SpaceView {
     composer_chrome: ResolveComposerChrome,
     link: SpaceLink,
@@ -281,7 +427,7 @@ pub struct SpaceView {
     accounts: Option<(Entity<ui_account::AccountView>, Subscription)>,
     viewer: Option<NonZeroU64>,
     account_revision: u64,
-    profile: Load<Profile>,
+    profile: ProfileState,
     dynamic_count: Option<u64>,
     emotes: Read<HashMap<String, String>>,
     mine_checked: Option<std::time::Instant>,
@@ -295,9 +441,7 @@ pub struct SpaceView {
     scroll: ScrollHandle,
     rails: [ReactionRail; REACTIONS.len()],
     reaction: ContentKind,
-    profile_notice: Option<RequestError>,
     unavailable_tab: bool,
-    profile_request: Option<Task<()>>,
     palette: Palette,
     layout: Layout,
     _input_events: Subscription,
@@ -363,7 +507,7 @@ impl SpaceView {
             accounts: None,
             viewer: None,
             account_revision: AccountChanges::revision(cx, Purpose::Main),
-            profile: Load::Loading,
+            profile: ProfileState::Idle,
             dynamic_count: None,
             emotes: Read::Idle,
             mine_checked: None,
@@ -377,9 +521,7 @@ impl SpaceView {
             scroll: ScrollHandle::new(),
             rails: Default::default(),
             reaction: ContentKind::RecentCoins,
-            profile_notice: None,
             unavailable_tab: false,
-            profile_request: None,
             palette: Palette::LIGHT,
             layout: Layout::new(0., mode, &cx.global::<CurrentSettings>().0),
             _input_events: input_events,
@@ -391,9 +533,7 @@ impl SpaceView {
     }
 
     pub fn subpage(&self, cx: &App) -> Option<SpaceSubpage> {
-        if !matches!(self.profile, Load::Ready(_)) {
-            return None;
-        }
+        self.profile.ready()?;
         Some(match &self.panel {
             Panel::Home => SpaceSubpage::Home,
             Panel::Dynamics { .. } => SpaceSubpage::Content {
@@ -424,7 +564,7 @@ impl SpaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(self.profile, Load::Ready(_)) {
+        if self.profile.ready().is_none() {
             self.pending_subpage = Some(subpage);
         } else if !self.apply_subpage(subpage, window, cx) {
             self.apply_link(window, cx);
@@ -450,14 +590,12 @@ impl SpaceView {
         let revision = AccountChanges::revision(cx, Purpose::Main);
         let account_changed = revision != self.account_revision;
         self.account_revision = revision;
-        if viewer != self.viewer || (client.is_err() && matches!(self.profile, Load::Ready(_))) {
+        if viewer != self.viewer || (client.is_err() && self.profile.ready().is_some()) {
             self.viewer = viewer;
             self.panel = Panel::Home;
             self.relations = None;
             self.account = None;
-            self.profile_request = None;
-            self.profile = Load::Loading;
-            self.profile_notice = None;
+            self.profile = ProfileState::Idle;
             self.scroll.set_offset(Default::default());
         } else if account_changed {
             self.load_content(cx);
@@ -465,7 +603,7 @@ impl SpaceView {
         if let Some(relations) = &self.relations {
             relations.view.update(cx, |view, cx| view.activate(cx));
         }
-        if self.profile_request.is_none() && !matches!(self.profile, Load::Ready(_)) {
+        if !self.refreshing() && self.profile.ready().is_none() {
             self.fetch_profile(client, window, cx);
         }
     }
@@ -475,14 +613,14 @@ impl SpaceView {
     }
 
     pub fn refreshing(&self) -> bool {
-        self.profile_request.is_some()
+        self.profile.is_refreshing()
     }
 
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.refreshing() {
             return;
         }
-        self.profile_notice = None;
+        self.profile.clear_notice();
         self.reload_profile(window, cx);
         match self.panel {
             Panel::Content(_) => self.load_content(cx),
@@ -593,14 +731,13 @@ impl SpaceView {
             });
             (cached, dynamic_count, requests)
         });
-        self.profile_request = Some(cx.spawn_in(window, async move |view, cx| {
+        let task = cx.spawn_in(window, async move |view, cx| {
             let (cached, dynamic_count, requests) = load.await;
             if cached.is_some() || dynamic_count.is_some() {
                 let _ = view.update_in(cx, |view, window, cx| {
                     if let Some(value) = cached
-                        && !matches!(view.profile, Load::Ready(_))
+                        && view.profile.ready().is_none()
                     {
-                        view.profile_notice = None;
                         view.install_profile(value, window, cx);
                     }
                     if dynamic_count.is_some() {
@@ -618,7 +755,7 @@ impl SpaceView {
                 });
                 let _ = view.update_in(cx, |view, window, cx| {
                     let mut response = response;
-                    if let (Load::Ready(current), Ok(next)) = (&mut view.profile, &mut response) {
+                    if let (Some(current), Ok(next)) = (view.profile.ready_mut(), &mut response) {
                         std::mem::swap(&mut next.previews, &mut current.previews);
                         next.banner = current.banner.take();
                     }
@@ -644,8 +781,8 @@ impl SpaceView {
                 None
             };
             let _ = view.update(cx, |view, cx| {
-                view.profile_request = None;
-                if let Load::Ready(profile) = &mut view.profile {
+                view.profile.finish_request();
+                if let Some(profile) = view.profile.ready_mut() {
                     if let Some((previews, banner, mut errors)) = expanded {
                         profile.banner = banner;
                         profile.previews = previews;
@@ -658,7 +795,8 @@ impl SpaceView {
                 }
                 cx.notify();
             });
-        }));
+        });
+        self.profile.start_request(task);
         cx.notify();
     }
 
@@ -668,7 +806,7 @@ impl SpaceView {
         if self.refreshing() || revision != AccountChanges::revision(cx, Purpose::Main) {
             return;
         }
-        let Load::Ready(profile) = &self.profile else {
+        let Some(profile) = self.profile.ready() else {
             return;
         };
         let Some((_, page)) = profile.previews.iter().find(|(key, _)| *key == kind) else {
@@ -694,7 +832,7 @@ impl SpaceView {
                 if revision != AccountChanges::revision(cx, Purpose::Main) {
                     return;
                 }
-                let Load::Ready(profile) = &mut view.profile else {
+                let Some(profile) = view.profile.ready_mut() else {
                     return;
                 };
                 let Some((_, current)) = profile.previews.iter_mut().find(|(key, _)| *key == kind)
@@ -727,16 +865,17 @@ impl SpaceView {
         cx: &mut Context<Self>,
     ) {
         let uid = self.link.uid;
-        self.profile_request = Some(cx.spawn_in(window, async move |view, cx| {
+        let task = cx.spawn_in(window, async move |view, cx| {
             let response = cx
                 .background_executor()
                 .spawn_read(Priority::Interactive, async move { client?.profile(uid) })
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
-                view.profile_request = None;
+                view.profile.finish_request();
                 view.finish_profile(response, window, cx);
             });
-        }));
+        });
+        self.profile.start_request(task);
         cx.notify();
     }
 
@@ -747,18 +886,14 @@ impl SpaceView {
         cx: &mut Context<Self>,
     ) {
         match response {
-            Ok(profile) => {
-                self.profile_notice = None;
-                self.install_profile(profile, window, cx);
-            }
-            Err(error) if matches!(self.profile, Load::Ready(_)) => self.profile_notice = Some(error),
-            Err(error) => self.profile = Load::Failed(error),
+            Ok(profile) => self.install_profile(profile, window, cx),
+            Err(error) => self.profile.fail(error),
         }
         cx.notify();
     }
 
     fn install_profile(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
-        let initial = !matches!(self.profile, Load::Ready(_));
+        let initial = self.profile.ready().is_none();
         if self.mode == Mode::User {
             let relations = self.relations.get_or_insert_with(|| {
                 let view = cx.new(|cx| {
@@ -782,7 +917,7 @@ impl SpaceView {
         if let Some((account, _)) = &self.account {
             account.update(cx, |view, cx| view.set_avatar(profile.avatar.clone(), cx));
         }
-        self.profile = Load::Ready(profile);
+        self.profile.install(profile);
         if initial {
             if let Some(subpage) = self.pending_subpage.take() {
                 self.restore_subpage(subpage, window, cx);
@@ -814,7 +949,7 @@ impl SpaceView {
         {
             return;
         }
-        let Load::Ready(profile) = &self.profile else {
+        let Some(profile) = self.profile.ready() else {
             return;
         };
         let default = profile
@@ -833,7 +968,7 @@ impl SpaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Load::Ready(profile) = &self.profile else {
+        let Some(profile) = self.profile.ready() else {
             return false;
         };
         let available = match &subpage {
@@ -899,7 +1034,7 @@ impl SpaceView {
             });
         }
         if kind == ContentKind::Dynamics
-            && let Load::Ready(profile) = &self.profile
+            && let Some(profile) = self.profile.ready()
         {
             let person = app_core::dynamics::Person {
                 id: profile.uid,
@@ -1012,7 +1147,7 @@ impl SpaceView {
         let api = ui_core::services::application(cx);
         let mut source = content.source();
         if content.kind == ContentKind::AllUploads
-            && let Load::Ready(profile) = &self.profile
+            && let Some(profile) = self.profile.ready()
             && let Some(entry) = profile.tabs.iter().find(|entry| entry.kind == SpaceTab::Uploads)
         {
             let mut kinds = entry
@@ -1179,7 +1314,7 @@ impl SpaceView {
         let (account, _) = self.account.get_or_insert_with(|| {
             let view = cx.new(|cx| {
                 let mut view = SpaceAccountView::new(uid, section, window, cx);
-                if let Load::Ready(profile) = &self.profile {
+                if let Some(profile) = self.profile.ready() {
                     view.set_avatar(profile.avatar.clone(), cx);
                 }
                 view.set_palette(self.palette, cx);
@@ -1423,5 +1558,63 @@ mod tests {
             snapshots::mine_profile(other).write(&store, &profile);
             assert!(matches!(mine_profile_plan(&store, other, LoadMode::Open), (None, true)));
         }
+    }
+
+    #[test]
+    fn profile_state_recovers_from_failed_refresh_and_resets_cleanly_on_account_switch() {
+        let uid = NonZeroU64::MIN;
+        let sample = |name: &str| Profile {
+            uid,
+            name: name.into(),
+            avatar: None,
+            banner: None,
+            description: String::new(),
+            level: None,
+            following: None,
+            followers: None,
+            tabs: Vec::new(),
+            default_tab: None,
+            previews: Vec::new(),
+            live: None,
+            reservations: Vec::new(),
+            medals_visible: false,
+        };
+
+        let mut state = ProfileState::Idle;
+        assert!(!state.is_refreshing());
+
+        state.start_request(Task::ready(()));
+        assert!(state.is_refreshing());
+        state.fail(RequestError::Unavailable("offline".into()));
+        assert!(state.is_refreshing());
+        state.finish_request();
+        assert!(!state.is_refreshing());
+        assert!(state.ready().is_none());
+
+        state.start_request(Task::ready(()));
+        assert!(state.is_refreshing());
+        state.install(sample("A"));
+        assert!(state.is_refreshing());
+        state.finish_request();
+        assert!(!state.is_refreshing());
+        assert_eq!(state.ready().map(|p| p.name.as_str()), Some("A"));
+
+        state.start_request(Task::ready(()));
+        state.fail(RequestError::Retryable("timeout".into()));
+        state.finish_request();
+        assert!(!state.is_refreshing());
+        assert!(state.notice().is_some());
+        assert_eq!(state.ready().map(|p| p.name.as_str()), Some("A"));
+
+        state.start_request(Task::ready(()));
+        state = ProfileState::Idle;
+        assert!(!state.is_refreshing());
+        assert!(state.ready().is_none());
+        assert!(state.notice().is_none());
+        state.start_request(Task::ready(()));
+        state.install(sample("B"));
+        state.finish_request();
+        assert!(!state.is_refreshing());
+        assert_eq!(state.ready().map(|p| p.name.as_str()), Some("B"));
     }
 }

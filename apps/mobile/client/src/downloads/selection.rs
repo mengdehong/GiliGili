@@ -370,7 +370,7 @@ impl Downloads {
         part: NonZeroU32,
         preferred: (u32, Option<u32>),
     ) -> Result<Selection, RequestError> {
-        if detail.local().is_some() || !self.0.shared.lock()?.foreground {
+        if detail.local().is_some() || !self.0.shared.lock()?.lifecycle.is_foreground() {
             return Err(failure("请在前台打开在线内容。"));
         }
         let video = &detail.video;
@@ -438,7 +438,7 @@ impl Downloads {
             .app
             .verify_reader(Purpose::Playback, batch.identity)?;
         let mut queue = self.0.shared.lock()?;
-        if !queue.foreground {
+        if !queue.lifecycle.is_foreground() {
             return Err(failure("应用已离开前台，未添加下载。"));
         }
         batch

@@ -147,7 +147,7 @@ impl<'mpv> Renderer<'mpv> {
     }
 
     pub fn enhancement(&self) -> media_core::playback::Enhancement {
-        let status = self.super_resolution.status;
+        let status = self.super_resolution.status();
         #[cfg(target_os = "macos")]
         if self.super_resolution.native_mode() == Some(macos::Mode::Apple)
             && let Output::Gpu(renderer) = &self.output
@@ -204,9 +204,7 @@ impl<'mpv> Renderer<'mpv> {
                 }
                 let sr = &mut self.super_resolution;
                 let rotated = rotation.rem_euclid(360) != 0;
-                let backend = if (mirrored && cfg!(target_os = "windows"))
-                    || (!cfg!(target_os = "macos") && rotated)
-                {
+                let backend = if !cfg!(target_os = "macos") && rotated {
                     FrameBackend::Pixels
                 } else {
                     renderer.backend()
@@ -237,27 +235,28 @@ impl<'mpv> Renderer<'mpv> {
                             renderer.frame(size, rotation, mirrored, sr.native_mode(), hdr_off)?;
                         if let Some(Frame::Shared(SharedFrame::CoreVideo(buffer))) = &frame {
                             buffer.set_sdr_to_hdr(
-                                sr.presentation.range == video_frame::VideoRange::Expand,
+                                sr.presentation().range == video_frame::VideoRange::Expand,
                             );
                         }
                         Ok(frame)
                     }
                     #[cfg(target_os = "linux")]
                     {
+                        let presentation = sr.presentation();
                         renderer.frame(
                             size,
                             rotation,
                             mirrored,
-                            sr.presentation,
-                            sr.status.pipeline.is_none() && !rotated && !sr.presentation.sharpen,
-                            sr.pq && backend == FrameBackend::DmaBuf,
+                            presentation,
+                            !sr.has_active_pipeline() && !rotated && !presentation.sharpen,
+                            sr.pq() && backend == FrameBackend::DmaBuf,
                         )
                     }
                     #[cfg(target_os = "windows")]
-                    renderer.frame(size, rotation, mirrored, sr.presentation)
+                    renderer.frame(size, rotation, mirrored, sr.presentation())
                 };
                 let result = render(sr, changed);
-                if sr.status.pipeline.is_some() && (result.is_err() || sr.failed()) {
+                if sr.has_active_pipeline() && (result.is_err() || sr.failed()) {
                     sr.fallback(self.mpv, orient(size, rotation), limit)?;
                     render(sr, true)
                 } else {
@@ -271,7 +270,7 @@ impl<'mpv> Renderer<'mpv> {
         if !mirrored {
             return Ok(frame);
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         if matches!(&frame, Some(Frame::Shared(_))) {
             return Ok(frame);
         }

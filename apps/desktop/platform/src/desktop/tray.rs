@@ -1,11 +1,4 @@
-use std::{
-    io,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::{cell::Cell, io, rc::Rc, time::Duration};
 
 use async_channel::Sender;
 use futures_util::{FutureExt as _, future::Either};
@@ -66,14 +59,26 @@ enum Event<A> {
     Offline,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SessionId(u64);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TrayStatus {
+    #[default]
+    Idle,
+    Online(SessionId),
+    Offline(SessionId),
+    Failed(SessionId),
+}
+
 struct Menu<A> {
     content: TrayContent<A>,
-    online: Arc<AtomicBool>,
+    session: SessionId,
 }
 
 impl<A> Menu<A> {
     fn same_session(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.online, &other.online)
+        self.session == other.session
     }
 }
 
@@ -83,69 +88,114 @@ enum SessionEnd<A> {
     Closed,
 }
 
+enum SupervisorState<A> {
+    Idle,
+    Starting(Menu<A>),
+    Online {
+        menu: Menu<A>,
+        tray: NativeTray<A>,
+    },
+    RetryWait {
+        menu: Menu<A>,
+        retry: bool,
+    },
+}
+
 pub(super) struct Tray<A> {
     updates: Sender<Option<Menu<A>>>,
-    online: Option<Arc<AtomicBool>>,
+    next_session: u64,
+    session: Option<SessionId>,
+    status: Rc<Cell<TrayStatus>>,
     _task: Task<()>,
 }
 
 impl<A> Tray<A> {
     pub(super) fn update(&mut self, content: Option<TrayContent<A>>) {
         let menu = if let Some(content) = content {
-            let online = self.online.get_or_insert_with(Arc::default).clone();
-            Some(Menu { content, online })
+            let session = *self.session.get_or_insert_with(|| {
+                let id = SessionId(self.next_session);
+                self.next_session = self.next_session.wrapping_add(1);
+                id
+            });
+            Some(Menu { content, session })
         } else {
-            self.online = None;
+            self.session = None;
             None
         };
         let _ = self.updates.force_send(menu);
     }
 
-    pub(super) fn current_session(&self, session: &Arc<AtomicBool>) -> bool {
-        self.online.as_ref().is_some_and(|online| Arc::ptr_eq(online, session))
+    pub(super) fn current_session(&self, session: SessionId) -> bool {
+        self.session == Some(session)
     }
 
     pub(super) fn is_requested(&self) -> bool {
-        self.online.is_some()
+        self.session.is_some()
     }
 
     pub(super) fn is_online(&self) -> bool {
-        self.online
-            .as_ref()
-            .is_some_and(|online| online.load(Ordering::Acquire))
+        self.session
+            .is_some_and(|session| self.status.get() == TrayStatus::Online(session))
     }
 }
 
 pub(super) fn start<A: Clone + Eq + Send + 'static>(
     cx: &App,
     dispatch: impl Fn(TrayCommand<A>, &mut App) + 'static,
-    on_status: impl Fn(&Arc<AtomicBool>, &mut App) + 'static,
+    on_status: impl Fn(SessionId, &mut App) + 'static,
     #[cfg(windows)] menu_is_dark: impl Fn(&App) -> bool + 'static,
 ) -> Tray<A> {
     let (updates, changes) = async_channel::bounded::<Option<Menu<A>>>(1);
+    let status = Rc::new(Cell::new(TrayStatus::Idle));
+    let status_tx = Rc::clone(&status);
     let task = cx.spawn(async move |cx| {
         #[cfg(windows)]
         let mut hidden_tray: Option<NativeTray<A>> = None;
-        let mut next = changes.recv().await;
-        while let Ok(desired) = next {
-            let Some(mut menu) = desired else {
-                next = changes.recv().await;
-                continue;
-            };
-            let native = async {
-                #[cfg(windows)]
-                if let Some(mut tray) = hidden_tray.take()
-                    && tray.resume(&menu.content).await
-                {
-                    menu.online.store(true, Ordering::Release);
-                    return Ok(tray);
+        let mut state = SupervisorState::Idle;
+        loop {
+            state = match state {
+                SupervisorState::Idle => match changes.recv().await {
+                    Ok(Some(menu)) => SupervisorState::Starting(menu),
+                    Ok(None) => SupervisorState::Idle,
+                    Err(_) => return,
+                },
+                SupervisorState::Starting(menu) => {
+                    let native = async {
+                        #[cfg(windows)]
+                        if let Some(mut tray) = hidden_tray.take()
+                            && tray.resume(&menu.content).await
+                        {
+                            return Ok(tray);
+                        }
+                        NativeTray::create(&menu.content).await
+                    }
+                    .await;
+                    match native {
+                        Ok(tray) => {
+                            let session = menu.session;
+                            status_tx.set(TrayStatus::Online(session));
+                            cx.update(|cx| on_status(session, cx));
+                            SupervisorState::Online { menu, tray }
+                        }
+                        #[cfg(target_os = "linux")]
+                        Err(linux::CreateError::Native(
+                            ksni::Error::Watcher(_) | ksni::Error::WontShow,
+                        )) => {
+                            let session = menu.session;
+                            status_tx.set(TrayStatus::Failed(session));
+                            cx.update(|cx| on_status(session, cx));
+                            SupervisorState::RetryWait { menu, retry: true }
+                        }
+                        Err(error) => {
+                            eprintln!("无法显示托盘图标：{error}");
+                            let session = menu.session;
+                            status_tx.set(TrayStatus::Failed(session));
+                            cx.update(|cx| on_status(session, cx));
+                            SupervisorState::RetryWait { menu, retry: cfg!(windows) }
+                        }
+                    }
                 }
-                NativeTray::create(&menu.content, &menu.online).await
-            }
-            .await;
-            let retry = match native {
-                Ok(mut tray) => {
-                    cx.update(|cx| on_status(&menu.online, cx));
+                SupervisorState::Online { mut menu, mut tray } => {
                     let end = loop {
                         futures_util::select_biased! {
                             next = changes.recv().fuse() => match next {
@@ -170,7 +220,8 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
                             },
                         }
                     };
-                    menu.online.store(false, Ordering::Release);
+                    let session = menu.session;
+                    status_tx.set(TrayStatus::Offline(session));
                     match end {
                         SessionEnd::Changed(change) => {
                             #[cfg(windows)]
@@ -179,46 +230,54 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
                             }
                             #[cfg(not(windows))]
                             tray.shutdown().await;
-                            next = Ok(changes.try_recv().unwrap_or(change));
-                            continue;
+                            match changes.try_recv().unwrap_or(change) {
+                                Some(next) => SupervisorState::Starting(next),
+                                None => {
+                                    status_tx.set(TrayStatus::Idle);
+                                    SupervisorState::Idle
+                                }
+                            }
                         }
                         SessionEnd::Unavailable => {
-                            cx.update(|cx| on_status(&menu.online, cx));
+                            cx.update(|cx| on_status(session, cx));
                             tray.shutdown().await;
-                            cfg!(target_os = "linux")
+                            SupervisorState::RetryWait { menu, retry: cfg!(target_os = "linux") }
                         }
                         SessionEnd::Closed => return,
                     }
                 }
-                #[cfg(target_os = "linux")]
-                Err(linux::CreateError::Native(ksni::Error::Watcher(_) | ksni::Error::WontShow)) => {
-                    cx.update(|cx| on_status(&menu.online, cx));
-                    true
-                },
-                Err(error) => {
-                    eprintln!("无法显示托盘图标：{error}");
-                    cx.update(|cx| on_status(&menu.online, cx));
-                    cfg!(windows)
-                }
-            };
-            let mut delay = if retry {
-                Either::Left(cx.background_executor().timer(TRAY_RETRY_INTERVAL))
-            } else {
-                Either::Right(std::future::pending())
-            }
-            .fuse();
-            next = loop {
-                futures_util::select_biased! {
-                    update = changes.recv().fuse() => match update {
-                        Ok(Some(next)) if menu.same_session(&next) => menu = next,
-                        change => break change,
-                    },
-                    () = delay => break Ok(Some(menu)),
+                SupervisorState::RetryWait { mut menu, retry } => {
+                    let mut delay = if retry {
+                        Either::Left(cx.background_executor().timer(TRAY_RETRY_INTERVAL))
+                    } else {
+                        Either::Right(std::future::pending())
+                    }
+                    .fuse();
+                    loop {
+                        futures_util::select_biased! {
+                            update = changes.recv().fuse() => match update {
+                                Ok(Some(next)) if menu.same_session(&next) => menu = next,
+                                Ok(Some(next)) => break SupervisorState::Starting(next),
+                                Ok(None) => {
+                                    status_tx.set(TrayStatus::Idle);
+                                    break SupervisorState::Idle;
+                                }
+                                Err(_) => return,
+                            },
+                            () = delay => break SupervisorState::Starting(menu),
+                        }
+                    }
                 }
             };
         }
     });
-    Tray { updates, online: None, _task: task }
+    Tray {
+        updates,
+        next_session: 1,
+        session: None,
+        status,
+        _task: task,
+    }
 }
 
 fn icon_rgba(size: u32) -> io::Result<Vec<u8>> {
@@ -246,10 +305,7 @@ fn icon_rgba(size: u32) -> io::Result<Vec<u8>> {
 mod linux {
     use std::{
         fmt, io,
-        sync::{
-            Arc, Mutex, PoisonError,
-            atomic::{AtomicBool, Ordering},
-        },
+        sync::{Arc, Mutex, PoisonError},
     };
 
     use async_channel::{Receiver, RecvError, Sender};
@@ -260,6 +316,13 @@ mod linux {
 
     use super::{Event, TrayCommand, TrayContent, TrayItem, icon_rgba};
     use crate::{APP_ID, APP_NAME};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum WatcherState {
+        Starting,
+        Online,
+        Lost,
+    }
 
     pub(super) enum CreateError {
         Icon(io::Error),
@@ -282,32 +345,38 @@ mod linux {
     }
 
     impl<A: Clone + Send + 'static> NativeTray<A> {
-        pub(super) async fn create(
-            content: &TrayContent<A>,
-            online: &Arc<AtomicBool>,
-        ) -> Result<Self, CreateError> {
+        pub(super) async fn create(content: &TrayContent<A>) -> Result<Self, CreateError> {
             let icons = [16, 32]
                 .into_iter()
                 .map(make_icon)
                 .collect::<io::Result<_>>()
                 .map_err(CreateError::Icon)?;
             let (sender, events) = async_channel::unbounded();
-            let lost = Arc::new(Mutex::new(false));
+            let watcher = Arc::new(Mutex::new(WatcherState::Starting));
             let handle = StatusNotifier {
                 icons,
                 sender,
                 content: content.clone(),
                 revision: 0,
-                online: online.clone(),
-                lost: lost.clone(),
+                watcher: watcher.clone(),
             }
             .disable_dbus_name(crate::flatpak_id().is_some())
             .spawn()
             .await
             .map_err(CreateError::Native)?;
-            let watcher_lost = lost.lock().unwrap_or_else(PoisonError::into_inner);
-            if !*watcher_lost {
-                online.store(true, Ordering::Release);
+            let lost = {
+                let mut state = watcher.lock().unwrap_or_else(PoisonError::into_inner);
+                match *state {
+                    WatcherState::Starting | WatcherState::Online => {
+                        *state = WatcherState::Online;
+                        false
+                    }
+                    WatcherState::Lost => true,
+                }
+            };
+            if lost {
+                handle.shutdown().await;
+                return Err(CreateError::Native(ksni::Error::WontShow));
             }
             Ok(Self { handle, events, revision: 0 })
         }
@@ -385,8 +454,7 @@ mod linux {
         sender: Sender<Selection<A>>,
         content: TrayContent<A>,
         revision: u64,
-        online: Arc<AtomicBool>,
-        lost: Arc<Mutex<bool>>,
+        watcher: Arc<Mutex<WatcherState>>,
     }
 
     impl<A: Clone + Send + 'static> ksni::Tray for StatusNotifier<A> {
@@ -418,8 +486,7 @@ mod linux {
         }
 
         fn watcher_offline(&self, _: OfflineReason) -> bool {
-            *self.lost.lock().unwrap_or_else(PoisonError::into_inner) = true;
-            self.online.store(false, Ordering::Release);
+            *self.watcher.lock().unwrap_or_else(PoisonError::into_inner) = WatcherState::Lost;
             let _ = self.sender.try_send(Selection::Offline);
             false
         }
@@ -477,13 +544,7 @@ mod linux {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod muda {
-    use std::{
-        collections::HashMap,
-        sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        },
-    };
+    use std::{collections::HashMap, sync::Arc};
 
     use async_channel::{Receiver, RecvError, Sender};
     use tray_icon::{
@@ -518,7 +579,6 @@ mod muda {
     impl<A: Clone> NativeTray<A> {
         pub(super) async fn create(
             content: &TrayContent<A>,
-            online: &Arc<AtomicBool>,
         ) -> Result<Self, Box<dyn std::error::Error>> {
             let (sender, events) = async_channel::unbounded();
             let builder = TrayIconBuilder::new();
@@ -559,7 +619,6 @@ mod muda {
             let previous_menu_handler = MenuEvent::set_event_handler(Some(Arc::new(move |event| {
                 let _ = sender.try_send(Selection::Menu(event.id));
             })));
-            online.store(true, Ordering::Release);
             Ok(Self { icon, commands, events, previous_menu_handler })
         }
 

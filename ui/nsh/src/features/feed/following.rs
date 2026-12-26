@@ -138,7 +138,10 @@ impl Following {
         let ctx = b.shell.ui_ctx;
         dynamic(move || {
             let authors = self.authors.get()?;
-            if authors.is_empty() || b.locked.get() || !b.route.with(super::social::timeline) {
+            if authors.is_empty()
+                || b.load.with(FeedLoad::needs_sign_in)
+                || !b.route.with(super::social::timeline)
+            {
                 return None;
             }
             let selected = b.route.with(|r| match r {
@@ -249,7 +252,7 @@ impl Following {
         let ctx = b.shell.ui_ctx;
         dynamic(move || {
             let authors = self.authors.get()?;
-            if b.locked.get() {
+            if b.load.with(FeedLoad::needs_sign_in) {
                 return None;
             }
             let selected = b.route.with(|r| match r {

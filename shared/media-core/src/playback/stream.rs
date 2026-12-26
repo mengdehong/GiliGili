@@ -84,10 +84,10 @@ impl RouteRecovery {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Load {
+enum Lifecycle {
     Opening,
-    Loaded,
-    Ready,
+    Loaded { playback_ready: bool },
+    Ready { playback_ready: bool, awaiting_initial_progress: bool },
     Unavailable,
 }
 
@@ -132,62 +132,158 @@ pub struct PositionSample {
     pub duration: f64,
 }
 
-struct PendingSeek {
-    position: f64,
-    revision: u64,
-    started: bool,
+#[derive(Clone, Copy, Default, PartialEq)]
+enum SeekState {
+    #[default]
+    Idle,
+    Queued { position: f64, revision: u64 },
+    Seeking { position: f64, revision: u64 },
+    Restarted { position: f64, revision: u64 },
 }
 
-#[derive(Default)]
-struct ProgressWatch {
-    position: Option<Duration>,
-    since: Option<Instant>,
-    retried_at: Option<Duration>,
+#[derive(Clone, Copy, Default)]
+enum StallWatch {
+    #[default]
+    Idle,
+    Watching { position: Option<Duration>, since: Option<Instant> },
+    Retried { position: Duration, at: Duration, since: Option<Instant> },
+}
+
+impl StallWatch {
+    fn pause_timer(&mut self) {
+        match self {
+            Self::Idle => {}
+            Self::Watching { position: None, .. } => *self = Self::Idle,
+            Self::Watching { position: Some(_), since } => *since = None,
+            Self::Retried { since, .. } => *since = None,
+        }
+    }
+
+    fn observe_position(&mut self, position: Duration) {
+        match *self {
+            Self::Idle => {
+                *self = Self::Watching { position: Some(position), since: None };
+            }
+            Self::Watching { position: previous, .. } => {
+                if previous.is_none_or(|previous| position > previous) {
+                    *self = Self::Watching { position: Some(position), since: None };
+                }
+            }
+            Self::Retried { position: previous, at, since } => {
+                let advanced = position > previous;
+                let next_position = if advanced { position } else { previous };
+                let next_since = if advanced { None } else { since };
+                if position >= at.saturating_add(Duration::from_secs(1)) {
+                    *self = Self::Watching { position: Some(next_position), since: next_since };
+                } else {
+                    *self = Self::Retried { position: next_position, at, since: next_since };
+                }
+            }
+        }
+    }
+
+    fn poll(
+        &mut self,
+        now: Instant,
+        start: Option<Duration>,
+    ) -> Result<Option<Duration>, StreamError> {
+        match *self {
+            Self::Idle => {
+                *self = Self::Watching { position: None, since: Some(now) };
+                Ok(None)
+            }
+            Self::Watching { position, since } => {
+                let since = since.unwrap_or(now);
+                let elapsed = now.saturating_duration_since(since);
+                if elapsed < VOD_TIMEOUT {
+                    *self = Self::Watching { position, since: Some(since) };
+                    return Ok(None);
+                }
+                let resume = position.or(start).unwrap_or_default();
+                *self = Self::Retried { position: resume, at: resume, since: Some(now) };
+                Ok(Some(resume))
+            }
+            Self::Retried { position, at, since } => {
+                let since = since.unwrap_or(now);
+                let elapsed = now.saturating_duration_since(since);
+                *self = Self::Retried { position, at, since: Some(since) };
+                if elapsed >= START_TIMEOUT {
+                    Err(StreamError::Timeout)
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        match *self {
+            Self::Idle => None,
+            Self::Watching { since, .. } => since.map(|since| since + VOD_TIMEOUT),
+            Self::Retried { since, .. } => since.map(|since| since + START_TIMEOUT),
+        }
+    }
 }
 
 pub struct StreamState {
-    progress: ProgressWatch,
-    load: Load,
+    stall: StallWatch,
+    lifecycle: Lifecycle,
     frame_required: bool,
     audio_required: bool,
-    playback_ready: bool,
-    seek: Option<PendingSeek>,
-    seek_restarted: bool,
+    seek: SeekState,
     seek_revision: u64,
-    waiting_for_progress: bool,
     clock: Clock,
 }
 
 impl StreamState {
     pub fn new(frame_required: bool, audio_required: bool) -> Self {
         Self {
-            progress: ProgressWatch::default(),
-            load: Load::Opening,
+            stall: StallWatch::Idle,
+            lifecycle: Lifecycle::Opening,
             frame_required,
             audio_required,
-            playback_ready: false,
-            seek: None,
-            seek_restarted: false,
+            seek: SeekState::Idle,
             seek_revision: 0,
-            waiting_for_progress: false,
             clock: Clock::default(),
         }
     }
 
     pub fn loaded(&self) -> bool {
-        matches!(self.load, Load::Loaded | Load::Ready)
+        match self.lifecycle {
+            Lifecycle::Loaded { .. } | Lifecycle::Ready { .. } => true,
+            Lifecycle::Opening | Lifecycle::Unavailable => false,
+        }
     }
 
     pub fn waiting_for_restart(&self) -> bool {
-        !self.ready() && !self.playback_ready
+        match self.lifecycle {
+            Lifecycle::Opening | Lifecycle::Unavailable => true,
+            Lifecycle::Loaded { playback_ready } => !playback_ready,
+            Lifecycle::Ready { .. } => false,
+        }
     }
 
     pub fn waiting_for_playback(&self) -> bool {
-        self.load == Load::Loaded
+        match self.lifecycle {
+            Lifecycle::Loaded { .. } => true,
+            Lifecycle::Opening | Lifecycle::Ready { .. } | Lifecycle::Unavailable => false,
+        }
     }
 
     pub fn ready(&self) -> bool {
-        self.load == Load::Ready
+        match self.lifecycle {
+            Lifecycle::Ready { .. } => true,
+            Lifecycle::Opening | Lifecycle::Loaded { .. } | Lifecycle::Unavailable => false,
+        }
+    }
+
+    fn playback_ready(&self) -> bool {
+        match self.lifecycle {
+            Lifecycle::Opening | Lifecycle::Unavailable => false,
+            Lifecycle::Loaded { playback_ready } | Lifecycle::Ready { playback_ready, .. } => {
+                playback_ready
+            }
+        }
     }
 
     pub fn set_frame_required(&mut self, required: bool) {
@@ -197,46 +293,76 @@ impl StreamState {
     pub fn reopen(&mut self, audio_required: bool) -> Option<Duration> {
         self.audio_required = audio_required;
         if !self.awaiting_seek() {
-            self.progress.since = None;
+            self.stall.pause_timer();
         }
-        self.load = Load::Opening;
-        self.playback_ready = false;
+        self.lifecycle = Lifecycle::Opening;
         self.clock.reset();
-        self.seek_restarted = false;
-        let seek = self.seek.as_mut()?;
-        seek.started = true;
-        Duration::try_from_secs_f64(seek.position).ok()
+        match self.seek {
+            SeekState::Idle => None,
+            SeekState::Queued { position, revision }
+            | SeekState::Seeking { position, revision }
+            | SeekState::Restarted { position, revision } => {
+                self.seek = SeekState::Seeking { position, revision };
+                Duration::try_from_secs_f64(position).ok()
+            }
+        }
     }
 
     pub fn retry(&self) -> Retry {
-        match self.load {
-            Load::Opening | Load::Loaded => Retry::NextCandidate,
-            Load::Unavailable => Retry::NextUrl,
-            Load::Ready => Retry::Stop,
+        match self.lifecycle {
+            Lifecycle::Opening | Lifecycle::Loaded { .. } => Retry::NextCandidate,
+            Lifecycle::Unavailable => Retry::NextUrl,
+            Lifecycle::Ready { .. } => Retry::Stop,
         }
-    }
-
-    pub fn begin_poll(&mut self) {
-        self.seek_restarted = false;
     }
 
     pub fn observe(&mut self, event: StreamEvent) {
         match event {
-            StreamEvent::Loaded => self.load = Load::Loaded,
+            StreamEvent::Loaded => {
+                self.lifecycle = match self.lifecycle {
+                    Lifecycle::Opening | Lifecycle::Unavailable => {
+                        Lifecycle::Loaded { playback_ready: false }
+                    }
+                    Lifecycle::Loaded { playback_ready }
+                    | Lifecycle::Ready { playback_ready, .. } => {
+                        Lifecycle::Loaded { playback_ready }
+                    }
+                };
+            }
             StreamEvent::Seeking => {
-                self.playback_ready = false;
+                match &mut self.lifecycle {
+                    Lifecycle::Opening | Lifecycle::Unavailable => {}
+                    Lifecycle::Loaded { playback_ready }
+                    | Lifecycle::Ready { playback_ready, .. } => *playback_ready = false,
+                }
                 self.clock.reset();
-                if let Some(seek) = &mut self.seek {
-                    seek.started = true;
-                    self.seek_restarted = false;
+                match self.seek {
+                    SeekState::Idle => {}
+                    SeekState::Queued { position, revision }
+                    | SeekState::Seeking { position, revision }
+                    | SeekState::Restarted { position, revision } => {
+                        self.seek = SeekState::Seeking { position, revision };
+                    }
                 }
             }
             StreamEvent::Restarted => {
-                self.playback_ready = true;
-                self.seek_restarted = self.seek.as_ref().is_some_and(|seek| seek.started);
+                match &mut self.lifecycle {
+                    Lifecycle::Opening | Lifecycle::Unavailable => {}
+                    Lifecycle::Loaded { playback_ready }
+                    | Lifecycle::Ready { playback_ready, .. } => *playback_ready = true,
+                }
+                match self.seek {
+                    SeekState::Idle | SeekState::Queued { .. } => {}
+                    SeekState::Seeking { position, revision }
+                    | SeekState::Restarted { position, revision } => {
+                        self.seek = SeekState::Restarted { position, revision };
+                    }
+                }
             }
-            StreamEvent::OpenFailed if self.load == Load::Opening => self.load = Load::Unavailable,
-            StreamEvent::OpenFailed => {}
+            StreamEvent::OpenFailed => match self.lifecycle {
+                Lifecycle::Opening => self.lifecycle = Lifecycle::Unavailable,
+                Lifecycle::Loaded { .. } | Lifecycle::Ready { .. } | Lifecycle::Unavailable => {}
+            },
         }
     }
 
@@ -254,50 +380,63 @@ impl StreamState {
         frame_available: bool,
         audio_available: impl FnOnce() -> bool,
     ) -> Result<bool, StreamError> {
-        if self.waiting_for_playback()
-            && self.playback_ready
-            && (!self.frame_required || frame_available)
-        {
-            if self.audio_required && !audio_available() {
-                return Err(StreamError::MissingAudio);
+        match self.lifecycle {
+            Lifecycle::Loaded { playback_ready: true }
+                if !self.frame_required || frame_available =>
+            {
+                if self.audio_required && !audio_available() {
+                    return Err(StreamError::MissingAudio);
+                }
+                self.lifecycle = Lifecycle::Ready {
+                    playback_ready: true,
+                    awaiting_initial_progress: self.frame_required && self.audio_required,
+                };
+                Ok(true)
             }
-            self.load = Load::Ready;
-            self.waiting_for_progress = self.frame_required && self.audio_required;
-            return Ok(true);
+            Lifecycle::Ready { .. } => Ok(false),
+            Lifecycle::Opening | Lifecycle::Loaded { .. } | Lifecycle::Unavailable => {
+                if elapsed >= START_TIMEOUT {
+                    Err(StreamError::Timeout)
+                } else {
+                    Ok(false)
+                }
+            }
         }
-        if !self.ready() && elapsed >= START_TIMEOUT {
-            return Err(StreamError::Timeout);
-        }
-        Ok(false)
     }
 
     pub fn suspend(&mut self) {
-        self.progress.since = None;
+        self.stall.pause_timer();
     }
 
     pub fn begin_seek(&mut self, position: f64, revision: u64, now: Instant) {
         self.clock.reset();
-        self.waiting_for_progress = false;
-        self.progress = ProgressWatch {
+        match &mut self.lifecycle {
+            Lifecycle::Ready { awaiting_initial_progress, .. } => {
+                *awaiting_initial_progress = false;
+            }
+            Lifecycle::Opening | Lifecycle::Loaded { .. } | Lifecycle::Unavailable => {}
+        }
+        self.stall = StallWatch::Watching {
             position: Duration::try_from_secs_f64(position).ok(),
             since: Some(now),
-            ..ProgressWatch::default()
         };
-        self.seek = Some(PendingSeek { position, revision, started: false });
+        self.seek = SeekState::Queued { position, revision };
     }
 
     pub fn awaiting_seek(&self) -> bool {
-        self.seek.is_some()
+        match self.seek {
+            SeekState::Idle => false,
+            SeekState::Queued { .. } | SeekState::Seeking { .. } | SeekState::Restarted { .. } => {
+                true
+            }
+        }
     }
 
     pub fn seek_deadline(&self) -> Option<Instant> {
-        self.seek.as_ref()?;
-        let timeout = if self.progress.retried_at.is_some() {
-            START_TIMEOUT
-        } else {
-            VOD_TIMEOUT
-        };
-        self.progress.since.map(|since| since + timeout)
+        if !self.awaiting_seek() {
+            return None;
+        }
+        self.stall.deadline()
     }
 
     pub fn stalled_position(
@@ -307,46 +446,30 @@ impl StreamState {
         start: Option<Duration>,
     ) -> Result<Option<Duration>, StreamError> {
         let seeking = self.awaiting_seek();
-        let watch = &mut self.progress;
         if let Some(position) = status.confirmed_position {
-            if watch.position.is_none_or(|previous| position > previous) {
-                watch.position = Some(position);
-                watch.since = None;
-            }
-            if watch
-                .retried_at
-                .is_some_and(|at| position >= at.saturating_add(Duration::from_secs(1)))
-            {
-                watch.retried_at = None;
-            }
+            self.stall.observe_position(position);
         }
         if !seeking && !matches!(status.phase, Phase::Playing | Phase::Buffering) {
-            watch.since = None;
+            self.stall.pause_timer();
             return Ok(None);
         }
-        let elapsed = now.saturating_duration_since(*watch.since.get_or_insert(now));
-        if watch.retried_at.is_some() {
-            return if elapsed >= START_TIMEOUT {
-                Err(StreamError::Timeout)
-            } else {
-                Ok(None)
-            };
-        }
-        if elapsed < VOD_TIMEOUT {
-            return Ok(None);
-        }
-        let position = watch.position.or(start).unwrap_or_default();
-        watch.retried_at = Some(position);
-        watch.since = Some(now);
-        Ok(Some(position))
+        self.stall.poll(now, start)
     }
 
     pub fn waiting_for_progress(&self) -> bool {
-        self.waiting_for_progress
+        match self.lifecycle {
+            Lifecycle::Ready { awaiting_initial_progress, .. } => awaiting_initial_progress,
+            Lifecycle::Opening | Lifecycle::Loaded { .. } | Lifecycle::Unavailable => false,
+        }
     }
 
     pub fn should_report(&self, periodic: bool) -> bool {
-        self.ready() && (self.seek_restarted || periodic)
+        self.ready()
+            && (periodic
+                || match self.seek {
+                    SeekState::Restarted { .. } => true,
+                    SeekState::Idle | SeekState::Queued { .. } | SeekState::Seeking { .. } => false,
+                })
     }
 
     pub fn update_status(&mut self, status: &mut Status, sample: PositionSample, observed_at: Instant) {
@@ -367,32 +490,42 @@ impl StreamState {
         };
         status.position = position.unwrap_or_default();
 
-        let ready = self.playback_ready && sample.seeking == Some(false);
-        if let Some(pending) = &self.seek
-            && pending.started
-            && ready
-            && position.is_some()
-            && (self.seek_restarted || (status.position - pending.position).abs() < SEEK_TOLERANCE)
-        {
-            self.seek_revision = pending.revision;
-            self.seek = None;
+        let ready = self.playback_ready() && sample.seeking == Some(false);
+        if ready && position.is_some() {
+            match self.seek {
+                SeekState::Restarted { revision, .. } => {
+                    self.seek_revision = revision;
+                    self.seek = SeekState::Idle;
+                }
+                SeekState::Seeking { position: target, revision }
+                    if (status.position - target).abs() < SEEK_TOLERANCE =>
+                {
+                    self.seek_revision = revision;
+                    self.seek = SeekState::Idle;
+                }
+                SeekState::Idle | SeekState::Queued { .. } | SeekState::Seeking { .. } => {}
+            }
         }
         status.seek_revision = self.seek_revision;
-        let confirmed = position.filter(|_| ready && self.seek.is_none());
+        let confirmed = position.filter(|_| ready && !self.awaiting_seek());
         status.confirmed_position =
             confirmed.map(|position| Duration::from_millis((position * 1000.) as u64));
         if let Some(position) = confirmed {
-            if self.waiting_for_progress
+            let mut waiting = self.waiting_for_progress();
+            if waiting
                 && let Some((initial, _)) = self.clock.position(observed_at)
                 && position > initial
             {
-                self.waiting_for_progress = false;
+                waiting = false;
+                if let Lifecycle::Ready { awaiting_initial_progress, .. } = &mut self.lifecycle {
+                    *awaiting_initial_progress = false;
+                }
                 self.clock.reset();
             }
             if sample.ended {
                 self.clock.reset();
             }
-            let moving = status.phase == Phase::Playing && !self.waiting_for_progress;
+            let moving = status.phase == Phase::Playing && !waiting;
             self.clock.observe(position, moving, status.speed, observed_at);
         } else {
             self.clock.reset();

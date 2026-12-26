@@ -157,7 +157,7 @@ impl Player {
         body = body
             .child(self.adjust(Opacity, "不透明度"))
             .child(self.adjust(
-                if self.full.get_untracked() {
+                if self.is_fullscreen_untracked() {
                     FullscreenSize
                 } else {
                     WindowSize
@@ -274,8 +274,7 @@ impl Player {
                             ),
                     )
                     .child(button("更多设置 ›", move || {
-                        self.menu.set(None);
-                        self.triggers.settings.set(true);
+                        self.set_surface(PlayerSurface::Settings);
                     })),
             )
     }
@@ -283,7 +282,7 @@ impl Player {
     pub(super) fn light_available(self) -> bool {
         !self.audio_only()
             && (self.levels.light.get_untracked().is_some()
-                || self.status.with_untracked(|s| s.system_light.is_some()))
+                || self.with_native_untracked(|s| s.and_then(|s| s.system_light).is_some()))
     }
 
     pub(super) fn inline_sound(self) -> View {
@@ -293,7 +292,7 @@ impl Player {
                 self.levels
                     .light
                     .get()
-                    .or_else(|| self.status.with_untracked(|s| s.system_light))
+                    .or_else(|| self.with_native_untracked(|s| s.and_then(|s| s.system_light)))
                     .unwrap_or(100),
             )
         };

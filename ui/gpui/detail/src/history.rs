@@ -20,8 +20,8 @@ use ui_core::preferences::{feed::Filters, media::EnhancementPreset};
 use ui_kit::ui::player::shutdown;
 
 use super::{
-    DetailView, LocalInfo, Playback, PlaybackKind, PlaybackMode, ReadyVideo, RestartPlayback,
-    SeasonPlayback, SidebarTab,
+    DeferredResume, DetailView, LocalInfo, PlaybackKind, PlaybackMode, PlaybackSession, ReadyVideo,
+    RestartPlayback, SeasonPlayback, SidebarTab,
     episodes::{EpisodeQueue, EpisodeQueueSnapshot, EpisodeQueueVisit},
     options::Picture,
 };
@@ -204,7 +204,7 @@ type HistoryFrame = Pin<Box<dyn Future<Output = Option<Arc<[u8]>>> + Send>>;
 
 impl DetailView {
     pub fn awaits_history_activation(&self) -> bool {
-        self.history_pending
+        self.playback.is_history_deferred()
     }
 
     pub fn seed_history_poster(&mut self, snapshot: &DetailSnapshot) {
@@ -252,7 +252,7 @@ impl DetailView {
             && !self.previewing_segment()
             && !self.media.access().is_limited()
             && self.surface == ui_core::playback::PlaybackSurface::Page
-            && matches!(self.playback, Playback::Active { .. })
+            && self.playback.is_active()
             && self.restart_playback(cx).is_some()
             && self
                 .playback_scope
@@ -446,15 +446,18 @@ impl DetailView {
                 cx,
             ),
         };
-        view.history_pending = true;
+        let restart = visit
+            .saved
+            .restart
+            .filter(|_| visit.scope == ui_core::playback::ResumeScope::read(cx));
+        view.playback = PlaybackSession::HistoryDeferred {
+            resume: restart.map_or(DeferredResume::Idle, DeferredResume::Restart),
+            waiting_for_queue: false,
+        };
         view.media.audio_only = visit.saved.audio_only;
         view.layout = visit.saved.layout;
         view.fullscreen.on_start.cancel();
         view.playback_scope = Some(visit.scope);
-        view.return_playback = visit
-            .saved
-            .restart
-            .filter(|_| visit.scope == ui_core::playback::ResumeScope::read(cx));
         if let Some(snapshot) = snapshot {
             view.detail = Load::Ready(snapshot.video.clone());
             if view.playback_kind() == PlaybackKind::Vod {
@@ -484,15 +487,15 @@ impl DetailView {
         if self.media.audio_only || !matches!(self.detail, Load::Ready(_)) {
             return None;
         }
-        let Playback::Active { player, status, .. } = &self.playback else {
-            return None;
-        };
-        if matches!(status.phase, Phase::Ended | Phase::Failed(_)) {
+        let active = self.playback.active()?;
+        if matches!(active.status.phase, Phase::Ended | Phase::Failed(_)) {
             return None;
         }
         let frame = self.frame.read(cx).current.as_ref()?;
-        let capture = frame
-            .capture_within(Some(player.as_ref()), Some([HISTORY_POSTER_WIDTH, HISTORY_POSTER_HEIGHT]));
+        let capture = frame.capture_within(
+            Some(active.player.as_ref()),
+            Some([HISTORY_POSTER_WIDTH, HISTORY_POSTER_HEIGHT]),
+        );
         Some(Box::pin(async move {
             let image = capture.await.ok()?.into_rgba();
             encode_history_poster(image)
@@ -506,13 +509,12 @@ impl DetailView {
     }
 
     pub(super) fn restart_if_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(resume) = self.return_playback else {
-            return false;
-        };
         if !self.playback_kind().is_local_file() && !matches!(self.detail, Load::Ready(_)) {
             return false;
         }
-        self.return_playback = None;
+        let Some(resume) = self.playback.take_pending_restart() else {
+            return false;
+        };
         let mut start = resume.start;
         if let Some(selection) = resume.selection
             && let Load::Ready(video) = &mut self.detail
@@ -534,11 +536,11 @@ impl DetailView {
     }
 
     pub(super) fn restart_is_private(&self) -> bool {
-        self.return_playback.is_some_and(|restart| restart.private)
+        self.playback.pending_restart().is_some_and(|restart| restart.private)
     }
 
     pub(super) fn restart_playback(&self, cx: &App) -> Option<RestartPlayback> {
-        if let Some(restart) = self.return_playback {
+        if let Some(restart) = self.playback.pending_restart() {
             return Some(restart);
         }
         let selection = match &self.detail {
@@ -549,12 +551,25 @@ impl DetailView {
             return None;
         }
         let mut start = match &self.playback {
-            Playback::Active { status, .. } if status.phase != Phase::Ended => self.selection_start()?,
-            Playback::Resolving(start) => *start,
-            Playback::Idle if self.play_on_load => Start::default(),
-            _ => return None,
+            PlaybackSession::Active { active, .. } if active.status.phase != Phase::Ended => {
+                self.selection_start()?
+            }
+            PlaybackSession::Resolving { start, .. } => *start,
+            PlaybackSession::PendingAutoplay
+            | PlaybackSession::HistoryDeferred { resume: DeferredResume::Autoplay, .. } => {
+                Start::default()
+            }
+            PlaybackSession::Idle
+            | PlaybackSession::PendingRestart(_)
+            | PlaybackSession::HistoryDeferred {
+                resume: DeferredResume::Idle | DeferredResume::Restart(_),
+                ..
+            }
+            | PlaybackSession::Active { .. }
+            | PlaybackSession::SuspendedHot { .. }
+            | PlaybackSession::Failed { .. } => return None,
         };
-        start.paused &= !self.paused_while_hidden;
+        start.paused &= !self.playback.is_paused_while_hidden();
         Some(RestartPlayback {
             start,
             selection,

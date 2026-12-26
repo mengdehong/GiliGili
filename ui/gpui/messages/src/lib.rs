@@ -32,7 +32,7 @@ use gpui_kit::{
     px, rgb,
 };
 
-use ui_core::snapshot::{Load, Read};
+use ui_core::snapshot::Read;
 use ui_core::accounts::AccountChanges;
 use ui_account::{AccountView, offer_login};
 use ui_core::{navigation::MessageTab, preferences::MessagePrefs};
@@ -212,8 +212,7 @@ pub struct MessagesView {
     inbox: InboxState,
     assistant_trigger: gpui_kit::FocusHandle,
     screen: Screen,
-    notice_emotes: Option<BTreeMap<String, Emote>>,
-    notice_emote_request: Option<Task<()>>,
+    notice_emotes: Read<BTreeMap<String, Emote>>,
     work: Option<Task<()>>,
     feedback: Option<String>,
     palette: Palette,
@@ -275,8 +274,7 @@ impl MessagesView {
             inbox: InboxState::default(),
             assistant_trigger: cx.focus_handle().tab_stop(true),
             screen: Screen::Inbox,
-            notice_emotes: None,
-            notice_emote_request: None,
+            notice_emotes: Read::Idle,
             work: None,
             feedback: None,
             palette: Palette::LIGHT,

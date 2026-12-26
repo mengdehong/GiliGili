@@ -14,18 +14,18 @@ impl Player {
         detail: Stored<Arc<Detail>>,
         launch: Launch,
         locator_open: Memo<bool>,
-        replace: impl Fn(mobile_client::catalog::Target) + 'static,
+        replace: impl Fn(mobile_client::catalog::Target, Option<Transfer>) + 'static,
         related: Signal<Vec<Card>>,
     ) -> Self {
         let Launch {
             playlist,
             start_audio,
+            transfer,
             opened_from_drawer,
             returning,
             drawer,
         } = launch;
         let prefs = shell.preferences.get_untracked();
-        let transfer = playlist.transfer.replace(None);
         let listen = start_audio && shell.online_audio;
         let options = returning
             .as_ref()
@@ -55,7 +55,21 @@ impl Player {
                 && !listen
                 && !full,
         );
-        let full = signal(full);
+        let initial_presentation = if full {
+            Presentation::Fullscreen {
+                return_to_theater: options.is_some_and(|o| o.theater),
+            }
+        } else if options.is_some_and(|o| o.theater) {
+            Presentation::Theater
+        } else {
+            Presentation::Inline { focused: true }
+        };
+        let presentation = signal(initial_presentation);
+        let surface = signal(if locked {
+            PlayerSurface::LockShield
+        } else {
+            PlayerSurface::None
+        });
         let p = Self {
             shell,
             playlist,
@@ -68,7 +82,10 @@ impl Player {
                     .local()
                     .map_or(Mode::Video, |l| l.source.mode()),
             ),
-            catalog: stored(None),
+            session: signal(SessionState::Idle),
+            presentation,
+            surface,
+            chrome: ChromeVisibility::new(!locked),
             on_start: stored(on_start),
             restore_choices: stored(
                 options
@@ -93,18 +110,15 @@ impl Player {
                 returning.as_ref().map_or(0, |s| s.delay),
                 options.map_or(prefs.caption_position, |s| s.caption_position),
                 options.map_or(prefs.caption_scales(), |s| s.caption_scales),
-                full,
+                presentation,
             ),
             layers: layers::Layers::new(),
-            reader: transcript::Reader::new(),
+            reader: transcript::Reader::new(surface),
             stall: Task::new(),
             request: Task::new(),
             source: signal(Value::Null),
             quality: signal(String::new()),
             access: signal(PlaybackAccess::Full),
-            error: signal(None),
-            id: stored(0),
-            status: signal(Status::default()),
             progress: stored(None),
             resume_check: Task::new(),
             watch: stored(None),
@@ -118,43 +132,32 @@ impl Player {
                     .as_ref()
                     .map_or(NonZeroU32::MIN, |state| state.clip.number()),
             ),
-            full,
-            theater: signal(options.is_some_and(|o| o.theater)),
             width: signal(640.),
             downloading: signal(false),
-            tools: signal(!locked),
             lock: control_lock::ControlLock::new(locked),
             controls_height: signal(0.),
-            hide: Task::new(),
             tool: signal(None),
             statistics: statistics::Statistics::new(shell),
             sleep_menu: sleep_timer::Menu::new(shell, !detail.get().video.interactive),
             time: time::Tools::new(),
-            pause_on_open: stored(false),
             levels: crate::features::output::Levels::new(
                 options.map_or(prefs.muted, |s| s.muted),
                 options.map(|s| s.volume),
                 options.and_then(|s| s.light),
             ),
-            pending_seek: stored(None),
             credits: credits::Credits::new(prefs.segments()),
             triggers: popover::Triggers::new(),
-            menu: signal(None),
             menu_labels: stored(Vec::new()),
             stream_actions: stored(Vec::new()),
             checked: stored(0),
             item: signal(0),
             menu_list: element_ref(),
             menu_reveal: Task::new(),
-            more_open: signal(false),
             more_quick_actions: signal(Vec::new()),
             more_quick_ids: stored(Vec::new()),
             more_entries: signal(Vec::new()),
             more_actions: stored(Vec::new()),
             more_focus: signal(0),
-            more_parent: stored(None),
-            inline_focused: signal(true),
-            drawer: signal(None),
             exit_detail: stored(None),
             compose: stored(None),
             reactions: stored(None),
@@ -174,9 +177,7 @@ impl Player {
             }
         });
         effect(move || {
-            if p.lock.active.get()
-                && (p.error.with(Option::is_some) || p.showing_story() || p.shell.in_pip.get())
-            {
+            if p.is_locked() && (p.has_error() || p.shell.in_pip.get()) {
                 untracked(|| p.set_locked(false));
             }
         });
@@ -185,33 +186,15 @@ impl Player {
                 p.on_start.with(|start| start.cancel());
                 p.end_sample();
                 p.credits.release();
-            }
-        });
-        effect(move || {
-            if p.menu.get() == Some(Menu::Time)
-                && (lifecycle() == Lifecycle::Background || p.shell.in_pip.get())
-            {
-                p.menu.set(None);
-            }
-            if p.menu.get_untracked().is_none() {
-                p.more_parent.replace(None);
-            }
-            if p.menu.get_untracked() != Some(Menu::Time) {
-                p.time.close();
-            }
-        });
-        effect(move || {
-            if (lifecycle() == Lifecycle::Background || p.shell.in_pip.get())
-                && (p.more_open.get() || p.drawer.get().is_some())
-            {
-                p.more_open.set(false);
-                p.drawer.set(None);
+                if p.surface.get().dismisses_on_background_or_pip() {
+                    untracked(|| p.set_surface(PlayerSurface::None));
+                }
             }
         });
         p.shell.refresh_cloud(false);
         effect(move || {
             p.shell.cloud.rules.get();
-            if p.id.get() != 0 {
+            if p.session_id().is_some() {
                 untracked(|| p.comments_changed());
             }
         });
@@ -219,13 +202,13 @@ impl Player {
             p.listen_for_story();
         }
         spawn(async move {
-            if p.full.get_untracked() {
+            if p.is_fullscreen_untracked() {
                 host_post("giligili.fullscreen", Value::Bool(true));
             }
             if let Some(previous) = returning {
                 p.open_clip(previous.clip, previous.position, false);
                 if let Some(saved) = drawer {
-                    p.drawer.set(Some(saved.tab));
+                    p.open_drawer(saved.tab);
                     p.tool
                         .set(saved.trigger.filter(|tool| p.toolbar().visible(*tool)));
                 }
@@ -234,6 +217,9 @@ impl Player {
             let detail = p.detail.get();
             match detail.start() {
                 Ok(start) => {
+                    p.session.set(SessionState::CheckingResume {
+                        pause_on_open: false,
+                    });
                     let client = p.shell.client.get();
                     p.resume_check.start(async move {
                         let (part, pos) = client
@@ -243,13 +229,129 @@ impl Player {
                                 timer(mobile_client::watch::RESUME_TIMEOUT),
                             )
                             .await;
+                        let play = play && !p.session.with_untracked(SessionState::pause_on_open);
                         p.open(part, pos, play);
                     });
                 }
-                Err(e) => p.error.set(Some(PlaybackError::Retry(describe(&e)))),
+                Err(e) => {
+                    p.session.set(SessionState::Failed {
+                        clip: Clip::from(p.part.get_untracked()),
+                        position_ms: 0,
+                        catalog: None,
+                        native: None,
+                        error: PlaybackError::Retry(describe(&e)),
+                    });
+                }
             }
         });
         p
+    }
+
+    pub(super) fn set_surface(self, next: PlayerSurface) {
+        let current = self.surface.get_untracked();
+        if current == next {
+            return;
+        }
+        match current {
+            PlayerSurface::LockShield => self.lock.set(false),
+            PlayerSurface::SleepTimer => self.sleep_menu.dismiss(),
+            PlayerSurface::Statistics => self.statistics.close(),
+            PlayerSurface::Menu {
+                kind: Menu::Time, ..
+            } => {
+                if !matches!(
+                    next,
+                    PlayerSurface::Menu {
+                        kind: Menu::Time,
+                        ..
+                    }
+                ) {
+                    self.time.close();
+                }
+                if !matches!(next, PlayerSurface::Menu { .. }) {
+                    self.triggers.pin();
+                }
+            }
+            PlayerSurface::Menu { .. } => {
+                if !matches!(next, PlayerSurface::Menu { .. }) {
+                    self.triggers.pin();
+                }
+            }
+            PlayerSurface::Transcript { .. } => {
+                self.reader.load.cancel();
+                self.reader.document.set(None);
+                self.reader.input.blur();
+                self.reader.reset();
+                dismiss_keyboard();
+            }
+            PlayerSurface::Story => {
+                self.story.close_panel();
+            }
+            PlayerSurface::None
+            | PlayerSurface::Settings
+            | PlayerSurface::MoreTools
+            | PlayerSurface::Drawer(_) => {}
+        }
+        self.surface.set(next);
+        match next {
+            PlayerSurface::None => {}
+            PlayerSurface::LockShield => {
+                self.cancel_hold();
+                self.end_sample();
+                self.levels.clear();
+                self.chrome.hide();
+                self.clear_hint.cancel();
+                self.hint.set(None);
+                self.tool.set(None);
+                self.lock.set(true);
+            }
+            PlayerSurface::Settings => {
+                self.chrome.pin();
+            }
+            PlayerSurface::Story => {
+                self.cancel_hold();
+                self.end_sample();
+                self.levels.clear();
+                self.stall.cancel();
+                self.tool.set(None);
+                self.chrome.hide();
+            }
+            PlayerSurface::SleepTimer => {
+                self.chrome.cancel_timer();
+                self.levels.clear();
+                self.end_sample();
+                self.sleep_menu.show();
+            }
+            PlayerSurface::Statistics => {
+                self.chrome.cancel_timer();
+                self.levels.clear();
+                self.end_sample();
+                self.statistics.open(self.video);
+            }
+            PlayerSurface::MoreTools => {
+                self.cancel_hold();
+                self.stall.cancel();
+                self.end_sample();
+                self.levels.clear();
+                if self.use_popover() {
+                    self.chrome.pin();
+                } else {
+                    self.chrome.cancel_timer();
+                }
+            }
+            PlayerSurface::Drawer(_) => {
+                self.chrome.cancel_timer();
+            }
+            PlayerSurface::Menu { .. } => {
+                self.cancel_hold();
+                self.stall.cancel();
+                self.end_sample();
+                self.levels.clear();
+            }
+            PlayerSurface::Transcript { .. } => {
+                self.tool.set(None);
+            }
+        }
     }
 
     pub(in crate::features) fn bind_exit(self, on_exit: impl Fn() + 'static) {
@@ -262,19 +364,29 @@ impl Player {
         }
     }
 
-    /// Auto-hide the inline TV HUD immediately when focus leaves the Player onto Detail tabs/rows.
     pub(in crate::features) fn on_blur_inline(self) {
-        self.inline_focused.set(false);
-        if !self.full.get_untracked() && self.shell.policy_untracked().is_tv() {
-            self.hide.cancel();
+        if matches!(
+            self.presentation.get_untracked(),
+            Presentation::Inline { .. }
+        ) {
+            self.presentation
+                .set(Presentation::Inline { focused: false });
+        }
+        if !self.is_fullscreen_untracked() && self.shell.policy_untracked().is_tv() {
             self.tool.set(None);
-            self.tools.set(false);
+            self.chrome.hide();
         }
     }
 
     pub(in crate::features) fn on_focus_inline(self) {
-        self.inline_focused.set(true);
-        if !self.full.get_untracked() && self.shell.policy_untracked().is_tv() {
+        if matches!(
+            self.presentation.get_untracked(),
+            Presentation::Inline { .. }
+        ) {
+            self.presentation
+                .set(Presentation::Inline { focused: true });
+        }
+        if !self.is_fullscreen_untracked() && self.shell.policy_untracked().is_tv() {
             self.reveal();
         }
     }
@@ -285,22 +397,21 @@ impl Player {
     }
 
     pub(in crate::features) fn reload_video(self) {
-        if self.error.with_untracked(Option::is_some) {
+        if self.has_error_untracked() {
             self.command("play", Value::Null);
             return;
         }
         self.open_clip(
             self.active_clip(),
             Duration::from_millis(self.position()),
-            self.status
-                .with_untracked(|status| status.requested || status.playing),
+            self.session
+                .with_untracked(|state| state.is_requested() || state.is_playing()),
         );
     }
 
     pub(in crate::features) fn active_clip(self) -> Clip {
-        self.catalog
-            .with(|playback| playback.as_ref().map(|p| p.clip().clone()))
-            .or_else(|| self.story.resolving.get())
+        self.session
+            .with_untracked(SessionState::active_clip)
             .unwrap_or_else(|| Clip::from(self.part.get_untracked()))
     }
 
@@ -308,11 +419,10 @@ impl Player {
         self.cancel_hold();
         self.end_sample();
         self.levels.clear();
-        self.statistics.close();
-        self.sleep_menu.dismiss();
-        self.time.close();
-        self.more_open.set(false);
-        self.drawer.set(None);
+        let keep_lock = self.is_locked_untracked();
+        if !keep_lock {
+            self.set_surface(PlayerSurface::None);
+        }
         self.shell.sleep.cancel_waiting();
         self.resume_check.cancel();
         self.persist();
@@ -320,25 +430,23 @@ impl Player {
             watch.flush();
         }
         let changed = self.part.get_untracked() != part;
-        if changed && self.id.get() != 0 {
+        if changed && self.session_id().is_some() {
             self.on_start.with(|start| start.cancel());
         }
-        self.id.replace(0);
         self.source.set(Value::Null);
         self.stall.cancel();
         self.restore_choices.replace(self.choices());
-        self.catalog.replace(None);
+        self.session.set(SessionState::Idle);
         self.progress.replace(None);
-        self.pending_seek.replace(None);
-        self.error.set(None);
-        self.status.set(Status::default());
         self.access.set(PlaybackAccess::Full);
         self.credits.reset(changed);
         self.part.set(part);
         self.downloading.set(false);
-        self.menu.set(None);
-        self.tools.set(!self.lock.active.get_untracked());
-        self.close_reader();
+        if keep_lock {
+            self.chrome.hide();
+        } else {
+            self.chrome.pin();
+        }
         self.layers.reset();
         self.captions.reset();
         self.scrub.set(None);
@@ -352,19 +460,22 @@ impl Player {
         if let Some(local) = video.local() {
             let mut source = local.source.clone();
             source.position = position;
-            self.present(source, autoplay);
+            self.present_session(clip, None, source, autoplay);
             return;
         }
-        self.status.update(|s| {
-            s.requested = autoplay && !self.pause_on_open.get();
-            s.position_ms = position.as_millis() as u64;
+        let position_ms = position.as_millis() as u64;
+        self.session.set(SessionState::Resolving {
+            clip: clip.clone(),
+            position_ms,
+            autoplay,
+            pause_on_open: false,
         });
-        self.story.resolving.replace(Some(clip.clone()));
         let streams = self
             .shell
             .preferences
             .with_untracked(|p| p.streams(&self.shell.codecs.get()));
         let choices = self.restore_choices.get();
+        let resolving_clip = clip.clone();
         self.shell.load(
             self.request,
             Priority::Playback,
@@ -379,17 +490,34 @@ impl Player {
             move |result| match result {
                 Ok(None) => {
                     self.mode.set(Mode::Audio);
-                    self.status.update(|s| s.phase = "error".into());
-                    self.error.set(Some(PlaybackError::NeedsVideo));
+                    self.session.set(SessionState::Failed {
+                        clip: resolving_clip,
+                        position_ms,
+                        catalog: None,
+                        native: None,
+                        error: PlaybackError::NeedsVideo,
+                    });
                 }
                 Ok(Some((playback, source))) => {
-                    self.catalog.replace(Some(playback));
-                    self.present(source, autoplay);
+                    let clip = playback.clip().clone();
+                    let should_play = self.session.with_untracked(SessionState::is_requested);
+                    self.present_session(
+                        clip,
+                        Some(Rc::new(RefCell::new(playback))),
+                        source,
+                        should_play,
+                    );
                     self.load_community();
                 }
                 Err(e) => {
                     log::warn!("resolve media: {}", e.diagnostic());
-                    self.error.set(Some(PlaybackError::Retry(describe(&e))));
+                    self.session.set(SessionState::Failed {
+                        clip: resolving_clip,
+                        position_ms,
+                        catalog: None,
+                        native: None,
+                        error: PlaybackError::Retry(describe(&e)),
+                    });
                 }
             },
         );
@@ -402,6 +530,18 @@ impl Player {
     }
 
     pub(super) fn present(self, source: Source, playing: bool) {
+        let clip = self.active_clip();
+        let catalog = self.session.with_untracked(SessionState::catalog);
+        self.present_session(clip, catalog, source, playing);
+    }
+
+    pub(super) fn present_session(
+        self,
+        clip: Clip,
+        catalog: Option<Rc<RefCell<Playback>>>,
+        source: Source,
+        playing: bool,
+    ) {
         self.cancel_hold();
         let mode = source.mode();
         if self.mode.get_untracked() != mode {
@@ -410,21 +550,25 @@ impl Player {
             self.captions.reset();
             self.guide.reset();
             self.levels.clear();
-            self.hide.cancel();
             self.tool.set(None);
-            self.tools.set(true);
+            self.chrome.pin();
             if mode.audio_only() {
                 self.on_start.with(|start| start.cancel());
-                self.lock.set(false);
-                if self.full.get_untracked() && !self.shell.policy_untracked().is_tv() {
+                if self.is_locked_untracked() {
+                    self.set_surface(PlayerSurface::None);
+                }
+                if self.is_fullscreen_untracked() && !self.shell.policy_untracked().is_tv() {
                     self.set_full(false);
                 }
             }
         }
-        self.statistics.close();
+        if self.surface.get_untracked() == PlayerSurface::Statistics {
+            self.set_surface(PlayerSurface::None);
+        }
         self.stall.cancel();
         let hold = self.auto_transfer.replace(false) && source.access.is_limited();
-        let playing = !self.pause_on_open.replace(false) && playing && !hold;
+        let pause_on_open = self.session.with_untracked(SessionState::pause_on_open);
+        let playing = !pause_on_open && playing && !hold;
         if hold {
             self.message(match source.access {
                 PlaybackAccess::Partial { .. } => "下一集片源不完整，按播放继续",
@@ -432,9 +576,7 @@ impl Player {
             });
         }
         let id = self.shell.next_session();
-        self.id.replace(id);
         self.caption_bounds.replace(None);
-        self.pending_seek.replace(None);
         self.end_sample();
         self.access.set(source.access);
         if source.access.is_limited() {
@@ -447,16 +589,15 @@ impl Player {
                     .track_watch(&self.detail.get(), self.part.get_untracked()),
             );
         }
-        self.error.set(None);
-        self.status.set(Status {
-            id,
-            position_ms: source.position.as_millis() as u64,
-            requested: playing,
-            ..Status::default()
+        let position_ms = source.position.as_millis() as u64;
+        self.session.set(SessionState::Active {
+            session_id: id,
+            clip: clip.clone(),
+            catalog,
+            native: NativeStatus::initial(id, position_ms, playing),
+            pending_seek: None,
         });
         let detail = self.detail.get();
-        let clip = self.active_clip();
-        self.story.resolving.replace(None);
         self.story
             .title
             .set(clip.scene().and_then(|s| s.title().map(str::to_owned)));
@@ -469,7 +610,7 @@ impl Player {
             "expectedMs": expected.map_or(0, |d| d.as_millis() as u64),
             "preview": matches!(source.access, PlaybackAccess::Preview { .. }),
             "audioOnly": mode.audio_only(),
-            "positionMs": source.position.as_millis() as u64,
+            "positionMs": position_ms,
             "playing": playing, "speed": self.speed.get_untracked(),
             "muted": self.levels.muted.get_untracked(),
             "limitMs": source.access.preview_limit().map_or(0, |d| d.as_millis() as u64)
@@ -517,26 +658,26 @@ impl Player {
             return;
         }
         if event.name.as_ref() == "backgroundUnavailable"
-            && self.id.get() != 0
-            && event.data.get("id").and_then(Value::as_i64) == Some(self.id.get())
+            && let Some(active_id) = self.session_id()
+            && event.data.get("id").and_then(Value::as_i64) == Some(active_id)
         {
             self.message("未能开启后台播放，请留在前台重试");
             return;
         }
         if event.name.as_ref() == "statistics" {
-            self.statistics
-                .receive(&event.data, self.id.get(), self.audio_only(), |candidate| {
-                    self.catalog.with(|c| {
-                        c.as_ref()
-                            .map(|p| p.manifest(candidate))
-                            .unwrap_or_default()
-                    })
-                });
+            self.statistics.receive(
+                &event.data,
+                self.session_id().unwrap_or(0),
+                self.audio_only(),
+                |candidate| {
+                    self.with_catalog(|c| c.map(|p| p.manifest(candidate)).unwrap_or_default())
+                },
+            );
             return;
         }
         if event.name.as_ref() == "skip"
-            && self.id.get() != 0
-            && event.data.get("id").and_then(Value::as_i64) == Some(self.id.get())
+            && let Some(active_id) = self.session_id()
+            && event.data.get("id").and_then(Value::as_i64) == Some(active_id)
             && !self.shell.in_pip.get_untracked()
             && !self.downloading.get_untracked()
             && !self.locator_open.get()
@@ -552,24 +693,44 @@ impl Player {
         if event.name.as_ref() != "status" {
             return;
         }
-        let Ok(next) = serde_json::from_value::<Status>(event.data.clone()) else {
+        let Ok(raw) = serde_json::from_value::<RawStatus>(event.data.clone()) else {
             log::warn!("invalid media status");
             return;
         };
-        if next.id != self.id.get() || next.id == 0 {
+        let next = NativeStatus::from(raw);
+        let Some((active_id, clip, catalog, old, pending_seek)) =
+            self.session.with_untracked(|state| match state {
+                SessionState::Active {
+                    session_id,
+                    clip,
+                    catalog,
+                    native,
+                    pending_seek,
+                } if *session_id == next.id && next.id != 0 => Some((
+                    *session_id,
+                    clip.clone(),
+                    catalog.clone(),
+                    native.clone(),
+                    *pending_seek,
+                )),
+                SessionState::Active { .. }
+                | SessionState::Idle
+                | SessionState::CheckingResume { .. }
+                | SessionState::Resolving { .. }
+                | SessionState::Failed { .. } => None,
+            })
+        else {
             return;
-        }
+        };
         if !next.foreground
-            || next.released
-            || matches!(next.phase.as_str(), "ended" | "error")
+            || next.is_released()
+            || next.is_ended()
+            || next.is_error()
             || (!next.playing && !next.requested)
         {
             self.cancel_hold();
         }
-        if cfg!(debug_assertions)
-            && next.speed > 0.
-            && self.status.with_untracked(|s| s.speed != next.speed)
-        {
+        if cfg!(debug_assertions) && next.speed > 0. && old.speed != next.speed {
             log::info!(
                 "media rate id={} speed={} position={}",
                 next.id,
@@ -577,19 +738,15 @@ impl Player {
                 next.position_ms
             );
         }
-        let (had_output, was_playing, old_phase, background_audio) =
-            self.status.with_untracked(|s| {
-                (
-                    s.output_ready(),
-                    s.playing,
-                    s.phase.clone(),
-                    s.background_audio,
-                )
-            });
+        let had_output = old.output_ready();
+        let was_playing = old.playing;
+        let old_ended = old.is_ended();
+        let old_phase_label = old.phase_label();
+        let background_audio = old.background_audio;
         if next.background_audio != background_audio
             && next.foreground
-            && !next.released
-            && next.phase != "ended"
+            && !next.is_released()
+            && !next.is_ended()
         {
             self.message(if next.background_audio {
                 "已开启后台播放 · 仅当前音轨"
@@ -597,26 +754,34 @@ impl Player {
                 "后台播放已关闭"
             });
         }
-        // `audio_output` errors skip all automatic CDN/decoder retries and surface
-        // an actionable output-device error with manual retry.
-        if next.is_audio_output_error() {
+        if let NativeState::Error {
+            category: NativeErrorCategory::AudioOutput,
+            ref message,
+            ..
+        } = next.state
+        {
             self.stall.cancel();
-            let message = next
-                .error
+            let message = message
                 .clone()
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| AUDIO_OUTPUT_FALLBACK.to_owned());
             self.credits.release();
-            self.error.set(Some(PlaybackError::AudioOutput(message)));
-            self.status.set(next);
+            let position_ms = next.position_ms;
+            self.session.set(SessionState::Failed {
+                clip,
+                position_ms,
+                catalog,
+                native: Some(next),
+                error: PlaybackError::AudioOutput(message),
+            });
             self.reveal();
             return;
         }
         if !self.downloading.get_untracked() && self.observe_recovery(was_playing, &next) {
             return;
         }
-        if next.output_ready() && !had_output && !next.released && next.phase != "error" {
-            self.catalog.with(|session| {
+        if next.output_ready() && !had_output && !next.is_released() && !next.is_error() {
+            self.with_catalog_mut(|session| {
                 if let Some(playback) = session {
                     playback.confirm(next.candidate as usize);
                     if self.shell.policy_untracked().is_tablet()
@@ -642,8 +807,8 @@ impl Player {
                 next.candidate
             );
         }
-        if next.phase != old_phase || next.playing != was_playing {
-            self.catalog.with(|session| {
+        if next.phase_label() != old_phase_label || next.playing != was_playing {
+            self.with_catalog_mut(|session| {
                 if let Some(playback) = session {
                     playback.update(&next.playback_phase());
                 }
@@ -651,28 +816,45 @@ impl Player {
             log::info!(
                 "media id={} {} playing={} position={} duration={} dropped={} released={}",
                 next.id,
-                next.phase,
+                next.phase_label(),
                 next.playing,
                 next.position_ms,
                 next.duration_ms,
                 next.dropped_frames,
-                next.released
+                next.is_released()
             );
         }
-        if let Some(message) = &next.error {
-            self.error.set(Some(PlaybackError::Retry(message.clone())));
+        if let NativeState::Error {
+            message: Some(ref message),
+            ..
+        } = next.state
+        {
+            let position_ms = next.position_ms;
+            let error = PlaybackError::Retry(message.clone());
+            self.credits.release();
+            self.session.set(SessionState::Failed {
+                clip,
+                position_ms,
+                catalog,
+                native: Some(next),
+                error,
+            });
+            self.reveal();
+            return;
         }
         let play = next.playing;
-        let ended = next.phase == "ended";
+        let ended = next.is_ended();
         let visible = next.foreground;
         let position = next.position_ms;
         let ready = next.output_ready();
-        let released = next.released;
-        if self.pending_seek.get().is_some_and(|seek| {
+        let released = next.is_released();
+        let next_pending_seek = if pending_seek.is_some_and(|seek| {
             released || ended || seek.projected(position, Instant::now()) == position
         }) {
-            self.pending_seek.replace(None);
-        }
+            None
+        } else {
+            pending_seek
+        };
         if next.width > 0 && next.height > 0 && !released {
             let pixel = if next.pixel_ratio.is_finite() && next.pixel_ratio > 0. {
                 next.pixel_ratio
@@ -684,13 +866,10 @@ impl Player {
         }
         self.watch.with(|watch| {
             let Some(watch) = watch else { return };
-            if self
-                .status
-                .with_untracked(|prev| prev.external_seek_revision != next.external_seek_revision)
-            {
+            if old.external_seek_revision != next.external_seek_revision {
                 watch.sought();
             }
-            let confirmed = (ready && self.pending_seek.get().is_none() && next.phase != "error")
+            let confirmed = (ready && next_pending_seek.is_none() && !next.is_error())
                 .then(|| Duration::from_millis(position));
             watch.observe(
                 &next.playback_phase(),
@@ -708,11 +887,17 @@ impl Player {
             && self
                 .on_start
                 .with(|start| start.take_on_start(&next.playback_phase()));
-        self.status.set(next);
+        self.session.set(SessionState::Active {
+            session_id: active_id,
+            clip,
+            catalog,
+            native: next,
+            pending_seek: next_pending_seek,
+        });
         if fullscreen && self.can_auto_fullscreen() {
             self.set_full(true);
         }
-        if old_phase == "ended" && !ended {
+        if old_ended && !ended {
             self.credits.seek_started();
         }
         if ready && !released && visible && !ended {
@@ -735,8 +920,7 @@ impl Player {
                 self.persist();
             }
             let interaction = self.sync_story();
-            let stop =
-                ended && old_phase != "ended" && !interaction && self.shell.sleep.stop_at_end();
+            let stop = ended && !old_ended && !interaction && self.shell.sleep.stop_at_end();
             if stop {
                 self.stop_at_end();
                 self.message("本集已播完，定时结束");
@@ -745,15 +929,15 @@ impl Player {
                 && visible
                 && !stop
                 && !interaction
-                && old_phase != "ended"
+                && !old_ended
                 && !self.downloading.get_untracked()
                 && !self.locator_open.get()
-                && self.menu.get_untracked() != Some(Menu::Time)
+                && self.active_menu_untracked() != Some(Menu::Time)
                 && !self.access.get_untracked().is_limited()
                 && !released
                 && !self.shell.in_pip.get_untracked()
                 && untracked(lifecycle) != Lifecycle::Background
-                && self.error.get_untracked().is_none()
+                && !self.has_error_untracked()
             {
                 self.finished();
             }
@@ -800,9 +984,15 @@ impl Player {
         {
             return;
         }
-        let Some((position, completed)) = self.status.with_untracked(|s| {
-            (s.output_ready() && s.id == self.id.get() && s.phase != "error")
-                .then_some((s.position_ms, s.phase == "ended"))
+        let Some((position, completed)) = self.session.with_untracked(|state| match state {
+            SessionState::Active { native, .. } if native.output_ready() && !native.is_error() => {
+                Some((native.position_ms, native.is_ended()))
+            }
+            SessionState::Active { .. }
+            | SessionState::Idle
+            | SessionState::CheckingResume { .. }
+            | SessionState::Resolving { .. }
+            | SessionState::Failed { .. } => None,
         }) else {
             return;
         };
@@ -852,53 +1042,43 @@ impl Player {
     }
 
     pub(in crate::features) fn position(self) -> u64 {
-        let reported = self.status.with_untracked(|s| s.position_ms);
-        self.pending_seek
-            .get()
-            .map_or(reported, |seek| seek.projected(reported, Instant::now()))
+        self.session.with_untracked(|state| {
+            let reported = state.position_ms();
+            state
+                .pending_seek()
+                .map_or(reported, |seek| seek.projected(reported, Instant::now()))
+        })
     }
 
     pub(super) fn set_locked(self, locked: bool) {
-        if self.lock.active.get_untracked() == locked
-            || (locked && (!self.full.get_untracked() || self.audio_only() || self.selecting()))
+        if self.is_locked_untracked() == locked
+            || (locked
+                && (!self.is_fullscreen_untracked() || self.audio_only() || self.selecting()))
         {
             return;
         }
-        self.cancel_hold();
-        self.end_sample();
-        self.levels.clear();
-        self.hide.cancel();
-        self.clear_hint.cancel();
-        self.hint.set(None);
-        self.tool.set(None);
-        self.tools.set(false);
-        self.lock.set(locked);
-        if !locked {
+        if locked {
+            self.set_surface(PlayerSurface::LockShield);
+        } else {
+            self.set_surface(PlayerSurface::None);
             self.reveal();
         }
     }
 
     pub(super) fn reveal(self) {
-        if self.lock.active.get_untracked() {
+        if self.is_locked_untracked() {
             return;
         }
-        self.tools.set(true);
-        self.hide.cancel();
         if !self.audio_only()
-            && self.status.with_untracked(|s| s.playing)
+            && self.is_playing_untracked()
             && self.tool.get_untracked().is_none()
-            && self.menu.get_untracked().is_none()
-            && !self.more_open.get_untracked()
-            && self.drawer.get_untracked().is_none()
-            && !self.statistics.visible.get_untracked()
-            && !self.sleep_menu.active()
+            && !self.surface.get_untracked().blocks_auto_hide()
         {
-            self.hide.start(async move {
-                timer(Duration::from_millis(3250)).await;
-                if self.scrub.get_untracked().is_none() {
-                    self.tools.set(false);
-                }
+            self.chrome.auto_hide(Duration::from_millis(3250), move || {
+                self.scrub.get_untracked().is_none()
             });
+        } else {
+            self.chrome.pin();
         }
     }
 
@@ -907,15 +1087,39 @@ impl Player {
         if matches!(action, "seek" | "pause" | "toggle" | "stop") {
             self.stall.cancel();
         }
-        if self.id.get() == 0 && matches!(action, "pause" | "stop") {
-            self.pause_on_open.replace(true);
-            self.status.update(|s| s.requested = false);
+        if matches!(action, "pause" | "stop")
+            && self.session.with_untracked(|state| {
+                matches!(
+                    state,
+                    SessionState::Idle
+                        | SessionState::CheckingResume { .. }
+                        | SessionState::Resolving { .. }
+                )
+            })
+        {
+            self.session.update(|state| {
+                state.request_pause_before_open();
+            });
             return;
         }
         if matches!(action, "play" | "toggle")
-            && let Some(error) = self.error.get_untracked()
+            && self.session.with_untracked(|state| {
+                matches!(
+                    state,
+                    SessionState::CheckingResume { .. } | SessionState::Resolving { .. }
+                )
+            })
         {
-            self.pause_on_open.replace(false);
+            let toggle = action == "toggle";
+            self.session.update(|state| {
+                state.request_play_before_open(toggle);
+            });
+            self.reveal();
+            return;
+        }
+        if matches!(action, "play" | "toggle")
+            && let Some(error) = self.session.with_untracked(SessionState::error)
+        {
             if error == PlaybackError::NeedsVideo {
                 self.restore_choices
                     .with(|saved| *saved = saved.map(Choices::return_to_video));
@@ -936,10 +1140,14 @@ impl Player {
                     watch.sought();
                 }
             });
-            self.pending_seek.replace(Some(PendingSeek {
-                target,
-                requested: Instant::now(),
-            }));
+            self.session.update(|state| {
+                if let SessionState::Active { pending_seek, .. } = state {
+                    *pending_seek = Some(PendingSeek {
+                        target,
+                        requested: Instant::now(),
+                    });
+                }
+            });
         }
         self.video.command(action, value);
         self.reveal();
@@ -954,7 +1162,7 @@ impl Player {
     }
 
     pub(super) fn seek(self, delta: i64) {
-        let duration = self.status.with_untracked(|s| s.duration_ms);
+        let duration = self.duration_ms_untracked();
         if duration == 0 {
             return;
         }
@@ -970,13 +1178,13 @@ impl Player {
             && untracked(lifecycle) != Lifecycle::Background
             && !self.downloading.get_untracked()
             && !self.selecting()
-            && self.error.get_untracked().is_none()
+            && !self.has_error_untracked()
     }
 
     pub(super) fn stop_at_end(self) {
-        if self.full.get_untracked()
+        if self.is_fullscreen_untracked()
             && self.shell.preferences.with_untracked(|p| p.exit_fullscreen)
-            && self.status.with_untracked(|s| s.foreground && !s.released)
+            && self.with_native_untracked(|s| s.is_some_and(|s| s.foreground && !s.is_released()))
             && self.can_auto_fullscreen()
         {
             self.set_full(false);
@@ -987,16 +1195,30 @@ impl Player {
 
     pub(in crate::features) fn set_full(self, yes: bool) {
         self.on_start.with(|start| start.cancel());
-        self.lock.set(false);
         self.cancel_hold();
-        self.drawer.set(None);
-        self.more_open.set(false);
-        if yes && self.reader.open.get_untracked() {
-            self.reader.restore_full.replace(false);
-            self.close_reader();
+        match self.surface.get_untracked() {
+            PlayerSurface::LockShield | PlayerSurface::Drawer(_) | PlayerSurface::MoreTools => {
+                self.set_surface(PlayerSurface::None);
+            }
+            PlayerSurface::Transcript { .. } if yes => {
+                self.set_surface(PlayerSurface::None);
+            }
+            PlayerSurface::None
+            | PlayerSurface::Settings
+            | PlayerSurface::Story
+            | PlayerSurface::SleepTimer
+            | PlayerSurface::Statistics
+            | PlayerSurface::Menu { .. }
+            | PlayerSurface::Transcript { .. } => {}
         }
         self.end_sample();
-        self.full.set(yes);
+        let current = self.presentation.get_untracked();
+        let next = if yes {
+            current.enter_fullscreen()
+        } else {
+            current.exit_fullscreen()
+        };
+        self.presentation.set(next);
         if !self.audio_only()
             && (self.danmaku.get_untracked().enabled()
                 || self.captions.content.with_untracked(Option::is_some))
@@ -1004,9 +1226,6 @@ impl Player {
             self.draw_layers(self.position());
         }
         host_post("giligili.fullscreen", Value::Bool(yes));
-        // Auto-rotate landscape videos into landscape fullscreen on Phone (fixes B2).
-        // Portrait videos (`source_aspect < 1.15`) stay upright; exiting fullscreen
-        // releases orientation via `giligili.fullscreen(false)`.
         if yes && !self.audio_only() {
             let aspect = untracked(|| self.inline_aspect());
             if self
@@ -1026,18 +1245,29 @@ impl Player {
             && !self.audio_only()
             && !self.showing_story()
             && !self.access.get().is_limited()
-            && self.error.get().is_none()
-            && self
-                .status
-                .with(|s| s.phase == "ended" && !s.released && s.foreground)
+            && self.session.with(|state| match state {
+                SessionState::Active { native, .. } => {
+                    native.is_ended() && !native.is_released() && native.foreground
+                }
+                SessionState::Idle
+                | SessionState::CheckingResume { .. }
+                | SessionState::Resolving { .. }
+                | SessionState::Failed { .. } => false,
+            })
     }
 
     pub fn fills_window(self) -> bool {
-        self.full.get() || self.theater.get() || self.shell.in_pip.get()
+        self.shell.in_pip.get()
+            || match self.presentation.get() {
+                Presentation::Fullscreen { .. } | Presentation::Theater => true,
+                Presentation::Inline { .. } => false,
+            }
     }
 
     pub(in crate::features) fn dismiss_drawer(self) {
-        self.drawer.set(None);
+        if matches!(self.surface.get_untracked(), PlayerSurface::Drawer(_)) {
+            self.set_surface(PlayerSurface::None);
+        }
         if self.shell.policy_untracked().is_touch()
             || self
                 .tool
@@ -1053,47 +1283,56 @@ impl Player {
         self.cancel_hold();
         if self.shell.in_pip.get_untracked() || self.cancel_story_request() {
             return true;
-        } else if self.lock.active.get_untracked() {
-            self.set_locked(false);
-        } else if self.sleep_menu.active() {
-            self.sleep_menu.back(|message| self.timer_done(message));
-        } else if self.statistics.visible.get_untracked() {
-            self.hide_statistics();
-        } else if self.more_open.get_untracked() {
-            self.close_more_tools();
-        } else if self.drawer.get_untracked().is_some() {
-            self.dismiss_drawer();
-        } else if let Some(menu) = self.menu.get_untracked() {
-            self.menu_back(menu);
-        } else if self.reader.open.get_untracked() {
-            self.close_reader();
-        } else if self.full.get_untracked() {
-            self.set_full(false);
-        } else if self.theater.get_untracked() {
-            self.theater.set(false);
-            self.reveal();
-        } else {
-            return false;
+        }
+        match self.surface.get_untracked() {
+            PlayerSurface::LockShield => self.set_locked(false),
+            PlayerSurface::Settings => return true,
+            PlayerSurface::Story => return false,
+            PlayerSurface::SleepTimer => {
+                self.sleep_menu.back(|message| self.timer_done(message));
+            }
+            PlayerSurface::Statistics => self.hide_statistics(),
+            PlayerSurface::MoreTools => self.close_more_tools(),
+            PlayerSurface::Drawer(_) => self.dismiss_drawer(),
+            PlayerSurface::Menu { kind, .. } => self.menu_back(kind),
+            PlayerSurface::Transcript { .. } => self.close_reader(),
+            PlayerSurface::None => match self.presentation.get_untracked() {
+                Presentation::Fullscreen { .. } => self.set_full(false),
+                Presentation::Theater => {
+                    self.set_theater(false);
+                    self.reveal();
+                }
+                Presentation::Inline { .. } => return false,
+            },
         }
         true
     }
 
     pub(super) fn choices(self) -> Option<Choices> {
-        self.catalog
-            .with(|session| session.as_ref().map(Playback::choices))
+        self.with_catalog(|session| session.map(Playback::choices))
             .or_else(|| self.restore_choices.get())
     }
 
     pub fn checkpoint(self) -> Checkpoint {
         let position = if self.story.open() {
             self.position().saturating_sub(240)
-        } else if self.status.with_untracked(|s| s.phase == "ended") {
+        } else if self.with_native_untracked(|s| s.is_some_and(NativeStatus::is_ended)) {
             0
         } else {
             self.position()
         };
+        let theater = match self.presentation.get_untracked() {
+            Presentation::Theater
+            | Presentation::Fullscreen {
+                return_to_theater: true,
+            } => true,
+            Presentation::Inline { .. }
+            | Presentation::Fullscreen {
+                return_to_theater: false,
+            } => false,
+        };
         Checkpoint {
-            theater: self.theater.get_untracked(),
+            theater,
             clip: self.active_clip(),
             story: self.story.bookmark(),
             position: Duration::from_millis(position),
@@ -1113,12 +1352,10 @@ impl Player {
         }
     }
 
-    /// Explicitly stop the native decoder and clear `source` to `Null` on exit so
-    /// no background audio or decoder lingers after leaving Detail.
     pub fn leave(self) {
         self.request.cancel();
         self.stall.cancel();
-        self.hide.cancel();
+        self.chrome.hide();
         self.clear_hint.cancel();
         self.menu_reveal.cancel();
         self.layers.reset();
@@ -1127,19 +1364,15 @@ impl Player {
         self.cancel_hold();
         self.end_sample();
         self.levels.clear();
-        self.statistics.close();
-        self.sleep_menu.dismiss();
-        self.time.close();
-        self.more_open.set(false);
-        self.drawer.set(None);
+        self.set_surface(PlayerSurface::None);
         self.shell.sleep.cancel_waiting();
         self.resume_check.cancel();
         self.persist();
         if let Some(mut watch) = self.watch.replace(None) {
             watch.flush();
         }
-        self.id.replace(0);
-        if self.full.get_untracked() {
+        self.session.set(SessionState::Idle);
+        if self.is_fullscreen_untracked() {
             host_post("giligili.fullscreen", Value::Bool(false));
         }
         self.video.command("stop", Value::Null);
@@ -1174,7 +1407,7 @@ impl Player {
             background_audio: self.shell.background_audio,
             pip: self.shell.pip,
             rotate: self.shell.can_rotate.get_untracked(),
-            full: self.full.get_untracked(),
+            full: self.is_fullscreen_untracked(),
             has_next: self.shell.family == UiFamily::LargeScreen && self.can_step(true),
             wide: stage_w >= if policy.is_tv() { 920. } else { 740. },
             has_episodes: self.has_episodes(),
@@ -1188,14 +1421,10 @@ impl Player {
     }
 
     pub(super) fn open_more_tools(self) {
-        self.cancel_hold();
-        self.stall.cancel();
-        self.end_sample();
-        self.levels.clear();
-        self.hide.cancel();
-        self.menu.set(None);
-        self.drawer.set(None);
+        self.open_more_tools_at(None);
+    }
 
+    pub(super) fn open_more_tools_at(self, focus_action: Option<MoreToolAction>) {
         let policy = self.shell.policy_untracked();
         let audio = self.audio_only();
         let mut entries = Vec::new();
@@ -1325,22 +1554,20 @@ impl Player {
             ToolEntry::action("more-stats", STATS, "播放统计"),
             Some(MoreToolAction::Statistics),
         );
-        if self.full.get_untracked() && !audio {
+        if self.is_fullscreen_untracked() && !audio {
             push(
                 ToolEntry::action("more-lock", tokens::icons::LOCK, "锁定控件"),
                 Some(MoreToolAction::Lock),
             );
         }
-        if policy.is_tv() && self.full.get_untracked() {
+        if policy.is_tv() && self.is_fullscreen_untracked() {
             push(
                 ToolEntry::action("more-exit-full", SMALL, "退出全屏"),
                 Some(MoreToolAction::ExitFullscreen),
             );
         }
 
-        let first = self
-            .more_parent
-            .replace(None)
+        let first = focus_action
             .and_then(|parent| actions.iter().position(|action| *action == Some(parent)))
             .or_else(|| entries.iter().position(ToolEntry::is_focusable))
             .unwrap_or(0);
@@ -1379,14 +1606,11 @@ impl Player {
         self.more_actions.replace(actions);
         self.more_entries.set(entries);
         self.more_focus.set(first);
-        if self.use_popover() {
-            self.tools.set(true);
-        }
-        self.more_open.set(true);
+        self.set_surface(PlayerSurface::MoreTools);
     }
 
     pub(super) fn close_more_tools(self) {
-        self.more_open.set(false);
+        self.set_surface(PlayerSurface::None);
         self.reveal();
     }
 
@@ -1394,7 +1618,7 @@ impl Player {
         let Some(action) = self.more_quick_ids.with(|a| a.get(index).copied()) else {
             return;
         };
-        self.more_open.set(false);
+        self.set_surface(PlayerSurface::None);
         self.run_more_action(action);
     }
 
@@ -1402,123 +1626,154 @@ impl Player {
         let Some(Some(action)) = self.more_actions.with(|a| a.get(index).copied()) else {
             return;
         };
-        self.more_open.set(false);
+        self.set_surface(PlayerSurface::None);
         self.run_more_action(action);
     }
 
     fn run_more_action(self, action: MoreToolAction) {
         match action {
-            MoreToolAction::Video => self.show_menu(Menu::Video),
+            MoreToolAction::Video => self.show_menu_from(Menu::Video, None, Some(action)),
             MoreToolAction::AudioOnly => self.toggle_audio(),
-            MoreToolAction::Speed => self.show_menu(Menu::Speed),
-            MoreToolAction::Captions => self.subtitle_menu(),
-            MoreToolAction::Danmaku => self.show_menu(Menu::Comments(None)),
-            MoreToolAction::Sound => self.show_menu(Menu::Sound),
-            MoreToolAction::Fit => self.show_menu(Menu::Fit),
-            MoreToolAction::EndBehavior => self.end_options(),
-            MoreToolAction::TimeShare => self.show_menu(Menu::Time),
-            MoreToolAction::Markers => self.show_menu(Menu::Markers),
+            MoreToolAction::Speed => self.show_menu_from(Menu::Speed, None, Some(action)),
+            MoreToolAction::Captions => {
+                self.subtitle_menu();
+                self.attach_menu_parent(action);
+            }
+            MoreToolAction::Danmaku => {
+                self.show_menu_from(Menu::Comments(None), None, Some(action))
+            }
+            MoreToolAction::Sound => self.show_menu_from(Menu::Sound, None, Some(action)),
+            MoreToolAction::Fit => self.show_menu_from(Menu::Fit, None, Some(action)),
+            MoreToolAction::EndBehavior => {
+                self.end_options();
+                self.attach_menu_parent(action);
+            }
+            MoreToolAction::TimeShare => self.show_menu_from(Menu::Time, None, Some(action)),
+            MoreToolAction::Markers => self.show_menu_from(Menu::Markers, None, Some(action)),
             MoreToolAction::Timer => self.activate(Tool::Timer),
             MoreToolAction::Statistics => self.activate(Tool::Statistics),
             MoreToolAction::Lock => self.set_locked(true),
             MoreToolAction::ExitFullscreen => self.set_full(false),
         }
-        if self.menu.get_untracked().is_some() {
-            self.more_parent.replace(Some(action));
+    }
+
+    fn attach_menu_parent(self, parent: MoreToolAction) {
+        if let PlayerSurface::Menu { kind, .. } = self.surface.get_untracked() {
+            self.surface.set(PlayerSurface::Menu {
+                kind,
+                parent: Some(parent),
+            });
         }
     }
 
     pub fn key(self, key: &str) -> bool {
-        if self.triggers.settings.get_untracked() {
-            return true;
-        }
-        if self.lock.intercept(key, || self.set_locked(false)) || self.story_key(key) {
-            return true;
-        }
-        if self.sleep_menu.active() {
-            self.sleep_menu.key(key, |message| self.timer_done(message));
-            return true;
-        }
-        if self.statistics.visible.get_untracked() {
-            self.statistics
-                .key(step_key(key, false), move || self.hide_statistics());
-            return true;
-        }
-        if key != "right" {
-            self.cancel_hold();
-        }
-        if self.more_open.get_untracked() {
-            let entries = self.more_entries.get_untracked();
-            return more_tools_key(
-                key,
-                &entries,
-                self.more_focus,
-                || self.close_more_tools(),
-                |i| self.choose_more_tool(i),
-            );
-        }
-        if let Some(menu) = self.menu.get_untracked() {
-            self.triggers.pin();
-            if menu == Menu::Speed
-                && !self.shell.tv
-                && (self.popover_tool(menu).is_some() || self.full.get_untracked())
-            {
-                let index = self.item.get_untracked();
-                match key {
-                    "left" | "up" | "shiftTab" => self.item.set(index.saturating_sub(1)),
-                    "right" | "down" | "tab" => self
-                        .item
-                        .set((index + 1).min(self.rates.with(|rates| rates.len()) - 1)),
-                    "ok" => self.choose(menu, index),
-                    "back" | "menu" => self.menu_back(menu),
-                    _ => {}
+        match self.surface.get_untracked() {
+            PlayerSurface::Settings => return true,
+            PlayerSurface::LockShield => {
+                if self.lock.intercept(key, || self.set_locked(false)) {
+                    return true;
+                }
+            }
+            PlayerSurface::Story => return self.story_key(key),
+            PlayerSurface::SleepTimer => {
+                self.sleep_menu.key(key, |message| self.timer_done(message));
+                return true;
+            }
+            PlayerSurface::Statistics => {
+                self.statistics
+                    .key(step_key(key, false), move || self.hide_statistics());
+                return true;
+            }
+            PlayerSurface::MoreTools => {
+                if key != "right" {
+                    self.cancel_hold();
+                }
+                let entries = self.more_entries.get_untracked();
+                return more_tools_key(
+                    key,
+                    &entries,
+                    self.more_focus,
+                    || self.close_more_tools(),
+                    |i| self.choose_more_tool(i),
+                );
+            }
+            PlayerSurface::Menu { kind: menu, .. } => {
+                if key != "right" {
+                    self.cancel_hold();
+                }
+                self.triggers.pin();
+                if menu == Menu::Speed
+                    && !self.shell.tv
+                    && (self.popover_tool(menu).is_some() || self.is_fullscreen_untracked())
+                {
+                    let index = self.item.get_untracked();
+                    match key {
+                        "left" | "up" | "shiftTab" => self.item.set(index.saturating_sub(1)),
+                        "right" | "down" | "tab" => self
+                            .item
+                            .set((index + 1).min(self.rates.with(|rates| rates.len()) - 1)),
+                        "ok" => self.choose(menu, index),
+                        "back" | "menu" => self.menu_back(menu),
+                        _ => {}
+                    }
+                    return true;
+                }
+                if menu == Menu::Sound && (!self.shell.tv || self.popover_tool(menu).is_some()) {
+                    self.volume_key(key);
+                    return true;
+                }
+                if menu == Menu::Time && self.time_key(key) {
+                    return true;
+                }
+                if key == "menu" {
+                    self.menu_back(menu);
+                    return true;
+                }
+                let len = self.menu_labels.with(|l| l.len());
+                if matches!(menu, Menu::Comments(None)) && key == "right" {
+                    self.choose(menu, self.item.get_untracked());
+                    return true;
+                }
+                if key == "right" && self.shell.family == UiFamily::Phone {
+                    self.menu_back(menu);
+                    return true;
+                }
+                let handled = sheet_key(
+                    key,
+                    self.item,
+                    len,
+                    || self.menu_back(menu),
+                    |i| self.choose(menu, i),
+                );
+                if handled {
+                    let next = self.item.get_untracked();
+                    self.menu_list
+                        .scroll_to_index(next as u32, Percentage(0.5), px(0.), false);
                 }
                 return true;
             }
-            if menu == Menu::Sound && (!self.shell.tv || self.popover_tool(menu).is_some()) {
-                self.volume_key(key);
-                return true;
+            PlayerSurface::Transcript { .. } => {
+                if key != "right" {
+                    self.cancel_hold();
+                }
+                if self.reader_key(key) {
+                    return true;
+                }
             }
-            if menu == Menu::Time && self.time_key(key) {
-                return true;
+            PlayerSurface::None | PlayerSurface::Drawer(_) => {
+                if self.story_key(key) {
+                    return true;
+                }
+                if key != "right" {
+                    self.cancel_hold();
+                }
             }
-            if key == "menu" {
-                self.menu_back(menu);
-                return true;
-            }
-            let len = self.menu_labels.with(|l| l.len());
-            if matches!(menu, Menu::Comments(None)) && key == "right" {
-                self.choose(menu, self.item.get_untracked());
-                return true;
-            }
-            if key == "right" && self.shell.family == UiFamily::Phone {
-                self.menu_back(menu);
-                return true;
-            }
-            let handled = sheet_key(
-                key,
-                self.item,
-                len,
-                || self.menu_back(menu),
-                |i| self.choose(menu, i),
-            );
-            if handled {
-                let next = self.item.get_untracked();
-                self.menu_list
-                    .scroll_to_index(next as u32, Percentage(0.5), px(0.), false);
-            }
-            return true;
-        }
-        if self.reader_key(key) {
-            return true;
         }
         if matches!(key, "previous" | "next") && self.media_keys_seek() {
             self.seek_step(key == "next");
             return true;
         }
-        // Minimalist TV inline preview: OK enters fullscreen immediately; Down/Right return
-        // `false` so Detail moves cleanly to the Action Bar or Right Tabs in 1 press.
-        if self.shell.policy_untracked().is_tv() && !self.full.get_untracked() {
+        if self.shell.policy_untracked().is_tv() && !self.is_fullscreen_untracked() {
             match key {
                 "ok" => {
                     self.set_full(true);
@@ -1605,7 +1860,7 @@ impl Player {
                 self.tool.set(Some(Tool::Play));
                 self.reveal();
             }
-            "down" if self.full.get_untracked() => {
+            "down" if self.is_fullscreen_untracked() => {
                 self.tool.set(None);
                 self.reveal();
             }
@@ -1626,23 +1881,11 @@ impl Player {
             Tool::Rewind => self.seek_step(false),
             Tool::Forward => self.seek_step(true),
             Tool::Sound => self.toggle_mute(),
-            Tool::Episodes => {
-                self.hide.cancel();
-                self.drawer.set(Some(FullscreenDrawerTab::Episodes));
-            }
-            Tool::Related => {
-                self.hide.cancel();
-                self.drawer.set(Some(FullscreenDrawerTab::Related));
-            }
-            Tool::Comments => {
-                self.hide.cancel();
-                self.drawer.set(Some(FullscreenDrawerTab::Comments));
-            }
+            Tool::Episodes => self.open_drawer(FullscreenDrawerTab::Episodes),
+            Tool::Related => self.open_drawer(FullscreenDrawerTab::Related),
+            Tool::Comments => self.open_drawer(FullscreenDrawerTab::Comments),
             Tool::DanmakuSettings => self.show_menu(Menu::Comments(None)),
-            Tool::DanmakuList => {
-                self.hide.cancel();
-                self.drawer.set(Some(FullscreenDrawerTab::Danmaku));
-            }
+            Tool::DanmakuList => self.open_drawer(FullscreenDrawerTab::Danmaku),
             Tool::Danmaku => {
                 self.danmaku.update(|d| d.toggle());
                 self.comments_changed();
@@ -1657,32 +1900,27 @@ impl Player {
             Tool::Rate => self.show_menu(Menu::Speed),
             Tool::More => self.open_more_tools(),
             Tool::Fit => self.show_menu(Menu::Fit),
-            Tool::Rotate if self.full.get_untracked() && !self.audio_only() => {
+            Tool::Rotate if self.is_fullscreen_untracked() && !self.audio_only() => {
                 self.reveal();
                 self.shell
                     .rotate_screen(move || self.message("当前窗口无法旋转"));
             }
             Tool::Rotate => {}
-            Tool::Lock => self.set_locked(!self.lock.active.get_untracked()),
+            Tool::Lock => self.set_locked(!self.is_locked_untracked()),
             Tool::Background => self.toggle_background(),
-            Tool::Timer => {
-                self.hide.cancel();
-                self.levels.clear();
-                self.end_sample();
-                self.sleep_menu.show();
-            }
+            Tool::Timer => self.set_surface(PlayerSurface::SleepTimer),
             Tool::Statistics => {
-                if self.id.get() == 0 {
+                if self.session_id().is_none() {
                     self.message("正在获取片源");
                     return;
                 }
-                self.hide.cancel();
-                self.levels.clear();
-                self.end_sample();
-                self.statistics.open(self.video);
+                self.set_surface(PlayerSurface::Statistics);
             }
-            Tool::Expand => self.set_full(!self.full.get_untracked()),
-            Tool::Picture if !self.status.with_untracked(|s| s.playing && s.first_frame) => {
+            Tool::Expand => self.set_full(!self.is_fullscreen_untracked()),
+            Tool::Picture
+                if !self
+                    .with_native_untracked(|s| s.is_some_and(|s| s.playing && s.first_frame)) =>
+            {
                 self.message("开始播放后可进入画中画")
             }
             Tool::Picture => self
@@ -1692,8 +1930,7 @@ impl Player {
     }
 
     pub fn download_quality(self) -> Option<(u32, Option<u32>)> {
-        self.catalog
-            .with(|c| c.as_ref().and_then(Playback::download_quality))
+        self.with_catalog(|c| c.and_then(Playback::download_quality))
     }
 
     pub fn request_download(self) {
@@ -1704,9 +1941,7 @@ impl Player {
             });
         } else if self.shell.offline && self.download_quality().is_some() {
             self.command("pause", Value::Null);
-            self.menu.set(None);
-            self.more_open.set(false);
-            self.drawer.set(None);
+            self.set_surface(PlayerSurface::None);
             self.downloading.set(true);
         } else {
             self.message("当前内容暂不可下载");
@@ -1714,6 +1949,9 @@ impl Player {
     }
 
     pub(super) fn timer_done(self, message: Option<String>) {
+        if self.surface.get_untracked() == PlayerSurface::SleepTimer {
+            self.set_surface(PlayerSurface::None);
+        }
         self.reveal();
         if let Some(message) = message {
             self.message(message);
@@ -1721,9 +1959,11 @@ impl Player {
     }
 
     pub(super) fn on_alarm(self, wait: bool) {
-        self.sleep_menu.dismiss();
+        if self.surface.get_untracked() == PlayerSurface::SleepTimer {
+            self.set_surface(PlayerSurface::None);
+        }
         if wait
-            && self.status.with_untracked(|s| s.playing && !s.released)
+            && self.with_native_untracked(|s| s.is_some_and(|s| s.playing && !s.is_released()))
             && !self.detail.get().video.interactive
             && !self.access.get_untracked().is_limited()
         {
@@ -1737,20 +1977,14 @@ impl Player {
     }
 
     pub(super) fn hide_statistics(self) {
-        self.statistics.close();
+        if self.surface.get_untracked() == PlayerSurface::Statistics {
+            self.set_surface(PlayerSurface::None);
+        }
         self.reveal();
     }
 
     pub fn selecting(self) -> bool {
-        self.triggers.settings.get_untracked()
-            || self.locator_open.get()
-            || self.sleep_menu.active()
-            || self.statistics.visible.get_untracked()
-            || self.more_open.get_untracked()
-            || self.drawer.get_untracked().is_some()
-            || self.menu.get_untracked().is_some()
-            || self.reader.open.get_untracked()
-            || self.story.open()
+        self.locator_open.get() || self.surface.get_untracked().is_selecting()
     }
 
     pub fn seek_to(self, seconds: f64) {
@@ -1809,11 +2043,16 @@ impl Player {
     }
 
     pub(super) fn show_menu_at(self, menu: Menu, focus: Option<usize>) {
-        self.cancel_hold();
-        self.stall.cancel();
-        self.end_sample();
-        self.levels.clear();
-        self.more_open.set(false);
+        let parent = self.menu_parent_untracked();
+        self.show_menu_from(menu, focus, parent);
+    }
+
+    pub(super) fn show_menu_from(
+        self,
+        menu: Menu,
+        focus: Option<usize>,
+        parent: Option<MoreToolAction>,
+    ) {
         let labels = self.options(menu);
         if labels.is_empty() {
             return;
@@ -1840,10 +2079,10 @@ impl Player {
             self.tool.set(Some(tool));
         }
         self.item.set(focus.unwrap_or(first).min(len - 1));
-        self.menu.set(Some(menu));
+        self.set_surface(PlayerSurface::Menu { kind: menu, parent });
         self.menu_reveal.start(async move {
             next_frame().await;
-            if self.menu.get_untracked() == Some(menu) {
+            if self.active_menu_untracked() == Some(menu) {
                 let item = self.item.get_untracked();
                 let anchor = if menu == Menu::Fit && item == picture::FIT_START {
                     0.8
@@ -1858,11 +2097,12 @@ impl Player {
     }
 
     pub(super) fn choose(self, menu: Menu, index: usize) {
-        if self.menu.get_untracked() != Some(menu) {
+        if self.active_menu_untracked() != Some(menu) {
             return;
         }
         if menu == Menu::Speed
-            && (self.popover_tool(menu).is_some() || (!self.shell.tv && self.full.get_untracked()))
+            && (self.popover_tool(menu).is_some()
+                || (!self.shell.tv && self.is_fullscreen_untracked()))
         {
             if let Some(rate) = self.rates.with(|rates| rates.get(index).copied()) {
                 self.item.set(index);
@@ -1875,8 +2115,9 @@ impl Player {
         {
             self.triggers.parent.replace(index);
         }
+        let parent = self.menu_parent_untracked();
         if !matches!(menu, Menu::Comments(_) | Menu::Time) {
-            self.menu.set(None);
+            self.set_surface(PlayerSurface::None);
         }
         match menu {
             Menu::Time => self.choose_time(index),
@@ -1892,7 +2133,12 @@ impl Player {
             Menu::Fit => self.choose_picture(index),
             Menu::Caption(_) => self.choose_caption(index),
             Menu::Comments(control) => self.choose_comment(control, index),
-            Menu::Video | Menu::Audio => self.choose_stream(index),
+            Menu::Video | Menu::Audio => {
+                self.choose_stream(index);
+                if let Some(parent) = parent {
+                    self.attach_menu_parent(parent);
+                }
+            }
         }
         self.reveal();
     }

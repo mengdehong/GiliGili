@@ -26,7 +26,7 @@ use ui_kit::ui::{
     split::{HandleEdge, horizontal_split_handle},
 };
 
-use super::{Chat, ChatAction, ChatPane, Conversation, Load, Message, MessagesView, Peer, ReportReason};
+use super::{Chat, ChatAction, ChatPane, Conversation, Message, MessagesView, Peer, Read, ReportReason};
 
 const SESSION_ROW: &str = "session-row";
 const CHAT_WIDTH: f32 = 800.;
@@ -668,9 +668,9 @@ impl MessagesView {
     }
 
     fn emote_picker(&self, chat: &Chat, cx: &Context<Self>) -> Div {
-        match chat.emotes.as_ref() {
-            Some(Load::Ready(emotes)) if emotes.is_empty() => self.caption("暂无表情"),
-            Some(Load::Ready(emotes)) => div().child(
+        match &chat.emotes {
+            Read::Ready(emotes) if emotes.is_empty() => self.caption("暂无表情"),
+            Read::Ready(emotes) => div().child(
                 div()
                     .id("message-emotes")
                     .max_h(ui::rem(152.))
@@ -700,7 +700,7 @@ impl MessagesView {
                         },
                     ))),
             ),
-            Some(Load::Failed(error)) => div()
+            Read::Failed(error) => div()
                 .flex()
                 .items_center()
                 .gap_2()
@@ -709,7 +709,7 @@ impl MessagesView {
                     self.refresh_button("retry-message-emotes", "重试")
                         .on_click(cx.listener(|view, _, _, cx| view.load_emotes(cx))),
                 ),
-            _ => self.caption("正在加载表情…"),
+            Read::Idle | Read::Loading { .. } => self.caption("正在加载表情…"),
         }
     }
 
@@ -1050,13 +1050,13 @@ impl MessagesView {
     fn chat_settings_view(
         &self,
         chat: &Chat,
-        settings: &Load<app_core::messages::ChatSettings>,
+        settings: &Read<app_core::messages::ChatSettings>,
         cx: &Context<Self>,
     ) -> Div {
         let id = chat.peer.id;
         let list = match settings {
-            Load::Loading => self.caption("正在加载聊天设置…"),
-            Load::Failed(error) => div()
+            Read::Idle | Read::Loading { .. } => self.caption("正在加载聊天设置…"),
+            Read::Failed(error) => div()
                 .flex()
                 .items_center()
                 .gap_2()
@@ -1065,7 +1065,7 @@ impl MessagesView {
                     self.refresh_button("retry-chat-settings", "重试")
                         .on_click(cx.listener(|view, _, _, cx| view.load_chat_settings(cx))),
                 ),
-            Load::Ready(settings) => {
+            Read::Ready(settings) => {
                 let options = [
                     ("内容推送", settings.push.map(|push| (push, ChatAction::Push(!push)))),
                     (

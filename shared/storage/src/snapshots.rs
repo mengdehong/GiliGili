@@ -38,28 +38,47 @@ pub struct PageSnapshots {
     clock: Box<dyn Fn() -> Duration + Send + Sync>,
 }
 
+enum DbState {
+    Unopened { path: Option<PathBuf> },
+    Open(Connection),
+    Unavailable,
+}
+
 struct State {
-    path: Option<PathBuf>,
-    connection: Option<Connection>,
-    initialized: bool,
+    db: DbState,
     enabled: bool,
     revision: u64,
 }
 
 impl State {
+    fn is_unopened(&self) -> bool {
+        match self.db {
+            DbState::Unopened { .. } => true,
+            DbState::Open(_) | DbState::Unavailable => false,
+        }
+    }
+
     fn connect(&mut self, create: bool) -> Option<&mut Connection> {
-        if !self.initialized && (create || self.path.as_ref().is_some_and(|path| path.is_file())) {
-            self.initialized = true;
-            self.connection = self
-                .path
+        if let DbState::Unopened { path } = &self.db {
+            if !create && !path.as_ref().is_some_and(|path| path.is_file()) {
+                return None;
+            }
+            let opened = path
                 .as_deref()
                 .and_then(|path| {
                     fs::create_dir_all(path.parent()?).ok()?;
                     initialize(Connection::open(path).ok()?, true).ok()
                 })
                 .or_else(|| initialize(Connection::open_in_memory().ok()?, false).ok());
+            self.db = match opened {
+                Some(connection) => DbState::Open(connection),
+                None => DbState::Unavailable,
+            };
         }
-        self.connection.as_mut()
+        match &mut self.db {
+            DbState::Open(connection) => Some(connection),
+            DbState::Unopened { .. } | DbState::Unavailable => None,
+        }
     }
 }
 
@@ -104,9 +123,7 @@ impl PageSnapshots {
     ) -> Self {
         Self {
             state: Mutex::new(State {
-                path,
-                connection: None,
-                initialized: false,
+                db: DbState::Unopened { path },
                 enabled: true,
                 revision: 0,
             }),
@@ -348,7 +365,7 @@ impl SnapshotStore for PageSnapshots {
     fn stats(&self) -> SnapshotStats {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let enabled = state.enabled;
-        if !enabled && !state.initialized {
+        if !enabled && state.is_unopened() {
             return SnapshotStats::default();
         }
         let Some(connection) = state.connect(false) else {

@@ -41,11 +41,11 @@ use ui_kit::ui::{
     scroll_latch::{NestedListRouting, ScrollFrame},
 };
 
-use super::{DetailView, Selection};
+use super::{DetailView, Selection, TrackId, TrackLoad};
 use crate::{SidebarTab, chrome::ControlPanel, timestamp};
 
 pub(super) struct SubtitleList {
-    pub(super) index: usize,
+    pub(super) track: TrackId,
     data: Read<Arc<Transcript>>,
     input: Entity<InputState>,
     _events: Subscription,
@@ -153,7 +153,7 @@ fn align_playback(scroll: &ListState, index: usize) {
 }
 
 impl SubtitleList {
-    fn new(index: usize, window: &mut Window, cx: &mut Context<DetailView>) -> Self {
+    fn new(track: TrackId, window: &mut Window, cx: &mut Context<DetailView>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索字幕"));
         let events = cx.subscribe(&input, |view, _, event, cx| {
             if matches!(event, InputEvent::Change)
@@ -166,7 +166,7 @@ impl SubtitleList {
         });
         let scroll = ListState::new(0, ListAlignment::Top, px(160.));
         Self {
-            index,
+            track,
             data: Read::Idle,
             input,
             _events: events,
@@ -184,9 +184,9 @@ impl SubtitleList {
         }
     }
 
-    pub(super) fn select(&mut self, index: usize) {
-        if self.index != index {
-            self.index = index;
+    pub(super) fn select(&mut self, track: TrackId) {
+        if self.track != track {
+            self.track = track;
             self.reset();
         }
     }
@@ -426,11 +426,15 @@ impl DetailView {
         cx.notify();
     }
 
-    pub(super) fn choose_list_track(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn choose_list_track(&mut self, id: TrackId, cx: &mut Context<Self>) {
+        if self.subtitles.track(id).is_none() {
+            return;
+        }
         if self.subtitle_target().is_some() {
-            self.select_subtitle(Selection::Track(index), cx);
+            self.select_subtitle(Selection::Track(id), cx);
         } else if let Some(list) = &mut self.subtitles.list {
-            list.select(index);
+            list.select(id);
+            self.subtitles.retry_track(id);
             self.subtitles.notice = None;
             self.sync_subtitles(cx);
             cx.notify();
@@ -462,8 +466,10 @@ impl DetailView {
     }
 
     fn list_language(&self, state: &SubtitleList, palette: ui::Palette, cx: &Context<Self>) -> Div {
-        let selected = state.index;
-        let track = &self.subtitles.tracks[selected];
+        let selected = state.track;
+        let Some(track) = self.subtitles.track(selected) else {
+            return div();
+        };
         let title = track.caption(palette).text_color(rgb(palette.ink)).text_sm();
         let limit = ui::rem(if state.sections.len() == 0 { 180. } else { 110. });
         if self.subtitles.tracks.len() == 1 {
@@ -484,17 +490,16 @@ impl DetailView {
                 let Some(entity) = owner.upgrade() else {
                     return menu;
                 };
-                for (index, track) in entity.read(cx).subtitles.tracks.iter().enumerate() {
+                for track in &entity.read(cx).subtitles.tracks {
+                    let id = track.id;
                     let owner = owner.clone();
                     let video = video.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(track.title()).checked(index == selected).on_click(
+                        PopupMenuItem::new(track.title()).checked(id == selected).on_click(
                             move |_, _, cx| {
                                 let _ = owner.update(cx, |view, cx| {
-                                    if view.subtitles.video == video
-                                        && index < view.subtitles.tracks.len()
-                                    {
-                                        view.choose_list_track(index, cx);
+                                    if view.subtitles.video == video {
+                                        view.choose_list_track(id, cx);
                                     }
                                 });
                             },
@@ -687,20 +692,30 @@ impl DetailView {
             .text_sm()
             .text_color(rgb(palette.ink));
         let panel = panel.child(self.subtitle_toolbar(state, palette, cx));
+        let track_load = self.subtitles.track(state.track).map(|track| &track.load);
         let data = match &state.data {
             Read::Ready(data) if !data.cues().is_empty() => data.clone(),
             Read::Ready(_) => {
                 return panel.child(ui::caption(palette).px_2().text_xs().child("这条字幕没有内容"));
             }
-            Read::Failed(_) | Read::Idle if self.subtitles.pending.is_none() => {
-                let message = match &state.data {
-                    Read::Failed(error) => error.to_string(),
+            Read::Loading { .. } => {
+                return panel.child(ui::caption(palette).px_2().text_xs().child("正在加载字幕…"));
+            }
+            Read::Idle if matches!(track_load, Some(TrackLoad::Loading { .. })) => {
+                return panel.child(ui::caption(palette).px_2().text_xs().child("正在加载字幕…"));
+            }
+            Read::Failed(_) | Read::Idle => {
+                let message = match (&state.data, track_load) {
+                    (Read::Failed(error), _) => error.to_string(),
+                    (_, Some(TrackLoad::Failed(error))) => format!("字幕加载失败。{error}"),
                     _ => self.subtitles.notice.clone().unwrap_or_else(|| "字幕加载失败".into()),
                 };
                 let retry = sidebar_tool_button("retry-subtitle-list", "refresh", "重试加载字幕")
                     .on_click(cx.listener(|view, _, _, cx| {
                         if let Some(list) = &mut view.subtitles.list {
+                            let track = list.track;
                             list.reset();
+                            view.subtitles.retry_track(track);
                         }
                         view.subtitles.notice = None;
                         view.sync_subtitles(cx);
@@ -716,7 +731,6 @@ impl DetailView {
                         .child(retry),
                 );
             }
-            _ => return panel.child(ui::caption(palette).px_2().text_xs().child("正在加载字幕…")),
         };
         let follow = state.follow;
         let current = state.position.filter(|line| line.active).map(|line| line.index);

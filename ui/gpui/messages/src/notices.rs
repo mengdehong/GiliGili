@@ -117,22 +117,23 @@ impl MessagesView {
         };
         let kind = page.kind;
         if kind != NoticeKind::System
-            && self.notice_emotes.is_none()
-            && self.notice_emote_request.is_none()
+            && matches!(self.notice_emotes, super::Read::Idle | super::Read::Failed(_))
         {
-            self.notice_emote_request = Some(Self::fetch(
-                cx,
-                client.clone(),
-                |client| client.emotes(),
-                |view, result, cx| {
-                    view.notice_emote_request = None;
-                    if let Ok(emotes) = result {
-                        view.notice_emotes =
-                            Some(emotes.into_iter().map(|emote| (emote.token.clone(), emote)).collect());
+            self.notice_emotes = super::Read::Loading {
+                _task: Self::fetch(
+                    cx,
+                    client.clone(),
+                    |client| client.emotes(),
+                    |view, result, cx| {
+                        view.notice_emotes = result
+                            .map(|emotes| {
+                                emotes.into_iter().map(|emote| (emote.token.clone(), emote)).collect()
+                            })
+                            .into();
                         cx.notify();
-                    }
-                },
-            ));
+                    },
+                ),
+            };
         }
         page.entries.load(reset, |cursor| {
             Self::fetch(
@@ -281,7 +282,10 @@ impl MessagesView {
 
     fn notice_message(&self, text: &str, mention: Option<&str>) -> AnyElement {
         let empty = Default::default();
-        let emotes = self.notice_emotes.as_ref().unwrap_or(&empty);
+        let emotes = match &self.notice_emotes {
+            super::Read::Ready(emotes) => emotes,
+            super::Read::Idle | super::Read::Loading { .. } | super::Read::Failed(_) => &empty,
+        };
         let tokens = mention.into_iter().map(|name| format!("@{name}")).collect();
         ui_comments::inline::Message::new(text, emotes, ui::BASE_REM_SIZE).into_text(
             tokens,
