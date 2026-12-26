@@ -10,6 +10,7 @@ fn toolbar_and_in_page_choices_restore_the_selected_query() -> Result<(), String
     expect(&mut ui, "id:video-card-0")?;
     ui.press("id:weekly-issue")?;
     expect(&mut ui, "id:section-options")?;
+    assert!(ui.screen().id("id:weekly-search").is_err());
     key(&mut ui, "down")?;
     key(&mut ui, "ok")?;
     expect(&mut ui, "id:video-card-0")?;

@@ -145,17 +145,8 @@ pub struct Year {
 pub fn years(app: &Application) -> Result<Vec<Year>, RequestError> {
     let mut groups: Vec<Year> = Vec::new();
     for issue in issues(app)? {
-        let label = issue
-            .dates
-            .map(|dates| dates.start.format("%Y 年").to_string())
-            .or_else(|| {
-                issue
-                    .name
-                    .split_once('第')
-                    .map(|s| s.0)
-                    .filter(|year| year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit()))
-                    .map(|year| format!("{year} 年"))
-            })
+        let label = ui_model::weekly::issue_year(&issue)
+            .map(|year| format!("{year:04} 年"))
             .unwrap_or_else(|| "其他期数".into());
         if let Some(year) = groups.iter_mut().find(|year| year.label == label) {
             year.issues.push(issue);

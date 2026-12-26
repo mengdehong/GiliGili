@@ -1,10 +1,7 @@
-use std::{
-    collections::BTreeSet,
-    rc::{Rc, Weak},
-};
+use std::rc::{Rc, Weak};
 
 use app_core::feed::{WeeklyIssue, WeeklyIssueDates};
-use chrono::Datelike;
+use ui_core::weekly::{issue_label, issue_matches, year_options};
 use gpui_kit::{
     Anchor, AnyElement, App, Context, Div, FontWeight, RenderOnce, ScrollHandle, SharedString,
     StyleRefinement, WeakEntity, Window,
@@ -325,28 +322,14 @@ impl SearchableListItem for IssueOption {
     }
 
     fn matches(&self, query: &str) -> bool {
-        let query = query.to_lowercase();
-        self.0.subject.to_lowercase().contains(&query)
-            || self.0.name.to_lowercase().contains(&query)
-            || issue_label(self.0.number).contains(&query)
-            || issue_year(&self.0).is_some_and(|year| year.to_string().contains(&query))
+        issue_matches(&self.0, None, query)
     }
-}
-
-fn issue_year(issue: &WeeklyIssue) -> Option<i32> {
-    issue.dates.map(|dates| dates.start.year()).or_else(|| {
-        let (year, _) = issue.name.split_once('第')?;
-        if year.len() != 4 {
-            return None;
-        }
-        year.parse::<i32>().ok().filter(|year| *year > 0)
-    })
 }
 
 fn issue_options(issues: &[WeeklyIssue], year: Option<i32>) -> Vec<IssueOption> {
     issues
         .iter()
-        .filter(|issue| year.is_none_or(|year| issue_year(issue) == Some(year)))
+        .filter(|issue| issue_matches(issue, year, ""))
         .cloned()
         .map(IssueOption)
         .collect()
@@ -365,7 +348,6 @@ fn year_filter(
         .read(cx)
         .clone();
     let selected = *state.read(cx);
-    let years: BTreeSet<_> = issues.iter().filter_map(issue_year).collect();
     let on_change = Rc::new(on_change);
     let accent = rgb(palette.accent);
     let colors = ButtonCustomVariant::new(cx)
@@ -389,38 +371,34 @@ fn year_filter(
                 .overflow_x_scroll()
                 .restrict_scroll_to_axis()
                 .track_scroll(&scroll)
-                .children(
-                    std::iter::once(None)
-                        .chain(years.into_iter().rev().map(Some))
-                        .map(|year| {
-                            let state = state.clone();
-                            let on_change = on_change.clone();
-                            Button::new(("weekly-year", year.unwrap_or_default() as usize))
-                                .xsmall()
-                                .flex_none()
-                                .h(rems(1.375))
-                                .px_2()
-                                .text_xs()
-                                .toggled(selected == year)
-                                .selected(selected == year)
-                                .custom(if selected == year { selected_colors } else { colors })
-                                .label(year.map_or_else(|| "全部".to_owned(), |year| year.to_string()))
-                                .on_click(move |_, window, cx| {
-                                    let changed = state.update(cx, |selected, cx| {
-                                        let next = year.filter(|_| *selected != year);
-                                        if *selected == next {
-                                            return None;
-                                        }
-                                        *selected = next;
-                                        cx.notify();
-                                        Some(next)
-                                    });
-                                    if let Some(year) = changed {
-                                        on_change(year, window, cx);
-                                    }
-                                })
-                        }),
-                ),
+                .children(year_options(issues).map(|year| {
+                    let state = state.clone();
+                    let on_change = on_change.clone();
+                    Button::new(("weekly-year", year.unwrap_or_default() as usize))
+                        .xsmall()
+                        .flex_none()
+                        .h(rems(1.375))
+                        .px_2()
+                        .text_xs()
+                        .toggled(selected == year)
+                        .selected(selected == year)
+                        .custom(if selected == year { selected_colors } else { colors })
+                        .label(year.map_or_else(|| "全部".to_owned(), |year| year.to_string()))
+                        .on_click(move |_, window, cx| {
+                            let changed = state.update(cx, |selected, cx| {
+                                let next = year.filter(|_| *selected != year);
+                                if *selected == next {
+                                    return None;
+                                }
+                                *selected = next;
+                                cx.notify();
+                                Some(next)
+                            });
+                            if let Some(year) = changed {
+                                on_change(year, window, cx);
+                            }
+                        })
+                })),
         )
         .child(ScrollableMask::vertical_wheel(&scroll))
 }
@@ -469,10 +447,6 @@ fn issue_row(option: &IssueOption, current: u32, palette: Palette) -> ListItem {
                         .child(option.subtitle()),
                 ),
         )
-}
-
-fn issue_label(number: u32) -> String {
-    format!("第 {number} 期")
 }
 
 fn date_range(dates: &WeeklyIssueDates) -> String {
