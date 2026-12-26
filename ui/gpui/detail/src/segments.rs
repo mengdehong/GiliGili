@@ -41,6 +41,7 @@ struct Preview {
     revision: u64,
 }
 
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct SegmentMarker {
     pub behavior: Behavior,
     pub label: &'static str,

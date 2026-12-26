@@ -356,7 +356,6 @@ impl StatusPresentation for Status {
             || self.display_size != next.display_size
             || self.info != next.info
             || self.subtitle_revision != next.subtitle_revision
-            || self.subtitle_text != next.subtitle_text
             || self.subtitle_error != next.subtitle_error
             || self.speed != next.speed
             || self.super_resolution != next.super_resolution
@@ -819,6 +818,8 @@ pub struct DetailView {
     controls: Entity<chrome::ControlStrip>,
     controls_focus: FocusHandle,
     progress_meter: Entity<progress::ProgressMeter>,
+    subtitle_overlay: Entity<subtitles::SubtitleOverlay>,
+    timeline_preview: Entity<timeline::TimelinePreview>,
     fullscreen_focus: FocusHandle,
     player_sidebar: player_sidebar::Sidebar,
     player_sidebar_focus: FocusHandle,
@@ -977,7 +978,9 @@ impl DetailView {
         let slider = cx.new(|_| SliderState::new().max(1.).step(0.));
         let progress_focus = cx.focus_handle().tab_stop(true);
         let owner = cx.weak_entity();
-        let controls = cx.new(|cx| chrome::ControlStrip::new(owner, &slider, &progress_focus, cx));
+        let controls = cx.new(|cx| chrome::ControlStrip::new(owner.clone(), &slider, &progress_focus, cx));
+        let subtitle_overlay = cx.new(|_| subtitles::SubtitleOverlay::new(owner));
+        let timeline_preview = cx.new(timeline::TimelinePreview::new);
         let controls_focus = cx.focus_handle();
         let slider_events = cx.subscribe_in(&slider, window, |view, _, event, window, cx| {
             if window.last_input_was_touch()
@@ -1144,6 +1147,8 @@ impl DetailView {
             controls,
             controls_focus,
             progress_meter: cx.new(|_| progress::ProgressMeter::default()),
+            subtitle_overlay,
+            timeline_preview,
             fullscreen_focus: cx.focus_handle().tab_stop(true),
             player_sidebar: player_sidebar::Sidebar::from_tab(sidebar_tab),
             player_sidebar_focus: cx.focus_handle(),
@@ -2298,6 +2303,7 @@ impl DetailView {
         self.clear_segments();
         self.danmaku.reset(cx);
         self.subtitles = Subtitles::default();
+        self.clear_subtitle_overlay(cx);
         let position = match std::mem::replace(&mut self.playback, next) {
             PlaybackSession::Active { active, .. } | PlaybackSession::SuspendedHot { active, .. } => {
                 active.checkpoint.latest
@@ -2734,6 +2740,9 @@ impl DetailView {
             || self.interaction.presentation(self.playback_position()) != interaction_before;
         if video_visible {
             self.sync_progress(transport_changed || seeking, window, cx);
+            if !controls_changed {
+                self.sync_subtitle_overlay(window, cx);
+            }
         }
         if controls_changed {
             cx.notify();
@@ -2751,18 +2760,34 @@ impl DetailView {
             return;
         }
         let Some(active) = self.playback.active_mut() else {
+            if matches!(event, SliderEvent::Release(_)) {
+                self.set_timeline_drag(None, cx);
+            }
             return;
         };
         match event {
             SliderEvent::Change(SliderValue::Single(value)) => {
+                let was_dragging = matches!(active.progress, Progress::Dragging(_));
+                let was_ended = active.status.phase == Phase::Ended;
+                let fraction = value.clamp(0., 1.);
+                let duration = active.status.duration;
+                let previewing_before = self.previewing_segment();
+                let manual_before = self.manual_segment();
                 self.playback_scroll.seek_origin = None;
-                active.progress = Progress::Dragging(f64::from(*value) * active.status.duration);
+                if let Some(active) = self.playback.active_mut() {
+                    active.progress = Progress::Dragging(f64::from(fraction) * duration);
+                }
                 self.cancel_segment_preview();
                 self.moving_segment_position();
+                self.set_timeline_drag(Some(fraction), cx);
+                if !was_dragging && (was_ended || previewing_before || manual_before.is_some()) {
+                    cx.notify();
+                }
             }
             SliderEvent::Release(SliderValue::Single(value)) => {
                 let duration = active.status.duration;
                 let position = f64::from(*value) * duration;
+                self.set_timeline_drag(None, cx);
                 let previous_revision = self.seek_revision;
                 self.seek_to(position);
                 if self.seek_revision != previous_revision
@@ -2773,10 +2798,10 @@ impl DetailView {
                 {
                     self.prefetch_danmaku_target(position, cx);
                 }
+                cx.notify();
             }
-            _ => return,
+            _ => {}
         }
-        cx.notify();
     }
 
     fn replay(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) -> bool {
@@ -3399,7 +3424,7 @@ impl DetailView {
                 view.show_controls(window, cx);
             }))
             .capture_any_mouse_up(cx.listener(|view, event: &gpui_kit::MouseUpEvent, window, cx| {
-                if event.button == MouseButton::Left && view.subtitles.dragging() {
+                if event.button == MouseButton::Left && view.subtitle_dragging(cx) {
                     view.finish_subtitle_drag(cx);
                     view.refresh_controls(window, cx);
                 }
@@ -3850,7 +3875,18 @@ mod tests {
         let mut next = previous.clone();
         next.position = 12.;
         next.volume = Some(42);
+        next.subtitle_text = Some("第一句字幕".into());
         assert!(!previous.presentation_changed(&next));
+        next.subtitle_text = Some("第二句字幕".into());
+        assert!(!previous.presentation_changed(&next));
+        next.subtitle_text = None;
+        assert!(!previous.presentation_changed(&next));
+        next.subtitle_revision = 1;
+        assert!(previous.presentation_changed(&next));
+        let mut with_error = previous.clone();
+        with_error.subtitle_error = Some("字幕加载失败".into());
+        assert!(previous.presentation_changed(&with_error));
+        next.subtitle_revision = 0;
         next.duration = 80.;
         assert!(previous.presentation_changed(&next));
     }

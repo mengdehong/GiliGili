@@ -4,8 +4,8 @@ use ui_core::network::{Priority, ReadExecutor};
 use std::{cell::Cell, num::NonZeroU64, rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    Bounds, Context, DispatchPhase, Div, HitboxBehavior, IntoElement, MouseExitEvent, MouseMoveEvent,
-    Pixels, Window, canvas,
+    App, Bounds, Context, DispatchPhase, Div, HitboxBehavior, IntoElement, MouseExitEvent,
+    MouseMoveEvent, Pixels, Subscription, Window, canvas,
     component::{
         button::Button,
         menu::{DropdownMenu, PopupMenuItem},
@@ -14,7 +14,12 @@ use gpui_kit::{
     prelude::*,
     px, rgb, size,
 };
-use ui_kit::ui::sprite_preview::SpritePreview;
+use ui_kit::ui::{
+    Palette,
+    player::vod,
+    sprite_preview::SpritePreview,
+    theme::player as color,
+};
 
 use app_core::{
     Application,
@@ -25,20 +30,19 @@ use app_core::{
 
 use media_core::playback::Status;
 
-use super::progress::ProgressViews;
+use super::{
+    DetailView,
+    progress::{ProgressViews, STRIP_INSET},
+    segments::SegmentMarker,
+    timestamp,
+};
 use heat::HeatLayer;
-
-use ui_kit::ui::{player::vod, theme::player as color};
-
-use super::{DetailView, timestamp};
 
 #[derive(Default)]
 pub(super) struct Timeline {
     video: Option<(Bvid, NonZeroU64)>,
     heat: Option<Rc<HeatLayer>>,
     pub(super) chapters: Arc<[Chapter]>,
-    preview: Option<SpritePreview>,
-    hover: Option<Hover>,
     requests: Vec<gpui_kit::Task<()>>,
     deferred: Option<Rc<DeferredMetadata>>,
 }
@@ -73,6 +77,14 @@ enum Appearance {
 }
 
 impl Appearance {
+    fn for_state(docked: bool, hovered: bool) -> Self {
+        if docked {
+            Self::Dock { hovered }
+        } else {
+            Self::Standard
+        }
+    }
+
     fn wave_bottom(self) -> f32 {
         match self {
             Self::Standard => vod::WAVE_BOTTOM,
@@ -105,10 +117,26 @@ pub(super) struct WatchedLayer {
     wave: Option<Rc<HeatLayer>>,
     ranges: Rc<[TimeRange]>,
     accent: u32,
-    appearance: Appearance,
+    docked: bool,
+    hovered: bool,
 }
 
 impl WatchedLayer {
+    fn appearance(&self) -> Appearance {
+        Appearance::for_state(self.docked, self.hovered)
+    }
+
+    pub(super) fn set_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.hovered == hovered {
+            return;
+        }
+        let previous = self.appearance();
+        self.hovered = hovered;
+        if previous != self.appearance() {
+            cx.notify();
+        }
+    }
+
     pub(super) fn sync(
         &mut self,
         detail: &DetailView,
@@ -119,7 +147,9 @@ impl WatchedLayer {
         cx: &mut Context<Self>,
     ) {
         let ranges = detail.watched_ranges(cx);
-        let appearance = detail.timeline_appearance(window);
+        let docked = detail.is_player_fullscreen(window) && !detail.media.audio_only;
+        let current_appearance = self.appearance();
+        let next_appearance = Appearance::for_state(docked, self.hovered);
         let same_wave = match (&self.wave, &detail.timeline.heat) {
             (Some(current), Some(next)) => Rc::ptr_eq(current, next),
             (None, None) => true,
@@ -128,12 +158,12 @@ impl WatchedLayer {
         if same_wave
             && self.duration == duration
             && self.accent == accent
-            && self.appearance == appearance
+            && current_appearance == next_appearance
             && !ranges_moved(&self.ranges, ranges, seconds_per_pixel)
         {
             return;
         }
-        let resized = self.appearance != appearance
+        let resized = current_appearance != next_appearance
             || self.wave.is_some() != detail.timeline.heat.is_some()
             || (self.duration > 0.) != (duration > 0.);
         self.duration = duration;
@@ -142,7 +172,7 @@ impl WatchedLayer {
             self.ranges = Rc::from(ranges);
         }
         self.accent = accent;
-        self.appearance = appearance;
+        self.docked = docked;
         if resized || !window.repaint_region(cx.entity_id()) {
             cx.notify();
         }
@@ -156,7 +186,7 @@ impl Render for WatchedLayer {
             .absolute()
             .w_full()
             .when(duration.is_finite() && duration > 0., |layer| {
-                let (top, height) = self.appearance.layer_bounds(self.wave.is_some());
+                let (top, height) = self.appearance().layer_bounds(self.wave.is_some());
                 let view = cx.weak_entity();
                 layer.top(px(top)).h(px(height)).child(
                     canvas(
@@ -166,7 +196,7 @@ impl Render for WatchedLayer {
                                 let Some(view) = view.upgrade() else { return false };
                                 let layer = view.read(cx);
                                 let accent = rgb(layer.accent);
-                                let finish = layer.appearance.heat_finish();
+                                let finish = layer.appearance().heat_finish();
                                 match &layer.wave {
                                     Some(wave) => wave.paint(
                                         bounds,
@@ -239,13 +269,300 @@ struct Hover {
     width: Pixels,
 }
 
-impl DetailView {
-    fn timeline_appearance(&self, window: &Window) -> Appearance {
-        if self.is_player_fullscreen(window) && !self.media.audio_only {
-            Appearance::Dock { hovered: self.timeline.hover.is_some() }
-        } else {
-            Appearance::Standard
+pub(super) struct TimelinePreview {
+    hover: Option<Hover>,
+    drag: Option<f32>,
+    drag_width: Pixels,
+    duration: f64,
+    chapters: Arc<[Chapter]>,
+    segments: Rc<[SegmentMarker]>,
+    preview: Option<SpritePreview>,
+    visible: bool,
+    border: u32,
+    surface: u32,
+    ink: u32,
+    _release: Subscription,
+}
+
+impl TimelinePreview {
+    pub(super) fn new(cx: &mut Context<Self>) -> Self {
+        let release = cx.on_release(|view: &mut Self, cx| view.release_sprite(cx));
+        Self {
+            hover: None,
+            drag: None,
+            drag_width: px(0.),
+            duration: 0.,
+            chapters: Arc::default(),
+            segments: Rc::default(),
+            preview: None,
+            visible: false,
+            border: 0,
+            surface: 0,
+            ink: color::INK,
+            _release: release,
         }
+    }
+
+    pub(super) fn is_active(&self) -> bool {
+        self.hover.is_some() || self.drag.is_some()
+    }
+
+    fn active_position(&self) -> Option<(f32, Pixels)> {
+        if let Some(fraction) = self.drag {
+            let width = self
+                .hover
+                .map(|hover| hover.width)
+                .filter(|&width| width > px(0.))
+                .unwrap_or(self.drag_width);
+            return (width > px(0.)).then_some((fraction, width));
+        }
+        let hover = self.hover?;
+        (hover.width > px(0.)).then_some((hover.fraction, hover.width))
+    }
+
+    fn release_sprite(&mut self, cx: &mut App) {
+        if let Some(preview) = self.preview.take() {
+            preview.release(cx);
+        }
+    }
+
+    fn seek_sprite(&mut self, cx: &mut Context<Self>) {
+        if !self.duration.is_finite() || self.duration <= 0. {
+            return;
+        }
+        let Some((fraction, _)) = self.active_position() else {
+            return;
+        };
+        if let Some(preview) = &mut self.preview {
+            preview.seek(f64::from(fraction) * self.duration, cx, |view| view.preview.as_mut());
+        }
+    }
+
+    fn set_hover(&mut self, hover: Option<Hover>, cx: &mut Context<Self>) -> bool {
+        let was_active = self.is_active();
+        if let Some(hover) = hover
+            && hover.width > px(0.)
+        {
+            self.drag_width = hover.width;
+        }
+        if self.hover == hover {
+            return false;
+        }
+        let previous = self.active_position();
+        self.hover = hover;
+        if self.active_position() != previous {
+            self.seek_sprite(cx);
+            if self.visible {
+                cx.notify();
+            }
+        }
+        was_active != self.is_active()
+    }
+
+    fn set_drag(&mut self, drag: Option<f32>, width: Pixels, cx: &mut Context<Self>) -> bool {
+        let was_active = self.is_active();
+        let previous = self.active_position();
+        if width > px(0.) {
+            self.drag_width = width;
+        }
+        self.drag = drag.map(|fraction| fraction.clamp(0., 1.));
+        if self.active_position() != previous {
+            self.seek_sprite(cx);
+            if self.visible {
+                cx.notify();
+            }
+        }
+        was_active != self.is_active()
+    }
+
+    pub(super) fn clear_hover_if_idle(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.drag.is_some() || self.hover.is_none() {
+            return false;
+        }
+        self.hover = None;
+        if self.visible {
+            cx.notify();
+        }
+        true
+    }
+
+    pub(super) fn set_duration(&mut self, duration: f64, cx: &mut Context<Self>) {
+        if self.duration == duration {
+            return;
+        }
+        self.duration = duration;
+        self.seek_sprite(cx);
+        if self.visible && self.active_position().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn set_chapters(&mut self, chapters: Arc<[Chapter]>, cx: &mut Context<Self>) {
+        self.chapters = chapters;
+        if self.visible && self.active_position().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn set_storyboard(&mut self, storyboard: Storyboard, cx: &mut Context<Self>) {
+        self.release_sprite(cx);
+        self.preview = Some(SpritePreview::new(storyboard));
+        self.seek_sprite(cx);
+        if self.visible && self.active_position().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn clear(&mut self, cx: &mut Context<Self>) -> bool {
+        let was_active = self.is_active();
+        self.release_sprite(cx);
+        self.hover = None;
+        self.drag = None;
+        self.duration = 0.;
+        self.chapters = Arc::default();
+        self.segments = Rc::default();
+        if was_active && self.visible {
+            cx.notify();
+        }
+        was_active
+    }
+
+    fn sync_context(
+        &mut self,
+        duration: f64,
+        chapters: Arc<[Chapter]>,
+        segments: Rc<[SegmentMarker]>,
+        visible: bool,
+        palette: Palette,
+    ) {
+        self.duration = duration;
+        self.chapters = chapters;
+        self.segments = segments;
+        self.visible = visible;
+        self.border = palette.border;
+        self.surface = palette.surface;
+        self.ink = palette.ink;
+    }
+
+    fn caption_at(&self, position: f64) -> String {
+        let mut caption = timestamp(position);
+        if let Some(index) = chapter_at(&self.chapters, position) {
+            let chapter = &self.chapters[index];
+            caption.push_str(" · ");
+            caption.push_str(&chapter.title);
+        }
+        if let Some(segment) = self.segments.iter().find(|segment| match segment.behavior {
+            Behavior::Skip(interval) | Behavior::Mute(interval) => interval.contains(position),
+            Behavior::Poi(point) => (position - point).abs() < self.duration * 0.005,
+            Behavior::Full => false,
+        }) {
+            caption.push_str(" · ");
+            caption.push_str(segment.label);
+        }
+        caption
+    }
+
+    fn preview_card(&self) -> Option<Div> {
+        if !self.visible || !self.duration.is_finite() || self.duration <= 0. {
+            return None;
+        }
+        let (fraction, bar_width) = self.active_position()?;
+        let position = f64::from(fraction) * self.duration;
+        let caption = self.caption_at(position);
+        let width = px(160.).min(bar_width);
+        let left = (bar_width * fraction - width * 0.5).clamp(px(0.), bar_width - width);
+        let picture = self
+            .preview
+            .as_ref()
+            .and_then(|preview| preview.picture(position, None));
+        Some(
+            div()
+                .absolute()
+                .bottom_full()
+                .left(px(STRIP_INSET) + left)
+                .mb_1()
+                .w(width)
+                .overflow_hidden()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(self.border))
+                .bg(rgb(self.surface))
+                .shadow_md()
+                .children(picture)
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .text_color(rgb(self.ink))
+                        .truncate()
+                        .child(caption),
+                ),
+        )
+    }
+}
+
+impl Render for TimelinePreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.preview_card()
+            .unwrap_or_else(|| div().absolute().size_0())
+    }
+}
+
+impl DetailView {
+    pub(super) fn sync_timeline_preview_for_render(
+        &self,
+        status: Option<&Status>,
+        fullscreen: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let duration = status.map_or(0., |status| status.duration);
+        let docked = fullscreen && !self.media.audio_only;
+        let visible = self.control_menu.active().is_none()
+            && (!docked || !self.fullscreen_reaction_feedback_visible());
+        let chapters = self.timeline.chapters.clone();
+        let segments: Rc<[SegmentMarker]> = if duration.is_finite() && duration > 0. {
+            self.segment_markers(duration).collect()
+        } else {
+            Rc::default()
+        };
+        let palette = self.palette.player();
+        self.timeline_preview.update(cx, |preview, _| {
+            preview.sync_context(duration, chapters, segments, visible, palette);
+        });
+    }
+
+    fn set_timeline_hover(&mut self, hover: Option<Hover>, cx: &mut Context<Self>) {
+        if hover.is_some() && self.playback.is_active() {
+            self.load_deferred_timeline(None, Priority::Interactive, cx);
+        }
+        let active_changed = self
+            .timeline_preview
+            .update(cx, |preview, cx| preview.set_hover(hover, cx));
+        if active_changed {
+            let active = self.timeline_preview.read(cx).is_active();
+            self.sync_timeline_hover_layers(active, cx);
+        }
+    }
+
+    pub(super) fn set_timeline_drag(&mut self, drag: Option<f32>, cx: &mut Context<Self>) {
+        if drag.is_some() && self.playback.is_active() {
+            self.load_deferred_timeline(None, Priority::Interactive, cx);
+        }
+        let width = self.slider.read(cx).bounds().size.width;
+        let active_changed = self
+            .timeline_preview
+            .update(cx, |preview, cx| preview.set_drag(drag, width, cx));
+        if active_changed {
+            let active = self.timeline_preview.read(cx).is_active();
+            self.sync_timeline_hover_layers(active, cx);
+        }
+    }
+
+    fn sync_timeline_hover_layers(&self, hovered: bool, cx: &mut App) {
+        self.controls.update(cx, |controls, cx| {
+            controls.progress.set_hovered(hovered, cx);
+        });
     }
 
     pub(super) fn load_cached_timeline(&mut self, cx: &mut Context<Self>) {
@@ -254,7 +571,7 @@ impl DetailView {
         };
         let key = cached.playlist.current();
         let video = (key.bvid.clone(), key.cid);
-        let chapters = cached
+        let chapters: Arc<[Chapter]> = cached
             .info
             .chapters
             .iter()
@@ -266,7 +583,9 @@ impl DetailView {
             })
             .collect();
         self.select_timeline(video, cx);
-        self.timeline.chapters = chapters;
+        self.timeline.chapters = chapters.clone();
+        self.timeline_preview
+            .update(cx, |preview, cx| preview.set_chapters(chapters, cx));
     }
 
     pub(super) fn load_timeline(
@@ -336,10 +655,13 @@ impl DetailView {
     }
 
     pub(super) fn clear_timeline(&mut self, cx: &mut Context<Self>) {
-        if let Some(preview) = self.timeline.preview.take() {
-            preview.release(cx);
-        }
         self.timeline = Timeline::default();
+        let active_changed = self
+            .timeline_preview
+            .update(cx, |preview, cx| preview.clear(cx));
+        if active_changed {
+            self.sync_timeline_hover_layers(false, cx);
+        }
     }
 
     fn request_timeline(
@@ -358,36 +680,24 @@ impl DetailView {
                 .spawn_read(priority, async move { fetch(&api, &bvid, cid) })
                 .await;
             let Some(data) = data else { return };
-            let _ = view.update(cx, |view, cx| {
-                match data {
-                    Metadata::Heat(heat) => view.timeline.heat = Some(Rc::new(HeatLayer::new(heat))),
-                    Metadata::Chapters(chapters) => view.timeline.chapters = chapters.into(),
-                    Metadata::Storyboard(storyboard) => {
-                        view.timeline.preview = Some(SpritePreview::new(storyboard));
-                        view.load_hovered_sheet(cx);
-                    }
+            let _ = view.update(cx, |view, cx| match data {
+                Metadata::Heat(heat) => {
+                    view.timeline.heat = Some(Rc::new(HeatLayer::new(heat)));
+                    cx.notify();
                 }
-                cx.notify();
+                Metadata::Chapters(chapters) => {
+                    let chapters: Arc<[Chapter]> = chapters.into();
+                    view.timeline.chapters = chapters.clone();
+                    view.timeline_preview
+                        .update(cx, |preview, cx| preview.set_chapters(chapters, cx));
+                    cx.notify();
+                }
+                Metadata::Storyboard(storyboard) => {
+                    view.timeline_preview
+                        .update(cx, |preview, cx| preview.set_storyboard(storyboard, cx));
+                }
             });
         }));
-    }
-
-    fn load_hovered_sheet(&mut self, cx: &mut Context<Self>) {
-        let Some(active) = self.playback.active() else {
-            return;
-        };
-        let status = &active.status;
-        let Some(hover) = self.timeline.hover else {
-            return;
-        };
-        let duration = status.duration;
-        self.load_deferred_timeline(None, Priority::Interactive, cx);
-        let Some(preview) = &mut self.timeline.preview else {
-            return;
-        };
-        preview.seek(f64::from(hover.fraction) * duration, cx, |view| {
-            view.timeline.preview.as_mut()
-        });
     }
 
     pub(super) fn timeline(
@@ -398,7 +708,6 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) -> Div {
         let duration = status.duration;
-        progress.set_hovered(self.timeline.hover.is_some(), cx);
         progress.sync_watched(self, window, cx);
         let has_duration = duration.is_finite() && duration > 0.;
         let view = cx.weak_entity();
@@ -413,6 +722,7 @@ impl DetailView {
                         {
                             let progress = &mut active.progress;
                             *progress = super::Progress::Following;
+                            view.set_timeline_drag(None, cx);
                             view.sync_progress(true, window, cx);
                             view.refresh_controls(window, cx);
                             cx.notify();
@@ -423,9 +733,7 @@ impl DetailView {
                 window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture {
                         let _ = view.update(cx, |view, cx| {
-                            if view.timeline.hover.take().is_some() {
-                                cx.notify();
-                            }
+                            view.set_timeline_hover(None, cx);
                         });
                     }
                 });
@@ -439,11 +747,7 @@ impl DetailView {
                         width,
                     });
                     let _ = moving.update(cx, |view, cx| {
-                        if view.timeline.hover != hover {
-                            view.timeline.hover = hover;
-                            view.load_hovered_sheet(cx);
-                            cx.notify();
-                        }
+                        view.set_timeline_hover(hover, cx);
                     });
                 });
             },
@@ -454,9 +758,8 @@ impl DetailView {
         let chapters = self.timeline.chapters.clone();
         let segments = self.segment_markers(duration).collect::<Vec<_>>();
         let marker = rgb(color::INK);
-        let appearance = self.timeline_appearance(window);
-        let preview_clear = self.control_menu.active().is_none()
-            && (appearance == Appearance::Standard || !self.fullscreen_reaction_feedback_visible());
+        let docked = self.is_player_fullscreen(window) && !self.media.audio_only;
+        let wave_bottom = Appearance::for_state(docked, false).wave_bottom();
         div()
             .relative()
             .w_full()
@@ -506,11 +809,10 @@ impl DetailView {
                     .absolute()
                     .top_0()
                     .w_full()
-                    .h(px(appearance.wave_bottom())),
+                    .h(px(wave_bottom)),
                 )
             })
             .child(progress.track.clone())
-            .children(preview_clear.then(|| self.timeline_preview(duration)).flatten())
     }
 
     pub(super) fn chapter_button(
@@ -550,56 +852,6 @@ impl DetailView {
                 }),
         )
     }
-
-    fn timeline_preview(&self, duration: f64) -> Option<Div> {
-        let hover = self.timeline.hover?;
-        let position = f64::from(hover.fraction) * duration;
-        let mut caption = timestamp(position);
-        if let Some(index) = chapter_at(&self.timeline.chapters, position) {
-            let chapter = &self.timeline.chapters[index];
-            caption.push_str(" · ");
-            caption.push_str(&chapter.title);
-        }
-        if let Some(segment) = self.segment_markers(duration).find(|segment| match segment.behavior {
-            Behavior::Skip(interval) | Behavior::Mute(interval) => interval.contains(position),
-            Behavior::Poi(point) => (position - point).abs() < duration * 0.005,
-            Behavior::Full => false,
-        }) {
-            caption.push_str(" · ");
-            caption.push_str(segment.label);
-        }
-        let width = px(160.).min(hover.width);
-        let left = (hover.width * hover.fraction - width * 0.5).clamp(px(0.), hover.width - width);
-        let picture = self
-            .timeline
-            .preview
-            .as_ref()
-            .and_then(|preview| preview.picture(position, None));
-        Some(
-            div()
-                .absolute()
-                .bottom_full()
-                .left(left)
-                .mb_1()
-                .w(width)
-                .overflow_hidden()
-                .rounded_md()
-                .border_1()
-                .border_color(rgb(self.palette.player().border))
-                .bg(rgb(self.palette.player().surface))
-                .shadow_md()
-                .children(picture)
-                .child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_xs()
-                        .text_color(rgb(self.palette.player().ink))
-                        .truncate()
-                        .child(caption),
-                ),
-        )
-    }
 }
 
 #[cfg(test)]
@@ -630,4 +882,177 @@ fn timeline_hover_consumes_pending_metadata_before_the_first_frame_callback() {
     };
     assert!(timeline.take_deferred(None).is_some());
     assert!(timeline.take_deferred(Some(&pending)).is_none());
+}
+
+#[cfg(test)]
+mod isolation_tests {
+    use super::*;
+    use app_core::segments::Interval;
+    use gpui_kit::{AppContext, Entity, TestAppContext, TestDispatcher};
+    use ui_kit::ui::player::CachedPanel;
+
+    struct Host {
+        preview: Entity<TimelinePreview>,
+        watched: Entity<WatchedLayer>,
+        panel: CachedPanel<Self>,
+        panel_draws: usize,
+        preview_updates: usize,
+        watched_updates: usize,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(self.watched.clone())
+                .child(self.preview.clone())
+                .child(self.panel.element())
+        }
+    }
+
+    #[test]
+    fn timeline_hover_and_drag_stay_isolated_from_cached_panels() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        let (host, cx) = app.add_window_view(|_, cx| {
+            let preview = cx.new(TimelinePreview::new);
+            let watched = cx.new(|_| WatchedLayer {
+                duration: 120.,
+                docked: true,
+                ..WatchedLayer::default()
+            });
+            cx.observe(&preview, |host: &mut Host, _, _| host.preview_updates += 1)
+                .detach();
+            cx.observe(&watched, |host: &mut Host, _, _| host.watched_updates += 1)
+                .detach();
+            Host {
+                preview,
+                watched,
+                panel: CachedPanel::new(cx, |view, _, _| {
+                    view.panel_draws += 1;
+                    div().size_full()
+                }),
+                panel_draws: 0,
+                preview_updates: 0,
+                watched_updates: 0,
+            }
+        });
+        cx.run_until_parked();
+
+        let chapters: Arc<[Chapter]> = Arc::from([Chapter {
+            start: 30.,
+            end: 60.,
+            title: "正片".into(),
+        }]);
+        let segments: Rc<[SegmentMarker]> = Rc::from([SegmentMarker {
+            behavior: Behavior::Skip(Interval::new(40., 50.).unwrap()),
+            label: "恰饭",
+            color: rgb(0x00ff00),
+        }]);
+        let (preview, watched, baseline_panel_draws) = cx.update(|_, cx| {
+            let (preview, watched, draws) = {
+                let host = host.read(cx);
+                (host.preview.clone(), host.watched.clone(), host.panel_draws)
+            };
+            preview.update(cx, |preview, _| {
+                preview.sync_context(120., chapters.clone(), segments.clone(), true, Palette::DARK);
+            });
+            (preview, watched, draws)
+        });
+        assert!(baseline_panel_draws > 0);
+
+        let entered = cx.update(|_, cx| {
+            preview.update(cx, |preview, cx| {
+                preview.set_hover(Some(Hover { fraction: 0.25, width: px(400.) }), cx)
+            })
+        });
+        assert!(entered);
+        cx.update(|_, cx| watched.update(cx, |layer, cx| layer.set_hovered(true, cx)));
+        cx.run_until_parked();
+
+        let (after_enter_preview, after_enter_watched) = cx.update(|_, cx| {
+            let host = host.read(cx);
+            assert_eq!(host.panel_draws, baseline_panel_draws);
+            assert!(host.preview_updates > 0);
+            assert_eq!(host.watched_updates, 1);
+            assert_eq!(preview.read(cx).caption_at(45.), "00:45 · 正片 · 恰饭");
+            (host.preview_updates, host.watched_updates)
+        });
+
+        for fraction in [0.30_f32, 0.35, 0.40, 0.45] {
+            let active_changed = cx.update(|_, cx| {
+                preview.update(cx, |preview, cx| {
+                    preview.set_hover(Some(Hover { fraction, width: px(400.) }), cx)
+                })
+            });
+            assert!(!active_changed);
+        }
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let host = host.read(cx);
+            assert_eq!(host.panel_draws, baseline_panel_draws);
+            assert!(host.preview_updates > after_enter_preview);
+            assert_eq!(host.watched_updates, after_enter_watched);
+        });
+
+        let drag_started = cx.update(|_, cx| {
+            preview.update(cx, |preview, cx| preview.set_drag(Some(0.5), px(400.), cx))
+        });
+        assert!(!drag_started);
+        let left_hitbox_while_dragging = cx.update(|_, cx| {
+            preview.update(cx, |preview, cx| preview.set_hover(None, cx))
+        });
+        assert!(!left_hitbox_while_dragging);
+        cx.update(|_, cx| {
+            let preview = preview.read(cx);
+            assert!(preview.is_active());
+            assert_eq!(preview.active_position(), Some((0.5, px(400.))));
+        });
+
+        let drag_moved = cx.update(|_, cx| {
+            preview.update(cx, |preview, cx| preview.set_drag(Some(0.75), px(400.), cx))
+        });
+        assert!(!drag_moved);
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(host.read(cx).panel_draws, baseline_panel_draws);
+            assert_eq!(preview.read(cx).active_position(), Some((0.75, px(400.))));
+        });
+
+        let drag_ended = cx.update(|_, cx| {
+            preview.update(cx, |preview, cx| preview.set_drag(None, px(400.), cx))
+        });
+        assert!(drag_ended);
+        cx.update(|_, cx| watched.update(cx, |layer, cx| layer.set_hovered(false, cx)));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let host = host.read(cx);
+            assert_eq!(host.panel_draws, baseline_panel_draws);
+            assert!(!preview.read(cx).is_active());
+            assert_eq!(preview.read(cx).active_position(), None);
+            assert_eq!(host.watched_updates, after_enter_watched + 1);
+        });
+    }
+
+    #[test]
+    fn standard_watched_layer_does_not_notify_on_hover() {
+        let app = TestAppContext::build(TestDispatcher::new(0), None);
+        let (watched, updates) = app.update(|cx| {
+            let watched = cx.new(|_| WatchedLayer {
+                duration: 120.,
+                docked: false,
+                ..WatchedLayer::default()
+            });
+            let updates = Rc::new(Cell::new(0usize));
+            let count = updates.clone();
+            cx.observe(&watched, move |_, _| count.set(count.get() + 1))
+                .detach();
+            (watched, updates)
+        });
+        app.update(|cx| {
+            watched.update(cx, |layer, cx| layer.set_hovered(true, cx));
+            watched.update(cx, |layer, cx| layer.set_hovered(false, cx));
+        });
+        app.run_until_parked();
+        assert_eq!(updates.get(), 0);
+    }
 }

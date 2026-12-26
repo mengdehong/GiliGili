@@ -1,5 +1,6 @@
 mod list;
 mod overlay;
+pub(crate) use overlay::SubtitleOverlay;
 pub use ui_kit::ui::player::subtitles::caption;
 mod panel;
 
@@ -17,7 +18,7 @@ use app_core::{
     links::Bvid,
     subtitles::{OnlineTrack, SubtitleFormat, language_order, track_label},
 };
-use gpui_kit::{Context, PathPromptOptions, Pixels, Task, Window, component::WindowExt};
+use gpui_kit::{Context, PathPromptOptions, Task, Window, component::WindowExt};
 
 use media_core::playback::{Status, SubtitleFile};
 use media_output::{Backend, Command, Player};
@@ -58,7 +59,6 @@ pub(super) struct Subtitles {
     catalog: CatalogState,
     dialog: Option<Task<()>>,
     notice: Option<String>,
-    drag: Option<Drag>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -125,12 +125,6 @@ impl Track {
         let (language, source) = self.display();
         source.map_or_else(|| language.to_owned(), |source| format!("{language} · {source}"))
     }
-}
-
-struct Drag {
-    origin: Pixels,
-    start_margin: u16,
-    margin: u16,
 }
 
 impl Subtitles {
@@ -289,10 +283,6 @@ impl Subtitles {
         }
     }
 
-    pub(super) fn dragging(&self) -> bool {
-        self.drag.is_some()
-    }
-
     pub(super) fn restore(&self, player: &dyn Player) {
         if self.revision != 0 {
             let file = self.active.and_then(|id| self.track(id)).and_then(Track::file).cloned();
@@ -325,6 +315,7 @@ impl DetailView {
             video: Some((bvid.clone(), cid)),
             ..Subtitles::default()
         };
+        self.clear_subtitle_overlay(cx);
         if self.mode.cached().is_some() {
             self.refresh_cached_subtitles(cx);
             return;
