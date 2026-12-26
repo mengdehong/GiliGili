@@ -120,7 +120,25 @@ pub fn guest_with_device(
     smallest_width_dp: Option<u16>,
 ) -> Result<(tempfile::TempDir, Headless), &'static str> {
     let private = tempfile::tempdir().map_err(|_| "temporary root")?;
-    let dir = private.path();
+    let ui = guest_in(
+        private.path(),
+        tv,
+        pip,
+        offline,
+        secure_storage,
+        smallest_width_dp,
+    )?;
+    Ok((private, ui))
+}
+
+pub fn guest_in(
+    dir: &std::path::Path,
+    tv: bool,
+    pip: bool,
+    offline: bool,
+    secure_storage: bool,
+    smallest_width_dp: Option<u16>,
+) -> Result<Headless, &'static str> {
     let root = windowed_root::<ui_nsh::App>()
         .app_id("io.github.giligili.test")
         .links(ui_nsh::incoming_links())
@@ -150,7 +168,7 @@ pub fn guest_with_device(
         .handle("giligili.rotate", |call| call.resolve(json!(false)));
     let mut ui = Headless::start(cfg).map_err(|_| "headless start")?;
     ui.first_render().map_err(|_| "initial render")?;
-    Ok((private, ui))
+    Ok(ui)
 }
 
 #[allow(dead_code)]

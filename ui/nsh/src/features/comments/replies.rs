@@ -16,7 +16,7 @@ use mobile_client::{
     replies::{Batch, Change, Edit, Location, Thread, Topic},
     rich::{self, Prose},
 };
-use ui_model::comments::{ReplyRow, ThreadMode};
+use ui_model::comments::{DEFAULT_FOLD_DEPTH, ReplyRow, ThreadMode};
 
 use super::Discussion;
 use crate::*;
@@ -355,7 +355,14 @@ impl Panel {
             .with(|thread| {
                 for (number, replies) in batch.pages {
                     if (reset && number == request.page()) || thread.is_none() {
-                        let mut new = Thread::new(number, replies)?;
+                        let depth = if self.shell.policy_untracked().is_tablet() {
+                            self.shell
+                                .preferences
+                                .with_untracked(|p| p.comments.fold_depth)
+                        } else {
+                            DEFAULT_FOLD_DEPTH
+                        };
+                        let mut new = Thread::new(number, replies, depth)?;
                         new.ordered(self.order.get_untracked() != Order::Time);
                         *thread = Some(new);
                     } else if let Some(thread) = thread {

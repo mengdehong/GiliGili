@@ -127,7 +127,7 @@ impl Detail {
             Self::Discussion => &[
                 ("显示评论区", &[VideoComments, SeriesComments]),
                 ("评论信息", &[Location, Vip, Level, AuthorLiked]),
-                ("阅读", &[FoldLines]),
+                ("阅读", &[FoldLines, FoldDepth]),
             ],
             Self::Comments => &[(
                 "评论过滤规则",

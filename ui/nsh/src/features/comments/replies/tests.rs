@@ -60,18 +60,36 @@ fn Conversation() -> impl IntoElement {
             row
         })
         .to_vec();
-        panel.thread.replace(Some(
-            Thread::new(
-                NonZeroU32::MIN,
-                Replies {
-                    root,
-                    items,
-                    next: None,
-                },
-            )
-            .unwrap(),
-        ));
-        panel.rebuild();
+        let load = move |location, empty| {
+            let replies = Replies {
+                root: root.clone(),
+                items: if empty { Vec::new() } else { items.clone() },
+                next: None,
+            };
+            panel.phase.set(PanelPhase::Idle);
+            assert!(
+                panel
+                    .receive(
+                        Request::Reset,
+                        Batch {
+                            pages: vec![(NonZeroU32::MIN, replies)],
+                            location,
+                            paused: None,
+                        }
+                    )
+                    .is_ok()
+            );
+        };
+        load(Location::Ordinary, false);
+        on_host_event("giligili.testDepth", move |value| {
+            let depth = value["depth"].as_u64().unwrap() as u16;
+            shell.preferences.update(|p| p.comments.fold_depth = depth);
+            let location = value["target"]
+                .as_u64()
+                .and_then(NonZeroU64::new)
+                .map_or(Location::Ordinary, Location::Found);
+            load(location, value["empty"] == true);
+        });
         on_host_event("giligili.testFailure", move |_| {
             panel.next.set(NonZeroU32::new(2));
             panel.failed(Request::Reset, RequestError::Unavailable("不可用".into()));
@@ -315,5 +333,65 @@ fn interrupted_sort_keeps_loaded_rows_and_marks_partial_results() -> Result<(), 
     assert!(ui.shows("重试"));
     ui.press("id:reply-time")?;
     assert!(!ui.shows("仅对已加载的 4 条回复排序"));
+    Ok(())
+}
+
+#[test]
+fn tablet_tree_uses_current_depth_for_reloads_and_located_replies() -> Result<(), String> {
+    let mut ui = start_ui(false, 820.)?;
+    let branch = "id:reply-branch-2";
+    ui.send_host_event("giligili.testDepth", json!({"depth":1}))?;
+    assert!(ui.shows("第三层"));
+    ui.press("id:reply-tree")?;
+    assert_eq!(
+        ui.screen().accessibility_state(branch)?.expanded,
+        Some(false)
+    );
+    assert!(!ui.shows("第二层"));
+    ui.press(branch)?;
+    ui.press("id:reply-context-5")?;
+    assert!(ui.shows("第三层"));
+    ui.press("id:reply-context-back")?;
+    ui.press(branch)?;
+    ui.send_host_event("giligili.testDepth", json!({"depth":1, "target":5}))?;
+    assert_eq!(
+        ui.screen().accessibility_state(branch)?.expanded,
+        Some(true)
+    );
+    ui.press("id:reply-time")?;
+    ui.send_host_event("giligili.testDepth", json!({"depth":1, "target":5}))?;
+    ui.press("id:reply-tree")?;
+    assert!(ui.shows("第三层"));
+    assert_eq!(
+        ui.screen().accessibility_state(branch)?.expanded,
+        Some(true)
+    );
+    for depth in [0, 30] {
+        ui.send_host_event("giligili.testDepth", json!({"depth":depth, "target":5}))?;
+        assert!(ui.shows("第三层"));
+        assert!(ui.screen().id(branch).is_err());
+    }
+    ui.send_host_event("giligili.testDepth", json!({"depth":1, "empty":true}))?;
+    assert!(ui.shows("暂无回复"));
+    ui.send_host_event("giligili.testFailure", json!(true))?;
+    assert!(ui.shows("重试"));
+    ui.send_host_event("giligili.testDepth", json!({"depth":1}))?;
+    assert!(!ui.shows("重试"));
+    assert_eq!(
+        ui.screen().accessibility_state(branch)?.expanded,
+        Some(false)
+    );
+    Ok(())
+}
+
+#[test]
+fn phone_and_tv_ignore_imported_tablet_depth() -> Result<(), String> {
+    for (tv, width) in [(false, 390.), (true, 1280.)] {
+        let mut ui = start_ui(tv, width)?;
+        ui.send_host_event("giligili.testDepth", json!({"depth":1}))?;
+        ui.press("id:reply-tree")?;
+        assert!(ui.shows("第三层"));
+        assert!(ui.screen().id("id:reply-branch-2").is_err());
+    }
     Ok(())
 }
