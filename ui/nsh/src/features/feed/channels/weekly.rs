@@ -149,7 +149,10 @@ impl Filter {
             self.focus.set(0);
         })
         .on_submit(move |_: &str| self.blur());
-        let tabs = ScrollableTabs::new().leading(true).view(
+        let tabs = ScrollableTabs::new()
+            .leading(true)
+            .keyboard_taps(KeyboardTaps::Handled);
+        let tabs = tabs.view(
             ctx,
             move || {
                 self.years.with(|years| {
@@ -274,6 +277,7 @@ pub(super) fn options(
     )
     .key_at(number)
     .initial_scroll_index(selected)
+    .keyboard_taps(KeyboardTaps::Handled)
     .empty(
         view().items_center().p(px(tokens::space::MD)).child(
             text("未找到匹配的期数")
