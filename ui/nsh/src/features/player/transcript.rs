@@ -11,6 +11,32 @@ enum Focus {
     Search,
     Follow,
     Row(usize),
+    Link(usize),
+}
+
+impl Focus {
+    fn move_line(self, key: &str, count: usize, can_link: impl Fn() -> bool) -> Self {
+        let (Self::Row(i) | Self::Link(i)) = self else {
+            return self;
+        };
+        let link = matches!(self, Self::Link(_));
+        let column = if link { Self::Link } else { Self::Row };
+        if i >= count {
+            return Self::Follow;
+        }
+        match key {
+            "left" | "shiftTab" if link => Self::Row(i),
+            "tab" if !link && can_link() => Self::Link(i),
+            "tab" => Self::Row((i + 1).min(count - 1)),
+            "up" | "shiftTab" if i == 0 => Self::Close,
+            "shiftTab" if can_link() => Self::Link(i - 1),
+            "up" | "shiftTab" => column(i - 1),
+            "down" => column((i + 1).min(count - 1)),
+            "pageDown" => column((i + 6).min(count - 1)),
+            "pageUp" => column(i.saturating_sub(6)),
+            _ => self,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -79,7 +105,7 @@ impl Reader {
             self.input.blur();
             dismiss_keyboard();
         }
-        if let Focus::Row(row) = focus {
+        if let Focus::Row(row) | Focus::Link(row) = focus {
             self.reveal(row);
         }
     }
@@ -219,23 +245,41 @@ impl Player {
         ));
     }
 
-    fn jump_to_line(self, row: usize) {
+    fn line_time(self, row: usize) -> Option<u64> {
         let reader = self.reader;
         if reader.pending.get_untracked() {
-            return;
+            return None;
         }
-        let Some(doc) = self.transcript() else { return };
-        let Some(index) = reader.resolve(row) else {
-            return;
-        };
-        let Some(ms) = doc.start(index, self.captions.delay.get_untracked()) else {
-            return;
-        };
+        let ms = self
+            .transcript()?
+            .start(reader.resolve(row)?, self.captions.delay.get_untracked())?;
         let duration = self.duration_ms_untracked();
         if duration != 0 && ms >= duration {
             self.message("此条字幕超出可播放范围");
-            return;
+            return None;
         }
+        Some(ms)
+    }
+
+    fn can_link_line(self) -> bool {
+        self.shell.clipboard
+            && self.shell.policy_untracked().is_tablet()
+            && self.public_address(Some(0)).is_some()
+    }
+
+    fn copy_line_link(self, row: usize) {
+        if let Some(ms) = self.line_time(row)
+            && let Some(address) = self.public_address(Some(ms))
+        {
+            self.copy_address(address, false);
+        }
+    }
+
+    fn jump_to_line(self, row: usize) {
+        let Some(ms) = self.line_time(row) else {
+            return;
+        };
+        let reader = self.reader;
         reader
             .following
             .set(reader.results.with_untracked(Option::is_none));
@@ -258,6 +302,10 @@ impl Player {
             }
         });
         let next = match (at, step_key(key, false)) {
+            (Focus::Link(i), "ok") => {
+                self.copy_line_link(i);
+                return true;
+            }
             (
                 _,
                 "toggle" | "pause" | "play" | "forward" | "rewind" | "previous" | "next" | "menu",
@@ -279,11 +327,9 @@ impl Player {
                 self.jump_to_line(i);
                 return true;
             }
-            (Focus::Row(0), "up") => Focus::Close,
-            (Focus::Row(i), "up") => Focus::Row(i - 1),
-            (Focus::Row(i), "down") => Focus::Row((i + 1).min(count.saturating_sub(1))),
-            (Focus::Row(i), "pageDown") => Focus::Row((i + 6).min(count.saturating_sub(1))),
-            (Focus::Row(i), "pageUp") => Focus::Row(i.saturating_sub(6)),
+            (Focus::Row(_) | Focus::Link(_), "up" | "down" | "pageDown" | "pageUp" | "left") => {
+                at.move_line(key, count, || self.can_link_line())
+            }
             (_, "down" | "pageDown") if count > 0 => Focus::Row(current),
             (_, "up") => Focus::Close,
             _ => return true,
@@ -296,6 +342,7 @@ impl Player {
     pub(in crate::features) fn reader_view(self) -> View {
         let ctx = self.shell.ui_ctx;
         let tv = ctx.get_untracked().is_tv();
+        let shareable = self.can_link_line();
         let reader = self.reader;
         let size = if tv { 48. } else { 42. };
         let focused =
@@ -438,25 +485,35 @@ impl Player {
                                 .map(|l| l.text.clone())
                         };
                         let current = move || active.get().is_some_and(|i| index() == Some(i));
-                        ui_nsh_widgets::player::transcript_line(
+                        let line = ui_nsh_widgets::player::transcript_line(
                             tv,
                             move || clock(stamp().unwrap_or_default() / 1000),
                             move || value().unwrap_or_default(),
                             move || focused(Focus::Row(at.index())),
                             current,
                             move || {
-                                self.shell.keys.set(false);
+                                self.shell.note_touch_input();
                                 self.jump_to_line(at.index());
                             },
                         )
-                        .bind_test_id(move || format!("caption-line-{}", at.index()))
                         .when(self.shell.clipboard && !tv, |v| {
                             v.on_long_press(move || {
                                 if let Some(line) = value() {
                                     self.copy_text(line, false, "已复制本行字幕");
                                 }
                             })
-                        })
+                        });
+                        kit::player_chrome::transcript_row(
+                            ctx,
+                            at,
+                            line,
+                            shareable,
+                            move |i| focused(Focus::Link(i)),
+                            move |i| {
+                                self.shell.note_touch_input();
+                                self.copy_line_link(i);
+                            },
+                        )
                     },
                 )
                 .flex_1()
@@ -467,8 +524,23 @@ impl Player {
                 .key_at(move |i| reader.resolve(i))
                 .on_scroll_drag_start(move |_: &Point<Points>| {
                     reader.following.set(false);
-                    self.shell.keys.set(false);
+                    self.shell.note_touch_input();
                 }),
             )
     }
+}
+
+#[test]
+fn transcript_keyboard_moves_between_jump_and_link_columns() {
+    use Focus::{Close, Follow, Link, Row};
+    let step = |at: Focus, key| at.move_line(key, 10, || true);
+    assert_eq!(step(Row(2), "tab"), Link(2));
+    assert_eq!(step(Link(2), "shiftTab"), Row(2));
+    assert_eq!(step(Link(2), "tab"), Row(3));
+    assert_eq!(step(Row(3), "shiftTab"), Link(2));
+    assert_eq!(step(Link(2), "pageDown"), Link(8));
+    assert_eq!(step(Link(8), "down"), Link(9));
+    assert_eq!(step(Link(0), "up"), Close);
+    assert_eq!(Row(2).move_line("tab", 10, || false), Row(3));
+    assert_eq!(Row(0).move_line("tab", 0, || true), Follow);
 }
