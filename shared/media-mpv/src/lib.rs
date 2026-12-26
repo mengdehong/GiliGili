@@ -1059,7 +1059,7 @@ fn play_url<V: VideoOutput>(
                         open.discard_pending_frame();
                         playback.discard_frames(&mut measurements);
                         if !already_disabled {
-                            disable_video_track(mpv, &playback.pause, &status, stream)
+                            set_video_track(mpv, false, &playback.pause, &status, stream)
                                 .map_err(stream_error)?;
                         }
                         display_size = None;
@@ -1220,7 +1220,8 @@ fn play_url<V: VideoOutput>(
                     open.discard_pending_frame();
                     playback.discard_frames(&mut measurements);
                     playback.video.set_video_decoded(true, &status);
-                    mpv.set_property("vid", "auto").map_err(stream_error)?;
+                    set_video_track(mpv, true, &playback.pause, &status, stream)
+                        .map_err(stream_error)?;
                     *playback.output = OutputMode::Video(VideoVisibility::Visible {
                         restoring_until: Some(now + VIDEO_RESTORE_TIMEOUT),
                     });
@@ -1241,7 +1242,7 @@ fn play_url<V: VideoOutput>(
                     if has_audio_track(mpv) {
                         open.discard_pending_frame();
                         playback.discard_frames(&mut measurements);
-                        disable_video_track(mpv, &playback.pause, &status, stream)
+                        set_video_track(mpv, false, &playback.pause, &status, stream)
                             .map_err(stream_error)?;
                         playback.video.set_video_decoded(false, &status);
                         let _ = wake.take_render();
@@ -1616,8 +1617,9 @@ fn has_audio_track(mpv: &Mpv) -> bool {
     mpv.get_property::<i64>("aid").is_ok_and(|track| track >= 1)
 }
 
-fn disable_video_track(
+fn set_video_track(
     mpv: &Mpv,
+    enabled: bool,
     pause: &PlaybackPause,
     status: &Status,
     stream: &StreamState,
@@ -1628,7 +1630,7 @@ fn disable_video_track(
         } else {
             None
         };
-    mpv.set_property("vid", "no")?;
+    mpv.set_property("vid", if enabled { "auto" } else { "no" })?;
     if let Some(position) = paused_position {
         mpv.command("seek", &[&position.as_secs_f64().to_string(), "absolute+exact"])?;
     }
