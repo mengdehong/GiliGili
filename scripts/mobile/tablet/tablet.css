@@ -53,6 +53,24 @@ button[aria-pressed=true] { color: var(--accent); background: #73c4ff1c; }
 .segment button { min-height: 28px; font-size: 12px; padding: 0 10px; }
 .segment button[aria-pressed=true] { background: #343841; color: white; box-shadow: 0 1px 3px #0004; }
 #count { background: #ffffff14; min-width: 17px; padding: 1px 4px; border-radius: 5px; font-size: 11px; }
+#release { width: 121px; margin-left: 4px; border: 1px solid #ffffff24; }
+#release[data-state=running] { color: var(--accent); opacity: 1; }
+#release[data-state=running]::before {
+    width: 13px;
+    height: 13px;
+    mask: none;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    background: none;
+    animation: spin .9s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { #release[data-state=running]::before { animation: none; } }
+#release[data-state=done] { color: #66d79e; }
+#release[data-state=done]::before { mask-image: url(/icons/check.svg); }
+#release[data-state=failed] { color: #ffad98; }
+#release[data-state=failed]::before { mask-image: url(/icons/refresh.svg); }
 #capture { margin-left: 9px; padding: 0 15px; background: var(--accent); color: #0e2539; font-weight: 600; }
 #capture:hover { background: #9ad3ff; }
 .divider { height: 17px; width: 1px; margin: 0 5px; background: var(--border); }
@@ -128,7 +146,7 @@ main {
     .brand span, #device, #timestamp { display: none; }
     button, a, .segment button { padding: 0 6px; }
 }
-@media (max-width: 680px) {
+@media (max-width: 760px) {
     header, footer { display: flex; flex-wrap: wrap; justify-content: center; padding: 6px; gap: 4px; }
     .brand { display: none; }
     #capture { margin-left: 0; }

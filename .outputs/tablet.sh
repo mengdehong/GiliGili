@@ -13,7 +13,7 @@ if (( $# > 1 )) || [[ $# == 1 && $1 != release ]]; then
 fi
 
 update_release() (
-    echo "正在同步本机工作区的移动端源码…"
+    echo "[同步] 正在同步本机工作区的移动端源码…"
     local archive build
     archive=$(mktemp)
     trap 'rm -f -- "$archive"' EXIT
@@ -30,7 +30,7 @@ umask 077
 root="$HOME/.cache/giligili-tablet"
 mkdir -p "$root/src"
 exec 9>"$root/release.lock"
-flock -n 9 || { echo "另一个平板更新正在进行中。" >&2; exit 1; }
+flock -n 9 || { echo "另一个平板更新正在进行中。" >&2; exit 75; }
 stage=$(mktemp -d "$root/incoming.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 tar -xf - -C "$stage"
@@ -38,7 +38,7 @@ cd "$root/src"
 rsync -rlpc --delete --exclude=/.mobile --exclude=/apps/android/.gradle --exclude=/dist "$stage/" ./
 if [[ ! -e .mobile ]]; then ln -s "$HOME/Projects/GiliGili/.mobile" .mobile; fi
 
-echo "正在构建 Android x86_64 release…"
+echo "[构建] 正在构建 Android x86_64 release…"
 scripts/mobile/dev build release x86_64
 serial=emulator-5588
 apk=dist/GiliGili-release-x86_64.apk
@@ -46,15 +46,17 @@ if [[ $(scripts/mobile/dev run adb -s "$serial" shell getprop ro.boot.qemu.avd_n
     echo "未找到 GiliGiliTablet，已取消安装。" >&2
     exit 1
 fi
-echo "正在覆盖安装并启动 GiliGili…"
+echo "[安装] 正在覆盖安装并启动 GiliGili…"
 if ! result=$(scripts/mobile/dev install "$serial" "$apk" 2>&1); then
     echo "$result" >&2
     if [[ $result == *INSTALL_FAILED_UPDATE_INCOMPATIBLE* ]]; then
         echo "已安装版本的签名不兼容，已保留原应用和数据。请检查构建机上的签名配置。" >&2
+        exit 65
     fi
     exit 1
 fi
 echo "$result"
+echo "[校验] 正在比对已安装的 APK…"
 installed=$(scripts/mobile/dev run adb -s "$serial" shell 'pm path io.github.giligili | sed -n "s/^package://p" | xargs sha256sum')
 if [[ ${installed%% *} != "$(sha256sum "$apk" | cut -d' ' -f1)" ]]; then
     echo "平板上的 APK 与本次构建不一致。" >&2
@@ -102,7 +104,10 @@ if [[ $1 == open ]] && ! scripts/mobile/dev run adb -s "$serial" shell -n dumpsy
 fi
 REMOTE
 
-if [[ ${1-} == release ]]; then update_release; fi
+if [[ ${1-} == release ]]; then
+    update_release
+    if [[ ${GILIGILI_TABLET_WEB:-0} == 1 ]]; then exit 0; fi
+fi
 
 ready() {
     curl --noproxy '*' -fs --max-time 2 "$1" | grep -F "$2" >/dev/null

@@ -27,6 +27,34 @@ function notice(message, action) {
     timer = setTimeout(() => $('notice').hidden = true, 3500)
 }
 
+const release = $('release')
+const releaseTitle = release.title
+const progress = new EventSource('/release')
+progress.onmessage = event => {
+    const { state, label } = JSON.parse(event.data)
+    release.disabled = state === 'running'
+    release.dataset.state = state
+    release.textContent = release.disabled ? label + '中…' : label || '更新 Release'
+    release.title = state === 'failed' ? label + '，点击重试。原应用数据已保留' : releaseTitle
+}
+progress.onerror = () => {
+    release.disabled = true
+    release.hidden = progress.readyState === EventSource.CLOSED
+    release.title = '验收服务连接已断开'
+    release.dataset.state = 'offline'
+    release.textContent = '更新 Release'
+}
+release.onclick = async () => {
+    release.disabled = true
+    try {
+        const response = await fetch('/release', { method: 'POST' })
+        if (!response.ok && response.status !== 409) throw new Error()
+    } catch {
+        release.disabled = progress.readyState !== EventSource.OPEN || release.dataset.state === 'running'
+        notice('无法确认更新状态，请检查验收服务')
+    }
+}
+
 function layout() {
     const { width, height } = mode === 'live' ? video : selected
     const padding = parseFloat(getComputedStyle(viewport).padding) * 2

@@ -1,11 +1,13 @@
 import { connect } from 'node:net'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
 const host = process.argv[2]
+const root = new URL('../../../', import.meta.url)
 const address = '127.0.0.1:18089'
 const serial = 'emulator-5588'
 const adb = ['run', 'adb', '-s', serial]
@@ -21,7 +23,7 @@ async function device(args) {
     const options = { encoding: 'buffer', timeout: 12000, maxBuffer: 20 * 1024 * 1024 }
     const { stdout } = host
         ? await run('ssh', ['-T', '-o', 'BatchMode=yes', '--', host, 'cd ~/Projects/GiliGili && scripts/mobile/dev', ...args], options)
-        : await run('scripts/mobile/dev', args, { ...options, cwd: new URL('../../../', import.meta.url) })
+        : await run('scripts/mobile/dev', args, { ...options, cwd: root })
     return stdout
 }
 
@@ -32,6 +34,39 @@ const pages = new Map([
     ['/tablet.css', ['tablet.css', 'text/css']],
     ['/mark.svg', ['../../../assets/brand/mark.svg', 'image/svg+xml']],
 ])
+
+const watchers = new Set()
+let release = { state: 'idle' }
+let resetRelease
+
+function report(state, label) {
+    release = { state, label }
+    for (const res of watchers) res.write('data: ' + JSON.stringify(release) + '\n\n')
+}
+
+function updateRelease() {
+    clearTimeout(resetRelease)
+    report('running', '检查')
+    const job = spawn('./.outputs/tablet.sh', ['release'], {
+        cwd: root,
+        env: { ...process.env, GILIGILI_TABLET_WEB: '1' },
+        stdio: ['ignore', 'pipe', 'inherit'],
+    })
+    const output = createInterface({ input: job.stdout })
+    output.on('line', line => {
+        const phase = line.match(/^\[(同步|构建|安装|校验)\]/)
+        if (phase) report('running', phase[1])
+    })
+    job.on('error', err => console.error('tablet release', err.code))
+    job.on('close', code => {
+        if (code === 0) report('done', '已更新')
+        else {
+            const reason = { 65: '签名不兼容', 75: '已有更新任务' }[code]
+            report('failed', reason || release.label + '失败')
+        }
+        resetRelease = setTimeout(() => report('idle'), code === 0 ? 4000 : 12000)
+    })
+}
 
 let busy = false
 const server = createServer(async (req, res) => {
@@ -44,6 +79,14 @@ const server = createServer(async (req, res) => {
     }
     if (req.headers.host !== address) return send(403)
     if (req.method === 'GET') {
+        if (req.url === '/release') {
+            if (host !== 'pc') return send(204)
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+            res.write('data: ' + JSON.stringify(release) + '\n\n')
+            watchers.add(res)
+            res.on('close', () => watchers.delete(res))
+            return
+        }
         const icon = req.url.match(/^\/icons\/([a-z0-9-]+\.svg)$/)
         const asset = icon ? ['../../../assets/icons/iconoir/' + icon[1], 'image/svg+xml'] : pages.get(req.url)
         if (!asset) return send(404)
@@ -54,6 +97,11 @@ const server = createServer(async (req, res) => {
         }
     }
     if (req.method !== 'POST' || req.headers.origin !== 'http://' + address) return send(403)
+    if (req.url === '/release' && host === 'pc') {
+        if (release.state === 'running') return send(409)
+        updateRelease()
+        return send(202)
+    }
     const args = commands.get(req.url)
     if (!args) return send(404)
     if (busy) return send(409)
