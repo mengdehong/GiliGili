@@ -797,8 +797,6 @@ impl DetailView {
         let DanmakuSource::Online(online) = &mut self.danmaku.source else {
             return;
         };
-        let video = online.video.clone();
-        let cookie = online.account.as_ref().ok().and_then(Account::cookie);
         let prefetch = request == SegmentRequest::Prefetch;
         let page = online.pages.entry(index).or_default();
         match &mut page.fetch {
@@ -811,6 +809,8 @@ impl DetailView {
             Fetch::Ready | Fetch::Failed { .. } if request == SegmentRequest::Refresh => {}
             Fetch::Ready | Fetch::Failed { .. } => return,
         }
+        let video = online.video.clone();
+        let cookie = online.account.as_ref().ok().and_then(Account::cookie);
         let api = self.api.clone();
         let task = cx.spawn(async move |view, cx| {
             let result = cx
@@ -834,17 +834,18 @@ impl DetailView {
                     page.fetch = match result {
                         Ok(Some(segment)) => {
                             let mut rows = segment.comments;
-                            rows.retain(|row| !online.recalled.contains(&row.id));
-                            let mut seen: HashSet<_> = rows.iter().map(|row| row.id).collect();
-                            rows.extend(
-                                online
-                                    .sent
-                                    .values()
-                                    .filter(|row| {
-                                        segment_index(row.position) == index && seen.insert(row.id)
-                                    })
-                                    .cloned(),
-                            );
+                            if !online.recalled.is_empty() {
+                                rows.retain(|row| !online.recalled.contains(&row.id));
+                            }
+                            let mut sent = online
+                                .sent
+                                .values()
+                                .filter(|row| segment_index(row.position) == index)
+                                .peekable();
+                            if sent.peek().is_some() {
+                                let mut seen: HashSet<_> = rows.iter().map(|row| row.id).collect();
+                                rows.extend(sent.filter(|row| seen.insert(row.id)).cloned());
+                            }
                             rows.sort_by_key(|row| row.position);
                             page.rows = Arc::new(rows);
                             page.closed = segment.closed;

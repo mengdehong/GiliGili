@@ -391,8 +391,7 @@ impl PlaybackHistory for HistoryStore {
         let account = account_uid(identity);
         let mut query = self.connection.prepare(
             "SELECT bvid, part, cid, recency, position_ms, watched_at_ms, review FROM playback_activity
-             WHERE account_uid = ?1 AND bvid IN (SELECT value FROM json_each(?2))
-             ORDER BY recency DESC",
+             WHERE account_uid = ?1 AND bvid IN (SELECT value FROM json_each(?2))",
         )?;
         let mut rows = query.query(params![account.as_ref(), serde_json::to_string(bvids)?])?;
         let mut activity = HashMap::<_, Vec<_>>::new();
@@ -414,6 +413,9 @@ impl PlaybackHistory for HistoryStore {
                 progress: read_progress(row, 4)?,
                 watched_at,
             });
+        }
+        for entries in activity.values_mut() {
+            entries.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.recency));
         }
         Ok(activity)
     }

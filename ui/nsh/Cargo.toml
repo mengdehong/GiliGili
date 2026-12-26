@@ -9,6 +9,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+emulator-preview = []
+
 [dependencies]
 app-core.workspace = true
 mobile-client.workspace = true

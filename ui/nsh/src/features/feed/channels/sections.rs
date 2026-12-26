@@ -567,6 +567,10 @@ impl Sections {
             return view();
         };
         let entry = self.entries(&route).get(index).copied();
+        let close = move || {
+            b.sheet.set(None);
+            b.focus.set(Focus::Section(index));
+        };
         let (title, selected, choices) = match entry {
             Some(Entry::Subarea(i)) => {
                 let Browse::Live(LiveSection::Area { child, .. }, _) = route else {
@@ -589,20 +593,30 @@ impl Sections {
                 })
             }
             Some(Entry::Week) => {
-                let options = self.issues.with(|issues| {
-                    issues
-                        .iter()
-                        .map(|issue| {
-                            let title = if issue.subject.is_empty() {
-                                issue.name.as_str()
-                            } else {
-                                issue.subject.as_str()
-                            };
-                            format!("第 {} 期  {title}", issue.number)
-                        })
-                        .collect::<Vec<_>>()
-                });
-                ("每周必看".to_string(), self.week(b), options)
+                let selected = self.week(b);
+                if ctx.get_untracked().is_tablet() {
+                    return weekly::options(
+                        b.shell.into(),
+                        anchor,
+                        self.issues.get(),
+                        selected,
+                        close,
+                        move |number| {
+                            let current = self.issues.with(|issues| {
+                                issues.iter().position(|issue| issue.number == number)
+                            });
+                            match current {
+                                Some(i) if i != self.week(b) => self.switch_week(b, i),
+                                Some(_) => {}
+                                None => b.notify("期数已更新，请重新选择"),
+                            }
+                        },
+                    );
+                }
+                let options = self
+                    .issues
+                    .with(|issues| issues.iter().map(weekly::title).collect::<Vec<_>>());
+                ("每周必看".to_string(), selected, options)
             }
             Some(Entry::Select(i)) => {
                 let Some((_, filters)) = self.filters(&route) else {
@@ -620,10 +634,6 @@ impl Sections {
         let n = choices.len();
         let choices = stored(choices);
         let focus = signal(selected);
-        let close = move || {
-            b.sheet.set(None);
-            b.focus.set(Focus::Section(index));
-        };
         let choose = move |i: usize| {
             close();
             if i == selected {
@@ -687,7 +697,7 @@ impl Sections {
             title: title.into(),
             back: false,
             width: if matches!(entry, Some(Entry::Week)) {
-                390.
+                weekly::WIDTH
             } else {
                 218.
             },

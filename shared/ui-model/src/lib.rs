@@ -19,3 +19,4 @@ pub mod shortcuts;
 pub mod shutdown;
 pub mod space;
 pub mod statistics;
+pub mod weekly;

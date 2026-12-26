@@ -1,6 +1,6 @@
 use super::*;
 use crate::picker::{choice_header, choice_panel};
-use ui_model::shortcuts::{self, Shortcut, ShortcutSpec};
+use ui_model::shortcuts::{self, SecondaryModifier, Shortcut, ShortcutSpec};
 use ui_nsh_widgets::{
     sheet::sheet_key,
     shortcuts::{Group, guide},
@@ -16,11 +16,18 @@ pub(super) fn label((action, name, _): ShortcutSpec) -> &'static str {
     }
 }
 
-fn modifier() -> &'static str {
+pub(super) fn secondary_modifier() -> SecondaryModifier {
     if try_os() == Some(nsh_core::platform::Os::Ios) {
-        "Cmd"
+        SecondaryModifier::Command
     } else {
-        "Ctrl"
+        SecondaryModifier::Control
+    }
+}
+
+fn modifier() -> &'static str {
+    match secondary_modifier() {
+        SecondaryModifier::Command => "Cmd",
+        SecondaryModifier::Control => "Ctrl",
     }
 }
 

@@ -5,6 +5,7 @@ plugins {
 android {
     namespace = 'io.github.giligili'
     compileSdk = 36
+    buildFeatures.buildConfig = true
     ndkVersion = '30.0.16248370'
     // scripts/mobile/dev strips the Rust cdylib before staging it.
     packaging.jniLibs.keepDebugSymbols += ['**/libnsh.so']
@@ -16,6 +17,7 @@ android {
         testInstrumentationRunner = 'io.github.giligili.DeviceTest'
         versionCode = 2
         versionName = '0.2.0-dev'
+        buildConfigField 'boolean', 'TABLET_PREVIEW', (System.getenv('GILIGILI_TABLET_PREVIEW') == '1').toString()
     }
     sourceSets.androidTest.assets.srcDir '../../../.mobile/build/fixtures'
     sourceSets.androidTest.java.srcDir System.getenv('GILIGILI_IMAGES') == 'bounded' ?

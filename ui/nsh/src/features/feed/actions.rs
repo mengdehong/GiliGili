@@ -2,6 +2,7 @@ use super::*;
 use crate::picker::{Choice, Picker};
 use app_core::VideoCard;
 use mobile_client::catalog::engagement;
+use nsh_core::element::{ClipboardWrite, set_clipboard_text};
 use std::num::NonZeroU64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -11,6 +12,8 @@ enum Action {
     Queue,
     WithoutProgress,
     Listen,
+    CopyLink,
+    CopyBvid,
     Retry,
     Later(NonZeroU64),
     Login,
@@ -51,6 +54,19 @@ impl Browser {
             self.focus.set(Focus::Card(i));
             self.sheet.set(Some(Sheet::Card(i)));
         }
+    }
+
+    pub(super) fn copy(self, value: String) {
+        let result = set_clipboard_text(value);
+        self.shell.owner.run(|| {
+            spawn(async move {
+                self.notify(match result.await {
+                    ClipboardWrite::Written => "已复制",
+                    ClipboardWrite::Requested => "已请求复制",
+                    ClipboardWrite::Failed => "无法复制",
+                });
+            });
+        });
     }
 
     pub(super) fn notify(self, message: impl Into<String>) {
@@ -183,6 +199,11 @@ impl Menu {
             };
             rows.push((action, Choice::new("加入稍后再看", detail, false)));
         }
+        let shell = self.browser.shell;
+        if shell.clipboard && shell.policy_untracked().is_tablet() {
+            rows.push((Action::CopyLink, Choice::new("复制链接", "", false)));
+            rows.push((Action::CopyBvid, Choice::new("复制 BV 号", "", false)));
+        }
         self.set(card.title, rows, focus);
     }
 
@@ -229,6 +250,16 @@ impl Menu {
             }
             Action::Login => b.sheet.set(Some(Sheet::Account)),
             Action::Later(uid) => self.later(uid),
+            Action::CopyLink => {
+                if let Target::Online(link) = self.source.with(|c| c.target.clone()) {
+                    b.sheet.set(None);
+                    b.copy(link.to_url().into());
+                }
+            }
+            Action::CopyBvid => {
+                b.sheet.set(None);
+                b.copy(card.bvid.to_string());
+            }
             Action::Listen => {
                 let target = self.source.with(|c| c.target.clone());
                 b.sheet.set(None);
@@ -310,5 +341,126 @@ impl Menu {
             Ok(message) => b.notify(message),
             Err(e) => b.notify(e.to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_core::{EventKind, EventPayload, PayloadValue, ROOT_ID, platform::Os};
+    use nsh_engine::EngineConfig;
+    use nsh_testing::{Headless, windowed_root};
+    use serde_json::json;
+
+    const LINK: &str = "https://www.bilibili.com/video/av170001?p=2&t=30.25";
+
+    #[allow(clippy::unwrap_used)]
+    #[component]
+    fn Cards() -> impl IntoElement {
+        crate::with_shell(|shell| {
+            let b = browser(shell);
+            let mut rows = super::super::tests::sample_page(1);
+            rows.next = None;
+            rows.items[0].title = "多分集视频的长标题".repeat(20);
+            rows.items[0].target = Target::Online(catalog::direct(LINK).unwrap());
+            b.display(rows.into(), Load::Open);
+            on_host_event("giligili.key", move |key| {
+                if b.sheet.get_untracked().is_none() {
+                    b.key(key.as_str().unwrap());
+                }
+            });
+            view()
+                .size_full()
+                .child(b.grid(false, false))
+                .child(text(move || b.banner.get().unwrap_or_default()))
+                .child(dynamic(move || match b.sheet.get()? {
+                    Sheet::Card(i) => Some(untracked(|| page(b, i))),
+                    _ => None,
+                }))
+        })
+    }
+
+    fn open_cards(
+        tv: bool,
+        width: u16,
+        clipboard: bool,
+        confirms: bool,
+    ) -> Result<Headless, String> {
+        let root = windowed_root::<Cards>()
+            .app_id("io.github.giligili.cards")
+            .capabilities_json(r#"{"clipboard":true,"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.codecs"]}"#);
+        let mut cfg = EngineConfig::new(root);
+        cfg.environment.os = Os::Android;
+        cfg.environment.clipboard_write_result = confirms;
+        cfg.viewport = Size {
+            width: px(1024.),
+            height: px(640.),
+        };
+        let dir = crate::fixture_storage();
+        cfg.support_dir = Some(dir.join("cards-runtime"));
+        cfg.data_dir = Some(dir.join("cards-state"));
+        cfg.host.send(
+            "giligili.environment",
+            json!({
+                "tv":tv,"smallest_width_dp":width,"clipboard":clipboard,"secure_storage":false,
+                "files":dir.join("files"),"cache":dir.join("cache")
+            }),
+        )?;
+        cfg.host
+            .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
+        let mut ui = Headless::start(cfg).map_err(|err| err.to_string())?;
+        ui.first_render()?;
+        ui.wait_for("id:video-card-0")?;
+        ui.long_press("id:video-card-0")?;
+        ui.wait_for("text:播放列表")?;
+        Ok(ui)
+    }
+
+    #[test]
+    fn tablet_copy_preserves_position_and_receives_results_after_closing() -> Result<(), String> {
+        let mut ui = open_cards(false, 800, true, true)?;
+        ui.set_viewport(Size {
+            width: px(390.),
+            height: px(780.),
+        })?;
+        ui.press("text:复制链接")?;
+        assert_eq!(ui.screen().clipboard(), Some(LINK));
+        assert!(ui.screen().id("id:card-actions").is_err());
+        let answer = |ui: &Headless, written| {
+            ui.engine().control().dispatch_event(
+                ROOT_ID,
+                EventKind::ClipboardWrite,
+                EventPayload::Map(vec![("written", PayloadValue::Bool(written))]),
+            );
+        };
+        answer(&ui, true);
+        ui.wait_for("text:已复制")?;
+        ui.send_host_event("giligili.key", json!("menu"))?;
+        ui.wait_for("id:card-actions")?;
+        ui.set_viewport(Size {
+            width: px(1024.),
+            height: px(324.),
+        })?;
+        for key in ["pageDown", "ok"] {
+            ui.send_host_event("giligili.key", json!(key))?;
+        }
+        assert_eq!(ui.screen().clipboard(), Some("BV17x411w7KC"));
+        assert!(ui.screen().accessibility_state("id:video-card-0")?.selected);
+        answer(&ui, false);
+        ui.wait_for("text:无法复制")?;
+        Ok(())
+    }
+
+    #[test]
+    fn copy_requires_a_tablet_clipboard_and_reports_unconfirmed_requests() -> Result<(), String> {
+        for (tv, width, clipboard) in [(true, 800, true), (false, 390, true), (false, 800, false)] {
+            let ui = open_cards(tv, width, clipboard, false)?;
+            assert!(!ui.shows("复制链接") && !ui.shows("复制 BV 号"));
+        }
+        let mut ui = open_cards(false, 800, true, false)?;
+        ui.press("text:复制 BV 号")?;
+        ui.wait_for("text:已请求复制")?;
+        assert_eq!(ui.screen().clipboard(), Some("BV17x411w7KC"));
+        Ok(())
     }
 }

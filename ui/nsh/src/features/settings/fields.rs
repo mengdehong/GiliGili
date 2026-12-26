@@ -133,6 +133,7 @@ pub(super) enum Setting {
     CommentWords,
     PostWords,
     FoldLines,
+    FoldDepth,
     MentionLimit,
     Attachment(AttachmentKind),
     Blocked(blocks::Kind),
@@ -175,6 +176,7 @@ impl Setting {
             Self::MentionsOnly => ("settings-mentions-only", "屏蔽只包含 @ 用户的评论"),
             Self::CommercialPost => ("settings-commercial-post", "屏蔽带货动态"),
             Self::FoldLines => ("settings-fold-lines", "长评论折叠行数"),
+            Self::FoldDepth => ("settings-fold-depth", "树形回复折叠层数"),
             Self::MentionLimit => ("settings-mention-limit", "@ 人数过滤"),
             Self::CommentWords => ("settings-comment-words", "评论关键词"),
             Self::PostWords => ("settings-post-words", "动态关键词"),
@@ -445,20 +447,12 @@ impl Setting {
             Self::CommercialPost => toggle(p.dynamics.hide_commercial, |p, v| {
                 p.dynamics.hide_commercial = v
             }),
-            Self::FoldLines => choices(
-                p.comments.fold_lines,
-                (0..=30).map(|n| {
-                    (
-                        n,
-                        if n == 0 {
-                            "不折叠".into()
-                        } else {
-                            format!("{n} 行")
-                        },
-                    )
-                }),
-                |p, v| p.comments.fold_lines = v,
-            ),
+            Self::FoldLines => folding(p.comments.fold_lines, "行", |p, v| {
+                p.comments.fold_lines = v
+            }),
+            Self::FoldDepth => folding(p.comments.fold_depth, "层", |p, v| {
+                p.comments.fold_depth = v
+            }),
             Self::MentionLimit => choices(
                 p.comments.mention_limit,
                 (0..=30).map(|n| {
@@ -993,6 +987,21 @@ impl Field {
 
 fn toggle(checked: bool, write: impl Fn(&mut Preferences, bool) + 'static) -> Field {
     Field::Switch(checked, Some(Box::new(write)))
+}
+
+fn folding(current: u16, unit: &str, write: fn(&mut Preferences, u16)) -> Field {
+    choices(
+        current,
+        (0..=30).map(|n| {
+            let label = if n == 0 {
+                "不折叠".into()
+            } else {
+                format!("{n} {unit}")
+            };
+            (n, label)
+        }),
+        write,
+    )
 }
 
 pub(super) fn choices<T: Copy + PartialEq + 'static>(

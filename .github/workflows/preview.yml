@@ -2,6 +2,12 @@ name: Preview
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Build runner preference
+        type: choice
+        options: [auto, local, hosted]
+        default: auto
   schedule:
     - cron: '17 19 * * *'
 
@@ -76,6 +82,9 @@ jobs:
     uses: ./.github/workflows/release.yml
     with:
       preview_version: ${{ needs.plan.outputs.version }}
+      runner: ${{ inputs.runner || 'auto' }}
+    secrets:
+      CI_RUNNERS_READ_TOKEN: ${{ secrets.CI_RUNNERS_READ_TOKEN }}
 
   publish:
     needs: [plan, build]

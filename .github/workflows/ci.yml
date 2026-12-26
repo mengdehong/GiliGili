@@ -16,6 +16,11 @@ on:
         type: choice
         options: [all, mobile, desktop]
         default: all
+      runner:
+        description: Runner preference for macOS and Linux checks on main
+        type: choice
+        options: [auto, local, hosted]
+        default: auto
 
 permissions:
   contents: read
@@ -34,6 +39,9 @@ jobs:
       macos: ${{ steps.select.outputs.macos }}
       windows: ${{ steps.select.outputs.windows }}
       apple: ${{ steps.select.outputs.apple }}
+      macos_runner: ${{ steps.route.outputs.macos || 'macos-26' }}
+      linux_runner: ${{ steps.route.outputs.linux || 'ubuntu-24.04' }}
+      mobile_runner: ${{ (inputs.runner == 'local' || steps.select.outputs.linux != 'true') && steps.route.outputs.linux || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -46,11 +54,23 @@ jobs:
           BEFORE: ${{ github.event.before }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: scripts/ci scope >> "$GITHUB_OUTPUT"
+      - name: Select local runners
+        id: route
+        shell: bash
+        if: >-
+          github.repository == 'mengdehong/GiliGili' && github.ref == 'refs/heads/main' &&
+          github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          inputs.runner != 'hosted'
+        env:
+          MODE: ${{ inputs.runner || 'auto' }}
+          GH_TOKEN: ${{ inputs.runner != 'local' && secrets.CI_RUNNERS_READ_TOKEN || '' }}
+        run: bash .github/select-runners
 
   mobile:
     needs: scope
     if: needs.scope.outputs.mobile == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ needs.scope.outputs.mobile_runner }}
     timeout-minutes: 45
     env:
       CARGO_BUILD_JOBS: '4'
@@ -63,6 +83,7 @@ jobs:
           persist-credentials: false
       - &linux-deps
         name: Install Linux dependencies
+        if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
@@ -71,6 +92,7 @@ jobs:
             libxrandr-dev libxss-dev
 
       - name: Install libmpv for playback tests
+        if: runner.environment == 'github-hosted'
         run: sudo apt-get install -y --no-install-recommends libmpv2
 
       - name: Prepare mobile Rust toolchain and NSH
@@ -82,7 +104,7 @@ jobs:
   apple-media:
     needs: scope
     if: needs.scope.outputs.apple == 'true' && needs.scope.outputs.macos != 'true'
-    runs-on: macos-26
+    runs-on: ${{ needs.scope.outputs.macos_runner }}
     timeout-minutes: 10
     steps:
       - *checkout
@@ -97,8 +119,8 @@ jobs:
       runner: ubuntu-24.04
 
   linux:
-    needs: libmpv
-    runs-on: ubuntu-24.04
+    needs: [scope, libmpv]
+    runs-on: ${{ needs.scope.outputs.linux_runner }}
     timeout-minutes: 60
     steps:
       - *checkout
@@ -107,8 +129,9 @@ jobs:
         shell: bash
         run: |
           rustup toolchain install --profile minimal --no-self-update
-          echo "CARGO_BUILD_JOBS=${NUMBER_OF_PROCESSORS:-$(getconf _NPROCESSORS_ONLN)}" >> "$GITHUB_ENV"
+          echo "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-${NUMBER_OF_PROCESSORS:-$(getconf _NPROCESSORS_ONLN)}}" >> "$GITHUB_ENV"
       - &cache-rust
+        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           key: ${{ github.job }}
@@ -117,6 +140,7 @@ jobs:
       - *linux-deps
 
       - name: Install playback dependencies
+        if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get install -y --no-install-recommends \
             libegl1 libgl1-mesa-dri mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk \
@@ -171,7 +195,7 @@ jobs:
   macos-arm64:
     needs: scope
     if: needs.scope.outputs.macos == 'true'
-    runs-on: macos-26
+    runs-on: ${{ needs.scope.outputs.macos_runner }}
     timeout-minutes: 90
     steps:
       - *checkout
@@ -182,6 +206,7 @@ jobs:
       - *cache-rust
 
       - name: Install macOS playback dependencies
+        if: runner.environment == 'github-hosted'
         run: |
           test "$(uname -m)" = arm64
           brew install ffmpeg autoconf automake libtool pkgconf uv

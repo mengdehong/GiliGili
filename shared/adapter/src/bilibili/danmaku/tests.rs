@@ -7,7 +7,7 @@ use app_core::danmaku::{Danmaku, Index, Layer, Mode, Segment, UserHash, segment_
 
 use prost::Message;
 
-use super::{WireDanmaku, WireSegment, decode_index, decode_segment};
+use super::{WireDanmaku, WireSegment, decode_index, decode_segment, validate_segment};
 
 #[test]
 fn decodes_fields_and_preserves_wire_order_at_equal_positions() {
@@ -85,6 +85,7 @@ fn skips_invalid_comments() {
     ]
     .concat();
 
+    assert!(validate_segment(&bytes).is_ok());
     assert!(decode_segment(&bytes).unwrap().comments.is_empty());
 }
 
@@ -110,14 +111,18 @@ fn maps_standard_modes_and_preserves_unknown_modes() {
 #[test]
 fn distinguishes_empty_closed_and_malformed_responses() {
     for bytes in [&b""[..], b"\x10\x02"] {
+        assert!(validate_segment(bytes).is_ok());
         assert_eq!(
             decode_segment(bytes).unwrap(),
             Segment { closed: false, comments: Vec::new() },
         );
     }
+    assert!(validate_segment(b"\x10\x01").is_ok());
     assert!(decode_segment(b"\x10\x01").unwrap().closed);
-    assert!(decode_segment(b"\x0a\x03\x08\x01").is_err());
-    assert!(decode_segment(b"\x0a\x02\x3a\x01").is_err());
+    for bytes in [b"\x0a\x03\x08\x01", b"\x0a\x02\x3a\x01"] {
+        assert!(validate_segment(bytes).is_err());
+        assert!(decode_segment(bytes).is_err());
+    }
 }
 
 #[test]
@@ -414,4 +419,26 @@ fn only_valid_empty_account_rules_clear_the_previous_snapshot() {
     assert!(decode(r#"{"valid":10}"#).is_none());
     assert!(decode(r#"{"valid":10,"rule":[{"id":14,"mid":7,"type":0,"filter":"abc"}]}"#).is_none());
     assert!(decode(r#"{"valid":10,"rule":[{"id":13,"mid":42,"type":2,"filter":"xyz"}]}"#).is_none());
+}
+
+#[test]
+fn binary_limit_does_not_mask_json_errors() -> Result<(), http::Error> {
+    use super::{RequestError, danmaku_bytes};
+
+    let limit = 4 * 1024 * 1024;
+    let mut bytes = br#"{"code":-101}"#.to_vec();
+    bytes.resize(limit + 1, b' ');
+    let bytes = hyper::body::Bytes::from(bytes);
+    let binary = http::Response::new(bytes.slice(..limit));
+    assert!(danmaku_bytes(binary.into(), &bytes[..limit]).is_ok());
+    let oversized = http::Response::new(bytes.clone());
+    assert!(matches!(
+        danmaku_bytes(oversized.into(), &bytes),
+        Err(RequestError::InvalidResponse(_))
+    ));
+    let json = http::Response::builder()
+        .header(http::header::CONTENT_TYPE, "application/json")
+        .body(bytes.clone())?;
+    assert!(matches!(danmaku_bytes(json.into(), &bytes), Err(RequestError::SignIn(_))));
+    Ok(())
 }

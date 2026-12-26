@@ -49,21 +49,24 @@ pub fn categories(
     choose: impl Fn(usize) + Copy + 'static,
 ) -> View {
     if rail {
-        return view().w(px(124.)).flex_none().child(
+        return view().w(px(124.)).h_full().flex_none().child(
             scroll().flex_1().child(
                 view()
                     .gap(px(4.))
                     .children(tabs.into_iter().enumerate().map(|(i, tab)| {
+                        let focused = move || focused() == Some(i);
                         button(
                             ctx,
                             None,
                             tab.label,
                             ButtonVariant::Subtle,
-                            move || focused() == Some(i),
+                            focused,
                             move || selected() == i,
                             || true,
                             move || choose(i),
                         )
+                        .h(move || px(ctx.get().controls().scale.button))
+                        .element_ref(&crate::focus::reveal_focused(ctx, focused))
                         .test_id(tab.id)
                     })),
             ),

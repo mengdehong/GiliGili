@@ -11,13 +11,12 @@ use media_core::{
     playback::{Phase, Start},
     playlist::{Order, Playlist},
 };
-use smallvec::smallvec;
 
 use ui_core::snapshot::Load;
 use ui_core::incognito::Incognito;
 use ui_comments::HistoryComments;
 use ui_core::preferences::{feed::Filters, media::EnhancementPreset};
-use ui_kit::ui::player::shutdown;
+use ui_kit::ui::{player::shutdown, render_cover};
 
 use super::{
     DeferredResume, DetailView, LocalInfo, PlaybackKind, PlaybackMode, PlaybackSession, ReadyVideo,
@@ -187,16 +186,8 @@ pub(super) struct HistoryPoster {
 
 impl HistoryPoster {
     fn new(bytes: Arc<[u8]>) -> Option<Self> {
-        let mut bgra = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
-            .ok()?
-            .into_rgba8();
-        for pixel in bgra.pixels_mut() {
-            pixel.0.swap(0, 2);
-        }
-        Some(Self {
-            bytes,
-            image: Arc::new(RenderImage::new(smallvec![image::Frame::new(bgra)])),
-        })
+        let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok()?;
+        Some(Self { bytes, image: render_cover(image) })
     }
 }
 

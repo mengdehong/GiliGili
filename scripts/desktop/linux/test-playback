@@ -47,4 +47,4 @@ esac
     fi
     cargo test --profile ci --locked -p giligili --features playback-test --test playback -- --controls
 ) 2>&1 | tee "$PLAYBACK_RESULTS/controls.log"
-bash scripts/desktop/check-playback target/ci/giligili
+bash scripts/desktop/check-playback "${CARGO_TARGET_DIR:-target}/ci/giligili"

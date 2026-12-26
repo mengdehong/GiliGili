@@ -752,14 +752,11 @@ pub(super) fn more(b: Browser) -> View {
                 return;
             }
             close();
-            mine::space::copy(
-                b,
-                if index == 0 {
-                    app_core::links::LinkTarget::user_home(uid).into()
-                } else {
-                    uid.to_string()
-                },
-            );
+            b.copy(if index == 0 {
+                app_core::links::LinkTarget::user_home(uid).into()
+            } else {
+                uid.to_string()
+            });
         };
         on_back_press(move || {
             close();

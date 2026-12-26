@@ -1070,6 +1070,27 @@ mod tests {
     }
 
     #[test]
+    fn caption_links_preserve_zero_fractional_time_and_the_selected_part() {
+        let mut detail = fixture_detail();
+        let part = NonZeroU32::new(2).unwrap();
+        for (ms, expected) in [(0, "0"), (12375, "12.375")] {
+            assert_eq!(
+                detail.share_address(part, Some(Duration::from_millis(ms))),
+                Some(format!(
+                    "https://www.bilibili.com/video/BV1B7411m7LV?p=2&t={expected}"
+                ))
+            );
+        }
+        assert!(
+            detail
+                .share_address(NonZeroU32::new(3).unwrap(), Some(Duration::ZERO))
+                .is_none()
+        );
+        detail.video.interactive = true;
+        assert!(detail.share_address(part, Some(Duration::ZERO)).is_none());
+    }
+
+    #[test]
     fn collection_navigation_advances_and_wraps_only_when_requested() {
         use crate::playlist::{Finish, Trail};
         use media_core::playlist::EndBehavior;

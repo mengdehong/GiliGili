@@ -16,7 +16,7 @@ use mobile_client::{
     replies::{Batch, Change, Edit, Location, Thread, Topic},
     rich::{self, Prose},
 };
-use ui_model::comments::{ReplyRow, ThreadMode};
+use ui_model::comments::{DEFAULT_FOLD_DEPTH, ReplyRow, ThreadMode};
 
 use super::Discussion;
 use crate::*;
@@ -355,7 +355,14 @@ impl Panel {
             .with(|thread| {
                 for (number, replies) in batch.pages {
                     if (reset && number == request.page()) || thread.is_none() {
-                        let mut new = Thread::new(number, replies)?;
+                        let depth = if self.shell.policy_untracked().is_tablet() {
+                            self.shell
+                                .preferences
+                                .with_untracked(|p| p.comments.fold_depth)
+                        } else {
+                            DEFAULT_FOLD_DEPTH
+                        };
+                        let mut new = Thread::new(number, replies, depth)?;
                         new.ordered(self.order.get_untracked() != Order::Time);
                         *thread = Some(new);
                     } else if let Some(thread) = thread {
@@ -550,6 +557,14 @@ impl Panel {
                 false,
             );
         }
+    }
+
+    pub(super) fn menu_row(self, id: NonZeroU64) -> Option<Comment> {
+        let row = self.comment(id)?;
+        if self.discussion.sharing.is_some() {
+            self.focus.set(Focus::Row(id));
+        }
+        Some(row)
     }
 
     fn comment(self, id: NonZeroU64) -> Option<Comment> {
@@ -907,17 +922,21 @@ impl Panel {
 
     fn choices(self, full: &Full) -> bool {
         let author = &full.row.author;
-        self.discussion.links.menu(
-            &full.body,
+        self.discussion.links.content_menu(
+            &full.body.choices,
             author.id.map(|id| (id, author.name.as_str())),
             &full.photos,
+            None,
+            self.discussion.copy_actions(&full.row, Some(self.root_id)),
         )
     }
 
     fn focused(self, focus: Focus) -> bool {
         kit::focus::shows_focus(
             self.shell.policy(),
-            self.focus.get() == focus && self.expanded.get().is_none(),
+            self.focus.get() == focus
+                && self.expanded.get().is_none()
+                && !self.discussion.links.visible(),
         )
     }
 
@@ -925,9 +944,15 @@ impl Panel {
         let row = &full.row;
         let tv = self.shell.tv;
         let font = if tv { 19. } else { 16. };
-        let has_menu = !full.photos.is_empty()
+        let has_menu = self.discussion.sharing.is_some()
+            || !full.photos.is_empty()
             || !full.body.choices.is_empty()
             || (self.discussion.links.follow && row.author.id.is_some());
+        let menu_label = if self.discussion.sharing.is_some() {
+            "评论操作"
+        } else {
+            "相关内容"
+        };
         let menu = full.clone();
         let mut meta = vec![];
         let badges = super::badges(row);
@@ -966,7 +991,7 @@ impl Panel {
                             .px(px(7.))
                             .justify_center()
                             .role(AccessibilityRole::Button)
-                            .label("相关内容")
+                            .label(menu_label)
                             .test_id("comment-links")
                             .border_1()
                             .rounded(px(7.))
@@ -980,7 +1005,7 @@ impl Panel {
                             .on_press(move || {
                                 self.choices(&menu);
                             })
-                            .child(label("相关内容", font - 1., PRIMARY))
+                            .child(label(menu_label, font - 1., PRIMARY))
                     }))
                     .child(crate::kit::controls::sized_icon_button(
                         self.shell.ui_ctx,

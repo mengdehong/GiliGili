@@ -133,13 +133,13 @@ impl DanmakuService for Api {
         cid: NonZeroU64,
         cookie: Option<&HeaderValue>,
     ) -> Result<Index, RequestError> {
-        let mut response = self.danmaku_get(
+        let (response, bytes) = self.danmaku_get(
             "/x/v2/dm/web/view",
             bvid,
             &[("type", "1"), ("oid", &cid.to_string()), ("pid", &aid.to_string())],
             cookie,
         )?;
-        decode_index(&danmaku_bytes(&mut response)?).map_err(|_| invalid_data())
+        decode_index(danmaku_bytes(response, &bytes)?).map_err(|_| invalid_data())
     }
 
     fn danmaku_segment(
@@ -149,7 +149,7 @@ impl DanmakuService for Api {
         index: u64,
         cookie: Option<&HeaderValue>,
     ) -> Result<Option<Segment>, RequestError> {
-        let mut response = self.danmaku_get(
+        let (response, bytes) = self.danmaku_get(
             "/x/v2/dm/web/seg.so",
             bvid,
             &[
@@ -162,7 +162,7 @@ impl DanmakuService for Api {
         if response.status() == StatusCode::NOT_MODIFIED {
             return Ok(None);
         }
-        decode_segment(&danmaku_bytes(&mut response)?)
+        decode_segment(danmaku_bytes(response, &bytes)?)
             .map(Some)
             .map_err(|_| invalid_data())
     }
@@ -320,16 +320,17 @@ impl DanmakuService for Api {
             crate::MediaBudget::Standard => 64 * 1024 * 1024,
             crate::MediaBudget::Compact => 16 * 1024 * 1024,
         };
-        let data = self
+        let (_, data) = self
             .transport
             .get(url)
             .limit(limit)
             .no_redirect()
             .header(header::REFERER, referer)
-            .call()
-            .map_err(http_error)?
-            .read_bytes(limit)
+            .bytes()
             .map_err(http_error)?;
+        if data.len() as u64 > limit {
+            return Err(http_error(HttpError::InvalidResponse));
+        }
         mask::parse_track(data, fps, self.budget)
             .map(Some)
             .ok_or_else(invalid_data)
@@ -347,7 +348,7 @@ impl Api {
         bvid: &Bvid,
         query: &[(&str, &str)],
         cookie: Option<&HeaderValue>,
-    ) -> Result<Response, RequestError> {
+    ) -> Result<(Response, Arc<[u8]>), RequestError> {
         let mut request = self
             .transport
             .get(format!("{API}{endpoint}"))
@@ -357,7 +358,7 @@ impl Api {
         if let Some(cookie) = cookie {
             request = request.header(header::COOKIE, cookie);
         }
-        request.call().map_err(http_error)
+        request.bytes().map_err(http_error)
     }
 
     fn danmaku_post<T: DeserializeOwned>(
@@ -417,7 +418,7 @@ struct Vip {
     vip_status: Option<u8>,
 }
 
-fn danmaku_bytes(response: &mut Response) -> Result<Vec<u8>, RequestError> {
+fn danmaku_bytes(mut response: Response, bytes: &[u8]) -> Result<&[u8], RequestError> {
     if !response.status().is_success() {
         return Err(http_error(HttpError::StatusCode(response.status().as_u16())));
     }
@@ -434,7 +435,10 @@ fn danmaku_bytes(response: &mut Response) -> Result<Vec<u8>, RequestError> {
             api_error(data.code, data.message)
         });
     }
-    response.read_bytes(4 * 1024 * 1024).map_err(http_error)
+    if bytes.len() > 4 * 1024 * 1024 {
+        return Err(http_error(HttpError::InvalidResponse));
+    }
+    Ok(bytes)
 }
 
 fn required_data<T>(response: Envelope<T>) -> Result<T, RequestError> {
@@ -477,7 +481,11 @@ fn decode_index(bytes: &[u8]) -> Result<Index, prost::DecodeError> {
     })
 }
 
-pub(super) fn decode_segment(bytes: &[u8]) -> Result<Segment, prost::DecodeError> {
+pub(super) fn validate_segment(bytes: &[u8]) -> Result<(), prost::DecodeError> {
+    WireSegment::decode(bytes).map(drop)
+}
+
+fn decode_segment(bytes: &[u8]) -> Result<Segment, prost::DecodeError> {
     let segment = WireSegment::decode(bytes)?;
     let mut comments: Vec<_> = segment
         .comments

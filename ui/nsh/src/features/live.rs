@@ -1182,7 +1182,7 @@ impl Room {
         if event.name.as_ref() != "status" {
             return;
         }
-        let Ok(raw) = serde_json::from_value::<RawStatus>(event.data.clone()) else {
+        let Ok(raw) = RawStatus::deserialize(&event.data) else {
             return;
         };
         let next = LiveStatus::from(raw);
