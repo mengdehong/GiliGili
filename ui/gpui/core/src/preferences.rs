@@ -6,7 +6,7 @@ pub use ui_model::messages::{badge as message_badge, badge::MessagePrefs};
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use app_core::NetworkPrefs;
+use app_core::{NetworkPrefs, updates::UpdateChannel};
 use app_core::backup::{BackupSettings, WebDavPrefs};
 use app_core::pgc_browse::FollowFilter;
 use chrono::{DateTime, Utc};
@@ -714,6 +714,7 @@ impl WallpaperAdjustments {
 pub struct Settings {
     pub window: WindowPrefs,
     pub auto_check_updates: bool,
+    pub update_channel: UpdateChannel,
     pub shortcuts: ShortcutBindings,
     pub navigation: NavigationPrefs,
     #[serde(flatten)]
@@ -760,6 +761,7 @@ impl Default for Settings {
         Self {
             window: WindowPrefs::default(),
             auto_check_updates: true,
+            update_channel: UpdateChannel::installed(),
             shortcuts: ShortcutBindings::default(),
             navigation: NavigationPrefs::default(),
             theme: ThemeSettings::default(),
@@ -1325,10 +1327,13 @@ mod tests {
     fn startup_update_check_defaults_on_and_remembers_opt_out() {
         let mut settings: Settings = serde_json::from_str("{}").unwrap();
         assert!(settings.auto_check_updates);
+        assert_eq!(settings.update_channel, super::UpdateChannel::installed());
+        settings.update_channel = super::UpdateChannel::Preview;
         settings.auto_check_updates = false;
         let restored: Settings =
             serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
         assert!(!restored.auto_check_updates);
+        assert_eq!(restored.update_channel, super::UpdateChannel::Preview);
     }
 
     #[test]
