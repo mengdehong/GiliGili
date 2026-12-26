@@ -248,7 +248,7 @@ fn large_toolbar(b: Browser) -> View {
             let compact = compact.get();
             let tight = compact && reset;
             let mut actions = None;
-            let mut line = bar.line().when(tight, |v| v.gap(px(0.)));
+            let mut line = bar.line();
             for (i, category) in CATEGORIES.iter().copied().enumerate() {
                 line = line.child(ui_nsh_widgets::browse::tab(
                     ctx,
@@ -304,7 +304,7 @@ fn large_toolbar(b: Browser) -> View {
                     .element_ref(&anchor)
                     .test_id(&format!("search-filter-{i}"))
                     .px(px(if compact { 3. } else { 6. }))
-                    .when(tight, |v| v.px(px(1.)).gap(px(0.)));
+                    .when(tight, |v| v.px(|| px(tokens::space::XS)).gap(px(0.)));
                 if sort && reset {
                     let idx = idx + 1;
                     let button = crate::kit::pill_button(
@@ -322,6 +322,7 @@ fn large_toolbar(b: Browser) -> View {
                         view()
                             .flex_row()
                             .items_center()
+                            .when(tight, |v| v.pl(px(tokens::space::XS)))
                             .child(control)
                             .child(button),
                     );

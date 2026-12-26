@@ -64,6 +64,12 @@ fn search_directory_keeps_direct_filters_in_compact_windows() -> Result<(), Stri
         for id in ["id:search-filter-3", "id:search-reset"] {
             assert!(position(ui.screen(), id).is_some(), "{width}: {id}");
         }
+        if width == 800. {
+            let date = ui.screen().layout("id:search-filter-2")?.unwrap();
+            let sort = ui.screen().layout("id:search-filter-3")?.unwrap();
+            assert!(!date.clipped && !date.hidden);
+            assert!(date.bounds.origin.x + date.bounds.size.width < sort.bounds.origin.x);
+        }
         let reset = ui.screen().layout("id:search-reset")?.unwrap().bounds;
         assert!(reset.size.width.0 >= 44. && reset.size.height.0 >= 44.);
         assert!(reset.origin.x.0 + reset.size.width.0 <= width);
