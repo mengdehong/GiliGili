@@ -1,4 +1,4 @@
-use std::{io, time::Duration};
+use std::{cell::Cell, io, rc::Rc, time::Duration};
 
 use async_channel::Sender;
 use futures_util::{FutureExt as _, future::Either};
@@ -7,7 +7,6 @@ use resvg::{
     tiny_skia::{Pixmap, Transform},
     usvg,
 };
-use tokio::sync::watch;
 
 #[cfg(target_os = "linux")]
 use linux::NativeTray;
@@ -64,11 +63,12 @@ enum Event<A> {
 pub(super) struct SessionId(u64);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum TrayStatus {
+enum TrayStatus {
     #[default]
-    Offline,
-    Online,
-    Failed,
+    Idle,
+    Online(SessionId),
+    Offline(SessionId),
+    Failed(SessionId),
 }
 
 struct Menu<A> {
@@ -105,7 +105,7 @@ pub(super) struct Tray<A> {
     updates: Sender<Option<Menu<A>>>,
     next_session: u64,
     session: Option<SessionId>,
-    status: watch::Receiver<(Option<SessionId>, TrayStatus)>,
+    status: Rc<Cell<TrayStatus>>,
     _task: Task<()>,
 }
 
@@ -134,8 +134,8 @@ impl<A> Tray<A> {
     }
 
     pub(super) fn is_online(&self) -> bool {
-        let (session, status) = *self.status.borrow();
-        self.session.is_some() && session == self.session && status == TrayStatus::Online
+        self.session
+            .is_some_and(|session| self.status.get() == TrayStatus::Online(session))
     }
 }
 
@@ -146,7 +146,8 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
     #[cfg(windows)] menu_is_dark: impl Fn(&App) -> bool + 'static,
 ) -> Tray<A> {
     let (updates, changes) = async_channel::bounded::<Option<Menu<A>>>(1);
-    let (status_tx, status_rx) = watch::channel((None, TrayStatus::Offline));
+    let status = Rc::new(Cell::new(TrayStatus::Idle));
+    let status_tx = Rc::clone(&status);
     let task = cx.spawn(async move |cx| {
         #[cfg(windows)]
         let mut hidden_tray: Option<NativeTray<A>> = None;
@@ -172,7 +173,7 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
                     match native {
                         Ok(tray) => {
                             let session = menu.session;
-                            let _ = status_tx.send((Some(session), TrayStatus::Online));
+                            status_tx.set(TrayStatus::Online(session));
                             cx.update(|cx| on_status(session, cx));
                             SupervisorState::Online { menu, tray }
                         }
@@ -181,14 +182,14 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
                             ksni::Error::Watcher(_) | ksni::Error::WontShow,
                         )) => {
                             let session = menu.session;
-                            let _ = status_tx.send((Some(session), TrayStatus::Failed));
+                            status_tx.set(TrayStatus::Failed(session));
                             cx.update(|cx| on_status(session, cx));
                             SupervisorState::RetryWait { menu, retry: true }
                         }
                         Err(error) => {
                             eprintln!("无法显示托盘图标：{error}");
                             let session = menu.session;
-                            let _ = status_tx.send((Some(session), TrayStatus::Failed));
+                            status_tx.set(TrayStatus::Failed(session));
                             cx.update(|cx| on_status(session, cx));
                             SupervisorState::RetryWait { menu, retry: cfg!(windows) }
                         }
@@ -220,7 +221,7 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
                         }
                     };
                     let session = menu.session;
-                    let _ = status_tx.send((Some(session), TrayStatus::Offline));
+                    status_tx.set(TrayStatus::Offline(session));
                     match end {
                         SessionEnd::Changed(change) => {
                             #[cfg(windows)]
@@ -232,7 +233,7 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
                             match changes.try_recv().unwrap_or(change) {
                                 Some(next) => SupervisorState::Starting(next),
                                 None => {
-                                    let _ = status_tx.send((None, TrayStatus::Offline));
+                                    status_tx.set(TrayStatus::Idle);
                                     SupervisorState::Idle
                                 }
                             }
@@ -258,7 +259,7 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
                                 Ok(Some(next)) if menu.same_session(&next) => menu = next,
                                 Ok(Some(next)) => break SupervisorState::Starting(next),
                                 Ok(None) => {
-                                    let _ = status_tx.send((None, TrayStatus::Offline));
+                                    status_tx.set(TrayStatus::Idle);
                                     break SupervisorState::Idle;
                                 }
                                 Err(_) => return,
@@ -274,7 +275,7 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
         updates,
         next_session: 1,
         session: None,
-        status: status_rx,
+        status,
         _task: task,
     }
 }
