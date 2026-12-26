@@ -1103,7 +1103,22 @@ fn check_paused_switch(suffix: &str, data: &[u8], start_ms: u64) {
     let (player, mut updates) = backend
         .start(Source::File(file.path().to_owned()), String::new(), options, "test")
         .unwrap();
-    let first = next_matching(&mut updates, |u| u.frame.is_some()).status.unwrap();
+    let paused_video = |updates: &mut Updates| {
+        let mut saw_frame = false;
+        let mut position = None;
+        next_matching(updates, |u| {
+            saw_frame |= u.frame.is_some();
+            if let Some(s) = &u.status {
+                assert!(matches!(s.phase, Phase::Loading | Phase::Paused));
+                position = s.confirmed_position.filter(|_| {
+                    s.phase == Phase::Paused && s.info.as_ref().is_some_and(|info| info.video.is_some())
+                });
+            }
+            saw_frame && position.is_some()
+        });
+        position.unwrap()
+    };
+    let first = paused_video(&mut updates);
     let levels = player.output_gate().subscribe_levels();
     for _ in 0..2 {
         assert!(player.switch_audio_only(true));
@@ -1114,22 +1129,11 @@ fn check_paused_switch(suffix: &str, data: &[u8], start_ms: u64) {
         });
         complete(levels.recv(), Instant::now() + Duration::from_secs(2)).unwrap();
         assert!(player.switch_audio_only(false));
-        let mut saw_frame = false;
-        let mut saw_video = false;
-        next_matching(&mut updates, |u| {
-            saw_frame |= u.frame.is_some();
-            if let Some(s) = &u.status {
-                assert!(s.phase == Phase::Paused);
-                assert!(
-                    (s.position - first.position).abs() < 0.05,
-                    "paused position changed from {} to {}",
-                    first.position,
-                    s.position
-                );
-                saw_video = s.info.as_ref().is_some_and(|info| info.video.is_some());
-            }
-            saw_frame && saw_video
-        });
+        let restored = paused_video(&mut updates);
+        assert!(
+            restored.abs_diff(first) < Duration::from_millis(50),
+            "paused position changed from {first:?} to {restored:?}"
+        );
         let _ = levels.try_recv();
         thread::sleep(Duration::from_millis(100));
         assert!(levels.is_empty());

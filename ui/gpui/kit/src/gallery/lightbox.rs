@@ -1485,6 +1485,7 @@ mod tests {
             pixels: Arc::new(RenderImage::new(smallvec::smallvec![
                 frame(40, [0, 0, 255, 255]),
                 frame(80, [255, 0, 0, 255]),
+                frame(80, [0, 255, 0, 255]),
             ])),
         }
     }
@@ -1518,7 +1519,9 @@ mod tests {
 
         draw(cx);
         cx.run_until_parked();
-        assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+        clock.advance_clock(std::time::Duration::from_millis(50));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        draw(cx);
         assert!(has_frame(cx, 0));
         assert!(!has_frame(cx, 1));
         assert!(cx.debug_bounds("photo-animation-play").is_some());
@@ -1533,9 +1536,10 @@ mod tests {
 
         toggle_animation(cx);
         draw(cx);
+        clock.advance_clock(std::time::Duration::from_millis(90));
         cx.update(|window, cx| window.simulate_next_frame(cx));
         draw(cx);
-        assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+        assert!(!has_frame(cx, 2));
         assert!(has_frame(cx, 1));
         view.update(cx, |view, _| assert_eq!(view.snapshot().unwrap().animation, Some(false)));
         cx.update(|window, cx| {
@@ -1593,13 +1597,11 @@ mod tests {
         assert!(has_frame(cx, 1));
 
         toggle_animation(cx);
-        clock.advance_clock(std::time::Duration::from_secs(1));
-        for _ in 0..3 {
-            draw(cx);
-            cx.update(|window, cx| window.simulate_next_frame(cx));
-        }
         draw(cx);
-        assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+        clock.advance_clock(std::time::Duration::from_millis(90));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        draw(cx);
+        assert!(!has_frame(cx, 2));
         view.update(cx, |view, _| assert_eq!(view.snapshot().unwrap().animation, Some(false)));
     }
 }

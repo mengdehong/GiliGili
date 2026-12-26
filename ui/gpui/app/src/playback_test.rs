@@ -368,8 +368,10 @@ async fn wait_for_audio(
             return Ok(());
         }
         if start.elapsed() > Duration::from_secs(2) {
-            let status = detail
-                .read_with(cx, |view, _| view.sample_status().map(|s| (s.position, s.seek_revision)))?;
+            let status = detail.read_with(cx, |view, _| {
+                view.sample_status()
+                    .map(|s| (s.position, s.seek_revision, s.confirmed_position))
+            })?;
             return Err(io::Error::other(format!("{step}超时，播放状态 {status:?}")).into());
         }
     }
@@ -459,10 +461,12 @@ async fn check_volume(
         return Err(io::Error::other("音量面板内滚轮未恢复音量").into());
     }
     move_to(trigger - point(px(260.), px(120.)), cx)?;
-    draw_frame(cx).await?;
-    cx.background_executor().timer(Duration::from_millis(320)).await;
-    if open(cx)? {
-        return Err(io::Error::other("移出音量面板后菜单未关闭").into());
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while open(cx)? {
+        if Instant::now() >= deadline {
+            return Err(io::Error::other("移出音量面板后菜单未关闭").into());
+        }
+        draw_frame(cx).await?;
     }
     println!(
         "已验证{}音量悬停、跨面板移动、滚轮调节和移出关闭",
@@ -484,7 +488,14 @@ async fn check_audio_shortcuts(
     };
     let initial = sample(cx)?.revision;
     key("a", cx)?;
-    draw_frame(cx).await?;
+    wait_for_audio(detail, cx, "切换听视频", |s| {
+        s.phase == Phase::Playing
+            && s.confirmed_position.is_some()
+            && s.info
+                .as_ref()
+                .is_some_and(|info| info.audio.is_some() && info.video.is_none())
+    })
+    .await?;
     main.update_in(cx, |main, window, cx| main.navigate(Destination::Home, window, cx))?;
     let start = Instant::now();
     loop {
@@ -700,7 +711,8 @@ async fn check_playlist_fling(
     }
     send(Ended, -30., cx)?;
     let released = scroll.offset().y;
-    for _ in 0..4 {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while scroll.offset().y == released && Instant::now() < deadline {
         playlist_frame(cx).await?;
     }
     let stopped = scroll.offset().y;
