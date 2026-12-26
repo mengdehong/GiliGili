@@ -532,6 +532,23 @@ impl DetailView {
         });
     }
 
+    #[cfg(feature = "memory-soak")]
+    pub fn probe_timeline_hover(&mut self, fraction: Option<f32>, cx: &mut Context<Self>) {
+        let width = {
+            let slider_width = self.slider.read(cx).bounds().size.width;
+            if slider_width > px(0.) {
+                slider_width
+            } else {
+                px(self.controls.read(cx).width.max(400.))
+            }
+        };
+        let hover = fraction.map(|fraction| Hover {
+            fraction: fraction.clamp(0., 1.),
+            width,
+        });
+        self.set_timeline_hover(hover, cx);
+    }
+
     fn set_timeline_hover(&mut self, hover: Option<Hover>, cx: &mut Context<Self>) {
         if hover.is_some() && self.playback.is_active() {
             self.load_deferred_timeline(None, Priority::Interactive, cx);

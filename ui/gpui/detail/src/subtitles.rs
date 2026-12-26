@@ -290,6 +290,16 @@ impl Subtitles {
         }
     }
 
+    #[cfg(feature = "memory-soak")]
+    pub(super) fn enable_probe_track(&mut self) -> u64 {
+        if self.active.is_none() {
+            let id = self.allocate_track_id();
+            self.active = Some(id);
+            self.selection = Selection::Track(id);
+        }
+        self.revision
+    }
+
     fn status<'a>(&self, status: &'a Status) -> Option<&'a Status> {
         (status.subtitle_revision == self.revision).then_some(status)
     }

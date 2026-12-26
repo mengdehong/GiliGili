@@ -108,6 +108,10 @@ pub struct VideoFrame {
     first_paint: Option<Rc<FirstPaint>>,
     display: RefCell<Option<Rc<Display>>>,
     paints: PaintRate,
+    #[cfg(feature = "memory-soak")]
+    forced_visible: Rc<Cell<Option<bool>>>,
+    #[cfg(feature = "memory-soak")]
+    presented_frames: u64,
 }
 
 struct Display {
@@ -116,6 +120,8 @@ struct Display {
     gate: OutputGate,
     last_visible: Cell<Option<Instant>>,
     feedback: Cell<FrameFeedback>,
+    #[cfg(feature = "memory-soak")]
+    forced_visible: Rc<Cell<Option<bool>>>,
     _observers: [Subscription; 2],
 }
 
@@ -228,11 +234,23 @@ impl VideoFrame {
                 window.refresh();
             }
         });
-        gate.set_video_visible(window.is_visible());
+        #[cfg(feature = "memory-soak")]
+        let forced = frame.read(cx).forced_visible.clone();
+        #[cfg(feature = "memory-soak")]
+        let initial_visible = forced.get().unwrap_or_else(|| window.is_visible());
+        #[cfg(not(feature = "memory-soak"))]
+        let initial_visible = window.is_visible();
+        gate.set_video_visible(initial_visible);
         let output = gate.clone();
+        #[cfg(feature = "memory-soak")]
+        let forced_visibility = forced.clone();
         let visibility = window.observe_window_visibility(move |visibility, window, _| {
-            output.set_video_visible(visibility.is_visible());
-            if visibility.is_visible() {
+            #[cfg(feature = "memory-soak")]
+            let visible = forced_visibility.get().unwrap_or_else(|| visibility.is_visible());
+            #[cfg(not(feature = "memory-soak"))]
+            let visible = visibility.is_visible();
+            output.set_video_visible(visible);
+            if visible {
                 window.refresh();
             }
         });
@@ -246,11 +264,36 @@ impl VideoFrame {
             } else {
                 FrameFeedback::Native
             }),
+            #[cfg(feature = "memory-soak")]
+            forced_visible: forced,
             _observers: [observer, visibility],
         }));
         player.send(Command::Video(VideoCommand::SetDisplay(
             interval.map(|interval| DisplayTiming { interval, sample: window.frame_time() }),
         )));
+    }
+
+    #[cfg(feature = "memory-soak")]
+    pub fn force_video_visible(
+        &mut self,
+        visible: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.forced_visible.set(visible);
+        if let Some(display) = self.display.get_mut() {
+            let effective = visible.unwrap_or_else(|| window.is_visible());
+            display.gate.set_video_visible(effective);
+            if effective {
+                window.refresh();
+                cx.notify();
+            }
+        }
+    }
+
+    #[cfg(feature = "memory-soak")]
+    pub fn presented_frame_count(&self) -> u64 {
+        self.presented_frames
     }
 
     pub fn visible(&self) -> bool {
@@ -287,6 +330,10 @@ impl VideoFrame {
                 .zip(new.as_ref())
                 .is_some_and(|(old, new)| cx.present_video_image(&old.image, &new.image, window));
         self.swap_image(new, window, cx);
+        #[cfg(feature = "memory-soak")]
+        {
+            self.presented_frames = self.presented_frames.saturating_add(1);
+        }
         if !presented {
             cx.notify();
         }
@@ -356,6 +403,13 @@ impl Render for VideoFrame {
                     return;
                 };
                 if !window.is_visible() {
+                    return;
+                }
+                #[cfg(feature = "memory-soak")]
+                if let Some(forced) = output.forced_visible.get() {
+                    if output.gate.video_visible() != forced {
+                        output.gate.set_video_visible(forced);
+                    }
                     return;
                 }
                 let now = window.frame_time();
@@ -841,5 +895,32 @@ mod tests {
                 "expected red-dominant RGB from BGRA, got {sample:?}"
             );
         }
+    }
+
+    #[cfg(feature = "memory-soak")]
+    #[test]
+    fn forced_visibility_overrides_prepaint_and_counts_presented_frames() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        let player = Playback::default();
+        let (frame, cx) = app.add_window_view(|_, _| VideoFrame::default());
+        cx.update(|window, cx| {
+            VideoFrame::bind_display(&frame, &player, window, cx);
+            assert!(player.gate.video_visible());
+            assert_eq!(frame.read(cx).presented_frame_count(), 0);
+            frame.update(cx, |video, cx| {
+                video.replace(Some(Frame::Pixels(BgraImage::from_bgra(image::RgbaImage::new(2, 2)))), window, cx);
+                video.force_video_visible(Some(false), window, cx);
+            });
+            assert!(!player.gate.video_visible());
+            assert_eq!(frame.read(cx).presented_frame_count(), 1);
+            window.draw(cx).clear(cx);
+            assert!(!player.gate.video_visible());
+            frame.update(cx, |video, cx| video.force_video_visible(None, window, cx));
+            assert!(player.gate.video_visible());
+            frame.update(cx, |video, cx| {
+                video.replace(Some(Frame::Pixels(BgraImage::from_bgra(image::RgbaImage::new(2, 2)))), window, cx);
+            });
+            assert_eq!(frame.read(cx).presented_frame_count(), 2);
+        });
     }
 }

@@ -836,6 +836,8 @@ pub struct DetailView {
     probe: Option<playback_test::Sample>,
     #[cfg(feature = "memory-soak")]
     pub on_detail_paint: Option<Box<dyn FnOnce()>>,
+    #[cfg(feature = "memory-soak")]
+    render_count: u64,
     seek_revision: u64,
     metadata_request: Option<Task<()>>,
     prefetched_catalog: Option<PrefetchedCatalog>,
@@ -1165,6 +1167,8 @@ impl DetailView {
             probe: None,
             #[cfg(feature = "memory-soak")]
             on_detail_paint: None,
+            #[cfg(feature = "memory-soak")]
+            render_count: 0,
             seek_revision: 0,
             metadata_request: None,
             prefetched_catalog: None,
@@ -2029,6 +2033,77 @@ impl DetailView {
     #[cfg(any(feature = "memory-soak", feature = "playback-test"))]
     pub fn sample_status(&self) -> Option<&media_core::playback::Status> {
         self.playback.active().map(|active| active.status.as_ref())
+    }
+
+    #[cfg(feature = "memory-soak")]
+    pub fn detail_render_count(&self) -> u64 {
+        self.render_count
+    }
+
+    #[cfg(feature = "memory-soak")]
+    pub fn force_video_visible(
+        &mut self,
+        visible: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.frame.update(cx, |frame, cx| {
+            frame.force_video_visible(visible, window, cx);
+        });
+    }
+
+    #[cfg(feature = "memory-soak")]
+    pub fn presented_frame_count(&self, cx: &App) -> u64 {
+        self.frame.read(cx).presented_frame_count()
+    }
+
+    #[cfg(feature = "memory-soak")]
+    pub fn probe_show_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_controls(window, cx);
+    }
+
+    #[cfg(feature = "memory-soak")]
+    pub fn probe_subtitle_cue(
+        &mut self,
+        text: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let revision = self.subtitles.enable_probe_track();
+        let Some(mut status) = self.playback.active().map(|active| (*active.status).clone()) else {
+            return;
+        };
+        status.subtitle_revision = revision;
+        status.subtitle_text = text.map(str::to_owned);
+        self.receive(Update { status: Some(status), frame: None }, window, cx);
+    }
+
+    #[cfg(feature = "memory-soak")]
+    pub fn probe_scrub_drag(
+        &mut self,
+        fraction: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let fraction = fraction.clamp(0., 1.);
+        self.slider.update(cx, |slider, cx| {
+            slider.set_value(fraction, window, cx);
+            cx.emit(SliderEvent::Change(SliderValue::Single(fraction)));
+        });
+    }
+
+    #[cfg(feature = "memory-soak")]
+    pub fn probe_scrub_release(
+        &mut self,
+        fraction: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let fraction = fraction.clamp(0., 1.);
+        self.slider.update(cx, |slider, cx| {
+            slider.set_value(fraction, window, cx);
+            cx.emit(SliderEvent::Release(SliderValue::Single(fraction)));
+        });
     }
 
     pub fn focus_player(&self, window: &Window, cx: &mut Context<Self>) {

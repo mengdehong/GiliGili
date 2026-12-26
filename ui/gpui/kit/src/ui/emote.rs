@@ -152,6 +152,8 @@ struct WindowSchedule {
     generation: u64,
     timer: Option<Task<()>>,
     frame_clock: Option<(Instant, Instant)>,
+    #[cfg(feature = "memory-soak")]
+    probe_active: bool,
     _observer: Entity<()>,
     _subscriptions: [Subscription; 2],
 }
@@ -212,6 +214,8 @@ impl AnimationScheduler {
             generation: 0,
             timer: None,
             frame_clock: None,
+            #[cfg(feature = "memory-soak")]
+            probe_active: false,
             _observer: observer,
             _subscriptions: [activation, visibility],
         });
@@ -331,8 +335,7 @@ impl AnimationScheduler {
             schedule.frame_clock = None;
             schedule.handle
         };
-        let window_state =
-            handle.update(cx, |_, window, _| window.is_window_active() && window.is_visible());
+        let window_state = handle.update(cx, |_, window, cx| is_window_running(window, cx));
         let now = cx.background_executor().now();
         let Ok(is_active) = window_state else {
             if let Some(scheduler) = Self::try_mut(cx) {
@@ -382,7 +385,7 @@ impl AnimationScheduler {
 
     fn sync_window_state(window: &mut Window, cx: &mut App) {
         let window_id = window.window_handle().window_id();
-        let active = window.is_window_active() && window.is_visible();
+        let active = is_window_running(window, cx);
         let now = cx.background_executor().now();
         let views_to_wake = {
             let Some(scheduler) = Self::try_mut(cx) else {
@@ -415,6 +418,13 @@ impl AnimationScheduler {
             cx.notify(view);
         }
     }
+    #[cfg(feature = "memory-soak")]
+    fn is_probe_active(window_id: WindowId, cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .and_then(|scheduler| scheduler.windows.get(&window_id))
+            .is_some_and(|schedule| schedule.probe_active)
+    }
+
     #[cfg(test)]
     fn has_armed_timer(window_id: WindowId, cx: &App) -> bool {
         cx.try_global::<Self>()
@@ -434,6 +444,54 @@ impl AnimationScheduler {
         cx.try_global::<Self>()
             .is_some_and(|scheduler| scheduler.windows.contains_key(&window_id))
     }
+}
+
+fn is_window_running(window: &Window, _cx: &App) -> bool {
+    #[cfg(feature = "memory-soak")]
+    if AnimationScheduler::is_probe_active(window.window_handle().window_id(), _cx) {
+        return true;
+    }
+    window.is_window_active() && window.is_visible()
+}
+
+#[cfg(feature = "memory-soak")]
+pub fn probe_animation(frame_delay_ms: u32, frames: usize) -> Arc<RenderImage> {
+    let count = frames.max(2);
+    let delay = image::Delay::from_numer_denom_ms(frame_delay_ms.max(20), 1);
+    Arc::new(RenderImage::new(
+        (0..count)
+            .map(|index| {
+                let shade = ((index * 63) % 255) as u8;
+                image::Frame::from_parts(
+                    image::RgbaImage::from_pixel(16, 16, image::Rgba([shade, 140, 220, 255])),
+                    0,
+                    0,
+                    delay,
+                )
+            })
+            .collect::<Vec<_>>(),
+    ))
+}
+
+#[cfg(feature = "memory-soak")]
+pub fn probe_animated_image(
+    id: impl Into<ElementId>,
+    image: Arc<RenderImage>,
+    playing: bool,
+) -> impl IntoElement {
+    animated_image(id, image, ObjectFit::Contain, px(0.), playing)
+}
+
+#[cfg(feature = "memory-soak")]
+pub fn set_probe_window_active(window: &mut Window, active: bool, cx: &mut App) {
+    AnimationScheduler::ensure_window(window, cx);
+    let window_id = window.window_handle().window_id();
+    if let Some(schedule) = AnimationScheduler::try_mut(cx)
+        .and_then(|scheduler| scheduler.windows.get_mut(&window_id))
+    {
+        schedule.probe_active = active;
+    }
+    AnimationScheduler::sync_window_state(window, cx);
 }
 
 struct Playback {
@@ -591,7 +649,7 @@ impl Element for AnimatedImage {
         }
         let playing = self.playing.unwrap_or_else(|| !cx.reduce_motion());
         let wants_play = playing && visible;
-        let window_active = window.is_window_active() && window.is_visible();
+        let window_active = is_window_running(window, cx);
         let active = wants_play && window_active;
         let window_id = window.window_handle().window_id();
         let now = AnimationScheduler::frame_now(window, cx);
@@ -1188,5 +1246,32 @@ mod tests {
         draw(cx);
         assert!(has_frame(cx, &static_image, 0));
         assert!(!has_armed_timer(cx));
+    }
+
+    #[cfg(feature = "memory-soak")]
+    #[test]
+    fn probe_window_active_drives_visible_animation_even_when_unfocused() {
+        let clock = TestDispatcher::new(0);
+        let mut app = TestAppContext::build(clock.clone(), None);
+        let image = probe_animation(200, 4);
+        let (view, cx) = app.add_window_view({
+            let image = image.clone();
+            move |window, cx| {
+                set_probe_window_active(window, true, cx);
+                SingleHost {
+                    image: Some(image),
+                    playing: true,
+                    top: px(0.),
+                    clip_height: None,
+                }
+            }
+        });
+        let notifies = observe_notifies(&view, cx);
+        draw(cx);
+        assert!(has_armed_timer(cx));
+        let before = notifies.get();
+        clock.advance_clock(Duration::from_millis(200));
+        clock.run_until_parked();
+        assert_eq!(notifies.get(), before + 1);
     }
 }
