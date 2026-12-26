@@ -608,8 +608,7 @@ impl SettingsView {
                 }
                 controls = controls.child(button("清理缓存", ComponentAction::ClearCache));
             }
-            let help =
-                "按需下载 ncnn 和 RIFE 4.6，更新应用后可能需要重新安装。清理缓存会保留正在使用的文件。";
+            let help = "按需下载 ncnn 和 RIFE 4.6，正式版和预览版共用。清理缓存会保留正在使用的文件。";
             rows.add((Card::Enhancement, COMPONENTS, help, controls.into_any_element()), cx);
             if info.lossless_scaling {
                 let action = if cfg!(windows) {

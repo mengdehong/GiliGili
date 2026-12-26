@@ -92,7 +92,7 @@ pub enum DownloadOutcome {
 }
 
 pub trait Updates {
-    fn download_component(&self, name: &str) -> Result<Box<dyn Read>, String>;
+    fn download_component(&self, tag: &str, name: &str) -> Result<Box<dyn Read>, String>;
     fn releases(
         &self,
         channel: UpdateChannel,
@@ -156,7 +156,7 @@ mod tests {
     }
 
     impl Updates for ReleaseSource {
-        fn download_component(&self, _: &str) -> Result<Box<dyn Read>, String> {
+        fn download_component(&self, _: &str, _: &str) -> Result<Box<dyn Read>, String> {
             unreachable!()
         }
 

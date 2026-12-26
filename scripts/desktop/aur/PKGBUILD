@@ -22,7 +22,7 @@ build() {
     rm -rf "$srcdir/mpv"
     cargo run --frozen -p xtask -- build-libmpv "$srcdir/mpv"
     export MPV_DIR="$srcdir/mpv/build"
-    @rife_key@cargo build --frozen --profile "$_cargo_profile" --package giligili --bin giligili
+    cargo build --frozen --profile "$_cargo_profile" --package giligili --bin giligili
 }
 
 package() {

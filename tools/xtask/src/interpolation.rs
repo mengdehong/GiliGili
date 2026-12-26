@@ -44,28 +44,6 @@ pub fn pack(binary: &Path, source: &Path, target: &Path) -> Result<()> {
         .context("Invalid key")?;
     bytes.extend_from_slice(key.sign(&bytes).as_ref());
     fs::write(target, bytes)?;
-    println!("GILIGILI_RIFE_PUBLIC_KEY={}", STANDARD.encode(key.public_key()));
+    fs::write(target.with_extension("pub"), STANDARD.encode(key.public_key()))?;
     Ok(())
-}
-
-pub fn recipe_key(key: Option<&str>) -> Result<String> {
-    let Some(key) = key else {
-        return Ok(String::new());
-    };
-    ensure!(STANDARD.decode(key)?.len() == 32, "Invalid RIFE public key");
-    Ok(format!("GILIGILI_RIFE_PUBLIC_KEY={key} "))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recipe_only_includes_valid_public_keys() {
-        assert_eq!(recipe_key(None).unwrap(), "");
-        let key = STANDARD.encode([1; 32]);
-        assert_eq!(recipe_key(Some(&key)).unwrap(), format!("GILIGILI_RIFE_PUBLIC_KEY={key} "));
-        assert!(recipe_key(Some("AAAA")).is_err());
-        assert!(recipe_key(Some(&format!("{key} "))).is_err());
-    }
 }

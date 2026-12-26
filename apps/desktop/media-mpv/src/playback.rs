@@ -34,7 +34,7 @@ use video::DesktopVideo;
 
 const VIDEO_RENDER_LEAD: Duration = Duration::from_millis(30);
 const PREVIEW_READ_AHEAD: Duration = Duration::from_secs(3);
-type ComponentDownload = dyn Fn(&str) -> Result<Box<dyn io::Read>, String> + Send + Sync;
+type ComponentDownload = dyn Fn(&str, &str) -> Result<Box<dyn io::Read>, String> + Send + Sync;
 
 #[derive(Default)]
 pub struct MpvBackend {
@@ -119,7 +119,7 @@ struct MpvPlayer {
 impl MpvBackend {
     pub fn with_component_download(
         mut self,
-        download: impl Fn(&str) -> Result<Box<dyn io::Read>, String> + Send + Sync + 'static,
+        download: impl Fn(&str, &str) -> Result<Box<dyn io::Read>, String> + Send + Sync + 'static,
     ) -> Self {
         self.component_download = Some(Box::new(download));
         self

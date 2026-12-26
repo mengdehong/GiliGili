@@ -92,7 +92,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: '{giligili-*.AppImage,giligili-*.exe,giligili-*.dmg,rife-*.ggf}'
+          pattern: '{giligili-*.AppImage,giligili-*.exe,giligili-*.dmg}'
           merge-multiple: true
           skip-decompress: true
           path: packages
@@ -100,7 +100,7 @@ jobs:
         shell: bash
         run: |
           cd packages
-          files=(giligili-{linux-{x64,arm64}.AppImage,macos-{x64,arm64}.dmg,windows-{x64,arm64}.exe} rife-{linux,windows}-x64.ggf)
+          files=(giligili-{linux-{x64,arm64}.AppImage,macos-{x64,arm64}.dmg,windows-{x64,arm64}.exe})
           for file in "${files[@]}"; do test -s "$file"; done
           latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
           [[ "$latest" == "$STABLE" ]]

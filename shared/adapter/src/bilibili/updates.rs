@@ -99,13 +99,10 @@ impl Asset {
 }
 
 impl Updates for Api {
-    fn download_component(&self, name: &str) -> Result<Box<dyn Read>, String> {
+    fn download_component(&self, tag: &str, name: &str) -> Result<Box<dyn Read>, String> {
         let requests = self.transport.update_requests()?;
-        let url = Url::parse(&format!(
-            "https://github.com/{REPOSITORY}/releases/download/v{}/{name}",
-            env!("CARGO_PKG_VERSION")
-        ))
-        .map_err(|_| "组件下载地址无效。")?;
+        let url = Url::parse(&format!("https://github.com/{REPOSITORY}/releases/download/{tag}/{name}"))
+            .map_err(|_| "组件下载地址无效。")?;
         let response = Source::GitHub(url).request(&requests, None, Duration::from_secs(120))?;
         if response.status() != StatusCode::OK {
             return Err(HttpError::StatusCode(response.status().as_u16()).to_string());

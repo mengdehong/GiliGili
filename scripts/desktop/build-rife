@@ -47,9 +47,4 @@ else
 fi
 
 name="rife-${RUNNER_OS,,}-x64.ggf"
-key=$(cargo run --locked -p xtask -- pack-rife "$root/$worker" "$root" "$name")
-echo "$key" >> "$GITHUB_ENV"
-if [[ "$RUNNER_OS" == Linux ]]; then
-    echo "linux_public_key=${key#GILIGILI_RIFE_PUBLIC_KEY=}" >> "$GITHUB_OUTPUT"
-fi
-echo "RIFE_PACKAGE=$name" >> "$GITHUB_ENV"
+cargo run --locked -p xtask -- pack-rife "$root/$worker" "$root" "$name"
