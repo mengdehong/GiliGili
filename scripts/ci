@@ -77,7 +77,6 @@ def scope():
         jobs = changes(os.getenv("BASE_SHA") or os.getenv("BEFORE"), os.environ["GITHUB_SHA"])
     for job in sorted(ALL):
         print(f"{job}={str(job in jobs).lower()}")
-    print(f"desktop={str(bool(jobs & DESKTOP)).lower()}")
 
 
 def check(group, mode, cwd=None, env=None):

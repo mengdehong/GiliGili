@@ -207,7 +207,7 @@ sdk_install() {
     android --sdk="$ANDROID_HOME" sdk install "$1"
 }
 
-host_source() {
+host_setup() {
     [[ $(uname -sm) == 'Linux x86_64' ]] || fail 'The bootstrap targets Linux x86_64'
     if [[ ! -d "$NSH_DIR/.git" ]]; then
         git init -q "$NSH_DIR"
@@ -221,10 +221,6 @@ host_source() {
         git -C "$NSH_DIR" checkout -q --detach "$NSH"
     fi
     stage_runtime
-}
-
-host_setup() {
-    host_source
     if [[ ! -x "$RUST_BIN/cargo" ]]; then
         rustup toolchain install "$RUST" --profile minimal --component clippy,rustfmt
     fi
@@ -260,11 +256,11 @@ host_test() {
     stage_runtime
     if [[ ${1:-} != host-ci ]]; then
         scripts/ci mobile fmt
+        scripts/ci mobile clippy
     fi
     cargo test --manifest-path apps/mobile/mpv/Cargo.toml --locked --lib
     mobile_cargo test --locked -p ui-nsh-widgets --lib
     mobile_cargo test --workspace --locked --no-fail-fast
-    scripts/ci mobile clippy
     python3 -m unittest discover -s scripts/mobile/tests
 }
 
@@ -420,7 +416,6 @@ reserve_cargo() {
 case "${1:-help}" in
     setup) setup;;
     host-setup) host_setup; mobile_cargo fetch --locked --target x86_64-unknown-linux-gnu;;
-    host-source) host_source;;
     host-ci|host-test) host_test "$1";;
     perfetto)
         [[ $(uname -sm) == 'Linux x86_64' ]] || fail 'The trace processor targets Linux x86_64'
