@@ -730,7 +730,7 @@ pub(super) fn post_menu(b: Browser, index: usize) -> View {
         {
             b.open(Target::Creator(uid.into()));
         } else if b.shell.clipboard {
-            mine::space::copy(b, source.url().to_string());
+            b.copy(source.url().to_string());
         }
     })
 }

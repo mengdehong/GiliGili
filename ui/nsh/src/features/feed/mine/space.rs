@@ -7,7 +7,6 @@ use crate::{
 };
 use app_core::space::content::{ContentKind, SpaceTab};
 use mobile_client::creator::{self, Query, Section as AccountSection, Shelf};
-use nsh_core::element::{ClipboardWrite, set_clipboard_text};
 
 pub(in crate::features::feed) fn own(route: &Browse) -> bool {
     matches!(route, Browse::Creator(q) if q.mine)
@@ -134,17 +133,6 @@ impl Info {
         }
         result
     }
-}
-
-pub(in crate::features::feed) fn copy(b: Browser, value: String) {
-    let result = set_clipboard_text(value);
-    spawn(async move {
-        b.notify(match result.await {
-            ClipboardWrite::Written => "已复制",
-            ClipboardWrite::Requested => "已请求复制",
-            ClipboardWrite::Failed => "无法复制",
-        });
-    });
 }
 
 pub(in crate::features::feed) fn profile_banner(
@@ -368,7 +356,7 @@ impl Space {
         };
         match action {
             Action::Switch => b.sheet.set(Some(Sheet::Account)),
-            Action::Uid => copy(b, q.at.uid.to_string()),
+            Action::Uid => b.copy(q.at.uid.to_string()),
             Action::More => b.sheet.set(Some(Sheet::Space)),
             Action::Metric(s) | Action::Tab(s) => self.visit(b, &q, s, false),
             Action::Filter(Shelf::List(_)) => {
@@ -425,7 +413,7 @@ impl Space {
             if let Some(s) = sections.with(|v| v.get(index).copied()) {
                 self.visit(b, &Query::mine(uid, q.at.shelf), s, false);
             } else if b.shell.clipboard {
-                copy(b, app_core::links::LinkTarget::user_home(uid).into());
+                b.copy(app_core::links::LinkTarget::user_home(uid).into());
             }
         };
         on_back_press(move || {
