@@ -25,7 +25,7 @@ on:
       target:
         description: Build target
         type: choice
-        options: [desktop, mobile, android, ios, tvos, linux, windows, macos, all]
+        options: [desktop, mobile, android, ios, tvos, linux, linux-arm64-core, windows, macos, all]
         default: desktop
       android_abi:
         description: Android APK architecture
@@ -43,6 +43,7 @@ jobs:
     outputs:
       macos: ${{ steps.select.outputs.macos }}
       linux: ${{ steps.select.outputs.linux }}
+      arm64: ${{ steps.select.outputs.arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -176,7 +177,7 @@ jobs:
       runner: ubuntu-24.04
 
   libmpv_arm64:
-    if: *linux
+    if: contains(fromJSON('["linux","desktop","all","linux-arm64-core"]'), inputs.target)
     uses: ./.github/workflows/linux-libmpv.yml
     with:
       runner: ubuntu-24.04-arm
@@ -307,6 +308,7 @@ jobs:
       - *upload-installer
 
   linux_arm64:
+    if: *linux
     needs: libmpv_arm64
     name: aarch64-unknown-linux-gnu
     runs-on: ubuntu-24.04-arm
@@ -686,10 +688,10 @@ jobs:
           if-no-files-found: error
 
   verify_linux_arm64:
-    needs: libmpv_arm64
+    needs: [route, libmpv_arm64]
     name: Linux ARM64 / ${{ matrix.suite }}
-    runs-on: ubuntu-24.04-arm
-    continue-on-error: true
+    runs-on: ${{ matrix.suite == 'core' && needs.route.outputs.arm64 || 'ubuntu-24.04-arm' }}
+    continue-on-error: ${{ inputs.target != 'linux-arm64-core' }}
     timeout-minutes: 45
     defaults:
       run:
@@ -697,7 +699,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [core, desktop]
+        suite: ${{ fromJSON(inputs.target == 'linux-arm64-core' && '["core"]' || '["core","desktop"]') }}
     env:
       CARGO_BUILD_JOBS: '4'
       CARGO_TERM_COLOR: always
@@ -710,11 +712,13 @@ jobs:
           rustc -vV | grep -Fx 'host: aarch64-unknown-linux-gnu'
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        if: runner.environment == 'github-hosted'
         with:
           key: ubuntu-24.04-arm-${{ matrix.suite }}
           cache-bin: 'false'
 
       - name: Install system dependencies
+        if: runner.environment == 'github-hosted'
         run: |
           packages=(libgbm-dev libssl-dev pkg-config)
           if [[ '${{ matrix.suite }}' == desktop ]]; then
