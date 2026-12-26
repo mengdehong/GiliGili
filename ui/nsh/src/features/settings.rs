@@ -918,8 +918,13 @@ impl Editor {
             };
             if selector && self.shell.family == UiFamily::LargeScreen {
                 trailing = trailing.element_ref(&anchor);
-                if self.overlay.get_untracked() == Some(Overlay::Picker(setting)) {
-                    effect(move || self.picker_refresh.set(()));
+                let picker = Some(Overlay::Picker(setting));
+                if self.overlay.get_untracked() == picker {
+                    after_answer(move || {
+                        if self.overlay.get_untracked() == picker {
+                            self.picker_refresh.set(());
+                        }
+                    });
                 }
             }
             if personal::has_swatch(setting) && !inline {
