@@ -311,7 +311,11 @@ build_mpv() {
 
 build_apk() {
     local variant=$1 arch=$2 abi triple output apk
-    local -a flags=() abis
+    local -a flags=() app_flags=() abis
+    if [[ ${GILIGILI_TABLET_PREVIEW:-0} == 1 ]]; then
+        [[ $variant == release && $arch == x86_64 ]] || fail 'Tablet preview requires an x86_64 release build'
+        app_flags+=(--features ui-nsh/emulator-preview)
+    fi
     case "$variant" in
         debug) ;;
         release) flags+=(--release); export CARGO_PROFILE_RELEASE_OPT_LEVEL=s;;
@@ -329,7 +333,7 @@ build_apk() {
             arm64-v8a) triple=aarch64-linux-android;;
             x86_64) triple=x86_64-linux-android;;
         esac
-        mobile_cargo build -p giligili-android --locked --target "$triple" "${flags[@]}"
+        mobile_cargo build -p giligili-android --locked --target "$triple" "${flags[@]}" "${app_flags[@]}"
         mkdir -p "$GILIGILI_NATIVE_LIBS/$abi"
         build_mpv "$abi" "$triple" "$variant" "${flags[@]}"
         llvm-strip --strip-unneeded -o "$GILIGILI_NATIVE_LIBS/$abi/libnsh.so" "$CARGO_TARGET_DIR/$triple/$variant/libgili_android.so"

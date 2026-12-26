@@ -39,7 +39,7 @@ rsync -rlpc --delete --exclude=/.mobile --exclude=/apps/android/.gradle --exclud
 if [[ ! -e .mobile ]]; then ln -s "$HOME/Projects/GiliGili/.mobile" .mobile; fi
 
 echo "[构建] 正在构建 Android x86_64 release…"
-scripts/mobile/dev build release x86_64
+GILIGILI_TABLET_PREVIEW=1 scripts/mobile/dev build release x86_64
 serial=emulator-5588
 apk=dist/GiliGili-release-x86_64.apk
 if [[ $(scripts/mobile/dev run adb -s "$serial" shell getprop ro.boot.qemu.avd_name) != GiliGiliTablet ]]; then

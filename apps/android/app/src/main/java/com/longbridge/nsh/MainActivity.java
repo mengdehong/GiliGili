@@ -16,6 +16,7 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.WindowInsetsController;
 import android.widget.EditText;
+import io.github.giligili.BuildConfig;
 import io.github.giligili.VideoSurface;
 import io.github.giligili.VideoCodecs;
 import io.github.giligili.ListeningService;
@@ -114,8 +115,9 @@ public final class MainActivity extends Activity {
     }
 
     private boolean accountPreviewEnabled() {
+        if (!"ranchu".equals(Build.HARDWARE)) return false;
+        if (BuildConfig.TABLET_PREVIEW) return true;
         return (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0
-                && "ranchu".equals(Build.HARDWARE)
                 && new File(getFilesDir(), "allow-account-preview").isFile();
     }
 

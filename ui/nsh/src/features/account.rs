@@ -123,7 +123,7 @@ enum LoginDisplay {
     Unavailable,
     Protected,
     PrivacyShield,
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "emulator-preview"))]
     EmulatorPreview,
 }
 
@@ -224,7 +224,7 @@ pub(super) fn scoped_page(
         let display = match host_call("giligili.secure", Value::Bool(true)).await {
             Ok(Value::Bool(true)) => LoginDisplay::Protected,
             Ok(Value::String(mode)) if mode == "privacy-shield" => LoginDisplay::PrivacyShield,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "emulator-preview"))]
             Ok(Value::String(mode)) if mode == "emulator-preview" => LoginDisplay::EmulatorPreview,
             _ => LoginDisplay::Unavailable,
         };
