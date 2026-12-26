@@ -7,7 +7,7 @@ use app_core::danmaku::{Danmaku, Index, Layer, Mode, Segment, UserHash, segment_
 
 use prost::Message;
 
-use super::{WireDanmaku, WireSegment, decode_index, decode_segment};
+use super::{WireDanmaku, WireSegment, decode_index, decode_segment, validate_segment};
 
 #[test]
 fn decodes_fields_and_preserves_wire_order_at_equal_positions() {
@@ -85,6 +85,7 @@ fn skips_invalid_comments() {
     ]
     .concat();
 
+    assert!(validate_segment(&bytes).is_ok());
     assert!(decode_segment(&bytes).unwrap().comments.is_empty());
 }
 
@@ -110,14 +111,18 @@ fn maps_standard_modes_and_preserves_unknown_modes() {
 #[test]
 fn distinguishes_empty_closed_and_malformed_responses() {
     for bytes in [&b""[..], b"\x10\x02"] {
+        assert!(validate_segment(bytes).is_ok());
         assert_eq!(
             decode_segment(bytes).unwrap(),
             Segment { closed: false, comments: Vec::new() },
         );
     }
+    assert!(validate_segment(b"\x10\x01").is_ok());
     assert!(decode_segment(b"\x10\x01").unwrap().closed);
-    assert!(decode_segment(b"\x0a\x03\x08\x01").is_err());
-    assert!(decode_segment(b"\x0a\x02\x3a\x01").is_err());
+    for bytes in [b"\x0a\x03\x08\x01", b"\x0a\x02\x3a\x01"] {
+        assert!(validate_segment(bytes).is_err());
+        assert!(decode_segment(bytes).is_err());
+    }
 }
 
 #[test]
