@@ -797,8 +797,6 @@ impl DetailView {
         let DanmakuSource::Online(online) = &mut self.danmaku.source else {
             return;
         };
-        let video = online.video.clone();
-        let cookie = online.account.as_ref().ok().and_then(Account::cookie);
         let prefetch = request == SegmentRequest::Prefetch;
         let page = online.pages.entry(index).or_default();
         match &mut page.fetch {
@@ -811,6 +809,8 @@ impl DetailView {
             Fetch::Ready | Fetch::Failed { .. } if request == SegmentRequest::Refresh => {}
             Fetch::Ready | Fetch::Failed { .. } => return,
         }
+        let video = online.video.clone();
+        let cookie = online.account.as_ref().ok().and_then(Account::cookie);
         let api = self.api.clone();
         let task = cx.spawn(async move |view, cx| {
             let result = cx
