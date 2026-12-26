@@ -12,8 +12,7 @@ use app_core::{
 };
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, Focusable, FontWeight, HighlightStyle, KeyContext,
-    ListSizingBehavior,
-    MouseButton, MouseDownEvent, ObjectFit, Pixels, Rems, Stateful, Window,
+    ListSizingBehavior, MouseButton, MouseDownEvent, ObjectFit, Pixels, Rems, Stateful, Window,
     assets::IconName,
     base::{
         Button as RowButton, ElementExt, GlobalState, TextSelection,
@@ -400,17 +399,26 @@ impl CommentsView {
                 };
                 tabs = tabs
                     .child(
-                        sort_chip("comments-sort-hot", "热门", !self.sent.active() && self.sort == Sort::Hot)
-                            .on_click(cx.listener(|view, _, _, cx| view.sort_page(Sort::Hot, cx))),
+                        sort_chip(
+                            "comments-sort-hot",
+                            "热门",
+                            !self.sent.active() && self.sort == Sort::Hot,
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| view.sort_page(Sort::Hot, cx))),
                     )
                     .child(
-                        sort_chip("comments-sort-new", "最新", !self.sent.active() && self.sort == Sort::New)
-                            .on_click(cx.listener(|view, _, _, cx| view.sort_page(Sort::New, cx))),
+                        sort_chip(
+                            "comments-sort-new",
+                            "最新",
+                            !self.sent.active() && self.sort == Sort::New,
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| view.sort_page(Sort::New, cx))),
                     )
                     .when(self.sent.available(), |tabs| {
                         tabs.child(
-                            sort_chip("comments-sort-mine", "我的", self.sent.active())
-                                .on_click(cx.listener(|view, _, window, cx| view.select_sent(window, cx))),
+                            sort_chip("comments-sort-mine", "我的", self.sent.active()).on_click(
+                                cx.listener(|view, _, window, cx| view.select_sent(window, cx)),
+                            ),
                         )
                     });
                 tabs.into_any_element()
@@ -419,9 +427,7 @@ impl CommentsView {
                     .last_empty_space(div())
                     .child(Tab::from("热门").disabled(busy))
                     .child(Tab::from("最新").disabled(busy))
-                    .when(self.sent.available(), |tabs| {
-                        tabs.child(Tab::from("我的").disabled(busy))
-                    })
+                    .when(self.sent.available(), |tabs| tabs.child(Tab::from("我的").disabled(busy)))
                     .selected_index(if self.sent.active() {
                         COMMENT_SORTS.len()
                     } else {
@@ -438,14 +444,11 @@ impl CommentsView {
             };
             flow()
                 .child(
-                    div()
-                        .relative()
-                        .child(sort_control)
-                        .children(
-                            self.shortcut_hints
-                                .cap(FixedAction::Comment(CommentCommand::Sort), cx)
-                                .map(|cap| cap.absolute().right(px(-4.)).top(px(-6.))),
-                        ),
+                    div().relative().child(sort_control).children(
+                        self.shortcut_hints
+                            .cap(FixedAction::Comment(CommentCommand::Sort), cx)
+                            .map(|cap| cap.absolute().right(px(-4.)).top(px(-6.))),
+                    ),
                 )
                 .when(!in_sidebar, |controls| {
                     controls.child(div().w(px(1.)).h(rem(14.)).bg(self.palette.panel_border()))
@@ -815,8 +818,16 @@ impl CommentsView {
     }
 
     fn thread_guide(&self, in_sidebar: bool, cx: &Context<Self>) -> impl IntoElement {
-        let avatar_size = if in_sidebar { SIDEBAR_AVATAR_SIZE } else { AVATAR_SIZE };
-        let gap = if in_sidebar { SIDEBAR_COMMENT_GAP } else { COMMENT_GAP };
+        let avatar_size = if in_sidebar {
+            SIDEBAR_AVATAR_SIZE
+        } else {
+            AVATAR_SIZE
+        };
+        let gap = if in_sidebar {
+            SIDEBAR_COMMENT_GAP
+        } else {
+            COMMENT_GAP
+        };
         let padding = if in_sidebar {
             SIDEBAR_COMMENT_PADDING
         } else {
@@ -1257,12 +1268,7 @@ impl CommentsView {
                 )
             })
             .when_some(row.author.level.filter(|_| self.prefs.show_level), |bar, level| {
-                bar.child(
-                    ui::caption(palette)
-                        .flex_none()
-                        .text_xs()
-                        .child(format!("LV{level}")),
-                )
+                bar.child(ui::caption(palette).flex_none().text_xs().child(format!("LV{level}")))
             })
             .when(self.prefs.show_vip && row.author.vip, |bar| {
                 bar.child(ui::caption(palette).flex_none().text_xs().child("大会员"))
@@ -1380,56 +1386,55 @@ impl CommentsView {
         }
         .disabled(self.work.is_some())
         .on_click(cx.listener(move |view, _, window, cx| view.reply_to(&reply, window, cx)));
-        let mut operations = flow()
-            .w_full()
-            .gap_x_1()
-            .child(vote(
-                Vote::Like,
-                if row.vote == Vote::Like {
-                    "取消点赞"
-                } else {
-                    "点赞"
-                },
-                "comment-like",
-                "thumbs-up",
-            ))
-            .child(vote(
-                Vote::Dislike,
-                if row.vote == Vote::Dislike {
-                    "取消点踩"
-                } else {
-                    "点踩"
-                },
-                "comment-dislike",
-                "thumbs-down",
-            ))
-            .child(reply_button)
-            .when(long || row.folded, |bar| {
-                let (icon, label) = expansion_action(expanded);
-                let button = if in_sidebar {
-                    self.row_button("expand-comment")
-                        .px_1p5()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(Icon::empty().path(format!("iconoir/{icon}.svg")).size(rem(12.)))
-                        .child(label)
-                } else {
-                    self.action_icon("expand-comment", icon, label, false).child(label)
-                };
-                bar.child(
-                    button
-                        .aria_expanded(expanded)
-                        .on_click(cx.listener(move |view, _, _, cx| {
+        let mut operations =
+            flow()
+                .w_full()
+                .gap_x_1()
+                .child(vote(
+                    Vote::Like,
+                    if row.vote == Vote::Like {
+                        "取消点赞"
+                    } else {
+                        "点赞"
+                    },
+                    "comment-like",
+                    "thumbs-up",
+                ))
+                .child(vote(
+                    Vote::Dislike,
+                    if row.vote == Vote::Dislike {
+                        "取消点踩"
+                    } else {
+                        "点踩"
+                    },
+                    "comment-dislike",
+                    "thumbs-down",
+                ))
+                .child(reply_button)
+                .when(long || row.folded, |bar| {
+                    let (icon, label) = expansion_action(expanded);
+                    let button = if in_sidebar {
+                        self.row_button("expand-comment")
+                            .px_1p5()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(Icon::empty().path(format!("iconoir/{icon}.svg")).size(rem(12.)))
+                            .child(label)
+                    } else {
+                        self.action_icon("expand-comment", icon, label, false).child(label)
+                    };
+                    bar.child(button.aria_expanded(expanded).on_click(cx.listener(
+                        move |view, _, _, cx| {
                             if !view.expanded.remove(&id) {
                                 view.expanded.insert(id);
                             }
                             cx.notify();
-                        })),
-                )
-            })
-            .when(self.prefs.show_author_liked && row.author_liked, |bar| {
-                bar.child(ui::badge(palette, "UP 主点赞", None, false))
-            });
+                        },
+                    )))
+                })
+                .when(self.prefs.show_author_liked && row.author_liked, |bar| {
+                    bar.child(ui::badge(palette, "UP 主点赞", None, false))
+                });
         if branch && let Panel::Thread(thread) = &self.panel {
             operations = operations.child(
                 self.row_button("expand-branch")
@@ -1697,7 +1702,10 @@ impl CommentsView {
             || composer.picker.is_some()
             || !composer.pictures.is_empty()
             || composer.picture_import.is_some();
-        if editor == Editor::Main && !expanded && self.composers.report.is_none() && composer.notice.is_none()
+        if editor == Editor::Main
+            && !expanded
+            && self.composers.report.is_none()
+            && composer.notice.is_none()
         {
             let hover = self.palette.hover_fill();
             let trigger = div()
@@ -2420,10 +2428,7 @@ mod tests {
     fn comment_meta_text_never_emits_a_leading_dot() {
         assert_eq!(comment_meta_text("2020-03-23 16:15", None), "2020-03-23 16:15");
         assert_eq!(comment_meta_text("2020-03-23 16:15", Some("  ")), "2020-03-23 16:15");
-        assert_eq!(
-            comment_meta_text("2020-03-23 16:15", Some("广东")),
-            "2020-03-23 16:15 · 广东"
-        );
+        assert_eq!(comment_meta_text("2020-03-23 16:15", Some("广东")), "2020-03-23 16:15 · 广东");
     }
 
     #[test]

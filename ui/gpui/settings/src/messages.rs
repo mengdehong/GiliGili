@@ -31,8 +31,8 @@ use crate::{
     ui::{
         Palette,
         settings::{
-            input_surface, CONTROL_HEIGHT, CONTROL_RADIUS, SECTION_GAP, RowLayout, SettingRow,
-            hint, row_inset, section, settings_switch,
+            input_surface, CONTROL_HEIGHT, CONTROL_RADIUS, SECTION_GAP, RowLayout, SettingRow, hint,
+            row_inset, section, settings_switch,
         },
     },
 };

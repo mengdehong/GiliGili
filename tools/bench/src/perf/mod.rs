@@ -129,10 +129,7 @@ struct PerfStore {
 
 impl PerfStore {
     fn new(root: impl Into<PathBuf>, legacy_macos_fallback: bool) -> Self {
-        Self {
-            root: root.into(),
-            legacy_macos_fallback,
-        }
+        Self { root: root.into(), legacy_macos_fallback }
     }
 
     fn default_root() -> Self {
@@ -210,23 +207,16 @@ fn read_report(path: &Path) -> Result<Report> {
 fn validate_report(report: &Report) -> Result<()> {
     ensure!(!report.is_empty(), "采样报告为空");
     for (scene, record) in report {
-        ensure!(
-            SCENE_ORDER.contains(&scene.as_str()),
-            "不支持的场景：{scene}"
-        );
+        ensure!(SCENE_ORDER.contains(&scene.as_str()), "不支持的场景：{scene}");
         ensure!(!record.rounds.is_empty(), "场景 {scene} 缺少采样轮次");
         let keys: Vec<&String> = record.rounds[0].values.keys().collect();
         ensure!(!keys.is_empty(), "场景 {scene} 缺少指标值");
         for round in &record.rounds {
             ensure!(
-                round.values.len() == keys.len()
-                    && keys.iter().all(|k| round.values.contains_key(*k)),
+                round.values.len() == keys.len() && keys.iter().all(|k| round.values.contains_key(*k)),
                 "场景 {scene} 各轮指标字段不一致"
             );
-            ensure!(
-                round.values.values().all(|v| v.is_finite()),
-                "场景 {scene} 包含非有限数值"
-            );
+            ensure!(round.values.values().all(|v| v.is_finite()), "场景 {scene} 包含非有限数值");
         }
     }
     Ok(())
@@ -479,11 +469,9 @@ pub fn run(options: Options) -> Result<()> {
                 };
                 run_baseline(&store, &profile)
             }
-            Action::Import {
-                path,
-                profile,
-                update_baseline,
-            } => run_import(&store, &path, &profile, update_baseline),
+            Action::Import { path, profile, update_baseline } => {
+                run_import(&store, &path, &profile, update_baseline)
+            }
             Action::Compare { profile, candidate } => {
                 run_compare(&store, &profile, candidate.as_deref())
             }
@@ -658,8 +646,7 @@ fn sample_usage(
             .filter_map(|s| s.tree_footprint_bytes.map(metrics::megabytes)),
     )
     .context("缺少完整的进程树内存样本")?;
-    let cpu = metrics::median(samples.iter().filter_map(|s| s.cpu_percent))
-        .context("缺少 CPU 样本")?;
+    let cpu = metrics::median(samples.iter().filter_map(|s| s.cpu_percent)).context("缺少 CPU 样本")?;
     Ok((cpu, memory, samples))
 }
 
@@ -751,11 +738,7 @@ fn run_local(store: &PerfStore, options: Options) -> Result<()> {
         } else {
             native
         };
-        let window_label = if use_weston {
-            "wayland-headless"
-        } else {
-            "native"
-        };
+        let window_label = if use_weston { "wayland-headless" } else { "native" };
         let display = weston.as_ref().map(WestonSession::display);
         let env = snapshot_with_runtime(display_server, Some(window_label), display);
         (weston, env, window_label)
@@ -792,9 +775,7 @@ fn run_local(store: &PerfStore, options: Options) -> Result<()> {
     let dist = need_dist
         .then(|| build(&["--profile", "dist", "--bin", "giligili"], "giligili"))
         .transpose()?;
-    let need_worker = scenes
-        .iter()
-        .any(|s| !matches!(s, Scene::Package | Scene::Startup));
+    let need_worker = scenes.iter().any(|s| !matches!(s, Scene::Package | Scene::Startup));
     let worker = need_worker.then(build_worker).transpose()?;
     let started = Instant::now();
     let mut sources = BTreeMap::new();
@@ -860,7 +841,8 @@ fn run_local(store: &PerfStore, options: Options) -> Result<()> {
                 eprintln!("{name} · {n}/{count}");
                 let home = tempfile::tempdir()?;
                 #[cfg(target_os = "macos")]
-                let result = measure_macos(binary, home.path(), scene, url, size, &mut record.conditions);
+                let result =
+                    measure_macos(binary, home.path(), scene, url, size, &mut record.conditions);
                 #[cfg(target_os = "linux")]
                 let result = measure_linux(
                     binary,
@@ -872,7 +854,8 @@ fn run_local(store: &PerfStore, options: Options) -> Result<()> {
                     &mut record.conditions,
                 );
                 #[cfg(windows)]
-                let result = measure_windows(binary, home.path(), scene, url, size, &mut record.conditions);
+                let result =
+                    measure_windows(binary, home.path(), scene, url, size, &mut record.conditions);
                 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
                 let result: Result<Round> = {
                     let _ = (binary, home, url, size);
@@ -973,21 +956,10 @@ fn measure_macos_session(
         20,
     )?;
     check_focus()?;
-    finish_measure(
-        session,
-        root,
-        scene,
-        url,
-        size,
-        &events,
-        &log,
-        &trace,
-        conditions,
-        || {
-            ensure!(Macos.has_perf_window(&[root])?, "采样期间主窗口不可见");
-            check_focus()
-        },
-    )
+    finish_measure(session, root, scene, url, size, &events, &log, &trace, conditions, || {
+        ensure!(Macos.has_perf_window(&[root])?, "采样期间主窗口不可见");
+        check_focus()
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -1082,23 +1054,12 @@ fn measure_linux_session(
         start,
         WINDOW_TIMEOUT_SECS,
     )?;
-    finish_measure(
-        session,
-        root,
-        scene,
-        url,
-        size,
-        &events,
-        &log,
-        &trace,
-        conditions,
-        || {
-            if let Some(compositor) = weston.as_deref_mut() {
-                compositor.ensure_alive()?;
-            }
-            Ok(())
-        },
-    )
+    finish_measure(session, root, scene, url, size, &events, &log, &trace, conditions, || {
+        if let Some(compositor) = weston.as_deref_mut() {
+            compositor.ensure_alive()?;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(windows)]
@@ -1222,21 +1183,10 @@ fn measure_windows_session(
         start,
         WINDOW_TIMEOUT_SECS,
     )?;
-    finish_measure(
-        session,
-        root,
-        scene,
-        url,
-        size,
-        &events,
-        &log,
-        &trace,
-        conditions,
-        || {
-            ensure!(Windows.has_main_window(&[root])?, "采样期间主窗口不可见");
-            Ok(())
-        },
-    )
+    finish_measure(session, root, scene, url, size, &events, &log, &trace, conditions, || {
+        ensure!(Windows.has_main_window(&[root])?, "采样期间主窗口不可见");
+        Ok(())
+    })
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -1351,10 +1301,7 @@ fn finish_measure(
             stream.starts_with(&format!("{size} h264 ")),
             "播放分辨率或编码不匹配，{stream}"
         );
-        ensure!(
-            conditions.get("stream").is_none_or(|v| v == stream),
-            "播放解码条件发生变化"
-        );
+        ensure!(conditions.get("stream").is_none_or(|v| v == stream), "播放解码条件发生变化");
         conditions["stream"] = json!(stream);
     }
     if scene == Scene::Opening {

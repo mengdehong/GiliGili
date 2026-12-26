@@ -392,12 +392,14 @@ impl DetailView {
     pub(super) fn video_feedback_for(&self, palette: ui::Palette) -> Option<Div> {
         let notices = [self.season_feedback(), self.tools.error.as_deref()];
         notices.iter().any(Option::is_some).then(|| {
-            div().flex().flex_col().gap_1().children(
-                notices
-                    .into_iter()
-                    .flatten()
-                    .map(|notice| self.video_caption_for(notice, palette).text_color(rgb(palette.danger.ink))),
-            )
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(notices.into_iter().flatten().map(|notice| {
+                    self.video_caption_for(notice, palette)
+                        .text_color(rgb(palette.danger.ink))
+                }))
         })
     }
 
@@ -527,36 +529,32 @@ impl DetailView {
             let following = self.owner_following();
             let busy = self.owner_follow_pending();
             let accent = rgb(palette.accent);
-            let button = ui::chip(
-                "follow-owner",
-                if following { "已关注" } else { "关注" },
-                !following,
-                palette,
-            )
-            .flex_none()
-            .h(px(24.))
-            .px_2()
-            .rounded(px(5.))
-            .text_xs()
-            .border_1()
-            .when(!following, |button| {
-                button
-                    .bg(accent.opacity(0.14))
-                    .border_color(accent.opacity(0.32))
-                    .text_color(rgb(palette.selection_ink()))
-            })
-            .when(following, |button| {
-                button
-                    .bg(palette.subtle_fill())
-                    .border_color(palette.panel_border().opacity(0.45))
-                    .text_color(rgb(palette.muted))
-            })
-            .disabled(busy)
-            .toggled(following)
-            .on_click(cx.listener(|view, event, window, cx| {
-                ui_kit::ui::player::input::focus_after_pointer(event, &view.focus, window, cx);
-                view.toggle_owner_follow(window, cx);
-            }));
+            let button =
+                ui::chip("follow-owner", if following { "已关注" } else { "关注" }, !following, palette)
+                    .flex_none()
+                    .h(px(24.))
+                    .px_2()
+                    .rounded(px(5.))
+                    .text_xs()
+                    .border_1()
+                    .when(!following, |button| {
+                        button
+                            .bg(accent.opacity(0.14))
+                            .border_color(accent.opacity(0.32))
+                            .text_color(rgb(palette.selection_ink()))
+                    })
+                    .when(following, |button| {
+                        button
+                            .bg(palette.subtle_fill())
+                            .border_color(palette.panel_border().opacity(0.45))
+                            .text_color(rgb(palette.muted))
+                    })
+                    .disabled(busy)
+                    .toggled(following)
+                    .on_click(cx.listener(|view, event, window, cx| {
+                        ui_kit::ui::player::input::focus_after_pointer(event, &view.focus, window, cx);
+                        view.toggle_owner_follow(window, cx);
+                    }));
             self.shortcut_hints.beside(Shortcut::ToggleOwnerFollow, button, cx)
         })
     }
@@ -697,9 +695,7 @@ impl DetailView {
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(SearchText(name.clone()))))
         });
         if !self.is_anime() || tags.is_empty() {
-            return button_row()
-                .when(compact, |row| row.gap_1p5())
-                .children(pills);
+            return button_row().when(compact, |row| row.gap_1p5()).children(pills);
         }
 
         let view = cx.weak_entity();
@@ -927,10 +923,7 @@ impl DetailView {
         match mid {
             Some(mid) => chip
                 .cursor_pointer()
-                .hover(move |chip| {
-                    chip.bg(accent.opacity(0.1))
-                        .border_color(accent.opacity(0.25))
-                })
+                .hover(move |chip| chip.bg(accent.opacity(0.1)).border_color(accent.opacity(0.25)))
                 .on_click(move |_, window, cx| {
                     window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(mid))), cx);
                 }),

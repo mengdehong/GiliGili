@@ -467,7 +467,9 @@ impl DetailView {
             ))
             .child(self.local_disclosure(LocalPanel::Details, info, palette, cx));
         let badge = if audio { "离线音频" } else { "离线缓存" };
-        let identity = flow().child(self.local_badge(badge, palette)).children(self.cached_author());
+        let identity = flow()
+            .child(self.local_badge(badge, palette))
+            .children(self.cached_author());
         let bar = if stacked {
             div().flex().flex_col().gap_2().child(identity).child(actions)
         } else {
@@ -490,7 +492,9 @@ impl DetailView {
                                     (!entry.episode.title.trim().is_empty()
                                         && entry.episode.title != entry.episode.video_title
                                         && !entry.episode.video_title.trim().is_empty())
-                                    .then(|| self.local_field("分集", entry.episode.title.clone(), palette)),
+                                    .then(|| {
+                                        self.local_field("分集", entry.episode.title.clone(), palette)
+                                    }),
                                 )
                                 .children(
                                     specifications
@@ -707,15 +711,15 @@ impl DetailView {
         };
         let actions = flow()
             .gap_1()
-            .child(ui::chip("file-reveal", reveal_label, false, palette).on_click(
-                move |_, _, cx| {
+            .child(
+                ui::chip("file-reveal", reveal_label, false, palette).on_click(move |_, _, cx| {
                     if cfg!(target_os = "macos") {
                         cx.reveal_path(&reveal);
                     } else if let Some(parent) = reveal.parent() {
                         cx.open_with_system(parent);
                     }
-                },
-            ))
+                }),
+            )
             .child(self.local_disclosure(LocalPanel::Details, info, palette, cx));
         let identity = flow()
             .min_w_0()
@@ -726,35 +730,29 @@ impl DetailView {
         } else {
             information_bar(identity, actions)
         };
-        Some(
-            footer_section()
-                .gap_2()
-                .child(bar)
-                .when(info.panel == Some(LocalPanel::Details), |content| {
-                    content.child(
-                        self.local_panel(name.into_owned(), palette)
-                            .child(self.copy_field(
-                                "local-file-path",
-                                "完整路径",
-                                "复制路径",
-                                path.display().to_string(),
-                                palette,
-                            ))
-                            .children(size.map(|text| self.local_field("文件大小", text, palette)))
-                            .children(
-                                media
-                                    .video()
-                                    .or_else(|| info.video.clone())
-                                    .map(|text| self.local_field("视频轨道", text, palette)),
-                            )
-                            .children(
-                                media
-                                    .audio()
-                                    .map(|text| self.local_field("音频轨道", text, palette)),
-                            ),
-                    )
-                }),
-        )
+        Some(footer_section().gap_2().child(bar).when(
+            info.panel == Some(LocalPanel::Details),
+            |content| {
+                content.child(
+                    self.local_panel(name.into_owned(), palette)
+                        .child(self.copy_field(
+                            "local-file-path",
+                            "完整路径",
+                            "复制路径",
+                            path.display().to_string(),
+                            palette,
+                        ))
+                        .children(size.map(|text| self.local_field("文件大小", text, palette)))
+                        .children(
+                            media
+                                .video()
+                                .or_else(|| info.video.clone())
+                                .map(|text| self.local_field("视频轨道", text, palette)),
+                        )
+                        .children(media.audio().map(|text| self.local_field("音频轨道", text, palette))),
+                )
+            },
+        ))
     }
 
     pub(super) fn dismiss_local_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -825,13 +823,7 @@ impl DetailView {
             .line_height(ui::rem(22.))
             .border_t_1()
             .border_color(palette.panel_border())
-            .child(
-                div()
-                    .w(px(76.))
-                    .flex_none()
-                    .text_color(rgb(palette.muted))
-                    .child(label),
-            )
+            .child(div().w(px(76.)).flex_none().text_color(rgb(palette.muted)).child(label))
             .child(
                 div()
                     .flex_1()

@@ -451,10 +451,9 @@ impl DetailView {
         let panel = self.video_panel_at(site).filter(|panel| predicate(panel))?;
         let palette = site.palette(self.palette);
         let (title, body) = match panel {
-            Panel::Details => (
-                None,
-                self.video_details(video, site == ActionSite::Sidebar, palette, cx),
-            ),
+            Panel::Details => {
+                (None, self.video_details(video, site == ActionSite::Sidebar, palette, cx))
+            }
             Panel::Report => (Some("举报视频"), self.video_report(video, cx)),
             Panel::Coins(_) | Panel::Folders(_) | Panel::Share(_) => return None,
             Panel::Notes(notes) => (Some("视频笔记"), self.video_notes(notes, palette, cx)),
@@ -528,9 +527,7 @@ impl DetailView {
         };
         let owner = cx.weak_entity();
         self.tool_button_for("video-more", "ellipsis", "更多操作", false, palette)
-            .when(site == ActionSite::Sidebar, |button| {
-                button.size(px(24.)).rounded(px(5.))
-            })
+            .when(site == ActionSite::Sidebar, |button| button.size(px(24.)).rounded(px(5.)))
             .track_focus(focus)
             .dropdown_menu_with_anchor(anchor, move |mut menu, _, cx| {
                 let Some(entity) = owner.upgrade() else {
@@ -867,20 +864,16 @@ impl DetailView {
                 return None;
             }
             let fill = cx.theme().skeleton;
-            let owner = self
-                .card
-                .as_ref()
-                .filter(|card| !card.owner.is_empty())
-                .map_or_else(
-                    || div().w_24().h_3().rounded_sm().bg(fill),
-                    |card| {
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(card.owner.clone())
-                    },
-                );
+            let owner = self.card.as_ref().filter(|card| !card.owner.is_empty()).map_or_else(
+                || div().w_24().h_3().rounded_sm().bg(fill),
+                |card| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(card.owner.clone())
+                },
+            );
             return Some(
                 div()
                     .flex()
@@ -932,20 +925,26 @@ impl DetailView {
             .hover(move |style| style.bg(hover).text_color(ink))
             .active(move |style| style.bg(pressed).text_color(ink))
             .focus_visible(move |style| style.bg(pressed).text_color(ink))
-            .accessibility_label(if details_open { "收起详情" } else { "展开详情" })
+            .accessibility_label(if details_open {
+                "收起详情"
+            } else {
+                "展开详情"
+            })
             .aria_expanded(details_open)
             .child(if details_open { "收起" } else { "展开" })
-            .child(self.shortcut_hints.icon(
-                ui_core::shortcuts::Shortcut::VideoDetails,
-                Icon::new(if details_open {
-                    IconName::ChevronUp
-                } else {
-                    IconName::ChevronDown
-                })
-                .size(px(12.)),
-                12.,
-                cx,
-            ))
+            .child(
+                self.shortcut_hints.icon(
+                    ui_core::shortcuts::Shortcut::VideoDetails,
+                    Icon::new(if details_open {
+                        IconName::ChevronUp
+                    } else {
+                        IconName::ChevronDown
+                    })
+                    .size(px(12.)),
+                    12.,
+                    cx,
+                ),
+            )
             .track_focus(&self.action_buttons(site, cx).details)
             .on_click(cx.listener(move |view, _, window, cx| {
                 view.toggle_video_details(PanelOrigin::new(site), window, cx);
@@ -963,38 +962,35 @@ impl DetailView {
             } else {
                 "缓存视频"
             };
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    Button::new("sidebar-cache-video")
-                        .small()
-                        .ghost()
-                        .w_full()
-                        .h(px(48.))
-                        .px_1()
-                        .rounded(px(6.))
-                        .tooltip(tooltip)
-                        .accessibility_label(tooltip)
-                        .when(selected, |button| {
-                            button
-                                .bg(palette.selection_fill())
-                                .text_color(rgb(palette.selection_ink()))
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .gap_0p5()
-                                .child(video_icon("download", 18.))
-                                .child(div().text_xs().text_color(rgb(palette.muted)).child("缓存")),
-                        )
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.toggle_download_panel(window, cx);
-                        })),
-                )
+            div().flex_1().min_w_0().child(
+                Button::new("sidebar-cache-video")
+                    .small()
+                    .ghost()
+                    .w_full()
+                    .h(px(48.))
+                    .px_1()
+                    .rounded(px(6.))
+                    .tooltip(tooltip)
+                    .accessibility_label(tooltip)
+                    .when(selected, |button| {
+                        button
+                            .bg(palette.selection_fill())
+                            .text_color(rgb(palette.selection_ink()))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap_0p5()
+                            .child(video_icon("download", 18.))
+                            .child(div().text_xs().text_color(rgb(palette.muted)).child("缓存")),
+                    )
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.toggle_download_panel(window, cx);
+                    })),
+            )
         });
         let share_tile = self.video_share_trigger(site, true, video, cx);
         let action_row = div()
@@ -1465,21 +1461,17 @@ impl DetailView {
             .child(div().flex().gap_2().children(options))
             .when(!liked, |panel| {
                 panel.child(
-                    div()
-                        .border_t_1()
-                        .border_color(palette.panel_border())
-                        .pt_2()
-                        .child(
-                            Checkbox::new("coin-also-like")
-                                .label("同时点赞视频")
-                                .checked(picker.also_like)
-                                .on_change(cx.listener(|view, checked: &bool, _, cx| {
-                                    if let Some(Panel::Coins(picker)) = view.tools.panel_mut() {
-                                        picker.also_like = *checked;
-                                        cx.notify();
-                                    }
-                                })),
-                        ),
+                    div().border_t_1().border_color(palette.panel_border()).pt_2().child(
+                        Checkbox::new("coin-also-like")
+                            .label("同时点赞视频")
+                            .checked(picker.also_like)
+                            .on_change(cx.listener(|view, checked: &bool, _, cx| {
+                                if let Some(Panel::Coins(picker)) = view.tools.panel_mut() {
+                                    picker.also_like = *checked;
+                                    cx.notify();
+                                }
+                            })),
+                    ),
                 )
             })
             .on_key_down(cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
@@ -1691,12 +1683,10 @@ impl DetailView {
                     .when(searchable, |list| list.border_t_1().border_color(palette.panel_border()))
                     .child(rows),
             ))
-            .children(
-                picker
-                    .error
-                    .as_ref()
-                    .map(|error| self.video_caption_for(error, palette).text_color(rgb(palette.danger.ink))),
-            )
+            .children(picker.error.as_ref().map(|error| {
+                self.video_caption_for(error, palette)
+                    .text_color(rgb(palette.danger.ink))
+            }))
             .child(
                 div()
                     .flex()
@@ -2355,8 +2345,7 @@ impl DetailView {
                     .hover(move |row| row.bg(hover))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(note.title.clone()))
                     .children(
-                        (!note.byline.is_empty())
-                            .then(|| self.video_caption_for(&note.byline, palette)),
+                        (!note.byline.is_empty()).then(|| self.video_caption_for(&note.byline, palette)),
                     )
                     .on_click(move |_, window, cx| {
                         let url = source.url();

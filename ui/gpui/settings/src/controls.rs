@@ -19,8 +19,8 @@ use crate::{
     ui::{
         self, Palette,
         settings::{
-            CONTROL_HEIGHT, CONTROL_RADIUS, SettingRow, RowLayout, action_flow, hint,
-            inset_input, settings_switch,
+            CONTROL_HEIGHT, CONTROL_RADIUS, SettingRow, RowLayout, action_flow, hint, inset_input,
+            settings_switch,
         },
     },
 };

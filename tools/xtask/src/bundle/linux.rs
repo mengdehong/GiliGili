@@ -21,8 +21,7 @@ fn download(dir: &Path, name: &str, url: &str, checksum: &str) -> Result<PathBuf
 
 const XKBCOMMON_URL: &str =
     "https://codeload.github.com/xkbcommon/libxkbcommon/tar.gz/refs/tags/xkbcommon-1.13.3";
-const XKBCOMMON_SHA256: &str =
-    "b50339154ec5351fe985cfa874cd3367e1e656b2688a1f23f3ed856fbb94d6f2";
+const XKBCOMMON_SHA256: &str = "b50339154ec5351fe985cfa874cd3367e1e656b2688a1f23f3ed856fbb94d6f2";
 
 fn cache_root() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("XDG_CACHE_HOME")
@@ -54,12 +53,7 @@ fn build_xkbcommon(app: &Path) -> Result<PathBuf> {
     lock.lock()?;
     if !xkbcommon_cached(&cached) {
         let staging = tempfile::tempdir_in(&parent)?;
-        let archive = download(
-            staging.path(),
-            "libxkbcommon.tar.gz",
-            XKBCOMMON_URL,
-            XKBCOMMON_SHA256,
-        )?;
+        let archive = download(staging.path(), "libxkbcommon.tar.gz", XKBCOMMON_URL, XKBCOMMON_SHA256)?;
         let source = staging.path().join("libxkbcommon");
         let build = staging.path().join("xkb-build");
         fs::create_dir(&source)?;

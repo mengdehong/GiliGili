@@ -4,15 +4,15 @@ pub mod parse;
 #[cfg(windows)]
 mod native {
     use super::parse::{
-        descendants, detect_virtualized, filetime_to_cpu_ns, filetime_to_unix_micros,
-        format_os_build, format_os_version, normalize_windows_path, select_memory_bytes,
+        descendants, detect_virtualized, filetime_to_cpu_ns, filetime_to_unix_micros, format_os_build,
+        format_os_version, normalize_windows_path, select_memory_bytes,
     };
     use crate::{
         adapters::{AppTarget, TargetKind, TargetName},
         metrics::{FootprintReading, ProcessIdentity, ProcessSample},
         platform::{
-            AppController, Environment, EnvironmentProbe, ProcessTree, ProcessTreeSampler,
-            Shutdown, WindowObserver,
+            AppController, Environment, EnvironmentProbe, ProcessTree, ProcessTreeSampler, Shutdown,
+            WindowObserver,
         },
     };
     use anyhow::{Context, Result, bail, ensure};
@@ -172,10 +172,7 @@ mod native {
         let pid_u32 = u32::try_from(pid).ok()?;
         let handle = open_process(pid_u32, PROCESS_QUERY_LIMITED_INFORMATION)?;
         let (started_at_unix_micros, _, _) = process_times(handle.0)?;
-        Some(ProcessIdentity {
-            pid,
-            started_at_unix_micros,
-        })
+        Some(ProcessIdentity { pid, started_at_unix_micros })
     }
 
     fn executable_path(pid: u32) -> Option<String> {
@@ -355,10 +352,7 @@ mod native {
             }
             1
         }
-        let mut ctx = Context {
-            members,
-            found: Vec::new(),
-        };
+        let mut ctx = Context { members, found: Vec::new() };
         unsafe {
             EnumWindows(Some(callback), (&mut ctx as *mut Context<'_>) as LPARAM);
         }
@@ -390,11 +384,7 @@ mod native {
             let executable = path
                 .canonicalize()
                 .with_context(|| format!("resolve {}", path.display()))?;
-            ensure!(
-                executable.is_file(),
-                "not an executable file: {}",
-                executable.display()
-            );
+            ensure!(executable.is_file(), "not an executable file: {}", executable.display());
             Ok(AppTarget {
                 name,
                 path: executable.clone(),
@@ -413,10 +403,7 @@ mod native {
 
         fn launch(&self, session: &mut Self::Session) -> Result<Instant> {
             let mut command = Command::new(&session.target.executable);
-            command
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
+            command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
             let t0 = Instant::now();
             let child = command
                 .spawn()
@@ -501,35 +488,26 @@ mod native {
     impl EnvironmentProbe for Windows {
         fn snapshot(&self) -> Environment {
             let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-            let cv = hklm
-                .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
-                .ok();
+            let cv = hklm.open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion").ok();
             let product_name: Option<String> = cv.as_ref().and_then(|k| k.get_value("ProductName").ok());
-            let display_version: Option<String> = cv
-                .as_ref()
-                .and_then(|k| k.get_value("DisplayVersion").ok());
-            let build_number: Option<String> = cv
-                .as_ref()
-                .and_then(|k| k.get_value("CurrentBuildNumber").ok());
+            let display_version: Option<String> =
+                cv.as_ref().and_then(|k| k.get_value("DisplayVersion").ok());
+            let build_number: Option<String> =
+                cv.as_ref().and_then(|k| k.get_value("CurrentBuildNumber").ok());
             let ubr: Option<u32> = cv.as_ref().and_then(|k| k.get_value("UBR").ok());
-            let cpu_key = hklm
-                .open_subkey(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0")
-                .ok();
+            let cpu_key = hklm.open_subkey(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0").ok();
             let chip: Option<String> = cpu_key
                 .as_ref()
                 .and_then(|k| k.get_value::<String, _>("ProcessorNameString").ok())
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
             let bios_key = hklm.open_subkey(r"HARDWARE\DESCRIPTION\System\BIOS").ok();
-            let manufacturer: Option<String> = bios_key
-                .as_ref()
-                .and_then(|k| k.get_value("SystemManufacturer").ok());
-            let product: Option<String> = bios_key
-                .as_ref()
-                .and_then(|k| k.get_value("SystemProductName").ok());
-            let bios_vendor: Option<String> = bios_key
-                .as_ref()
-                .and_then(|k| k.get_value("BIOSVendor").ok());
+            let manufacturer: Option<String> =
+                bios_key.as_ref().and_then(|k| k.get_value("SystemManufacturer").ok());
+            let product: Option<String> =
+                bios_key.as_ref().and_then(|k| k.get_value("SystemProductName").ok());
+            let bios_vendor: Option<String> =
+                bios_key.as_ref().and_then(|k| k.get_value("BIOSVendor").ok());
             let mut sys_info = SYSTEM_INFO::default();
             unsafe {
                 GetSystemInfo(&mut sys_info);
@@ -540,11 +518,8 @@ mod native {
             };
             let memory_bytes = (unsafe { GlobalMemoryStatusEx(&mut mem_status) } != 0)
                 .then_some(mem_status.ullTotalPhys);
-            let virtualized = detect_virtualized(
-                manufacturer.as_deref(),
-                product.as_deref(),
-                bios_vendor.as_deref(),
-            );
+            let virtualized =
+                detect_virtualized(manufacturer.as_deref(), product.as_deref(), bios_vendor.as_deref());
             Environment {
                 os: "Windows".into(),
                 os_version: format_os_version(
@@ -575,6 +550,4 @@ mod native {
 }
 
 #[cfg(windows)]
-pub use native::{
-    Session, Windows, check_interrupted, install_interrupt_handler, wait_until,
-};
+pub use native::{Session, Windows, check_interrupted, install_interrupt_handler, wait_until};

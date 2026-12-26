@@ -60,9 +60,9 @@ impl Session {
         let scoped = self.launched_root.is_some();
         let group = self.group.filter(|&group| {
             !scoped
-                || entries.iter().all(|proc| {
-                    proc.identity.pid != group || Some(proc.identity) == self.launched_root
-                })
+                || entries
+                    .iter()
+                    .all(|proc| proc.identity.pid != group || Some(proc.identity) == self.launched_root)
         });
         for proc in entries {
             let id = proc.identity;
@@ -133,10 +133,7 @@ fn process_info(pid: i32) -> Option<Process> {
     let btime = (*BOOT_TIME_SECS)?;
     let started_at_unix_micros = starttime_to_unix_micros(btime, stat.starttime, *CLK_TCK)?;
     Some(Process {
-        identity: ProcessIdentity {
-            pid,
-            started_at_unix_micros,
-        },
+        identity: ProcessIdentity { pid, started_at_unix_micros },
         parent: stat.ppid,
         group: stat.pgrp,
         owner,
@@ -153,11 +150,7 @@ fn process_table() -> Result<Vec<Process>> {
         let Ok(entry) = entry else {
             continue;
         };
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<i32>().ok())
-        else {
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<i32>().ok()) else {
             continue;
         };
         if let Some(proc) = process_info(pid) {
@@ -189,10 +182,7 @@ fn read_usage(process: ProcessIdentity) -> ProcessSample {
         result.system_cpu_ns = ticks_to_ns(stat.stime, clk);
         result.thread_count = Some(stat.num_threads);
     }
-    let status = status_text
-        .as_deref()
-        .map(parse_proc_status)
-        .unwrap_or_default();
+    let status = status_text.as_deref().map(parse_proc_status).unwrap_or_default();
     if let Some(threads) = status.thread_count {
         result.thread_count = Some(threads);
     }
@@ -223,10 +213,7 @@ mod tests {
         assert!(env.os_build.is_some());
         assert!(env.memory_bytes.is_some_and(|b| b > 0));
         assert!(env.cpu_logical_cores.is_some_and(|c| c >= 1));
-        assert!(matches!(
-            env.memory_metric.as_deref(),
-            Some("pss_mb") | Some("rss_mb")
-        ));
+        assert!(matches!(env.memory_metric.as_deref(), Some("pss_mb") | Some("rss_mb")));
         Ok(())
     }
 }

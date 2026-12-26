@@ -25,8 +25,8 @@ use crate::ui::{
     self, Palette,
     page::icon_button,
     settings::{
-        CONTROL_RADIUS, LABEL_SIZE, SECTION_PADDING, SettingRow, action_flow, hint,
-        inset_input, input_surface, segmented_control, row_inset,
+        CONTROL_RADIUS, LABEL_SIZE, SECTION_PADDING, SettingRow, action_flow, hint, inset_input,
+        input_surface, segmented_control, row_inset,
     },
 };
 

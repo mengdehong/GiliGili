@@ -192,10 +192,7 @@ pub fn parse_lspci_gpus(content: &str) -> Vec<Gpu> {
                 .or_else(|| line.split_once("3D controller:"))
                 .or_else(|| line.split_once("Display controller:"))?;
             let model = after_kind.trim();
-            (!model.is_empty()).then(|| Gpu {
-                model: model.to_owned(),
-                cores: None,
-            })
+            (!model.is_empty()).then(|| Gpu { model: model.to_owned(), cores: None })
         })
         .collect()
 }
@@ -271,7 +268,8 @@ mod tests {
 
     #[test]
     fn parses_proc_stat_with_parentheses_and_spaces_in_comm() {
-        let line = "42 (Web Content (1)) S 10 42 42 0 -1 4194304 1 0 2 0 150 45 0 0 20 0 8 0 123456 9000 500";
+        let line =
+            "42 (Web Content (1)) S 10 42 42 0 -1 4194304 1 0 2 0 150 45 0 0 20 0 8 0 123456 9000 500";
         let stat = parse_proc_stat(line);
         assert_eq!(
             stat,
@@ -291,11 +289,11 @@ mod tests {
     fn converts_ticks_and_starttime_without_overflow() {
         assert_eq!(ticks_to_ns(150, 100), Some(1_500_000_000));
         assert_eq!(ticks_to_ns(1, 0), None);
+        assert_eq!(starttime_to_unix_micros(1_700_000_000, 250, 100), Some(1_700_000_002_500_000));
         assert_eq!(
-            starttime_to_unix_micros(1_700_000_000, 250, 100),
-            Some(1_700_000_002_500_000)
+            parse_btime("cpu 1 2 3\nbtime 1798022514\nprocesses 10\n"),
+            Some(1_798_022_514)
         );
-        assert_eq!(parse_btime("cpu 1 2 3\nbtime 1798022514\nprocesses 10\n"), Some(1_798_022_514));
     }
 
     #[test]
@@ -305,7 +303,10 @@ mod tests {
         assert_eq!(status.uid, Some(1000));
         assert_eq!(status.thread_count, Some(12));
         assert_eq!(status.rss_bytes, Some(2752 * 1024));
-        assert_eq!(select_linux_memory(Some(smaps), &status), (Some(421 * 1024), Some(2752 * 1024)));
+        assert_eq!(
+            select_linux_memory(Some(smaps), &status),
+            (Some(421 * 1024), Some(2752 * 1024))
+        );
         assert_eq!(select_linux_memory(None, &status), (Some(2752 * 1024), Some(2752 * 1024)));
     }
 
@@ -331,7 +332,10 @@ model name\t: AMD Ryzen 9 7950X\n\
 physical id\t: 0\n\
 core id\t\t: 1\n";
         assert_eq!(parse_cpuinfo(cpuinfo), (Some("AMD Ryzen 9 7950X".into()), Some(2), Some(3)));
-        assert_eq!(parse_meminfo_total_bytes("MemTotal:       32768000 kB\n"), Some(32_768_000 * 1024));
+        assert_eq!(
+            parse_meminfo_total_bytes("MemTotal:       32768000 kB\n"),
+            Some(32_768_000 * 1024)
+        );
         let gpus = parse_lspci_gpus(
             "01:00.0 VGA compatible controller: NVIDIA Corporation AD104\n05:00.0 Audio device: Intel\n",
         );
@@ -342,8 +346,14 @@ core id\t\t: 1\n";
     #[test]
     fn detects_virtualization_and_protects_descendants_against_pid_reuse() {
         assert_eq!(detect_virtualized_strings(Some("kvm"), None, None, None), Some(true));
-        assert_eq!(detect_virtualized_strings(Some("none"), Some("QEMU"), None, None), Some(false));
-        assert_eq!(detect_virtualized_strings(None, Some("Standard PC (Q35)"), None, None), Some(true));
+        assert_eq!(
+            detect_virtualized_strings(Some("none"), Some("QEMU"), None, None),
+            Some(false)
+        );
+        assert_eq!(
+            detect_virtualized_strings(None, Some("Standard PC (Q35)"), None, None),
+            Some(true)
+        );
         assert_eq!(
             detect_virtualized_strings(None, Some("ThinkPad"), None, Some("flags : fpu sse hypervisor")),
             Some(true)

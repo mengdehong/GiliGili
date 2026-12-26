@@ -131,7 +131,10 @@ impl AppController for Linux {
                     send_signal(id, libc::SIGTERM)?;
                 }
             }
-            if force && !launcher_done && let Some(child) = session.launcher.as_mut() {
+            if force
+                && !launcher_done
+                && let Some(child) = session.launcher.as_mut()
+            {
                 let _ = child.kill();
             }
             thread::sleep(SHUTDOWN_POLL);

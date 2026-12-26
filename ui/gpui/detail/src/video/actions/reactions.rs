@@ -204,13 +204,15 @@ impl DetailView {
     ) -> Option<gpui_kit::Div> {
         let error = self.reaction_load_error()?;
         Some(
-            button_row().child(self.video_caption_for(&error.to_string(), palette)).child(
-                self.video_button("retry-video-relation", "重试互动状态", false)
-                    .on_click(cx.listener(|view, event, window, cx| {
-                        focus_after_pointer(event, &view.focus, window, cx);
-                        view.refresh_video_relation(cx);
-                    })),
-            ),
+            button_row()
+                .child(self.video_caption_for(&error.to_string(), palette))
+                .child(
+                    self.video_button("retry-video-relation", "重试互动状态", false)
+                        .on_click(cx.listener(|view, event, window, cx| {
+                            focus_after_pointer(event, &view.focus, window, cx);
+                            view.refresh_video_relation(cx);
+                        })),
+                ),
         )
     }
 
@@ -484,16 +486,22 @@ impl DetailView {
             )
         });
         let like_button = self.hold_button(
-            self.sidebar_reaction_button(&like, likes, notice_target != Some(Reaction::Like), palette, cx)
-                .toggled(displayed.vote == Vote::Like)
-                .track_focus(&buttons.like)
-                .on_click(cx.listener(|view, event: &gpui_kit::ClickEvent, window, cx| {
-                    if !matches!(event, gpui_kit::ClickEvent::Mouse(_))
-                        && !view.tools.actions.reactions.hold.has_key()
-                    {
-                        view.run_video_change(Change::ToggleLike, window, cx);
-                    }
-                })),
+            self.sidebar_reaction_button(
+                &like,
+                likes,
+                notice_target != Some(Reaction::Like),
+                palette,
+                cx,
+            )
+            .toggled(displayed.vote == Vote::Like)
+            .track_focus(&buttons.like)
+            .on_click(cx.listener(|view, event: &gpui_kit::ClickEvent, window, cx| {
+                if !matches!(event, gpui_kit::ClickEvent::Mouse(_))
+                    && !view.tools.actions.reactions.hold.has_key()
+                {
+                    view.run_video_change(Change::ToggleLike, window, cx);
+                }
+            })),
             site,
             cx,
         );
@@ -568,7 +576,11 @@ impl DetailView {
                 .active(move |style| style.opacity(1.).bg(pressed))
                 .focus_visible(move |style| style.opacity(1.).bg(pressed).text_color(accent))
                 .child(video_icon(
-                    if folders_open { "chevron-up" } else { "chevron-down" },
+                    if folders_open {
+                        "chevron-up"
+                    } else {
+                        "chevron-down"
+                    },
                     10.,
                 ))
                 .accessibility_label("选择收藏夹")

@@ -2747,8 +2747,7 @@ fn run_with<B: Backend + 'static>(
         || matches!(
             perf_worker.as_deref().and_then(std::ffi::OsStr::to_str),
             Some("1" | "foreground")
-        )
-    {
+        ) {
         (async_channel::unbounded().1, false)
     } else {
         match platform::desktop::links::start() {

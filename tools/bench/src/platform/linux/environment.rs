@@ -34,10 +34,8 @@ pub fn snapshot_with_runtime(
     let dmi_product = read_trimmed("/sys/class/dmi/id/product_name").filter(|s| !is_placeholder(s));
     let dmi_vendor = read_trimmed("/sys/class/dmi/id/sys_vendor").filter(|s| !is_placeholder(s));
     let cpuinfo = fs::read_to_string("/proc/cpuinfo").ok();
-    let (chip, cpu_physical_cores, cpu_logical_cores) = cpuinfo
-        .as_deref()
-        .map(parse_cpuinfo)
-        .unwrap_or((None, None, None));
+    let (chip, cpu_physical_cores, cpu_logical_cores) =
+        cpuinfo.as_deref().map(parse_cpuinfo).unwrap_or((None, None, None));
     let memory_bytes = fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|s| parse_meminfo_total_bytes(&s));
@@ -90,11 +88,7 @@ fn is_placeholder(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     matches!(
         lower.as_str(),
-        "to be filled by o.e.m."
-            | "system product name"
-            | "default string"
-            | "not specified"
-            | "none"
+        "to be filled by o.e.m." | "system product name" | "default string" | "not specified" | "none"
     )
 }
 

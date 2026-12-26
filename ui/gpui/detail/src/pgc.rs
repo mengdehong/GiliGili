@@ -573,7 +573,12 @@ impl DetailView {
         })
     }
 
-    fn season_follow(&self, season: &SeasonPlayback, palette: Palette, cx: &Context<Self>) -> AnyElement {
+    fn season_follow(
+        &self,
+        season: &SeasonPlayback,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let (follow, followed, cancel) = if season.work.kind == SeasonKind::Anime {
             ("追番", "已追番", "取消追番")
         } else {
@@ -662,12 +667,12 @@ impl DetailView {
         let media = season.work.media_id?;
         let title = season.work.title.clone();
         let rating = season.work.rating;
-        Some(ui::chip(id, label, false, palette).on_click(cx.listener(
-            move |view, _, window, cx| {
+        Some(
+            ui::chip(id, label, false, palette).on_click(cx.listener(move |view, _, window, cx| {
                 view.dismiss_video_panel(window, cx);
                 cx.emit(SeasonEvent::Reviews { media, rating, title: title.clone() });
-            },
-        )))
+            })),
+        )
     }
 
     pub(super) fn season_share_card(&self) -> Option<ShareCard> {

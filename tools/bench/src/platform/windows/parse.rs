@@ -92,9 +92,7 @@ pub fn format_os_build(build_number: Option<&str>, ubr: Option<u32>) -> Option<S
 }
 
 pub fn normalize_windows_path(path: &str) -> String {
-    path.strip_prefix(r"\\?\")
-        .unwrap_or(path)
-        .to_ascii_lowercase()
+    path.strip_prefix(r"\\?\").unwrap_or(path).to_ascii_lowercase()
 }
 
 pub fn descendants(
@@ -134,18 +132,33 @@ mod tests {
 
     #[test]
     fn selects_private_working_set_with_working_set_fallback() {
-        assert_eq!(select_memory_bytes(Some(120_000_000), 180_000_000), (Some(120_000_000), Some(180_000_000)));
+        assert_eq!(
+            select_memory_bytes(Some(120_000_000), 180_000_000),
+            (Some(120_000_000), Some(180_000_000))
+        );
         assert_eq!(select_memory_bytes(None, 180_000_000), (Some(180_000_000), Some(180_000_000)));
-        assert_eq!(select_memory_bytes(Some(0), 180_000_000), (Some(180_000_000), Some(180_000_000)));
+        assert_eq!(
+            select_memory_bytes(Some(0), 180_000_000),
+            (Some(180_000_000), Some(180_000_000))
+        );
         assert_eq!(select_memory_bytes(None, 0), (None, None));
     }
 
     #[test]
     fn detects_vm_and_formats_windows_11_version() {
-        assert_eq!(detect_virtualized(Some("QEMU"), Some("Standard PC (Q35 + ICH9, 2009)"), None), Some(true));
-        assert_eq!(detect_virtualized(Some("Microsoft Corporation"), Some("Virtual Machine"), None), Some(true));
+        assert_eq!(
+            detect_virtualized(Some("QEMU"), Some("Standard PC (Q35 + ICH9, 2009)"), None),
+            Some(true)
+        );
+        assert_eq!(
+            detect_virtualized(Some("Microsoft Corporation"), Some("Virtual Machine"), None),
+            Some(true)
+        );
         assert_eq!(detect_virtualized(Some("VMware, Inc."), Some("VMware7,1"), None), Some(true));
-        assert_eq!(detect_virtualized(Some("ASUS"), Some("ROG STRIX"), Some("American Megatrends")), Some(false));
+        assert_eq!(
+            detect_virtualized(Some("ASUS"), Some("ROG STRIX"), Some("American Megatrends")),
+            Some(false)
+        );
         assert_eq!(detect_virtualized(None, None, None), None);
         assert_eq!(
             format_os_version(Some("Windows 10 Pro"), Some("24H2"), Some("26100")),
