@@ -1021,6 +1021,10 @@ pub(super) struct Transfer {
 }
 
 impl Transfer {
+    pub(super) fn advancing(&self) -> bool {
+        self.intent == Intent::Advance
+    }
+
     pub(super) fn manual(state: Checkpoint, clock: sleep_timer::Clock, full: bool) -> Self {
         Self {
             state,
@@ -1105,6 +1109,10 @@ pub(super) struct Player {
     access: Signal<PlaybackAccess>,
     progress: Stored<Option<(u64, bool)>>,
     resume_check: Task,
+    review: Stored<app_core::watch_sync::ReviewGuard>,
+    reviewing: Stored<bool>,
+    resume_notice: Signal<Option<u64>>,
+    notice_timer: Task,
     watch: Stored<Option<mobile_client::watch::Tracker>>,
     rates: Stored<Vec<u16>>,
     speed: Signal<f64>,

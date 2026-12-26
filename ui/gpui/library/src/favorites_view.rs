@@ -165,6 +165,7 @@ enum SearchScope {
 
 #[derive(Default)]
 struct CollectionDetails {
+    continuation: Option<(ui_core::playback::ResumeScope, app_core::list::Continuation)>,
     info: Option<Folder>,
     subscribed: Option<bool>,
 }
@@ -1047,6 +1048,14 @@ impl FavoritesView {
         let source = self.source();
         let directory = self.directory.is_some();
         let all = self.searching_all();
+        let scope = ui_core::playback::ResumeScope::read(cx);
+        let history = (!cx.global::<ui_core::incognito::Incognito>().is_enabled()
+            && self.keyword.is_empty()
+            && matches!(location, Location::Detail { id: SubscriptionId::Season(_), .. }))
+        .then(|| ui_core::services::LocalHistory::playback_identity(&api));
+        let cloud = ui_core::watch_sync::recent_watch_history(cx)
+            .filter(|snapshot| history == Some(app_core::accounts::Identity::Saved(snapshot.uid)))
+            .map(|snapshot| snapshot.entries.clone());
         let known_subscription = mode == LoadMode::Open && self.directory.as_ref().is_some_and(|directory| {
             matches!(location, Location::Detail { id, origin: DetailOrigin::Subscription, .. } if directory.subscriptions.iter().any(|entry| entry.id == id))
         });
@@ -1114,7 +1123,33 @@ impl FavoritesView {
                                     _ => None,
                                 };
                                 if !all {
-                                    details = CollectionDetails { info, subscribed };
+                                    let continuation = history.and_then(|identity| {
+                                        let episodes: Vec<_> = resources
+                                            .items
+                                            .iter()
+                                            .cloned()
+                                            .filter_map(FavoriteResource::episode)
+                                            .collect();
+                                        let store = api.playback_reader().ok()?;
+                                        let target = app_core::list::EpisodeHistory::load(
+                                            &episodes,
+                                            identity,
+                                            store.as_ref(),
+                                            cloud.as_ref().map_or(&[], |w| w.videos.as_slice()),
+                                        )
+                                        .ok()?
+                                        .continuation();
+                                        if target == app_core::list::Continuation::Replay
+                                            && !matches!(resources.next, paging::Append::Finished)
+                                        {
+                                            return Some((
+                                                scope,
+                                                app_core::list::Continuation::Next(episodes.len()),
+                                            ));
+                                        }
+                                        Some((scope, target))
+                                    });
+                                    details = CollectionDetails { info, subscribed, continuation };
                                 }
                             }
                             if fetch_folders && let Some(account) = &account {
@@ -1339,6 +1374,11 @@ impl FavoritesView {
         };
         let tab = self.tab;
         let reverse = self.reversed();
+        let scope = ui_core::playback::ResumeScope::read(cx);
+        let continuation = action == ListAction::Continue
+            && !cx.global::<ui_core::incognito::Incognito>().is_enabled()
+            && matches!(source, Source::MemberSeason { .. } | Source::SubscribedSeason(..));
+        let sync = ui_core::watch_sync::scope(cx).is_some();
         self.run(
             window,
             cx,
@@ -1351,13 +1391,23 @@ impl FavoritesView {
                 if reverse {
                     episodes.reverse();
                 }
-                Ok(episodes)
+                let target = if continuation {
+                    let identity = ui_core::services::LocalHistory::playback_identity(api);
+                    Some(api.episode_history(&episodes, identity, sync)?.continuation())
+                } else {
+                    None
+                };
+                Ok((episodes, target))
             },
-            move |view, episodes, window, cx| {
-                if view.tab != tab {
+            move |view, (episodes, target), window, cx| {
+                if view.tab != tab || scope != ui_core::playback::ResumeScope::read(cx) {
                     return;
                 }
-                match ui_core::playback::ListPlayback::new(episodes, action, cx) {
+                let playback = match target {
+                    Some(target) => ui_core::playback::ListPlayback::continuing(episodes, target),
+                    None => ui_core::playback::ListPlayback::new(episodes, action, cx),
+                };
+                match playback {
                     Some(playback) => cx.emit(FavoritesEvent::Playlist(playback)),
                     None => window.push_notification("暂无可连续播放的视频。", cx),
                 }

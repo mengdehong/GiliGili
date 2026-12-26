@@ -175,7 +175,7 @@ fn model(post: &PostPreview) -> d::Card<Action> {
     }) {
         let kind = match &m.target {
             Some(Target::Live(_)) => d::Kind::Live,
-            Some(Target::Online(_) | Target::Series(_)) => d::Kind::Video,
+            Some(Target::Online(_) | Target::Series(_) | Target::TimedSeries(..)) => d::Kind::Video,
             Some(Target::Reading(_)) => d::Kind::Article,
             _ => d::Kind::Other,
         };

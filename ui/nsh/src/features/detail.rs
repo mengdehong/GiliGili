@@ -216,25 +216,34 @@ pub(super) fn page(
         LaunchMode::Fresh { follow, .. } => *follow,
         LaunchMode::Transfer(_) => None,
     };
+    let advancing = matches!(&launch, LaunchMode::Transfer(slot) if slot.borrow().as_ref().is_some_and(player::Transfer::advancing));
     let launch = stored(Some(launch));
     let load = move || {
         loading.set(None);
         let link = target.get();
         let queue = shell.client.get().downloads();
+        let sync = shell.preferences.with_untracked(|p| p.watch_sync);
         let remember = !skip_progress && shell.preferences.with_untracked(|p| p.remember());
         shell.load(
             request,
             Priority::Playback,
             move |app| match link {
                 Target::Online(link) | Target::Comment(link, _) => {
-                    catalog::detail(app, link, remember)
+                    catalog::detail_with_sync(app, link, remember, sync)
                 }
-                Target::Series(link) => match (link, follow) {
-                    (SeasonLink::Season(id), Some(resume)) => {
-                        catalog::resume_season(app, id, resume, remember)
+                Target::TimedSeries(link, start) => {
+                    catalog::open_season(app, link, Some(start), remember, sync, None)
+                }
+                Target::Series(link) => {
+                    let detail = catalog::open_season(app, link, None, remember, sync, follow)?;
+                    if advancing
+                        && matches!(link, SeasonLink::Season(_))
+                        && detail.series().is_none_or(|series| !series.info.can_advance())
+                    {
+                        return Err(RequestError::Unavailable("下一季暂无可连播正片。".into()));
                     }
-                    _ => catalog::season(app, link, None, remember),
-                },
+                    Ok(detail)
+                }
                 Target::Course(_)
                 | Target::Note(_)
                 | Target::Reading(_)
@@ -1077,8 +1086,14 @@ impl Details {
                     if let Some(episode) = series.episode(index)
                         && episode.id != series.selected
                     {
-                        self.player
-                            .select_episode(Target::Series(SeasonLink::Episode(episode.id)));
+                        let link = SeasonLink::Episode(episode.id);
+                        let target = match series.info.viewing.history.status(index) {
+                            Some(app_core::list::Progress::Elapsed(time)) => {
+                                Target::TimedSeries(link, time)
+                            }
+                            _ => Target::Series(link),
+                        };
+                        self.player.select_episode(target);
                     }
                 } else if let Some(part) = self.data.get().video.parts.get(index) {
                     self.player.change_part(part.number);
@@ -2246,7 +2261,7 @@ impl Details {
                     }
                     Tab::Collection => {
                         if i == 0 {
-                            "顺序连播合集".into()
+                            data.get().collection_history.continuation().label()
                         } else {
                             data.get()
                                 .video
@@ -2552,12 +2567,14 @@ impl Details {
                         || episode.title.clone(),
                         |name| format!("{name}  ·  {}", episode.title),
                     );
+                    let title =
+                        collections::watch_title(&series.info.viewing.history, at.index(), title);
                     Some((badge, title, episode.duration_ms / 1000))
                 } else {
                     let part = data.video.parts.get(at.index())?;
                     Some((
                         format!("P{}", part.number),
-                        part.title.clone(),
+                        collections::watch_title(&data.part_history, at.index(), part.title.clone()),
                         part.duration.map_or(0, |d| d.as_secs()),
                     ))
                 }

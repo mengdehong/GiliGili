@@ -47,6 +47,23 @@ impl DetailView {
                 window.focus(&view.focus, cx);
                 view.toggle(window, cx);
             }));
+        let replay =
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(replay)
+                .children(self.mode.season().and_then(|season| {
+                    let next = season.work.next_season(season.episode().id)?;
+                    let id = next.id;
+                    Some(
+                        Button::new("play-next-season")
+                            .label("播放下一季")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(crate::SeasonEvent::Advance(id));
+                            })),
+                    )
+                }));
         let overlay = div()
             .absolute()
             .inset_0()

@@ -208,6 +208,10 @@ fn resume_point(
         .iter()
         .find(|p| p.cid == point.cid && fixed.is_none_or(|n| p.number == n))?;
     let position = match point.progress {
+        WatchProgress::Completed if fixed.is_none() => {
+            let index = parts.iter().position(|p| p.cid == point.cid)?;
+            return Some((parts.get(index + 1).or_else(|| parts.first())?.number, Duration::ZERO));
+        }
         WatchProgress::Completed => Duration::ZERO,
         WatchProgress::At(position) if part.duration.is_none_or(|length| position <= length) => {
             position
@@ -380,7 +384,7 @@ mod tests {
         point.progress = WatchProgress::Completed;
         assert_eq!(
             resume_point(&parts, None, point),
-            Some((parts[1].number, Duration::ZERO))
+            Some((parts[0].number, Duration::ZERO))
         );
         point.cid = NonZeroU64::new(3).unwrap();
         assert_eq!(resume_point(&parts, None, point), None);

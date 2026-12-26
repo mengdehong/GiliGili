@@ -50,6 +50,7 @@ pub enum WatchProgress {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PlaybackActivity {
+    pub review: bool,
     pub part: NonZeroU32,
     pub cid: Option<NonZeroU64>,
     pub recency: i64,
@@ -192,7 +193,22 @@ pub trait PlayerPreferences {
     fn set_player_options(&self, options: &PlayerOptions) -> HistoryResult<()>;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeasonEntry {
+    pub season: NonZeroU64,
+    pub episode: NonZeroU64,
+    pub number: NonZeroU32,
+    pub total: NonZeroU32,
+}
+
 pub trait PlaybackHistory {
+    fn save_review(&self, identity: Identity, bvid: &Bvid, watch: LocalWatch) -> HistoryResult<()>;
+    fn save_season_entry(&self, bvid: &Bvid, cid: NonZeroU64, entry: SeasonEntry) -> HistoryResult<()>;
+    fn season_activity(
+        &self,
+        identity: Identity,
+        seasons: &[NonZeroU64],
+    ) -> HistoryResult<Vec<(crate::pgc_browse::PgcWatch, NonZeroU32)>>;
     fn save_metadata(&self, detail: &crate::VideoDetail, part: NonZeroU32) -> HistoryResult<()>;
     fn guest_history(
         &self,

@@ -37,6 +37,7 @@ use super::{
 
 pub enum SeasonEvent {
     Open(SeasonLink),
+    Advance(NonZeroU64),
     Reviews {
         media: NonZeroU64,
         rating: Option<app_core::pgc::Rating>,
@@ -306,6 +307,19 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let start = self.mode.season().and_then(|season| {
+            let offset: usize = season
+                .work
+                .sections
+                .iter()
+                .take(section)
+                .map(|group| group.episodes.len())
+                .sum();
+            self.episode_queue
+                .season_history()
+                .status(offset + index)
+                .map(app_core::list::Progress::start)
+        });
         let Some(season) = self.mode.season_mut() else {
             return;
         };
@@ -316,7 +330,7 @@ impl DetailView {
             && let Some(position) = season.queue.entries().iter().position(|&entry| entry == index)
         {
             season.queue.select(position);
-            self.play_selected_season_episode(None, window, cx);
+            self.play_selected_season_episode(start, window, cx);
             return;
         }
         let Some(queue) = SeasonPlayback::queue(&season.work, section, index, season.queue.order())
@@ -325,7 +339,7 @@ impl DetailView {
         };
         season.section = section;
         season.queue = queue;
-        self.play_selected_season_episode(None, window, cx);
+        self.play_selected_season_episode(start, window, cx);
     }
 
     fn play_selected_season_episode(
@@ -376,6 +390,13 @@ impl DetailView {
         };
         let current = season.queue.current_index();
         if season.queue.on_finished(behavior).is_none() {
+            if behavior == EndBehavior::Advance
+                && season.queue.order() == Order::Forward
+                && let Some(next) = season.work.next_season(season.episode().id)
+            {
+                cx.emit(SeasonEvent::Advance(next.id));
+                return true;
+            }
             return false;
         }
         if current == season.queue.current_index() {
@@ -846,9 +867,11 @@ impl DetailView {
                     for choice in &choices.seasons {
                         let id = choice.id;
                         let summary = if id == current {
-                            latest.map(|position| season_watch_label(&choices, position))
+                            latest
+                                .map(|position| season_watch_label(&choices, position))
+                                .or_else(|| choice.progress_label())
                         } else {
-                            remote.as_ref().and_then(|history| {
+                            choice.progress_label().or_else(|| remote.as_ref().and_then(|history| {
                                 history
                                     .seasons
                                     .iter()
@@ -856,7 +879,7 @@ impl DetailView {
                                     .max_by_key(|watch| watch.viewed_at)
                                     .and_then(|watch| watch.number)
                                     .map(|number| format!("看到第 {number} 集"))
-                            })
+                            }))
                         };
                         let title = match summary {
                             Some(summary) => format!("{} · {summary}", choice.title),
@@ -1003,6 +1026,7 @@ mod tests {
                 }],
             }],
             selected,
+            viewing: Default::default(),
             resume: None,
             owner: None,
         }
@@ -1036,6 +1060,26 @@ mod tests {
             anime_detail_metadata(&work).as_deref(),
             Some("日本 · 2013年1月2日 · 日常 / 泡面 / 萌系 · 70.9万系列追番 · 3181人评分")
         );
+    }
+
+    #[test]
+    fn next_season_requires_the_end_of_a_numbered_main_season() {
+        let mut work = season(Some((0, 0)));
+        work.sections[0].title = "正片".into();
+        let id = work.sections[0].episodes[0].id;
+        let choice = |id, title: &str| app_core::pgc::SeasonChoice {
+            id: NonZeroU64::new(id).unwrap(),
+            title: title.into(),
+            progress: None,
+        };
+        work.seasons = vec![choice(1, "动画 第一季"), choice(2, "动画 第二季")];
+        assert_eq!(work.next_season(id).unwrap().id.get(), 2);
+        assert!(work.next_season(NonZeroU64::new(9).unwrap()).is_none());
+        for title in ["剧场版", "动画 第二季 特别篇", "其他 第二季", "动画 第三季"]
+        {
+            work.seasons[1] = choice(2, title);
+            assert!(work.next_season(id).is_none());
+        }
     }
 
     #[test]

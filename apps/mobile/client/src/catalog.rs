@@ -121,6 +121,7 @@ pub enum Target {
     Reading(crate::article::Source),
     Offline(app_core::offline::Key),
     Series(SeasonLink),
+    TimedSeries(SeasonLink, Duration),
     Live(NonZeroU64),
     Creator(creator::Location),
     Social(social::Link),
@@ -146,10 +147,18 @@ impl Target {
         }
     }
 
+    pub(crate) fn series_at(link: SeasonLink, url: &url::Url) -> Option<Self> {
+        match VideoLink::playback_offset(url) {
+            Some(time) if time.as_micros() > i64::MAX as u128 => None,
+            Some(time) => Some(Self::TimedSeries(link, time)),
+            None => Some(Self::Series(link)),
+        }
+    }
+
     pub(crate) fn page(url: &url::Url) -> Option<Self> {
         crate::article::Source::from_url(url)
             .map(Self::Reading)
-            .or_else(|| series::direct(url.as_str()).map(Self::Series))
+            .or_else(|| series::direct(url.as_str()).and_then(|link| Self::series_at(link, url)))
             .or_else(|| live::direct(url.as_str()).map(Self::Live))
             .or_else(|| creator::direct(url.as_str()).map(Self::Creator))
             .or_else(|| social::Link::from_url(url).map(Self::Social))
@@ -169,6 +178,9 @@ impl Target {
             }
             Self::Offline(key) => format!("local/{}/{}", key.bvid, key.storage_id()),
             Self::Series(link) => link.address(),
+            Self::TimedSeries(link, at) => {
+                format!("{}?start_progress={}", link.address(), at.as_millis())
+            }
             Self::Reading(source) => source.key(),
             Self::Live(room) => format!("live/{room}"),
             Self::Course(id) => format!("course/{id}"),
@@ -243,7 +255,7 @@ impl Card {
                 start: None,
             }),
             CardTarget::Season(url) => {
-                Target::Series(SeasonLink::from_url(&url).filter(|link| !link.is_course())?)
+                Target::series_at(SeasonLink::from_url(&url).filter(|link| !link.is_course())?, &url)?
             }
             CardTarget::Dynamic(url) => {
                 Target::Reading(crate::article::Source::from_url(&url)?.as_post())
@@ -561,11 +573,25 @@ pub struct Detail {
     pub description: crate::rich::Prose,
     pub requested: VideoLink,
     pub resume: Option<ResumePoint>,
+    pub collection_history: app_core::list::EpisodeHistory,
+    pub part_history: app_core::list::EpisodeHistory,
     pub history: Option<records::Session>,
     pub recording: Option<records::Recording>,
 }
 
 impl Detail {
+    pub fn reviewing(&self, part: NonZeroU32) -> bool {
+        if let Some(series) = self.series() {
+            let viewing = &series.info.viewing;
+            return viewing.earlier_season || viewing.history.reviewing(series.active_index());
+        }
+        self.part_history.reviewing(part.get() as usize - 1)
+            || self.resume.is_some_and(|point| point.part > part)
+            || self
+                .collection_index(part)
+                .is_some_and(|index| self.collection_history.reviewing(index))
+    }
+
     pub fn records_progress(&self) -> bool {
         self.recording
             .is_some_and(|recording| recording.is_current())
@@ -612,8 +638,28 @@ impl Detail {
         video: VideoDetail,
         requested: VideoLink,
         remember: bool,
+        sync: bool,
     ) -> Result<Self, RequestError> {
         let (history, resume) = records::prepare(app, &video, remember)?;
+        let part_history = history
+            .filter(|_| video.parts.len() > 1)
+            .and_then(|session| {
+                app.playback_reader().ok().and_then(|store| {
+                    app_core::list::EpisodeHistory::parts(&video, session.identity, store.as_ref()).ok()
+                })
+            })
+            .unwrap_or_default();
+        let resume = part_history.part_resume(&video, requested.part).or(resume);
+        let collection_history = if let (Some(session), Some(collection)) = (history, &video.collection)
+        {
+            let rows = app
+                .episode_history(&collection.episodes, session.identity, sync)
+                .unwrap_or_default();
+            session.recording.check()?;
+            rows
+        } else {
+            Default::default()
+        };
         Ok(Self {
             description: crate::rich::Prose::description(
                 &video,
@@ -623,6 +669,8 @@ impl Detail {
             video,
             requested,
             resume,
+            collection_history,
+            part_history,
             recording: history.map(|session| session.recording),
             history,
         })
@@ -630,6 +678,15 @@ impl Detail {
 }
 
 pub fn detail(app: &Application, link: VideoLink, remember: bool) -> Result<Detail, RequestError> {
+    detail_with_sync(app, link, remember, false)
+}
+
+pub fn detail_with_sync(
+    app: &Application,
+    link: VideoLink,
+    remember: bool,
+    sync: bool,
+) -> Result<Detail, RequestError> {
     let account = app.playback_account()?;
     let video = app.catalog().detail_for_playback(
         &link.id,
@@ -637,9 +694,9 @@ pub fn detail(app: &Application, link: VideoLink, remember: bool) -> Result<Deta
         account.authenticated,
     )?;
     if let Some(episode) = video.redirected_episode {
-        return season(app, SeasonLink::Episode(episode), link.start, remember);
+        return open_season(app, SeasonLink::Episode(episode), link.start, remember, sync, None);
     }
-    Detail::online(app, Content::Upload, video, link, remember)
+    Detail::online(app, Content::Upload, video, link, remember, sync)
 }
 
 pub fn season(
@@ -648,21 +705,26 @@ pub fn season(
     start: Option<Duration>,
     remember: bool,
 ) -> Result<Detail, RequestError> {
-    let info = series::detail(app, target)?;
-    season_detail(app, info, target, start, remember)
+    open_season(app, target, start, remember, false, None)
 }
 
-pub fn resume_season(
+pub fn open_season(
     app: &Application,
-    id: NonZeroU64,
-    resume: app_core::pgc_browse::FollowResume,
+    target: SeasonLink,
+    start: Option<Duration>,
     remember: bool,
+    sync: bool,
+    follow: Option<app_core::pgc_browse::FollowResume>,
 ) -> Result<Detail, RequestError> {
-    app.verify_reader(Purpose::Main, Identity::Saved(resume.account))?;
-    let account = app.playback_account()?;
-    let target = SeasonLink::Season(id);
-    let mut info = app.seasons().playback_season(target, &account)?;
-    let start = resume.select(&mut info, account.uid);
+    if let Some(resume) = follow {
+        app.verify_reader(Purpose::Main, Identity::Saved(resume.account))?;
+    }
+    let guard = records::recording(remember);
+    let info = app.viewing_season(target, guard.is_some(), sync, follow, start.is_none())?;
+    if let Some(guard) = guard {
+        guard.check()?;
+    }
+    let start = start.or(info.viewing.start);
     season_detail(app, info, target, start, remember)
 }
 
@@ -696,7 +758,7 @@ fn season_detail(
         selected,
         order,
     }));
-    Detail::online(app, content, video, requested, remember)
+    Detail::online(app, content, video, requested, remember, false)
 }
 
 pub fn related(
@@ -887,6 +949,8 @@ impl Detail {
             video: offline.detail,
             requested,
             resume: None,
+            collection_history: Default::default(),
+            part_history: Default::default(),
             history: None,
             recording,
             content: Content::Offline(Box::new(Local {
@@ -984,6 +1048,8 @@ mod tests {
             },
             video,
             content: Content::Upload,
+            collection_history: Default::default(),
+            part_history: Default::default(),
             history: None,
             recording: None,
             resume: Some(ResumePoint {

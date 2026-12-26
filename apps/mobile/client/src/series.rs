@@ -351,6 +351,7 @@ mod tests {
                 }],
             }],
             selected: Some((0, 0)),
+            viewing: Default::default(),
             resume: None,
             owner: None,
         }

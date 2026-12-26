@@ -341,10 +341,15 @@ impl WireSeason {
                 .seasons
                 .into_iter()
                 .flatten()
-                .map(|choice| SeasonChoice { id: choice.season_id, title: choice.season_title })
+                .map(|choice| SeasonChoice {
+                    id: choice.season_id,
+                    title: choice.season_title,
+                    progress: None,
+                })
                 .collect(),
             sections,
             selected,
+            viewing: Default::default(),
             resume: self.user_status.and_then(WireAreaAccess::resume),
             owner: self
                 .up_info

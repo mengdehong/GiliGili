@@ -89,6 +89,14 @@ impl Application {
         Ok(self.history_account()?.map(|(session, _)| session.account().mid))
     }
 
+    pub fn latest_watches(&self, uid: NonZeroU64) -> Result<RecentWatches, RequestError> {
+        let (session, buvid) = self.watch_account(uid)?;
+        let cookie = session.cookie_header(buvid.as_ref());
+        let page = self.remote.recent_watch_page(None, &cookie)?;
+        self.watch_account(uid)?;
+        Ok(page.entries)
+    }
+
     pub fn recent_watch_history(
         &self,
         uid: NonZeroU64,
@@ -256,6 +264,40 @@ impl ActiveWatch {
         }
         self.checkpoint = Some(Checkpoint { played: self.played, position });
         Some(WatchProgress::At(position))
+    }
+}
+
+#[derive(Default)]
+pub struct ReviewGuard {
+    sample: Option<PlaybackSample>,
+    played: Duration,
+}
+
+impl ReviewGuard {
+    pub fn observe(
+        &mut self,
+        now: Instant,
+        phase: &Phase,
+        position: Option<Duration>,
+        revision: u64,
+        speed: f64,
+    ) {
+        let previous = self.sample.take();
+        let Some(position) = position else { return };
+        if !speed.is_finite() || speed <= 0. || self.committed() {
+            return;
+        }
+        let next = PlaybackSample { at: now, position, revision, speed };
+        if let Some(delta) = previous.and_then(|sample| sample.advance_to(&next)) {
+            self.played = self.played.saturating_add(delta);
+        }
+        if *phase == Phase::Playing {
+            self.sample = Some(next);
+        }
+    }
+
+    pub fn committed(&self) -> bool {
+        self.played >= Duration::from_secs(60)
     }
 }
 
@@ -442,6 +484,28 @@ mod tests {
             speed,
             ..Status::default()
         }
+    }
+
+    #[test]
+    fn review_requires_a_minute_of_playback_excluding_pauses_and_seeks() {
+        let mut guard = ReviewGuard::default();
+        let now = Instant::now();
+        let mut sample = |seconds, position, revision, phase| {
+            guard.observe(
+                now + Duration::from_secs(seconds),
+                &phase,
+                Some(Duration::from_secs(position)),
+                revision,
+                2.,
+            );
+            guard.committed()
+        };
+        assert!(!sample(0, 0, 0, Phase::Playing));
+        assert!(!sample(30, 60, 0, Phase::Paused));
+        assert!(!sample(120, 60, 0, Phase::Playing));
+        assert!(!sample(121, 600, 1, Phase::Playing));
+        assert!(!sample(150, 658, 1, Phase::Playing));
+        assert!(sample(151, 660, 1, Phase::Playing));
     }
 
     #[test]

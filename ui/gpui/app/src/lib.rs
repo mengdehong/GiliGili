@@ -1118,6 +1118,9 @@ impl MainView {
                 SpaceEvent::Profile(uid) => view.open_space(SpaceLink::home(*uid), window, cx),
                 SpaceEvent::Content(target) => view.open_link_target(target, window, cx),
                 SpaceEvent::Playlist(playback) => view.open_list_playback(playback, window, cx),
+                SpaceEvent::Collection(uid, id, title) => {
+                    view.open_space_collection(*uid, *id, Some(title.clone()), window, cx)
+                }
                 SpaceEvent::Favorites(location) => view.open_favorites(location.clone(), window, cx),
                 SpaceEvent::Relations(tab) => view.open_mine_connections(*tab, window, cx),
                 SpaceEvent::SelectSubpage(tab)
@@ -1145,7 +1148,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         self.open_detail(
-            playback.playlist().current().playback_link(playback.from_beginning()),
+            playback.link(),
             VideoOpen {
                 playlist: Some(playback.playlist().clone()),
                 audio_only: playback.audio_only,
@@ -1468,6 +1471,7 @@ impl MainView {
                 return;
             }
             match event {
+                SeasonEvent::Advance(id) => view.load_season(app_core::pgc::SeasonLink::Season(*id), None, ui_core::content_links::SeasonOpen::Advance, window, cx),
                 SeasonEvent::Open(link) => view.open_playback_link(PlaybackLink::Season(*link, None), None, window, cx),
                 SeasonEvent::Reviews { media, title, rating } => {
                     view.push_route(Departure::Other, window, cx, |_, window, cx| {

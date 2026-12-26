@@ -48,7 +48,7 @@ fn identities_and_neighbors_in_guest_catalogs() -> Result<(), &'static str> {
             .as_ref()
             .filter(|c| c.episodes.len() > 1)
         {
-            let queue = Queue::collection(collection).ok_or("collection queue")?;
+            let queue = Queue::collection(collection, data.collection_history.continuation()).ok_or("collection queue")?;
             assert_eq!(queue.list().current_index(), 0);
             assert_eq!(queue.list().next_index(), Some(1));
             if let Some(position) = data.collection_index(part) {

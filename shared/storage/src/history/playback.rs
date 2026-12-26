@@ -6,7 +6,7 @@ use app_core::{
     accounts::Identity,
     history::{
         AccountResume, HistoryResult, LocalWatch, PlaybackActivity, PlaybackHistory, PlaybackSettings,
-        ResumePoint, WatchPoint, WatchProgress,
+        ResumePoint, SeasonEntry, WatchPoint, WatchProgress,
     },
     links::Bvid,
 };
@@ -28,6 +28,15 @@ const SCHEMA: &str = "
     CREATE TRIGGER IF NOT EXISTS trim_metadata AFTER INSERT ON media_metadata
     WHEN NEW.rowid % 128 = 0 BEGIN
         DELETE FROM media_metadata WHERE rowid IN (SELECT rowid FROM media_metadata ORDER BY updated_at_ms DESC LIMIT -1 OFFSET 10000);
+    END;
+    CREATE TABLE IF NOT EXISTS season_metadata (
+        bvid TEXT NOT NULL, cid INTEGER NOT NULL, season INTEGER NOT NULL, episode INTEGER NOT NULL,
+        number INTEGER NOT NULL, total INTEGER NOT NULL, PRIMARY KEY(bvid,cid)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS season_lookup ON season_metadata(season);
+    CREATE TRIGGER IF NOT EXISTS remove_season_metadata AFTER DELETE ON media_metadata
+    WHEN OLD.part = 1 BEGIN
+        DELETE FROM season_metadata WHERE bvid = OLD.bvid;
     END;
     CREATE TABLE IF NOT EXISTS playback_resume (
         account_uid TEXT NOT NULL,
@@ -55,6 +64,7 @@ const SCHEMA: &str = "
         cid INTEGER CHECK (cid > 0),
         position_ms INTEGER NOT NULL CHECK (position_ms >= -1 AND position_ms <> 0),
         watched_at_ms INTEGER,
+        review INTEGER NOT NULL DEFAULT 0 CHECK (review IN (0,1)),
         UNIQUE (account_uid, bvid, part)
     ) STRICT;
 ";
@@ -94,6 +104,13 @@ pub(super) fn migrate(transaction: &Transaction<'_>) -> Result<()> {
              ALTER TABLE playback_activity ADD COLUMN watched_at_ms INTEGER;",
         )?;
     }
+    if !transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('playback_activity') WHERE name = 'review')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        transaction.execute_batch("ALTER TABLE playback_activity ADD COLUMN review INTEGER NOT NULL DEFAULT 0 CHECK (review IN (0,1))")?;
+    }
     transaction.execute_batch(
         "CREATE INDEX IF NOT EXISTS activity_owner ON playback_activity(account_uid,recency);
          CREATE INDEX IF NOT EXISTS activity_media ON playback_activity(bvid,part)",
@@ -102,6 +119,66 @@ pub(super) fn migrate(transaction: &Transaction<'_>) -> Result<()> {
 }
 
 impl PlaybackHistory for HistoryStore {
+    fn save_review(&self, identity: Identity, bvid: &Bvid, watch: LocalWatch) -> HistoryResult<()> {
+        save_activity(
+            &self.connection,
+            account_uid(identity).as_ref(),
+            bvid,
+            watch.part,
+            watch.point.cid,
+            watch_ms(watch.point.progress)?,
+            true,
+        )?;
+        Ok(())
+    }
+
+    fn save_season_entry(&self, bvid: &Bvid, cid: NonZeroU64, entry: SeasonEntry) -> HistoryResult<()> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO season_metadata VALUES(?,?,?,?,?,?)",
+            params![
+                bvid.as_str(),
+                cid,
+                entry.season,
+                entry.episode,
+                entry.number,
+                entry.total
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn season_activity(
+        &self,
+        identity: Identity,
+        seasons: &[NonZeroU64],
+    ) -> HistoryResult<Vec<(app_core::pgc_browse::PgcWatch, NonZeroU32)>> {
+        let mut query = self.connection.prepare(
+            "SELECT season, episode, number, total, watched_at_ms, position_ms
+             FROM season_metadata JOIN playback_activity USING(bvid,cid)
+             WHERE account_uid = ?1 AND season IN (SELECT value FROM json_each(?2))
+             AND review = 0 AND watched_at_ms IS NOT NULL ORDER BY watched_at_ms DESC, recency DESC",
+        )?;
+        let rows = query.query_map(
+            params![account_uid(identity).as_ref(), serde_json::to_string(seasons)?],
+            |row| {
+                let millis = row.get(4)?;
+                Ok((
+                    app_core::pgc_browse::PgcWatch {
+                        season: row.get(0)?,
+                        episode: row.get(1)?,
+                        number: row.get(2)?,
+                        viewed_at: DateTime::from_timestamp_millis(millis)
+                            .ok_or(Error::IntegralValueOutOfRange(4, millis))?,
+                        progress: Some(read_progress(row, 5)?.into()),
+                        duration: None,
+                    },
+                    row.get(3)?,
+                ))
+            },
+        )?;
+        Ok(rows.collect::<Result<_>>()?)
+    }
+
     fn save_metadata(&self, detail: &app_core::VideoDetail, part: NonZeroU32) -> HistoryResult<()> {
         let duration = detail.parts.iter().find(|p| p.number == part).and_then(|p| p.duration);
         self.connection.execute(
@@ -272,7 +349,15 @@ impl PlaybackHistory for HistoryStore {
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![ANONYMOUS_ACCOUNT, bvid.as_str(), point.cid, point.part, position_ms],
         )?;
-        save_activity(&transaction, ANONYMOUS_ACCOUNT, bvid, point.part, point.cid, position_ms)?;
+        save_activity(
+            &transaction,
+            ANONYMOUS_ACCOUNT,
+            bvid,
+            point.part,
+            point.cid,
+            position_ms,
+            false,
+        )?;
         transaction.commit()?;
         Ok(())
     }
@@ -290,7 +375,7 @@ impl PlaybackHistory for HistoryStore {
     ) -> HistoryResult<()> {
         let transaction = self.connection.unchecked_transaction()?;
         clear_guest_resume(&transaction, bvid, cid)?;
-        save_activity(&transaction, ANONYMOUS_ACCOUNT, bvid, part, cid, COMPLETED_MS)?;
+        save_activity(&transaction, ANONYMOUS_ACCOUNT, bvid, part, cid, COMPLETED_MS, false)?;
         transaction.commit()?;
         Ok(())
     }
@@ -305,7 +390,7 @@ impl PlaybackHistory for HistoryStore {
         }
         let account = account_uid(identity);
         let mut query = self.connection.prepare(
-            "SELECT bvid, part, cid, recency, position_ms, watched_at_ms FROM playback_activity
+            "SELECT bvid, part, cid, recency, position_ms, watched_at_ms, review FROM playback_activity
              WHERE account_uid = ?1 AND bvid IN (SELECT value FROM json_each(?2))
              ORDER BY recency DESC",
         )?;
@@ -322,6 +407,7 @@ impl PlaybackHistory for HistoryStore {
                 })
                 .transpose()?;
             activity.entry(bvid).or_default().push(PlaybackActivity {
+                review: row.get(6)?,
                 part: row.get(1)?,
                 cid: row.get(2)?,
                 recency: row.get(3)?,
@@ -359,7 +445,7 @@ impl PlaybackHistory for HistoryStore {
                  position_ms = excluded.position_ms",
             params![account, bvid.as_str(), watch.point.cid, watch.part, position_ms],
         )?;
-        save_activity(&transaction, &account, bvid, watch.part, watch.point.cid, position_ms)?;
+        save_activity(&transaction, &account, bvid, watch.part, watch.point.cid, position_ms, false)?;
         transaction.commit()?;
         Ok(())
     }
@@ -378,18 +464,19 @@ impl PlaybackHistory for HistoryStore {
 }
 
 fn save_activity(
-    transaction: &Transaction<'_>,
+    transaction: &Connection,
     account: &str,
     bvid: &Bvid,
     part: NonZeroU32,
     cid: NonZeroU64,
     position_ms: i64,
+    review: bool,
 ) -> Result<()> {
     if position_ms != 0 {
         transaction.execute(
-            "INSERT OR REPLACE INTO playback_activity (account_uid, bvid, part, cid, position_ms, watched_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![account, bvid.as_str(), part, cid, position_ms, Utc::now().timestamp_millis()],
+            "INSERT OR REPLACE INTO playback_activity (account_uid, bvid, part, cid, position_ms, watched_at_ms, review)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![account, bvid.as_str(), part, cid, position_ms, Utc::now().timestamp_millis(), review],
         )?;
     }
     Ok(())

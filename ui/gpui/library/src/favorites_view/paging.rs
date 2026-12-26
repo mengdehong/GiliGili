@@ -294,7 +294,7 @@ impl FavoritesView {
                         );
                         let mut resources = Resources { next, ..Default::default() };
                         resources.extend(page.items);
-                        view.details = CollectionDetails { info: page.info, subscribed: None };
+                        view.details = CollectionDetails { info: page.info, ..Default::default() };
                         view.data = super::PageState::ready(Page::Resources(resources));
                         if stale {
                             view.load_folder_head(id, identity, LoadMode::Refresh, true, cx);

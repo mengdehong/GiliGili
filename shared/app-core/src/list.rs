@@ -447,10 +447,58 @@ pub struct PlaylistStart {
     pub from_beginning: bool,
 }
 
-#[derive(Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Continuation {
+    #[default]
+    First,
+    Resume {
+        index: usize,
+        part: Option<NonZeroU32>,
+        position: Duration,
+    },
+    Next(usize),
+    Replay,
+}
+
+impl Continuation {
+    pub fn index(self) -> usize {
+        match self {
+            Self::Resume { index, .. } | Self::Next(index) => index,
+            Self::First | Self::Replay => 0,
+        }
+    }
+
+    pub fn position(self) -> Option<Duration> {
+        match self {
+            Self::Resume { position, .. } => Some(position),
+            Self::Next(_) | Self::Replay => Some(Duration::ZERO),
+            Self::First => None,
+        }
+    }
+
+    pub fn link(self, entry: &Episode) -> crate::links::VideoLink {
+        let mut link = entry.link.clone();
+        if let Self::Resume { part, .. } = self {
+            link.part = link.part.or(part);
+        }
+        link.start = self.position().or(Some(Duration::ZERO));
+        link
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::First => "播放全部".into(),
+            Self::Replay => "重新播放".into(),
+            _ => format!("继续播放 · 第 {} 集", self.index() + 1),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct EpisodeHistory {
     watched: Vec<Option<Progress>>,
     latest: Option<usize>,
+    last: Option<(Progress, Option<NonZeroU32>)>,
 }
 
 pub struct EpisodeKey {
@@ -471,7 +519,88 @@ impl From<&Episode> for EpisodeKey {
     }
 }
 
+impl Application {
+    pub fn episode_history(
+        &self,
+        entries: &[Episode],
+        identity: Identity,
+        sync: bool,
+    ) -> Result<EpisodeHistory, RequestError> {
+        let remote = match identity {
+            Identity::Saved(uid) if sync => self.latest_watches(uid).ok(),
+            _ => None,
+        };
+        let store = self
+            .playback_reader()
+            .map_err(|_| RequestError::Retryable("无法读取播放进度。".into()))?;
+        EpisodeHistory::load(
+            entries,
+            identity,
+            store.as_ref(),
+            remote.as_ref().map_or(&[], |data| data.videos.as_slice()),
+        )
+        .map_err(|_| RequestError::Retryable("无法读取分集进度。".into()))
+    }
+}
+
 impl EpisodeHistory {
+    pub fn parts(
+        video: &crate::VideoDetail,
+        identity: Identity,
+        history: &dyn PlaybackHistory,
+    ) -> HistoryResult<Self> {
+        let entries = history.playback_activity(identity, std::slice::from_ref(&video.bvid))?;
+        let Some(rows) = entries.get(&video.bvid) else {
+            return Ok(Self::default());
+        };
+        let positions: HashMap<_, _> = video
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(index, part)| (part.number, (index, part.cid)))
+            .collect();
+        let mut result = Self {
+            watched: vec![None; video.parts.len()],
+            ..Self::default()
+        };
+        let mut latest = None;
+        for row in rows {
+            let Some(&(index, cid)) = positions.get(&row.part) else {
+                continue;
+            };
+            if row.cid.is_some_and(|saved| saved != cid) {
+                continue;
+            }
+            let status = Progress::from(row.progress);
+            result.watched[index] = Some(status);
+            if !row.review && latest.is_none_or(|recency| row.recency > recency) {
+                latest = Some(row.recency);
+                result.latest = Some(index);
+                result.last = Some((status, Some(row.part)));
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn part_resume(
+        &self,
+        video: &crate::VideoDetail,
+        requested: Option<NonZeroU32>,
+    ) -> Option<ResumePoint> {
+        let (index, position) = if let Some(number) = requested {
+            let index = video.parts.iter().position(|part| part.number == number)?;
+            (index, self.status(index)?.start())
+        } else {
+            let target = self.continuation();
+            (target.index(), target.position()?)
+        };
+        let part = video.parts.get(index)?;
+        if part.duration.is_some_and(|duration| position > duration) {
+            return None;
+        }
+        Some(ResumePoint { cid: part.cid, part: part.number, position })
+    }
+
     pub fn for_season(
         work: &crate::pgc::Season,
         identity: Identity,
@@ -479,9 +608,21 @@ impl EpisodeHistory {
         remote: Option<&crate::watch_sync::RecentWatches>,
         allow_resume: bool,
     ) -> HistoryResult<Self> {
+        Self::season_sections(work, identity, history, remote, allow_resume, work.sections.len())
+    }
+
+    pub(crate) fn season_sections(
+        work: &crate::pgc::Season,
+        identity: Identity,
+        history: &dyn PlaybackHistory,
+        remote: Option<&crate::watch_sync::RecentWatches>,
+        allow_resume: bool,
+        count: usize,
+    ) -> HistoryResult<Self> {
         let keys: Vec<_> = work
             .sections
             .iter()
+            .take(count)
             .flat_map(|group| &group.episodes)
             .map(|item| EpisodeKey {
                 bvid: item.bvid.clone(),
@@ -501,8 +642,10 @@ impl EpisodeHistory {
                     _ => continue,
                 };
                 let activity = Activity {
+                    review: false,
                     rank: (Some(watch.viewed_at), None, EpisodeMatch::Cid),
                     status,
+                    part: None,
                 };
                 watches
                     .entry(watch.episode)
@@ -528,7 +671,10 @@ impl EpisodeHistory {
             && result.status(index).is_none()
         {
             result.watched[index] = Some(resume.progress.unwrap_or(Progress::Elapsed(Duration::ZERO)));
-            result.latest.get_or_insert(index);
+            if result.latest.is_none() {
+                result.latest = Some(index);
+                result.last = result.watched[index].map(|status| (status, None));
+            }
         }
         Ok(result)
     }
@@ -572,6 +718,7 @@ impl EpisodeHistory {
             }
         }
         let mut latest = None;
+        let mut last = None;
         let watched = episodes
             .iter()
             .enumerate()
@@ -590,7 +737,9 @@ impl EpisodeHistory {
                                     .then_some(EpisodeMatch::Video)
                                 })?;
                             Some(Activity {
+                                review: entry.review,
                                 rank: (entry.watched_at, Some(entry.recency), matched),
+                                part: Some(entry.part),
                                 status: entry.progress.into(),
                             })
                         });
@@ -601,7 +750,9 @@ impl EpisodeHistory {
                         .filter_map(|entry| {
                             let matched = match_episode(episode, entry.part, entry.cid)?;
                             Some(Activity {
+                                review: false,
                                 rank: (Some(entry.watched_at), None, matched),
+                                part: entry.part,
                                 status: entry.progress.into(),
                             })
                         });
@@ -612,8 +763,15 @@ impl EpisodeHistory {
                     season,
                 ];
                 let newest = observed.iter().flatten().max_by_key(|entry| entry.rank)?;
-                if latest.is_none_or(|(previous, _)| newest.rank > previous) {
-                    latest = Some((newest.rank, index));
+                if let Some(active) = observed
+                    .iter()
+                    .flatten()
+                    .filter(|entry| !entry.review)
+                    .max_by_key(|entry| entry.rank)
+                    && latest.is_none_or(|(previous, _)| active.rank > previous)
+                {
+                    latest = Some((active.rank, index));
+                    last = Some((active.status, active.part));
                 }
                 Some(
                     if observed
@@ -628,7 +786,29 @@ impl EpisodeHistory {
                 )
             })
             .collect();
-        Ok(Self { watched, latest: latest.map(|(_, index)| index) })
+        Ok(Self {
+            watched,
+            last,
+            latest: latest.map(|(_, index)| index),
+        })
+    }
+
+    pub fn continuation(&self) -> Continuation {
+        let Some(index) = self.latest else {
+            return Continuation::First;
+        };
+        match self.last {
+            Some((Progress::Completed, _)) if index + 1 < self.watched.len() => {
+                Continuation::Next(index + 1)
+            }
+            Some((Progress::Completed, _)) => Continuation::Replay,
+            Some((Progress::Elapsed(position), part)) => Continuation::Resume { index, part, position },
+            None => Continuation::First,
+        }
+    }
+
+    pub fn reviewing(&self, index: usize) -> bool {
+        self.latest.is_some_and(|last| index < last)
     }
 
     pub fn latest(&self) -> Option<usize> {
@@ -649,6 +829,8 @@ enum EpisodeMatch {
 
 #[derive(Clone, Copy)]
 struct Activity {
+    review: bool,
+    part: Option<NonZeroU32>,
     rank: (Option<DateTime<Utc>>, Option<i64>, EpisodeMatch),
     status: Progress,
 }

@@ -63,7 +63,7 @@ pub fn parse(input: &str) -> Option<Incoming> {
     if let Some(link) = LinkTarget::parse(text) {
         if let LinkTarget::Short(mut url) = link {
             if let Some(series) = SeasonLink::from_short_url(&url) {
-                return content(Target::Series(series));
+                return content(Target::series_at(series, &url)?);
             }
             let comment = CommentAnchor::parse(&url);
             url.set_query(None);
@@ -135,6 +135,7 @@ impl Incoming {
             Target::Social(_) => "话题动态".into(),
             Target::Series(SeasonLink::Episode(id)) => format!("剧集  ep{id}"),
             Target::Series(SeasonLink::Season(id)) => format!("剧集  ss{id}"),
+            Target::TimedSeries(_, time) => format!("番剧或影视 · {} 秒", time.as_secs()),
             Target::Series(_) => "番剧或影视".into(),
             Target::Offline(_) => "离线内容".into(),
             Target::Course(_) => "课堂".into(),
@@ -153,6 +154,8 @@ mod tests {
             "【示例标题】 https://www.bilibili.com/video/BV1B7411m7LV?p=2&t=73&tag=discard#reply12",
         )
         .unwrap();
+        assert!(matches!(parse("https://www.bilibili.com/bangumi/play/ep42?t=73"),
+            Some(Incoming::Content(Target::TimedSeries(SeasonLink::Episode(id), time))) if id.get() == 42 && time.as_secs() == 73));
         let summary = item.description();
         assert!(
             summary.contains("视频评论") && summary.contains("P2") && summary.contains("73 秒")

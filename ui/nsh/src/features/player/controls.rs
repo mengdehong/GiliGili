@@ -5,6 +5,65 @@ use ui_nsh_widgets::player::{
 };
 
 impl Player {
+    pub(super) fn resume_button(self) -> impl IntoElement {
+        let state = computed(move || {
+            if self.surface.get() != PlayerSurface::None {
+                return None;
+            }
+            self.with_native(|native| {
+                let native = native?;
+                if native.is_ended() && !self.playlist.queued() && self.next_season().is_some() {
+                    return Some(None);
+                }
+                if native.output_ready() && native.is_ready() {
+                    return self.resume_notice.get().map(Some);
+                }
+                None
+            })
+        });
+        dynamic(move || {
+            let time = state.get()?;
+            let tv = self.shell.tv;
+            let (name, id, text) = match time {
+                Some(time) => {
+                    let action = if tv && self.is_fullscreen() {
+                        "按左键从头播放"
+                    } else {
+                        "从头播放"
+                    };
+                    ("从头播放", "resume-restart", format!("续播至 {}   {action}", clock(time)))
+                }
+                None => ("播放下一季", "play-next-season", "播放下一季".into()),
+            };
+            Some(
+                view()
+                    .absolute()
+                    .left(px(16.))
+                    .bottom(px(if tv { 134. } else { 76. }))
+                    .rounded(px(tokens::radius::SM))
+                    .bg(tokens::player::floating_btn_bg())
+                    .px(px(12.))
+                    .py(px(10.))
+                    .role(AccessibilityRole::Button)
+                    .label(name)
+                    .test_id(id)
+                    .on_press(move || {
+                        if time.is_some() {
+                            self.restart_resume()
+                        } else {
+                            self.step(Move::Next)
+                        }
+                    })
+                    .child(label(text, if tv { 18. } else { 14. }, tokens::player::INK)),
+            )
+        })
+    }
+
+    pub(super) fn restart_resume(self) {
+        self.resume_notice.set(None);
+        self.seek_to(0.);
+    }
+
     pub(super) fn buffering_message(self) -> impl IntoElement {
         let loading = computed(move || {
             self.session.with(|state| match state {

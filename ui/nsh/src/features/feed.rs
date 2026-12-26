@@ -489,6 +489,7 @@ pub(in crate::features) struct Browser {
     mine_focus: Stored<Option<Focus>>,
     load: Signal<FeedLoad>,
     request: Task,
+    collection_request: Task,
     search: Signal<bool>,
     detail: detail::Navigation,
     departed: Stored<Option<detail::ReturnPath>>,
@@ -672,6 +673,7 @@ fn browser(shell: Shell) -> Browser {
         mine_focus: stored(None),
         load: signal(FeedLoad::Idle),
         request: Task::new(),
+        collection_request: Task::new(),
         search: signal(false),
         detail: detail::Navigation::new(),
         gallery: gallery::Gallery::new(shell),
@@ -1041,6 +1043,7 @@ impl Browser {
     }
 
     fn reset_grid(self) {
+        self.collection_request.cancel();
         self.favorites.finish_batch();
         self.confirm.cancel();
         self.history.reset();
@@ -1649,6 +1652,40 @@ impl Browser {
     }
 
     fn open(self, target: Target) {
+        self.collection_request.cancel();
+        if let Target::Creator(place) = &target
+            && matches!(
+                place.shelf,
+                mobile_client::creator::Shelf::List(
+                    app_core::space::content::CollectionId::Season(_)
+                        | app_core::space::content::CollectionId::Series(_)
+                        | app_core::space::content::CollectionId::SubscribedSeason(_)
+                )
+            )
+            && let Some(guard) = mobile_client::history::recording(
+                self.shell.preferences.with_untracked(|p| p.remember()),
+            )
+        {
+            let place = *place;
+            let sync = self.shell.preferences.with_untracked(|p| p.watch_sync);
+            let route = self.route.get_untracked();
+            self.shell.load(
+                self.collection_request,
+                Priority::Playback,
+                move |app| mobile_client::playlist::Queue::open_collection(app, place, sync, guard),
+                move |result| {
+                    if self.route.get_untracked() != route || !guard.is_current() {
+                        return;
+                    }
+                    if let Ok(Some(queue)) = result {
+                        self.detail.start_queue(queue);
+                    } else {
+                        self.open_grid(Browse::Creator(place.into()), None);
+                    }
+                },
+            );
+            return;
+        }
         if let Target::Course(id) = target {
             spawn(async move {
                 if !open_url(format!("https://www.bilibili.com/cheese/play/ss{id}")).await {

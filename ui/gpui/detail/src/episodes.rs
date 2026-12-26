@@ -536,7 +536,7 @@ impl EpisodeQueue {
     }
 
     pub(super) fn new(playlist: Option<Playlist<Episode>>, play_now: bool) -> Self {
-        let source = (play_now && playlist.is_some()).then_some(EpisodeList::Playlist);
+        let source = playlist.is_some().then_some(EpisodeList::Playlist);
         Self {
             history: QueueHistory::default(),
             parts: None,
@@ -545,7 +545,7 @@ impl EpisodeQueue {
             playlist_has_covers: playlist.as_ref().is_some_and(has_independent_covers),
             playlist,
             source,
-            autoplay: source.is_some(),
+            autoplay: play_now && source.is_some(),
             restored_order: None,
             related_seen: HashSet::new(),
             related_request: None,
@@ -640,6 +640,35 @@ impl EpisodeQueue {
 }
 
 impl DetailView {
+    pub(super) fn resume_target(&self) -> bool {
+        self.episode_queue.source.is_some()
+            || self
+                .mode
+                .season()
+                .is_some_and(|season| season.work.viewing.start.is_some())
+    }
+
+    pub(super) fn reviewing(&self) -> bool {
+        let queue = &self.episode_queue;
+        if let Some(season) = self.mode.season() {
+            let history = queue.season_history();
+            let latest = history.latest().or_else(|| season.work.viewing.history.latest());
+            return season.work.viewing.earlier_season
+                || season.section == 0
+                    && latest.is_some_and(|index| {
+                        index < season.work.sections[0].episodes.len() && *season.queue.current() < index
+                    });
+        }
+        [EpisodeList::Parts, EpisodeList::Collection, EpisodeList::Playlist]
+            .into_iter()
+            .any(|source| {
+                queue.list(source).is_some_and(|list| {
+                    self.is_current_episode(&list.current().link)
+                        && queue.history(source).reviewing(list.current_index())
+                })
+            })
+    }
+
     pub(super) fn selected_part(&self) -> Option<NonZeroU32> {
         if let Load::Ready(video) = &self.detail
             && let Ok(start) = video.start
@@ -903,7 +932,12 @@ impl DetailView {
         else {
             return;
         };
-        let link = episode.link.clone();
+        let mut link = episode.link.clone();
+        if link.start.is_none()
+            && let Some(Progress::Elapsed(position)) = self.episode_queue.history(source).status(index)
+        {
+            link.start = Some(position);
+        }
         let queue = &mut self.episode_queue;
         queue.autoplay &= queue.source == Some(source);
         queue.source = Some(source);
@@ -925,10 +959,21 @@ impl DetailView {
         let Some(list) = self.episode_queue.list(source) else {
             return;
         };
-        let Some(PlaylistStart { index, order, from_beginning }) =
-            action.start(list.entries(), LocalHistory::recent_playback(cx))
-        else {
-            return;
+        let resume =
+            (action == ListAction::Continue).then(|| self.episode_queue.history(source).continuation());
+        let (index, order, from_beginning) = if let Some(target) = resume {
+            (
+                target.index(),
+                Order::Forward,
+                target.position().is_none_or(|position| position.is_zero()),
+            )
+        } else {
+            let Some(PlaylistStart { index, order, from_beginning }) =
+                action.start(list.entries(), |_| None)
+            else {
+                return;
+            };
+            (index, order, from_beginning)
         };
         let queue = &mut self.episode_queue;
         let Some(list) = queue.list_mut(source) else {
@@ -938,7 +983,8 @@ impl DetailView {
         let Some(episode) = list.select(index) else {
             return;
         };
-        let link = episode.playback_link(from_beginning);
+        let link =
+            resume.map_or_else(|| episode.playback_link(from_beginning), |target| target.link(episode));
         queue.source = Some(source);
         queue.autoplay = true;
         queue.related_seen.clear();
@@ -2231,12 +2277,21 @@ impl DetailView {
                 ScrollStrategy::Nearest,
             );
         }
-        let last_watched = self.episode_queue.history(source).latest().map(|index| {
+        let history = self.episode_queue.history(source);
+        let last_watched = history.latest().map(|index| {
+            let label = match history.status(index) {
+                Some(Progress::Elapsed(time)) => format!(
+                    "定位到上次观看 · 第 {} 集 {}",
+                    index + 1,
+                    super::timestamp(time.as_secs_f64())
+                ),
+                _ => format!("定位到上次观看 · 第 {} 集", index + 1),
+            };
             let handle = match layout {
                 EpisodeListLayout::Popover(handle) => handle,
                 _ => &self.episode_scroll,
             };
-            (handle.clone(), playback_position(index, len, list.order()))
+            (handle.clone(), playback_position(index, len, list.order()), label)
         });
         let count = if current {
             format!("{}/{len}", playback_position(list.current_index(), len, list.order()) + 1)
@@ -2342,8 +2397,8 @@ impl DetailView {
                             },
                         ),
                     )
-                    .children(last_watched.map(|(scroll, position)| {
-                        sidebar_tool_button("last-watched", "clock", "定位到上次观看").on_click(
+                    .children(last_watched.map(|(scroll, position, label)| {
+                        sidebar_tool_button("last-watched", "clock", "定位到上次观看").tooltip(label).on_click(
                             cx.listener(move |_, _, _, cx| {
                                 scroll.scroll_to_item(position, ScrollStrategy::Nearest);
                                 cx.notify();

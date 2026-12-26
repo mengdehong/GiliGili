@@ -374,7 +374,7 @@ pub(crate) fn card(owner: Location, item: ContentItem) -> Option<Card> {
         Target::Creator(location) => Some(location.shelf.label()),
         Target::Reading(_) if owner.shelf == Shelf::Posts => Some("动态"),
         Target::Reading(_) => Some("图文"),
-        Target::Series(_) => Some("番剧"),
+        Target::Series(_) | Target::TimedSeries(..) => Some("番剧"),
         Target::Live(_) => Some("直播"),
         _ => None,
     }

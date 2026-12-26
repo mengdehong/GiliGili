@@ -635,6 +635,14 @@ pub struct ListPlaybackButton {
     tooltip: &'static str,
     palette: Palette,
     play: Rc<ListPlaybackHandler>,
+    continuation: Option<app_core::list::Continuation>,
+}
+
+impl ListPlaybackButton {
+    pub fn continuation(mut self, target: Option<app_core::list::Continuation>) -> Self {
+        self.continuation = target;
+        self
+    }
 }
 
 impl RenderOnce for ListPlaybackButton {
@@ -649,16 +657,29 @@ impl RenderOnce for ListPlaybackButton {
             soft_accent_variant(rgb(palette.selection_ink()), FILL * palette.interface_alpha(), cx);
         let button =
             |id: &'static str| Button::new(id).small().h(CONTROL_HEIGHT).rounded_md().custom(colors);
+        let continuing = self
+            .continuation
+            .is_some_and(|target| !matches!(target, app_core::list::Continuation::First));
+        let action = if continuing {
+            ListAction::Continue
+        } else {
+            ListAction::All
+        };
+        let label = self.continuation.unwrap_or_default().label();
         let play_all = self.play.clone();
         let primary = button("play-all")
             .min_w(PLAY_WIDTH)
             .rounded_tr(px(0.))
             .rounded_br(px(0.))
             .icon(Icon::empty().path("iconoir/play-outline.svg"))
-            .label("播放全部")
-            .tooltip(self.tooltip)
+            .label(label.clone())
+            .tooltip(if continuing {
+                label
+            } else {
+                self.tooltip.to_owned()
+            })
             .disabled(!self.enabled)
-            .on_click(move |_, window, cx| play_all(ListAction::All, window, cx));
+            .on_click(move |_, window, cx| play_all(action, window, cx));
         let focus =
             window.use_keyed_state((self.id.clone(), "options-focus"), cx, |_, cx| cx.focus_handle());
         let options = button("popup")
@@ -680,7 +701,11 @@ impl RenderOnce for ListPlaybackButton {
                         + CONTROL_HEIGHT.to_pixels(window.rem_size());
                     [
                         (ListAction::Audio, "仅听音频", "iconoir/sound-high.svg"),
-                        (ListAction::Continue, "继续播放", "iconoir/list-video.svg"),
+                        if continuing {
+                            (ListAction::All, "播放全部", "iconoir/play-outline.svg")
+                        } else {
+                            (ListAction::Continue, "继续播放", "iconoir/list-video.svg")
+                        },
                         (ListAction::Reverse, "倒序播放", "iconoir/sort-descending.svg"),
                     ]
                     .into_iter()
@@ -749,6 +774,7 @@ pub fn list_playback_button<V: 'static>(
         enabled,
         tooltip,
         palette,
+        continuation: None,
         play: Rc::new(move |action, window, cx| {
             let _ = view.update(cx, |view, cx| play(view, action, window, cx));
         }),

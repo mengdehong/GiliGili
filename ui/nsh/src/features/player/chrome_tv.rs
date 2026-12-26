@@ -100,6 +100,7 @@ impl Player {
                         ))
                 })
             }))
+            .child(self.resume_button())
             .child(dynamic(move || self.hold.indicator()))
             .child(dynamic(move || self.levels.indicator()))
             .child(dynamic(move || {

@@ -23,6 +23,7 @@ pub enum SeasonOpen {
     #[default]
     Default,
     Resume(FollowResume),
+    Advance,
     Episodes,
     PlayerWindow,
 }

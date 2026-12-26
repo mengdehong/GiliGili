@@ -21,7 +21,7 @@ fn ListeningQueue() -> impl IntoElement {
         shell.load(
             Task::new(),
             Priority::Interactive,
-            move |app| entries.start(app, Start::Audio, false),
+            move |app| entries.start(app, Start::Audio, false, false),
             move |result| nav.start_queue(result.expect("valid queue")),
         );
         view()

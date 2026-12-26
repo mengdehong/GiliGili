@@ -7,9 +7,8 @@ use std::{collections::HashSet, num::NonZeroU32, time::Duration};
 
 use app_core::{
     Application, Episode, RequestError,
-    history::ResumePoint,
     links::Bvid,
-    list::{ListAction, PlaylistStart},
+    list::{Continuation, ListAction, PlaylistStart},
     offline::{Key, Kind, State},
 };
 use media_core::playlist::{EndBehavior, Order, Playlist};
@@ -90,17 +89,17 @@ impl Entries {
         app: &Application,
         mode: Start,
         remember: bool,
+        sync: bool,
     ) -> Result<Queue, RequestError> {
         if mode != Start::Continue {
-            return self.build(mode, |_| None);
+            return self.build(mode, None);
         }
         let guard = history::recording(remember).ok_or_else(|| {
             RequestError::Unavailable("已关闭观看记录，请选择其他方式播放。".into())
         })?;
         let identity = history::identity(app)?;
-        let unavailable = || RequestError::Retryable("无法读取上次播放位置，请重试。".into());
-        let store = app.history().map_err(|_| unavailable())?;
-        let outcome = self.build(mode, |id| store.resume(identity, id).ok().flatten());
+        let history = app.episode_history(&self.items, identity, sync)?;
+        let outcome = self.build(mode, Some(history.continuation()));
         guard.check()?;
         if identity != history::identity(app)? {
             return Err(RequestError::Unavailable(
@@ -113,14 +112,16 @@ impl Entries {
     fn build(
         self,
         mode: Start,
-        recent: impl Fn(&Bvid) -> Option<(i64, ResumePoint)>,
+        target: Option<Continuation>,
     ) -> Result<Queue, RequestError> {
         let invalid = || RequestError::Unavailable("列表中暂无可播放的投稿。".into());
         let start = match mode {
-            Start::First => ListAction::All.start(&self.items, recent),
-            Start::Audio => ListAction::Audio.start(&self.items, recent),
-            Start::Reverse => ListAction::Reverse.start(&self.items, recent),
-            Start::Continue => ListAction::Continue.start(&self.items, recent),
+            Start::First => ListAction::All.start(&self.items, |_| None),
+            Start::Audio => ListAction::Audio.start(&self.items, |_| None),
+            Start::Reverse => ListAction::Reverse.start(&self.items, |_| None),
+            Start::Continue => {
+                return Queue::continuing(self.items, target.ok_or_else(invalid)?).ok_or_else(invalid);
+            }
             Start::Here | Start::Shuffle => Some(PlaylistStart {
                 index: if mode == Start::Here {
                     self.anchor.ok_or_else(invalid)?
@@ -141,6 +142,9 @@ impl Entries {
         Ok(Queue {
             list,
             from_beginning: start.from_beginning,
+            initial: None,
+            following: None,
+            automatic: false,
             start_audio: mode == Start::Audio,
         })
     }
@@ -255,6 +259,9 @@ impl LocalEntries {
         Some(Queue {
             list,
             from_beginning: false,
+            initial: None,
+            following: None,
+            automatic: false,
             start_audio: false,
         })
     }
@@ -269,24 +276,64 @@ pub enum Move {
 pub struct Queue {
     list: Playlist<Clip>,
     from_beginning: bool,
+    initial: Option<Continuation>,
+    following: Option<usize>,
+    pub automatic: bool,
     start_audio: bool,
 }
 
 impl Queue {
     /// Starting from a collection is an explicit new queue. The original
     /// detail and any prior queue remain in the navigation history.
-    pub fn collection(collection: &app_core::Collection) -> Option<Self> {
-        let entries = collection
-            .episodes
-            .iter()
-            .take(LIMIT)
-            .cloned()
-            .map(Clip::Online)
-            .collect();
-        let list = Playlist::new(entries, 0, Order::Forward)?;
+    pub fn open_collection(
+        app: &Application,
+        place: crate::creator::Location,
+        sync: bool,
+        guard: history::Recording,
+    ) -> Result<Option<Self>, RequestError> {
+        let crate::creator::Shelf::List(id) = place.shelf else {
+            return Ok(None);
+        };
+        let Some((items, target)) =
+            app.collection_playback(place.uid, id, sync, || guard.is_current())?
+        else {
+            return Ok(None);
+        };
+        guard.check()?;
+        let offset = target
+            .index()
+            .saturating_sub(LIMIT / 2)
+            .min(items.len().saturating_sub(LIMIT));
+        let mut queue =
+            Self::window(items.into_iter().skip(offset).take(LIMIT).collect(), target, offset);
+        if let Some(queue) = &mut queue {
+            queue.automatic = true;
+        }
+        Ok(queue)
+    }
+
+    pub fn collection(collection: &app_core::Collection, target: Continuation) -> Option<Self> {
+        let offset = target
+            .index()
+            .saturating_sub(LIMIT / 2)
+            .min(collection.episodes.len().saturating_sub(LIMIT));
+        let items = collection.episodes.iter().skip(offset).take(LIMIT).cloned().collect();
+        Self::window(items, target, offset)
+    }
+
+    fn continuing(items: Vec<Episode>, target: Continuation) -> Option<Self> {
+        Self::window(items, target, 0)
+    }
+
+    fn window(items: Vec<Episode>, target: Continuation, offset: usize) -> Option<Self> {
+        let entries = items.into_iter().map(Clip::Online).collect();
+        let list = Playlist::new(entries, target.index().checked_sub(offset)?, Order::Forward)?;
         Some(Self {
             list,
-            from_beginning: true,
+            automatic: false,
+            initial: Some(target),
+            following: Some(target.index().checked_sub(offset)?),
+            from_beginning: false,
             start_audio: false,
         })
     }
@@ -297,13 +344,20 @@ impl Queue {
         self.start_audio
     }
 
+    pub fn reviewing(&self) -> bool {
+        self.following.is_some_and(|index| self.list.current_index() < index)
+    }
+
     pub fn list(&self) -> &Playlist<Clip> {
         &self.list
     }
 
     pub fn target(&self) -> Target {
         match self.list.current() {
-            Clip::Online(ep) => Target::Online(ep.playback_link(self.from_beginning)),
+            Clip::Online(ep) => Target::Online(
+                self.initial
+                    .map_or_else(|| ep.playback_link(self.from_beginning), |target| target.link(ep)),
+            ),
             Clip::Offline { key, .. } => Target::Offline(key.clone()),
         }
     }
@@ -314,6 +368,10 @@ impl Queue {
 
     fn finished(&mut self, behavior: EndBehavior) -> Option<Target> {
         self.list.on_finished(behavior)?;
+        if self.following.is_some() && self.list.order() == Order::Forward {
+            self.following = Some(self.list.current_index());
+        }
+        self.initial = None;
         self.from_beginning = true;
         Some(self.target())
     }
@@ -324,7 +382,8 @@ impl Queue {
             Move::Previous => self.list.previous_item(),
             Move::Select(index) => self.list.select(index),
         }?;
-        self.from_beginning = true;
+        self.initial = None;
+        self.from_beginning = !matches!(action, Move::Select(_));
         Some(self.target())
     }
 }
@@ -387,6 +446,12 @@ impl Trail {
                 }
                 _ => Finish::Local(next),
             };
+        }
+        if behavior == Advance
+            && let Some(series) = detail.series()
+            && let Some(next) = series.info.next_season(series.selected)
+        {
+            return Finish::Queue(Target::Series(app_core::pgc::SeasonLink::Season(next.id)));
         }
         if behavior == Related && detail.is_upload() {
             self.recommendation(related)
@@ -545,7 +610,7 @@ mod tests {
     fn listen_from_start_follows_the_desktop_audio_action() {
         let cards = [video(1), video(2), video(3)];
         let mut queue = Entries::capture(cards.iter(), Some(2))
-            .build(Start::Audio, |_| panic!("must not read history"))
+            .build(Start::Audio, None)
             .unwrap();
         assert!(queue.start_audio() && queue.from_beginning);
         assert_eq!(queue.target().key(), "av1/1");
@@ -556,7 +621,7 @@ mod tests {
     fn reverse_uses_shared_order_and_stops_without_wrapping() {
         let cards = [video(1), video(2), video(3)];
         let mut queue = Entries::capture(cards.iter(), None)
-            .build(Start::Reverse, |_| None)
+            .build(Start::Reverse, None)
             .unwrap();
         assert_eq!(queue.target().key(), "av3/1");
         assert_eq!(queue.finished(EndBehavior::Advance).unwrap().key(), "av2/1");
@@ -570,7 +635,7 @@ mod tests {
     fn changing_order_preserves_current_and_wraps_in_the_new_order() {
         let cards = [video(1), video(2), video(3)];
         let mut queue = Entries::capture(cards.iter(), Some(0))
-            .build(Start::Here, |_| None)
+            .build(Start::Here, None)
             .unwrap();
         queue.set_order(Order::Reverse);
         assert_eq!(queue.target().key(), "av1/1");
@@ -611,6 +676,27 @@ mod tests {
     }
 
     #[test]
+    fn collection_starts_at_the_saved_episode_without_moving_explicit_selections() {
+        let cards = [video(1), video(2), video(3)];
+        let items = Entries::capture(cards.iter(), None).items;
+        let target = Continuation::Resume {
+            index: 1,
+            part: NonZeroU32::new(2),
+            position: Duration::from_secs(19),
+        };
+        let mut queue = Queue::continuing(items, target).unwrap();
+        assert_eq!(queue.list().current_index(), 1);
+        assert!(
+            matches!(queue.target(), Target::Online(link) if link.part == NonZeroU32::new(2) && link.start == Some(Duration::from_secs(19)))
+        );
+        assert!(
+            matches!(queue.change(Move::Select(0)), Some(Target::Online(link)) if link.start.is_none())
+        );
+        assert_eq!(queue.list().current_index(), 0);
+        assert!(queue.reviewing());
+    }
+
+    #[test]
     fn continue_honors_requested_part_and_only_resumes_the_initial_item() {
         let mut first = video(1);
         let mut second = first.clone();
@@ -621,16 +707,18 @@ mod tests {
             crate::catalog::direct("https://www.bilibili.com/video/BV1B7411m7LV?p=2").unwrap(),
         );
         let cards = [first, second, video(3)];
-        let point = ResumePoint {
-            cid: NonZeroU64::MIN,
-            part: NonZeroU32::new(2).unwrap(),
+        let point = Continuation::Resume {
+            index: 1,
+            part: NonZeroU32::new(2),
             position: Duration::from_secs(42),
         };
         let mut queue = Entries::capture(cards.iter(), None)
-            .build(Start::Continue, |_| Some((99, point)))
+            .build(Start::Continue, Some(point))
             .unwrap();
         assert_eq!(queue.list().current_index(), 1);
-        assert!(matches!(queue.target(), Target::Online(link) if link.start.is_none()));
+        assert!(
+            matches!(queue.target(), Target::Online(link) if link.start == Some(Duration::from_secs(42)) && link.part == NonZeroU32::new(2))
+        );
         assert!(
             matches!(queue.finished(EndBehavior::Advance), Some(Target::Online(link)) if link.start == Some(Duration::ZERO))
         );
@@ -643,13 +731,13 @@ mod tests {
         let batch = Entries::capture(cards.iter(), Some(544));
         assert!(batch.truncated);
         assert_eq!(batch.items().len(), LIMIT);
-        let queue = batch.build(Start::Here, |_| None).unwrap();
+        let queue = batch.build(Start::Here, None).unwrap();
         assert_eq!(queue.target().key(), "av545/1");
         let batch = Entries::capture(cards.iter(), Some(3));
         assert_eq!(batch.anchor(), Some(2));
         assert!(
             Entries::capture(cards[..1].iter(), None)
-                .build(Start::First, |_| None)
+                .build(Start::First, None)
                 .is_err()
         );
     }

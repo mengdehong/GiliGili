@@ -4,6 +4,25 @@ use mobile_client::playlist::{LIMIT, Queue};
 
 use super::*;
 
+pub(super) fn watch_title(
+    history: &app_core::list::EpisodeHistory,
+    index: usize,
+    title: String,
+) -> String {
+    match history.status(index) {
+        Some(app_core::list::Progress::Completed) => format!("已看完 · {title}"),
+        Some(app_core::list::Progress::Elapsed(time)) if !time.is_zero() => {
+            let prefix = if history.latest() == Some(index) {
+                "上次看到"
+            } else {
+                "看到"
+            };
+            format!("{prefix} {} · {title}", clock(time.as_secs()))
+        }
+        _ => title,
+    }
+}
+
 impl Details {
     pub(super) fn collection_row(self, index: usize) {
         let data = self.data.get();
@@ -11,7 +30,7 @@ impl Details {
             return;
         };
         if index == 0 {
-            if let Some(queue) = Queue::collection(collection) {
+            if let Some(queue) = Queue::collection(collection, data.collection_history.continuation()) {
                 self.play_collection(queue);
             }
             return;
@@ -21,7 +40,13 @@ impl Details {
                 self.focus.set(Focus::Player);
                 self.player.key("play");
             } else {
-                self.follow(Target::Online(episode.playback_link(false)), index);
+                let mut link = episode.playback_link(false);
+                if let Some(app_core::list::Progress::Elapsed(time)) =
+                    data.collection_history.status(index - 1)
+                {
+                    link.start.get_or_insert(time);
+                }
+                self.follow(Target::Online(link), index);
             }
         }
     }
@@ -75,7 +100,9 @@ impl Details {
         let collection = data.video.collection.as_ref();
         let title = collection.map_or_else(String::new, |c| c.title.clone());
         let count = collection.map_or(0, |c| c.episodes.len());
-        let action = if count > LIMIT {
+        let action = if data.collection_history.latest().is_some() {
+            data.collection_history.continuation().label()
+        } else if count > LIMIT {
             format!("连播前 {LIMIT} 个视频")
         } else if large {
             "连播".to_owned()
@@ -86,7 +113,9 @@ impl Details {
             let episode = move || {
                 let index = at.index().checked_sub(1)?;
                 let data = self.data.get();
-                data.video.collection.as_ref()?.episodes.get(index).cloned()
+                let mut item = data.video.collection.as_ref()?.episodes.get(index)?.clone();
+                item.title = watch_title(&data.collection_history, index, item.title);
+                Some(item)
             };
             let active = move || at.index() > 0 && selected.get() == at.index().checked_sub(1);
             let title = title.clone();
@@ -240,6 +269,7 @@ impl Details {
             self.scroll.replace(*event);
         })
         .flex_1()
+        .initial_scroll_index(selected.get_untracked().map_or(0, |index| index.saturating_sub(1)))
         .estimated_item_size(px(height))
         .row_gap(px(4.))
         .content_padding(px(8.))
@@ -269,7 +299,12 @@ impl Details {
                             .get()
                             .series()
                             .and_then(|s| s.info.seasons.get(i))
-                            .map(|s| s.title.clone())
+                            .map(|s| {
+                                s.progress_label().map_or_else(
+                                    || s.title.clone(),
+                                    |progress| format!("{} · {progress}", s.title),
+                                )
+                            })
                             .unwrap_or_default()
                     })
                     .number_of_lines(2)

@@ -70,7 +70,12 @@ fn page_target(address: &str) -> Option<Target> {
     live::direct(address)
         .map(Target::Live)
         .or_else(|| creator::direct(address).map(Target::Creator))
-        .or_else(|| series::direct(address).map(Target::Series))
+        .or_else(|| {
+            series::direct(address).and_then(|link| match url::Url::parse(address) {
+                Ok(url) => Target::series_at(link, &url),
+                Err(_) => Some(Target::Series(link)),
+            })
+        })
 }
 
 pub(crate) fn looks_like_url(value: &str) -> bool {
@@ -181,7 +186,7 @@ fn card(item: SearchItem) -> Option<Card> {
             .flatten()
             .collect::<Vec<_>>()
             .join(" · ");
-            (Target::Series(target), detail, season.episodes, None, None)
+            (Target::series_at(target, &url)?, detail, season.episodes, None, None)
         }
         SearchKind::User(user) => {
             let info = [

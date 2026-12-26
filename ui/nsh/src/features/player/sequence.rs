@@ -73,8 +73,17 @@ impl Player {
         Some(Target::Online(episode.playback_link(false)))
     }
 
+    pub(super) fn next_season(self) -> Option<Target> {
+        let detail = self.detail.get();
+        let series = detail.series()?;
+        let next = series.info.next_season(series.selected)?;
+        Some(Target::Series(SeasonLink::Season(next.id)))
+    }
+
     pub(in crate::features) fn can_step(self, forward: bool) -> bool {
-        self.has_neighbor(forward) || self.collection_neighbor(forward).is_some()
+        self.has_neighbor(forward)
+            || self.collection_neighbor(forward).is_some()
+            || forward && !self.playlist.queued() && self.next_season().is_some()
     }
 
     fn media_neighbors(self) -> EpisodeNeighbors {
@@ -180,6 +189,11 @@ impl Player {
             return;
         } else if !matches!(action, Move::Select(_))
             && let Some(next) = self.collection_neighbor(matches!(action, Move::Next))
+        {
+            self.transfer_to(next, intent);
+            return;
+        } else if matches!(action, Move::Next)
+            && let Some(next) = self.next_season()
         {
             self.transfer_to(next, intent);
             return;

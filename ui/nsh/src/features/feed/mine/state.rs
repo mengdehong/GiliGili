@@ -121,7 +121,7 @@ impl State {
         b.shell.load(
             self.queue,
             Priority::Interactive,
-            move |app| entries.start(app, Start::First, false),
+            move |app| entries.start(app, Start::First, false, false),
             move |result| {
                 if b.shell.identity_epoch.get_untracked() != epoch
                     || b.covered()

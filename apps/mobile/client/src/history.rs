@@ -164,10 +164,11 @@ pub fn resume(app: &Application, video: &VideoDetail) -> Result<Option<ResumePoi
 pub fn save_progress(
     app: &Application,
     expected: Session,
-    video: &VideoDetail,
+    detail: &crate::catalog::Detail,
     part: NonZeroU32,
     position: Duration,
     completed: bool,
+    review: bool,
 ) -> Result<(), RequestError> {
     expected.recording.check()?;
     let accounts = app.accounts().map_err(storage_error)?;
@@ -181,12 +182,35 @@ pub fn save_progress(
     {
         return Err(RequestError::SignIn("观看记录账号已从本机移除。".into()));
     }
+    let video = &detail.video;
     let selected = video.part(Some(part)).map_err(RequestError::Unavailable)?;
     let history = app.history().map_err(storage_error)?;
     expected.recording.check()?;
     require_identity(accounts.as_ref(), expected.identity)?;
     history.save_metadata(video, part).map_err(storage_error)?;
+    if let Some(entry) = detail.series().and_then(|series| series.info.entry(series.selected)) {
+        history
+            .save_season_entry(&video.bvid, selected.cid, entry)
+            .map_err(storage_error)?;
+    }
     expected.recording.check()?;
+    if review {
+        let progress = if completed {
+            WatchProgress::Completed
+        } else {
+            WatchProgress::At(position)
+        };
+        return history
+            .save_review(
+                expected.identity,
+                &video.bvid,
+                LocalWatch {
+                    part,
+                    point: WatchPoint { cid: selected.cid, progress },
+                },
+            )
+            .map_err(storage_error);
+    }
     save(
         history.as_ref(),
         expected.identity,

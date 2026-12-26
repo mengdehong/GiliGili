@@ -153,7 +153,12 @@ impl Plan {
         if self.fixed_part && point.cid != self.cid {
             return None;
         }
-        let part = self.parts.iter().find(|part| part.cid == point.cid)?;
+        let index = self.parts.iter().position(|part| part.cid == point.cid)?;
+        let part = if !self.fixed_part && point.progress == WatchProgress::Completed {
+            self.parts.get(index + 1).or_else(|| self.parts.first())?
+        } else {
+            &self.parts[index]
+        };
         let position = match point.progress {
             WatchProgress::At(position) if part.duration.is_some_and(|duration| position > duration) => {
                 return None;

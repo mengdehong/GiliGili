@@ -55,6 +55,7 @@ pub(super) fn page(b: Browser, anchor: Option<usize>) -> View {
         .rows
         .with(|rows| Entries::capture(rows.items.iter().map(Rc::as_ref), anchor));
     let remember = b.shell.preferences.with_untracked(|p| p.remember());
+    let sync = b.shell.preferences.with_untracked(|p| p.watch_sync);
     let count = entries.items().len();
     let mut options = vec![];
     if let Some(i) = entries.anchor() {
@@ -67,7 +68,7 @@ pub(super) fn page(b: Browser, anchor: Option<usize>) -> View {
     if remember {
         options.push((
             Start::Continue,
-            Choice::new("继续播放", "最近的本机进度", false),
+            Choice::new("继续播放", "从上次观看处继续", false),
         ));
     }
     options.push((
@@ -109,7 +110,7 @@ pub(super) fn page(b: Browser, anchor: Option<usize>) -> View {
         b.shell.load(
             job,
             Priority::Interactive,
-            move |app| entries.start(app, action, remember),
+            move |app| entries.start(app, action, remember, sync),
             move |result| match result {
                 Ok(queue) => {
                     close();

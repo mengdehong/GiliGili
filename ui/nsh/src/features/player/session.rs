@@ -39,7 +39,13 @@ impl Player {
             |t| t.full,
         );
         let play = transfer.as_ref().map_or_else(
-            || playlist.queued() || listen || prefs.autoplay,
+            || {
+                playlist
+                    .queue
+                    .with(|queue| queue.as_ref().is_some_and(|queue| !queue.automatic))
+                    || listen
+                    || prefs.autoplay
+            },
             |t| t.intent != Intent::Pause && t.pause_by.is_none_or(|end| end > Instant::now()),
         );
         let locked = full
@@ -121,6 +127,10 @@ impl Player {
             access: signal(PlaybackAccess::Full),
             progress: stored(None),
             resume_check: Task::new(),
+            review: stored(Default::default()),
+            reviewing: stored(false),
+            resume_notice: signal(None),
+            notice_timer: Task::new(),
             watch: stored(None),
             rates: stored(prefs.rates.clone()),
             speed: signal(options.map_or(f64::from(prefs.rate_percent) / 100., |s| s.speed)),
@@ -231,6 +241,16 @@ impl Player {
                             .await;
                         let play = play && !p.session.with_untracked(SessionState::pause_on_open);
                         p.open(part, pos, play);
+                        if !pos.is_zero()
+                            && detail.local().is_none()
+                            && (detail.requested.start.is_none()
+                                || p.playlist.queued()
+                                || detail
+                                    .series()
+                                    .is_some_and(|series| series.info.viewing.start == Some(pos)))
+                        {
+                            p.resume_notice.set(Some(pos.as_secs()));
+                        }
                     });
                 }
                 Err(e) => {
@@ -438,6 +458,15 @@ impl Player {
         self.restore_choices.replace(self.choices());
         self.session.set(SessionState::Idle);
         self.progress.replace(None);
+        self.notice_timer.cancel();
+        self.resume_notice.set(None);
+        self.review.replace(Default::default());
+        let queued_review = self
+            .playlist
+            .queue
+            .with(|queue| queue.as_ref().is_some_and(|queue| queue.reviewing()));
+        self.reviewing
+            .replace(queued_review || self.detail.get().reviewing(part));
         self.access.set(PlaybackAccess::Full);
         self.credits.reset(changed);
         self.part.set(part);
@@ -525,7 +554,12 @@ impl Player {
 
     pub fn change_part(self, number: NonZeroU32) {
         if self.part.get_untracked() != number {
-            self.open(number, Duration::ZERO, true);
+            let detail = self.detail.get();
+            let position = detail
+                .part_history
+                .part_resume(&detail.video, Some(number))
+                .map_or(Duration::ZERO, |point| point.position);
+            self.open(number, position, true);
         }
     }
 
@@ -864,8 +898,27 @@ impl Player {
             self.source_aspect
                 .set(next.width as f32 * pixel / next.height as f32);
         }
+        if ready && !had_output && self.resume_notice.get_untracked().is_some() {
+            self.notice_timer.start(async move {
+                timer(Duration::from_secs(5)).await;
+                self.resume_notice.set(None);
+            });
+        }
+        self.review.with(|review| {
+            review.observe(
+                Instant::now(),
+                &next.playback_phase(),
+                (ready && next_pending_seek.is_none() && !released)
+                    .then(|| Duration::from_millis(position)),
+                next.external_seek_revision,
+                next.speed,
+            )
+        });
         self.watch.with(|watch| {
             let Some(watch) = watch else { return };
+            if self.protected_review() {
+                return;
+            }
             if old.external_seek_revision != next.external_seek_revision {
                 watch.sought();
             }
@@ -977,6 +1030,10 @@ impl Player {
         }
     }
 
+    fn protected_review(self) -> bool {
+        self.reviewing.get() && !self.review.with(|review| review.committed())
+    }
+
     pub fn persist(self) {
         if !self.detail.get().records_progress()
             || self.access.get_untracked().is_limited()
@@ -1003,6 +1060,7 @@ impl Player {
         let part = self.part.get_untracked();
         let client = self.shell.client.get();
         let queue = client.downloads();
+        let review = self.protected_review();
         let result = client.save(move |app| {
             if let Some(local) = detail.local() {
                 if let (Some(queue), Some(recording)) = (queue, detail.recording) {
@@ -1020,10 +1078,11 @@ impl Player {
             mobile_client::history::save_progress(
                 app,
                 identity,
-                &detail.video,
+                &detail,
                 part,
                 Duration::from_millis(position),
                 completed,
+                review,
             )
         });
         if result.is_ok() {
@@ -1773,6 +1832,15 @@ impl Player {
             self.seek_step(key == "next");
             return true;
         }
+        if self.shell.tv
+            && key == "left"
+            && self.is_fullscreen_untracked()
+            && self.resume_notice.get_untracked().is_some()
+            && self.with_native(|native| native.is_some_and(|s| s.output_ready() && s.is_ready()))
+        {
+            self.restart_resume();
+            return true;
+        }
         if self.shell.policy_untracked().is_tv() && !self.is_fullscreen_untracked() {
             match key {
                 "ok" => {
@@ -1988,6 +2056,7 @@ impl Player {
     }
 
     pub fn seek_to(self, seconds: f64) {
+        self.resume_notice.set(None);
         if seconds.is_finite() && seconds >= 0. {
             self.command("seek", json!((seconds * 1000.) as u64));
         }

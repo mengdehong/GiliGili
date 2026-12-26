@@ -48,6 +48,7 @@ pub enum SpaceEvent {
     Content(LinkTarget),
     Playlist(ListPlayback),
     Favorites(Location),
+    Collection(NonZeroU64, CollectionId, String),
     Relations(OwnRelationsTab),
 }
 
@@ -1074,11 +1075,9 @@ impl SpaceView {
     ) {
         let location = match collection {
             CollectionId::Favorite(id) => Some((SubscriptionId::Folder(id), DetailOrigin::Folder)),
-            CollectionId::Season(id) => {
-                Some((SubscriptionId::Season(id), DetailOrigin::Member(self.link.uid)))
-            }
-            CollectionId::SubscribedSeason(id) => {
-                Some((SubscriptionId::Season(id), DetailOrigin::Subscription))
+            CollectionId::Season(_) | CollectionId::SubscribedSeason(_) | CollectionId::Series(_) => {
+                cx.emit(SpaceEvent::Collection(self.link.uid, collection, title.to_owned()));
+                return;
             }
             _ => None,
         };
@@ -1224,10 +1223,16 @@ impl SpaceView {
         let uid = self.link.uid;
         let viewer = self.viewer;
         let api = ui_core::services::application(cx);
+        let scope = ui_core::playback::ResumeScope::read(cx);
+        let continuing = action == ListAction::Continue
+            && matches!(source, ContentSource::Collection(_))
+            && !cx.global::<ui_core::incognito::Incognito>().is_enabled();
+        let sync = ui_core::watch_sync::scope(cx).is_some();
         let task = cx.spawn(async move |view, cx| {
             let executor = cx.background_executor();
             let result = async {
-                let client = executor.spawn(async move { current_client(api, viewer) }).await?;
+                let reader = api.clone();
+                let client = executor.spawn(async move { current_client(reader, viewer) }).await?;
                 let fetch = |cursor: Option<Cursor>| {
                     let client = client.clone();
                     let source = source.clone();
@@ -1258,7 +1263,17 @@ impl SpaceView {
                     entries.extend(video_entries(&response.items));
                     next = response.next;
                 }
-                Ok(entries)
+                if continuing {
+                    entries.reverse();
+                    return executor
+                        .spawn_read(Priority::Playback, async move {
+                            let identity = ui_core::services::LocalHistory::playback_identity(&api);
+                            let target = api.episode_history(&entries, identity, sync)?.continuation();
+                            Ok((entries, Some(target)))
+                        })
+                        .await;
+                }
+                Ok((entries, None))
             }
             .await;
             let _ = view.update(cx, |view, cx| {
@@ -1268,13 +1283,18 @@ impl SpaceView {
                 content.playlist = PlaylistPreparation::Idle;
                 if revision == AccountChanges::revision(cx, Purpose::Main) {
                     match result {
-                        Ok(entries) => {
-                            if let Some(playlist) = ListPlayback::new(entries, action, cx) {
+                        Ok((entries, target)) if scope == ui_core::playback::ResumeScope::read(cx) => {
+                            let playlist = match target {
+                                Some(target) => ListPlayback::continuing(entries, target),
+                                None => ListPlayback::new(entries, action, cx),
+                            };
+                            if let Some(playlist) = playlist {
                                 cx.emit(SpaceEvent::Playlist(playlist));
                             } else {
                                 content.playlist = PlaylistPreparation::Empty;
                             }
                         }
+                        Ok(_) => {}
                         Err(error) => content.playlist = PlaylistPreparation::Failed(error),
                     }
                 }

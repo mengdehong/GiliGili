@@ -202,6 +202,12 @@ impl FavoritesView {
             cx,
             Self::play_list,
         )
+        .continuation(
+            self.details
+                .continuation
+                .filter(|(scope, _)| *scope == ui_core::playback::ResumeScope::read(cx))
+                .map(|(_, target)| target),
+        )
     }
 
     fn set_subscription(

@@ -51,7 +51,7 @@ use gpui_kit::{
     SharedString, Size, Subscription, Task, UniformListScrollHandle, Window, WindowVisibility,
     base::{ElementExt, SelectableText, TextSelection},
     component::{
-        WindowExt,
+        Sizable, WindowExt,
         menu::{ContextMenuExt, PopupMenuItem},
         slider::{SliderEvent, SliderState, SliderValue},
         text::TextView,
@@ -193,7 +193,11 @@ impl PlaybackStart {
             return Ok(Self {
                 cid: part.cid,
                 part: part.number,
-                position: StartPosition::Resume(saved.position),
+                position: if saved.position.is_zero() {
+                    StartPosition::Beginning
+                } else {
+                    StartPosition::Resume(saved.position)
+                },
             });
         }
         let part = detail.part(link.part)?;
@@ -221,7 +225,7 @@ impl ReadyVideo {
         let saved = if private {
             Ok(None)
         } else {
-            Self::read_position(&detail.bvid, cx)
+            Self::video_position(&detail, link, cx)
         };
         let start = PlaybackStart::resolve(&detail, link, saved.as_ref().ok().copied().flatten());
         Self {
@@ -231,6 +235,21 @@ impl ReadyVideo {
             metadata_saved: None,
             saved_revision: AccountChanges::revision(cx, Purpose::History),
         }
+    }
+
+    fn video_position(
+        detail: &VideoDetail,
+        link: &VideoLink,
+        cx: &App,
+    ) -> Result<Option<ResumePoint>, String> {
+        if detail.parts.len() < 2 || cx.global::<Incognito>().is_enabled() || detail.interactive {
+            return Self::read_position(&detail.bvid, cx);
+        }
+        let store = cx.global::<LocalHistory>().store()?;
+        let identity = LocalHistory::playback_identity(&ui_core::services::application(cx));
+        app_core::list::EpisodeHistory::parts(detail, identity, store)
+            .map(|history| history.part_resume(detail, link.part))
+            .map_err(|error| error.to_string())
     }
 
     fn read_position(bvid: &Bvid, cx: &gpui_kit::App) -> Result<Option<ResumePoint>, String> {
@@ -765,6 +784,9 @@ pub struct DetailView {
     history_comments: Option<Arc<HistoryComments>>,
     playback: PlaybackSession,
     watch: Option<watch::Tracking>,
+    review: app_core::watch_sync::ReviewGuard,
+    protected_review: bool,
+    resume_notice: Option<(Duration, Task<()>)>,
     watched: WatchedPlayback,
     startup_trace: Option<StartupTrace>,
     private_playback: bool,
@@ -900,14 +922,16 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        link.start = start;
+        link.start = start.or(season.work.viewing.start);
         let mut view = Self::build(
             PlaybackMode::Season { link, playback: season },
             VideoOpen {
                 play_now: start.is_some()
                     || matches!(
                         open,
-                        content_links::SeasonOpen::Resume(_) | content_links::SeasonOpen::PlayerWindow
+                        content_links::SeasonOpen::Resume(_)
+                            | content_links::SeasonOpen::Advance
+                            | content_links::SeasonOpen::PlayerWindow
                     ),
                 ..Default::default()
             },
@@ -1082,6 +1106,9 @@ impl DetailView {
                 PlaybackSession::Idle
             },
             watch: None,
+            review: Default::default(),
+            protected_review: false,
+            resume_notice: None,
             watched: WatchedPlayback::default(),
             startup_trace: None,
             private_playback: false,
@@ -1400,8 +1427,9 @@ impl DetailView {
             return;
         };
         let bvid = video.detail.bvid.clone();
+        let resume_target = self.resume_target();
         if let Some(link) = self.mode.video_link_mut()
-            && link.start == Some(Duration::ZERO)
+            && (resume_target || link.start == Some(Duration::ZERO))
         {
             link.start = None;
         }
@@ -2249,6 +2277,7 @@ impl DetailView {
         mut window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        self.resume_notice = None;
         self.detach_player_surface(window.as_deref(), cx);
         self.cover_fade = None;
         self.opening_cover = None;
@@ -2284,6 +2313,8 @@ impl DetailView {
         {
             eprintln!("{error}");
         }
+        self.review = Default::default();
+        self.protected_review = false;
         if let Some(mut watch) = self.watch.take() {
             watch.flush(cx);
         }
@@ -2309,7 +2340,7 @@ impl DetailView {
             && let Some(link) = self.mode.video_link()
         {
             video.saved =
-                cached_position.map_or_else(|| ReadyVideo::read_position(&video.detail.bvid, cx), Ok);
+                cached_position.map_or_else(|| ReadyVideo::video_position(&video.detail, link, cx), Ok);
             video.saved_revision = AccountChanges::revision(cx, Purpose::History);
             video.select_start(link);
             if self.playback_kind() == PlaybackKind::Vod {
@@ -2360,11 +2391,36 @@ impl DetailView {
             if let Ok(store) = store
                 && let Ok(()) = store.save_metadata(&video.detail, start.part)
             {
+                if let Some(season) = self.mode.season()
+                    && season.episode().cid == Some(start.cid)
+                    && let Some(entry) = season.work.entry(season.episode().id)
+                    && let Err(error) = store.save_season_entry(&video.detail.bvid, start.cid, entry)
+                {
+                    eprintln!("保存季度观看信息失败。{error}");
+                }
                 video.metadata_saved = Some(start.part);
             }
         }
         let error = if video.detail.interactive {
             None
+        } else if self.protected_review {
+            let Ok(start) = video.start else { return None };
+            if video.saved_revision != AccountChanges::revision(cx, Purpose::History) {
+                return None;
+            }
+            let identity = LocalHistory::playback_identity(&self.api);
+            let review = app_core::history::LocalWatch {
+                part: start.part,
+                point: app_core::history::WatchPoint { cid: start.cid, progress },
+            };
+            cx.global::<LocalHistory>()
+                .store()
+                .and_then(|store| {
+                    store
+                        .save_review(identity, &video.detail.bvid, review)
+                        .map_err(|error| format!("无法保存回看进度。{error}"))
+                })
+                .err()
         } else if let Some(watch) = &mut self.watch {
             video.saved = watch
                 .save(progress, cx.global::<LocalHistory>())
@@ -2467,6 +2523,7 @@ impl DetailView {
         self.bind_watched(cx);
         let interaction_before = self.interaction.presentation(self.playback_position());
         let manual_segment_before = self.manual_segment();
+        let reviewing = self.reviewing();
         let seek_before = self.seek_revision;
         let Some(active) = self.playback.active_mut() else {
             return;
@@ -2490,8 +2547,17 @@ impl DetailView {
                 || previewing
                 || matches!(access, app_core::streams::PlaybackAccess::Partial { .. }),
         );
+        let eligible = confirmed && !previewing && !limited;
+        self.review.observe(
+            Instant::now(),
+            &current.phase,
+            current.confirmed_position.filter(|_| eligible),
+            current.seek_revision,
+            current.speed,
+        );
+        self.protected_review = reviewing && !self.review.committed();
         if let Some(watch) = &mut self.watch {
-            watch.observe(&current, confirmed && !previewing && !limited, cx);
+            watch.observe(&current, eligible && !self.protected_review, cx);
         }
         let finished = confirmed
             && current.phase == Phase::Ended
@@ -2499,6 +2565,9 @@ impl DetailView {
         let started = self.fullscreen.on_start.take_on_start(&current.phase);
         let phase = current.phase.clone();
         let phase_changed = status.phase != phase;
+        let show_resume = eligible
+            && matches!(phase, Phase::Paused | Phase::Playing)
+            && (status.confirmed_position.is_none() || status.phase == Phase::Loading);
         let transport_changed = status.presentation_changed(&current)
             || self.media.audio_only
                 && (status.position as u64 != current.position as u64
@@ -2545,6 +2614,24 @@ impl DetailView {
             self.sync_playback_resources(window, cx);
         } else if let Some(active) = self.playback.active_mut() {
             active.media_track.sync_resources(&active.status, None, cx);
+        }
+        if show_resume
+            && let Some(active) = self.playback.active()
+            && let Some(position) = active.initial.position.filter(|time| !time.is_zero())
+            && self.playback_kind().is_online()
+            && (self.resume_target() || self.mode.video_link().is_some_and(|link| link.start.is_none()))
+        {
+            self.resume_notice = Some((
+                position,
+                cx.spawn(async move |view, cx| {
+                    cx.background_executor().timer(Duration::from_secs(5)).await;
+                    let _ = view.update(cx, |view, cx| {
+                        view.resume_notice = None;
+                        cx.notify();
+                    });
+                }),
+            ));
+            cx.notify();
         }
         if let Some(position) = position {
             self.save_position(position, cx);
@@ -2913,6 +3000,7 @@ impl DetailView {
     }
 
     fn seek_to(&mut self, position: f64) -> Option<f64> {
+        self.resume_notice = None;
         self.playback_scroll.seek_origin = None;
         if self.interaction_waiting() {
             return None;
@@ -3370,6 +3458,11 @@ impl DetailView {
             | PlaybackSession::HistoryDeferred { .. }
             | PlaybackSession::SuspendedHot { .. } => {
                 let hint = match start.map(|start| (start.position, start.part)) {
+                    Some((StartPosition::Link(position), _))
+                        if !position.is_zero() && self.resume_target() =>
+                    {
+                        Some(format!("继续播放 · {}", timestamp(position.as_secs_f64())))
+                    }
                     Some((StartPosition::Resume(position), _))
                         if !self.playback_kind().uses_numbered_resume_hint() =>
                     {
@@ -3596,6 +3689,39 @@ impl DetailView {
             .children(self.hint.render(self.palette.player().accent, window, cx).map(|hint| {
                 hint.when(fullscreen, |hint| hint.top(ui::rem(player::FULLSCREEN_HEADER_HEIGHT)))
             }))
+            .children(
+                self.resume_notice
+                    .as_ref()
+                    .filter(|_| {
+                        foreground_clear && !self.controls_locked(window) && self.playback.is_active()
+                    })
+                    .map(|(position, _)| {
+                        div()
+                            .absolute()
+                            .left_3()
+                            .bottom(ui::rem(76.))
+                            .rounded_sm()
+                            .bg(gpui_kit::rgba(player_color::OVERLAY))
+                            .px_2()
+                            .py_1()
+                            .text_sm()
+                            .text_color(gpui_kit::white())
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(format!("续播至 {}", timestamp(position.as_secs_f64())))
+                            .child(
+                                gpui_kit::component::button::Button::new("restart-resume")
+                                    .small()
+                                    .label("从头播放")
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.resume_notice = None;
+                                        view.seek_to_time(Duration::ZERO, window, cx);
+                                        cx.notify();
+                                    })),
+                            )
+                    }),
+            )
             .children(self.danmaku_feedback(cx))
             .children(foreground.into_iter().flatten());
         ui::theme::PlayerTheme::scope(

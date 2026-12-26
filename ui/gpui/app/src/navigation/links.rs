@@ -160,7 +160,7 @@ impl MainView {
             PageLink::Topic(id) => {
                 self.open_dynamics(DynamicsScreen::Topic(Topic { id, name: String::new() }), window, cx)
             }
-            PageLink::SpaceCollection { uid, id } => self.open_space_collection(uid, id, window, cx),
+            PageLink::SpaceCollection { uid, id } => self.open_space_collection(uid, id, None, window, cx),
             PageLink::WatchLater => {
                 self.open_page(self.library_page(Library::WatchLater), window, cx)
             }
@@ -176,10 +176,65 @@ impl MainView {
         }
     }
 
-    fn open_space_collection(
+    pub(crate) fn open_space_collection(
         &mut self,
         uid: NonZeroU64,
         id: CollectionId,
+        title: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if cx.global::<ui_core::incognito::Incognito>().is_enabled()
+            || matches!(id, CollectionId::Article(_) | CollectionId::Favorite(_))
+        {
+            self.browse_collection(uid, id, title, window, cx);
+            return;
+        }
+        self.cancel_pending_link(cx);
+        let api = application(cx);
+        let scope = ui_core::playback::ResumeScope::read(cx);
+        let sync = ui_core::watch_sync::scope(cx).is_some();
+        self.link_status = Some("正在读取合集进度…".into());
+        self.link_request = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn_read(Priority::Playback, async move {
+                    api.collection_playback(uid, id, sync, || true)
+                })
+                .await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.link_request.take();
+                view.link_status = None;
+                if scope != ui_core::playback::ResumeScope::read(cx) {
+                    cx.notify();
+                    return;
+                }
+                if let Ok(Some((entries, target))) = result
+                    && let Some(list) = media_core::playlist::Playlist::new(
+                        entries,
+                        target.index(),
+                        media_core::playlist::Order::Forward,
+                    )
+                {
+                    view.open_detail(
+                        target.link(list.current()),
+                        VideoOpen { playlist: Some(list), ..Default::default() },
+                        window,
+                        cx,
+                    );
+                } else {
+                    view.browse_collection(uid, id, title, window, cx);
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn browse_collection(
+        &mut self,
+        uid: NonZeroU64,
+        id: CollectionId,
+        name: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -206,7 +261,7 @@ impl MainView {
                         tab: SpaceTab::Uploads,
                         kind,
                         id,
-                        title: title.into(),
+                        title: name.unwrap_or_else(|| title.into()),
                     }),
                     window,
                     cx,
@@ -215,7 +270,11 @@ impl MainView {
             }
         };
         self.open_favorites(
-            favorites_view::Location::Detail { id, title: title.into(), origin },
+            favorites_view::Location::Detail {
+                id,
+                title: name.unwrap_or_else(|| title.into()),
+                origin,
+            },
             window,
             cx,
         );
@@ -289,23 +348,41 @@ impl MainView {
     ) {
         self.cancel_pending_link(cx);
         let name = if source.is_course() { "课堂" } else { "作品" };
+        let remember = !cx.global::<ui_core::incognito::Incognito>().is_enabled();
+        let sync = ui_core::watch_sync::scope(cx).is_some();
+        let scope = ui_core::playback::ResumeScope::read(cx);
         self.link_status = Some(format!("正在打开{name}…"));
         let api = crate::application(cx);
         self.link_request = Some(cx.spawn_in(window, async move |view, cx| {
             let season = cx
                 .background_executor()
                 .spawn_read(Priority::Playback, async move {
-                    let account = api.playback_account()?;
-                    let mut season = api.seasons().playback_season(source, &account)?;
-                    let start = match open {
-                        SeasonOpen::Resume(resume) => resume.select(&mut season, account.uid),
-                        _ => start,
+                    let follow = match open {
+                        SeasonOpen::Resume(resume) => Some(resume),
+                        _ => None,
                     };
+                    let season = api.viewing_season(
+                        source,
+                        remember,
+                        sync,
+                        follow,
+                        start.is_none() && !matches!(open, SeasonOpen::Episodes),
+                    )?;
+                    if matches!(open, SeasonOpen::Advance) && !season.can_advance() {
+                        return Err(app_core::RequestError::Unavailable(
+                            "下一季暂无可连播正片。".into(),
+                        ));
+                    }
                     Ok::<_, app_core::RequestError>((season, start))
                 })
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.link_request.take();
+                if scope != ui_core::playback::ResumeScope::read(cx) {
+                    view.link_status = None;
+                    cx.notify();
+                    return;
+                }
                 match season {
                     Ok((season, start)) => view.open_season(season, start, open, window, cx),
                     Err(error) => {
