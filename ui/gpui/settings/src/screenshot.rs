@@ -172,7 +172,7 @@ impl SettingsView {
                     .icon(IconName::Folder)
                     .disabled(busy)
                     .accessibility_label(format!("打开文件夹 {full}"))
-                    .tooltip(format!("打开 {full}（截图按月归档）"))
+                    .tooltip(format!("打开 {full}"))
                     .child(
                         hint(display_path(&path), cx)
                             .font_family(cx.theme().mono_font_family.clone())
