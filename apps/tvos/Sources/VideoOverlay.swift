@@ -376,7 +376,7 @@ final class GiliGiliVideoOverlay: UIView {
         var cueIndex: Int?
         if subtitlesEnabled {
             for (index, candidate) in layout.subtitles.enumerated() {
-                if candidate.start > now { nextChange = min(nextChange, candidate.start); continue }
+                if candidate.start > now { nextChange = min(nextChange, candidate.start); break }
                 if candidate.end <= now { continue }
                 nextChange = min(nextChange, candidate.end)
                 if cue == nil { cue = candidate; cueIndex = index }
@@ -422,7 +422,7 @@ final class GiliGiliVideoOverlay: UIView {
         var bytes = 0.0
         if danmakuEnabled {
             for comment in layout.comments {
-                if comment.start > now { nextChange = min(nextChange, comment.start); continue }
+                if comment.start > now { nextChange = min(nextChange, comment.start); break }
                 if comment.end <= now { continue }
                 nextChange = min(nextChange, comment.end)
                 let frame = comment.frame(now: now)
