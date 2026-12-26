@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 use ui_core::{export::ScreenshotKind, services::CurrentSettings};
 use ui_kit::ui;
-use ui_kit::ui::player::frame::{ScreenshotCapture, save_screenshot};
+use ui_kit::ui::player::frame::{ScreenshotCapture, notify_screenshot_saved, save_screenshot};
 
 use super::{DetailView, Load, PlaybackKind};
 
@@ -62,9 +62,7 @@ impl DetailView {
             .spawn(cx, async move |cx| {
                 let result = saving.await;
                 let _ = cx.update(|window, cx| match result {
-                    Ok(path) => {
-                        window.push_notification(format!("截图已保存到 {}", path.display()), cx);
-                    }
+                    Ok(path) => notify_screenshot_saved(path, window, cx),
                     Err(error) => {
                         window.push_notification(format!("保存截图失败。{error}"), cx);
                     }

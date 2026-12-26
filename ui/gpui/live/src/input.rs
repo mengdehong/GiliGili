@@ -8,7 +8,7 @@ use ui_core::{
 };
 use ui_kit::ui::player::{
     danmaku_hint,
-    frame::{ScreenshotCapture, save_screenshot},
+    frame::{ScreenshotCapture, notify_screenshot_saved, save_screenshot},
     input::{FullscreenMode, ScrollAction, editing_input, playback_character, scroll_action},
     volume::{STEP, VolumeAction},
 };
@@ -329,9 +329,7 @@ impl LiveView {
             .spawn(cx, async move |cx| {
                 let result = saving.await;
                 let _ = cx.update(|window, cx| match result {
-                    Ok(path) => {
-                        window.push_notification(format!("截图已保存到 {}", path.display()), cx);
-                    }
+                    Ok(path) => notify_screenshot_saved(path, window, cx),
                     Err(error) => {
                         window.push_notification(format!("保存截图失败。{error}"), cx);
                     }

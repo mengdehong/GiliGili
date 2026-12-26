@@ -10,8 +10,13 @@ use std::{
 
 use gpui_kit::{
     AnyWindowHandle, App, BackgroundExecutor, Context, Div, Entity, EntityId, ObjectFit, Pixels,
-    RenderImage, Size, Subscription, Task, Window, base::ElementExt, canvas, div, img, prelude::*, px,
-    size,
+    RenderImage, Size, Subscription, Task, Window,
+    base::ElementExt,
+    canvas,
+    component::{WindowExt, button::Button, notification::Notification},
+    div, img,
+    prelude::*,
+    px, size,
 };
 use media_core::playback::{DisplayTiming, PictureFit, StartupStage, StartupTrace, VideoCommand};
 use media_output::{BgraImage, Command, Frame, OutputGate, Player, SharedFrame};
@@ -478,6 +483,23 @@ impl ScreenshotCapture {
             kind: self.kind,
         }
     }
+}
+
+struct ScreenshotSaved;
+
+pub fn notify_screenshot_saved(path: PathBuf, window: &mut Window, cx: &mut App) {
+    let message = format!("截图已保存到 {}", export::display_path(&path));
+    let directory = path.parent().map(Path::to_path_buf);
+    let mut notice = Notification::success(message).id::<ScreenshotSaved>().autohide(true);
+    if let Some(directory) = directory {
+        notice = notice.action(move |_, _, _| {
+            let directory = directory.clone();
+            Button::new("open-screenshot-dir")
+                .label("打开目录")
+                .on_click(move |_, _, cx| cx.open_with_system(&directory))
+        });
+    }
+    window.push_notification(notice, cx);
 }
 
 pub fn save_screenshot(
