@@ -1,4 +1,5 @@
 mod sections;
+mod weekly;
 use mobile_client::live::Browse as LiveSection;
 pub(super) use sections::Sections;
 use std::sync::Arc;
