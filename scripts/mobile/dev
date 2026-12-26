@@ -255,13 +255,12 @@ setup() {
     mobile_cargo fetch --locked --target x86_64-unknown-linux-gnu --target x86_64-linux-android --target aarch64-linux-android
 }
 
-host_fmt() {
-    stage_runtime
-    scripts/ci mobile fmt
-}
-
 host_test() {
+    reserve_slot mobile
     stage_runtime
+    if [[ ${1:-} != host-ci ]]; then
+        scripts/ci mobile fmt
+    fi
     cargo test --manifest-path apps/mobile/mpv/Cargo.toml --locked --lib
     mobile_cargo test --locked -p ui-nsh-widgets --lib
     mobile_cargo test --workspace --locked --no-fail-fast
@@ -422,8 +421,7 @@ case "${1:-help}" in
     setup) setup;;
     host-setup) host_setup; mobile_cargo fetch --locked --target x86_64-unknown-linux-gnu;;
     host-source) host_source;;
-    host-ci) reserve_slot mobile; host_test;;
-    host-test) host_fmt; reserve_slot mobile; host_test;;
+    host-ci|host-test) host_test "$1";;
     perfetto)
         [[ $(uname -sm) == 'Linux x86_64' ]] || fail 'The trace processor targets Linux x86_64'
         download 'https://commondatastorage.googleapis.com/perfetto-luci-artifacts/v60.0/linux-amd64/trace_processor_shell' \
@@ -444,8 +442,6 @@ case "${1:-help}" in
         adb -s "$2" shell am start -W -n "$ACTIVITY"
         ;;
     test)
-        host_fmt
-        reserve_slot mobile
         host_test
         cargo clippy --manifest-path apps/mobile/mpv/Cargo.toml --target aarch64-linux-android --locked --no-deps -- -D warnings
         mobile_cargo clippy --locked -p giligili-android -p native-overlay --target aarch64-linux-android --no-deps -- -D warnings
