@@ -1994,9 +1994,7 @@ impl Browser {
         let is_search_results =
             self.shell.family == UiFamily::Phone && matches!(route, Browse::Search(_));
         let filter = match &route {
-            Browse::Search(query) => {
-                Some((filters::index(query), filters::last(ctx, query.category)))
-            }
+            Browse::Search(query) => Some((filters::index(query), filters::last(ctx, query))),
             Browse::Creator(q) if q.mine => Some(self.space.controls(self, q)),
             Browse::Creator(q) => Some(self.creator.controls(self, q.at.shelf)),
             Browse::Social(_)
@@ -3120,6 +3118,24 @@ mod tests {
             );
         }
         assert_eq!(tabs.active, Tab::Feed(Home::Popular));
+    }
+
+    #[test]
+    fn only_tablet_search_adds_a_reset_focus_stop_to_filtered_queries() {
+        let mut query = mobile_client::search::Query::default();
+        let last = |query: &mobile_client::search::Query| {
+            [
+                test_ctx(412., 915., false),
+                test_ctx(1280., 800., false),
+                test_ctx(960., 540., true),
+            ]
+            .map(|ctx| filters::last(ctx, query))
+        };
+        let [phone, tablet, tv] = last(&query);
+        query.published(Some(7));
+        assert_eq!(last(&query), [phone, tablet + 1, tv]);
+        query.reset_filters();
+        assert_eq!(last(&query), [phone, tablet, tv]);
     }
 
     #[test]

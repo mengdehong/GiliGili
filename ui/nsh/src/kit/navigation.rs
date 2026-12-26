@@ -289,30 +289,46 @@ impl SectionBar {
         inset: impl Fn() -> f32 + Copy + 'static,
         items: impl IntoElement + 'static,
     ) -> View {
+        self.with_actions(inset, items, None)
+    }
+
+    pub fn with_actions(
+        self,
+        inset: impl Fn() -> f32 + Copy + 'static,
+        items: impl IntoElement + 'static,
+        actions: Option<View>,
+    ) -> View {
         let ctx = self.input.ui_ctx;
+        let scroll = scroll()
+            .horizontal()
+            .scrollbar(false)
+            .on_layout(move |b: &Bounds<Points>| self.width.set(b.size.width.0))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .min_w(move || px(self.width.get()))
+                    .gap(move || px(if ctx.get().is_tv() { 4. } else { 2. }))
+                    .child(items),
+            );
+        let row = view()
+            .border_b_1()
+            .border_color(tokens::hairline)
+            .h(move || px(if ctx.get().is_tv() { 54. } else { 47. }));
+        let row = if let Some(actions) = actions {
+            row.flex_row()
+                .items_center()
+                .child(scroll.flex_1().min_w_0())
+                .child(actions.flex_none())
+        } else {
+            row.justify_center().child(scroll.w_full())
+        };
         view()
             .flex_none()
             .min_w_0()
             .pl(move || px(inset()))
             .pr(move || px(inset() + ctx.get().overscan_padding().right))
-            .child(
-                view()
-                    .border_b_1()
-                    .border_color(tokens::hairline)
-                    .h(move || px(if ctx.get().is_tv() { 54. } else { 47. }))
-                    .justify_center()
-                    .on_layout(move |b: &Bounds<Points>| self.width.set(b.size.width.0))
-                    .child(
-                        scroll().horizontal().scrollbar(false).w_full().child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .min_w(move || px(self.width.get()))
-                                .gap(move || px(if ctx.get().is_tv() { 4. } else { 2. }))
-                                .child(items),
-                        ),
-                    ),
-            )
+            .child(row)
     }
 
     pub fn line(self) -> View {
