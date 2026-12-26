@@ -587,7 +587,8 @@ impl DetailView {
     }
 
     pub(crate) fn ensure_related_videos(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.tools.related, Read::Idle) || self.playback_kind() != crate::PlaybackKind::Vod {
+        if !matches!(self.tools.related, Read::Idle) || self.playback_kind() != crate::PlaybackKind::Vod
+        {
             return;
         }
         self.load_related_videos(cx);
@@ -1289,7 +1290,8 @@ impl DetailView {
 
     fn folder_options(&self, picker: &FolderPicker, cx: &Context<Self>) -> Stateful<Div> {
         let busy = self.video_busy();
-        let searchable = matches!(&picker.selection, ActiveLoad::Ready(selection) if selection.searchable());
+        let searchable =
+            matches!(&picker.selection, ActiveLoad::Ready(selection) if selection.searchable());
         let query = if searchable {
             picker.query.read(cx).value()
         } else {

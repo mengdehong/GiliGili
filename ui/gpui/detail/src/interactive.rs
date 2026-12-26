@@ -145,10 +145,7 @@ impl DetailView {
             });
         });
         self.interaction = InteractiveState::Opening { _task: task };
-        self.playback = PlaybackSession::Resolving {
-            start: Start::default(),
-            _task: Task::ready(()),
-        };
+        self.playback = PlaybackSession::Resolving { start: Start::default(), _task: Task::ready(()) };
         cx.notify();
     }
 
@@ -226,12 +223,8 @@ impl DetailView {
         let transition = match scene.choose(prompt, index) {
             Ok(next) => next,
             Err(error) => {
-                self.interaction = InteractiveState::ChoiceFailed {
-                    scene,
-                    prompt,
-                    choice: index,
-                    error,
-                };
+                self.interaction =
+                    InteractiveState::ChoiceFailed { scene, prompt, choice: index, error };
                 self.pause_interaction();
                 cx.notify();
                 return;
@@ -260,12 +253,8 @@ impl DetailView {
                     if let InteractiveState::LoadingChoice { scene, prompt, .. } =
                         std::mem::take(&mut view.interaction)
                     {
-                        view.interaction = InteractiveState::ChoiceFailed {
-                            scene,
-                            prompt,
-                            choice: index,
-                            error,
-                        };
+                        view.interaction =
+                            InteractiveState::ChoiceFailed { scene, prompt, choice: index, error };
                     }
                     cx.notify();
                 }

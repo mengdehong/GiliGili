@@ -35,9 +35,7 @@ impl MainView {
             window,
             cx,
         );
-        let grid = view.update(cx, |view, cx| {
-            view.set_layout(width, Some(pane.width()), palette, cx)
-        });
+        let grid = view.update(cx, |view, cx| view.set_layout(width, Some(pane.width()), palette, cx));
         self.grid_surface_inset(pane, grid, inset_left, view, palette, window, cx)
             .into_any_element()
     }

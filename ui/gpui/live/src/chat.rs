@@ -216,10 +216,8 @@ impl Likes {
                     self.confirmed = Some(TimedBadge { value: sending, generation, _expiry: expiry });
                 }
                 if queued_pending > 0 {
-                    self.delivery = LikeDelivery::Debouncing {
-                        pending: queued_pending,
-                        _timer: next_timer(),
-                    };
+                    self.delivery =
+                        LikeDelivery::Debouncing { pending: queued_pending, _timer: next_timer() };
                 }
             }
             delivery => self.delivery = delivery,
@@ -405,12 +403,8 @@ impl LiveView {
                         view.chat.session.auth = SessionAuth::Unbound;
                         return;
                     };
-                    let authenticated = clients
-                        .main
-                        .as_ref()
-                        .ok()
-                        .and_then(|client| client.uid())
-                        .is_some();
+                    let authenticated =
+                        clients.main.as_ref().ok().and_then(|client| client.uid()).is_some();
                     view.chat.session.auth = SessionAuth::Ready(clients);
                     if authenticated {
                         view.load_shields(window, cx);
@@ -755,8 +749,7 @@ impl LiveView {
         let (Some(anchor), Some(area)) = (info.anchor, info.area) else {
             return;
         };
-        let SessionAuth::Ready(Clients { history: Ok(client), .. }) = &self.chat.session.auth
-        else {
+        let SessionAuth::Ready(Clients { history: Ok(client), .. }) = &self.chat.session.auth else {
             return;
         };
         if client.uid().is_none() {

@@ -86,8 +86,13 @@ impl RouteRecovery {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lifecycle {
     Opening,
-    Loaded { playback_ready: bool },
-    Ready { playback_ready: bool, awaiting_initial_progress: bool },
+    Loaded {
+        playback_ready: bool,
+    },
+    Ready {
+        playback_ready: bool,
+        awaiting_initial_progress: bool,
+    },
     Unavailable,
 }
 
@@ -136,17 +141,33 @@ pub struct PositionSample {
 enum SeekState {
     #[default]
     Idle,
-    Queued { position: f64, revision: u64 },
-    Seeking { position: f64, revision: u64 },
-    Restarted { position: f64, revision: u64 },
+    Queued {
+        position: f64,
+        revision: u64,
+    },
+    Seeking {
+        position: f64,
+        revision: u64,
+    },
+    Restarted {
+        position: f64,
+        revision: u64,
+    },
 }
 
 #[derive(Clone, Copy, Default)]
 enum StallWatch {
     #[default]
     Idle,
-    Watching { position: Option<Duration>, since: Option<Instant> },
-    Retried { position: Duration, at: Duration, since: Option<Instant> },
+    Watching {
+        position: Option<Duration>,
+        since: Option<Instant>,
+    },
+    Retried {
+        position: Duration,
+        at: Duration,
+        since: Option<Instant>,
+    },
 }
 
 impl StallWatch {
@@ -182,11 +203,7 @@ impl StallWatch {
         }
     }
 
-    fn poll(
-        &mut self,
-        now: Instant,
-        start: Option<Duration>,
-    ) -> Result<Option<Duration>, StreamError> {
+    fn poll(&mut self, now: Instant, start: Option<Duration>) -> Result<Option<Duration>, StreamError> {
         match *self {
             Self::Idle => {
                 *self = Self::Watching { position: None, since: Some(now) };
@@ -323,8 +340,7 @@ impl StreamState {
                     Lifecycle::Opening | Lifecycle::Unavailable => {
                         Lifecycle::Loaded { playback_ready: false }
                     }
-                    Lifecycle::Loaded { playback_ready }
-                    | Lifecycle::Ready { playback_ready, .. } => {
+                    Lifecycle::Loaded { playback_ready } | Lifecycle::Ready { playback_ready, .. } => {
                         Lifecycle::Loaded { playback_ready }
                     }
                 };
@@ -332,8 +348,9 @@ impl StreamState {
             StreamEvent::Seeking => {
                 match &mut self.lifecycle {
                     Lifecycle::Opening | Lifecycle::Unavailable => {}
-                    Lifecycle::Loaded { playback_ready }
-                    | Lifecycle::Ready { playback_ready, .. } => *playback_ready = false,
+                    Lifecycle::Loaded { playback_ready } | Lifecycle::Ready { playback_ready, .. } => {
+                        *playback_ready = false
+                    }
                 }
                 self.clock.reset();
                 match self.seek {
@@ -348,8 +365,9 @@ impl StreamState {
             StreamEvent::Restarted => {
                 match &mut self.lifecycle {
                     Lifecycle::Opening | Lifecycle::Unavailable => {}
-                    Lifecycle::Loaded { playback_ready }
-                    | Lifecycle::Ready { playback_ready, .. } => *playback_ready = true,
+                    Lifecycle::Loaded { playback_ready } | Lifecycle::Ready { playback_ready, .. } => {
+                        *playback_ready = true
+                    }
                 }
                 match self.seek {
                     SeekState::Idle | SeekState::Queued { .. } => {}
@@ -381,9 +399,7 @@ impl StreamState {
         audio_available: impl FnOnce() -> bool,
     ) -> Result<bool, StreamError> {
         match self.lifecycle {
-            Lifecycle::Loaded { playback_ready: true }
-                if !self.frame_required || frame_available =>
-            {
+            Lifecycle::Loaded { playback_ready: true } if !self.frame_required || frame_available => {
                 if self.audio_required && !audio_available() {
                     return Err(StreamError::MissingAudio);
                 }
@@ -426,9 +442,7 @@ impl StreamState {
     pub fn awaiting_seek(&self) -> bool {
         match self.seek {
             SeekState::Idle => false,
-            SeekState::Queued { .. } | SeekState::Seeking { .. } | SeekState::Restarted { .. } => {
-                true
-            }
+            SeekState::Queued { .. } | SeekState::Seeking { .. } | SeekState::Restarted { .. } => true,
         }
     }
 

@@ -645,11 +645,7 @@ impl DynamicsView {
                     _ => {}
                 })
                 .detach();
-                Body::Topics {
-                    query,
-                    keyword: String::new(),
-                    results: Read::Idle,
-                }
+                Body::Topics { query, keyword: String::new(), results: Read::Idle }
             }
             Screen::Topic(topic) => Body::Topic {
                 listing: Listing::new(Source::Topic { id: topic.id, sort: None }),
@@ -1508,9 +1504,7 @@ impl DynamicsView {
     }
 
     fn close_panel(&mut self) {
-        if matches!(self.panel.take(), Some(Panel::Folded(_)))
-            && !matches!(self.body, Body::Post(..))
-        {
+        if matches!(self.panel.take(), Some(Panel::Folded(_))) && !matches!(self.body, Body::Post(..)) {
             self.comments = None;
         }
     }
@@ -1552,15 +1546,9 @@ mod tests {
         assert!(matches!(body, Body::Post(_, Read::Idle, _)));
 
         let mut topic_body = Body::Topic {
-            topic: Topic {
-                id: NonZeroU64::MIN,
-                name: "t".into(),
-            },
+            topic: Topic { id: NonZeroU64::MIN, name: "t".into() },
             details: Read::Failed(RequestError::Unavailable("stale".into())),
-            listing: Listing::new(Source::Topic {
-                id: NonZeroU64::MIN,
-                sort: None,
-            }),
+            listing: Listing::new(Source::Topic { id: NonZeroU64::MIN, sort: None }),
         };
         if let Some(listing) = topic_body.listing_mut() {
             listing.posts.loaded = true;

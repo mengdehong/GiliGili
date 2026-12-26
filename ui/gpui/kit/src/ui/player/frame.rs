@@ -595,8 +595,8 @@ impl Drop for WriterGuard {
 
 fn encode_webp(bgra: &image::RgbaImage, quality: u8, writer: &mut fs::File) -> Result<(), String> {
     use libwebp_sys::{
-        WebPConfig, WebPEncode, WebPMemoryWrite, WebPMemoryWriter, WebPMemoryWriterInit,
-        WebPPicture, WebPPictureImportBGRX, WebPPreset,
+        WebPConfig, WebPEncode, WebPMemoryWrite, WebPMemoryWriter, WebPMemoryWriterInit, WebPPicture,
+        WebPPictureImportBGRX, WebPPreset,
     };
     let width = i32::try_from(bgra.width()).map_err(|_| "截图尺寸超出 WebP 编码范围。")?;
     let height = i32::try_from(bgra.height()).map_err(|_| "截图尺寸超出 WebP 编码范围。")?;
@@ -814,7 +814,10 @@ mod tests {
             let decoded = image::open(&first).unwrap().to_rgb8();
             assert_eq!(decoded.dimensions(), (16, 12));
             let sample = decoded.get_pixel(8, 6).0;
-            assert!(sample[0] > 180 && sample[2] < 80, "expected red-dominant RGB from BGRA, got {sample:?}");
+            assert!(
+                sample[0] > 180 && sample[2] < 80,
+                "expected red-dominant RGB from BGRA, got {sample:?}"
+            );
         }
     }
 }

@@ -153,17 +153,15 @@ impl DetailView {
                 self.video_options().rate
             }),
             volume: self.player_volume().level,
-            timeline: self
-                .playback
-                .active()
-                .filter(|active| active.status.duration > 0.)
-                .map(|active| AudioTimeline {
+            timeline: self.playback.active().filter(|active| active.status.duration > 0.).map(
+                |active| AudioTimeline {
                     elapsed: active.progress.position(active.status.position) as u64,
                     total: active.status.duration.ceil() as u64,
                     buffered: super::audio::buffered_until(&active.status),
                     step: self.settings.seek_seconds,
                     seekable: super::seek::can_seek(&active.status),
-                }),
+                },
+            ),
             episodes: self.media_episode_neighbors(),
             restore: self.can_toggle_audio(),
             title,
@@ -209,8 +207,7 @@ impl DetailView {
             .children(held)
             .children(background);
         let Some(active) = self.playback.active() else {
-            let failed =
-                self.playback.is_failed() || matches!(self.detail, super::Load::Failed(_));
+            let failed = self.playback.is_failed() || matches!(self.detail, super::Load::Failed(_));
             return stage.when(failed, |stage| {
                 stage.child(
                     div()

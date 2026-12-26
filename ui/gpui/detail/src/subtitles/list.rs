@@ -494,8 +494,8 @@ impl DetailView {
                     let id = track.id;
                     let owner = owner.clone();
                     let video = video.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(track.title()).checked(id == selected).on_click(
+                    menu =
+                        menu.item(PopupMenuItem::new(track.title()).checked(id == selected).on_click(
                             move |_, _, cx| {
                                 let _ = owner.update(cx, |view, cx| {
                                     if view.subtitles.video == video {
@@ -503,8 +503,7 @@ impl DetailView {
                                     }
                                 });
                             },
-                        ),
-                    );
+                        ));
                 }
                 menu.max_h(px(280.)).scrollable(true)
             });

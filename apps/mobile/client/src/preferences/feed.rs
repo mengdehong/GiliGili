@@ -189,7 +189,12 @@ mod tests {
         assert_eq!(prefs.feed.filters.titles, ["gpui", "猜测"]);
         assert_eq!(prefs.feed.filters.owners, ["说电影", "精选"]);
         assert_eq!(
-            prefs.feed.filters.owner_pattern.as_ref().map(|p| p.as_str()),
+            prefs
+                .feed
+                .filters
+                .owner_pattern
+                .as_ref()
+                .map(|p| p.as_str()),
             Some("Bot$")
         );
         for (field, text) in [

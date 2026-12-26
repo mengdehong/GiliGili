@@ -88,9 +88,7 @@ impl FrameSchedule {
 
     fn retry_due(&self, now: Instant, changed: bool) -> bool {
         match self {
-            Self::RetryAt(retry) | Self::ScheduledWithRetry { retry, .. } => {
-                now >= *retry || changed
-            }
+            Self::RetryAt(retry) | Self::ScheduledWithRetry { retry, .. } => now >= *retry || changed,
             Self::Idle | Self::Scheduled(_) => false,
         }
     }
@@ -336,8 +334,7 @@ impl VideoOutput for DesktopVideo<'_, '_> {
     }
 
     fn advance(&mut self) -> Result<bool, String> {
-        self.video_renderer_mut()
-            .map_or(Ok(false), Renderer::advance_frame)
+        self.video_renderer_mut().map_or(Ok(false), Renderer::advance_frame)
     }
 
     fn redraw(&mut self) {

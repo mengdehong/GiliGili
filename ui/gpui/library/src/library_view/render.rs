@@ -135,8 +135,8 @@ impl LibraryView {
             .iter()
             .position(|category| *category == self.history_category)
             .unwrap_or(0);
-        let available = self.content_width.unwrap_or(self.width)
-            / cx.global::<CurrentSettings>().0.scale();
+        let available =
+            self.content_width.unwrap_or(self.width) / cx.global::<CurrentSettings>().0.scale();
         let filter_width: f32 = labels
             .iter()
             .map(|label| 24. + 14. * label.chars().count() as f32)
@@ -373,7 +373,10 @@ impl LibraryView {
         let entries = self.entries();
         let items = entries.map_or(&[][..], |entries| &entries.items[..]);
         let settings = &cx.global::<CurrentSettings>().0;
-        let loading = matches!(self.contents, super::ContentsState::Idle | super::ContentsState::Loading { .. });
+        let loading = matches!(
+            self.contents,
+            super::ContentsState::Idle | super::ContentsState::Loading { .. }
+        );
         let rail = MediaRail::preview(self.width, settings, &self.scroll, items.len());
         let actions = div().when(!history && (loading || !items.is_empty()), |actions| {
             actions.child(list_playback_button(
@@ -492,9 +495,7 @@ impl LibraryView {
             LibraryList::WatchLater => IconName::Clock,
         };
         match &self.contents {
-            super::ContentsState::Idle | super::ContentsState::Loading { .. } => {
-                ui::append_loading(cx)
-            }
+            super::ContentsState::Idle | super::ContentsState::Loading { .. } => ui::append_loading(cx),
             super::ContentsState::Failed(error) if error.needs_sign_in() => {
                 ui::status(self.palette, ui::Notice::SignIn, "需要登录", Some(&error.to_string())).child(
                     ui_account::login_button("login-library", self.list.purpose(), cx, |view, _, cx| {

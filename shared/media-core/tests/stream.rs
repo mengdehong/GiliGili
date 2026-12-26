@@ -398,10 +398,7 @@ fn suspend_pauses_stall_watch_without_discarding_retried_anchor() {
     stream.suspend();
     assert_eq!(stream.stalled_position(&status, at(20), None), Ok(None));
     assert_eq!(stream.stalled_position(&status, at(31), None), Ok(None));
-    assert_eq!(
-        stream.stalled_position(&status, at(32), None),
-        Err(StreamError::Timeout)
-    );
+    assert_eq!(stream.stalled_position(&status, at(32), None), Err(StreamError::Timeout));
 }
 
 #[test]
@@ -443,11 +440,7 @@ fn reopen_and_delayed_first_frame_or_seeking_flag_preserve_restarted_seek() {
     let mut stream = StreamState::new(true, true);
     let now = Instant::now();
     let mut status = Status { speed: 1., ..Status::default() };
-    let sample = |position, seeking| PositionSample {
-        position,
-        seeking,
-        ..PositionSample::default()
-    };
+    let sample = |position, seeking| PositionSample { position, seeking, ..PositionSample::default() };
 
     stream.begin_seek(30., 4, now);
     assert_eq!(stream.reopen(true), Some(Duration::from_secs(30)));
@@ -458,7 +451,11 @@ fn reopen_and_delayed_first_frame_or_seeking_flag_preserve_restarted_seek() {
 
     assert_eq!(stream.prepare(Duration::from_millis(120), true, || true), Ok(true));
     assert!(stream.should_report(false));
-    stream.update_status(&mut status, sample(Some(30.35), Some(false)), now + Duration::from_millis(120));
+    stream.update_status(
+        &mut status,
+        sample(Some(30.35), Some(false)),
+        now + Duration::from_millis(120),
+    );
     assert_eq!(status.seek_revision, 4);
     assert_eq!(status.confirmed_position, Some(Duration::from_millis(30350)));
     assert!(!stream.awaiting_seek());
@@ -523,5 +520,8 @@ fn rapid_seek_burst_across_states_and_reopen_recovers_latest_revision() {
     assert_eq!(status.seek_revision, 10);
     assert_eq!(status.confirmed_position, Some(Duration::from_millis(120400)));
     assert!(!stream.awaiting_seek());
-    assert_eq!(stream.stalled_position(&status, done + Duration::from_secs(1), None), Ok(None));
+    assert_eq!(
+        stream.stalled_position(&status, done + Duration::from_secs(1), None),
+        Ok(None)
+    );
 }

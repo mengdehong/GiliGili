@@ -123,10 +123,7 @@ impl SettingsView {
                 None,
                 cx,
             ),
-            pattern_row(
-                Field::Pattern,
-                "用正则表达式匹配视频标题。匹配的内容会被过滤，留空关闭。",
-            ),
+            pattern_row(Field::Pattern, "用正则表达式匹配视频标题。匹配的内容会被过滤，留空关闭。"),
             editor_row(
                 OWNERS,
                 "匹配卡片中的 UP 主名称，忽略大小写。无 UP 主信息的番剧卡片会跳过此规则。",

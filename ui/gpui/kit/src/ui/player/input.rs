@@ -505,19 +505,8 @@ mod tests {
                     .flex_col()
                     .track_focus(&self.workspace_focus)
                     .on_any_mouse_down(keep_player_focus_on_pointer(self.player_focus.clone()))
-                    .child(
-                        div()
-                            .debug_selector(|| "titlebar".into())
-                            .h(px(36.))
-                            .w_full(),
-                    )
-                    .child(
-                        div()
-                            .id("player")
-                            .h(px(80.))
-                            .w_full()
-                            .track_focus(&self.player_focus),
-                    )
+                    .child(div().debug_selector(|| "titlebar".into()).h(px(36.)).w_full())
+                    .child(div().id("player").h(px(80.)).w_full().track_focus(&self.player_focus))
                     .child(
                         div()
                             .id("list-pane")
@@ -528,9 +517,7 @@ mod tests {
                             .gap_2()
                             .p_2()
                             .track_focus(&self.list_focus)
-                            .on_any_mouse_down(keep_player_focus_on_pointer(
-                                self.player_focus.clone(),
-                            ))
+                            .on_any_mouse_down(keep_player_focus_on_pointer(self.player_focus.clone()))
                             .child(
                                 Button::new("list-action")
                                     .label("点赞")
@@ -545,12 +532,7 @@ mod tests {
                                     .w_full()
                                     .track_focus(&self.popover_focus),
                             )
-                            .child(
-                                div()
-                                    .debug_selector(|| "comment-body".into())
-                                    .h(px(40.))
-                                    .w_full(),
-                            ),
+                            .child(div().debug_selector(|| "comment-body".into()).h(px(40.)).w_full()),
                     )
             }
         }

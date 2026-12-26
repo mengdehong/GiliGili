@@ -28,9 +28,9 @@ use ui_kit::{
         self,
         browse::CONTROL_HEIGHT,
         page::{
-            BatchBar, LibraryToolbar, RowActions, RowSelection, SelectionMark, VideoRow,
-            batch_action, batch_button, batch_done, batch_remove, icon_button, library_body_width,
-            library_search, more_button, thumbnail,
+            BatchBar, LibraryToolbar, RowActions, RowSelection, SelectionMark, VideoRow, batch_action,
+            batch_button, batch_done, batch_remove, icon_button, library_body_width, library_search,
+            more_button, thumbnail,
         },
     },
 };
@@ -158,9 +158,7 @@ impl FavoritesView {
         }
         let selecting = self.batch_selection.is_some();
         let has_items = resources.is_some_and(|page| !page.positions.is_empty());
-        let left = self
-            .detail_heading(title, cx)
-            .child(self.resource_order(cx));
+        let left = self.detail_heading(title, cx).child(self.resource_order(cx));
         let toolbar = LibraryToolbar {
             filters: Some(left.into_any_element()),
             search: self.searchable().then(|| self.resource_search(cx)),
@@ -234,15 +232,13 @@ impl FavoritesView {
                             (SubscriptionId::Season(_), true) => "取消合集订阅",
                         };
                         let owner = view.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(label).icon(IconName::Bookmark).on_click(
-                                move |_, window, cx| {
-                                    let _ = owner.update(cx, |view, cx| {
-                                        view.set_subscription(id, !subscribed, window, cx)
-                                    });
-                                },
-                            ),
-                        );
+                        menu = menu.item(PopupMenuItem::new(label).icon(IconName::Bookmark).on_click(
+                            move |_, window, cx| {
+                                let _ = owner.update(cx, |view, cx| {
+                                    view.set_subscription(id, !subscribed, window, cx)
+                                });
+                            },
+                        ));
                         has_previous = true;
                     }
                     let Some((folder, info)) = &folder_info else {

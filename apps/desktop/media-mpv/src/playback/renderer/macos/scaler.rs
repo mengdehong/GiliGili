@@ -176,12 +176,7 @@ impl Scaler {
                 autoreleasepool(|_| drop(session));
             })
             .map_err(|error| error.to_string())?;
-        Ok(Self {
-            config,
-            state: ScalerState::Starting,
-            jobs,
-            events,
-        })
+        Ok(Self { config, state: ScalerState::Starting, jobs, events })
     }
 
     pub(super) fn enhancement_state(&self) -> EnhancementState {

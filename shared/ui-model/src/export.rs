@@ -97,11 +97,7 @@ impl ScreenshotPrefs {
         } else if trimmed.len() != self.template.len() {
             self.template = trimmed.to_owned();
         }
-        if self
-            .directory
-            .as_ref()
-            .is_some_and(|path| path.as_os_str().is_empty())
-        {
+        if self.directory.as_ref().is_some_and(|path| path.as_os_str().is_empty()) {
             self.directory = None;
         }
     }
@@ -197,11 +193,7 @@ fn is_separator(ch: char) -> bool {
     matches!(ch, '_' | '-' | ' ')
 }
 
-fn parse_template<'a>(
-    template: &'a str,
-    context: &ScreenshotContext<'_>,
-    time: &str,
-) -> Vec<Part<'a>> {
+fn parse_template<'a>(template: &'a str, context: &ScreenshotContext<'_>, time: &str) -> Vec<Part<'a>> {
     let has_type_token = template.contains("{type}");
     let title = context
         .title
@@ -453,12 +445,7 @@ pub fn subtitle_filename(
     format!("{stem}.{extension}")
 }
 
-pub fn unique_path_candidate(
-    directory: &Path,
-    stem: &str,
-    extension: &str,
-    index: u32,
-) -> PathBuf {
+pub fn unique_path_candidate(directory: &Path, stem: &str, extension: &str, index: u32) -> PathBuf {
     if index == 0 {
         directory.join(format!("{stem}.{extension}"))
     } else {
@@ -511,10 +498,7 @@ mod tests {
             position: Some(Duration::from_secs(495)),
             kind: ScreenshotKind::Bangumi,
         };
-        assert_eq!(
-            render_screenshot_stem("{title}_{pos}", &live, sample_time()),
-            "晚间杂谈_直播"
-        );
+        assert_eq!(render_screenshot_stem("{title}_{pos}", &live, sample_time()), "晚间杂谈_直播");
         assert_eq!(
             render_screenshot_stem("{type}_{title}_{pos}", &live, sample_time()),
             "直播_晚间杂谈"

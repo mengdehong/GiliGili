@@ -247,9 +247,7 @@ impl LiveView {
             .id("live-chat-region")
             .track_focus(self.chat_region())
             .when(self.can_focus_player(), |region| {
-                region.on_any_mouse_down(player::input::keep_player_focus_on_pointer(
-                    self.focus.clone(),
-                ))
+                region.on_any_mouse_down(player::input::keep_player_focus_on_pointer(self.focus.clone()))
             })
             .key_context("LiveChat")
             .bg(self.palette.surface_fill())
@@ -313,8 +311,7 @@ impl LiveView {
                 }
             }))
             .on_click(cx.listener(|view, event: &ClickEvent, window, cx| {
-                if matches!(event, ClickEvent::Mouse(_)) && view.overlay.take_suppressed_stage_press()
-                {
+                if matches!(event, ClickEvent::Mouse(_)) && view.overlay.take_suppressed_stage_press() {
                     return;
                 }
                 if window.last_input_was_touch() && !view.controls_locked && event.standard_click() {

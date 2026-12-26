@@ -284,11 +284,7 @@ impl PageLayout {
         Self { library: true, ..Self::new(scroll, header, body) }
     }
 
-    pub fn library_list(
-        header: impl IntoElement,
-        list: Div,
-        content_width: Option<Pixels>,
-    ) -> Div {
+    pub fn library_list(header: impl IntoElement, list: Div, content_width: Option<Pixels>) -> Div {
         let header = match content_width {
             Some(width) => div()
                 .flex_none()
@@ -340,7 +336,10 @@ impl PageLayout {
                 let column = |content: AnyElement| div().w_full().max_w(width).mx_auto().child(content);
                 (
                     column(self.header).flex_none().into_any_element(),
-                    div().id("page-grid-scroll").w_full().child(column(self.body.into_any_element())),
+                    div()
+                        .id("page-grid-scroll")
+                        .w_full()
+                        .child(column(self.body.into_any_element())),
                 )
             }
             None => (self.header, self.body),

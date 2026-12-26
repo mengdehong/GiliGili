@@ -377,9 +377,10 @@ impl DetailView {
             Viewer::Signed { state: ActiveLoad::Ready(relation), .. } => Some(*relation),
             Viewer::Guest
             | Viewer::Failed(_)
-            | Viewer::Signed { state: ActiveLoad::Loading { .. } | ActiveLoad::Failed(_), .. } => {
-                None
-            }
+            | Viewer::Signed {
+                state: ActiveLoad::Loading { .. } | ActiveLoad::Failed(_),
+                ..
+            } => None,
         }
     }
 
@@ -486,9 +487,7 @@ impl DetailView {
             Viewer::Signed { mid: loaded, state: ActiveLoad::Ready(relation) } if *loaded == mid => {
                 Some(*relation)
             }
-            Viewer::Guest
-            | Viewer::Failed(_)
-            | Viewer::Signed { .. } => None,
+            Viewer::Guest | Viewer::Failed(_) | Viewer::Signed { .. } => None,
         };
         let season_change = matches!(change, Change::SeasonSubscription(_));
         if (previous.is_none() && change.needs_relation())

@@ -871,15 +871,17 @@ impl DetailView {
                                 .map(|position| season_watch_label(&choices, position))
                                 .or_else(|| choice.progress_label())
                         } else {
-                            choice.progress_label().or_else(|| remote.as_ref().and_then(|history| {
-                                history
-                                    .seasons
-                                    .iter()
-                                    .filter(|watch| watch.season == id)
-                                    .max_by_key(|watch| watch.viewed_at)
-                                    .and_then(|watch| watch.number)
-                                    .map(|number| format!("看到第 {number} 集"))
-                            }))
+                            choice.progress_label().or_else(|| {
+                                remote.as_ref().and_then(|history| {
+                                    history
+                                        .seasons
+                                        .iter()
+                                        .filter(|watch| watch.season == id)
+                                        .max_by_key(|watch| watch.viewed_at)
+                                        .and_then(|watch| watch.number)
+                                        .map(|number| format!("看到第 {number} 集"))
+                                })
+                            })
                         };
                         let title = match summary {
                             Some(summary) => format!("{} · {summary}", choice.title),

@@ -97,13 +97,8 @@ fn matches_range(response: &Response, range: Range<u64>, total: u64) -> bool {
 
 enum PartState {
     Pending,
-    Downloading {
-        lane: usize,
-        started: Instant,
-    },
-    Raced {
-        lanes: Vec<usize>,
-    },
+    Downloading { lane: usize, started: Instant },
+    Raced { lanes: Vec<usize> },
     Complete,
 }
 
@@ -272,10 +267,7 @@ pub(super) fn download(
 }
 
 enum LaneState {
-    Active {
-        ready_at: Instant,
-        failures: usize,
-    },
+    Active { ready_at: Instant, failures: usize },
     Unsupported,
     Failed(String),
 }
@@ -339,8 +331,7 @@ impl Lane {
             LaneState::Active { ready_at, failures } => {
                 *failures += 1;
                 if *failures >= ATTEMPTS || delay.is_some_and(|d| d > Duration::from_secs(30)) {
-                    self.state =
-                        LaneState::Failed(format!("{source_name}：下载中断，请稍后重试。"));
+                    self.state = LaneState::Failed(format!("{source_name}：下载中断，请稍后重试。"));
                 } else {
                     let backoff = Duration::from_millis(500 << (*failures - 1));
                     *ready_at = (*ready_at).max(now + backoff.max(delay.unwrap_or_default()));
@@ -358,8 +349,8 @@ fn assignment(lanes: &[Lane], parts: &[Part], now: Instant) -> Option<(usize, us
         .enumerate()
         .filter(|(_, lane)| lane.can_schedule(now))
         .filter_map(|(source, _)| {
-            let index = pending
-                .or_else(|| parts.iter().position(|part| part.state.can_race(source, now)))?;
+            let index =
+                pending.or_else(|| parts.iter().position(|part| part.state.can_race(source, now)))?;
             Some((source, index))
         })
         .min_by_key(|&(source, _)| lanes[source].active)

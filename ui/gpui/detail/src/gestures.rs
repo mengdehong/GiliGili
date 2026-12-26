@@ -122,10 +122,7 @@ impl DetailView {
             return;
         }
         let double_click = matches!(event, ClickEvent::Mouse(mouse) if mouse.up.click_count == 2);
-        if window.last_input_was_touch()
-            && !self.media.audio_only
-            && self.playback.is_active()
-        {
+        if window.last_input_was_touch() && !self.media.audio_only && self.playback.is_active() {
             self.pending_stage_click.take();
             if double_click && let Some(direction) = direction {
                 self.seek_stage(direction, cx);

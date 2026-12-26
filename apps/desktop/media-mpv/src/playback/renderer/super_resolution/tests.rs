@@ -903,7 +903,10 @@ fn software_ten_bit_keeps_precision_in_corevideo() {
 fn preparation_needs_continuous_delivery_at_a_stable_size() {
     let mut prep = PreparationState::Idle;
     let start = Instant::now();
-    let target = PrepTarget { pipeline: Pipeline::MetalArtCnn, size: [1920, 1080] };
+    let target = PrepTarget {
+        pipeline: Pipeline::MetalArtCnn,
+        size: [1920, 1080],
+    };
     assert_eq!(prep.poll_or_spawn(target, || Ok(None)).unwrap(), PrepOutcome::Pending);
     assert!(matches!(prep, PreparationState::Stabilizing { target: t, .. } if t == target));
     for ms in [0, 100, 200, 300, 400, 900, 1000, 1100, 1200, 1300] {
@@ -914,7 +917,10 @@ fn preparation_needs_continuous_delivery_at_a_stable_size() {
     assert_eq!(prep.poll_or_spawn(target, || Ok(None)).unwrap(), PrepOutcome::Immediate);
     assert!(matches!(prep, PreparationState::Idle));
 
-    let resized = PrepTarget { pipeline: Pipeline::MetalArtCnn, size: [2560, 1440] };
+    let resized = PrepTarget {
+        pipeline: Pipeline::MetalArtCnn,
+        size: [2560, 1440],
+    };
     assert_eq!(prep.poll_or_spawn(resized, || Ok(None)).unwrap(), PrepOutcome::Pending);
     assert_eq!(prep.poll_or_spawn(target, || Ok(None)).unwrap(), PrepOutcome::Pending);
     for ms in [1500, 2000] {
@@ -922,7 +928,10 @@ fn preparation_needs_continuous_delivery_at_a_stable_size() {
     }
     assert_eq!(prep.poll_or_spawn(target, || Ok(None)).unwrap(), PrepOutcome::Immediate);
 
-    let other = PrepTarget { pipeline: Pipeline::MetalFsrcnnx, size: [1920, 1080] };
+    let other = PrepTarget {
+        pipeline: Pipeline::MetalFsrcnnx,
+        size: [1920, 1080],
+    };
     assert_eq!(prep.poll_or_spawn(other, || Ok(None)).unwrap(), PrepOutcome::Pending);
 }
 
@@ -933,8 +942,14 @@ fn preparation_state_transitions_through_running_cancelling_and_ready() {
 
     let mut prep = PreparationState::Idle;
     let start = Instant::now();
-    let target_a = PrepTarget { pipeline: Pipeline::Preset(SuperResolution::Fsr), size: [1920, 1080] };
-    let target_b = PrepTarget { pipeline: Pipeline::Preset(SuperResolution::Anime4kS), size: [1920, 1080] };
+    let target_a = PrepTarget {
+        pipeline: Pipeline::Preset(SuperResolution::Fsr),
+        size: [1920, 1080],
+    };
+    let target_b = PrepTarget {
+        pipeline: Pipeline::Preset(SuperResolution::Anime4kS),
+        size: [1920, 1080],
+    };
 
     assert_eq!(prep.poll_or_spawn(target_a, || unreachable!()).unwrap(), PrepOutcome::Pending);
     for ms in [0, 100, 200, 300, 400, 500] {
@@ -956,7 +971,9 @@ fn preparation_state_transitions_through_running_cancelling_and_ready() {
     assert!(matches!(prep, PreparationState::Running { target, .. } if target == target_a));
 
     assert_eq!(prep.poll_or_spawn(target_b, || unreachable!()).unwrap(), PrepOutcome::Pending);
-    assert!(matches!(prep, PreparationState::Cancelling { next: Some((target, _)), .. } if target == target_b));
+    assert!(
+        matches!(prep, PreparationState::Cancelling { next: Some((target, _)), .. } if target == target_b)
+    );
 
     for ms in [600, 700, 800, 900, 1000, 1100] {
         prep.delivered(start + Duration::from_millis(ms), Some(30.));

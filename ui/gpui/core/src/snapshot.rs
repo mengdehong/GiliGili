@@ -51,9 +51,7 @@ impl<T> SnapshotRead<T> {
     pub fn loading(&self) -> bool {
         match (&self.read, &self.revalidate) {
             (Read::Loading { .. }, _)
-            | (_, Revalidate::RefreshingFresh { .. } | Revalidate::RefreshingRetained { .. }) => {
-                true
-            }
+            | (_, Revalidate::RefreshingFresh { .. } | Revalidate::RefreshingRetained { .. }) => true,
             (
                 Read::Idle | Read::Ready(_) | Read::Failed(_),
                 Revalidate::Fresh | Revalidate::Retained,
@@ -74,8 +72,9 @@ impl<T> SnapshotRead<T> {
         lookup: impl FnOnce() -> SnapshotLookup<V>,
         hydrate: impl FnOnce(V) -> T,
     ) -> (bool, bool) {
-        let retained_ready =
-            mode == LoadMode::Open && matches!(self.revalidate, Revalidate::Retained) && self.ready().is_some();
+        let retained_ready = mode == LoadMode::Open
+            && matches!(self.revalidate, Revalidate::Retained)
+            && self.ready().is_some();
         if self.loading() || retained_ready {
             return (false, false);
         }
@@ -205,9 +204,7 @@ impl AppendPage {
     pub fn available(&self) -> Option<NonZeroU32> {
         match self {
             Self::Available(page) => Some(*page),
-            Self::Loading { .. } | Self::Failed { .. } | Self::LoginRequired | Self::Finished => {
-                None
-            }
+            Self::Loading { .. } | Self::Failed { .. } | Self::LoginRequired | Self::Finished => None,
         }
     }
 
@@ -235,47 +232,74 @@ mod tests {
         assert!(snapshot.finish(Ok(1)));
         snapshot.retain_until_refresh();
 
-        assert_eq!(snapshot.begin(LoadMode::Open, || SnapshotLookup::Miss, |v: u32| v), (false, false));
+        assert_eq!(
+            snapshot.begin(LoadMode::Open, || SnapshotLookup::Miss, |v: u32| v),
+            (false, false)
+        );
 
-        assert_eq!(snapshot.begin(LoadMode::Refresh, || SnapshotLookup::Miss, |v: u32| v), (false, true));
+        assert_eq!(
+            snapshot.begin(LoadMode::Refresh, || SnapshotLookup::Miss, |v: u32| v),
+            (false, true)
+        );
         assert!(!snapshot.track(Task::ready(())));
         assert!(snapshot.loading());
 
         assert!(!snapshot.finish(Err(RequestError::Unavailable("offline".into()))));
         assert!(!snapshot.loading());
         assert_eq!(snapshot.ready(), Some(&1));
-        assert_eq!(snapshot.begin(LoadMode::Open, || SnapshotLookup::Miss, |v: u32| v), (false, false));
+        assert_eq!(
+            snapshot.begin(LoadMode::Open, || SnapshotLookup::Miss, |v: u32| v),
+            (false, false)
+        );
 
         assert!(!snapshot.track(Task::ready(())));
         assert!(snapshot.finish(Ok(2)));
         assert_eq!(snapshot.ready(), Some(&2));
-        assert_eq!(snapshot.begin(LoadMode::Open, || SnapshotLookup::Miss, |v: u32| v), (false, true));
+        assert_eq!(
+            snapshot.begin(LoadMode::Open, || SnapshotLookup::Miss, |v: u32| v),
+            (false, true)
+        );
     }
 
     #[test]
     fn snapshot_read_account_switches_and_rapid_double_refresh_never_wedge_or_swallow_loads() {
         let mut snapshot = SnapshotRead::<u32>::default();
 
-        assert_eq!(snapshot.begin(LoadMode::Open, || SnapshotLookup::Miss, |v: u32| v), (false, true));
+        assert_eq!(
+            snapshot.begin(LoadMode::Open, || SnapshotLookup::Miss, |v: u32| v),
+            (false, true)
+        );
         assert!(snapshot.track(Task::ready(())));
         assert!(snapshot.loading());
-        assert_eq!(snapshot.begin(LoadMode::Refresh, || SnapshotLookup::Miss, |v: u32| v), (false, false));
+        assert_eq!(
+            snapshot.begin(LoadMode::Refresh, || SnapshotLookup::Miss, |v: u32| v),
+            (false, false)
+        );
 
         snapshot = SnapshotRead::default();
         assert!(!snapshot.loading());
-        assert_eq!(snapshot.begin(LoadMode::Open, || SnapshotLookup::Miss, |v: u32| v), (false, true));
+        assert_eq!(
+            snapshot.begin(LoadMode::Open, || SnapshotLookup::Miss, |v: u32| v),
+            (false, true)
+        );
         assert!(snapshot.track(Task::ready(())));
         assert!(snapshot.finish(Ok(200)));
         assert!(!snapshot.loading());
         assert_eq!(snapshot.ready(), Some(&200));
 
         snapshot.cancel();
-        assert_eq!(snapshot.begin(LoadMode::Refresh, || SnapshotLookup::Miss, |v: u32| v), (false, true));
+        assert_eq!(
+            snapshot.begin(LoadMode::Refresh, || SnapshotLookup::Miss, |v: u32| v),
+            (false, true)
+        );
         assert!(!snapshot.track(Task::ready(())));
         assert!(snapshot.loading());
         snapshot.cancel();
         assert!(!snapshot.loading());
-        assert_eq!(snapshot.begin(LoadMode::Refresh, || SnapshotLookup::Miss, |v: u32| v), (false, true));
+        assert_eq!(
+            snapshot.begin(LoadMode::Refresh, || SnapshotLookup::Miss, |v: u32| v),
+            (false, true)
+        );
         assert!(!snapshot.track(Task::ready(())));
         assert!(snapshot.finish(Ok(201)));
         assert!(!snapshot.loading());
@@ -283,7 +307,10 @@ mod tests {
 
         for expected in [300u32, 100u32, 0u32, 300u32] {
             snapshot = SnapshotRead::default();
-            assert_eq!(snapshot.begin(LoadMode::Open, || SnapshotLookup::Miss, |v: u32| v), (false, true));
+            assert_eq!(
+                snapshot.begin(LoadMode::Open, || SnapshotLookup::Miss, |v: u32| v),
+                (false, true)
+            );
             assert!(snapshot.track(Task::ready(())));
             assert!(snapshot.finish(Ok(expected)));
             assert!(!snapshot.loading());

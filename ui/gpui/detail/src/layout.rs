@@ -690,9 +690,7 @@ impl DetailView {
         ui::page::underline_tabs("video-content-tabs")
             .track_focus(&self.narrow_tabs_focus)
             .when(!self.player_window.in_pip(), |tabs| {
-                tabs.on_any_mouse_down(player::input::keep_player_focus_on_pointer(
-                    self.focus.clone(),
-                ))
+                tabs.on_any_mouse_down(player::input::keep_player_focus_on_pointer(self.focus.clone()))
             })
             .font_features(ui::tabular_numbers())
             .children(labels.map(|(tab, id, label)| {

@@ -186,7 +186,13 @@ fn card(item: SearchItem) -> Option<Card> {
             .flatten()
             .collect::<Vec<_>>()
             .join(" · ");
-            (Target::series_at(target, &url)?, detail, season.episodes, None, None)
+            (
+                Target::series_at(target, &url)?,
+                detail,
+                season.episodes,
+                None,
+                None,
+            )
         }
         SearchKind::User(user) => {
             let info = [

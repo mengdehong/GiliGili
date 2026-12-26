@@ -196,55 +196,53 @@ pub fn refresh_recent_watch_history(uid: NonZeroU64, cx: &mut App) {
         });
         let task = cx.spawn(async move |sync, cx| {
             let result = request.await;
-            let _ = sync.update(cx, |sync, cx| {
-                if scope != sync.scope() || Policy::read(cx) != sync.policy {
-                    return;
-                }
-                let (requested_at, previous_snapshot) =
-                    match std::mem::replace(&mut sync.recent, RecentWatchState::Idle) {
-                        RecentWatchState::Loading {
-                            uid: current,
-                            requested_at,
-                            snapshot,
-                            ..
-                        } if current == uid => (requested_at, snapshot),
-                        other => {
-                            sync.recent = other;
-                            return;
-                        }
-                    };
-                match result {
-                    Ok(entries) => {
-                        sync.recent = RecentWatchState::Loaded {
-                            uid,
-                            requested_at,
-                            snapshot: Some(RecentWatchSnapshot {
-                                uid,
-                                loaded_at: Instant::now(),
-                                entries: Arc::new(entries),
-                            }),
-                        };
-                        cx.notify();
+            let _ =
+                sync.update(cx, |sync, cx| {
+                    if scope != sync.scope() || Policy::read(cx) != sync.policy {
+                        return;
                     }
-                    Err(error) => {
-                        let cleared =
-                            matches!(error, RequestError::SignIn(_)) && previous_snapshot.is_some();
-                        sync.recent = RecentWatchState::Loaded {
-                            uid,
-                            requested_at,
-                            snapshot: if matches!(error, RequestError::SignIn(_)) {
-                                None
-                            } else {
-                                previous_snapshot
-                            },
+                    let (requested_at, previous_snapshot) =
+                        match std::mem::replace(&mut sync.recent, RecentWatchState::Idle) {
+                            RecentWatchState::Loading {
+                                uid: current, requested_at, snapshot, ..
+                            } if current == uid => (requested_at, snapshot),
+                            other => {
+                                sync.recent = other;
+                                return;
+                            }
                         };
-                        if cleared {
+                    match result {
+                        Ok(entries) => {
+                            sync.recent = RecentWatchState::Loaded {
+                                uid,
+                                requested_at,
+                                snapshot: Some(RecentWatchSnapshot {
+                                    uid,
+                                    loaded_at: Instant::now(),
+                                    entries: Arc::new(entries),
+                                }),
+                            };
                             cx.notify();
                         }
-                        local_data(cx).record_error("无法读取 B 站观看历史", &error.to_string());
+                        Err(error) => {
+                            let cleared =
+                                matches!(error, RequestError::SignIn(_)) && previous_snapshot.is_some();
+                            sync.recent = RecentWatchState::Loaded {
+                                uid,
+                                requested_at,
+                                snapshot: if matches!(error, RequestError::SignIn(_)) {
+                                    None
+                                } else {
+                                    previous_snapshot
+                                },
+                            };
+                            if cleared {
+                                cx.notify();
+                            }
+                            local_data(cx).record_error("无法读取 B 站观看历史", &error.to_string());
+                        }
                     }
-                }
-            });
+                });
         });
         let snapshot = match std::mem::replace(&mut sync.recent, RecentWatchState::Idle) {
             RecentWatchState::Loading { uid: current, snapshot, .. }
@@ -476,7 +474,11 @@ impl ShadowState {
     }
 
     fn clear(&mut self, queue_check: bool) {
-        *self = if queue_check { Self::CheckQueued } else { Self::Unknown };
+        *self = if queue_check {
+            Self::CheckQueued
+        } else {
+            Self::Unknown
+        };
     }
 
     fn take_check_needed(&mut self, has_pending: bool) -> bool {

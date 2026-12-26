@@ -7,7 +7,9 @@ use crate::{
     background_playback::BackgroundPlayback,
     detail::DetailView,
     live_view::LiveView,
-    navigation::{ArchivedRoute, PageSnapshot, PageSnapshotCache, VisitKey, snapshots::SnapshotRevision},
+    navigation::{
+        ArchivedRoute, PageSnapshot, PageSnapshotCache, VisitKey, snapshots::SnapshotRevision,
+    },
 };
 
 const SETTLE: Duration = Duration::from_millis(190);

@@ -53,10 +53,7 @@ struct State {
 enum WorkerActivity {
     IdleWarm,
     Queued(Job),
-    Running {
-        reporter: Arc<Reporter>,
-        next: Option<Job>,
-    },
+    Running { reporter: Arc<Reporter>, next: Option<Job> },
 }
 
 struct Session {
@@ -137,10 +134,7 @@ impl Session {
             WorkerActivity::IdleWarm => None,
         };
         if let Some(job) = job {
-            self.activity = WorkerActivity::Running {
-                reporter: job.reporter.clone(),
-                next: None,
-            };
+            self.activity = WorkerActivity::Running { reporter: job.reporter.clone(), next: None };
             Some(job)
         } else {
             None
@@ -159,10 +153,7 @@ impl Session {
             }
         };
         if let Some(reporter) = reporter {
-            reporter.publish(
-                Some(Status { phase: Phase::Failed(message), ..Status::default() }),
-                None,
-            );
+            reporter.publish(Some(Status { phase: Phase::Failed(message), ..Status::default() }), None);
             reporter.close();
         }
     }
@@ -267,9 +258,7 @@ impl SessionSlot {
     }
 
     pub(super) fn take_mode_switch(&self) -> Option<Job> {
-        self.lock()
-            .worker(thread::current().id())?
-            .take_mode_switch()
+        self.lock().worker(thread::current().id())?.take_mode_switch()
     }
 
     pub(super) fn next(&self) -> Option<Job> {
@@ -277,9 +266,7 @@ impl SessionSlot {
         let (mut state, _) = self
             .changed
             .wait_timeout_while(self.lock(), IDLE_TIMEOUT, |state| {
-                state
-                    .worker(id)
-                    .is_some_and(|session| !session.has_pending_job())
+                state.worker(id).is_some_and(|session| !session.has_pending_job())
             })
             .unwrap_or_else(PoisonError::into_inner);
         let job = state.worker(id)?.take_next();
@@ -315,11 +302,7 @@ impl SessionSlot {
     pub(super) fn wait_for_stopped(&self) {
         let stopping = {
             let mut state = self.lock();
-            if state
-                .active
-                .as_ref()
-                .is_some_and(|session| !session.is_busy())
-            {
+            if state.active.as_ref().is_some_and(|session| !session.is_busy()) {
                 state.retire();
                 self.changed.notify_all();
             }

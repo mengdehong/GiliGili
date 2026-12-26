@@ -82,8 +82,8 @@ impl Resources {
         }
         self.rebuild_positions();
         if !reverse {
-            let compensated = NonZeroU64::new((self.items.len() as u64) / PAGE_SIZE + 1)
-                .unwrap_or(NonZeroU64::MIN);
+            let compensated =
+                NonZeroU64::new((self.items.len() as u64) / PAGE_SIZE + 1).unwrap_or(NonZeroU64::MIN);
             let rewind = match self.next {
                 Append::Ready(page) | Append::Failed { page, .. } if compensated < page => {
                     Some((page, compensated))
@@ -510,7 +510,11 @@ mod tests {
     fn server_page(items: &[u64], number: u64) -> FavoritePage {
         let start = ((number - 1) * PAGE_SIZE) as usize;
         let end = (start + PAGE_SIZE as usize).min(items.len());
-        let slice = if start < items.len() { &items[start..end] } else { &[] };
+        let slice = if start < items.len() {
+            &items[start..end]
+        } else {
+            &[]
+        };
         FavoritePage {
             complete: false,
             total: Some(items.len() as u64),
@@ -550,33 +554,30 @@ mod tests {
             )
         };
         let mut page = fetch(&server, None);
-        let Append::Ready(next) = *page.next() else { panic!() };
+        let Append::Ready(next) = *page.next() else {
+            panic!()
+        };
         assert_eq!(next.get(), 2);
         page.extend(fetch(&server, Some(next)));
         assert!(matches!(page.next(), Append::Ready(n) if n.get() == 3));
 
         let removed_ids = [15, 22, 39].map(|id| ResourceId::video(NonZeroU64::new(id).unwrap()));
         server.retain(|id| ![15, 22, 39].contains(id));
-        let Page::Resources(resources) = &mut page else { panic!() };
+        let Page::Resources(resources) = &mut page else {
+            panic!()
+        };
         let removed = resources.remove(&removed_ids, false);
         assert_eq!(removed.len(), 3);
         assert_eq!(resources.items.len(), 37);
         assert!(matches!(resources.next, Append::Ready(n) if n.get() == 2));
-        assert_eq!(
-            resources.positions[&ResourceId::video(NonZeroU64::new(40).unwrap())],
-            36
-        );
+        assert_eq!(resources.positions[&ResourceId::video(NonZeroU64::new(40).unwrap())], 36);
 
         while let Append::Ready(number) = *page.next() {
             page.extend(fetch(&server, Some(number)));
         }
         assert!(matches!(page.next(), Append::Finished));
         let Page::Resources(data) = page else { panic!() };
-        let ids: Vec<u64> = data
-            .items
-            .iter()
-            .map(|item| item.id.unwrap().id.get())
-            .collect();
+        let ids: Vec<u64> = data.items.iter().map(|item| item.id.unwrap().id.get()).collect();
         assert_eq!(ids, server);
     }
 
@@ -598,7 +599,9 @@ mod tests {
         };
         let mut page = fetch(None);
         let id = ResourceId::video(NonZeroU64::new(5).unwrap());
-        let Page::Resources(resources) = &mut page else { panic!() };
+        let Page::Resources(resources) = &mut page else {
+            panic!()
+        };
         let removed = resources.remove(&[id], false);
         assert_eq!(removed.len(), 1);
         assert!(matches!(resources.next, Append::Ready(n) if n.get() == 1));
@@ -607,10 +610,14 @@ mod tests {
         assert_eq!(resources.items.len(), 20);
         assert_eq!(resources.positions[&id], 4);
 
-        let Append::Ready(first_retry) = *page.next() else { panic!() };
+        let Append::Ready(first_retry) = *page.next() else {
+            panic!()
+        };
         assert_eq!(first_retry.get(), 1);
         page.extend(fetch(Some(first_retry)));
-        let Append::Ready(second) = *page.next() else { panic!() };
+        let Append::Ready(second) = *page.next() else {
+            panic!()
+        };
         assert_eq!(second.get(), 2);
         page.extend(fetch(Some(second)));
         assert!(matches!(page.next(), Append::Finished));
@@ -632,14 +639,13 @@ mod tests {
                 .unwrap()
                 .0,
         );
-        let Page::Resources(resources) = &mut page else { panic!() };
+        let Page::Resources(resources) = &mut page else {
+            panic!()
+        };
         assert!(matches!(resources.next, Append::Ready(n) if n.get() == 2));
         let removed = resources.remove(&[ResourceId::video(NonZeroU64::new(43).unwrap())], true);
         assert_eq!(removed.len(), 1);
         assert!(matches!(resources.next, Append::Ready(n) if n.get() == 2));
-        assert_eq!(
-            resources.positions[&ResourceId::video(NonZeroU64::new(41).unwrap())],
-            3
-        );
+        assert_eq!(resources.positions[&ResourceId::video(NonZeroU64::new(41).unwrap())], 3);
     }
 }

@@ -51,7 +51,12 @@ impl ListImages {
     pub fn top_cover(&self, url: &str) -> Div {
         let url: Arc<str> = url.into();
         let child = super::display_top_picture(url.clone(), super::COVER_RADIUS);
-        let tracked = TrackedImage { child, url, mode: Mode::TopCover, images: self.clone() };
+        let tracked = TrackedImage {
+            child,
+            url,
+            mode: Mode::TopCover,
+            images: self.clone(),
+        };
         super::DisplayCover::container(Some(tracked.into_any_element()), super::COVER_RADIUS)
     }
 

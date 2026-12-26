@@ -227,115 +227,107 @@ impl<'mpv> NativeRenderer<'mpv> {
         }
         let layout = FrameLayout { size, rotation, mirrored, hdr_off };
         let has_new_frame = self.context.has_frame();
-        let (updated, force_redraw, requested) = match std::mem::replace(
-            &mut self.pipeline,
-            PipelineState::Idle { redraw: false },
-        ) {
-            PipelineState::Scaling {
-                layout: scaling_layout,
-                source,
-                deferred_update,
-                stale,
-            } => {
-                let deferred_update = deferred_update || has_new_frame;
-                let event = self.scaler.as_mut().and_then(scaler::Scaler::poll);
-                match event {
-                    None => {
-                        self.pipeline = PipelineState::Scaling {
-                            layout: scaling_layout,
-                            source,
-                            deferred_update,
-                            stale,
-                        };
-                        return Ok(None);
+        let (updated, force_redraw, requested) =
+            match std::mem::replace(&mut self.pipeline, PipelineState::Idle { redraw: false }) {
+                PipelineState::Scaling {
+                    layout: scaling_layout,
+                    source,
+                    deferred_update,
+                    stale,
+                } => {
+                    let deferred_update = deferred_update || has_new_frame;
+                    let event = self.scaler.as_mut().and_then(scaler::Scaler::poll);
+                    match event {
+                        None => {
+                            self.pipeline = PipelineState::Scaling {
+                                layout: scaling_layout,
+                                source,
+                                deferred_update,
+                                stale,
+                            };
+                            return Ok(None);
+                        }
+                        Some(scaler::Event::Unavailable) => {
+                            return Err("Apple 低延迟超分不可用".into());
+                        }
+                        Some(scaler::Event::Failed(error)) => {
+                            eprintln!("{error}，切换缩放算法");
+                            return Err(error);
+                        }
+                        Some(scaler::Event::Output(None)) => {
+                            self.pipeline =
+                                PipelineState::BlockedOnPool { stage: PoolStage::Scaler, redraw: true };
+                            return Ok(None);
+                        }
+                        Some(scaler::Event::Output(Some(output)))
+                            if !stale && scaling_layout == layout && self.visible.is_some() =>
+                        {
+                            let feedback = self.native.feedback.clone();
+                            let submission = self.submit_metal(
+                                source,
+                                metal::Filter::Apple(output),
+                                mirrored,
+                                feedback,
+                            )?;
+                            self.pipeline = match submission {
+                                Some(submission) => PipelineState::EncodingMetal {
+                                    submission,
+                                    deferred_update,
+                                    stale: false,
+                                },
+                                None => PipelineState::BlockedOnPool {
+                                    stage: PoolStage::Metal,
+                                    redraw: true,
+                                },
+                            };
+                            return Ok(None);
+                        }
+                        Some(scaler::Event::Output(Some(_)) | scaler::Event::Ready) => {
+                            (deferred_update, true, true)
+                        }
                     }
-                    Some(scaler::Event::Unavailable) => {
-                        return Err("Apple 低延迟超分不可用".into());
-                    }
-                    Some(scaler::Event::Failed(error)) => {
-                        eprintln!("{error}，切换缩放算法");
-                        return Err(error);
-                    }
-                    Some(scaler::Event::Output(None)) => {
-                        self.pipeline = PipelineState::BlockedOnPool {
-                            stage: PoolStage::Scaler,
-                            redraw: true,
-                        };
-                        return Ok(None);
-                    }
-                    Some(scaler::Event::Output(Some(output)))
-                        if !stale && scaling_layout == layout && self.visible.is_some() =>
-                    {
-                        let feedback = self.native.feedback.clone();
-                        let submission = self.submit_metal(
-                            source,
-                            metal::Filter::Apple(output),
-                            mirrored,
-                            feedback,
-                        )?;
-                        self.pipeline = match submission {
-                            Some(submission) => PipelineState::EncodingMetal {
+                }
+                PipelineState::EncodingMetal { submission, deferred_update, stale } => {
+                    let scaler_ready = self.poll_idle_scaler()?;
+                    let deferred_update = deferred_update || has_new_frame;
+                    let layout_changed = self.layout.is_some_and(|previous| previous != layout);
+                    let changed = stale || scaler_ready || layout_changed;
+                    match submission.complete() {
+                        Ok(false) => {
+                            self.pipeline = PipelineState::EncodingMetal {
                                 submission,
                                 deferred_update,
-                                stale: false,
-                            },
-                            None => PipelineState::BlockedOnPool {
-                                stage: PoolStage::Metal,
-                                redraw: true,
-                            },
-                        };
-                        return Ok(None);
-                    }
-                    Some(scaler::Event::Output(Some(_)) | scaler::Event::Ready) => {
-                        (deferred_update, true, true)
-                    }
-                }
-            }
-            PipelineState::EncodingMetal {
-                submission,
-                deferred_update,
-                stale,
-            } => {
-                let scaler_ready = self.poll_idle_scaler()?;
-                let deferred_update = deferred_update || has_new_frame;
-                let layout_changed = self.layout.is_some_and(|previous| previous != layout);
-                let changed = stale || scaler_ready || layout_changed;
-                match submission.complete() {
-                    Ok(false) => {
-                        self.pipeline = PipelineState::EncodingMetal {
-                            submission,
-                            deferred_update,
-                            stale: changed,
-                        };
-                        return Ok(None);
-                    }
-                    Ok(true) if !changed => {
-                        if deferred_update {
-                            self.pipeline = PipelineState::DeferredWake { redraw: false };
+                                stale: changed,
+                            };
+                            return Ok(None);
                         }
-                        return Ok(Some(Frame::Shared(SharedFrame::CoreVideo(submission.frame))));
+                        Ok(true) if !changed => {
+                            if deferred_update {
+                                self.pipeline = PipelineState::DeferredWake { redraw: false };
+                            }
+                            return Ok(Some(Frame::Shared(SharedFrame::CoreVideo(submission.frame))));
+                        }
+                        Ok(true) => (deferred_update, true, true),
+                        Err(error) => return Err(error),
                     }
-                    Ok(true) => (deferred_update, true, true),
-                    Err(error) => return Err(error),
                 }
-            }
-            PipelineState::Idle { redraw } => {
-                let scaler_ready = self.poll_idle_scaler()?;
-                let redraw = redraw || scaler_ready;
-                let layout_changed = self.layout.is_some_and(|previous| previous != layout);
-                (has_new_frame, redraw, has_new_frame || redraw || layout_changed)
-            }
-            PipelineState::BlockedOnPool { stage, redraw } => {
-                let scaler_ready = self.poll_idle_scaler()?;
-                let redraw = redraw || scaler_ready;
-                let updated = has_new_frame || stage == PoolStage::CoreVideo;
-                (updated, redraw, true)
-            }
-            PipelineState::DeferredWake { redraw } => {
-                let scaler_ready = self.poll_idle_scaler()?;
-                (true, redraw || scaler_ready, true)
-            }
-        };
+                PipelineState::Idle { redraw } => {
+                    let scaler_ready = self.poll_idle_scaler()?;
+                    let redraw = redraw || scaler_ready;
+                    let layout_changed = self.layout.is_some_and(|previous| previous != layout);
+                    (has_new_frame, redraw, has_new_frame || redraw || layout_changed)
+                }
+                PipelineState::BlockedOnPool { stage, redraw } => {
+                    let scaler_ready = self.poll_idle_scaler()?;
+                    let redraw = redraw || scaler_ready;
+                    let updated = has_new_frame || stage == PoolStage::CoreVideo;
+                    (updated, redraw, true)
+                }
+                PipelineState::DeferredWake { redraw } => {
+                    let scaler_ready = self.poll_idle_scaler()?;
+                    (true, redraw || scaler_ready, true)
+                }
+            };
 
         if !requested && !self.recover_first_frame() {
             return Ok(None);
@@ -409,15 +401,10 @@ impl<'mpv> NativeRenderer<'mpv> {
         let submission = self.submit_metal(source.clone(), filter, mirrored, feedback)?;
         self.accept_native(source, mode);
         self.pipeline = match submission {
-            Some(submission) => PipelineState::EncodingMetal {
-                submission,
-                deferred_update: false,
-                stale: false,
-            },
-            None => PipelineState::BlockedOnPool {
-                stage: PoolStage::Metal,
-                redraw: true,
-            },
+            Some(submission) => {
+                PipelineState::EncodingMetal { submission, deferred_update: false, stale: false }
+            }
+            None => PipelineState::BlockedOnPool { stage: PoolStage::Metal, redraw: true },
         };
         Ok(None)
     }

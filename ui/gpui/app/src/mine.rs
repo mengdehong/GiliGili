@@ -349,9 +349,8 @@ impl MainView {
             PageContent::Library { view, .. } => {
                 let scroll = view.read(cx).content_scroll().clone();
                 let pane = self.grid_pane(width, GridKind::Shared, &scroll, window, cx);
-                let grid = view.update(cx, |list, cx| {
-                    list.set_layout(width, Some(pane.width()), palette, cx)
-                });
+                let grid =
+                    view.update(cx, |list, cx| list.set_layout(width, Some(pane.width()), palette, cx));
                 self.grid_surface(pane, grid, view.clone(), palette, window, cx)
                     .into_any_element()
             }
@@ -391,9 +390,8 @@ impl MainView {
                 let scroll = view.read(cx).content_scroll().clone();
                 let pane = self.grid_pane(width, GridKind::Shared, &scroll, window, cx);
                 let content_width = pane.width();
-                let grid = view.update(cx, |list, cx| {
-                    list.set_layout(width, Some(content_width), palette, cx)
-                });
+                let grid =
+                    view.update(cx, |list, cx| list.set_layout(width, Some(content_width), palette, cx));
                 let surface = self.grid_surface(pane, grid, view.clone(), palette, window, cx);
                 return self.media_detail(tab.label(), Some(content_width), surface, palette, cx);
             }

@@ -1003,9 +1003,7 @@ mod tests {
         assert_eq!(queue.get(&second).unwrap().progress, Progress::default());
 
         scheduler.finish(&mut queue, &second, Ok(9_999)).unwrap();
-        scheduler
-            .finish(&mut queue, &second, Err("stale".into()))
-            .unwrap();
+        scheduler.finish(&mut queue, &second, Err("stale".into())).unwrap();
 
         assert!(!stop.load(Ordering::Relaxed));
         assert!(scheduler.start(&mut queue).unwrap().is_none());
@@ -1055,9 +1053,7 @@ mod tests {
         assert_eq!(queue.get(&second).unwrap().state, State::Queued);
         assert!(queue.removed.is_empty());
 
-        scheduler
-            .finish(&mut queue, &first, Err("cancelled".into()))
-            .unwrap();
+        scheduler.finish(&mut queue, &first, Err("cancelled".into())).unwrap();
         assert!(queue.get(&first).is_none());
         assert_eq!(queue.removed, vec![first]);
 

@@ -238,7 +238,9 @@ pub(super) fn page(
                     let detail = catalog::open_season(app, link, None, remember, sync, follow)?;
                     if advancing
                         && matches!(link, SeasonLink::Season(_))
-                        && detail.series().is_none_or(|series| !series.info.can_advance())
+                        && detail
+                            .series()
+                            .is_none_or(|series| !series.info.can_advance())
                     {
                         return Err(RequestError::Unavailable("下一季暂无可连播正片。".into()));
                     }
@@ -2574,7 +2576,11 @@ impl Details {
                     let part = data.video.parts.get(at.index())?;
                     Some((
                         format!("P{}", part.number),
-                        collections::watch_title(&data.part_history, at.index(), part.title.clone()),
+                        collections::watch_title(
+                            &data.part_history,
+                            at.index(),
+                            part.title.clone(),
+                        ),
                         part.duration.map_or(0, |d| d.as_secs()),
                     ))
                 }

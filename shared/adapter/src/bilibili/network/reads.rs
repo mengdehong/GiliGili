@@ -55,14 +55,8 @@ impl Query {
 
 enum JobState {
     Pending,
-    Running {
-        task: AbortHandle,
-        attempt: u8,
-    },
-    WaitingRetry {
-        attempts: u8,
-        ready_at: Instant,
-    },
+    Running { task: AbortHandle, attempt: u8 },
+    WaitingRetry { attempts: u8, ready_at: Instant },
 }
 
 struct Job {
@@ -269,9 +263,7 @@ impl Queue {
             .filter_map(|(index, job)| {
                 let ready = match job.state {
                     JobState::Pending => true,
-                    JobState::WaitingRetry { ready_at, .. } => {
-                        now >= ready_at && now >= self.next_retry
-                    }
+                    JobState::WaitingRetry { ready_at, .. } => now >= ready_at && now >= self.next_retry,
                     JobState::Running { .. } => false,
                 };
                 if !ready {

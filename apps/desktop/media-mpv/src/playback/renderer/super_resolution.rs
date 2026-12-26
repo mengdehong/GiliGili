@@ -445,8 +445,7 @@ impl OutputColorState {
         backend: FrameBackend,
         set_color: impl FnOnce(bool) -> Result<(), String>,
     ) -> Result<bool, String> {
-        let desired = if next.range == video_frame::VideoRange::Pq
-            && backend != FrameBackend::CoreVideo
+        let desired = if next.range == video_frame::VideoRange::Pq && backend != FrameBackend::CoreVideo
         {
             ColorTarget::Pq
         } else {
@@ -578,9 +577,7 @@ impl SuperResolutionState {
             EnhancementPhase::Unavailable { selected, .. } => {
                 (selected, EnhancementState::Unavailable, None)
             }
-            EnhancementPhase::Pending { selected, .. } => {
-                (selected, EnhancementState::Pending, None)
-            }
+            EnhancementPhase::Pending { selected, .. } => (selected, EnhancementState::Pending, None),
             EnhancementPhase::Active { selected, mode, .. } => match mode {
                 ActiveMode::Submitted { pipeline, .. } => {
                     (selected, EnhancementState::Submitted, Some(pipeline))
@@ -631,8 +628,7 @@ impl SuperResolutionState {
                 ..
             } => true,
             EnhancementPhase::Active {
-                mode: ActiveMode::Bypassed | ActiveMode::Direct,
-                ..
+                mode: ActiveMode::Bypassed | ActiveMode::Direct, ..
             }
             | EnhancementPhase::Failed { .. } => false,
         }
@@ -648,8 +644,7 @@ impl SuperResolutionState {
             | EnhancementPhase::Unavailable { .. }
             | EnhancementPhase::Pending { .. }
             | EnhancementPhase::Active {
-                mode: ActiveMode::Bypassed | ActiveMode::Direct,
-                ..
+                mode: ActiveMode::Bypassed | ActiveMode::Direct, ..
             }
             | EnhancementPhase::Failed { .. } => None,
         }
@@ -676,16 +671,12 @@ impl SuperResolutionState {
     ) -> EnhancementPhase {
         match (state, pipeline) {
             (EnhancementState::Off, _) => EnhancementPhase::Off { dirty: false },
-            (EnhancementState::Unavailable, _) => EnhancementPhase::Unavailable {
-                selected,
-                basic_only,
-                dirty: false,
-            },
-            (EnhancementState::Pending, _) => EnhancementPhase::Pending {
-                selected,
-                basic_only,
-                dirty: false,
-            },
+            (EnhancementState::Unavailable, _) => {
+                EnhancementPhase::Unavailable { selected, basic_only, dirty: false }
+            }
+            (EnhancementState::Pending, _) => {
+                EnhancementPhase::Pending { selected, basic_only, dirty: false }
+            }
             (EnhancementState::Submitted, Some(pipeline)) => EnhancementPhase::Active {
                 selected,
                 mode: ActiveMode::Submitted { pipeline, resource_size },
@@ -696,23 +687,15 @@ impl SuperResolutionState {
                 mode: ActiveMode::Recovered { pipeline, resource_size },
                 basic_only,
             },
-            (EnhancementState::Bypassed, _) => EnhancementPhase::Active {
-                selected,
-                mode: ActiveMode::Bypassed,
-                basic_only,
-            },
-            (EnhancementState::Direct, _) => EnhancementPhase::Active {
-                selected,
-                mode: ActiveMode::Direct,
-                basic_only,
-            },
+            (EnhancementState::Bypassed, _) => {
+                EnhancementPhase::Active { selected, mode: ActiveMode::Bypassed, basic_only }
+            }
+            (EnhancementState::Direct, _) => {
+                EnhancementPhase::Active { selected, mode: ActiveMode::Direct, basic_only }
+            }
             (EnhancementState::Failed, _) => EnhancementPhase::Failed { selected },
             (EnhancementState::Submitted | EnhancementState::Recovered, None) => {
-                EnhancementPhase::Pending {
-                    selected,
-                    basic_only,
-                    dirty: false,
-                }
+                EnhancementPhase::Pending { selected, basic_only, dirty: false }
             }
         }
     }
@@ -723,17 +706,9 @@ impl SuperResolutionState {
         self.phase = if mode == SuperResolution::Off {
             EnhancementPhase::Off { dirty }
         } else if self.available {
-            EnhancementPhase::Pending {
-                selected: mode,
-                basic_only: false,
-                dirty,
-            }
+            EnhancementPhase::Pending { selected: mode, basic_only: false, dirty }
         } else {
-            EnhancementPhase::Unavailable {
-                selected: mode,
-                basic_only: false,
-                dirty,
-            }
+            EnhancementPhase::Unavailable { selected: mode, basic_only: false, dirty }
         };
         self.invalidate();
     }
@@ -755,8 +730,7 @@ impl SuperResolutionState {
         if !self.active()
             && let EnhancementPhase::Active {
                 mode:
-                    ActiveMode::Submitted { resource_size, .. }
-                    | ActiveMode::Recovered { resource_size, .. },
+                    ActiveMode::Submitted { resource_size, .. } | ActiveMode::Recovered { resource_size, .. },
                 ..
             } = &mut self.phase
         {
@@ -777,9 +751,7 @@ impl SuperResolutionState {
                 basic_only,
             } => {
                 let next = match pipeline {
-                    Pipeline::Preset(SuperResolution::Fsrcnnx) | Pipeline::Cas => {
-                        SuperResolution::Off
-                    }
+                    Pipeline::Preset(SuperResolution::Fsrcnnx) | Pipeline::Cas => SuperResolution::Off,
                     _ => selected.lighter(),
                 };
                 (next, basic_only)
@@ -802,11 +774,7 @@ impl SuperResolutionState {
         self.phase = if selected == SuperResolution::Off {
             EnhancementPhase::Off { dirty }
         } else {
-            EnhancementPhase::Pending {
-                selected,
-                basic_only,
-                dirty,
-            }
+            EnhancementPhase::Pending { selected, basic_only, dirty }
         };
     }
 
@@ -871,9 +839,7 @@ impl SuperResolutionState {
                 _ => {}
             }
         }
-        if let Some(basic) = active
-            .filter(|pipeline| pipeline.uses_mpv())
-            .and_then(Pipeline::basic)
+        if let Some(basic) = active.filter(|pipeline| pipeline.uses_mpv()).and_then(Pipeline::basic)
             && self
                 .mpv_shaders
                 .sync(
@@ -916,7 +882,8 @@ impl SuperResolutionState {
         let compute = self.compute;
         self.preparation.poll_or_spawn(target, || {
             #[cfg(target_os = "macos")]
-            let Some(task) = Self::mode(Some(pipeline)).and_then(|mode| renderer.preparation(mode, size))
+            let Some(task) =
+                Self::mode(Some(pipeline)).and_then(|mode| renderer.preparation(mode, size))
             else {
                 let _ = compute;
                 return Ok(None);
@@ -967,8 +934,7 @@ impl SuperResolutionState {
             self.caps.native_filters = native;
         }
 
-        let (selected, basic_only, prev_pipeline, prev_resource_size, was_dirty) = match self.phase
-        {
+        let (selected, basic_only, prev_pipeline, prev_resource_size, was_dirty) = match self.phase {
             EnhancementPhase::Failed { .. } => return Ok(false),
             EnhancementPhase::Off { dirty } => {
                 self.preparation.reset();
@@ -992,11 +958,7 @@ impl SuperResolutionState {
             EnhancementPhase::Unavailable { selected, basic_only, dirty } => {
                 if !self.available {
                     self.preparation.reset();
-                    self.phase = EnhancementPhase::Unavailable {
-                        selected,
-                        basic_only,
-                        dirty: false,
-                    };
+                    self.phase = EnhancementPhase::Unavailable { selected, basic_only, dirty: false };
                     return Ok(dirty);
                 }
                 (selected, basic_only, None, None, dirty)
@@ -1009,16 +971,12 @@ impl SuperResolutionState {
                 | ActiveMode::Recovered { pipeline, resource_size } => {
                     (selected, basic_only, Some(pipeline), resource_size, false)
                 }
-                ActiveMode::Bypassed | ActiveMode::Direct => {
-                    (selected, basic_only, None, None, false)
-                }
+                ActiveMode::Bypassed | ActiveMode::Direct => (selected, basic_only, None, None, false),
             },
         };
 
         let (mut state, mut next) = self.caps.select(selected, self.source, size, limit);
-        if basic_only
-            && let Some(basic) = next.and_then(Pipeline::basic)
-        {
+        if basic_only && let Some(basic) = next.and_then(Pipeline::basic) {
             state = EnhancementState::Recovered;
             next = Some(basic);
         }

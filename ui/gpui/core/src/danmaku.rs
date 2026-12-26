@@ -119,11 +119,7 @@ impl RuleSync {
         if state.revision != revision || was_enabled != enabled {
             let mut next = Self { revision, ..Self::default() };
             if enabled {
-                next.set_state(RuleSyncState::Idle {
-                    rules: None,
-                    sync_error: None,
-                    write_error: None,
-                });
+                next.set_state(RuleSyncState::Idle { rules: None, sync_error: None, write_error: None });
             }
             cx.set_global(next);
             if enabled {
@@ -149,9 +145,7 @@ impl RuleSync {
         let should_refresh = match &state.state {
             RuleSyncState::Idle { rules, sync_error, .. } => {
                 !rules.as_ref().is_some_and(|rules| rules.data.fresh())
-                    && !sync_error
-                        .as_ref()
-                        .is_some_and(|err| err.retry_after > Instant::now())
+                    && !sync_error.as_ref().is_some_and(|err| err.retry_after > Instant::now())
             }
             RuleSyncState::Disabled
             | RuleSyncState::Guest
@@ -259,14 +253,12 @@ impl RuleSync {
                         .map_err(|error| error.diagnostic())
                 })
                 .await;
-            cx.update(|cx| {
-                match cx.global_mut::<Self>().finish_change(result) {
-                    Some(Ok(())) => Self::refresh(cx),
-                    Some(Err(error)) => {
-                        local_data(cx).record_error("修改 B 站弹幕屏蔽规则失败", error);
-                    }
-                    None => {}
+            cx.update(|cx| match cx.global_mut::<Self>().finish_change(result) {
+                Some(Ok(())) => Self::refresh(cx),
+                Some(Err(error)) => {
+                    local_data(cx).record_error("修改 B 站弹幕屏蔽规则失败", error);
                 }
+                None => {}
             });
         });
         cx.global_mut::<Self>().set_state(RuleSyncState::Mutating {
@@ -328,10 +320,8 @@ impl RuleSync {
                 cx.global_mut::<Self>().finish(result);
             });
         });
-        cx.global_mut::<Self>().set_state(RuleSyncState::Refreshing {
-            rules: existing,
-            _task: task,
-        });
+        cx.global_mut::<Self>()
+            .set_state(RuleSyncState::Refreshing { rules: existing, _task: task });
     }
 }
 

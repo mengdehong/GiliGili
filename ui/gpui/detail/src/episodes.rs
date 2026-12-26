@@ -49,8 +49,8 @@ use ui_kit::ui::{
 use media_core::playback::Phase;
 
 use super::{
-    DetailView, MediaCommand, OpenRelated, PlaybackKind, PlaybackMode, PlaybackSession,
-    RelatedAction, SeasonEvent, detail_preview,
+    DetailView, MediaCommand, OpenRelated, PlaybackKind, PlaybackMode, PlaybackSession, RelatedAction,
+    SeasonEvent, detail_preview,
     startup::{NextEpisode, EpisodeMedia},
 };
 
@@ -2398,12 +2398,12 @@ impl DetailView {
                         ),
                     )
                     .children(last_watched.map(|(scroll, position, label)| {
-                        sidebar_tool_button("last-watched", "clock", "定位到上次观看").tooltip(label).on_click(
-                            cx.listener(move |_, _, _, cx| {
+                        sidebar_tool_button("last-watched", "clock", "定位到上次观看")
+                            .tooltip(label)
+                            .on_click(cx.listener(move |_, _, _, cx| {
                                 scroll.scroll_to_item(position, ScrollStrategy::Nearest);
                                 cx.notify();
-                            }),
-                        )
+                            }))
                     }))
                     .children(collection_link.map(|(id, owner, title)| {
                         sidebar_tool_button("open-collection", "external-link", "查看合集").on_click(

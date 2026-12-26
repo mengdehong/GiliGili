@@ -4,9 +4,7 @@ use media_output::Command;
 
 use ui_core::playback::ResumeScope;
 
-use super::{
-    ActiveVisibility, DetailView, PlaybackSession, PlaybackSurface, Progress, RestartPlayback,
-};
+use super::{ActiveVisibility, DetailView, PlaybackSession, PlaybackSurface, Progress, RestartPlayback};
 
 impl DetailView {
     pub(super) fn suspend_for_history(
@@ -74,10 +72,7 @@ impl DetailView {
         };
         active.media_track.resume(window, cx);
         active.player.send(Command::Resume { paused: restart.start.paused });
-        self.playback = PlaybackSession::Active {
-            active,
-            visibility: ActiveVisibility::Normal,
-        };
+        self.playback = PlaybackSession::Active { active, visibility: ActiveVisibility::Normal };
         self.surface = PlaybackSurface::Page;
     }
 }

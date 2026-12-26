@@ -344,8 +344,12 @@ impl SettingsView {
         };
         if bottom {
             let title = "底栏显示";
-            if matches(card, title) || destinations.iter().any(|entry| matches(card, entry.item.label())) {
-                rows.push(row(title, SettingRow::new(title, render_destination_chips(title, &destinations))));
+            if matches(card, title) || destinations.iter().any(|entry| matches(card, entry.item.label()))
+            {
+                rows.push(row(
+                    title,
+                    SettingRow::new(title, render_destination_chips(title, &destinations)),
+                ));
             }
         } else {
             let (library, primary): (Vec<&Placement<Destination>>, Vec<&Placement<Destination>>) =

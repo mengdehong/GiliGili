@@ -124,12 +124,7 @@ pub(super) fn matches_setting(title: &str, query: &str) -> bool {
 }
 
 impl SettingsView {
-    pub(super) fn screenshot_rows(
-        &self,
-        rows: &mut WatchRows,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) {
+    pub(super) fn screenshot_rows(&self, rows: &mut WatchRows, palette: Palette, cx: &Context<Self>) {
         let card = Card::Screenshot;
         let prefs = &self.settings.media.screenshot;
 
@@ -225,8 +220,8 @@ impl SettingsView {
                         .danger()
                         .disabled(!customized)
                         .on_click(move |_, window, cx| {
-                            let _ = reset
-                                .update(cx, |view, cx| view.set_screenshot_path(None, window, cx));
+                            let _ =
+                                reset.update(cx, |view, cx| view.set_screenshot_path(None, window, cx));
                         }),
                 )
             });
@@ -240,8 +235,7 @@ impl SettingsView {
                     .whitespace_nowrap()
                     .text_ellipsis_middle()
                     .managed_tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(location.clone())
-                            .build(window, cx)
+                        gpui_kit::component::tooltip::Tooltip::new(location.clone()).build(window, cx)
                     }),
             )
             .child(
@@ -298,12 +292,12 @@ impl SettingsView {
                         .render(cx),
                 )
             })
-            .children(editor.path_notice.as_ref().map(|notice| {
-                hint(notice.clone(), cx)
-                    .px_4()
-                    .pb_2()
-                    .text_color(cx.theme().danger)
-            }));
+            .children(
+                editor
+                    .path_notice
+                    .as_ref()
+                    .map(|notice| hint(notice.clone(), cx).px_4().pb_2().text_color(cx.theme().danger)),
+            );
         (actions, details)
     }
 
@@ -322,13 +316,7 @@ impl SettingsView {
                         .bg(rgb(palette.primary_fill())),
                 ),
             )
-            .child(
-                div()
-                    .w(rems(3.))
-                    .text_sm()
-                    .text_right()
-                    .child(format!("{quality}%")),
-            )
+            .child(div().w(rems(3.)).text_sm().text_right().child(format!("{quality}%")))
             .child(
                 Button::new("reset-screenshot-quality")
                     .small()
@@ -381,31 +369,25 @@ impl SettingsView {
                     })),
             );
         let chip_fill = cx.theme().foreground.alpha(0.06);
-        let tokens = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_end()
-            .gap_1()
-            .children(
-                ScreenshotPrefs::PLACEHOLDERS
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (token, label))| {
-                        Button::new(("screenshot-token", index))
-                            .ghost()
-                            .h(rems(20. / 14.))
-                            .px_1p5()
-                            .rounded(px(4.))
-                            .bg(chip_fill)
-                            .text_xs()
-                            .label(format!("+{label}"))
-                            .tooltip(format!("插入 {token}"))
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.append_screenshot_token(token, window, cx);
-                            }))
-                    }),
-            );
+        let tokens = div().flex().flex_wrap().items_center().justify_end().gap_1().children(
+            ScreenshotPrefs::PLACEHOLDERS
+                .into_iter()
+                .enumerate()
+                .map(|(index, (token, label))| {
+                    Button::new(("screenshot-token", index))
+                        .ghost()
+                        .h(rems(20. / 14.))
+                        .px_1p5()
+                        .rounded(px(4.))
+                        .bg(chip_fill)
+                        .text_xs()
+                        .label(format!("+{label}"))
+                        .tooltip(format!("插入 {token}"))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.append_screenshot_token(token, window, cx);
+                        }))
+                }),
+        );
         let preview_tooltip = preview.clone();
         row_inset()
             .id("screenshot-template-row")
@@ -567,12 +549,7 @@ impl SettingsView {
             .sync(&self.settings.media.screenshot, window, cx);
     }
 
-    fn append_screenshot_token(
-        &mut self,
-        token: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn append_screenshot_token(&mut self, token: &str, window: &mut Window, cx: &mut Context<Self>) {
         let current = self
             .screenshot_settings
             .template_input

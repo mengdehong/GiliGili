@@ -789,8 +789,7 @@ impl Transfer {
                                 slot.write(self.offset, &bytes);
                             }
                             self.offset += bytes.len() as u64;
-                            self.source =
-                                Source::Upstream { response, retry, read_deadline: None };
+                            self.source = Source::Upstream { response, retry, read_deadline: None };
                             return Ok(Some(bytes));
                         }
                         Err(reason) => {

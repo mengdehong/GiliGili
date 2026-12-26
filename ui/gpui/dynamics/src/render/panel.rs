@@ -92,22 +92,18 @@ impl DynamicsView {
                     ui::notice(self.palette, "无法加载折叠动态", Some(&error.to_string()))
                 }
                 Read::Ready(items) => {
-                    let visible: Vec<_> = items
-                        .iter()
-                        .filter(|post| self.allows_post(post))
-                        .collect();
+                    let visible: Vec<_> = items.iter().filter(|post| self.allows_post(post)).collect();
                     if visible.is_empty() {
                         return ui::notice(self.palette, "暂无动态", None);
                     }
                     let last = visible.len() - 1;
-                    div()
-                        .flex()
-                        .flex_col()
-                        .children(visible.into_iter().enumerate().map(|(index, post)| {
+                    div().flex().flex_col().children(visible.into_iter().enumerate().map(
+                        |(index, post)| {
                             self.post_card(post, false, cx).when(index < last, |card| {
                                 card.border_b_1().border_color(self.palette.panel_border())
                             })
-                        }))
+                        },
+                    ))
                 }
             },
             Panel::Report { reason, details, .. } => self

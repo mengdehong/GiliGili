@@ -87,11 +87,7 @@ impl CoreVideo {
                 .get::<Render>(crate::playback::library::CORE_VIDEO.to_bytes_with_nul())
                 .ok()?
         };
-        Some(Self {
-            render,
-            pool: None,
-            feedback: Arc::default(),
-        })
+        Some(Self { render, pool: None, feedback: Arc::default() })
     }
 
     pub(super) fn import_failed(&self) -> bool {

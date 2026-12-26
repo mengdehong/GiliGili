@@ -207,9 +207,11 @@ impl DetailView {
                 player::menu_choice(("subtitle-track", id.0 as usize), selected, palette, title)
                     .accessibility_label(track.title())
                     .when(matches!(track.source, TrackSource::Local), |row| row.tooltip(track.title()))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.select_subtitle(Selection::Track(id), cx)
-                    })),
+                    .on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.select_subtitle(Selection::Track(id), cx)
+                        }),
+                    ),
             );
         }
         div()
@@ -264,8 +266,8 @@ impl DetailView {
                     for (id, label) in &tracks {
                         let id = *id;
                         let formats = formats.clone();
-                        menu = menu
-                            .submenu(label.clone(), window, cx, move |menu, _, _| formats(menu, id));
+                        menu =
+                            menu.submenu(label.clone(), window, cx, move |menu, _, _| formats(menu, id));
                     }
                     menu.max_h(px(280.)).scrollable(true)
                 }),
@@ -300,7 +302,10 @@ mod tests {
             ["中文（简体）", "英语（美国）", "中文 · AI 翻译", "英语 · AI 生成"]
         );
         for track in items {
-            assert_eq!(subtitles.track(track.id).map(|t| t.label.as_str()), Some(track.label.as_str()));
+            assert_eq!(
+                subtitles.track(track.id).map(|t| t.label.as_str()),
+                Some(track.label.as_str())
+            );
         }
     }
 }

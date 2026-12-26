@@ -174,14 +174,8 @@ impl Filters {
             .chain(&self.categories)
             .map(|name| std::mem::size_of_val(name) + name.len())
             .sum::<usize>()
-            + self
-                .title_pattern
-                .as_ref()
-                .map_or(0, |pattern| pattern.as_str().len())
-            + self
-                .owner_pattern
-                .as_ref()
-                .map_or(0, |pattern| pattern.as_str().len())
+            + self.title_pattern.as_ref().map_or(0, |pattern| pattern.as_str().len())
+            + self.owner_pattern.as_ref().map_or(0, |pattern| pattern.as_str().len())
     }
 
     pub fn visible(
@@ -434,7 +428,11 @@ mod tests {
             ..Filters::default()
         };
         let missing_owner = Card { owner: "   ".into(), ..card.clone() };
-        assert!(scopes.iter().all(|scope| match_all_owner.allows(&missing_owner, *scope)));
+        assert!(
+            scopes
+                .iter()
+                .all(|scope| match_all_owner.allows(&missing_owner, *scope))
+        );
 
         let categories = Filters {
             categories: parse_keywords("软件"),
@@ -487,7 +485,11 @@ mod tests {
             owner_pattern: Some("^营销".to_owned().try_into().unwrap()),
             ..base.clone()
         };
-        let only_exempt_changed = Filters { exempt_followed: false, min_like_percent: 5, ..base.clone() };
+        let only_exempt_changed = Filters {
+            exempt_followed: false,
+            min_like_percent: 5,
+            ..base.clone()
+        };
         assert!(with_owner_word.active());
         assert!(with_owner_regex.active());
         assert!(!base.related_eq(&with_owner_word));

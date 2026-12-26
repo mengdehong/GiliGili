@@ -160,13 +160,11 @@ impl MainView {
             PageLink::Topic(id) => {
                 self.open_dynamics(DynamicsScreen::Topic(Topic { id, name: String::new() }), window, cx)
             }
-            PageLink::SpaceCollection { uid, id } => self.open_space_collection(uid, id, None, window, cx),
-            PageLink::WatchLater => {
-                self.open_page(self.library_page(Library::WatchLater), window, cx)
+            PageLink::SpaceCollection { uid, id } => {
+                self.open_space_collection(uid, id, None, window, cx)
             }
-            PageLink::History => {
-                self.open_page(self.library_page(Library::History), window, cx)
-            }
+            PageLink::WatchLater => self.open_page(self.library_page(Library::WatchLater), window, cx),
+            PageLink::History => self.open_page(self.library_page(Library::History), window, cx),
             PageLink::Search(keyword) => {
                 self.navigate(Destination::Search, window, cx);
                 if let Some(search) = self.current_search() {

@@ -241,7 +241,9 @@ impl MainWindowState {
     fn handle(&self) -> Option<AnyWindowHandle> {
         match self {
             Self::Shown { handle, .. }
-            | Self::Hidden { backing: HiddenBacking::Retained { handle, .. }, .. } => Some(*handle),
+            | Self::Hidden {
+                backing: HiddenBacking::Retained { handle, .. }, ..
+            } => Some(*handle),
             Self::Uninitialized
             | Self::Hidden { backing: HiddenBacking::Detached, .. }
             | Self::Reopening { .. } => None,
@@ -407,10 +409,7 @@ impl<T: DesktopView> Desktop<T> {
             ..
         } = previous
         {
-            Self::set_main_state(
-                MainWindowState::Shown { handle, _observers, pending_hide: None },
-                cx,
-            );
+            Self::set_main_state(MainWindowState::Shown { handle, _observers, pending_hide: None }, cx);
             true
         } else {
             Self::set_main_state(previous, cx);
@@ -667,15 +666,11 @@ impl<T: DesktopView> Desktop<T> {
                 cx.spawn(async move |cx| {
                     if let Err(error) = opening.await {
                         cx.update(|cx| {
-                            if let MainWindowState::Reopening { intent, .. } =
-                                &cx.global::<Self>().main
+                            if let MainWindowState::Reopening { intent, .. } = &cx.global::<Self>().main
                             {
                                 let intent = *intent;
                                 Self::set_main_state(
-                                    MainWindowState::Hidden {
-                                        backing: HiddenBacking::Detached,
-                                        intent,
-                                    },
+                                    MainWindowState::Hidden { backing: HiddenBacking::Detached, intent },
                                     cx,
                                 );
                             }
@@ -703,8 +698,7 @@ impl<T: DesktopView> Desktop<T> {
                 cx.spawn(async move |cx| {
                     if let Err(error) = opening.await {
                         cx.update(|cx| {
-                            if matches!(cx.global::<Self>().main, MainWindowState::Reopening { .. })
-                            {
+                            if matches!(cx.global::<Self>().main, MainWindowState::Reopening { .. }) {
                                 Self::set_main_state(MainWindowState::Uninitialized, cx);
                             }
                             eprintln!("无法显示主窗口：{error:#}");
@@ -723,9 +717,9 @@ impl<T: DesktopView> Desktop<T> {
     fn restore_window(cx: &mut App, open: impl FnOnce(&mut Window, &mut App)) {
         let (handle, was_hidden) = match &cx.global::<Self>().main {
             MainWindowState::Shown { handle, .. } => (Some(*handle), false),
-            MainWindowState::Hidden { backing: HiddenBacking::Retained { handle, .. }, .. } => {
-                (Some(*handle), true)
-            }
+            MainWindowState::Hidden {
+                backing: HiddenBacking::Retained { handle, .. }, ..
+            } => (Some(*handle), true),
             MainWindowState::Uninitialized
             | MainWindowState::Hidden { backing: HiddenBacking::Detached, .. }
             | MainWindowState::Reopening { .. } => (None, false),
@@ -971,10 +965,9 @@ impl<T: DesktopView> Desktop<T> {
                 },
                 MainWindowState::Uninitialized
                 | MainWindowState::Hidden { backing: HiddenBacking::Detached, .. }
-                | MainWindowState::Reopening { .. } => MainWindowState::Hidden {
-                    backing: HiddenBacking::Detached,
-                    intent,
-                },
+                | MainWindowState::Reopening { .. } => {
+                    MainWindowState::Hidden { backing: HiddenBacking::Detached, intent }
+                }
             }
         };
         Self::set_main_state(next, cx);

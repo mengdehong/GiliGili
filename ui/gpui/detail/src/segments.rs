@@ -160,8 +160,7 @@ impl DetailView {
         let Some(active) = self.playback.active() else {
             return;
         };
-        if !matches!(active.progress, Progress::Following)
-            || active.status.confirmed_position.is_none()
+        if !matches!(active.progress, Progress::Following) || active.status.confirmed_position.is_none()
         {
             return;
         }

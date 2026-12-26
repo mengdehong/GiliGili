@@ -160,9 +160,7 @@ impl Route {
         match self {
             Self::List(page, _) => Some(page.destination()),
             Self::Favorites { owner: Some(FavoritesOwner::Mine(_)), .. } => Some(Destination::Me),
-            Self::Favorites { owner: Some(FavoritesOwner::Section), .. } => {
-                Some(Destination::Favorites)
-            }
+            Self::Favorites { owner: Some(FavoritesOwner::Section), .. } => Some(Destination::Favorites),
             Self::Live { .. } | Self::Archived(ArchivedRoute::Live(_)) => Some(Destination::Live),
             Self::Archived(ArchivedRoute::Inactive(route)) => route.destination(),
             Self::Dynamics { .. } => Some(Destination::Dynamics),
@@ -974,9 +972,8 @@ mod tests {
             ScrollHandle::new(),
             PageContent::Plain,
         );
-        let queue = Subpage::Mine(crate::mine::MineSubpage::Offline(
-            crate::offline_view::OfflineTab::Queue,
-        ));
+        let queue =
+            Subpage::Mine(crate::mine::MineSubpage::Offline(crate::offline_view::OfflineTab::Queue));
         assert!(queue.belongs_to(&offline));
         let mut history = History::new(offline.clone());
         history.push_at(offline, Some(queue.clone()));

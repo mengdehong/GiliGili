@@ -37,10 +37,7 @@ impl Sample {
                 (active.initial.position, active.status.duration)
             }
             PlaybackSession::PendingRestart(restart)
-            | PlaybackSession::HistoryDeferred {
-                resume: DeferredResume::Restart(restart),
-                ..
-            }
+            | PlaybackSession::HistoryDeferred { resume: DeferredResume::Restart(restart), .. }
             | PlaybackSession::SuspendedHot { restart, .. } => (restart.start.position, 0.),
             PlaybackSession::Resolving { start, .. }
             | PlaybackSession::Failed { retry: Some(start), .. } => (start.position, 0.),

@@ -154,8 +154,10 @@ mod tests {
             "【示例标题】 https://www.bilibili.com/video/BV1B7411m7LV?p=2&t=73&tag=discard#reply12",
         )
         .unwrap();
-        assert!(matches!(parse("https://www.bilibili.com/bangumi/play/ep42?t=73"),
-            Some(Incoming::Content(Target::TimedSeries(SeasonLink::Episode(id), time))) if id.get() == 42 && time.as_secs() == 73));
+        assert!(
+            matches!(parse("https://www.bilibili.com/bangumi/play/ep42?t=73"),
+            Some(Incoming::Content(Target::TimedSeries(SeasonLink::Episode(id), time))) if id.get() == 42 && time.as_secs() == 73)
+        );
         let summary = item.description();
         assert!(
             summary.contains("视频评论") && summary.contains("P2") && summary.contains("73 秒")

@@ -214,8 +214,7 @@ impl<T: PipSource> PlayerWindow<T> {
         if !self.is_handoff_in(target) {
             return false;
         }
-        let PipState::Handoff { window, .. } =
-            std::mem::replace(&mut self.state, PipState::Closed)
+        let PipState::Handoff { window, .. } = std::mem::replace(&mut self.state, PipState::Closed)
         else {
             unreachable!()
         };
@@ -333,10 +332,9 @@ impl<T: PipSource> PlayerWindow<T> {
                                     Ok(opened) => {
                                         let detached = matches!(opened.phase, PipPhase::Detached);
                                         player.state = match opened.phase {
-                                            PipPhase::Handoff(placement) => PipState::Handoff {
-                                                window: opened.window,
-                                                placement,
-                                            },
+                                            PipPhase::Handoff(placement) => {
+                                                PipState::Handoff { window: opened.window, placement }
+                                            }
                                             PipPhase::Detached => {
                                                 PipState::Detached { window: opened.window }
                                             }
@@ -854,9 +852,9 @@ impl<T: PipSource> MiniPlayer<T> {
 
     fn accepts_input(&self) -> bool {
         match &self.lifecycle {
-            MiniLifecycle::Entering { .. }
-            | MiniLifecycle::Active
-            | MiniLifecycle::Repinning { .. } => true,
+            MiniLifecycle::Entering { .. } | MiniLifecycle::Active | MiniLifecycle::Repinning { .. } => {
+                true
+            }
             #[cfg(any(target_os = "linux", windows))]
             MiniLifecycle::WaitingForParent { .. } | MiniLifecycle::Returning { .. } => false,
             MiniLifecycle::Closing => false,
@@ -1172,10 +1170,8 @@ impl<T: PipSource> MiniPlayer<T> {
                 match result {
                     PipKeyResult::Ignored => return,
                     PipKeyResult::Handled => {
-                        if matches!(
-                            shortcut,
-                            Shortcut::VolumeUp | Shortcut::VolumeDown | Shortcut::Mute
-                        ) {
+                        if matches!(shortcut, Shortcut::VolumeUp | Shortcut::VolumeDown | Shortcut::Mute)
+                        {
                             self.show_volume_hint(window, cx);
                         }
                     }
@@ -1243,27 +1239,25 @@ impl<T: PipSource> MiniPlayer<T> {
                         };
                         let handle = opened.window;
                         cx.update(|cx| {
-                            let replaced =
-                                parent.update(cx, |_, parent, cx| {
-                                    source.update(cx, |view, cx| {
-                                        let player = view.pip_window_mut();
-                                        if !player.is_window(previous) {
-                                            return false;
+                            let replaced = parent.update(cx, |_, parent, cx| {
+                                source.update(cx, |view, cx| {
+                                    let player = view.pip_window_mut();
+                                    if !player.is_window(previous) {
+                                        return false;
+                                    }
+                                    player.state = match opened.phase {
+                                        PipPhase::Handoff(placement) => {
+                                            PipState::Handoff { window: opened.window, placement }
                                         }
-                                        player.state = match opened.phase {
-                                            PipPhase::Handoff(placement) => PipState::Handoff {
-                                                window: opened.window,
-                                                placement,
-                                            },
-                                            PipPhase::Detached => {
-                                                PipState::Detached { window: opened.window }
-                                            }
-                                        };
-                                        view.pip_changed(parent, cx);
-                                        cx.notify();
-                                        true
-                                    })
-                                });
+                                        PipPhase::Detached => {
+                                            PipState::Detached { window: opened.window }
+                                        }
+                                    };
+                                    view.pip_changed(parent, cx);
+                                    cx.notify();
+                                    true
+                                })
+                            });
                             if matches!(replaced, Ok(Ok(true))) {
                                 let _ = previous.update(cx, |_, window, _| window.remove_window());
                             } else {
@@ -1670,12 +1664,10 @@ impl<T: PipSource> Render for MiniPlayer<T> {
             )
             .children(controls)
             .children(timeline)
-            .children(self.hint.render_centered(
-                f32::from(rect.size.width),
-                palette.accent,
-                window,
-                cx,
-            ))
+            .children(
+                self.hint
+                    .render_centered(f32::from(rect.size.width), palette.accent, window, cx),
+            )
             .children(self.notice.clone().map(|notice| {
                 div()
                     .absolute()
@@ -1779,12 +1771,7 @@ mod tests {
     impl StubPipSource {
         fn new(window: &Window, cx: &mut Context<Self>) -> Self {
             let level = media_core::playback::Volume { level: 80, limit: 100, ..Default::default() };
-            let volume = super::super::volume::VolumeControl::new(
-                level,
-                window,
-                cx,
-                Self::on_volume,
-            );
+            let volume = super::super::volume::VolumeControl::new(level, window, cx, Self::on_volume);
             Self {
                 window: PlayerWindow::default(),
                 focus: cx.focus_handle(),

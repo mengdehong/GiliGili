@@ -69,9 +69,17 @@ impl AudioMeter {
 enum FadeState {
     #[default]
     Disabled,
-    Silent { gain: f64 },
-    Audible { gain: f64 },
-    Ramping { gain: f64, level: f64, last: Option<Instant> },
+    Silent {
+        gain: f64,
+    },
+    Audible {
+        gain: f64,
+    },
+    Ramping {
+        gain: f64,
+        level: f64,
+        last: Option<Instant>,
+    },
 }
 
 impl FadeState {
@@ -126,11 +134,7 @@ enum UserPause {
 
 impl UserPause {
     fn from_bool(paused: bool) -> Self {
-        if paused {
-            Self::Paused
-        } else {
-            Self::Playing
-        }
+        if paused { Self::Paused } else { Self::Playing }
     }
 
     fn is_paused(self) -> bool {
@@ -179,9 +183,7 @@ impl PauseGate {
             (false, CacheCap::Uncapped | CacheCap::Preload(_), UserPause::Playing) => {
                 PauseEffect::Playing
             }
-            (false, CacheCap::Uncapped | CacheCap::Preload(_), UserPause::Paused) => {
-                PauseEffect::Paused
-            }
+            (false, CacheCap::Uncapped | CacheCap::Preload(_), UserPause::Paused) => PauseEffect::Paused,
         }
     }
 
@@ -244,11 +246,7 @@ impl PlaybackPause {
         Self::new_with(mpv, paused, initial_read_ahead)
     }
 
-    fn new_with(
-        target: &impl PauseTarget,
-        paused: bool,
-        initial_read_ahead: Option<Duration>,
-    ) -> Self {
+    fn new_with(target: &impl PauseTarget, paused: bool, initial_read_ahead: Option<Duration>) -> Self {
         let cache = match initial_read_ahead {
             Some(limit) => CacheCap::Preload(CacheReadAhead::limit(target, limit)),
             None => CacheCap::Uncapped,
@@ -476,11 +474,7 @@ mod tests {
 
     impl PauseTarget for FakeMpv {
         fn get_f64(&self, name: &str) -> libmpv2::Result<f64> {
-            self.floats
-                .borrow()
-                .get(name)
-                .copied()
-                .ok_or(libmpv2::Error::Raw(-1))
+            self.floats.borrow().get(name).copied().ok_or(libmpv2::Error::Raw(-1))
         }
 
         fn set_f64(&self, name: &str, value: f64) -> libmpv2::Result<()> {
@@ -592,7 +586,12 @@ mod tests {
 
         pause.suspend_with(&mpv).unwrap();
         assert!(mpv.state().2);
-        assert!(pause.tick_with(&mpv, true, t1 + Duration::from_millis(200)).unwrap().is_none());
+        assert!(
+            pause
+                .tick_with(&mpv, true, t1 + Duration::from_millis(200))
+                .unwrap()
+                .is_none()
+        );
 
         pause.resume_with(&mpv, true).unwrap();
         let t2 = t1 + Duration::from_millis(300);

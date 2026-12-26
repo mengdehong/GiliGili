@@ -348,16 +348,20 @@ impl DetailView {
                         Some(
                             ui::chip(tab.id(), label, tab == selected, palette)
                                 .flex_none()
-                                .on_click(cx.listener(move |view, event: &gpui_kit::ClickEvent, window, cx| {
-                                    view.player_sidebar.tab = tab;
-                                    if tab == SidebarTab::Subtitles
-                                        && (!matches!(event, gpui_kit::ClickEvent::Mouse(_))
-                                            || view.player_sidebar_focus.contains_focused(window, cx))
-                                    {
-                                        window.focus(&view.player_sidebar_focus, cx);
-                                    }
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    move |view, event: &gpui_kit::ClickEvent, window, cx| {
+                                        view.player_sidebar.tab = tab;
+                                        if tab == SidebarTab::Subtitles
+                                            && (!matches!(event, gpui_kit::ClickEvent::Mouse(_))
+                                                || view
+                                                    .player_sidebar_focus
+                                                    .contains_focused(window, cx))
+                                        {
+                                            window.focus(&view.player_sidebar_focus, cx);
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
                         )
                     })),
             )
@@ -387,9 +391,9 @@ impl DetailView {
                 .id("player-sidebar")
                 .track_focus(&self.player_sidebar_focus)
                 .when(!self.player_window.in_pip(), |sidebar| {
-                    sidebar.on_any_mouse_down(
-                        ui_kit::ui::player::input::keep_player_focus_on_pointer(self.focus.clone()),
-                    )
+                    sidebar.on_any_mouse_down(ui_kit::ui::player::input::keep_player_focus_on_pointer(
+                        self.focus.clone(),
+                    ))
                 })
                 .when(selected == SidebarTab::Subtitles, |sidebar| {
                     sidebar.key_context("RightSidebar PlayerLists").on_action(cx.listener(

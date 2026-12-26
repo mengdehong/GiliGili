@@ -450,10 +450,7 @@ mod tests {
             PrimaryNavigationPosition::Sixth.destination(&prefs),
             Some(Destination::WatchLater)
         );
-        assert_eq!(
-            PrimaryNavigationPosition::Eighth.destination(&prefs),
-            None
-        );
+        assert_eq!(PrimaryNavigationPosition::Eighth.destination(&prefs), None);
         assert_eq!(
             prefs.primary_destinations().collect::<Vec<_>>(),
             [

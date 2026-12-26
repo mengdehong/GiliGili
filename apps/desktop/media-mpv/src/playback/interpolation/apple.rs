@@ -126,13 +126,7 @@ struct CallbackGuard<'a> {
 
 impl<'a> CallbackGuard<'a> {
     fn register(mpv: &'a Mpv, register: Register, pipeline: &Mutex<Pipeline<Apple>>) -> Self {
-        unsafe {
-            register(
-                mpv.ctx.as_ptr(),
-                ptr::from_ref(pipeline).cast_mut().cast(),
-                Some(generate),
-            )
-        };
+        unsafe { register(mpv.ctx.as_ptr(), ptr::from_ref(pipeline).cast_mut().cast(), Some(generate)) };
         Self { mpv, register }
     }
 }

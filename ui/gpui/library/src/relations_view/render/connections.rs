@@ -211,7 +211,10 @@ impl RelationsView {
 
     fn fans_filter(&self, cx: &Context<Self>) -> impl IntoElement {
         segmented_filter("my-fans-filter")
-            .children(["全部", "互相关注"].map(|label| Tab::new().label(label).disabled(self.edit.is_editing())))
+            .children(
+                ["全部", "互相关注"]
+                    .map(|label| Tab::new().label(label).disabled(self.edit.is_editing())),
+            )
             .selected_index(usize::from(self.connections.mutual_only))
             .on_click(cx.listener(|view, &index: &usize, _, cx| view.set_mutual_filter(index == 1, cx)))
     }

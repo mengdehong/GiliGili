@@ -675,9 +675,7 @@ impl LibraryView {
     }
 
     fn retry_append(&mut self, cx: &mut Context<Self>) {
-        if let ContentsState::Ready { contents: Contents::Entries(entries), .. } =
-            &mut self.contents
-        {
+        if let ContentsState::Ready { contents: Contents::Entries(entries), .. } = &mut self.contents {
             if let Append::Failed { cursor, .. } = &entries.next {
                 entries.next = Append::Ready(cursor.clone());
             }

@@ -148,10 +148,7 @@ impl DynamicsView {
         {
             body = body.child(self.muted(reason.clone()));
         }
-        body = body.child(
-            self.post_actions(post, detail, cx)
-                .when(grid, |row| row.mt_auto()),
-        );
+        body = body.child(self.post_actions(post, detail, cx).when(grid, |row| row.mt_auto()));
         if !detail && let Some(comments) = self.comments.as_ref().filter(|comments| comments.post == id)
         {
             body = body.child(
@@ -381,11 +378,17 @@ impl DynamicsView {
                                             }))
                                     })
                                     .child(heading(
-                                        author.map_or_else(|| "动态".into(), |author| author.name.clone()),
+                                        author
+                                            .map_or_else(|| "动态".into(), |author| author.name.clone()),
                                     )),
                             )
                             .when(post.pinned, |row| {
-                                row.child(ui::badge(self.palette, "置顶", Some(self.palette.info), false))
+                                row.child(ui::badge(
+                                    self.palette,
+                                    "置顶",
+                                    Some(self.palette.info),
+                                    false,
+                                ))
                             })
                             .when(post.private, |row| row.child(self.muted("仅自己可见")))
                             .children(post.topic.clone().map(|topic| self.topic_chip(id, topic, cx))),
@@ -590,26 +593,18 @@ impl DynamicsView {
                 .when_else(
                     vertical_video,
                     |card| {
-                        card.flex_col()
-                            .self_start()
-                            .w(px(video_width))
-                            .max_w_full()
-                            .when_else(
-                                stacked_video,
-                                |card| card.gap(ui::rem(8.)).p(ui::rem(8.)),
-                                |card| card.flex_none().gap_1().p_1(),
-                            )
+                        card.flex_col().self_start().w(px(video_width)).max_w_full().when_else(
+                            stacked_video,
+                            |card| card.gap(ui::rem(8.)).p(ui::rem(8.)),
+                            |card| card.flex_none().gap_1().p_1(),
+                        )
                     },
                     |card| {
-                        card.flex_wrap()
-                            .items_center()
-                            .min_h(ui::rem(70.))
-                            .p_2()
-                            .when_else(
-                                fit_video || feed_video,
-                                |card| card.gap_x(ui::rem(14.)).gap_y(ui::rem(8.)),
-                                |card| card.gap_3(),
-                            )
+                        card.flex_wrap().items_center().min_h(ui::rem(70.)).p_2().when_else(
+                            fit_video || feed_video,
+                            |card| card.gap_x(ui::rem(14.)).gap_y(ui::rem(8.)),
+                            |card| card.gap_3(),
+                        )
                     },
                 )
                 .rounded_md()
@@ -682,7 +677,9 @@ impl DynamicsView {
                     Some(cover) => media_card.child(
                         cover
                             .when(vertical_video, |cover| cover.w_full())
-                            .when((feed_video || fit_video) && !vertical_video, |cover| cover.w(px(width)))
+                            .when((feed_video || fit_video) && !vertical_video, |cover| {
+                                cover.w(px(width))
+                            })
                             .children(later),
                     ),
                     None => media_card
@@ -1034,7 +1031,10 @@ mod tests {
 
     #[test]
     fn video_cover_scales_larger_in_single_column_feeds_and_stays_compact_in_quotes() {
-        assert_eq!(video_cover_width(Layout::Quote, true, 682., 1., 1.), ui::page::ATTACHMENT_WIDTH);
+        assert_eq!(
+            video_cover_width(Layout::Quote, true, 682., 1., 1.),
+            ui::page::ATTACHMENT_WIDTH
+        );
         assert_eq!(video_cover_width(Layout::Feed, true, 682., 1., 1.), 220.);
         assert_eq!(video_cover_width(Layout::Feed, false, 420., 1., 1.), 420.);
         assert_eq!(video_cover_width(Layout::Feed, false, 610., 1., 1.), 600.);

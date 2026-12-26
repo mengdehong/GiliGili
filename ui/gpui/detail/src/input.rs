@@ -1099,8 +1099,15 @@ mod tests {
         ] {
             assert!(accepts_shortcut_focus(None, Some(shortcut), &stack));
         }
-        for overlay in ["Input", "Modal", "Dialog", "PopupMenu", "PopoverContent", "Sheet", "AppMenuBar"]
-        {
+        for overlay in [
+            "Input",
+            "Modal",
+            "Dialog",
+            "PopupMenu",
+            "PopoverContent",
+            "Sheet",
+            "AppMenuBar",
+        ] {
             stack.push(KeyContext::parse(overlay).unwrap());
             assert!(!accepts_shortcut_focus(None, Some(Shortcut::VolumeUp), &stack));
             assert!(!accepts_shortcut_focus(None, Some(Shortcut::SeekForward), &stack));

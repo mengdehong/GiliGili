@@ -142,8 +142,7 @@ fn load_test_libmpv() {
         return;
     }
     let mut candidates = Vec::new();
-    if let Some(configured) =
-        std::env::var_os("GILIGILI_PATCHED_LIBMPV").filter(|path| !path.is_empty())
+    if let Some(configured) = std::env::var_os("GILIGILI_PATCHED_LIBMPV").filter(|path| !path.is_empty())
     {
         candidates.push(std::path::PathBuf::from(configured));
     }
@@ -226,10 +225,8 @@ fn seek_during_opening_defers_until_file_loaded_without_failing() {
     wav.extend_from_slice(&data_len.to_le_bytes());
     wav.resize(44 + data_len as usize, 0);
 
-    let path = std::env::temp_dir().join(format!(
-        "giligili-mpv-opening-seek-{}.wav",
-        std::process::id()
-    ));
+    let path =
+        std::env::temp_dir().join(format!("giligili-mpv-opening-seek-{}.wav", std::process::id()));
     std::fs::write(&path, &wav).unwrap();
 
     load_test_libmpv();

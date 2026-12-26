@@ -155,9 +155,7 @@ impl DetailView {
     }
 
     pub fn player_running(&self) -> bool {
-        self.playback
-            .active()
-            .is_some_and(|active| active.player.is_running())
+        self.playback.active().is_some_and(|active| active.player.is_running())
     }
 
     pub fn sampled_frames(&self) -> usize {
@@ -166,9 +164,7 @@ impl DetailView {
 
     pub fn take_sample(&mut self) -> io::Result<Option<Sample>> {
         let sample = self.probe.as_ref().ok_or_else(|| io::Error::other("尚未开始采样"))?;
-        if self.playback.is_failed()
-            || matches!(self.detail, ui_core::snapshot::Load::Failed(_))
-        {
+        if self.playback.is_failed() || matches!(self.detail, ui_core::snapshot::Load::Failed(_)) {
             return Err(io::Error::other(format!("{:?} 加载失败", sample.step)));
         }
         if sample.started.elapsed() > Duration::from_secs(30) {

@@ -209,10 +209,8 @@ impl Render for CommentsView {
                 )
                 .into_any_element(),
             super::ContentPhase::Ready { source, content } => {
-                let bangumi = matches!(
-                    source,
-                    Some(Source::Episode(_) | Source::Season(_) | Source::Media(_))
-                );
+                let bangumi =
+                    matches!(source, Some(Source::Episode(_) | Source::Season(_) | Source::Media(_)));
                 div()
                     .flex()
                     .flex_col()
@@ -507,9 +505,8 @@ impl CommentsView {
             .key_context(key_context)
             .track_focus(&self.keyboard_focus)
             .when_some(self.player_pane.clone(), |section, player| {
-                section.on_any_mouse_down(ui_kit::ui::player::input::keep_player_focus_on_pointer(
-                    player,
-                ))
+                section
+                    .on_any_mouse_down(ui_kit::ui::player::input::keep_player_focus_on_pointer(player))
             })
             .on_action(cx.listener(|view, command: &CommentCommand, window, cx| {
                 view.keyboard_command(*command, window, cx);

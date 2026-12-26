@@ -612,9 +612,7 @@ impl DetailView {
         let same = match &self.danmaku.source {
             DanmakuSource::Online(online) if !cached => online.video == video,
             DanmakuSource::Cached { video: current, .. } if cached => current == &video,
-            DanmakuSource::Unbound | DanmakuSource::Online(_) | DanmakuSource::Cached { .. } => {
-                false
-            }
+            DanmakuSource::Unbound | DanmakuSource::Online(_) | DanmakuSource::Cached { .. } => false,
         };
         if !same {
             self.danmaku.reset(cx);
@@ -715,12 +713,8 @@ impl DetailView {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                if let DanmakuSource::Cached {
-                    pages: target_pages,
-                    count,
-                    load,
-                    ..
-                } = &mut view.danmaku.source
+                if let DanmakuSource::Cached { pages: target_pages, count, load, .. } =
+                    &mut view.danmaku.source
                 {
                     *count = pages.values().map(Vec::len).sum();
                     *target_pages = pages
@@ -865,11 +859,7 @@ impl DetailView {
                     view.fetch_danmaku_segment(index, SegmentRequest::Load, cx);
                     return;
                 }
-                if view
-                    .danmaku
-                    .timeline_page
-                    .is_some_and(|page| page.abs_diff(index) <= 1)
-                {
+                if view.danmaku.timeline_page.is_some_and(|page| page.abs_diff(index) <= 1) {
                     view.danmaku.rebuild_cues();
                 }
                 cx.notify();

@@ -31,7 +31,11 @@ impl Player {
                     } else {
                         "从头播放"
                     };
-                    ("从头播放", "resume-restart", format!("续播至 {}   {action}", clock(time)))
+                    (
+                        "从头播放",
+                        "resume-restart",
+                        format!("续播至 {}   {action}", clock(time)),
+                    )
                 }
                 None => ("播放下一季", "play-next-season", "播放下一季".into()),
             };

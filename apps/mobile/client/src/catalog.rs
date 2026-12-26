@@ -254,9 +254,10 @@ impl Card {
                 part: None,
                 start: None,
             }),
-            CardTarget::Season(url) => {
-                Target::series_at(SeasonLink::from_url(&url).filter(|link| !link.is_course())?, &url)?
-            }
+            CardTarget::Season(url) => Target::series_at(
+                SeasonLink::from_url(&url).filter(|link| !link.is_course())?,
+                &url,
+            )?,
             CardTarget::Dynamic(url) => {
                 Target::Reading(crate::article::Source::from_url(&url)?.as_post())
             }
@@ -645,21 +646,22 @@ impl Detail {
             .filter(|_| video.parts.len() > 1)
             .and_then(|session| {
                 app.playback_reader().ok().and_then(|store| {
-                    app_core::list::EpisodeHistory::parts(&video, session.identity, store.as_ref()).ok()
+                    app_core::list::EpisodeHistory::parts(&video, session.identity, store.as_ref())
+                        .ok()
                 })
             })
             .unwrap_or_default();
         let resume = part_history.part_resume(&video, requested.part).or(resume);
-        let collection_history = if let (Some(session), Some(collection)) = (history, &video.collection)
-        {
-            let rows = app
-                .episode_history(&collection.episodes, session.identity, sync)
-                .unwrap_or_default();
-            session.recording.check()?;
-            rows
-        } else {
-            Default::default()
-        };
+        let collection_history =
+            if let (Some(session), Some(collection)) = (history, &video.collection) {
+                let rows = app
+                    .episode_history(&collection.episodes, session.identity, sync)
+                    .unwrap_or_default();
+                session.recording.check()?;
+                rows
+            } else {
+                Default::default()
+            };
         Ok(Self {
             description: crate::rich::Prose::description(
                 &video,
@@ -694,7 +696,14 @@ pub fn detail_with_sync(
         account.authenticated,
     )?;
     if let Some(episode) = video.redirected_episode {
-        return open_season(app, SeasonLink::Episode(episode), link.start, remember, sync, None);
+        return open_season(
+            app,
+            SeasonLink::Episode(episode),
+            link.start,
+            remember,
+            sync,
+            None,
+        );
     }
     Detail::online(app, Content::Upload, video, link, remember, sync)
 }

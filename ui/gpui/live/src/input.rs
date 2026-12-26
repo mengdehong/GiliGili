@@ -140,8 +140,7 @@ impl LiveView {
         let Some(shortcut) = ShortcutBindings::resolve(&event.keystroke, cx) else {
             return;
         };
-        if self.handle_playback_key(shortcut, event, window, cx)
-            || playback_character(&event.keystroke)
+        if self.handle_playback_key(shortcut, event, window, cx) || playback_character(&event.keystroke)
         {
             cx.stop_propagation();
         }

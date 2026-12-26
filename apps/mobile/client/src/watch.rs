@@ -210,7 +210,10 @@ fn resume_point(
     let position = match point.progress {
         WatchProgress::Completed if fixed.is_none() => {
             let index = parts.iter().position(|p| p.cid == point.cid)?;
-            return Some((parts.get(index + 1).or_else(|| parts.first())?.number, Duration::ZERO));
+            return Some((
+                parts.get(index + 1).or_else(|| parts.first())?.number,
+                Duration::ZERO,
+            ));
         }
         WatchProgress::Completed => Duration::ZERO,
         WatchProgress::At(position) if part.duration.is_none_or(|length| position <= length) => {

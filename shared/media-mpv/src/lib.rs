@@ -92,10 +92,7 @@ impl SubtitlePlayback {
 }
 
 enum OutputMode {
-    Video {
-        visible: bool,
-        restoring_until: Option<Instant>,
-    },
+    Video { visible: bool, restoring_until: Option<Instant> },
     AudioOnly(AudioMeter),
 }
 
@@ -177,24 +174,26 @@ impl<'a, F> OpenPhase<'a, F> {
             Self::AwaitingStartFile { check_audio, pending_seek } => {
                 *self = Self::Preparing { check_audio, pending_frame: None, pending_seek };
             }
-            other @ (Self::Preparing { .. }
-            | Self::AttachingAudioFallback { .. }
-            | Self::Running) => *self = other,
+            other @ (Self::Preparing { .. } | Self::AttachingAudioFallback { .. } | Self::Running) => {
+                *self = other
+            }
         }
     }
 
     fn defer_seek(&mut self, position: f64) {
         match self {
-            Self::AwaitingStartFile { pending_seek, .. }
-            | Self::Preparing { pending_seek, .. } => *pending_seek = Some(position),
+            Self::AwaitingStartFile { pending_seek, .. } | Self::Preparing { pending_seek, .. } => {
+                *pending_seek = Some(position)
+            }
             Self::AttachingAudioFallback { .. } | Self::Running => {}
         }
     }
 
     fn take_pending_seek(&mut self) -> Option<f64> {
         match self {
-            Self::AwaitingStartFile { pending_seek, .. }
-            | Self::Preparing { pending_seek, .. } => pending_seek.take(),
+            Self::AwaitingStartFile { pending_seek, .. } | Self::Preparing { pending_seek, .. } => {
+                pending_seek.take()
+            }
             Self::AttachingAudioFallback { .. } | Self::Running => None,
         }
     }
@@ -247,9 +246,9 @@ impl<'a, F> OpenPhase<'a, F> {
                     pending_seek: None,
                 };
             }
-            other @ (Self::AwaitingStartFile { .. }
-            | Self::Preparing { .. }
-            | Self::Running) => *self = other,
+            other @ (Self::AwaitingStartFile { .. } | Self::Preparing { .. } | Self::Running) => {
+                *self = other
+            }
         }
     }
 
@@ -665,9 +664,7 @@ impl<V: VideoOutput> Playback<'_, V> {
                 self.reporter.is_closed()
                     || self.desired_mute() != self.muted
                     || match &*self.output {
-                        OutputMode::AudioOnly(meter) => {
-                            meter.requested != self.gate.levels_requested()
-                        }
+                        OutputMode::AudioOnly(meter) => meter.requested != self.gate.levels_requested(),
                         OutputMode::Video { visible, .. } => {
                             stream.ready() && self.gate.video_visible() != *visible
                         }
@@ -696,8 +693,7 @@ impl<V: VideoOutput> Playback<'_, V> {
         else {
             return false;
         };
-        self.reporter
-            .publish(Some(track.failure(self.pause.is_paused())), None);
+        self.reporter.publish(Some(track.failure(self.pause.is_paused())), None);
         true
     }
 
@@ -1238,9 +1234,9 @@ fn play_url<V: VideoOutput>(
                 None if elapsed < START_TIMEOUT => continue,
                 None => None,
             },
-            OpenPhase::AwaitingStartFile { .. }
-            | OpenPhase::Preparing { .. }
-            | OpenPhase::Running => None,
+            OpenPhase::AwaitingStartFile { .. } | OpenPhase::Preparing { .. } | OpenPhase::Running => {
+                None
+            }
         };
         if let Some(attached) = audio_fallback {
             open.finish_audio_fallback(attached);
@@ -1258,13 +1254,9 @@ fn play_url<V: VideoOutput>(
             match &mut open {
                 OpenPhase::Running => Ok(false),
                 OpenPhase::AttachingAudioFallback { .. } => Err(StreamError::Timeout),
-                OpenPhase::AwaitingStartFile { .. } => {
-                    stream.prepare(elapsed, false, audio_available)
-                }
+                OpenPhase::AwaitingStartFile { .. } => stream.prepare(elapsed, false, audio_available),
                 OpenPhase::Preparing { check_audio, pending_frame, .. } => {
-                    if stream.waiting_for_playback()
-                        && std::mem::take(check_audio)
-                        && !audio_available()
+                    if stream.waiting_for_playback() && std::mem::take(check_audio) && !audio_available()
                     {
                         Err(StreamError::MissingAudio)
                     } else {

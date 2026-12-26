@@ -976,8 +976,7 @@ impl DetailView {
     pub(super) fn hovered_danmaku(&self, id: Id, cx: &App) -> Option<&Danmaku> {
         if !self.playback.active().is_some_and(|active| {
             active.status.phase != Phase::Ended && !matches!(active.progress, Progress::Seeking { .. })
-        })
-            || !self.danmaku.prefs.enabled
+        }) || !self.danmaku.prefs.enabled
             || !self.danmaku.prefs.hover_actions
             || !self.danmaku.overlay.read(cx).is_hovering(id)
         {
@@ -1040,9 +1039,7 @@ impl DetailView {
         let DanmakuSource::Online(online) = &self.danmaku.source else {
             return false;
         };
-        self.danmaku
-            .uid()
-            .is_some_and(|uid| online.liked.contains(&(uid, id)))
+        self.danmaku.uid().is_some_and(|uid| online.liked.contains(&(uid, id)))
     }
 
     fn toggle_danmaku_like(&mut self, id: Id, window: &Window, cx: &mut Context<Self>) {
@@ -1114,9 +1111,7 @@ impl DetailView {
                             }
                             if outcome == ActionResult::Applied {
                                 for page in online.pages.values_mut() {
-                                    if let Some(index) =
-                                        page.rows.iter().position(|row| row.id == id)
-                                    {
+                                    if let Some(index) = page.rows.iter().position(|row| row.id == id) {
                                         let row = &mut Arc::make_mut(&mut page.rows)[index];
                                         row.likes = if liked_value {
                                             row.likes.saturating_add(1)

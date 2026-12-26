@@ -30,7 +30,9 @@ impl Details {
             return;
         };
         if index == 0 {
-            if let Some(queue) = Queue::collection(collection, data.collection_history.continuation()) {
+            if let Some(queue) =
+                Queue::collection(collection, data.collection_history.continuation())
+            {
                 self.play_collection(queue);
             }
             return;
@@ -269,7 +271,11 @@ impl Details {
             self.scroll.replace(*event);
         })
         .flex_1()
-        .initial_scroll_index(selected.get_untracked().map_or(0, |index| index.saturating_sub(1)))
+        .initial_scroll_index(
+            selected
+                .get_untracked()
+                .map_or(0, |index| index.saturating_sub(1)),
+        )
         .estimated_item_size(px(height))
         .row_gap(px(4.))
         .content_padding(px(8.))

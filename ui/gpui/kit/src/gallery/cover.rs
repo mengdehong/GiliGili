@@ -469,12 +469,7 @@ impl Gallery {
             return;
         };
         let image = photo.original.clone();
-        let id = self
-            .panel
-            .cover
-            .bvid()
-            .map(|id| id.to_string())
-            .unwrap_or_default();
+        let id = self.panel.cover.bvid().map(|id| id.to_string()).unwrap_or_default();
         let name = ui_core::export::cover_filename(
             Some(&self.panel.cover.title),
             &id,

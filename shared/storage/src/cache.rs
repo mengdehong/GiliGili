@@ -106,11 +106,7 @@ impl State {
                 Some((key, Arc::clone(bytes), self.entries.get(&slot)?.expires))
             })
             .collect::<Vec<_>>();
-        self.disk = DiskState::Attached {
-            disk,
-            path,
-            pending_accesses: HashMap::new(),
-        };
+        self.disk = DiskState::Attached { disk, path, pending_accesses: HashMap::new() };
         if discard {
             self.clear_disk();
         } else {
@@ -311,15 +307,13 @@ impl State {
 
     fn disk_failed(&mut self, operation: &str, error: io::Error) {
         report(operation, &error);
-        self.disk = match std::mem::replace(
-            &mut self.disk,
-            DiskState::Opening { discard_on_open: false },
-        ) {
-            DiskState::Attached { path, .. } | DiskState::Failed { path } => {
-                DiskState::Failed { path }
-            }
-            DiskState::Opening { discard_on_open } => DiskState::Opening { discard_on_open },
-        };
+        self.disk =
+            match std::mem::replace(&mut self.disk, DiskState::Opening { discard_on_open: false }) {
+                DiskState::Attached { path, .. } | DiskState::Failed { path } => {
+                    DiskState::Failed { path }
+                }
+                DiskState::Opening { discard_on_open } => DiskState::Opening { discard_on_open },
+            };
         let mut cold = Vec::new();
         for (&slot, entry) in &mut self.entries {
             if !entry.on_disk {

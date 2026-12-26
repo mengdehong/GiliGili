@@ -177,26 +177,17 @@ impl Reader {
 
 enum ContentPhase {
     Pending(Source),
-    Resolving {
-        source: Source,
-        _task: Task<()>,
-    },
-    Failed {
-        source: Source,
-        error: RequestError,
-    },
-    Ready {
-        source: Option<Source>,
-        content: Content,
-    },
+    Resolving { source: Source, _task: Task<()> },
+    Failed { source: Source, error: RequestError },
+    Ready { source: Option<Source>, content: Content },
 }
 
 impl ContentPhase {
     fn source(&self) -> Option<Source> {
         match self {
-            Self::Pending(source)
-            | Self::Resolving { source, .. }
-            | Self::Failed { source, .. } => Some(*source),
+            Self::Pending(source) | Self::Resolving { source, .. } | Self::Failed { source, .. } => {
+                Some(*source)
+            }
             Self::Ready { source, .. } => *source,
         }
     }
@@ -215,18 +206,10 @@ impl ContentPhase {
 
 enum PageState {
     Idle,
-    LoadingInitial {
-        _task: Task<()>,
-    },
-    LoadingAnchor {
-        _anchor: Id,
-        _task: Task<()>,
-    },
+    LoadingInitial { _task: Task<()> },
+    LoadingAnchor { _anchor: Id, _task: Task<()> },
     Failed(RequestError),
-    Ready {
-        page: Page,
-        append: AppendState,
-    },
+    Ready { page: Page, append: AppendState },
 }
 
 enum AppendState {
@@ -243,20 +226,18 @@ impl PageState {
     fn page(&self) -> Option<&Page> {
         match self {
             Self::Ready { page, .. } => Some(page),
-            Self::Idle
-            | Self::LoadingInitial { .. }
-            | Self::LoadingAnchor { .. }
-            | Self::Failed(_) => None,
+            Self::Idle | Self::LoadingInitial { .. } | Self::LoadingAnchor { .. } | Self::Failed(_) => {
+                None
+            }
         }
     }
 
     fn page_mut(&mut self) -> Option<&mut Page> {
         match self {
             Self::Ready { page, .. } => Some(page),
-            Self::Idle
-            | Self::LoadingInitial { .. }
-            | Self::LoadingAnchor { .. }
-            | Self::Failed(_) => None,
+            Self::Idle | Self::LoadingInitial { .. } | Self::LoadingAnchor { .. } | Self::Failed(_) => {
+                None
+            }
         }
     }
 

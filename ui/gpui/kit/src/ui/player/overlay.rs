@@ -134,7 +134,12 @@ pub trait PlayerControls: Sized + 'static {
     fn controls_overlay(&mut self) -> &mut ControlsOverlay;
     fn control_policy(&self, window: &Window, cx: &App) -> Option<ControlPolicy>;
     fn toggle_playback(&mut self, window: &mut Window, cx: &mut Context<Self>);
-    fn step_volume(&mut self, delta: f32, window: &mut Window, cx: &mut Context<Self>) -> super::VolumeHint;
+    fn step_volume(
+        &mut self,
+        delta: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> super::VolumeHint;
     fn hint(&mut self) -> &mut super::Hint;
 
     fn show_hint(&mut self, text: impl Into<String>, window: &Window, cx: &mut Context<Self>) {
@@ -142,12 +147,7 @@ pub trait PlayerControls: Sized + 'static {
         cx.notify();
     }
 
-    fn show_volume_hint(
-        &mut self,
-        volume: super::VolumeHint,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn show_volume_hint(&mut self, volume: super::VolumeHint, window: &Window, cx: &mut Context<Self>) {
         *self.hint() = super::Hint::show_volume(Self::hint, volume, window, cx);
         cx.notify();
     }
@@ -535,26 +535,22 @@ mod tests {
                 cx,
             );
 
-            div()
-                .relative()
-                .size_full()
-                .child(stage_menu)
-                .child(
-                    div()
-                        .id("controls-strip")
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(48.))
-                        .block_mouse_except_scroll()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap_2()
-                        .child(div().debug_selector(|| "speed-trigger".into()).child(speed))
-                        .child(div().debug_selector(|| "quality-trigger".into()).child(quality)),
-                )
+            div().relative().size_full().child(stage_menu).child(
+                div()
+                    .id("controls-strip")
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(48.))
+                    .block_mouse_except_scroll()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(div().debug_selector(|| "speed-trigger".into()).child(speed))
+                    .child(div().debug_selector(|| "quality-trigger".into()).child(quality)),
+            )
         }
     }
 
@@ -568,7 +564,8 @@ mod tests {
             let view = cx.new(|cx| StagePopoverHarness::new(window, cx));
             Root::new(view, window, cx)
         });
-        let view = harness.read_with(cx, |root, _| root.view().clone().downcast::<StagePopoverHarness>().unwrap());
+        let view = harness
+            .read_with(cx, |root, _| root.view().clone().downcast::<StagePopoverHarness>().unwrap());
         let redraw = |cx: &mut gpui_kit::VisualTestContext| {
             cx.run_until_parked();
             cx.update(|window, cx| {
@@ -590,11 +587,17 @@ mod tests {
         let speed_action = cx.debug_bounds("speed-action").unwrap().center();
         cx.simulate_click(speed_action, Modifiers::default());
         redraw(cx);
-        assert_eq!(view.read_with(cx, |v, _| (v.menu.active(), v.speed_actions, v.stage_clicks, v.speed_holds)), (Some(TestPanel::Speed), 1, 0, 0));
+        assert_eq!(
+            view.read_with(cx, |v, _| (v.menu.active(), v.speed_actions, v.stage_clicks, v.speed_holds)),
+            (Some(TestPanel::Speed), 1, 0, 0)
+        );
 
         cx.simulate_click(blank_stage, Modifiers::default());
         redraw(cx);
-        assert_eq!(view.read_with(cx, |v, _| (v.menu.active(), v.stage_clicks, v.speed_holds)), (None, 0, 0));
+        assert_eq!(
+            view.read_with(cx, |v, _| (v.menu.active(), v.stage_clicks, v.speed_holds)),
+            (None, 0, 0)
+        );
 
         cx.simulate_click(blank_stage, Modifiers::default());
         redraw(cx);
@@ -605,14 +608,20 @@ mod tests {
         assert_eq!(view.read_with(cx, |v, _| v.menu.active()), Some(TestPanel::Speed));
         cx.simulate_click(quality_trigger, Modifiers::default());
         redraw(cx);
-        assert_eq!(view.read_with(cx, |v, _| (v.menu.active(), v.stage_clicks)), (Some(TestPanel::Quality), 1));
+        assert_eq!(
+            view.read_with(cx, |v, _| (v.menu.active(), v.stage_clicks)),
+            (Some(TestPanel::Quality), 1)
+        );
 
         let select_trigger = cx.debug_bounds("quality-select-wrap").unwrap().center();
         cx.simulate_click(select_trigger, Modifiers::default());
         redraw(cx);
         cx.simulate_click(blank_stage, Modifiers::default());
         redraw(cx);
-        assert_eq!(view.read_with(cx, |v, _| (v.menu.active(), v.stage_clicks, v.speed_holds)), (None, 1, 1));
+        assert_eq!(
+            view.read_with(cx, |v, _| (v.menu.active(), v.stage_clicks, v.speed_holds)),
+            (None, 1, 1)
+        );
         assert!(!cx.update(|_, cx| gpui_kit::base::GlobalState::is_in_deferred_context(cx)));
 
         cx.simulate_click(speed_trigger, Modifiers::default());

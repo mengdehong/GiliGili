@@ -186,9 +186,10 @@ impl DetailView {
                 Some(error)
             }
             Viewer::Guest
-            | Viewer::Signed { state: ActiveLoad::Loading { .. } | ActiveLoad::Ready(_), .. } => {
-                None
-            }
+            | Viewer::Signed {
+                state: ActiveLoad::Loading { .. } | ActiveLoad::Ready(_),
+                ..
+            } => None,
         }
     }
 

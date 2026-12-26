@@ -641,7 +641,13 @@ impl Hint {
             .rounded_full()
             .bg(white().opacity(0.22))
             .overflow_hidden()
-            .child(div().h_full().rounded_full().bg(rgb(accent)).w(relative(volume.fraction())))
+            .child(
+                div()
+                    .h_full()
+                    .rounded_full()
+                    .bg(rgb(accent))
+                    .w(relative(volume.fraction())),
+            )
             .children(volume.unity_marker().map(|marker| {
                 div()
                     .absolute()
@@ -1036,10 +1042,8 @@ mod tests {
 
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         app.update(gpui_kit::init);
-        let (stage, cx) = app.add_window_view(|_, _| Stage {
-            hint: Hint::default(),
-            compact_width: Some(164.),
-        });
+        let (stage, cx) =
+            app.add_window_view(|_, _| Stage { hint: Hint::default(), compact_width: Some(164.) });
         cx.update(|window, cx| {
             stage.update(cx, |stage, cx| {
                 stage.hint = Hint::show_volume(

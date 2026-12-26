@@ -109,18 +109,15 @@ impl Entries {
         outcome
     }
 
-    fn build(
-        self,
-        mode: Start,
-        target: Option<Continuation>,
-    ) -> Result<Queue, RequestError> {
+    fn build(self, mode: Start, target: Option<Continuation>) -> Result<Queue, RequestError> {
         let invalid = || RequestError::Unavailable("列表中暂无可播放的投稿。".into());
         let start = match mode {
             Start::First => ListAction::All.start(&self.items, |_| None),
             Start::Audio => ListAction::Audio.start(&self.items, |_| None),
             Start::Reverse => ListAction::Reverse.start(&self.items, |_| None),
             Start::Continue => {
-                return Queue::continuing(self.items, target.ok_or_else(invalid)?).ok_or_else(invalid);
+                return Queue::continuing(self.items, target.ok_or_else(invalid)?)
+                    .ok_or_else(invalid);
             }
             Start::Here | Start::Shuffle => Some(PlaylistStart {
                 index: if mode == Start::Here {
@@ -304,8 +301,11 @@ impl Queue {
             .index()
             .saturating_sub(LIMIT / 2)
             .min(items.len().saturating_sub(LIMIT));
-        let mut queue =
-            Self::window(items.into_iter().skip(offset).take(LIMIT).collect(), target, offset);
+        let mut queue = Self::window(
+            items.into_iter().skip(offset).take(LIMIT).collect(),
+            target,
+            offset,
+        );
         if let Some(queue) = &mut queue {
             queue.automatic = true;
         }
@@ -317,7 +317,13 @@ impl Queue {
             .index()
             .saturating_sub(LIMIT / 2)
             .min(collection.episodes.len().saturating_sub(LIMIT));
-        let items = collection.episodes.iter().skip(offset).take(LIMIT).cloned().collect();
+        let items = collection
+            .episodes
+            .iter()
+            .skip(offset)
+            .take(LIMIT)
+            .cloned()
+            .collect();
         Self::window(items, target, offset)
     }
 
@@ -345,7 +351,8 @@ impl Queue {
     }
 
     pub fn reviewing(&self) -> bool {
-        self.following.is_some_and(|index| self.list.current_index() < index)
+        self.following
+            .is_some_and(|index| self.list.current_index() < index)
     }
 
     pub fn list(&self) -> &Playlist<Clip> {
@@ -354,10 +361,10 @@ impl Queue {
 
     pub fn target(&self) -> Target {
         match self.list.current() {
-            Clip::Online(ep) => Target::Online(
-                self.initial
-                    .map_or_else(|| ep.playback_link(self.from_beginning), |target| target.link(ep)),
-            ),
+            Clip::Online(ep) => Target::Online(self.initial.map_or_else(
+                || ep.playback_link(self.from_beginning),
+                |target| target.link(ep),
+            )),
             Clip::Offline { key, .. } => Target::Offline(key.clone()),
         }
     }

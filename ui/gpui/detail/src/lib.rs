@@ -550,7 +550,10 @@ impl PlaybackSession {
 
     pub(crate) fn is_paused_while_hidden(&self) -> bool {
         match self {
-            Self::Active { visibility: ActiveVisibility::AutoPausedWhileHidden, .. } => true,
+            Self::Active {
+                visibility: ActiveVisibility::AutoPausedWhileHidden,
+                ..
+            } => true,
             Self::Active { visibility: ActiveVisibility::Normal, .. }
             | Self::Idle
             | Self::PendingAutoplay
@@ -1389,8 +1392,7 @@ impl DetailView {
             return;
         }
         self.playback_scope = Some(ResumeScope::read(cx));
-        if matches!(self.playback, PlaybackSession::Failed { retry: None, .. })
-            && self.private_playback
+        if matches!(self.playback, PlaybackSession::Failed { retry: None, .. }) && self.private_playback
             || matches!(&self.detail, Load::Ready(video)
                 if video.saved_revision != AccountChanges::revision(cx, Purpose::History))
         {
@@ -2584,8 +2586,7 @@ impl DetailView {
                 surface.end_first_paint(StartupStage::PlaybackFailed);
                 surface.hold(status.display_size, cx);
             });
-            self.playback =
-                PlaybackSession::Failed { error: RequestError::Retryable(message), retry };
+            self.playback = PlaybackSession::Failed { error: RequestError::Retryable(message), retry };
             self.clear_timeline(cx);
             if let Some(position) = position
                 && let Load::Ready(video) = &mut self.detail
@@ -3044,8 +3045,7 @@ impl DetailView {
                 },
                 PlaybackSession::Resolving { .. } => true,
                 PlaybackSession::Active { active, .. } => {
-                    active.status.phase != Phase::Ended
-                        && self.frame.read(cx).waiting_for_first_paint()
+                    active.status.phase != Phase::Ended && self.frame.read(cx).waiting_for_first_paint()
                 }
                 PlaybackSession::Idle
                 | PlaybackSession::PendingRestart(_)
@@ -3441,16 +3441,11 @@ impl DetailView {
             .read(cx)
             .held(self.video_options().fit, size, FrameOutput::Window(window));
         let holding = held.is_some();
-        let stage =
+        let stage = stage.children(held).when(self.playback.is_failed(), |stage| {
             stage
-                .children(held)
-                .when(self.playback.is_failed(), |stage| {
-                    stage
-                        .children(
-                            (!holding && cover.is_some()).then(|| self.player_poster(cover, fullscreen)),
-                        )
-                        .child(div().absolute().inset_0().bg(gpui_kit::rgba(player_color::OVERLAY)))
-                });
+                .children((!holding && cover.is_some()).then(|| self.player_poster(cover, fullscreen)))
+                .child(div().absolute().inset_0().bg(gpui_kit::rgba(player_color::OVERLAY)))
+        });
         let content = match &self.playback {
             PlaybackSession::Idle
             | PlaybackSession::PendingAutoplay
@@ -3529,9 +3524,7 @@ impl DetailView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|view, _, window, cx| {
-                            if !window.last_input_was_touch()
-                                && !view.overlay.stage_press_suppressed()
-                            {
+                            if !window.last_input_was_touch() && !view.overlay.stage_press_suppressed() {
                                 view.begin_speed_hold(HoldTrigger::Pointer, window, cx);
                             }
                         }),
@@ -3678,10 +3671,7 @@ impl DetailView {
                 .right_2()
                 .child(badge.bg(gpui_kit::rgba(player_color::OVERLAY)))
         }));
-        let foreground = [
-            self.interaction_controls(cx),
-            self.cast_panel(cx),
-        ];
+        let foreground = [self.interaction_controls(cx), self.cast_panel(cx)];
         let foreground_clear = foreground.iter().all(Option::is_none);
         let content = card
             .when(fullscreen, |card| card.size_full())
@@ -3904,10 +3894,7 @@ mod tests {
         assert!(!session.take_waiting_for_queue());
 
         assert!(session.request_play_from_history());
-        assert_eq!(
-            session.pending_restart().map(|r| r.start.paused),
-            Some(false)
-        );
+        assert_eq!(session.pending_restart().map(|r| r.start.paused), Some(false));
 
         assert!(session.activate_history());
         assert!(!session.is_history_deferred());
@@ -3975,7 +3962,10 @@ mod tests {
                 std::future::pending::<()>().await;
             });
             let mut session = PlaybackSession::Resolving {
-                start: Start { position: Some(Duration::from_secs(step)), paused: false },
+                start: Start {
+                    position: Some(Duration::from_secs(step)),
+                    paused: false,
+                },
                 _task: task,
             };
             assert!(session.is_resolving());
@@ -3991,7 +3981,10 @@ mod tests {
         }
 
         let restart = RestartPlayback {
-            start: Start { position: Some(Duration::from_secs(9)), paused: false },
+            start: Start {
+                position: Some(Duration::from_secs(9)),
+                paused: false,
+            },
             selection: None,
             private: false,
         };

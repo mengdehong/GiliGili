@@ -194,10 +194,7 @@ impl CommentsView {
         let job = cx.new(|_| Progress { phase, task: None });
         self.export = Some(job.downgrade());
         let key = ("comment-export", job.entity_id());
-        let name = ui_core::export::comment_filename(
-            &request.root.author.name,
-            request.root.id.get(),
-        );
+        let name = ui_core::export::comment_filename(&request.root.author.name, request.root.id.get());
         job.update(cx, |progress, cx| {
             progress.task = Some(cx.spawn_in(window, async move |job, cx| {
                 let result = request.generate(&job, cx).await;

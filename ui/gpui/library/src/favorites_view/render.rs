@@ -383,9 +383,10 @@ impl FavoritesView {
 
     fn media_row(&self, cx: &Context<Self>) -> ui::MediaRow {
         let scale = cx.global::<ui_core::services::CurrentSettings>().0.scale();
-        let width = self
-            .content_width
-            .map_or_else(|| ui_kit::ui::page::content_width(self.detail_width(cx), scale), |w| w / scale);
+        let width = self.content_width.map_or_else(
+            || ui_kit::ui::page::content_width(self.detail_width(cx), scale),
+            |w| w / scale,
+        );
         ui::MediaRow::new(width, scale)
     }
 
@@ -552,9 +553,7 @@ impl FavoritesView {
             super::PageState::Ready { page: Page::Resources(resources), .. } => {
                 self.resource_rows(resources, window, cx)
             }
-            super::PageState::Ready { page: Page::Entries { items, .. }, .. }
-                if !items.is_empty() =>
-            {
+            super::PageState::Ready { page: Page::Entries { items, .. }, .. } if !items.is_empty() => {
                 let width = self
                     .content_width
                     .unwrap_or_else(|| library_body_width(self.detail_width(cx), window));

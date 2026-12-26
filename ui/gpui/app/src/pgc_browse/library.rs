@@ -149,7 +149,9 @@ enum ReadyRefresh {
     #[default]
     Idle,
     NeedsRevalidate,
-    Fetching { _fetch: FollowFetch },
+    Fetching {
+        _fetch: FollowFetch,
+    },
 }
 
 enum FollowLoad {
@@ -192,18 +194,18 @@ enum ContinueWatching<'a> {
 impl FollowList {
     fn library(&self) -> Option<&FollowLibrary> {
         match &self.load {
-            FollowLoad::Empty { .. }
-            | FollowLoad::Failed { .. }
-            | FollowLoad::LoadingList { .. } => None,
+            FollowLoad::Empty { .. } | FollowLoad::Failed { .. } | FollowLoad::LoadingList { .. } => {
+                None
+            }
             FollowLoad::Staged { library, .. } | FollowLoad::Ready { library, .. } => Some(library),
         }
     }
 
     fn library_mut(&mut self) -> Option<&mut FollowLibrary> {
         match &mut self.load {
-            FollowLoad::Empty { .. }
-            | FollowLoad::Failed { .. }
-            | FollowLoad::LoadingList { .. } => None,
+            FollowLoad::Empty { .. } | FollowLoad::Failed { .. } | FollowLoad::LoadingList { .. } => {
+                None
+            }
             FollowLoad::Staged { library, .. } | FollowLoad::Ready { library, .. } => Some(library),
         }
     }
@@ -256,9 +258,7 @@ impl FollowList {
                     *refresh = ReadyRefresh::NeedsRevalidate;
                 }
             }
-            FollowLoad::Empty { .. }
-            | FollowLoad::Failed { .. }
-            | FollowLoad::LoadingList { .. } => {}
+            FollowLoad::Empty { .. } | FollowLoad::Failed { .. } | FollowLoad::LoadingList { .. } => {}
         }
     }
 
@@ -441,9 +441,7 @@ impl FollowList {
         }
         let fresh_in_memory = !forced
             && match &self.load {
-                FollowLoad::Ready { loaded_at: Some(at), .. } => {
-                    at.elapsed() < FOLLOW_POLICY.fresh_for
-                }
+                FollowLoad::Ready { loaded_at: Some(at), .. } => at.elapsed() < FOLLOW_POLICY.fresh_for,
                 FollowLoad::Empty { .. }
                 | FollowLoad::Failed { .. }
                 | FollowLoad::LoadingList { .. }
@@ -470,12 +468,7 @@ impl FollowList {
         history: FollowWatchHistory,
     ) -> bool {
         let (mut library, mut unapplied, previous_ready) = match std::mem::take(&mut self.load) {
-            FollowLoad::Ready {
-                library: current,
-                cache_revision,
-                loaded_at,
-                ..
-            } => {
+            FollowLoad::Ready { library: current, cache_revision, loaded_at, .. } => {
                 let Some(next) = replacement else {
                     self.load = FollowLoad::Ready {
                         library: current,
@@ -561,9 +554,8 @@ impl FollowList {
         }
         let mut library = library.clone();
         for item in &mut library.items {
-            if let Some(
-                FollowWrite::Undo { previous, .. } | FollowWrite::Saving { previous, .. },
-            ) = self.writes.get(&item.id)
+            if let Some(FollowWrite::Undo { previous, .. } | FollowWrite::Saving { previous, .. }) =
+                self.writes.get(&item.id)
             {
                 item.status = *previous;
             }
@@ -1886,10 +1878,8 @@ mod tests {
     fn follow_library_account_switch_and_double_refresh_cancel_stale_fetches_and_commit_fresh_data() {
         let mut pgc = PgcLibrary::default();
         let cancel_a = Arc::new(AtomicBool::new(false));
-        pgc.list_mut(BrowseKind::Anime).start_fetch(FollowFetch {
-            cancel: cancel_a.clone(),
-            _task: Task::ready(()),
-        });
+        pgc.list_mut(BrowseKind::Anime)
+            .start_fetch(FollowFetch { cancel: cancel_a.clone(), _task: Task::ready(()) });
         assert!(pgc.refreshing(BrowseKind::Anime));
 
         pgc.reset_account();

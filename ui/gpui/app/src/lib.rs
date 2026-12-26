@@ -452,10 +452,9 @@ impl MainView {
                     .unwrap_or(DynamicsScreen::Feed);
                 Self::dynamics_route(screen, window, cx)
             }
-            (
-                StartupRoute::Page(page),
-                Some(folder),
-            ) if matches!(page.library(), Some(Library::Favorites | Library::Subscriptions)) => {
+            (StartupRoute::Page(page), Some(folder))
+                if matches!(page.library(), Some(Library::Favorites | Library::Subscriptions)) =>
+            {
                 let favorites = cx.new(|cx| FavoritesView::resume_folder(folder, window, cx));
                 let (view, events) = Self::subscribe_favorites(favorites, window, cx);
                 PageState::list(
@@ -708,7 +707,10 @@ impl MainView {
                 if matches!(
                     self.history.current(),
                     Route::List(Page::Section(Destination::Favorites), _)
-                        | Route::Favorites { owner: Some(navigation::FavoritesOwner::Section), .. }
+                        | Route::Favorites {
+                            owner: Some(navigation::FavoritesOwner::Section),
+                            ..
+                        }
                 ) =>
             {
                 return;
@@ -719,7 +721,8 @@ impl MainView {
             {
                 return;
             }
-            _ if matches!(self.history.current(), Route::List(Page::Section(current), _) if *current == destination) => {
+            _ if matches!(self.history.current(), Route::List(Page::Section(current), _) if *current == destination) =>
+            {
                 return;
             }
             _ => {}
@@ -1699,8 +1702,13 @@ impl MainView {
         };
         if let Some(presentation) = background {
             self.stop_background_playback(Some(window), cx);
-            self.playback
-                .set_background(BackgroundPlayback::new(visit_id, route.clone(), presentation, window, cx));
+            self.playback.set_background(BackgroundPlayback::new(
+                visit_id,
+                route.clone(),
+                presentation,
+                window,
+                cx,
+            ));
         }
         if exit_fullscreen {
             window.toggle_fullscreen();
@@ -2509,8 +2517,7 @@ impl Render for MainView {
                 .key_context(self.shortcut_context(audio.as_ref().is_some_and(|a| a.episodes.is_some())))
                 .track_focus(&self.focus)
                 .on_any_mouse_down(cx.listener(|view, _, window, cx| {
-                    if !window.default_prevented() && view.focus_playback_page_on_pointer(window, cx)
-                    {
+                    if !window.default_prevented() && view.focus_playback_page_on_pointer(window, cx) {
                         window.prevent_default();
                     }
                 }))

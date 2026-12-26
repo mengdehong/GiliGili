@@ -419,27 +419,16 @@ impl MainView {
                     .min_h_0()
                     .py(px(vertical_inset))
                     .px(px(horizontal_inset))
-                    .child(div().id("sidebar-scroll").flex_1().min_h_0().overflow_y_scroll().child(
-                        div()
-                            .min_h_full()
-                            .flex()
-                            .flex_col()
-                            .justify_between()
-                            .gap(px(gap))
-                            .child(div().flex().flex_col().gap(px(gap)).children(main.into_iter().map(
-                                |destination| {
-                                    self.navigation_item(
-                                        destination,
-                                        active,
-                                        Some(label_reveal),
-                                        palette,
-                                        cx,
-                                    )
-                                },
-                            )))
-                            .when(!library.is_empty(), |upper| {
-                                upper.child(div().flex().flex_col().gap(px(gap)).children(
-                                    library.into_iter().map(|destination| {
+                    .child(
+                        div().id("sidebar-scroll").flex_1().min_h_0().overflow_y_scroll().child(
+                            div()
+                                .min_h_full()
+                                .flex()
+                                .flex_col()
+                                .justify_between()
+                                .gap(px(gap))
+                                .child(div().flex().flex_col().gap(px(gap)).children(
+                                    main.into_iter().map(|destination| {
                                         self.navigation_item(
                                             destination,
                                             active,
@@ -449,8 +438,21 @@ impl MainView {
                                         )
                                     }),
                                 ))
-                            }),
-                    ))
+                                .when(!library.is_empty(), |upper| {
+                                    upper.child(div().flex().flex_col().gap(px(gap)).children(
+                                        library.into_iter().map(|destination| {
+                                            self.navigation_item(
+                                                destination,
+                                                active,
+                                                Some(label_reveal),
+                                                palette,
+                                                cx,
+                                            )
+                                        }),
+                                    ))
+                                }),
+                        ),
+                    )
                     .child(
                         div()
                             .flex()
@@ -1143,35 +1145,30 @@ fn sidebar_library_items_anchor_above_the_tools_divider_when_space_allows() {
                 .h(px(self.height))
                 .py(px(vertical_inset))
                 .child(
-                    div()
-                        .id("sidebar-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(
-                            div()
-                                .min_h_full()
-                                .flex()
-                                .flex_col()
-                                .justify_between()
-                                .gap(px(gap))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(gap))
-                                        .child(slot("home"))
-                                        .child(slot("film")),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(gap))
-                                        .child(slot("watch_later"))
-                                        .child(slot("favorites")),
-                                ),
-                        ),
+                    div().id("sidebar-scroll").flex_1().min_h_0().overflow_y_scroll().child(
+                        div()
+                            .min_h_full()
+                            .flex()
+                            .flex_col()
+                            .justify_between()
+                            .gap(px(gap))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(gap))
+                                    .child(slot("home"))
+                                    .child(slot("film")),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(gap))
+                                    .child(slot("watch_later"))
+                                    .child(slot("favorites")),
+                            ),
+                    ),
                 )
                 .child(
                     div()

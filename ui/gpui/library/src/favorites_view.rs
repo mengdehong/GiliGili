@@ -707,8 +707,7 @@ impl FavoritesView {
                     if persist {
                         let api = ui_core::services::application(cx);
                         let store = api.snapshots();
-                        snapshots::favorite_folders(uid)
-                            .write_at(store, snapshot_revision, &folders);
+                        snapshots::favorite_folders(uid).write_at(store, snapshot_revision, &folders);
                     }
                     if let Some(info) = &mut view.details.info
                         && let Some(updated) = folders.iter().find(|folder| folder.id == info.id)
@@ -731,9 +730,7 @@ impl FavoritesView {
         self.content_revision = self.content_revision.saturating_add(1);
         let reverse = self.reversed();
         let viewing = self.folder_id() == Some(folder) && !self.searching_all();
-        let removed = if viewing
-            && let Some(Page::Resources(resources)) = self.data.page_mut()
-        {
+        let removed = if viewing && let Some(Page::Resources(resources)) = self.data.page_mut() {
             let removed = resources.remove(ids, reverse);
             if let Some(selection) = &mut self.batch_selection {
                 for id in ids {
@@ -752,7 +749,11 @@ impl FavoritesView {
         } else {
             Vec::new()
         };
-        let delta = if removed.is_empty() { ids.len() } else { removed.len() };
+        let delta = if removed.is_empty() {
+            ids.len()
+        } else {
+            removed.len()
+        };
         self.adjust_folder_count(folder, -(delta as i64), cx);
         removed
     }
@@ -1589,10 +1590,7 @@ impl FavoritesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if receipt.undone.get()
-            || self.busy()
-            || self.is_resource_pending(receipt.folder, receipt.id)
-        {
+        if receipt.undone.get() || self.busy() || self.is_resource_pending(receipt.folder, receipt.id) {
             return false;
         }
         if self.refresh_account(cx) || self.uid != Some(receipt.uid) {
@@ -1637,9 +1635,7 @@ impl FavoritesView {
                             && view.keyword == receipt.keyword
                             && view.order == receipt.order
                             && view.reversed() == receipt.reverse;
-                        if same_view
-                            && let Some(Page::Resources(resources)) = view.data.page_mut()
-                        {
+                        if same_view && let Some(Page::Resources(resources)) = view.data.page_mut() {
                             resources.restore(receipt.index, receipt.item.clone());
                             if let Some(selection) = &mut view.batch_selection {
                                 for (selected_id, position) in selection.iter_mut() {

@@ -2031,13 +2031,22 @@ mod tests {
             target: 30_000,
             requested: now,
         };
-        assert_eq!(seek.projected(5_000, now + Duration::from_millis(100)), 30_000);
+        assert_eq!(
+            seek.projected(5_000, now + Duration::from_millis(100)),
+            30_000
+        );
         seek = PendingSeek {
             target: 90_000,
             requested: now + Duration::from_millis(120),
         };
-        assert_eq!(seek.projected(30_000, now + Duration::from_millis(200)), 90_000);
-        assert_eq!(seek.projected(89_700, now + Duration::from_millis(250)), 89_700);
+        assert_eq!(
+            seek.projected(30_000, now + Duration::from_millis(200)),
+            90_000
+        );
+        assert_eq!(
+            seek.projected(89_700, now + Duration::from_millis(250)),
+            89_700
+        );
         assert_eq!(seek.projected(40_000, now + Duration::from_secs(4)), 40_000);
     }
 }

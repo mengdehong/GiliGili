@@ -241,10 +241,8 @@ impl Subtitles {
             self.selection = Selection::Off;
         }
         if let Some(first) = self.tracks.first().map(|track| track.id) {
-            let missing_list_track = self
-                .list
-                .as_ref()
-                .is_some_and(|list| self.track(list.track).is_none());
+            let missing_list_track =
+                self.list.as_ref().is_some_and(|list| self.track(list.track).is_none());
             if let Some(list) = &mut self.list {
                 if missing_list_track {
                     list.track = first;
@@ -297,11 +295,7 @@ impl Subtitles {
 
     pub(super) fn restore(&self, player: &dyn Player) {
         if self.revision != 0 {
-            let file = self
-                .active
-                .and_then(|id| self.track(id))
-                .and_then(Track::file)
-                .cloned();
+            let file = self.active.and_then(|id| self.track(id)).and_then(Track::file).cloned();
             player.send(Command::SetSubtitle { file, revision: self.revision });
         }
     }
@@ -581,8 +575,7 @@ impl DetailView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(Track { source: TrackSource::Online(track), .. }) = self.subtitles.track(id)
-        else {
+        let Some(Track { source: TrackSource::Online(track), .. }) = self.subtitles.track(id) else {
             return;
         };
         let Some((bvid, _)) = self.subtitles.video.clone() else {
@@ -728,15 +721,19 @@ mod tests {
     #[test]
     fn track_ids_remain_stable_when_add_tracks_sorts_before_local_imports() {
         let mut state = Subtitles::default();
-        let local = state.push_local_track("本地.vtt".into(), SubtitleFile::Local(PathBuf::from("local.vtt")));
+        let local =
+            state.push_local_track("本地.vtt".into(), SubtitleFile::Local(PathBuf::from("local.vtt")));
         state.selection = Selection::Track(local);
         state.previous = Some(local);
         state.active = Some(local);
 
-        state.add_tracks([
-            ("英语".to_owned(), TrackSource::Cached(cached("英语")), TrackLoad::Idle),
-            ("中文".to_owned(), TrackSource::Cached(cached("中文")), TrackLoad::Idle),
-        ].into_iter());
+        state.add_tracks(
+            [
+                ("英语".to_owned(), TrackSource::Cached(cached("英语")), TrackLoad::Idle),
+                ("中文".to_owned(), TrackSource::Cached(cached("中文")), TrackLoad::Idle),
+            ]
+            .into_iter(),
+        );
 
         assert_eq!(state.tracks.len(), 3);
         assert_eq!(state.tracks[0].label, "中文");

@@ -91,14 +91,8 @@ enum SessionEnd<A> {
 enum SupervisorState<A> {
     Idle,
     Starting(Menu<A>),
-    Online {
-        menu: Menu<A>,
-        tray: NativeTray<A>,
-    },
-    RetryWait {
-        menu: Menu<A>,
-        retry: bool,
-    },
+    Online { menu: Menu<A>, tray: NativeTray<A> },
+    RetryWait { menu: Menu<A>, retry: bool },
 }
 
 pub(super) struct Tray<A> {

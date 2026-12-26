@@ -782,27 +782,29 @@ impl DetailView {
                         state.rebuild_cues();
                         let style = state.style(fullscreen);
                         let visible_duration = match mode {
-                            Mode::Top | Mode::Bottom if !style.fixed_to_scroll => {
-                                style.fixed_duration
-                            }
+                            Mode::Top | Mode::Bottom if !style.fixed_to_scroll => style.fixed_duration,
                             _ => style.scroll_duration,
                         };
                         let visible = view.seek_revision == seek_revision
                             && state.prefs.enabled
                             && style.opacity > 0.
                             && !state.has_closed_danmaku()
-                            && state.cues.iter().any(|cue| cue.occurrences.iter().any(|entry| entry.id == id))
+                            && state
+                                .cues
+                                .iter()
+                                .any(|cue| cue.occurrences.iter().any(|entry| entry.id == id))
                             && view.playback.active().is_some_and(|active| {
                                 active.status.phase != Phase::Ended
-                                    && active.status.danmaku_clock.position(Instant::now()).is_some_and(|(now, _)|
-                                        (0. ..f64::from(visible_duration))
-                                            .contains(&(now - position.as_secs_f64())))
+                                    && active.status.danmaku_clock.position(Instant::now()).is_some_and(
+                                        |(now, _)| {
+                                            (0. ..f64::from(visible_duration))
+                                                .contains(&(now - position.as_secs_f64()))
+                                        },
+                                    )
                             });
                         if !visible {
                             view.danmaku.send_confirmation = Some(cx.spawn(async |view, cx| {
-                                cx.background_executor()
-                                    .timer(Duration::from_millis(1600))
-                                    .await;
+                                cx.background_executor().timer(Duration::from_millis(1600)).await;
                                 let _ = view.update(cx, |view, cx| {
                                     view.danmaku.send_confirmation = None;
                                     cx.notify();

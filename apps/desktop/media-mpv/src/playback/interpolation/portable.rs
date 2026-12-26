@@ -151,8 +151,7 @@ impl<'a> Session<'a> {
                     self.delivery = DeliveryState::PendingOriginal { target, original };
                     (target.duration_since(now) > Duration::from_millis(4)).then_some(mid)
                 } else {
-                    self.delivery =
-                        DeliveryState::PendingMidpoint { mid_at, mid, target, original };
+                    self.delivery = DeliveryState::PendingMidpoint { mid_at, mid, target, original };
                     None
                 }
             }
@@ -224,12 +223,9 @@ impl<'a> Session<'a> {
             Some((at, Frame::Pixels(BgraImage::from_bgra(Arc::unwrap_or_clone(pixels)))))
         })();
         self.delivery = match mid {
-            Some((mid_at, mid)) => DeliveryState::PendingMidpoint {
-                mid_at,
-                mid,
-                target,
-                original: frame,
-            },
+            Some((mid_at, mid)) => {
+                DeliveryState::PendingMidpoint { mid_at, mid, target, original: frame }
+            }
             None => DeliveryState::PendingOriginal { target, original: frame },
         };
         self.due()

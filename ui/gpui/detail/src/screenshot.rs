@@ -1,7 +1,10 @@
 use std::time::Duration;
 
 use app_core::pgc::SeasonKind;
-use gpui_kit::{Context, Window, component::{WindowExt, button::Button}};
+use gpui_kit::{
+    Context, Window,
+    component::{WindowExt, button::Button},
+};
 use ui_core::{export::ScreenshotKind, services::CurrentSettings};
 use ui_kit::ui;
 use ui_kit::ui::player::frame::{ScreenshotCapture, save_screenshot};

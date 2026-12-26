@@ -188,7 +188,10 @@ pub fn save_progress(
     expected.recording.check()?;
     require_identity(accounts.as_ref(), expected.identity)?;
     history.save_metadata(video, part).map_err(storage_error)?;
-    if let Some(entry) = detail.series().and_then(|series| series.info.entry(series.selected)) {
+    if let Some(entry) = detail
+        .series()
+        .and_then(|series| series.info.entry(series.selected))
+    {
         history
             .save_season_entry(&video.bvid, selected.cid, entry)
             .map_err(storage_error)?;
@@ -206,7 +209,10 @@ pub fn save_progress(
                 &video.bvid,
                 LocalWatch {
                     part,
-                    point: WatchPoint { cid: selected.cid, progress },
+                    point: WatchPoint {
+                        cid: selected.cid,
+                        progress,
+                    },
                 },
             )
             .map_err(storage_error);

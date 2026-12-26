@@ -271,10 +271,7 @@ fn EpochSwitchFixture() -> impl IntoElement {
             .size_full()
             .child(text(move || probe.get()).test_id("epoch-status"))
             .child(text(move || {
-                format!(
-                    "live_loading:{}",
-                    d.load.with(DiscussionLoad::is_loading)
-                )
+                format!("live_loading:{}", d.load.with(DiscussionLoad::is_loading))
             }))
     })
 }

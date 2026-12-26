@@ -278,25 +278,14 @@ impl ReactionRail {
 enum ProfileRefresh {
     Idle,
     Notice(RequestError),
-    Refreshing {
-        _task: Task<()>,
-        notice: Option<RequestError>,
-    },
+    Refreshing { _task: Task<()>, notice: Option<RequestError> },
 }
 
 enum ProfileState {
     Idle,
-    Loading {
-        _task: Task<()>,
-    },
-    Failed {
-        error: RequestError,
-        retrying: Option<Task<()>>,
-    },
-    Ready {
-        profile: Box<Profile>,
-        refresh: ProfileRefresh,
-    },
+    Loading { _task: Task<()> },
+    Failed { error: RequestError, retrying: Option<Task<()>> },
+    Ready { profile: Box<Profile>, refresh: ProfileRefresh },
 }
 
 impl ProfileState {
@@ -332,8 +321,7 @@ impl ProfileState {
         match self {
             Self::Ready {
                 refresh:
-                    ProfileRefresh::Notice(error)
-                    | ProfileRefresh::Refreshing { notice: Some(error), .. },
+                    ProfileRefresh::Notice(error) | ProfileRefresh::Refreshing { notice: Some(error), .. },
                 ..
             } => Some(error),
             Self::Idle
@@ -371,9 +359,9 @@ impl ProfileState {
         let refresh = match std::mem::replace(self, Self::Idle) {
             Self::Loading { _task }
             | Self::Failed { retrying: Some(_task), .. }
-            | Self::Ready { refresh: ProfileRefresh::Refreshing { _task, .. }, .. } => {
-                ProfileRefresh::Refreshing { _task, notice: None }
-            }
+            | Self::Ready {
+                refresh: ProfileRefresh::Refreshing { _task, .. }, ..
+            } => ProfileRefresh::Refreshing { _task, notice: None },
             Self::Idle
             | Self::Failed { retrying: None, .. }
             | Self::Ready {
@@ -394,9 +382,7 @@ impl ProfileState {
                     ProfileRefresh::Refreshing { _task, .. } => {
                         ProfileRefresh::Refreshing { _task, notice: Some(error) }
                     }
-                    ProfileRefresh::Idle | ProfileRefresh::Notice(_) => {
-                        ProfileRefresh::Notice(error)
-                    }
+                    ProfileRefresh::Idle | ProfileRefresh::Notice(_) => ProfileRefresh::Notice(error),
                 };
                 Self::Ready { profile, refresh }
             }
