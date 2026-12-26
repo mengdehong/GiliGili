@@ -134,3 +134,119 @@ class MobileDev(unittest.TestCase):
         for key in ("GILIGILI_AVD_WINDOW", "GILIGILI_AVD_AUDIO"):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.options(**{key: "bad-argument"})
+
+    def test_shared_toolchain_overrides_keep_build_isolated(self):
+        root = self.script.parents[2]
+        shared = root / "shared-mobile"
+        (shared / "toolchains/sdk").mkdir(parents=True)
+        (shared / "avd").mkdir(parents=True)
+        result = subprocess.run(
+            [self.script, "run", "env"], check=True, capture_output=True, text=True,
+            env={
+                "PATH": "/usr/bin:/bin",
+                "GILIGILI_TOOLCHAINS_DIR": str(shared / "toolchains"),
+                "GILIGILI_AVD_HOME": str(shared / "avd"),
+            },
+        )
+        env = dict(line.split("=", 1) for line in result.stdout.splitlines())
+        self.assertEqual(Path(env["ANDROID_HOME"]), shared / "toolchains/sdk")
+        self.assertEqual(Path(env["RUSTUP_HOME"]), shared / "toolchains/rustup")
+        self.assertEqual(Path(env["ANDROID_AVD_HOME"]), shared / "avd")
+        self.assertEqual(Path(env["CARGO_TARGET_DIR"]), root / ".mobile/build/target")
+        self.assertEqual(Path(env["GRADLE_USER_HOME"]), root / ".mobile/build/gradle")
+
+    def test_orient_respects_natural_display_aspect(self):
+        root = self.script.parents[2]
+        log = root / "adb.log"
+        adb = root / ".mobile/toolchains/sdk/emulator/adb"
+        adb.write_text(
+            '#!/bin/sh\n'
+            'if [ "$3" = shell ] && [ "$4" = wm ] && [ "$5" = size ]; then\n'
+            '  printf "Physical size: %s\\r\\n" "$TEST_SIZE"\n'
+            '  exit 0\n'
+            'fi\n'
+            'printf "%s\\n" "$*" >> "$TEST_LOG"\n'
+        )
+        for size, mode, expected in (
+            ("2560x1600", "landscape", "0"),
+            ("2560x1600", "portrait", "1"),
+            ("1080x2400", "landscape", "1"),
+            ("1080x2400", "portrait", "0"),
+        ):
+            log.unlink(missing_ok=True)
+            subprocess.run(
+                [self.script, "orient", "emulator-5588", mode], check=True,
+                env={"PATH": "/usr/bin:/bin", "TEST_SIZE": size, "TEST_LOG": str(log)},
+            )
+            self.assertEqual(
+                log.read_text().splitlines(),
+                [
+                    "-s emulator-5588 shell settings put system accelerometer_rotation 0",
+                    f"-s emulator-5588 shell settings put system user_rotation {expected}",
+                ],
+            )
+        log.unlink(missing_ok=True)
+        subprocess.run(
+            [self.script, "orient", "emulator-5588", "auto"], check=True,
+            env={"PATH": "/usr/bin:/bin", "TEST_SIZE": "2560x1600", "TEST_LOG": str(log)},
+        )
+        self.assertEqual(
+            log.read_text().splitlines(),
+            ["-s emulator-5588 shell settings put system accelerometer_rotation 1"],
+        )
+
+    def test_wait_and_screenshot(self):
+        root = self.script.parents[2]
+        adb = root / ".mobile/toolchains/sdk/emulator/adb"
+        adb.write_text(
+            '#!/bin/sh\n'
+            'if [ "$3" = wait-for-device ]; then exit 0; fi\n'
+            'if [ "$3" = shell ] && [ "$4" = getprop ]; then printf "1\\r\\n"; exit 0; fi\n'
+            'if [ "$3" = exec-out ] && [ "$4" = screencap ]; then printf "\\211PNG\\r\\n"; exit 0; fi\n'
+            'exit 1\n'
+        )
+        subprocess.run(
+            [self.script, "wait", "emulator-5588", "5"], check=True,
+            env={"PATH": "/usr/bin:/bin"},
+        )
+        out = root / "shots/tablet.png"
+        subprocess.run(
+            [self.script, "screenshot", "emulator-5588", str(out)], check=True,
+            env={"PATH": "/usr/bin:/bin"},
+        )
+        self.assertEqual(out.read_bytes(), b"\x89PNG\r\n")
+
+    def test_instrument_detects_avd_via_boot_prop_and_rejects_foreign(self):
+        root = self.script.parents[2]
+        fixtures = self.script.parent / "media-fixtures"
+        fixtures.write_text("#!/bin/sh\nexit 42\n")
+        fixtures.chmod(0o700)
+        adb = root / ".mobile/toolchains/sdk/emulator/adb"
+        adb.write_text(
+            '#!/bin/sh\n'
+            'if [ "$3" = shell ] && [ "$4" = getprop ] && [ "$5" = ro.boot.qemu.avd_name ]; then\n'
+            '  printf "%s\\r\\n" "$TEST_PROP_AVD"\n'
+            '  exit 0\n'
+            'fi\n'
+            'if [ "$3" = emu ] && [ "$4" = avd ] && [ "$5" = name ]; then\n'
+            '  printf "%s\\r\\n" "$TEST_EMU_AVD"\n'
+            '  exit 0\n'
+            'fi\n'
+            'exit 1\n'
+        )
+        prop_only = subprocess.run(
+            [self.script, "instrument", "emulator-5588"], capture_output=True, text=True,
+            env={"PATH": "/usr/bin:/bin", "TEST_PROP_AVD": "GiliGiliTablet", "TEST_EMU_AVD": ""},
+        )
+        self.assertEqual(prop_only.returncode, 42)
+        emu_fallback = subprocess.run(
+            [self.script, "instrument", "emulator-5588"], capture_output=True, text=True,
+            env={"PATH": "/usr/bin:/bin", "TEST_PROP_AVD": "", "TEST_EMU_AVD": "GiliGiliTablet"},
+        )
+        self.assertEqual(emu_fallback.returncode, 42)
+        foreign = subprocess.run(
+            [self.script, "instrument", "emulator-5588"], capture_output=True, text=True,
+            env={"PATH": "/usr/bin:/bin", "TEST_PROP_AVD": "Pixel_8_API_35", "TEST_EMU_AVD": ""},
+        )
+        self.assertEqual(foreign.returncode, 1)
+        self.assertIn("Unexpected emulator Pixel_8_API_35", foreign.stderr)

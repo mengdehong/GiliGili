@@ -1159,6 +1159,10 @@ impl Player {
         self.presentation.get().is_theater()
     }
 
+    pub(in crate::features) fn is_theater_untracked(self) -> bool {
+        self.presentation.get_untracked().is_theater()
+    }
+
     pub(in crate::features) fn set_theater(self, yes: bool) {
         let next = match (self.presentation.get_untracked(), yes) {
             (Presentation::Fullscreen { .. }, true) => {
@@ -1176,11 +1180,18 @@ impl Player {
         self.presentation.set(next);
     }
 
-    pub(in crate::features) fn toggle_theater(self) {
+    pub(in crate::features) fn toggle_theater(self, can_enter: bool) {
         if self.is_fullscreen_untracked() {
+            if can_enter {
+                self.set_theater(true);
+            } else {
+                self.set_theater(false);
+                self.set_full(false);
+            }
+        } else if self.is_theater_untracked() {
+            self.set_theater(false);
+        } else if can_enter {
             self.set_theater(true);
-        } else {
-            self.set_theater(!self.presentation.get_untracked().is_theater());
         }
     }
 
@@ -2023,13 +2034,22 @@ mod tests {
             target: 30_000,
             requested: now,
         };
-        assert_eq!(seek.projected(5_000, now + Duration::from_millis(100)), 30_000);
+        assert_eq!(
+            seek.projected(5_000, now + Duration::from_millis(100)),
+            30_000
+        );
         seek = PendingSeek {
             target: 90_000,
             requested: now + Duration::from_millis(120),
         };
-        assert_eq!(seek.projected(30_000, now + Duration::from_millis(200)), 90_000);
-        assert_eq!(seek.projected(89_700, now + Duration::from_millis(250)), 89_700);
+        assert_eq!(
+            seek.projected(30_000, now + Duration::from_millis(200)),
+            90_000
+        );
+        assert_eq!(
+            seek.projected(89_700, now + Duration::from_millis(250)),
+            89_700
+        );
         assert_eq!(seek.projected(40_000, now + Duration::from_secs(4)), 40_000);
     }
 }

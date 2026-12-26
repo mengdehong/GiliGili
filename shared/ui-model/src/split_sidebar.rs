@@ -1,4 +1,7 @@
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Tab {
     Queue,
     Danmaku,
@@ -39,16 +42,34 @@ impl Tab {
 pub const MIN_PANE_HEIGHT: f32 = 180.;
 pub const MIN_HEIGHT: f32 = 380.;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+fn default_ratio() -> f32 {
+    0.5
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SplitSidebar {
     pub top: Tab,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bottom: Option<Tab>,
+    #[serde(default = "default_ratio")]
     pub ratio: f32,
 }
 
 impl SplitSidebar {
     pub fn new(top: Tab) -> Self {
         Self { top, bottom: None, ratio: 0.5 }
+    }
+
+    pub fn normalize(mut self) -> Self {
+        self.ratio = if self.ratio.is_finite() {
+            self.ratio.clamp(0.25, 0.75)
+        } else {
+            0.5
+        };
+        if self.bottom == Some(self.top) {
+            self.bottom = None;
+        }
+        self
     }
 
     pub fn contains(self, tab: Tab) -> bool {
@@ -144,20 +165,72 @@ impl SplitSidebar {
     }
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(from = "StoredSidebarMemory", into = "StoredSidebarMemory")]
 pub struct SidebarMemory([Option<SplitSidebar>; 2]);
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct StoredSidebarMemory {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    single: Option<SplitSidebar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    multi: Option<SplitSidebar>,
+}
+
+impl From<StoredSidebarMemory> for SidebarMemory {
+    fn from(stored: StoredSidebarMemory) -> Self {
+        Self([
+            stored.single.map(SplitSidebar::normalize),
+            stored.multi.map(SplitSidebar::normalize),
+        ])
+    }
+}
+
+impl From<SidebarMemory> for StoredSidebarMemory {
+    fn from(memory: SidebarMemory) -> Self {
+        Self {
+            single: memory.0[0].map(SplitSidebar::normalize),
+            multi: memory.0[1].map(SplitSidebar::normalize),
+        }
+    }
+}
+
+impl PartialEq for SidebarMemory {
+    fn eq(&self, other: &Self) -> bool {
+        let slot = |item: Option<SplitSidebar>| {
+            item.map(|layout| {
+                let layout = layout.normalize();
+                (layout.top, layout.bottom, layout.ratio.to_bits())
+            })
+        };
+        slot(self.0[0]) == slot(other.0[0]) && slot(self.0[1]) == slot(other.0[1])
+    }
+}
+
+impl Eq for SidebarMemory {}
 
 impl SidebarMemory {
     pub fn multi(tabs: &[Tab]) -> bool {
         tabs.iter().any(|t| matches!(t, Tab::Parts | Tab::Collection))
     }
 
+    pub fn is_empty(self) -> bool {
+        self.0[0].is_none() && self.0[1].is_none()
+    }
+
+    pub fn normalize(&mut self) {
+        for slot in &mut self.0 {
+            *slot = slot.map(SplitSidebar::normalize);
+        }
+    }
+
     pub fn save(&mut self, tabs: &[Tab], layout: SplitSidebar) {
-        self.0[usize::from(Self::multi(tabs))] = Some(layout);
+        self.0[usize::from(Self::multi(tabs))] = Some(layout.normalize());
     }
 
     pub fn restore(self, tabs: &[Tab]) -> Option<SplitSidebar> {
-        self.0[usize::from(Self::multi(tabs))]?.reconcile(tabs)
+        self.0[usize::from(Self::multi(tabs))]?.normalize().reconcile(tabs)
     }
 }
 
@@ -223,5 +296,48 @@ mod tests {
         assert_eq!(memory.restore(&MULTI[..3]).unwrap().top, Related);
         assert_eq!(s.reconcile(&[Related]).unwrap().bottom, None);
         assert_eq!(s.reconcile(&[]), None);
+    }
+
+    #[test]
+    fn sidebar_memory_round_trips_and_normalizes_invalid_ratios_and_duplicate_tabs()
+    -> Result<(), serde_json::Error> {
+        let empty = SidebarMemory::default();
+        assert!(empty.is_empty());
+        assert_eq!(serde_json::to_value(empty)?, serde_json::json!({}));
+
+        let mut memory = SidebarMemory::default();
+        let mut multi = SplitSidebar::new(Parts);
+        multi.dock(Comments, 1. / 3., MULTI);
+        memory.save(MULTI, multi);
+        let mut single = SplitSidebar::new(About);
+        single.dock(Danmaku, 0.65, &[About, Comments, Danmaku]);
+        memory.save(&[About, Comments, Danmaku], single);
+
+        let encoded = serde_json::to_value(memory)?;
+        let decoded: SidebarMemory = serde_json::from_value(encoded)?;
+        assert_eq!(decoded, memory);
+        assert_eq!(decoded.restore(MULTI), Some(multi));
+        assert_eq!(decoded.restore(&[About, Comments, Danmaku]), Some(single));
+
+        let repaired: SidebarMemory = serde_json::from_value(serde_json::json!({
+            "single": { "top": "comments", "bottom": "comments", "ratio": 9.0 },
+            "multi": { "top": "parts", "bottom": "notes", "ratio": 0.05 }
+        }))?;
+        assert_eq!(
+            repaired.restore(SINGLE),
+            Some(SplitSidebar { top: Comments, bottom: None, ratio: 0.75 })
+        );
+        assert_eq!(
+            repaired.restore(MULTI),
+            Some(SplitSidebar { top: Parts, bottom: Some(Notes), ratio: 0.25 })
+        );
+        let normalized_nan = SplitSidebar {
+            top: Related,
+            bottom: Some(Comments),
+            ratio: f32::NAN,
+        }
+        .normalize();
+        assert_eq!(normalized_nan.ratio, 0.5);
+        Ok(())
     }
 }

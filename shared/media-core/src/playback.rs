@@ -455,6 +455,32 @@ pub fn normalize_rates(rates: &mut Vec<u16>) {
     rates.dedup();
 }
 
+pub fn parse_rates(value: &str) -> Result<Vec<u16>, &'static str> {
+    if value.trim().is_empty() {
+        return Ok(DEFAULT_RATES.to_vec());
+    }
+    let mut rates = Vec::new();
+    for token in value
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '，' | '、'))
+        .filter(|v| !v.is_empty())
+    {
+        let Some(rate) = token
+            .trim_end_matches(['x', 'X', '×'])
+            .parse::<f64>()
+            .ok()
+            .filter(|v| (0.25..=4.).contains(v))
+        else {
+            return Err("请输入 0.25 到 4 之间的倍速");
+        };
+        rates.push((rate * 100.).round() as u16);
+    }
+    normalize_rates(&mut rates);
+    if rates.len() < 2 {
+        return Err("请至少保留一个 1× 以外的倍速");
+    }
+    Ok(rates)
+}
+
 impl PlayerOptions {
     pub fn normalize(&mut self) {
         self.subtitles.normalize();
@@ -606,7 +632,7 @@ mod fullscreen_tests {
 
 #[cfg(test)]
 mod rate_tests {
-    use super::{DEFAULT_RATES, Direction::*, step_rate};
+    use super::{DEFAULT_RATES, Direction::*, parse_rates, step_rate};
 
     #[test]
     fn steps_through_configured_rates_without_wrapping() {
@@ -615,5 +641,14 @@ mod rate_tests {
         assert_eq!(step_rate(&[90, 110, 150], 100, Backward), Some(90));
         assert_eq!(step_rate(&[90, 110, 150], 100, Forward), Some(110));
         assert_eq!(step_rate(&[100], 100, Forward), None);
+    }
+
+    #[test]
+    fn parses_rates_and_rejects_invalid_or_single_speed_lists() {
+        assert_eq!(parse_rates("  "), Ok(DEFAULT_RATES.to_vec()));
+        assert_eq!(parse_rates("4×， 1.35、0.25,1.35x"), Ok(vec![25, 100, 135, 400]));
+        for invalid in ["4.01", "0.24", "NaN", "1.0", "1.5,broken"] {
+            assert!(parse_rates(invalid).is_err());
+        }
     }
 }

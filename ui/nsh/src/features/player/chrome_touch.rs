@@ -76,6 +76,13 @@ impl Player {
                     .label("播放区域")
                     .test_id("player-stage")
                     .on_wheel(move |e: &WheelEvent| self.wheel(e, height.get_untracked()))
+                    .on_context_menu(move |_: &ContextMenuEvent| {
+                        if !self.is_locked_untracked() && !self.shell.in_pip.get_untracked() {
+                            self.shell.note_touch_input();
+                            self.tool.set(None);
+                            self.activate(Tool::More);
+                        }
+                    })
                     .long_press_delay(400.)
                     .on_long_press(move || self.touch_hold())
                     .on_press_up(move || self.release_touch())

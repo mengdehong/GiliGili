@@ -47,7 +47,12 @@ impl Entry {
                     TextField::Owners => format!("{} 个", f.owners.len()),
                     TextField::Categories => format!("{} 个", f.categories.len()),
                     TextField::Rule(FilterField::Pattern | FilterField::OwnerPattern) => {
-                        if saved.is_empty() { "关闭" } else { "已设置" }.into()
+                        if saved.is_empty() {
+                            "关闭"
+                        } else {
+                            "已设置"
+                        }
+                        .into()
                     }
                     _ if saved.is_empty() => "不限".into(),
                     TextField::Rule(FilterField::Duration) => format!("{saved} 秒"),

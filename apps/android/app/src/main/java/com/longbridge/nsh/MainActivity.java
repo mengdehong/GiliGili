@@ -8,8 +8,10 @@ import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.InputType;
 import android.util.Log;
 import android.view.KeyEvent;
+import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.WindowInsetsController;
@@ -240,19 +242,37 @@ public final class MainActivity extends Activity {
         }
     }
 
+    static boolean shouldHideSystemBars(boolean fullscreen, boolean multiWindow, boolean pip) {
+        return fullscreen && !multiWindow && !pip;
+    }
+
     private void setFullscreen(boolean active) {
         fullscreen = active;
         if (!active) rotation.release();
+        applyFullscreenBars();
+    }
+
+    private void applyFullscreenBars() {
         WindowInsetsController bars = getWindow().getInsetsController();
         if (bars == null) return;
         bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-        if (active) bars.hide(WindowInsets.Type.systemBars());
-        else bars.show(WindowInsets.Type.systemBars());
+        if (shouldHideSystemBars(fullscreen, isInMultiWindowMode(), isInPictureInPictureMode())) {
+            bars.hide(WindowInsets.Type.systemBars());
+        } else {
+            bars.show(WindowInsets.Type.systemBars());
+        }
+    }
+
+    private void syncWindowChrome() {
+        DevActivity.systemBars(this);
+        if (app != null) app.mounter().applySystemBars();
+        applyFullscreenBars();
     }
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (focused) {
+            if (fullscreen) applyFullscreenBars();
             nudgeLaunchFrame("focus", false);
         } else if (app != null) {
             rightDown = false;
@@ -275,7 +295,10 @@ public final class MainActivity extends Activity {
         }
         if (isInPictureInPictureMode()) return super.dispatchKeyEvent(e);
         if (app == null) return super.dispatchKeyEvent(e);
-        boolean editing = getCurrentFocus() instanceof EditText;
+        View focused = getCurrentFocus();
+        boolean editing = focused instanceof EditText;
+        boolean multiline = editing && (((EditText) focused).getInputType()
+                & InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0;
         if (!editing) {
             String chord = Keyboard.chord(e);
             if (chord != null) {
@@ -292,9 +315,7 @@ public final class MainActivity extends Activity {
         }
         // Keep the caret and the IME in charge of editing. Navigation events
         // that reach the Activity after the IME can leave a single-line field.
-        if (editing && !tab
-                && e.getKeyCode() != KeyEvent.KEYCODE_DPAD_DOWN
-                && e.getKeyCode() != KeyEvent.KEYCODE_ESCAPE) return super.dispatchKeyEvent(e);
+        if (editing && Keyboard.keepInEditor(e.getKeyCode(), multiline)) return super.dispatchKeyEvent(e);
         String key = switch (e.getKeyCode()) {
             case KeyEvent.KEYCODE_TAB -> e.isShiftPressed() ? "shiftTab" : "tab";
             case KeyEvent.KEYCODE_DPAD_UP -> "up";
@@ -342,8 +363,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
-        if (app != null) app.mounter().applySystemBars();
-        if (fullscreen) setFullscreen(true);
+        syncWindowChrome();
         updateRotation();
     }
 
@@ -380,12 +400,15 @@ public final class MainActivity extends Activity {
 
     @Override public void onMultiWindowModeChanged(boolean mode, Configuration configuration) {
         super.onMultiWindowModeChanged(mode, configuration);
+        syncWindowChrome();
         updateRotation();
+        VideoSurface.onMultiWindowChanged(this, mode);
     }
 
     @Override public void onPictureInPictureModeChanged(boolean mode, Configuration configuration) {
         super.onPictureInPictureModeChanged(mode, configuration);
         if (pip != null) pip.changed(mode);
+        syncWindowChrome();
         updateRotation();
     }
 

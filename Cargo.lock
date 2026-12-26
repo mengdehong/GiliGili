@@ -9085,6 +9085,7 @@ dependencies = [
  "qrcode",
  "regex",
  "serde",
+ "serde_json",
  "url",
 ]
 

@@ -114,6 +114,40 @@ final class PlaybackLifecycleTest {
         if (VideoSurface.shouldTransform(false, false, true, true, false)) {
             throw new AssertionError("audio-only disables transform");
         }
+
+        if (!PlaybackLifecycle.keepVisibleInMultiWindow(true, true, false, false, false)) {
+            throw new AssertionError("visible multi-window retains playback");
+        }
+        if (PlaybackLifecycle.keepVisibleInMultiWindow(false, true, false, false, false)) {
+            throw new AssertionError("stopped multi-window does not retain playback");
+        }
+        if (PlaybackLifecycle.keepVisibleInMultiWindow(true, false, false, false, false)) {
+            throw new AssertionError("single window pauses on pause");
+        }
+        if (PlaybackLifecycle.keepVisibleInMultiWindow(true, true, true, false, false)) {
+            throw new AssertionError("pip uses lease rather than multi-window retention");
+        }
+        if (PlaybackLifecycle.keepVisibleInMultiWindow(true, true, false, true, false)) {
+            throw new AssertionError("finishing multi-window releases");
+        }
+        if (PlaybackLifecycle.keepVisibleInMultiWindow(true, true, false, false, true)) {
+            throw new AssertionError("destroyed multi-window releases");
+        }
+        if (!VideoSurface.foregroundForHost(false, false, true)) {
+            throw new AssertionError("visible multi-window keeps foreground across source transition");
+        }
+        if (VideoSurface.foregroundForHost(false, false, false)) {
+            throw new AssertionError("stopped or backgrounded host stays non-foreground");
+        }
+        if (!VideoSurface.foregroundForHost(false, true, false)) {
+            throw new AssertionError("pip lease keeps foreground across source transition");
+        }
+        if (VideoSurface.resolveHostVisibility(false, true, true, false) != VideoSurface.HostVisibility.PIP) {
+            throw new AssertionError("pip lease takes precedence over multi-window for transform gating");
+        }
+        if (VideoSurface.resolveHostVisibility(false, false, true, false) != VideoSurface.HostVisibility.FOREGROUND) {
+            throw new AssertionError("visible multi-window resolves to foreground visibility");
+        }
     }
 
     private static void stopTransitions() {

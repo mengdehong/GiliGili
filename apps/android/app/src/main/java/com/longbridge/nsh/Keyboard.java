@@ -17,6 +17,7 @@ final class Keyboard {
         }
         if (event.hasModifiers(KeyEvent.META_CTRL_ON)) {
             return switch (code) {
+                case KeyEvent.KEYCODE_B -> "secondary-b";
                 case KeyEvent.KEYCODE_F -> "secondary-f";
                 case KeyEvent.KEYCODE_O -> "secondary-o";
                 case KeyEvent.KEYCODE_R -> "secondary-r";
@@ -53,7 +54,13 @@ final class Keyboard {
             case KeyEvent.KEYCODE_LEFT_BRACKET -> "[";
             case KeyEvent.KEYCODE_RIGHT_BRACKET -> "]";
             case KeyEvent.KEYCODE_F5 -> "secondary-r";
+            case KeyEvent.KEYCODE_FORWARD -> "alt-right";
             default -> null;
         };
+    }
+
+    static boolean keepInEditor(int keyCode, boolean multiline) {
+        if (keyCode == KeyEvent.KEYCODE_TAB || keyCode == KeyEvent.KEYCODE_ESCAPE) return false;
+        return keyCode != KeyEvent.KEYCODE_DPAD_DOWN || multiline;
     }
 }

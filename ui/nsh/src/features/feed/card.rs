@@ -182,7 +182,14 @@ impl Browser {
                     },
                 )
                 .bind_test_id(move || format!("video-card-{}", at.index()))
-                .on_long_press(move || self.options(at.index()))
+                .on_long_press(move || {
+                    self.shell.note_touch_input();
+                    self.options(at.index());
+                })
+                .on_context_menu(move |_: &ContextMenuEvent| {
+                    self.shell.note_touch_input();
+                    self.options(at.index());
+                })
             })
             .otherwise(move || {
                 tile.grid(

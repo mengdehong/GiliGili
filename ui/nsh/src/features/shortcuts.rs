@@ -51,6 +51,8 @@ pub(super) fn summary(keys: &Bindings, (action, _, defaults): ShortcutSpec) -> S
 pub(super) fn available(shell: Shell, action: Shortcut) -> bool {
     match action {
         Shortcut::Theater
+        | Shortcut::PlayerSidebar
+        | Shortcut::ToggleSidebar
         | Shortcut::ComposeDanmaku
         | Shortcut::Like
         | Shortcut::Coin
@@ -79,6 +81,9 @@ pub(super) fn help(shell: Shell, close: impl Fn() + Copy + 'static) -> View {
     for spec in [app::FIND, app::OPEN, app::REFRESH, app::SETTINGS, app::HELP] {
         add(&mut navigation, spec);
     }
+    if available(shell, Shortcut::ToggleSidebar) {
+        add(&mut navigation, app::TOGGLE_SIDEBAR);
+    }
     let (primary, range) = if shell.family == UiFamily::LargeScreen {
         ("切换前五个侧栏入口", "1–5")
     } else {
@@ -106,7 +111,7 @@ pub(super) fn help(shell: Shell, close: impl Fn() + Copy + 'static) -> View {
     let count = groups.iter().map(|g| g.rows.len()).sum();
     on_host_event("giligili.key", move |e| {
         if let Some(key) = e.as_str() {
-            shell.keys.set(true);
+            shell.note_key_event(key);
             sheet_key(key, focus, count, close, |_| close());
         }
     });

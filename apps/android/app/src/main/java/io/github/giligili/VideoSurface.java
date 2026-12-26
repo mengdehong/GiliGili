@@ -208,8 +208,14 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
     private long lightQuery;
     private final Runnable applyLight = this::updateLight;
     private boolean attached;
+    private Runnable pipGeometryListener;
 
     public static void install(Application application) { PlaybackLifecycle.install(application); }
+
+    public static void onMultiWindowChanged(Activity activity, boolean multiWindow) {
+        if (activity == null || multiWindow || activity.isInPictureInPictureMode()) return;
+        PlaybackLifecycle.install(activity.getApplication()).releasePaused(activity);
+    }
 
     public VideoSurface(NshComponentContext context) {
         this(context.getContext(), context::emit);
@@ -222,7 +228,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         application = (Application) this.context.getApplicationContext();
         lifecycle = PlaybackLifecycle.install(application);
         lifecycle.add(this);
-        hostVisibility = lifecycle.resumed(activity()) ? HostVisibility.FOREGROUND : HostVisibility.HIDDEN;
+        hostVisibility = resolveHostVisibility();
         stage = new Stage(this.context);
         stage.setBackgroundColor(Color.BLACK);
         output = new VideoOutput(stage);
@@ -524,11 +530,22 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         };
     }
 
+    static HostVisibility resolveHostVisibility(boolean resumed, boolean pipLease,
+            boolean visibleMultiWindow, boolean listeningActive) {
+        if (resumed) return HostVisibility.FOREGROUND;
+        if (pipLease) return HostVisibility.PIP;
+        if (visibleMultiWindow) return HostVisibility.FOREGROUND;
+        return listeningActive ? HostVisibility.BACKGROUND_LISTENING : HostVisibility.HIDDEN;
+    }
+
+    static boolean foregroundForHost(boolean resumed, boolean pipLease, boolean visibleMultiWindow) {
+        return inForeground(resolveHostVisibility(resumed, pipLease, visibleMultiWindow, false));
+    }
+
     private HostVisibility resolveHostVisibility() {
         Activity host = activity();
-        if (lifecycle.resumed(host)) return HostVisibility.FOREGROUND;
-        if (lifecycle.keepPlaying(host, this)) return HostVisibility.PIP;
-        return listeningActive() ? HostVisibility.BACKGROUND_LISTENING : HostVisibility.HIDDEN;
+        return resolveHostVisibility(lifecycle.resumed(host), lifecycle.keepPlaying(host, this),
+                lifecycle.keepMultiWindow(host), listeningActive());
     }
 
     private boolean destroyed() { return playback.kind() == PlaybackState.Kind.DESTROYED; }
@@ -844,6 +861,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
                 session.height = size.height;
                 session.pixelRatio = size.pixelWidthHeightRatio;
                 stage.requestLayout();
+                if (session.width > 0 && session.height > 0 && pipGeometryListener != null) pipGeometryListener.run();
             }
             @Override public void onRenderedFirstFrame() {
                 if (!live()) return;
@@ -1237,6 +1255,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
 
     @Override public void destroy() {
         if (destroyed()) return;
+        pipGeometryListener = null;
         release(false, true);
         hostVisibility = HostVisibility.HIDDEN;
         media = null;
@@ -1253,14 +1272,15 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
     private void updateOutput() {
         boolean video = media != null && !media.source.audioOnly();
         Activity host = activity();
-        boolean resumed = host == null || lifecycle.resumed(host);
+        boolean active = host == null || lifecycle.resumed(host) || lifecycle.keepMultiWindow(host);
         boolean inPip = host != null && host.isInPictureInPictureMode();
         boolean allowTransform = shouldTransform(video, media != null && media.source.live,
-                hostVisibility == HostVisibility.FOREGROUND, resumed, inPip);
+                hostVisibility == HostVisibility.FOREGROUND, active, inPip);
         output.configure(video, allowTransform ? orientation : PictureTransform.IDENTITY,
                 activePlayer(), media != null && media.firstFrame);
     }
 
+    void setPipGeometryListener(Runnable listener) { pipGeometryListener = listener; }
     boolean pipActivity(Activity owner) { return owner == activity(); }
     long pipSource() { return media == null ? -1 : media.identity; }
     boolean pipReady(Activity owner) {
@@ -1294,6 +1314,10 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         if (listeningActive()) onHostPause();
         else if (lifecycle.keepPlaying(activity, this)) {
             hostVisibility = HostVisibility.PIP;
+            updateOutput();
+            updateSystem(false);
+        } else if (lifecycle.keepMultiWindow(activity)) {
+            hostVisibility = HostVisibility.FOREGROUND;
             updateOutput();
             updateSystem(false);
         } else pauseForTransition();
