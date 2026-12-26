@@ -368,6 +368,7 @@ struct Editor {
     viewing: Stored<ui_model::settings::SettingsSection>,
     system: Stored<ui_model::settings::SettingsSection>,
     anchors: Stored<std::collections::BTreeMap<&'static str, ElementRef>>,
+    picker_refresh: Signal<()>,
     accounts: accounts::Panel,
     network: network::Panel,
     cdn: cdn::Panel,
@@ -409,6 +410,7 @@ fn editor(shell: Shell, browser: Option<Browser>) -> Editor {
         viewing: stored(ui_model::settings::SettingsSection::Playback),
         system: stored(ui_model::settings::SettingsSection::General),
         anchors: stored(Default::default()),
+        picker_refresh: signal_with((), SignalEquals::Never),
         accounts: accounts::Panel::new(shell),
         network: network::Panel::new(),
         cdn: cdn::Panel::new(shell),
@@ -626,10 +628,12 @@ pub(super) fn page_for(
                 }),
         )
         .child(dynamic(move || {
-            editor
-                .overlay
-                .get()
-                .map(|overlay| untracked(|| editor.overlay_view(overlay, browser)))
+            editor.overlay.get().map(|overlay| {
+                if matches!(overlay, Overlay::Picker(_)) {
+                    editor.picker_refresh.get();
+                }
+                untracked(|| editor.overlay_view(overlay, browser))
+            })
         }))
 }
 
@@ -914,6 +918,9 @@ impl Editor {
             };
             if selector && self.shell.family == UiFamily::LargeScreen {
                 trailing = trailing.element_ref(&anchor);
+                if self.overlay.get_untracked() == Some(Overlay::Picker(setting)) {
+                    effect(move || self.picker_refresh.set(()));
+                }
             }
             if personal::has_swatch(setting) && !inline {
                 trailing = view()
