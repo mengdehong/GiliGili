@@ -1,4 +1,7 @@
-use app_core::dynamics::{DYNAMIC_REPORT_REASONS, DetailTarget, Reaction};
+use app_core::{
+    accounts::Purpose,
+    dynamics::{DYNAMIC_REPORT_REASONS, DetailTarget, Reaction},
+};
 use gpui_kit::{
     Context, Div, ObjectFit,
     component::{
@@ -146,13 +149,18 @@ impl DynamicsView {
                 ),
             Panel::Vote { details, selected, .. } => match details {
                 Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载投票…", None),
-                Read::Failed(error) => ui::request_notice(
+                Read::Failed(error) => ui::request_notice_with_sign_in(
                     self.palette,
                     "无法加载投票",
                     error,
                     Button::new("dynamic-retry-vote")
                         .label("重试")
                         .on_click(cx.listener(|view, _, _, cx| view.load_vote(cx))),
+                    ui_account::login_button("dynamic-vote-login", Purpose::Main, cx, |view, _, cx| {
+                        view.account_changed(false, cx);
+                        view.load_vote(cx);
+                    })
+                    .secondary(),
                 ),
                 Read::Ready(vote) => {
                     let voted = !vote.selected.is_empty();

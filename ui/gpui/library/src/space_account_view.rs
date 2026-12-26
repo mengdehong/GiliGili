@@ -2,6 +2,7 @@ use std::num::NonZeroU64;
 
 use app_core::{
     RequestError,
+    accounts::Purpose,
     space::account::{OwnSpace, Profile, ProfileFields, Sex, BalanceRecord, LoginDevice, LoginRecord},
 };
 use gpui_kit::{
@@ -511,12 +512,19 @@ impl SpaceAccountView {
             Read::Failed(error) => settings::action_flow()
                 .justify_between()
                 .child(hint(error.to_string(), cx))
-                .child(
+                .child(if error.needs_sign_in() {
+                    ui_account::login_button(title, Purpose::Main, cx, move |this, _, cx| {
+                        retry(this, cx);
+                    })
+                    .secondary()
+                    .into_any_element()
+                } else {
                     Button::new(title)
                         .small()
                         .label("重试")
-                        .on_click(cx.listener(move |this, _, _, cx| retry(this, cx))),
-                ),
+                        .on_click(cx.listener(move |this, _, _, cx| retry(this, cx)))
+                        .into_any_element()
+                }),
         };
         settings::section(title, None, [row_inset().content_center().child(message)], cx)
     }
@@ -612,12 +620,19 @@ impl Render for SpaceAccountView {
         let section = self.section;
         let content = match &self.data {
             Load::Loading => ui::notice(palette, "正在读取账号信息…", None),
-            Load::Failed(error) => ui::request_notice(
+            Load::Failed(error) => ui::request_notice_with_sign_in(
                 palette,
                 "无法读取账号信息",
                 error,
                 ui::button("space-account-retry", "重试", false)
                     .on_click(cx.listener(move |this, _, window, cx| this.load(section, window, cx))),
+                ui_account::login_button(
+                    "space-account-login",
+                    Purpose::Main,
+                    cx,
+                    move |this, window, cx| this.load(section, window, cx),
+                )
+                .secondary(),
             ),
             Load::Ready(SectionData::Profile(profile)) => self.render_profile(profile, cx),
             Load::Ready(SectionData::Privacy(form)) => form

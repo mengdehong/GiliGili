@@ -241,7 +241,7 @@ struct MainView {
     live_input: Entity<InputState>,
     live_input_invalid: bool,
     link_request: Option<Task<()>>,
-    link_status: Option<String>,
+    link_status: Option<navigation::links::LinkStatus>,
     blacklist: mine::Blacklist,
     timer: Entity<shutdown::Timer>,
     settings: Settings,
@@ -1207,7 +1207,8 @@ impl MainView {
     ) {
         let title = season.title.clone();
         let Some(playback) = detail::SeasonPlayback::new(season) else {
-            self.link_status = Some(format!("{title} 暂无可播放分集。"));
+            self.link_status =
+                Some(navigation::links::LinkStatus::error(format!("{title} 暂无可播放分集。")));
             cx.notify();
             return;
         };
@@ -2702,15 +2703,8 @@ impl Render for MainView {
                     .relative()
                     .flex()
                     .flex_col()
-                    .children(self.link_status.as_ref().map(|status| {
-                        div()
-                            .px_4()
-                            .py_2()
-                            .text_sm()
-                            .text_color(rgb(palette.muted))
-                            .child(status.clone())
-                    }))
                     .child(content)
+                    .children(self.link_status_banner(palette, cx))
                     .children(audio.and_then(|audio| self.audio_bar(audio, width, palette, window, cx)))
                     .children(mini_player),
             ))

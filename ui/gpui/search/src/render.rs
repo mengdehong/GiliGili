@@ -17,7 +17,7 @@ use app_core::{
     search::{Category, SearchItem, SearchVideo},
 };
 
-use ui_core::content_links::NativePageLink;
+use ui_core::{content_links::NativePageLink, network::Priority};
 
 use ui_kit::{
     gallery::{CardMenu, VideoCardMenu, VideoCreator, VideoTile},
@@ -366,11 +366,15 @@ impl SearchView {
 
     fn results_body(&self, results: &Results, window: &Window, cx: &Context<Self>) -> Div {
         match &results.state {
-            ResultsState::InvalidFilters(message) => {
-                return self.results_error(results, message, false, cx);
+            ResultsState::InvalidFilters(_) => {
+                if let Some(spec) = results_error_spec(&results.state) {
+                    return self.results_error(results, spec, cx);
+                }
             }
-            ResultsState::Failed { error, .. } if results.ready.items.is_empty() => {
-                return self.results_error(results, &error.to_string(), error.can_retry(), cx);
+            ResultsState::Failed { .. } if results.ready.items.is_empty() => {
+                if let Some(spec) = results_error_spec(&results.state) {
+                    return self.results_error(results, spec, cx);
+                }
             }
             _ => {}
         }
@@ -405,24 +409,44 @@ impl SearchView {
                 .min_h(ui::rem(EMPTY_RESULTS_HEIGHT))
                 .when(delay.is_none(), |footer| footer.child(loading())),
             ResultsState::Loading { delay: None, .. } => footer.child(loading()),
-            ResultsState::Failed { error, .. } => footer
-                .child(self.note(format!("加载失败 · {error}")))
-                .when(error.can_retry(), |footer| {
-                    footer.child(
+            ResultsState::Failed { error, .. } => {
+                let footer = footer.child(self.note(format!("加载失败 · {error}")));
+                match ui::request_notice_spec("加载失败", error).action {
+                    ui::RequestNoticeAction::SignIn => {
+                        footer.child(ui::open_accounts_button("sign-in-search-page", false))
+                    }
+                    ui::RequestNoticeAction::Retry => footer.child(
                         ui::button("retry-search-page", "点击重试", false)
-                            .on_click(cx.listener(|view, _, _, cx| view.retry_page(cx))),
-                    )
-                }),
+                            .on_click(cx.listener(|view, _, _, cx| view.retry_failed_page(cx))),
+                    ),
+                    ui::RequestNoticeAction::None => footer,
+                }
+            }
             ResultsState::End if !empty => footer.child("— 已显示全部结果 —"),
             _ => footer,
+        }
+    }
+
+    fn retry_failed_page(&mut self, cx: &mut Context<Self>) {
+        let Some(Results { key, state: ResultsState::Failed { page, error }, .. }) = &self.results
+        else {
+            return;
+        };
+        if key.account != SearchAccount::current(cx) {
+            return;
+        }
+        if error.can_retry() {
+            self.retry_page(cx);
+        } else if ui::can_retry_request(error) {
+            let page = *page;
+            self.load_page(page, Priority::Interactive, cx);
         }
     }
 
     fn results_error(
         &self,
         results: &Results,
-        message: &str,
-        can_retry: bool,
+        spec: ui::RequestNoticeSpec,
         cx: &Context<Self>,
     ) -> Div {
         let query = url::form_urlencoded::Serializer::new(String::new())
@@ -434,22 +458,20 @@ impl SearchView {
             .flex_wrap()
             .justify_center()
             .gap_2()
-            .when(can_retry, |row| {
+            .when(spec.action == ui::RequestNoticeAction::Retry, |row| {
                 row.child(
                     ui::button("retry-search", "点击重试", true)
-                        .on_click(cx.listener(|view, _, _, cx| view.retry_page(cx))),
+                        .on_click(cx.listener(|view, _, _, cx| view.retry_failed_page(cx))),
                 )
+            })
+            .when(spec.action == ui::RequestNoticeAction::SignIn, |row| {
+                row.child(ui::open_accounts_button("sign-in-search", true))
             })
             .child(
                 ui::button("open-search-web", "在浏览器中搜索", false)
                     .on_click(move |_, _, cx| cx.open_url(url.as_str())),
             );
-        let label = if matches!(results.state, ResultsState::InvalidFilters(_)) {
-            "请检查筛选条件"
-        } else {
-            "加载失败"
-        };
-        ui::notice(self.palette, label, Some(message)).child(actions)
+        ui::status(self.palette, spec.state, &spec.title, spec.message.as_deref()).child(actions)
     }
 
     pub(super) fn video_menu(
@@ -601,6 +623,62 @@ impl SearchView {
     }
 }
 
+fn results_error_spec(state: &ResultsState) -> Option<ui::RequestNoticeSpec> {
+    match state {
+        ResultsState::InvalidFilters(message) => Some(ui::RequestNoticeSpec {
+            state: ui::Notice::Error,
+            title: "请检查筛选条件".into(),
+            message: Some((*message).to_owned()),
+            action: ui::RequestNoticeAction::None,
+        }),
+        ResultsState::Failed { error, .. } => Some(ui::request_notice_spec("加载失败", error)),
+        _ => None,
+    }
+}
+
 fn title(label: &'static str) -> Div {
     div().font_weight(FontWeight::SEMIBOLD).child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::results_error_spec;
+    use crate::ResultsState;
+    use app_core::RequestError;
+    use std::num::NonZeroU32;
+    use ui_kit::ui::{Notice, RequestNoticeAction};
+
+    #[test]
+    fn search_error_spec_handles_sign_in_risk_control_retryable_and_filters() {
+        let sign_in = results_error_spec(&ResultsState::Failed {
+            page: NonZeroU32::MIN,
+            error: RequestError::SignIn("请登录主账号。".into()),
+        })
+        .expect("sign-in spec");
+        assert_eq!(sign_in.state, Notice::SignIn);
+        assert_eq!(sign_in.action, RequestNoticeAction::SignIn);
+
+        let risk = results_error_spec(&ResultsState::Failed {
+            page: NonZeroU32::MIN,
+            error: RequestError::RiskControl,
+        })
+        .expect("risk-control spec");
+        assert_eq!(risk.state, Notice::Error);
+        assert_eq!(risk.action, RequestNoticeAction::Retry);
+
+        let retryable = results_error_spec(&ResultsState::Failed {
+            page: NonZeroU32::MIN,
+            error: RequestError::Retryable("网络超时".into()),
+        })
+        .expect("retryable spec");
+        assert_eq!(retryable.state, Notice::Error);
+        assert_eq!(retryable.action, RequestNoticeAction::Retry);
+
+        let invalid =
+            results_error_spec(&ResultsState::InvalidFilters("时间范围无效")).expect("filter spec");
+        assert_eq!(invalid.state, Notice::Error);
+        assert_eq!(invalid.title, "请检查筛选条件");
+        assert_eq!(invalid.message.as_deref(), Some("时间范围无效"));
+        assert_eq!(invalid.action, RequestNoticeAction::None);
+    }
 }

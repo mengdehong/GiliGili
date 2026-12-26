@@ -281,6 +281,10 @@ impl FeedEntry {
         })
     }
 
+    pub(super) fn dismiss_refresh_error(&mut self) -> bool {
+        self.refresh_error.take().is_some()
+    }
+
     fn load_failed(&mut self, error: RequestError) {
         if self.listing.posts.loaded {
             self.refresh_error = Some(error);
@@ -345,6 +349,18 @@ impl DynamicsView {
     pub(super) fn refresh_feed(&mut self, cx: &mut Context<Self>) {
         self.load_feed_head(true, cx);
         self.open_followed(LoadMode::Refresh, cx);
+    }
+
+    pub(super) fn dismiss_refresh_error(&mut self, cx: &mut Context<Self>) -> bool {
+        let Body::Feed(feed) = &mut self.body else {
+            return false;
+        };
+        if feed.active.dismiss_refresh_error() {
+            cx.notify();
+            true
+        } else {
+            false
+        }
     }
 
     fn load_feed_head(&mut self, reset_scroll: bool, cx: &mut Context<Self>) {
@@ -880,6 +896,33 @@ mod tests {
         assert!(entry.refresh_error.is_none());
         assert_eq!(entry.listing.posts.next.as_deref(), Some("new"));
         assert_eq!(entry.listing.viewport.state.logical_scroll_top(), Default::default());
+    }
+
+    #[test]
+    fn refresh_error_can_be_dismissed_and_maps_recovery_actions() {
+        use ui_kit::ui::{RequestNoticeAction, request_notice_spec};
+
+        let mut entry = FeedEntry::new(Source::All);
+        let now = Instant::now();
+        entry.replace(page(10, "old"), now, false);
+        let offset = ListOffset { item_ix: 1, offset_in_item: px(120.) };
+        entry.listing.viewport.state.scroll_to(offset);
+
+        for (error, expected_action) in [
+            (RequestError::SignIn("请重新登录。".into()), RequestNoticeAction::SignIn),
+            (RequestError::RiskControl, RequestNoticeAction::Retry),
+            (RequestError::Retryable("网络异常".into()), RequestNoticeAction::Retry),
+            (RequestError::PermissionDenied, RequestNoticeAction::None),
+        ] {
+            entry.load_failed(error);
+            let stored = entry.refresh_error.as_ref().expect("refresh error stored");
+            assert_eq!(request_notice_spec("刷新失败", stored).action, expected_action);
+            assert!(entry.dismiss_refresh_error());
+            assert!(entry.refresh_error.is_none());
+            assert!(!entry.dismiss_refresh_error());
+            assert_eq!(entry.listing.posts.next.as_deref(), Some("old"));
+            assert_eq!(entry.listing.viewport.state.logical_scroll_top(), offset);
+        }
     }
 
     #[test]

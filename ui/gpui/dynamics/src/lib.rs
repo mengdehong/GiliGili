@@ -995,7 +995,17 @@ impl DynamicsView {
                 return true;
             }
         }
-        false
+        self.dismiss_refresh_error(cx)
+    }
+
+    fn sign_in_and_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match LoginTarget::selected(&ui_core::services::application(cx), Purpose::Main) {
+            Ok(target) => login_and_resume(target, window, cx, |view, _, cx| {
+                view.account_changed(false, cx);
+                view.refresh(cx);
+            }),
+            Err(_) => cx.emit(DynamicsEvent::SignIn),
+        }
     }
 
     fn cookie(&self) -> Option<HeaderValue> {

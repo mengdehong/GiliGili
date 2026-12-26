@@ -1,6 +1,7 @@
 use std::num::NonZeroU64;
 
 use app_core::{
+    accounts::Purpose,
     comments::Source as CommentSource,
     links::LinkTarget,
     messages::{ShareCard, ShareSource},
@@ -62,13 +63,20 @@ impl Render for SpaceView {
             ProfileState::Idle | ProfileState::Loading { .. } => {
                 ui::notice(self.palette, "正在加载用户空间…", None)
             }
-            ProfileState::Failed { error, .. } => ui::request_notice(
+            ProfileState::Failed { error, .. } => ui::request_notice_with_sign_in(
                 self.palette,
                 "用户空间加载失败",
                 error,
                 Button::new("retry-space")
                     .label("重试")
                     .on_click(cx.listener(|view, _, window, cx| view.activate(window, cx))),
+                ui_account::login_button(
+                    "login-space-profile",
+                    Purpose::Main,
+                    cx,
+                    |view, window, cx| view.activate(window, cx),
+                )
+                .secondary(),
             ),
             ProfileState::Ready { profile, .. } => self.profile_page(profile, window, cx),
         };
@@ -1037,13 +1045,26 @@ impl SpaceView {
         let entry = profile.tabs.iter().find(|entry| entry.kind == tab);
         let results = match &content.data {
             Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载…", None),
-            Read::Failed(error) => ui::request_notice(
+            Read::Failed(error) => ui::request_notice_with_sign_in(
                 self.palette,
                 "加载失败",
                 error,
                 Button::new("retry-space-content")
                     .label("重试")
                     .on_click(cx.listener(|view, _, _, cx| view.load_content(cx))),
+                ui_account::login_button(
+                    "login-space-content",
+                    Purpose::Main,
+                    cx,
+                    |view, window, cx| {
+                        let mine = view.mode == Mode::Mine;
+                        view.activate(window, cx);
+                        if mine {
+                            view.load_content(cx);
+                        }
+                    },
+                )
+                .secondary(),
             ),
             Read::Ready(page) if page.items.is_empty() => {
                 let message = if content.keyword.is_empty() {
@@ -1323,13 +1344,25 @@ impl SpaceView {
     fn medal_panel(&self, medals: &Read<Vec<Medal>>, cx: &Context<Self>) -> Div {
         match medals {
             Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载粉丝勋章…", None),
-            Read::Failed(error) => ui::request_notice(
+            Read::Failed(error) => ui::request_notice_with_sign_in(
                 self.palette,
                 "粉丝勋章加载失败",
                 error,
                 Button::new("retry-space-medals")
                     .label("重试")
                     .on_click(cx.listener(|view, _, _, cx| view.load_medals(cx))),
+                ui_account::login_button(
+                    "login-space-medals",
+                    Purpose::Main,
+                    cx,
+                    |view, window, cx| {
+                        view.activate(window, cx);
+                        if matches!(view.panel, Panel::Medals(_)) {
+                            view.load_medals(cx);
+                        }
+                    },
+                )
+                .secondary(),
             ),
             Read::Ready(medals) if medals.is_empty() => ui::status_panel(
                 self.palette,
