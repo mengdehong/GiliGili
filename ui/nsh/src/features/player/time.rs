@@ -2,7 +2,7 @@
 //! playback continues, and an unconfirmed scrub must not enter the URL.
 use super::*;
 use crate::picker::{Prompt, filter_dialog};
-use nsh_core::element::{ClipboardWrite, ImageSrc, set_clipboard_text};
+use nsh_core::element::ImageSrc;
 use ui_model::{
     format::{format_time, seek_position},
     qr,
@@ -215,13 +215,9 @@ impl Player {
         if !self.shell.clipboard {
             return;
         }
-        let answer = set_clipboard_text(value);
+        let answer = kit::status::copy_text(value, success);
         spawn(async move {
-            let message = match answer.await {
-                ClipboardWrite::Written => success,
-                ClipboardWrite::Requested => "已请求复制",
-                ClipboardWrite::Failed => "复制失败",
-            };
+            let message = answer.await;
             if panel {
                 self.time.hint.set(message);
             } else {

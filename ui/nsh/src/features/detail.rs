@@ -529,6 +529,14 @@ impl Details {
             links,
         )
         .with_video(&data.get().video);
+        let focus = signal(Focus::Player);
+        let discussion = if data.get().is_upload() {
+            discussion.with_sharing(&data.get().video, player.part, move |i| {
+                focus.set(Focus::Row(i))
+            })
+        } else {
+            discussion
+        };
         let read_comments = signal(false);
         let about_expanded = signal(false);
         let tablet_upload = shell.policy_untracked().is_tablet() && data.get().is_upload();
@@ -726,7 +734,7 @@ impl Details {
             before_notes: stored(initial_tab),
             about_expanded,
             timeline_open: signal(resume.as_ref().is_some_and(|b| b.timeline_open)),
-            focus: signal(Focus::Player),
+            focus,
             drawer_focus: std::array::from_fn(|_| signal(0)),
             drawer_panel: element_ref(),
             drawer_tool: signal(None),
@@ -1420,6 +1428,13 @@ impl Details {
         if let Some(panel) = self.workspace.actions()
             && (self.workspace.phone().is_some() || self.tablet_upload())
             && self.phone_key(panel, step_key(key, false))
+        {
+            return;
+        }
+        if key == "menu"
+            && self.tab.get_untracked() == Tab::Comments
+            && let Focus::Row(i) = self.focus.get_untracked()
+            && self.discussion.more_at(i, move || self.choose(i))
         {
             return;
         }
