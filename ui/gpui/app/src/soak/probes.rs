@@ -278,13 +278,24 @@ async fn run_detail_ui(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext) 
     drawn(cx).await?;
     cx.background_executor().timer(DETAIL_UI_SETTLE).await;
 
+    let detail_notifies = Rc::new(Cell::new(0u64));
+    let _detail_observer = main.update_in(cx, |main, _, cx| {
+        let Route::Detail { view, .. } = main.history.current() else {
+            return Err(io::Error::other("当前页面不是详情页"));
+        };
+        let count = detail_notifies.clone();
+        Ok(cx.observe(view, move |_, _, _| {
+            count.set(count.get().saturating_add(1));
+        }))
+    })??;
+
     let mut max_delay = Duration::ZERO;
 
     with_detail(&main, cx, |detail, window, cx| {
         detail.probe_show_controls(window, cx);
     })?;
     drawn(cx).await?;
-    let hover_before = with_detail(&main, cx, |detail, _, _| detail.detail_render_count())?;
+    let hover_before = detail_notifies.get();
     for step in 0..30usize {
         let fraction = 0.05 + (step as f32) * (0.90 / 29.0);
         let started = Instant::now();
@@ -302,14 +313,13 @@ async fn run_detail_ui(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext) 
     })?;
     max_delay = max_delay.max(started.elapsed());
     measure_yield(cx, &mut max_delay).await?;
-    let hover_redraws = with_detail(&main, cx, |detail, _, _| detail.detail_render_count())?
-        .saturating_sub(hover_before);
+    let hover_redraws = detail_notifies.get().saturating_sub(hover_before);
 
     with_detail(&main, cx, |detail, window, cx| {
         detail.probe_show_controls(window, cx);
     })?;
     drawn(cx).await?;
-    let subtitle_before = with_detail(&main, cx, |detail, _, _| detail.detail_render_count())?;
+    let subtitle_before = detail_notifies.get();
     for step in 0..15usize {
         let cue = (step < 14).then(|| format!("字幕隔离探针 {step}"));
         let started = Instant::now();
@@ -321,14 +331,13 @@ async fn run_detail_ui(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext) 
             measure_yield(cx, &mut max_delay).await?;
         }
     }
-    let subtitle_redraws = with_detail(&main, cx, |detail, _, _| detail.detail_render_count())?
-        .saturating_sub(subtitle_before);
+    let subtitle_redraws = detail_notifies.get().saturating_sub(subtitle_before);
 
     with_detail(&main, cx, |detail, window, cx| {
         detail.probe_show_controls(window, cx);
     })?;
     drawn(cx).await?;
-    let scrub_before = with_detail(&main, cx, |detail, _, _| detail.detail_render_count())?;
+    let scrub_before = detail_notifies.get();
     let mut last_fraction = 0.05_f32;
     for step in 0..15usize {
         let fraction = 0.05 + (step as f32) * (0.90 / 14.0);
@@ -342,8 +351,7 @@ async fn run_detail_ui(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext) 
             measure_yield(cx, &mut max_delay).await?;
         }
     }
-    let scrub_redraws = with_detail(&main, cx, |detail, _, _| detail.detail_render_count())?
-        .saturating_sub(scrub_before);
+    let scrub_redraws = detail_notifies.get().saturating_sub(scrub_before);
 
     let started = Instant::now();
     with_detail(&main, cx, |detail, window, cx| {

@@ -836,8 +836,6 @@ pub struct DetailView {
     probe: Option<playback_test::Sample>,
     #[cfg(feature = "memory-soak")]
     pub on_detail_paint: Option<Box<dyn FnOnce()>>,
-    #[cfg(feature = "memory-soak")]
-    render_count: u64,
     seek_revision: u64,
     metadata_request: Option<Task<()>>,
     prefetched_catalog: Option<PrefetchedCatalog>,
@@ -1167,8 +1165,6 @@ impl DetailView {
             probe: None,
             #[cfg(feature = "memory-soak")]
             on_detail_paint: None,
-            #[cfg(feature = "memory-soak")]
-            render_count: 0,
             seek_revision: 0,
             metadata_request: None,
             prefetched_catalog: None,
@@ -2033,11 +2029,6 @@ impl DetailView {
     #[cfg(any(feature = "memory-soak", feature = "playback-test"))]
     pub fn sample_status(&self) -> Option<&media_core::playback::Status> {
         self.playback.active().map(|active| active.status.as_ref())
-    }
-
-    #[cfg(feature = "memory-soak")]
-    pub fn detail_render_count(&self) -> u64 {
-        self.render_count
     }
 
     #[cfg(feature = "memory-soak")]

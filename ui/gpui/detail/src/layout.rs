@@ -86,10 +86,6 @@ impl WidthHost for DetailView {
 
 impl Render for DetailView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(feature = "memory-soak")]
-        {
-            self.render_count = self.render_count.saturating_add(1);
-        }
         self.prepare_inline_danmaku(window, cx);
         let mode = self.expanded_player_mode(window);
         if self.control_menu.active() == Some(super::chrome::ControlPanel::Episodes)
