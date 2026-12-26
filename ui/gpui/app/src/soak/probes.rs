@@ -168,7 +168,7 @@ async fn wait_for_playing_sample(
                 main.history.current(),
                 Route::Detail { view, .. }
                     if view.read(cx).playing_sample(id, cx)
-                        && view.read(cx).presented_frame_count(cx) > 0
+                        && view.read(cx).received_frame_count(cx) > 0
             )
         })?;
         if ready {
@@ -223,6 +223,15 @@ async fn run_switch(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext) -> 
     emit_probe_metrics(&[("Max UI delay ms", max_delay.as_secs_f64() * 1000.0)])
 }
 
+fn hidden_position(status: Option<&media_core::playback::Status>) -> io::Result<Duration> {
+    status
+        .filter(|s| {
+            s.phase == media_core::playback::Phase::Playing && s.video_track_enabled == Some(false)
+        })
+        .and_then(|s| s.confirmed_position)
+        .ok_or_else(|| io::Error::other("隐藏期间视频轨未关闭或播放进度不可用"))
+}
+
 async fn run_hidden(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext) -> Result<()> {
     wait_for_home(cx).await?;
     let av1 = NonZeroU64::MIN;
@@ -234,11 +243,30 @@ async fn run_hidden(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext) -> 
     })?;
     cx.background_executor().timer(HIDDEN_GRACE_WAIT).await;
 
-    let frames_before = with_detail(&main, cx, |detail, _, cx| detail.presented_frame_count(cx))?;
+    let (frames_before, start) = with_detail(&main, cx, |detail, _, cx| {
+        (detail.received_frame_count(cx), hidden_position(detail.sample_status()))
+    })?;
+    let start = start?;
     emit_probe_sample_start();
-    cx.background_executor().timer(HIDDEN_STEADY_HOLD).await;
-    let frames_after = with_detail(&main, cx, |detail, _, cx| detail.presented_frame_count(cx))?;
+    let deadline = Instant::now() + HIDDEN_STEADY_HOLD;
+    let (frames_after, end) = loop {
+        cx.background_executor().timer(Duration::from_secs(1)).await;
+        let (frames, position) = with_detail(&main, cx, |detail, _, cx| {
+            (detail.received_frame_count(cx), hidden_position(detail.sample_status()))
+        })?;
+        let position = position?;
+        if Instant::now() >= deadline {
+            break (frames, position);
+        }
+    };
     let hidden_frames = frames_after.saturating_sub(frames_before);
+    if hidden_frames != 0 {
+        return Err(io::Error::other(format!("隐藏期间仍收到 {hidden_frames} 帧视频")).into());
+    }
+    let progress = end.saturating_sub(start);
+    if progress < HIDDEN_STEADY_HOLD / 2 {
+        return Err(io::Error::other("隐藏期间播放进度不足").into());
+    }
 
     let restore_start = Instant::now();
     with_detail(&main, cx, |detail, window, cx| {
@@ -246,8 +274,14 @@ async fn run_hidden(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext) -> 
     })?;
     let deadline = Instant::now() + HIDDEN_RESTORE_TIMEOUT;
     let restore_ms = loop {
-        let current = with_detail(&main, cx, |detail, _, cx| detail.presented_frame_count(cx))?;
-        if current > frames_after {
+        let restored = with_detail(&main, cx, |detail, _, cx| {
+            detail.received_frame_count(cx) > frames_after
+                && detail
+                    .sample_status()
+                    .is_some_and(|s| s.video_track_enabled == Some(true))
+        })?;
+        if restored {
+            drawn(cx).await?;
             break restore_start.elapsed().as_secs_f64() * 1000.0;
         }
         if Instant::now() >= deadline {
@@ -258,6 +292,7 @@ async fn run_hidden(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext) -> 
 
     emit_probe_metrics(&[
         ("Hidden video frames", hidden_frames as f64),
+        ("Hidden playback seconds", progress.as_secs_f64()),
         ("Restore to frame ms", restore_ms),
     ])
 }
@@ -546,6 +581,24 @@ pub fn run_idle_anim_probe() {
 mod tests {
     use super::*;
     use gpui_kit::{TestAppContext, TestDispatcher};
+
+    #[test]
+    fn hidden_sample_requires_disabled_track_and_confirmed_playback() {
+        use media_core::playback::{Phase, Status};
+
+        let mut status = Status {
+            phase: Phase::Playing,
+            confirmed_position: Some(Duration::from_secs(3)),
+            ..Status::default()
+        };
+        assert!(hidden_position(Some(&status)).is_err());
+        status.video_track_enabled = Some(true);
+        assert!(hidden_position(Some(&status)).is_err());
+        status.video_track_enabled = Some(false);
+        assert_eq!(hidden_position(Some(&status)).unwrap(), Duration::from_secs(3));
+        status.phase = Phase::Paused;
+        assert!(hidden_position(Some(&status)).is_err());
+    }
 
     #[test]
     fn scenario_parser_accepts_known_probes_and_rejects_unknown() {

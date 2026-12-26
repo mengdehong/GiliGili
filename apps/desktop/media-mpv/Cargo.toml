@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [features]
+memory-soak = ["media-core/memory-soak"]
 playback-test = ["media-mpv/playback-test"]
 
 [dependencies]

@@ -111,7 +111,7 @@ pub struct VideoFrame {
     #[cfg(feature = "memory-soak")]
     forced_visible: Rc<Cell<Option<bool>>>,
     #[cfg(feature = "memory-soak")]
-    presented_frames: u64,
+    received_frames: u64,
 }
 
 struct Display {
@@ -292,8 +292,8 @@ impl VideoFrame {
     }
 
     #[cfg(feature = "memory-soak")]
-    pub fn presented_frame_count(&self) -> u64 {
-        self.presented_frames
+    pub fn received_frame_count(&self) -> u64 {
+        self.received_frames
     }
 
     pub fn visible(&self) -> bool {
@@ -332,7 +332,7 @@ impl VideoFrame {
         self.swap_image(new, window, cx);
         #[cfg(feature = "memory-soak")]
         {
-            self.presented_frames = self.presented_frames.saturating_add(1);
+            self.received_frames = self.received_frames.saturating_add(1);
         }
         if !presented {
             cx.notify();
@@ -899,14 +899,14 @@ mod tests {
 
     #[cfg(feature = "memory-soak")]
     #[test]
-    fn forced_visibility_overrides_prepaint_and_counts_presented_frames() {
+    fn forced_visibility_overrides_prepaint_and_counts_received_frames() {
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         let player = Playback::default();
         let (frame, cx) = app.add_window_view(|_, _| VideoFrame::default());
         cx.update(|window, cx| {
             VideoFrame::bind_display(&frame, &player, window, cx);
             assert!(player.gate.video_visible());
-            assert_eq!(frame.read(cx).presented_frame_count(), 0);
+            assert_eq!(frame.read(cx).received_frame_count(), 0);
             frame.update(cx, |video, cx| {
                 video.replace(
                     Some(Frame::Pixels(BgraImage::from_bgra(image::RgbaImage::new(2, 2)))),
@@ -916,7 +916,7 @@ mod tests {
                 video.force_video_visible(Some(false), window, cx);
             });
             assert!(!player.gate.video_visible());
-            assert_eq!(frame.read(cx).presented_frame_count(), 1);
+            assert_eq!(frame.read(cx).received_frame_count(), 1);
             window.draw(cx).clear(cx);
             assert!(!player.gate.video_visible());
             frame.update(cx, |video, cx| video.force_video_visible(None, window, cx));
@@ -928,7 +928,7 @@ mod tests {
                     cx,
                 );
             });
-            assert_eq!(frame.read(cx).presented_frame_count(), 2);
+            assert_eq!(frame.read(cx).received_frame_count(), 2);
         });
     }
 }

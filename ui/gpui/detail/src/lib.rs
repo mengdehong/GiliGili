@@ -864,7 +864,7 @@ pub struct DetailView {
     _shutdown_events: Subscription,
     _watched_events: [Subscription; 7],
     _sponsor: Subscription,
-    _input_events: [Subscription; 7],
+    _input_events: [Subscription; 8],
 }
 
 pub struct CommentWidthChanged(pub FeedWidth);
@@ -978,9 +978,8 @@ impl DetailView {
         let slider = cx.new(|_| SliderState::new().max(1.).step(0.));
         let progress_focus = cx.focus_handle().tab_stop(true);
         let owner = cx.weak_entity();
-        let controls =
-            cx.new(|cx| chrome::ControlStrip::new(owner.clone(), &slider, &progress_focus, cx));
-        let subtitle_overlay = cx.new(|_| subtitles::SubtitleOverlay::new(owner));
+        let controls = cx.new(|cx| chrome::ControlStrip::new(owner, &slider, &progress_focus, cx));
+        let subtitle_overlay = cx.new(|_| subtitles::SubtitleOverlay::default());
         let timeline_preview = cx.new(timeline::TimelinePreview::new);
         let controls_focus = cx.focus_handle();
         let slider_events = cx.subscribe_in(&slider, window, |view, _, event, window, cx| {
@@ -1007,6 +1006,10 @@ impl DetailView {
         window.focus(&focus, cx);
         let control_picker_focus = cx.focus_handle();
         let input_events = [
+            cx.subscribe_in(&subtitle_overlay, window, |view, _, _, window, cx| {
+                window.focus(&view.focus, cx);
+                view.refresh_controls(window, cx);
+            }),
             cx.on_release(|view, cx| view.overlay.cursor.restore(cx)),
             cx.on_focus_in(&controls_focus, window, |view, window, cx| {
                 view.refresh_controls(window, cx);
@@ -2045,8 +2048,8 @@ impl DetailView {
     }
 
     #[cfg(feature = "memory-soak")]
-    pub fn presented_frame_count(&self, cx: &App) -> u64 {
-        self.frame.read(cx).presented_frame_count()
+    pub fn received_frame_count(&self, cx: &App) -> u64 {
+        self.frame.read(cx).received_frame_count()
     }
 
     #[cfg(feature = "memory-soak")]

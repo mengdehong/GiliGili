@@ -489,6 +489,17 @@ impl VideoOutput for DesktopVideo<'_, '_> {
     }
 
     fn capabilities(&self, current: &mut Status) {
+        #[cfg(feature = "memory-soak")]
+        {
+            current.video_track_enabled =
+                self.mpv
+                    .get_property::<String>("vid")
+                    .ok()
+                    .and_then(|vid| match vid.as_str() {
+                        "no" => Some(false),
+                        _ => vid.parse::<std::num::NonZeroU64>().ok().map(|_| true),
+                    });
+        }
         if let Some(renderer) = self.renderer.as_ref() {
             current.super_resolution = renderer.enhancement();
             current.supports_super_resolution = renderer.super_resolution.available;

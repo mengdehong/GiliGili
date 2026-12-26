@@ -1,5 +1,5 @@
 use gpui_kit::{
-    App, Context, CursorStyle, MouseButton, MouseMoveEvent, Pixels, SharedString, WeakEntity, Window,
+    App, Context, CursorStyle, EventEmitter, MouseButton, MouseMoveEvent, Pixels, SharedString, Window,
     div, prelude::*, px,
 };
 use media_core::playback::SubtitleOptions;
@@ -20,17 +20,17 @@ struct OverlayState {
     draggable: bool,
 }
 
+pub(crate) struct DragStarted;
+
+impl EventEmitter<DragStarted> for SubtitleOverlay {}
+
+#[derive(Default)]
 pub(crate) struct SubtitleOverlay {
-    owner: WeakEntity<DetailView>,
     state: OverlayState,
     drag: Option<Drag>,
 }
 
 impl SubtitleOverlay {
-    pub(crate) fn new(owner: WeakEntity<DetailView>) -> Self {
-        Self { owner, state: OverlayState::default(), drag: None }
-    }
-
     pub(crate) fn dragging(&self) -> bool {
         self.drag.is_some()
     }
@@ -117,17 +117,17 @@ impl Render for SubtitleOverlay {
         let margin = self.margin();
         let caption =
             caption(text, style, self.state.fullscreen, 1.).when(self.state.draggable, |caption| {
-                caption.cursor(CursorStyle::ResizeUpDown).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|overlay, event: &gpui_kit::MouseDownEvent, window, cx| {
-                        overlay.begin_drag(event.position.y);
-                        let _ = overlay.owner.update(cx, |view, cx| {
-                            window.focus(&view.focus, cx);
-                            view.refresh_controls(window, cx);
-                        });
-                        cx.stop_propagation();
-                    }),
-                )
+                caption
+                    .debug_selector(|| "drag-caption".into())
+                    .cursor(CursorStyle::ResizeUpDown)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|overlay, event: &gpui_kit::MouseDownEvent, _, cx| {
+                            overlay.begin_drag(event.position.y);
+                            cx.emit(DragStarted);
+                            cx.stop_propagation();
+                        }),
+                    )
             });
         div()
             .flex()
@@ -220,10 +220,33 @@ mod tests {
     }
 
     #[test]
+    fn mouse_down_allows_controls_to_read_the_drag_state() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        let (overlay, cx) = app.add_window_view(|_, cx| {
+            let mut overlay = SubtitleOverlay::default();
+            overlay.sync_from(Some("字幕"), SubtitleOptions::default(), false, true, false, cx);
+            overlay
+        });
+        let started = std::rc::Rc::new(std::cell::Cell::new(false));
+        let observed = started.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&overlay, move |overlay, _: &DragStarted, cx| {
+                observed.set(overlay.read(cx).dragging());
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        let center = cx.debug_bounds("drag-caption").unwrap().center();
+        cx.simulate_mouse_move(center, None, Default::default());
+        cx.simulate_mouse_down(center, MouseButton::Left, Default::default());
+        assert!(started.get());
+    }
+
+    #[test]
     fn subtitle_cue_and_drag_updates_do_not_redraw_cached_panels() {
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         let (host, cx) = app.add_window_view(|_, cx| {
-            let overlay = cx.new(|_| SubtitleOverlay::new(WeakEntity::new_invalid()));
+            let overlay = cx.new(|_| SubtitleOverlay::default());
             cx.observe(&overlay, |host: &mut Host, _, _| host.overlay_updates += 1)
                 .detach();
             Host {
