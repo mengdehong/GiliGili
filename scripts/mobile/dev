@@ -207,7 +207,7 @@ sdk_install() {
     android --sdk="$ANDROID_HOME" sdk install "$1"
 }
 
-host_setup() {
+host_source() {
     [[ $(uname -sm) == 'Linux x86_64' ]] || fail 'The bootstrap targets Linux x86_64'
     if [[ ! -d "$NSH_DIR/.git" ]]; then
         git init -q "$NSH_DIR"
@@ -221,6 +221,10 @@ host_setup() {
         git -C "$NSH_DIR" checkout -q --detach "$NSH"
     fi
     stage_runtime
+}
+
+host_setup() {
+    host_source
     if [[ ! -x "$RUST_BIN/cargo" ]]; then
         rustup toolchain install "$RUST" --profile minimal --component clippy,rustfmt
     fi
@@ -251,16 +255,17 @@ setup() {
     mobile_cargo fetch --locked --target x86_64-unknown-linux-gnu --target x86_64-linux-android --target aarch64-linux-android
 }
 
+host_fmt() {
+    stage_runtime
+    scripts/ci mobile fmt
+}
+
 host_test() {
-    cargo fmt --manifest-path apps/mobile/mpv/Cargo.toml --check
+    stage_runtime
     cargo test --manifest-path apps/mobile/mpv/Cargo.toml --locked --lib
-    cargo clippy --manifest-path apps/mobile/mpv/Cargo.toml --locked --all-targets --no-deps -- -D warnings
-    cargo fmt --manifest-path ui/nsh/widgets/Cargo.toml --check
-    mobile_cargo fmt --check -p mobile-client -p ui-nsh -p giligili-android -p giligili-tvos -p native-overlay
     mobile_cargo test --locked -p ui-nsh-widgets --lib
-    mobile_cargo clippy --locked -p ui-nsh-widgets --all-targets --no-deps -- -D warnings
     mobile_cargo test --workspace --locked --no-fail-fast
-    mobile_cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
+    scripts/ci mobile clippy
     python3 -m unittest discover -s scripts/mobile/tests
 }
 
@@ -416,7 +421,9 @@ reserve_cargo() {
 case "${1:-help}" in
     setup) setup;;
     host-setup) host_setup; mobile_cargo fetch --locked --target x86_64-unknown-linux-gnu;;
-    host-test) reserve_slot mobile; host_test;;
+    host-source) host_source;;
+    host-ci) reserve_slot mobile; host_test;;
+    host-test) host_fmt; reserve_slot mobile; host_test;;
     perfetto)
         [[ $(uname -sm) == 'Linux x86_64' ]] || fail 'The trace processor targets Linux x86_64'
         download 'https://commondatastorage.googleapis.com/perfetto-luci-artifacts/v60.0/linux-amd64/trace_processor_shell' \
@@ -437,6 +444,7 @@ case "${1:-help}" in
         adb -s "$2" shell am start -W -n "$ACTIVITY"
         ;;
     test)
+        host_fmt
         reserve_slot mobile
         host_test
         cargo clippy --manifest-path apps/mobile/mpv/Cargo.toml --target aarch64-linux-android --locked --no-deps -- -D warnings

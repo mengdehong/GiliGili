@@ -25,13 +25,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  scope:
+  format:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
-      desktop: ${{ steps.select.outputs.desktop }}
+      mobile: ${{ steps.select.outputs.mobile }}
+      linux: ${{ steps.select.outputs.linux }}
+      macos: ${{ steps.select.outputs.macos }}
+      windows: ${{ steps.select.outputs.windows }}
+      apple: ${{ steps.select.outputs.apple }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: github.event_name == 'push' || github.event_name == 'pull_request'
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -40,37 +44,7 @@ jobs:
           SCOPE: ${{ inputs.scope }}
           BEFORE: ${{ github.event.before }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          desktop=true
-          if [[ "$SCOPE" == mobile ]]; then
-            desktop=false
-          elif [[ "$SCOPE" == desktop ]]; then
-            desktop=true
-          elif [[ "$GITHUB_EVENT_NAME" == push && "$BEFORE" != 0000000000000000000000000000000000000000 ]] &&
-               git diff --quiet "$BEFORE" "$GITHUB_SHA" -- . \
-                 ':(exclude)apps/android' ':(exclude)apps/mobile' ':(exclude)apps/tvos' \
-                 ':(exclude)ui/nsh' \
-                 ':(exclude)scripts/mobile' ':(exclude)patches/nsh' ':(exclude)assets/brand/mobile'; then
-            desktop=false
-          elif [[ "$GITHUB_EVENT_NAME" == pull_request && -n "$BASE_SHA" ]] &&
-               git diff --quiet "$BASE_SHA" "$GITHUB_SHA" -- . \
-                 ':(exclude)apps/android' ':(exclude)apps/mobile' ':(exclude)apps/tvos' \
-                 ':(exclude)ui/nsh' \
-                 ':(exclude)scripts/mobile' ':(exclude)patches/nsh' ':(exclude)assets/brand/mobile'; then
-            desktop=false
-          fi
-          echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
-
-  check:
-    needs: scope
-    if: &desktop needs.scope.outputs.desktop == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
+        run: scripts/ci scope >> "$GITHUB_OUTPUT"
 
       - &install-rust
         name: Install Rust toolchain
@@ -79,9 +53,27 @@ jobs:
           rustup toolchain install --profile minimal --no-self-update
           echo "CARGO_BUILD_JOBS=${NUMBER_OF_PROCESSORS:-$(getconf _NPROCESSORS_ONLN)}" >> "$GITHUB_ENV"
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+      - name: Check desktop formatting
+        if: steps.select.outputs.desktop == 'true'
+        run: scripts/ci desktop fmt
 
+      - name: Check mobile formatting
+        if: steps.select.outputs.mobile == 'true'
+        run: |
+          scripts/mobile/dev host-source
+          scripts/ci mobile fmt
+
+  check:
+    needs: format
+    if: needs.format.outputs.linux == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - *install-rust
       - &cache-rust
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
@@ -99,11 +91,11 @@ jobs:
             libxrandr-dev libxss-dev
 
       - name: Clippy
-        run: cargo clippy --profile ci --locked --workspace --all-targets -- -D warnings
+        run: scripts/ci desktop clippy
 
   mobile:
-    needs: scope
-    if: &mobile inputs.scope != 'desktop'
+    needs: format
+    if: needs.format.outputs.mobile == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -120,12 +112,12 @@ jobs:
       - name: Prepare mobile Rust toolchain and NSH
         run: scripts/mobile/dev host-setup
 
-      - name: Check mobile formatting, tests and Clippy
-        run: scripts/mobile/dev host-test
+      - name: Check mobile tests and Clippy
+        run: scripts/mobile/dev host-ci
 
   apple-media:
-    needs: scope
-    if: *mobile
+    needs: format
+    if: needs.format.outputs.apple == 'true' && needs.format.outputs.macos != 'true'
     runs-on: macos-26
     timeout-minutes: 10
     steps:
@@ -134,8 +126,8 @@ jobs:
         run: scripts/mobile/tvos media-test
 
   libmpv:
-    needs: scope
-    if: *desktop
+    needs: format
+    if: needs.format.outputs.linux == 'true'
     uses: ./.github/workflows/linux-libmpv.yml
     with:
       runner: ubuntu-24.04
@@ -187,8 +179,8 @@ jobs:
           retention-days: 7
 
   windows-arm64:
-    needs: scope
-    if: *desktop
+    needs: format
+    if: needs.format.outputs.windows == 'true'
     runs-on: windows-11-arm
     timeout-minutes: 60
     steps:
@@ -203,12 +195,15 @@ jobs:
         run: cargo build --profile ci --locked -p giligili -p xtask
 
   macos-arm64:
-    needs: scope
-    if: *desktop
+    needs: format
+    if: needs.format.outputs.macos == 'true'
     runs-on: macos-26
     timeout-minutes: 90
     steps:
       - *checkout
+      - name: Test tvOS media handling
+        if: needs.format.outputs.apple == 'true'
+        run: scripts/mobile/tvos media-test
       - *install-rust
       - *cache-rust
 
