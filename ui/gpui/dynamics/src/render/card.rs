@@ -205,7 +205,7 @@ impl DynamicsView {
         } else {
             self.content_layout(detail)
         };
-        let show_topic = layout != Layout::Quote || original.post.body.is_empty();
+        let show_topic = detail;
         div()
             .id("dynamic-original")
             .when(layout == Layout::Quote, |card| card.flex_auto())
@@ -391,7 +391,11 @@ impl DynamicsView {
                                 ))
                             })
                             .when(post.private, |row| row.child(self.muted("仅自己可见")))
-                            .children(post.topic.clone().map(|topic| self.topic_chip(id, topic, cx))),
+                            .when(detail, |row| {
+                                row.children(
+                                    post.topic.clone().map(|topic| self.topic_chip(id, topic, cx)),
+                                )
+                            }),
                     )
                     .when(!meta.is_empty(), |col| {
                         col.child(ui::caption(self.palette).text_xs().truncate().child(meta))
@@ -558,23 +562,25 @@ impl DynamicsView {
                 }
                 video => (video, None),
             };
-            let (duration, details) = match &media.kind {
+            let (duration, video_stats, details) = match &media.kind {
                 MediaKind::Video { duration, views, danmaku } => {
+                    let views = views.as_deref().map(media_count);
+                    let danmaku = danmaku.as_deref().map(media_count);
                     let details = [
-                        views.as_deref().map(|count| format!("播放 {}", media_count(count))),
-                        danmaku.as_deref().map(|count| format!("弹幕 {}", media_count(count))),
+                        views.as_ref().map(|count| format!("播放 {count}")),
+                        danmaku.as_ref().map(|count| format!("弹幕 {count}")),
                     ]
                     .into_iter()
                     .flatten()
                     .collect::<Vec<_>>()
                     .join(" · ");
-                    (*duration, (!details.is_empty()).then_some(details))
+                    (*duration, Some((views, danmaku)), (!details.is_empty()).then_some(details))
                 }
                 MediaKind::GameShare | MediaKind::Attachment(AttachmentKind::Game) => {
-                    (None, Some("游戏".into()))
+                    (None, None, Some("游戏".into()))
                 }
-                MediaKind::Attachment(AttachmentKind::Product) => (None, Some("商品".into())),
-                MediaKind::Attachment(_) | MediaKind::Other => (None, None),
+                MediaKind::Attachment(AttachmentKind::Product) => (None, None, Some("商品".into())),
+                MediaKind::Attachment(_) | MediaKind::Other => (None, None, None),
             };
             let linked = target.is_some();
             let feed_video = (feed || detail) && matches!(media.kind, MediaKind::Video { .. });
@@ -629,49 +635,94 @@ impl DynamicsView {
                 ui::page::attachment_cover(url, duration.map(ui::page::AttachmentBadge::Duration))
             });
             let has_cover = cover.is_some();
-            let info = div()
-                .flex()
-                .when_else(
-                    vertical_video,
-                    |row| row.px_1().pr(ui::rem(if stacked_video { 28. } else { 26. })),
-                    |row| row.flex_1().flex_basis(ui::rem(120.)),
-                )
-                .min_w_0()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
+            let info = if stacked_video {
+                let metrics = video_stats.and_then(|(views, danmaku)| {
+                    if views.is_none() && danmaku.is_none() {
+                        return None;
+                    }
+                    let row = div()
                         .flex()
-                        .flex_col()
+                        .flex_none()
+                        .items_center()
                         .gap_1()
-                        .child(
+                        .text_xs()
+                        .text_color(rgb(palette.muted))
+                        .font_features(ui::tabular_numbers())
+                        .children(views.as_ref().map(|count| {
                             div()
-                                .line_clamp(2)
-                                .text_sm()
-                                .when(feed_video, |text| {
-                                    text.text_size(px(14. * content_scale))
-                                        .line_height(px(20. * content_scale))
-                                })
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(media.label.clone()),
-                        )
-                        .children(details.map(|details| {
-                            div()
-                                .text_xs()
-                                .text_color(rgb(palette.muted))
-                                .when(side_video, |text| text.truncate())
-                                .child(details)
-                        })),
-                )
-                .when(linked && !matches!(media.kind, MediaKind::Video { .. }), |row| {
-                    row.child(
-                        Icon::new(IconName::ChevronRight)
-                            .size(ui::rem(14.))
-                            .text_color(rgb(palette.muted)),
-                    )
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(Icon::new(IconName::Eye).size(ui::rem(13.)))
+                                .child(count.clone())
+                        }))
+                        .when(views.is_some() && danmaku.is_some(), |row| row.child("·"))
+                        .children(danmaku.map(|count| format!("弹幕 {count}")));
+                    Some(row)
                 });
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .gap_3()
+                    .px_1()
+                    .pr(ui::rem(24.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(14. * content_scale))
+                            .line_height(px(20. * content_scale))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(media.label.clone()),
+                    )
+                    .children(metrics)
+            } else {
+                div()
+                    .flex()
+                    .when_else(
+                        vertical_video,
+                        |row| row.px_1().pr(ui::rem(26.)),
+                        |row| row.flex_1().flex_basis(ui::rem(120.)),
+                    )
+                    .min_w_0()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .line_clamp(2)
+                                    .text_sm()
+                                    .when(feed_video, |text| {
+                                        text.text_size(px(14. * content_scale))
+                                            .line_height(px(20. * content_scale))
+                                    })
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(media.label.clone()),
+                            )
+                            .children(details.map(|details| {
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(palette.muted))
+                                    .when(side_video, |text| text.truncate())
+                                    .child(details)
+                            })),
+                    )
+                    .when(linked && !matches!(media.kind, MediaKind::Video { .. }), |row| {
+                        row.child(
+                            Icon::new(IconName::ChevronRight)
+                                .size(ui::rem(14.))
+                                .text_color(rgb(palette.muted)),
+                        )
+                    })
+            };
             let attachment = move |width: f32| {
                 let media_card = match cover {
                     Some(cover) => media_card.child(
@@ -885,8 +936,9 @@ impl DynamicsView {
                         .small()
                         .px_1()
                         .text_xs()
-                        .text_color(rgb(self.palette.accent))
+                        .text_color(muted)
                         .label(label)
+                        .child(Icon::new(IconName::ChevronRight).size(ui::rem(12.)))
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.open_folded(snapshot.folded_ids.clone(), cx)
                         })),
