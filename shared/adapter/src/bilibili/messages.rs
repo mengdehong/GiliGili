@@ -678,6 +678,10 @@ impl MessagesSession for MessagesClient {
         Self::unread(self)
     }
 
+    fn unread_notices(&self) -> Result<UnreadCounts, RequestError> {
+        Self::unread_notices(self)
+    }
+
     fn notifications(
         &self,
         kind: NoticeKind,

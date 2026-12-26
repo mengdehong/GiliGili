@@ -60,14 +60,19 @@ impl Badges {
     }
 
     fn refresh(self, shell: Shell) {
+        let tv = shell.tv;
         shell.load(
             self.request,
             Priority::Background,
-            |app| {
+            move |app| {
                 let Some(client) = app.selected_messages_client()? else {
                     return Ok(UnreadCounts::default());
                 };
-                client.unread()
+                if tv {
+                    client.unread_notices()
+                } else {
+                    client.unread()
+                }
             },
             move |result| match result {
                 Ok(counts) => self.incoming.set(counts),

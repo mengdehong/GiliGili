@@ -418,6 +418,9 @@ pub trait MessagesSession: Send + Sync {
         cursor: Option<&AssistantCursor>,
     ) -> Result<AssistantPage, RequestError>;
     fn unread(&self) -> Result<UnreadCounts, RequestError>;
+    fn unread_notices(&self) -> Result<UnreadCounts, RequestError> {
+        Ok(UnreadCounts { conversations: 0, ..self.unread()? })
+    }
     fn notifications(
         &self,
         kind: NoticeKind,

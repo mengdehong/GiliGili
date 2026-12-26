@@ -34,24 +34,10 @@ impl MessagesClient {
             biz_msg_unfollow_unread: u64,
             custom_unread: u64,
         }
-        #[derive(Default, Deserialize)]
-        #[serde(default)]
-        struct NoticeCounts {
-            reply: u64,
-            at: u64,
-            like: u64,
-            sys_msg: u64,
-        }
         let messages: MessageCounts = self.get(
             VC,
             "/session_svr/v1/session_svr/single_unread",
             web_fields().chain([("unread_type", "0".into()), ("web_location", "333.1365".into())]),
-            false,
-        )?;
-        let notice: NoticeCounts = self.get(
-            API,
-            "/x/msgfeed/unread",
-            web_fields().chain([("web_location", "333.1365".into())]),
             false,
         )?;
         Ok(UnreadCounts {
@@ -62,6 +48,27 @@ impl MessagesClient {
                 .saturating_add(messages.biz_msg_follow_unread)
                 .saturating_add(messages.biz_msg_unfollow_unread)
                 .saturating_add(messages.custom_unread),
+            ..self.unread_notices()?
+        })
+    }
+
+    pub fn unread_notices(&self) -> Result<UnreadCounts, RequestError> {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct NoticeCounts {
+            reply: u64,
+            at: u64,
+            like: u64,
+            sys_msg: u64,
+        }
+        let notice: NoticeCounts = self.get(
+            API,
+            "/x/msgfeed/unread",
+            web_fields().chain([("web_location", "333.1365".into())]),
+            false,
+        )?;
+        Ok(UnreadCounts {
+            conversations: 0,
             reply: notice.reply,
             mention: notice.at,
             like: notice.like,
