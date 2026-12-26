@@ -20,7 +20,8 @@ use crate::{
 use crate::actions::{Command as AppMenuCommand, MenuAction};
 
 pub use ui_model::shortcuts::{
-    PERCENT_KEYS, PLAYBACK_SPACE, PLAYER_GROUPS, Shortcut, ShortcutSpec, player_shortcuts, seek_fraction,
+    PERCENT_KEYS, PLAYBACK_SPACE, PLAYER_GROUPS, SecondaryModifier, Shortcut, ShortcutQuery,
+    ShortcutSpec, player_shortcuts, seek_fraction,
 };
 use ui_model::shortcuts::{NEXT_EPISODE, PREVIOUS_EPISODE, SEARCH, app};
 
