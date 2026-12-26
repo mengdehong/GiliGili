@@ -41,6 +41,7 @@ pub trait VideoOutput {
     fn reconfigure(&mut self) {}
     fn seek(&mut self) {}
     fn visible(&mut self, _visible: bool) {}
+    fn set_video_decoded(&mut self, _decoded: bool, _status: &Status) {}
     fn set_audio_only(&mut self, _audio: bool, _status: &Status) {}
     fn advance(&mut self) -> Result<bool, String> {
         Ok(false)

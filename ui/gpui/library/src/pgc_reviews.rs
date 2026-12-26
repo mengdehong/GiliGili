@@ -699,7 +699,27 @@ impl PgcReviews {
                             _ => None,
                         };
                         page.children(error.map(|error| {
-                            ui::notice(palette, "无法读取我的短评", Some(&error.to_string()))
+                            ui::request_notice_with_sign_in(
+                                palette,
+                                "无法读取我的短评",
+                                error,
+                                Button::new("pgc-own-review-retry").secondary().label("重试").on_click(
+                                    cx.listener(|view, _, _, cx| {
+                                        if view.viewer.is_err() {
+                                            view.reload_account(cx);
+                                        } else {
+                                            view.load_own(cx);
+                                        }
+                                    }),
+                                ),
+                                ui_account::login_button(
+                                    "pgc-own-review-login",
+                                    Purpose::Main,
+                                    cx,
+                                    |view, _, cx| view.reload_account(cx),
+                                )
+                                .secondary(),
+                            )
                         }))
                     })
             })
@@ -807,7 +827,7 @@ impl PgcReviews {
         let feed = match &self.list {
             Load::Loading => return ui::notice(palette, "正在加载评价…", None),
             Load::Failed(error) => {
-                return ui::request_notice(
+                return ui::request_notice_with_sign_in(
                     palette,
                     "评价加载失败",
                     error,
@@ -815,6 +835,10 @@ impl PgcReviews {
                         .secondary()
                         .label("重试")
                         .on_click(cx.listener(|view, _, _, cx| view.load_list(false, cx))),
+                    ui_account::login_button("pgc-review-login", Purpose::Main, cx, |view, _, cx| {
+                        view.reload_account(cx);
+                    })
+                    .secondary(),
                 );
             }
             Load::Ready(feed) => feed,
@@ -833,9 +857,16 @@ impl PgcReviews {
                 .on_click(cx.listener(|view, _, _, cx| view.load_list(true, cx)))
         };
         match &feed.pagination {
-            Pagination::Failed(error) => {
-                ui::request_notice(palette, "未能加载更多评价", error, retry("重试"))
-            }
+            Pagination::Failed(error) => ui::request_notice_with_sign_in(
+                palette,
+                "未能加载更多评价",
+                error,
+                retry("重试"),
+                ui_account::login_button("pgc-review-more-login", Purpose::Main, cx, |view, _, cx| {
+                    view.reload_account(cx);
+                })
+                .secondary(),
+            ),
             Pagination::Manual => flow().justify_center().child(retry("加载更多")),
             Pagination::Automatic if self.list_request.is_some() => div()
                 .text_center()

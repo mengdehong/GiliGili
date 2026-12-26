@@ -119,6 +119,7 @@ impl ProgressViews {
                 cx.notify();
             });
         }
+        self.watched.update(cx, |layer, cx| layer.set_hovered(hovered, cx));
     }
 
     pub(super) fn set_compact(&self, compact: bool, cx: &mut App) {
@@ -583,6 +584,19 @@ impl DetailView {
         } else {
             self.controls.read(cx).width
         };
+        if !visible {
+            let cleared = self
+                .timeline_preview
+                .update(cx, |preview, cx| preview.clear_hover_if_idle(cx));
+            if cleared {
+                self.controls.update(cx, |controls, cx| {
+                    controls.progress.set_hovered(false, cx);
+                });
+            }
+        } else {
+            self.timeline_preview
+                .update(cx, |preview, cx| preview.set_duration(sample.duration, cx));
+        }
         self.controls.update(cx, |controls, cx| {
             controls
                 .progress

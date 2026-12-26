@@ -156,6 +156,8 @@ impl AutoFullscreen {
 
 #[derive(Clone, Default, PartialEq)]
 pub struct Status {
+    #[cfg(feature = "memory-soak")]
+    pub video_track_enabled: Option<bool>,
     pub phase: Phase,
     pub exhausted_routes: Option<stream::ExhaustedRoutes>,
     pub position: f64,

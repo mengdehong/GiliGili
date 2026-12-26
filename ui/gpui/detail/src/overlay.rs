@@ -184,7 +184,7 @@ impl PlayerControls for DetailView {
             || fullscreen && !self.focus.is_focused(window) && self.focus.contains_focused(window, cx)
             || self.control_menu.active().is_some()
             || self.tools.panel_open()
-            || self.subtitles.dragging();
+            || self.subtitle_dragging(cx);
         let hide_cursor = (fullscreen || self.is_theater(window)) && self.shortcut_hints.is_empty();
         Some(ControlPolicy { held, hide_cursor })
     }
@@ -274,12 +274,13 @@ impl DetailView {
             window,
             cx,
         );
+        self.sync_subtitle_overlay_for_render(window, cx);
         let footer = div()
             .absolute()
             .bottom_0()
             .left_0()
             .right_0()
-            .children(active.and_then(|status| self.subtitle_overlay(status, window, cx)));
+            .child(self.subtitle_overlay.clone());
         if transitioning {
             return footer;
         }
@@ -287,8 +288,14 @@ impl DetailView {
             let width = self.controls.read(cx).width;
             let scale = player::control_scale(ui_kit::ui::scale(window), width, 336.);
             let height = player::vod_strip_height(scale);
+            self.sync_timeline_preview_for_render(
+                active.map(AsRef::as_ref),
+                layout.fullscreen().is_some(),
+                cx,
+            );
             let controls = div()
                 .id(("vod-controls", usize::from(layout.fullscreen().is_some())))
+                .relative()
                 .track_focus(&self.controls_focus)
                 .block_mouse_except_scroll()
                 .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
@@ -296,10 +303,10 @@ impl DetailView {
                     view.overlay.strip_hovered = *hovered;
                     view.refresh_controls(window, cx);
                 }))
-                .child(ui_kit::ui::page::scaled_content(scale, self.control_strip(height)));
+                .child(ui_kit::ui::page::scaled_content(scale, self.control_strip(height)))
+                .child(ui_kit::ui::page::scaled_content(scale, self.timeline_preview.clone()));
             if let Some(layout) = layout.fullscreen() {
                 let dock = controls
-                    .relative()
                     .w(px(width))
                     .h(px(height))
                     .rounded(DOCK_RADIUS)

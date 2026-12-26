@@ -1,3 +1,6 @@
+mod probes;
+pub use probes::{ProbeScenario, run_idle_anim_probe, run_probe};
+
 use std::{
     io,
     num::NonZeroU64,
@@ -276,9 +279,21 @@ enum MediaInput {
     Http(String),
 }
 
-struct Clips<B>(B, MediaInput);
+struct Clips<B> {
+    inner: B,
+    input: MediaInput,
+    distinct_volume: bool,
+}
 
 impl<B> Clips<B> {
+    fn new(inner: B, input: MediaInput) -> Self {
+        Self { inner, input, distinct_volume: false }
+    }
+
+    fn with_distinct_volume(inner: B, input: MediaInput) -> Self {
+        Self { inner, input, distinct_volume: true }
+    }
+
     fn local(&self, media: Source) -> io::Result<Source> {
         let Source::Online(mut media) = media else {
             return Err(io::Error::other("未收到测试视频流"));
@@ -290,10 +305,13 @@ impl<B> Clips<B> {
             .and_then(|path| path.strip_suffix(".mp4"))
             .and_then(|id| id.parse::<NonZeroU64>().ok())
             .ok_or_else(|| io::Error::other("测试媒体地址无效"))?;
-        match &self.1 {
+        match &self.input {
             MediaInput::Files(dir) => Ok(Source::File(dir.join(format!("{cid}.mp4")))),
             MediaInput::Http(url) => {
                 media.candidates[0].url.clone_from(url);
+                if self.distinct_volume {
+                    media.volume = Some(probes::sample_track_volume(cid));
+                }
                 Ok(Source::Online(media))
             }
         }
@@ -302,17 +320,27 @@ impl<B> Clips<B> {
 
 impl<B: Backend> Backend for Clips<B> {
     fn warm_up(&self) -> io::Result<()> {
-        self.0.warm_up()
+        self.inner.warm_up()
+    }
+
+    fn prepare_video(&self, mut options: Options, agent: &'static str) -> io::Result<()> {
+        if self.distinct_volume {
+            options.output.volume.balance = true;
+        }
+        self.inner.prepare_video(options, agent)
     }
 
     fn start(
         &self,
         media: Source,
         title: String,
-        options: Options,
+        mut options: Options,
         agent: &'static str,
     ) -> io::Result<(Box<dyn Player>, Updates)> {
-        self.0.start(self.local(media)?, title, options, agent)
+        if self.distinct_volume {
+            options.output.volume.balance = true;
+        }
+        self.inner.start(self.local(media)?, title, options, agent)
     }
 
     fn start_preview(
@@ -322,15 +350,15 @@ impl<B: Backend> Backend for Clips<B> {
         options: Options,
         agent: &'static str,
     ) -> io::Result<(Box<dyn Player>, Updates)> {
-        self.0.start_preview(self.local(media)?, title, options, agent)
+        self.inner.start_preview(self.local(media)?, title, options, agent)
     }
 
     fn prepare_vtt(&self, text: &str) -> io::Result<SubtitleFile> {
-        self.0.prepare_vtt(text)
+        self.inner.prepare_vtt(text)
     }
 
     fn wait_for_stopped_players(&self) {
-        self.0.wait_for_stopped_players();
+        self.inner.wait_for_stopped_players();
     }
 }
 
@@ -341,7 +369,7 @@ pub fn run(
     connect: impl FnOnce(&NetworkPrefs) -> std::result::Result<Application, String> + Send + 'static,
     report: impl Fn(Sample) + 'static,
 ) {
-    let backend = Clips(backend, MediaInput::Files(clips));
+    let backend = Clips::new(backend, MediaInput::Files(clips));
     let backend = move |_: app_core::Application| backend;
     crate::run_with(local, backend, connect, false, move |window, cx| {
         cx.spawn_in(window, async move |main, cx| {
@@ -368,7 +396,7 @@ pub fn run_perf(
     url: Option<String>,
 ) {
     let play = url.is_some();
-    let backend = Clips(backend, MediaInput::Http(url.unwrap_or_default()));
+    let backend = Clips::new(backend, MediaInput::Http(url.unwrap_or_default()));
     let backend = move |_: app_core::Application| backend;
     crate::run_with(local, backend, connect, false, move |window, cx| {
         cx.spawn_in(window, async move |main, cx| {

@@ -870,11 +870,71 @@ pub fn badge(
         .child(label.into())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Notice {
     Empty,
     Error,
     SignIn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestNoticeAction {
+    Retry,
+    SignIn,
+    None,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestNoticeSpec {
+    pub state: Notice,
+    pub title: String,
+    pub message: Option<String>,
+    pub action: RequestNoticeAction,
+}
+
+pub fn can_retry_request(error: &RequestError) -> bool {
+    error.can_retry() || matches!(error, RequestError::RiskControl)
+}
+
+pub fn request_notice_spec(title: &str, error: &RequestError) -> RequestNoticeSpec {
+    let message = error.to_string();
+    if error.needs_sign_in() {
+        let heading = message.trim_end_matches('。');
+        let heading = if heading.is_empty() { title } else { heading };
+        RequestNoticeSpec {
+            state: Notice::SignIn,
+            title: heading.to_owned(),
+            message: None,
+            action: RequestNoticeAction::SignIn,
+        }
+    } else if can_retry_request(error) {
+        RequestNoticeSpec {
+            state: Notice::Error,
+            title: title.to_owned(),
+            message: Some(message),
+            action: RequestNoticeAction::Retry,
+        }
+    } else {
+        let heading = message.trim_end_matches('。');
+        let heading = if heading.is_empty() { title } else { heading };
+        RequestNoticeSpec {
+            state: Notice::Empty,
+            title: heading.to_owned(),
+            message: None,
+            action: RequestNoticeAction::None,
+        }
+    }
+}
+
+pub fn open_accounts_button(id: impl Into<ElementId>, primary: bool) -> Button {
+    button(id, "账号与登录", primary).on_click(|_, window, cx| {
+        window.dispatch_action(
+            Box::new(ui_core::actions::OpenSettings::Section(
+                ui_core::navigation::SettingsSection::Accounts,
+            )),
+            cx,
+        );
+    })
 }
 
 pub fn notice(palette: Palette, title: &str, message: Option<&str>) -> Div {
@@ -887,16 +947,24 @@ pub fn request_notice(
     error: &RequestError,
     retry: impl IntoElement,
 ) -> Div {
-    let message = error.to_string();
-    if error.can_retry() {
-        notice(palette, title, Some(&message)).child(retry)
-    } else {
-        let state = if error.needs_sign_in() {
-            Notice::SignIn
-        } else {
-            Notice::Empty
-        };
-        status(palette, state, message.trim_end_matches('。'), None)
+    let sign_in =
+        open_accounts_button(SharedString::from(format!("request-notice-accounts:{title}")), true);
+    request_notice_with_sign_in(palette, title, error, retry, sign_in)
+}
+
+pub fn request_notice_with_sign_in(
+    palette: Palette,
+    title: &str,
+    error: &RequestError,
+    retry: impl IntoElement,
+    sign_in: impl IntoElement,
+) -> Div {
+    let spec = request_notice_spec(title, error);
+    let panel = status(palette, spec.state, &spec.title, spec.message.as_deref());
+    match spec.action {
+        RequestNoticeAction::Retry => panel.child(retry),
+        RequestNoticeAction::SignIn => panel.child(sign_in),
+        RequestNoticeAction::None => panel,
     }
 }
 
@@ -1170,5 +1238,60 @@ mod tests {
         let image = raster::resize(DynamicImage::new_rgba8(512, 512), root, Fit::Center);
         assert_eq!((image.width(), image.height()), (64, 64));
         assert_eq!(19 * image.as_bytes().len(), 311_296);
+    }
+
+    #[test]
+    fn request_notice_spec_distinguishes_retry_risk_control_sign_in_and_unavailable() {
+        use app_core::network::NetworkFailure;
+
+        let sign_in = request_notice_spec(
+            "加载失败",
+            &RequestError::SignIn("当前登录已失效，请重新登录。".into()),
+        );
+        assert_eq!(sign_in.state, Notice::SignIn);
+        assert_eq!(sign_in.title, "当前登录已失效，请重新登录");
+        assert_eq!(sign_in.message, None);
+        assert_eq!(sign_in.action, RequestNoticeAction::SignIn);
+
+        let empty_sign_in = request_notice_spec("需要登录", &RequestError::SignIn(String::new()));
+        assert_eq!(empty_sign_in.state, Notice::SignIn);
+        assert_eq!(empty_sign_in.title, "需要登录");
+        assert_eq!(empty_sign_in.action, RequestNoticeAction::SignIn);
+
+        let risk = request_notice_spec("无法加载列表", &RequestError::RiskControl);
+        assert_eq!(risk.state, Notice::Error);
+        assert_eq!(risk.title, "无法加载列表");
+        assert_eq!(risk.message.as_deref(), Some("B 站拦截了本次请求，可能需要安全验证。"));
+        assert_eq!(risk.action, RequestNoticeAction::Retry);
+        assert!(can_retry_request(&RequestError::RiskControl));
+        assert!(!RequestError::RiskControl.can_retry());
+
+        for error in [
+            RequestError::Network(NetworkFailure::Offline),
+            RequestError::Cooldown {
+                reason: "请求过于频繁",
+                retry_after: Some(Duration::from_secs(5)),
+            },
+            RequestError::Retryable("服务暂时不可用".into()),
+            RequestError::InvalidResponse("数据解析失败".into()),
+        ] {
+            let spec = request_notice_spec("加载失败", &error);
+            assert_eq!(spec.state, Notice::Error);
+            assert_eq!(spec.title, "加载失败");
+            assert_eq!(spec.message, Some(error.to_string()));
+            assert_eq!(spec.action, RequestNoticeAction::Retry);
+            assert!(can_retry_request(&error));
+        }
+
+        for error in [
+            RequestError::PermissionDenied,
+            RequestError::Unavailable("内容不存在。".into()),
+        ] {
+            let spec = request_notice_spec("加载失败", &error);
+            assert_eq!(spec.state, Notice::Empty);
+            assert_eq!(spec.message, None);
+            assert_eq!(spec.action, RequestNoticeAction::None);
+            assert!(!can_retry_request(&error));
+        }
     }
 }

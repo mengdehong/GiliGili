@@ -53,7 +53,6 @@ struct WorkerConfig {
     target: Option<Target>,
     user_agent: &'static str,
     online: bool,
-    gain: f64,
     preview: bool,
     trace: Option<StartupTrace>,
 }
@@ -66,7 +65,6 @@ impl WorkerConfig {
             target: options.target.clone(),
             user_agent,
             online: true,
-            gain: 0.,
             preview: false,
             trace: options.startup_trace,
         }
@@ -84,7 +82,6 @@ impl WorkerConfig {
         self.reusable()
             && other.reusable()
             && self.online == other.online
-            && self.gain == other.gain
             && self.output.hardware == other.output.hardware
             && self.output.buffer == other.output.buffer
             && self.output.volume.limit == other.output.volume.limit
@@ -153,11 +150,6 @@ impl MpvBackend {
         let initial_read_ahead = (preview && options.start.paused).then_some(PREVIEW_READ_AHEAD);
         let config = WorkerConfig {
             online: matches!(media, Source::Online(_)),
-            gain: if options.output.volume.balance {
-                media.volume_gain()
-            } else {
-                0.
-            },
             preview,
             ..WorkerConfig::online(&options, user_agent)
         };
@@ -302,7 +294,6 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
         target,
         user_agent,
         online,
-        gain,
         trace: startup_trace,
         ..
     } = config;
@@ -316,7 +307,7 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
     }
     let mut collect = CollectAfterPlayback::default();
     let (mpv, configured) = initialize_mpv(|init| {
-        media_mpv::configure(&init, &output, user_agent, online, live, gain)?;
+        media_mpv::configure(&init, &output, user_agent, online, live, 0.)?;
         if live && audio_only {
             init.set_option("vid", "no")?;
         } else {
@@ -367,7 +358,7 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
     if let Some(trace) = startup_trace {
         trace.mark(StartupStage::MpvConfigured);
     }
-    let mut session = media_mpv::Session::new(&mpv, gain)?;
+    let mut session = media_mpv::Session::new(&mpv, 0.)?;
     let mut renderer = (!audio_only)
         .then(|| Renderer::new(&mpv, output.hardware, output.super_resolution, target.as_ref()))
         .transpose()
@@ -386,6 +377,12 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
         } else {
             &mut renderer
         };
+        let gain = if job.options.output.volume.balance {
+            job.media.volume_gain()
+        } else {
+            0.
+        };
+        session.set_gain(gain);
         session.play(job, |options, wake| {
             if !options.mode.audio_only() && renderer.is_none() {
                 *renderer = Some(Renderer::new(
@@ -397,6 +394,8 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
             }
             Ok(DesktopVideo::new(&mpv, renderer, wake, options))
         })?;
+        #[cfg(test)]
+        slot.record_last_gain(mpv.get_property::<f64>("volume-gain").ok());
         if !reusable {
             break;
         }

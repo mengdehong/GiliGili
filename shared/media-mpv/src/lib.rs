@@ -38,6 +38,7 @@ use wake::{ClientWake, Wake};
 const POSITION_INTERVAL: Duration = Duration::from_millis(100);
 const POSITION_SLACK: Duration = Duration::from_millis(32);
 const VIDEO_RESTORE_TIMEOUT: Duration = Duration::from_millis(250);
+const HIDDEN_VIDEO_DISABLE_DELAY: Duration = Duration::from_millis(1500);
 const STATUS_INTERVAL: Duration = Duration::from_secs(1);
 const STATUS_PROPERTIES: &[(&str, Format)] = &[
     ("eof-reached", Format::Flag),
@@ -91,15 +92,47 @@ impl SubtitlePlayback {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VideoVisibility {
+    Visible { restoring_until: Option<Instant> },
+    HiddenPending { disable_at: Instant },
+    HiddenSkipped,
+    HiddenDisabled,
+}
+
+impl VideoVisibility {
+    fn is_visible(self) -> bool {
+        matches!(self, Self::Visible { .. })
+    }
+
+    fn is_decoding_disabled(self) -> bool {
+        matches!(self, Self::HiddenDisabled)
+    }
+
+    fn restoring_until(self) -> Option<Instant> {
+        match self {
+            Self::Visible { restoring_until } => restoring_until,
+            Self::HiddenPending { .. } | Self::HiddenSkipped | Self::HiddenDisabled => None,
+        }
+    }
+
+    fn disable_at(self) -> Option<Instant> {
+        match self {
+            Self::HiddenPending { disable_at } => Some(disable_at),
+            Self::Visible { .. } | Self::HiddenSkipped | Self::HiddenDisabled => None,
+        }
+    }
+}
+
 enum OutputMode {
-    Video { visible: bool, restoring_until: Option<Instant> },
+    Video(VideoVisibility),
     AudioOnly(AudioMeter),
 }
 
 impl OutputMode {
     fn is_video(&self) -> bool {
         match self {
-            Self::Video { .. } => true,
+            Self::Video(_) => true,
             Self::AudioOnly(_) => false,
         }
     }
@@ -110,32 +143,47 @@ impl OutputMode {
 
     fn video_visible(&self) -> bool {
         match self {
-            Self::Video { visible, .. } => *visible,
+            Self::Video(visibility) => visibility.is_visible(),
             Self::AudioOnly(_) => true,
+        }
+    }
+
+    fn video_decoding_disabled(&self) -> bool {
+        match self {
+            Self::Video(visibility) => visibility.is_decoding_disabled(),
+            Self::AudioOnly(_) => false,
         }
     }
 
     fn restoring_until(&self) -> Option<Instant> {
         match self {
-            Self::Video { restoring_until, .. } => *restoring_until,
+            Self::Video(visibility) => visibility.restoring_until(),
+            Self::AudioOnly(_) => None,
+        }
+    }
+
+    fn hide_disable_at(&self) -> Option<Instant> {
+        match self {
+            Self::Video(visibility) => visibility.disable_at(),
             Self::AudioOnly(_) => None,
         }
     }
 
     fn clear_restore(&mut self) {
         match self {
-            Self::Video { restoring_until, .. } => *restoring_until = None,
-            Self::AudioOnly(_) => {}
+            Self::Video(VideoVisibility::Visible { restoring_until }) => *restoring_until = None,
+            Self::Video(_) | Self::AudioOnly(_) => {}
         }
     }
 
-    fn reset_for_stream(&mut self) {
+    fn reset_for_stream(&mut self) -> bool {
         match self {
-            Self::Video { visible, restoring_until } => {
-                *visible = true;
-                *restoring_until = None;
+            Self::Video(visibility) => {
+                let was_disabled = visibility.is_decoding_disabled();
+                *visibility = VideoVisibility::Visible { restoring_until: None };
+                was_disabled
             }
-            Self::AudioOnly(_) => {}
+            Self::AudioOnly(_) => false,
         }
     }
 }
@@ -267,6 +315,7 @@ pub struct Session<'a> {
     _client: ClientWake<'a>,
     output: OutputMode,
     gain: f64,
+    hidden_disable_delay: Duration,
 }
 
 impl<'a> Session<'a> {
@@ -282,22 +331,32 @@ impl<'a> Session<'a> {
             mpv,
             wake,
             _client: client,
-            output: OutputMode::Video { visible: true, restoring_until: None },
+            output: OutputMode::Video(VideoVisibility::Visible { restoring_until: None }),
             gain,
+            hidden_disable_delay: HIDDEN_VIDEO_DISABLE_DELAY,
         })
+    }
+
+    pub fn set_gain(&mut self, gain: f64) {
+        self.gain = gain;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_hidden_disable_delay(&mut self, delay: Duration) {
+        self.hidden_disable_delay = delay;
     }
 
     fn begin(&mut self, mode: Mode) -> Result<(), String> {
         let mpv = self.mpv;
         match &mut self.output {
             OutputMode::AudioOnly(meter) => meter.detach(mpv),
-            OutputMode::Video { .. } => {}
+            OutputMode::Video(_) => {}
         }
         let audio_only = mode.audio_only();
         self.output = if audio_only {
             OutputMode::AudioOnly(AudioMeter::default())
         } else {
-            OutputMode::Video { visible: true, restoring_until: None }
+            OutputMode::Video(VideoVisibility::Visible { restoring_until: None })
         };
         if !matches!(mode, Mode::Live { .. }) {
             mpv.set_property("vid", if audio_only { "no" } else { "auto" })
@@ -329,6 +388,7 @@ impl<'a> Session<'a> {
             job,
             relay.as_deref(),
             self.gain,
+            self.hidden_disable_delay,
             &mut self.output,
         );
         if let Err(message) = result {
@@ -339,6 +399,7 @@ impl<'a> Session<'a> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn play<T, V: VideoOutput>(
     mpv: &Mpv,
     output_video: &mut V,
@@ -346,6 +407,7 @@ fn play<T, V: VideoOutput>(
     job: Job<T, V::Frame, V::Capture>,
     relay: Option<&dyn PlaybackRelay>,
     gain: f64,
+    hidden_disable_delay: Duration,
     output_mode: &mut OutputMode,
 ) -> Result<(), String> {
     let Job {
@@ -418,6 +480,7 @@ fn play<T, V: VideoOutput>(
         video_enabled: !options.mode.audio_only(),
         pause: PlaybackPause::new(mpv, start.paused, initial_read_ahead),
         output: output_mode,
+        hidden_disable_delay,
     };
     playback
         .pause
@@ -606,6 +669,7 @@ struct Playback<'a, V: VideoOutput> {
     muted: bool,
     pause: PlaybackPause,
     output: &'a mut OutputMode,
+    hidden_disable_delay: Duration,
 }
 
 const SEEK_COALESCE: Duration = Duration::from_millis(70);
@@ -665,8 +729,10 @@ impl<V: VideoOutput> Playback<'_, V> {
                     || self.desired_mute() != self.muted
                     || match &*self.output {
                         OutputMode::AudioOnly(meter) => meter.requested != self.gate.levels_requested(),
-                        OutputMode::Video { visible, .. } => {
-                            stream.ready() && self.gate.video_visible() != *visible
+                        OutputMode::Video(visibility) => {
+                            !self.pause.is_suspended()
+                                && stream.ready()
+                                && self.gate.video_visible() != visibility.is_visible()
                         }
                     }
             })?
@@ -764,7 +830,7 @@ impl<V: VideoOutput> Playback<'_, V> {
             Command::Resume { paused } => {
                 let was_suspended = self.pause.is_suspended();
                 self.pause.resume(mpv, paused)?;
-                if was_suspended && self.output.is_video() {
+                if was_suspended && self.output.video_visible() && self.gate.video_visible() {
                     self.video.redraw();
                     changes.redraw = true;
                 }
@@ -884,7 +950,10 @@ fn play_url<V: VideoOutput>(
     let split_audio = candidate.audio.as_ref().filter(|_| online && playback.video_enabled);
     let mut audio_backups = split_audio.into_iter().flat_map(|audio| &audio.backups);
     let mut open = OpenPhase::new(split_audio.is_some_and(|audio| !audio.backups.is_empty()));
-    playback.output.reset_for_stream();
+    if playback.output.reset_for_stream() {
+        playback.video.set_video_decoded(true, &Status::default());
+        mpv.set_property("vid", "auto").map_err(stream_error)?;
+    }
     playback.update_mute().map_err(stream_error)?;
     playback
         .pause
@@ -906,12 +975,15 @@ fn play_url<V: VideoOutput>(
     let mut position_sample = PositionSample::default();
     let mut display_size = None;
     let mut rotation = 0;
-    let mut info = None;
+    let mut info: Option<Arc<media_core::playback::PlaybackInfo>> = None;
     let mut measurements = Measurements::new(online);
+    let mut force_status = false;
 
     while !reporter.is_closed() {
         let running = !matches!(status.phase, Phase::Paused | Phase::Ended)
             || (playback.recover_stalls && stream.awaiting_seek());
+        let can_disable_hidden =
+            !stream.awaiting_seek() && !stream.waiting_for_restart() && playback.seeks.latest.is_none();
         let deadline = if playback.pause.is_suspended() {
             None
         } else {
@@ -931,12 +1003,17 @@ fn play_url<V: VideoOutput>(
             } else {
                 Some(next_status)
             };
+            let hide_disable = can_disable_hidden.then(|| playback.output.hide_disable_at()).flatten();
             let seek = if playback.recover_stalls && playback.seeks.latest.is_none() {
                 stream.seek_deadline()
             } else {
                 None
             };
-            poll.into_iter().chain(seek).chain(playback.video.deadline()).min()
+            poll.into_iter()
+                .chain(hide_disable)
+                .chain(seek)
+                .chain(playback.video.deadline())
+                .min()
         };
         let fade = playback
             .pause
@@ -977,24 +1054,13 @@ fn play_url<V: VideoOutput>(
         if let Ok(Some(Command::SetAudioOnly(audio))) = command {
             if playback.video_enabled {
                 match (&mut *playback.output, audio) {
-                    (OutputMode::Video { .. }, true) => {
+                    (OutputMode::Video(visibility), true) => {
+                        let already_disabled = visibility.is_decoding_disabled();
                         open.discard_pending_frame();
                         playback.discard_frames(&mut measurements);
-                        let paused_position = if playback.pause.is_paused()
-                            && status.phase == Phase::Paused
-                            && !stream.awaiting_seek()
-                        {
-                            playback_position(mpv)
-                        } else {
-                            None
-                        };
-                        mpv.set_property("vid", "no").map_err(stream_error)?;
-                        if let Some(position) = paused_position {
-                            mpv.command(
-                                "seek",
-                                &[&position.as_secs_f64().to_string(), "absolute+exact"],
-                            )
-                            .map_err(stream_error)?;
+                        if !already_disabled {
+                            set_video_track(mpv, false, &playback.pause, &status, stream)
+                                .map_err(stream_error)?;
                         }
                         display_size = None;
                         playback.video.set_audio_only(true, &status);
@@ -1002,6 +1068,7 @@ fn play_url<V: VideoOutput>(
                         stream.set_frame_required(false);
                         info = None;
                         next_status = Instant::now();
+                        force_status = true;
                         wake.request_events();
                     }
                     (OutputMode::AudioOnly(meter), false) => {
@@ -1009,17 +1076,29 @@ fn play_url<V: VideoOutput>(
                         open.discard_pending_frame();
                         playback.discard_frames(&mut measurements);
                         playback.video.set_audio_only(false, &status);
-                        mpv.set_property("vid", "auto").map_err(stream_error)?;
-                        *playback.output = OutputMode::Video {
-                            visible: true,
-                            restoring_until: Some(Instant::now() + VIDEO_RESTORE_TIMEOUT),
-                        };
                         stream.set_frame_required(true);
                         info = None;
                         next_status = Instant::now();
+                        force_status = true;
                         wake.request_events();
+                        let visible = !stream.ready() || playback.gate.video_visible();
+                        if visible {
+                            mpv.set_property("vid", "auto").map_err(stream_error)?;
+                            *playback.output = OutputMode::Video(VideoVisibility::Visible {
+                                restoring_until: (!playback.pause.is_suspended())
+                                    .then(|| Instant::now() + VIDEO_RESTORE_TIMEOUT),
+                            });
+                        } else if playback.pause.is_suspended() || has_audio_track(mpv) {
+                            playback.video.set_video_decoded(false, &status);
+                            let _ = wake.take_render();
+                            *playback.output = OutputMode::Video(VideoVisibility::HiddenDisabled);
+                        } else {
+                            mpv.set_property("vid", "auto").map_err(stream_error)?;
+                            playback.video.visible(false);
+                            *playback.output = OutputMode::Video(VideoVisibility::HiddenSkipped);
+                        }
                     }
-                    (OutputMode::Video { .. }, false) | (OutputMode::AudioOnly(_), true) => {}
+                    (OutputMode::Video(_), false) | (OutputMode::AudioOnly(_), true) => {}
                 }
             }
             continue;
@@ -1036,6 +1115,7 @@ fn play_url<V: VideoOutput>(
             }
             Ok(None) => Changes::default(),
         };
+        status_changed |= std::mem::take(&mut force_status);
         if reporter.is_closed() {
             break;
         }
@@ -1108,27 +1188,80 @@ fn play_url<V: VideoOutput>(
                 _ => {}
             }
         }
-        let visibility_changed = match &mut *playback.output {
-            OutputMode::Video { visible, .. } => {
-                let next = !stream.ready() || playback.gate.video_visible();
-                if next != *visible {
-                    *visible = next;
+        let now = Instant::now();
+        let current_visibility = match *playback.output {
+            OutputMode::Video(visibility) if active => Some(visibility),
+            OutputMode::Video(_) | OutputMode::AudioOnly(_) => None,
+        };
+        let visibility_changed = if let Some(visibility) = current_visibility {
+            let desired_visible = !stream.ready() || playback.gate.video_visible();
+            match (visibility, desired_visible) {
+                (VideoVisibility::Visible { .. }, false) => {
+                    *playback.output = OutputMode::Video(VideoVisibility::HiddenPending {
+                        disable_at: now + playback.hidden_disable_delay,
+                    });
                     open.discard_pending_frame();
                     playback.discard_frames(&mut measurements);
-                    playback.video.visible(next);
-                    redraw |= next;
+                    playback.video.visible(false);
                     status_changed = true;
                     true
-                } else {
+                }
+                (VideoVisibility::HiddenPending { .. } | VideoVisibility::HiddenSkipped, true) => {
+                    *playback.output =
+                        OutputMode::Video(VideoVisibility::Visible { restoring_until: None });
+                    open.discard_pending_frame();
+                    playback.discard_frames(&mut measurements);
+                    playback.video.visible(true);
+                    redraw = true;
+                    status_changed = true;
+                    true
+                }
+                (VideoVisibility::HiddenDisabled, true) => {
+                    open.discard_pending_frame();
+                    playback.discard_frames(&mut measurements);
+                    playback.video.set_video_decoded(true, &status);
+                    set_video_track(mpv, true, &playback.pause, &status, stream)
+                        .map_err(stream_error)?;
+                    *playback.output = OutputMode::Video(VideoVisibility::Visible {
+                        restoring_until: Some(now + VIDEO_RESTORE_TIMEOUT),
+                    });
+                    info = None;
+                    redraw = true;
+                    status_changed = true;
+                    reconfigured = true;
+                    wake.request_events();
+                    true
+                }
+                (VideoVisibility::HiddenPending { disable_at }, false)
+                    if now >= disable_at
+                        && stream.ready()
+                        && !stream.awaiting_seek()
+                        && !stream.waiting_for_restart()
+                        && playback.seeks.latest.is_none() =>
+                {
+                    if has_audio_track(mpv) {
+                        open.discard_pending_frame();
+                        playback.discard_frames(&mut measurements);
+                        set_video_track(mpv, false, &playback.pause, &status, stream)
+                            .map_err(stream_error)?;
+                        playback.video.set_video_decoded(false, &status);
+                        let _ = wake.take_render();
+                        *playback.output = OutputMode::Video(VideoVisibility::HiddenDisabled);
+                        wake.request_events();
+                    } else {
+                        *playback.output = OutputMode::Video(VideoVisibility::HiddenSkipped);
+                    }
                     false
                 }
+                _ => false,
             }
-            OutputMode::AudioOnly(_) => false,
+        } else {
+            false
         };
         let video_visible = playback.output.video_visible();
-        let now = Instant::now();
+        let video_decoding_disabled = playback.output.video_decoding_disabled();
         match &mut *playback.output {
-            OutputMode::Video { restoring_until, .. } => {
+            OutputMode::Video(VideoVisibility::Visible { restoring_until }) => {
                 if let Some(deadline) = *restoring_until {
                     if playback.video.advance().map_err(PlayFailure::Render)? {
                         playback.video.redraw();
@@ -1140,7 +1273,7 @@ fn play_url<V: VideoOutput>(
                     redraw = true;
                 }
             }
-            OutputMode::AudioOnly(_) => {}
+            OutputMode::Video(_) | OutputMode::AudioOnly(_) => {}
         }
         let seek_due = active
             && playback.recover_stalls
@@ -1157,7 +1290,7 @@ fn play_url<V: VideoOutput>(
         }
         let status_due = seek_due || (active && running && now >= next_status);
         if !active || !video_visible {
-            if render_requested && video {
+            if render_requested && video && !video_decoding_disabled {
                 playback.video.advance().map_err(PlayFailure::Render)?;
             }
             if !status_changed && !properties.changed() && !reconfigured && !status_due {
@@ -1167,6 +1300,7 @@ fn play_url<V: VideoOutput>(
         if stream.waiting_for_restart()
             && active
             && video
+            && !video_decoding_disabled
             && playback.video.advance().map_err(PlayFailure::Render)?
         {
             playback.video.redraw();
@@ -1174,6 +1308,7 @@ fn play_url<V: VideoOutput>(
         let can_render = stream.loaded() && !stream.waiting_for_restart();
         if can_render
             && video
+            && !video_decoding_disabled
             && (reconfigured
                 || status_changed
                 || status_due
@@ -1304,7 +1439,12 @@ fn play_url<V: VideoOutput>(
             }
         };
         if stream.ready() && (reconfigured || became_ready || info.is_none()) {
-            info = Some(Arc::new(playback_info(mpv, online.then_some(candidate))));
+            let mut updated = playback_info(mpv, online.then_some(candidate));
+            if video_decoding_disabled && let Some(previous) = &info {
+                updated.video = previous.video.clone();
+                updated.video_cdn = previous.video_cdn.clone();
+            }
+            info = Some(Arc::new(updated));
         }
         if (became_ready || reconfigured || status_due)
             && let (Some(relay), Some(info)) = (playback.relay, info.as_mut())
@@ -1471,6 +1611,30 @@ pub fn dimensions(mpv: &Mpv, width: &str, height: &str) -> Option<[u32; 2]> {
     let width = dimension(width)?;
     let height = dimension(height)?;
     (width > 0 && height > 0).then_some([width, height])
+}
+
+fn has_audio_track(mpv: &Mpv) -> bool {
+    mpv.get_property::<i64>("aid").is_ok_and(|track| track >= 1)
+}
+
+fn set_video_track(
+    mpv: &Mpv,
+    enabled: bool,
+    pause: &PlaybackPause,
+    status: &Status,
+    stream: &StreamState,
+) -> libmpv2::Result<()> {
+    let paused_position =
+        if pause.is_paused() && status.phase == Phase::Paused && !stream.awaiting_seek() {
+            playback_position(mpv)
+        } else {
+            None
+        };
+    mpv.set_property("vid", if enabled { "auto" } else { "no" })?;
+    if let Some(position) = paused_position {
+        mpv.command("seek", &[&position.as_secs_f64().to_string(), "absolute+exact"])?;
+    }
+    Ok(())
 }
 
 fn external_audio_selected(mpv: &Mpv) -> bool {

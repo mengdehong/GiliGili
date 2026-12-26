@@ -16,7 +16,7 @@ use gpui_kit::{
     AnyElement, Context, Div, Entity, FontWeight, Stateful, Window,
     assets::IconName,
     component::{
-        Disableable, Selectable,
+        Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
     },
     div, list,
@@ -518,17 +518,38 @@ impl DynamicsView {
                 Read::Ready(post) => div()
                     .child(div().px(ui::rem(DETAIL_GUTTER)).child(self.post_card(post, true, cx)))
                     .child(self.discussion(post, comments, cx)),
-                Read::Failed(error) => {
-                    ui::request_notice(self.palette, "无法打开动态", error, self.refresh_button(cx))
-                        .mx(ui::rem(DETAIL_GUTTER))
-                        .my_3()
-                }
+                Read::Failed(error) => ui::request_notice_with_sign_in(
+                    self.palette,
+                    "无法打开动态",
+                    error,
+                    self.refresh_button(cx),
+                    ui_account::login_button("dynamic-post-login", Purpose::Main, cx, |view, _, cx| {
+                        view.account_changed(false, cx);
+                        view.refresh(cx);
+                    })
+                    .secondary(),
+                )
+                .mx(ui::rem(DETAIL_GUTTER))
+                .my_3(),
             },
             Body::Topics { results, keyword, .. } => match results {
                 Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载话题…", None),
-                Read::Failed(error) => {
-                    ui::request_notice(self.palette, "无法加载话题", error, self.refresh_button(cx))
-                }
+                Read::Failed(error) => ui::request_notice_with_sign_in(
+                    self.palette,
+                    "无法加载话题",
+                    error,
+                    self.refresh_button(cx),
+                    ui_account::login_button(
+                        "dynamic-topics-login",
+                        Purpose::Main,
+                        cx,
+                        |view, _, cx| {
+                            view.account_changed(false, cx);
+                            view.refresh(cx);
+                        },
+                    )
+                    .secondary(),
+                ),
                 Read::Ready(items) if items.is_empty() => ui::notice(
                     self.palette,
                     if keyword.is_empty() {
@@ -1014,7 +1035,10 @@ impl DynamicsView {
                             "dynamic-feed-login",
                             Purpose::Main,
                             cx,
-                            move |view, _, cx| view.load_feed(append, cx),
+                            move |view, _, cx| {
+                                view.account_changed(false, cx);
+                                view.load_feed(append, cx);
+                            },
                         )
                         .secondary(),
                     );
@@ -1044,29 +1068,62 @@ impl DynamicsView {
         };
         let entry = &feed.active;
         if let Some(error) = &entry.refresh_error {
+            let action = ui::request_notice_spec("刷新失败", error).action;
+            let (icon, tint) = if error.needs_sign_in() {
+                (IconName::CircleUser, self.palette.accent)
+            } else {
+                (IconName::CircleAlert, self.palette.danger.ink)
+            };
+            let action_button = match action {
+                ui::RequestNoticeAction::SignIn => Some(
+                    Button::new("dynamic-refresh-login")
+                        .ghost()
+                        .small()
+                        .label("重新登录")
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.sign_in_and_refresh(window, cx);
+                        })),
+                ),
+                ui::RequestNoticeAction::Retry => Some(
+                    Button::new("dynamic-refresh-retry")
+                        .ghost()
+                        .small()
+                        .label("重试")
+                        .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
+                ),
+                ui::RequestNoticeAction::None => None,
+            };
             let status = div()
                 .flex()
                 .items_center()
                 .gap_2()
+                .max_w(px(560.))
                 .block_mouse_except_scroll()
                 .rounded_md()
                 .bg(self.palette.field_fill())
                 .border_1()
                 .border_color(self.palette.panel_border())
+                .shadow_sm()
                 .pl_3()
-                .child(self.muted(error.to_string()))
-                .children(error.can_retry().then(|| {
-                    Button::new("dynamic-refresh-retry")
-                        .ghost()
-                        .label("重试")
-                        .on_click(cx.listener(|view, _, _, cx| view.refresh(cx)))
-                }));
+                .pr_1()
+                .py_1()
+                .child(Icon::new(icon).size(px(14.)).text_color(rgb(tint)).flex_none())
+                .child(self.muted(error.to_string()).min_w_0())
+                .children(action_button)
+                .child(
+                    ui::page::icon_button("dynamic-refresh-dismiss", IconName::X, "关闭").on_click(
+                        cx.listener(|view, _, _, cx| {
+                            view.dismiss_refresh_error(cx);
+                        }),
+                    ),
+                );
             return Some(
                 div()
                     .absolute()
                     .top_3()
                     .left_0()
                     .right_0()
+                    .px_4()
                     .flex()
                     .justify_center()
                     .child(status),

@@ -88,6 +88,31 @@ fn main() {
             f64::from(start)..f64::from(end),
         );
     }
+    if let Ok(scenario) = std::env::var("GILIGILI_PERF_SCENARIO") {
+        let Some(scenario) = app_ui::soak::ProbeScenario::parse(&scenario) else {
+            eprintln!("未知性能探针场景：{scenario}");
+            std::process::exit(2);
+        };
+        if scenario == app_ui::soak::ProbeScenario::IdleAnim {
+            return app_ui::soak::run_idle_anim_probe();
+        }
+        return app_ui::soak::run_probe(
+            scenario,
+            backup::LocalFiles,
+            media_mpv_desktop::MpvBackend::default(),
+            |prefs| {
+                let cache = Cache::open_or_memory(prefs.cache_max_bytes);
+                Ok(app_core::Application::new(
+                    adapter::memory_soak(prefs, cache)?,
+                    storage::Repositories,
+                    backup::WebDav,
+                    offline::LocalFiles,
+                )
+                .with_snapshots(storage::snapshots::PageSnapshots::open_or_memory()))
+            },
+            std::env::var("GILIGILI_PERF_VIDEO").ok(),
+        );
+    }
     app_ui::soak::run_perf(
         backup::LocalFiles,
         media_mpv_desktop::MpvBackend::default(),

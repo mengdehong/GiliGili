@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [features]
+memory-soak = []
 session = ["dep:async-channel", "dep:async-io", "dep:futures-util"]
 
 [dependencies]
