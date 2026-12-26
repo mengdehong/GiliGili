@@ -61,7 +61,7 @@ impl Player {
             && data["id"].as_i64() == Some(id)
         {
             self.caption_bounds
-                .replace(serde_json::from_value(data.clone()).ok());
+                .replace(CaptionBounds::deserialize(data).ok());
         }
     }
 
