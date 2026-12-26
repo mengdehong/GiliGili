@@ -399,6 +399,7 @@ fn plane(
     let formats = match depth {
         Planes::EightBit => [MTLPixelFormat::R8Unorm, MTLPixelFormat::RG8Unorm],
         Planes::TenBit => [MTLPixelFormat::R16Unorm, MTLPixelFormat::RG16Unorm],
+        Planes::Yuv420p | Planes::Yuv420p10 => return Err("Metal 不支持三平面 YUV 格式".into()),
     };
     let desc = descriptor(
         formats[i],
