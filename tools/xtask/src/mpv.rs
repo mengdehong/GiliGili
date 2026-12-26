@@ -99,6 +99,9 @@ fn compile(build: &Path) -> Result<()> {
     } else {
         Command::new("bash")
     };
+    if cfg!(target_os = "macos") && cfg!(target_arch = "x86_64") {
+        shell.env("GILIGILI_MPV_ARCH", "x86_64");
+    }
     execute(
         shell
             .current_dir(staging.path())

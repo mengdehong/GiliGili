@@ -57,7 +57,7 @@ jobs:
           inputs.runner != 'hosted'
         env:
           MODE: ${{ inputs.runner }}
-          GH_TOKEN: ${{ inputs.runner != 'local' && secrets.CI_RUNNERS_READ_TOKEN || '' }}
+          GH_TOKEN: ${{ secrets.CI_RUNNERS_READ_TOKEN }}
         run: bash .github/select-runners
 
   apple_host:
@@ -66,7 +66,8 @@ jobs:
     runs-on: ${{ needs.route.outputs.macos }}
     timeout-minutes: 3
     outputs:
-      desktop: ${{ steps.check.outputs.desktop }}
+      arm64: ${{ steps.check.outputs.arm64 }}
+      x64: ${{ steps.check.outputs.x64 }}
       ios: ${{ steps.check.outputs.ios }}
       tvos: ${{ steps.check.outputs.tvos }}
     steps:
@@ -76,8 +77,13 @@ jobs:
             echo "::notice::Low Mac disk space. Using GitHub-hosted runners."
             exit 0
           fi
-          if command -v dylibbundler >/dev/null && xcrun --sdk macosx --show-sdk-path >/dev/null; then
-            echo 'desktop=true' >> "$GITHUB_OUTPUT"
+          if xcrun --sdk macosx --show-sdk-path >/dev/null &&
+             python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' &&
+             which dylibbundler ninja pkg-config autoreconf glibtoolize >/dev/null; then
+            echo 'arm64=true' >> "$GITHUB_OUTPUT"
+            if command -v nasm >/dev/null && arch -x86_64 /usr/bin/python3 --version; then
+              echo 'x64=true' >> "$GITHUB_OUTPUT"
+            fi
           fi
           if xcrun --sdk iphoneos --show-sdk-path >/dev/null; then
             echo 'ios=true' >> "$GITHUB_OUTPUT"
@@ -415,7 +421,7 @@ jobs:
       - name: Install Windows playback dependencies
         shell: msys2 {0}
         run: |
-          packages=(vulkan-loader vulkan-headers ninja pkgconf python-pip python-jinja libass lcms2 zimg libiconv zlib shaderc spirv-cross)
+          packages=(vulkan-loader vulkan-headers ninja pkgconf python python-jinja libass lcms2 zimg libiconv zlib shaderc spirv-cross)
           if [[ $MSYSTEM == CLANGARM64 ]]; then
             packages+=(clang llvm lld)
           else
@@ -474,31 +480,36 @@ jobs:
     needs: [route, apple_host]
     if: "!cancelled() && (inputs.target == 'macos' || inputs.target == 'desktop' || inputs.target == 'all')"
     name: ${{ matrix.target }}
-    runs-on: ${{ matrix.target == 'aarch64-apple-darwin' && needs.apple_host.outputs.desktop == 'true' && needs.route.outputs.macos || matrix.runner }}
+    runs-on: ${{ needs.apple_host.outputs[matrix.cpu] == 'true' && needs.route.outputs.macos || matrix.runner }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          - cpu: arm64
+            runner: macos-15
             target: aarch64-apple-darwin
-            package: macos-arm64.dmg
-          - runner: macos-15-intel
+          - cpu: x64
+            runner: macos-15-intel
             target: x86_64-apple-darwin
-            package: macos-x64.dmg
     env:
-      BUILD_SYSTEM: ${{ matrix.target == 'aarch64-apple-darwin' && needs.apple_host.outputs.desktop == 'true' && 'macos-26' || matrix.runner }}
+      BUILD_SYSTEM: ${{ needs.apple_host.outputs[matrix.cpu] == 'true' && 'macos-26' || matrix.runner }}
       RUST_TARGET: ${{ matrix.target }}
-      ARTIFACT_NAME: giligili-${{ matrix.package }}
+      ARTIFACT_NAME: giligili-macos-${{ matrix.cpu }}.dmg
       RELEASE_PROFILE: dist
     steps:
       - *checkout
-      - name: Install macOS build tools
+      - name: Isolate the Intel target from the native runner cache
+        if: runner.environment == 'self-hosted' && matrix.cpu == 'x64'
+        run: echo "CARGO_TARGET_DIR=$RUNNER_TEMP/intel-target" >> "$GITHUB_ENV"
+
+      - name: Install macOS packaging tools
         if: runner.arch == 'ARM64' && runner.environment == 'github-hosted'
-        run: brew install autoconf automake libtool pkgconf dylibbundler uv
+        run: brew install dylibbundler
 
       - name: Install Intel macOS build tools
         if: runner.arch == 'X64'
+        timeout-minutes: 12
         env:
           MACPORTS_URL: https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg
           MACPORTS_SHA256: 87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63
@@ -508,7 +519,7 @@ jobs:
           printf '%s  %s\n' "$MACPORTS_SHA256" "$installer" | shasum -a 256 --check
           sudo installer -pkg "$installer" -target /
           sudo /opt/local/bin/port -N sync
-          sudo /opt/local/bin/port -N install autoconf automake libtool pkgconfig nasm dylibbundler uv
+          sudo /opt/local/bin/port -N install autoconf automake libtool pkgconfig nasm dylibbundler ninja
           echo /opt/local/bin >> "$GITHUB_PATH"
       - *install-rust
       - *cache-rust
@@ -518,7 +529,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cargo run --locked -p xtask -- bundle macos "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
+          cargo run --locked -p xtask --target "$RUST_TARGET" -- bundle macos "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
 
       - name: Verify macOS DMG and bundled playback library
         run: |
@@ -530,7 +541,8 @@ jobs:
           app="$mount/GiliGili.app"
           codesign --verify --deep --strict "$app"
           cd "$app/Contents"
-          arch=$(uname -m)
+          arch=${RUST_TARGET%%-*}
+          if [[ "$arch" == aarch64 ]]; then arch=arm64; fi
           for file in MacOS/giligili Frameworks/*.dylib; do
             lipo "$file" -verify_arch "$arch"
             otool -arch "$arch" -l "$file" | awk -v file="$file" -v target="$MACOSX_DEPLOYMENT_TARGET" '
@@ -751,6 +763,7 @@ jobs:
         if: "!cancelled() && matrix.suite == 'desktop'"
         with:
           name: linux-arm64-playback
+          overwrite: true
           path: playback-results/
           if-no-files-found: ignore
           retention-days: 7

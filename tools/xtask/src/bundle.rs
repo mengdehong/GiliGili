@@ -9,6 +9,7 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 fn root() -> &'static Path {
@@ -17,6 +18,17 @@ fn root() -> &'static Path {
 
 fn scripts(platform: &str) -> PathBuf {
     Path::new(crate::SCRIPTS).join(platform)
+}
+
+fn download(dir: &Path, name: &str, url: &str, checksum: &str) -> Result<PathBuf> {
+    let path = dir.join(name);
+    execute(
+        Command::new("bash")
+            .arg(root().join("scripts/desktop/fetch-source"))
+            .arg(&path)
+            .args([url, checksum]),
+    )?;
+    Ok(path)
 }
 
 struct Bundle<'a> {

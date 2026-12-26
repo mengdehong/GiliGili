@@ -1,23 +1,12 @@
 mod dependencies;
 
-use super::{Bundle, execute, read, root, scripts};
+use super::{Bundle, download, execute, read, root, scripts};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
-
-fn download(dir: &Path, name: &str, url: &str, checksum: &str) -> Result<PathBuf> {
-    let path = dir.join(name);
-    execute(
-        Command::new("bash")
-            .arg(root().join("scripts/desktop/fetch-source"))
-            .arg(&path)
-            .args([url, checksum]),
-    )?;
-    Ok(path)
-}
 
 const XKBCOMMON_URL: &str =
     "https://codeload.github.com/xkbcommon/libxkbcommon/tar.gz/refs/tags/xkbcommon-1.13.3";

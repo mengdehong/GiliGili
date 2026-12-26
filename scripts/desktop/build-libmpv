@@ -31,9 +31,12 @@ case $(uname -s) in
         gl=disabled
         cxx=c++
         link_flags="-Wl,-dead_strip -Wl,-exported_symbol,_mpv_*"
-        meson=(uvx --from "meson==$meson_version" --with ninja==1.13.0 --with jinja2==3.1.6 meson)
-        ffmpeg=(--enable-openssl --enable-videotoolbox)
-        mpv=(-Dgpl=false -Dlibcurl=disabled -Dcocoa=enabled -Dswift-build=enabled -Dcoreaudio=enabled "-Dswift-flags=-target $(uname -m)-apple-macosx$MACOSX_DEPLOYMENT_TARGET")
+        arch=${GILIGILI_MPV_ARCH:-$(uname -m)}
+        if [[ $arch == x86_64 ]]; then
+            export CC="clang -arch $arch" CXX="clang++ -arch $arch" OBJC="clang -arch $arch"
+        fi
+        ffmpeg=(--enable-openssl --enable-videotoolbox "--arch=$arch" "--cc=${CC:-clang}")
+        mpv=(-Dgpl=false -Dlibcurl=disabled -Dcocoa=enabled -Dswift-build=enabled -Dcoreaudio=enabled "-Dswift-flags=-target $arch-apple-macosx$MACOSX_DEPLOYMENT_TARGET")
         library=lib/libmpv.2.dylib
         ;;
     Linux)
@@ -64,10 +67,10 @@ case $(uname -s) in
     *) exit 1 ;;
 esac
 
+meson_wheel="meson-$meson_version-py3-none-any.whl"
+fetch_file "$meson_wheel" "https://files.pythonhosted.org/packages/08/84/1ae2022a3562ac011c80c090e387a07e189d077b01fe58a266759b8fc2ff/$meson_wheel" 9774eb62bbf2cb8043aa3feb771c09b510d112c0c382221e29aea7453ecce753
 if [[ $OSTYPE != darwin* ]]; then
-    meson_wheel="meson-$meson_version-py3-none-any.whl"
     glad_wheel="glad2-$glad_version-py3-none-any.whl"
-    fetch_file "$meson_wheel" "https://files.pythonhosted.org/packages/08/84/1ae2022a3562ac011c80c090e387a07e189d077b01fe58a266759b8fc2ff/$meson_wheel" 9774eb62bbf2cb8043aa3feb771c09b510d112c0c382221e29aea7453ecce753
     if [[ $gl == enabled ]]; then
         fetch_file "$glad_wheel" "https://files.pythonhosted.org/packages/5b/a1/17b55d9c36f05bfa9225f5f1d75c1abd4e0fa992110a5d5e6545df96ea4f/$glad_wheel" cfe84018233043554710aa747d0bf4be55015154f8bcd451765d1984bcc9d70b
     else
@@ -96,10 +99,12 @@ if [[ $OSTYPE == darwin* ]]; then
 elif [[ ${MSYSTEM:-} != CLANGARM64 ]]; then
     fetch nv-codec-headers https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/refs/tags/n12.2.72.0 dbeaec433d93b850714760282f1d0992b1254fc3b5a6cb7d76fc1340a1e47563
 fi
-if [[ $OSTYPE == linux* ]]; then
+if [[ $OSTYPE == linux* || $OSTYPE == darwin* ]]; then
     fetch jinja2 https://files.pythonhosted.org/packages/source/j/jinja2/jinja2-3.1.6.tar.gz 0137fb05990d35f1275a587e9aee6d56da821fc83491a0fb838183be43f66d6d
     fetch markupsafe https://files.pythonhosted.org/packages/source/m/markupsafe/markupsafe-3.0.3.tar.gz 722695808f4b6457b320fdc131280796bdceb04ab50fe1795cd540799ebe1698
     export PYTHONPATH="$PWD/jinja2/src:$PWD/markupsafe/src${PYTHONPATH:+:$PYTHONPATH}"
+fi
+if [[ $OSTYPE == linux* ]]; then
     fetch glslang https://codeload.github.com/KhronosGroup/glslang/tar.gz/refs/tags/15.4.0 b16c78e7604b9be9f546ee35ad8b6db6f39bbbbfb19e8d038b6fe2ea5bba4ff4
     fetch libplacebo/3rdparty/Vulkan-Headers https://codeload.github.com/KhronosGroup/Vulkan-Headers/tar.gz/refs/tags/v1.4.321 7c1874f9186d9e7d5245e279cdccaa77a66ed8f52871b428630aeb771dc7623c
     fetch libdrm https://dri.freedesktop.org/libdrm/libdrm-2.4.120.tar.xz 3bf55363f76c7250946441ab51d3a6cc0ae518055c0ff017324ab76cdefb327a
@@ -121,12 +126,16 @@ fi
 if [[ ${fetch_only:-} == 1 ]]; then
     exit 0
 fi
-if [[ $OSTYPE != darwin* ]]; then
-    python3 -m pip install --no-index --target "$PWD/python" --no-deps "$meson_wheel" ${glad_wheel:+"$glad_wheel"}
-    export PYTHONPATH="$PWD/python${PYTHONPATH:+:$PYTHONPATH}"
-    meson=(python3 -m mesonbuild.mesonmain)
+python3 -m zipfile -e "$meson_wheel" python
+if [[ -n ${glad_wheel:-} ]]; then
+    python3 -m zipfile -e "$glad_wheel" python
 fi
+export PYTHONPATH="$PWD/python${PYTHONPATH:+:$PYTHONPATH}"
+meson=(python3 -m mesonbuild.mesonmain)
 if [[ $OSTYPE == darwin* ]]; then
+    if [[ $arch == x86_64 ]]; then
+        meson=(arch -x86_64 /usr/bin/python3 -m mesonbuild.mesonmain)
+    fi
     git -C mpv apply "$scripts/macos/libmpv-videotoolbox.patch"
 elif [[ ${MSYSTEM:-} != CLANGARM64 ]]; then
     make -C nv-codec-headers install PREFIX="$prefix"
@@ -143,7 +152,7 @@ build() {
 if [[ $OSTYPE == darwin* ]]; then
     (
         cd openssl
-        ./Configure "darwin64-$(uname -m)-cc" --prefix="$prefix" --openssldir=/etc/ssl no-shared no-tests no-module
+        ./Configure "darwin64-$arch-cc" --prefix="$prefix" --openssldir=/etc/ssl no-shared no-tests no-module
         make -j"$jobs" install_dev
     )
     build freetype --default-library=static -Dharfbuzz=disabled -Dzlib=system
@@ -155,7 +164,7 @@ if [[ $OSTYPE == darwin* ]]; then
     (
         cd zimg
         ./autogen.sh
-        ./configure --prefix="$prefix" --disable-shared --enable-static
+        ./configure --build="$arch-apple-darwin" --prefix="$prefix" --disable-shared --enable-static
         make -j"$jobs" install
     )
 fi
@@ -204,7 +213,7 @@ fi
 build libplacebo --default-library=static -Ddemos=false -Dopengl="$gl" "${placebo[@]}"
 sed -i.bak "/^Libs:/s/$/ -l$cxx/" deps/lib/pkgconfig/libplacebo.pc
 if [[ $OSTYPE == linux* ]]; then
-    cp -r libplacebo/3rdparty/Vulkan-Headers/include/* "$prefix/include/"
+    cp -R libplacebo/3rdparty/Vulkan-Headers/include/* "$prefix/include/"
     cat > "$prefix/lib/pkgconfig/vulkan.pc" <<EOF
 Name: Vulkan
 Description: Vulkan loader and pinned headers

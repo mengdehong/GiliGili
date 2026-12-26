@@ -1,24 +1,16 @@
 set -eo pipefail
 
-macos=giligili-mba
-linux=giligili-debian13
-arm64=giligili-ace3
-if [[ "$MODE" != local ]]; then
-  if [[ -z "$GH_TOKEN" ]] || ! idle=$(timeout 10s gh api "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" |
-    jq -r '.runners[] | select(.status == "online" and .busy == false) | .labels[].name'); then
-    echo "::notice::Runner availability unknown. Using GitHub-hosted runners."
-    exit 0
+if [[ "$MODE" == hosted ]]; then exit 0; fi
+if [[ -z "${GH_TOKEN:-}" ]] || ! available=$(timeout 10s gh api "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" |
+  jq -r --arg mode "$MODE" '.runners[] | select(.status == "online" and ($mode == "local" or .busy == false)) | .labels[].name'); then
+  echo "::notice::Runner availability unknown. Using GitHub-hosted runners."
+  exit 0
+fi
+select_runner() {
+  if grep -Fxq "$2" <<< "$available"; then
+    echo "$1=$2" >> "$GITHUB_OUTPUT"
   fi
-fi
-available() {
-  [[ "$MODE" == local ]] || grep -Fxq "$1" <<< "$idle"
 }
-if available "$macos"; then
-  echo "macos=$macos" >> "$GITHUB_OUTPUT"
-fi
-if available "$linux"; then
-  echo "linux=$linux" >> "$GITHUB_OUTPUT"
-fi
-if available "$arm64"; then
-  echo "arm64=$arm64" >> "$GITHUB_OUTPUT"
-fi
+select_runner macos giligili-mba
+select_runner linux giligili-debian13
+select_runner arm64 giligili-ace3
