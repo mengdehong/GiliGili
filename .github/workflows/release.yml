@@ -25,7 +25,7 @@ on:
       target:
         description: Build target
         type: choice
-        options: [desktop, mobile, android, ios, tvos, linux, linux-arm64-core, windows, macos, all]
+        options: [desktop, mobile, android, ios, tvos, linux, linux-arm64-core, windows, macos, preview-1-intel, all]
         default: desktop
       android_abi:
         description: Android APK architecture
@@ -520,7 +520,8 @@ jobs:
           mkdir -p dist
           cargo run --locked -p xtask -- bundle macos "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
 
-      - name: Verify macOS DMG and bundled playback library
+      - &verify-macos-dmg
+        name: Verify macOS DMG and bundled playback library
         run: |
           image="dist/$ARTIFACT_NAME"
           mount="$RUNNER_TEMP/macos-dmg"
@@ -530,7 +531,8 @@ jobs:
           app="$mount/GiliGili.app"
           codesign --verify --deep --strict "$app"
           cd "$app/Contents"
-          arch=$(uname -m)
+          arch=${RUST_TARGET%%-*}
+          if [[ "$arch" == aarch64 ]]; then arch=arm64; fi
           for file in MacOS/giligili Frameworks/*.dylib; do
             lipo "$file" -verify_arch "$arch"
             otool -arch "$arch" -l "$file" | awk -v file="$file" -v target="$MACOSX_DEPLOYMENT_TARGET" '
@@ -567,6 +569,67 @@ jobs:
           EOF
           "$RUNNER_TEMP/probe/MacOS/check"
 
+      - *upload-installer
+
+  preview_intel:
+    needs: route
+    permissions:
+      contents: read
+      actions: read
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.target == 'preview-1-intel' &&
+      inputs.runner == 'local' && needs.route.outputs.macos == 'giligili-mba' &&
+      github.repository == 'mengdehong/GiliGili' && github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ${{ needs.route.outputs.macos }}
+    timeout-minutes: 90
+    env:
+      RUST_TARGET: x86_64-apple-darwin
+      ARTIFACT_NAME: giligili-macos-x64.dmg
+      RELEASE_PROFILE: dist
+      CARGO_BUILD_JOBS: '5'
+      SOURCE: 456640f464f2f0494b4615eec8af4ba265078ba5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 456640f464f2f0494b4615eec8af4ba265078ba5
+          persist-credentials: false
+      - name: Verify source and Intel playback library
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51920348988" |
+            jq -e --arg sha "$SOURCE" '.head_sha == $sha and .head_branch == "main" and .event == "push" and .conclusion == "success"'
+          arch -x86_64 /usr/bin/true
+          rustup target add "$RUST_TARGET"
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/intel-target" >> "$GITHUB_ENV"
+          echo "MACOSX_DEPLOYMENT_TARGET=$(plutil -extract LSMinimumSystemVersion raw scripts/desktop/macos/Info.plist)" >> "$GITHUB_ENV"
+          cd "$RUNNER_TEMP"
+          gh release download v0.1.24 -R "$GITHUB_REPOSITORY" -p "$ARTIFACT_NAME"
+          echo "a2190d01788756b072be4d510b53bba279a1ab22d4a048812ecf4c447cdc77c2  $ARTIFACT_NAME" | shasum -a 256 --check
+          mkdir -p stable mpv
+          hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/stable" "$ARTIFACT_NAME"
+          trap 'hdiutil detach "$RUNNER_TEMP/stable"' EXIT
+          codesign --verify --deep --strict stable/GiliGili.app
+          cp stable/GiliGili.app/Contents/Frameworks/libmpv.2.dylib stable/GiliGili.app/Contents/Resources/libmpv.LICENSE mpv/
+          lipo mpv/libmpv.2.dylib -verify_arch x86_64
+          echo "MPV_DIR=$RUNNER_TEMP/mpv" >> "$GITHUB_ENV"
+          echo "GILIGILI_PATCHED_LIBMPV=$RUNNER_TEMP/mpv/libmpv.2.dylib" >> "$GITHUB_ENV"
+
+      - name: Build Intel preview
+        shell: bash
+        run: |
+          scripts/ci preview-version 0.1.25-preview.1
+          test "$(scripts/ci version)" = 0.1.25-preview.1
+      - *build-release
+      - name: Build Intel DMG
+        shell: bash
+        run: |
+          mkdir -p dist
+          cargo run --target "$RUST_TARGET" --locked -p xtask -- bundle macos "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
+      - *verify-macos-dmg
       - *upload-installer
 
   verify_appimage:
