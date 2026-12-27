@@ -14,7 +14,7 @@ use crate::{
             Linux, Session,
             desktop::{
                 DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, DesktopSession, IsolatedProfile, Progress,
-                VideoQualityPreset, WindowInfo, default_accounts_dir, detect_binary_version,
+                VideoQualityPreset, WindowInfo, detect_binary_version, resolve_accounts_dir,
             },
             snapshot_with_runtime,
         },
@@ -135,6 +135,23 @@ impl Load {
             Self::FourK => VideoQualityPreset::P4k,
         }
     }
+
+    fn matches(self, width: u32, height: u32) -> bool {
+        let (long, short) = (width.max(height), width.min(height));
+        match self {
+            Self::Daily => short == 1080 && long <= 1920,
+            Self::FourK => short == 2160 && long <= 4096,
+        }
+    }
+
+    fn validate(self, width: u32, height: u32) -> Result<()> {
+        ensure!(
+            self.matches(width, height),
+            "要求 {}，实际解码 {width}×{height}",
+            self.label()
+        );
+        Ok(())
+    }
 }
 
 pub fn run(scenario: Scenario) -> Result<()> {
@@ -143,16 +160,16 @@ pub fn run(scenario: Scenario) -> Result<()> {
     match scenario {
         Scenario::Run(options) => run_suite(&desktop, options),
         Scenario::ColdStart(args) => {
-            let accounts = resolve_accounts_dir(args.accounts_from.as_deref());
+            let accounts = resolve_accounts_dir(args.accounts_from.as_deref())?;
             run_rounds(&desktop, &args.binary, args.runs, |session| {
                 let cold = measure_cold_start(&desktop, session, accounts.as_deref())?;
                 Ok(format!("冷启动 {cold:.3} s"))
             })
         }
         Scenario::Home(args) => {
-            let accounts = resolve_accounts_dir(args.target.accounts_from.as_deref());
+            let accounts = resolve_accounts_dir(args.target.accounts_from.as_deref())?;
             run_rounds(&desktop, &args.target.binary, args.target.runs, |session| {
-                let stats = measure_home(&desktop, session, args.seconds, accounts.as_deref())?;
+                let (stats, _) = measure_home(&desktop, session, args.seconds, accounts.as_deref())?;
                 Ok(format!("首页 {stats}"))
             })
         }
@@ -163,10 +180,11 @@ pub fn run(scenario: Scenario) -> Result<()> {
 
 fn run_video(desktop: &DesktopSession, args: VideoArgs, load: Load) -> Result<()> {
     let video = Video::from_bvid(&args.bvid)?;
-    let accounts = resolve_accounts_dir(args.target.accounts_from.as_deref())
-        .context("在线播放测试需要已登录的账号数据库，请通过 --accounts-from 指定")?;
+    let accounts = resolve_accounts_dir(args.target.accounts_from.as_deref())?.context(
+        "在线播放测试需要已登录的账号数据库，请先在 GiliGili 登录或通过 --accounts-from 指定",
+    )?;
     run_rounds(desktop, &args.target.binary, args.target.runs, |session| {
-        let stats = measure_playback(desktop, session, &video, load, args.seconds, &accounts)?;
+        let (stats, _) = measure_playback(desktop, session, &video, load, args.seconds, &accounts)?;
         Ok(format!("{}    {stats}", load.label()))
     })
 }
@@ -175,13 +193,9 @@ fn run_suite(desktop: &DesktopSession, options: RunOptions) -> Result<()> {
     let daily = Video::from_bvid(&options.daily)?;
     let four_k = Video::from_bvid(&options.four_k)?;
     let target = Linux.inspect_target(TargetName::Giligili, &options.binary, None)?;
-    let accounts = resolve_accounts_dir(options.accounts_from.as_deref())
-        .context("在线播放测试需要已登录的账号数据库，请通过 --accounts-from 指定")?;
-    ensure!(
-        accounts.join("accounts.sqlite3").is_file(),
-        "未找到账号数据库 {}",
-        accounts.join("accounts.sqlite3").display()
-    );
+    let accounts = resolve_accounts_dir(options.accounts_from.as_deref())?.context(
+        "在线播放测试需要已登录的账号数据库，请先在 GiliGili 登录或通过 --accounts-from 指定",
+    )?;
     let version = match options.version_label {
         Some(v) => v,
         None => detect_binary_version(&target.executable)?,
@@ -213,13 +227,22 @@ fn run_suite(desktop: &DesktopSession, options: RunOptions) -> Result<()> {
         tab_s: Vec::new(),
         home: Vec::new(),
         playback_timing: Some(PlaybackTiming { warmup: PLAY_SETTLE_SECS, seconds: play_seconds }),
-        danmaku_off_verified: true,
+        danmaku_off_verified: false,
         danmaku: None,
         daily: Vec::new(),
         four_k: Vec::new(),
     };
 
     fs::create_dir_all(&options.out)?;
+    let mut verified_window: Option<[u32; 2]> = None;
+    let mut record_window = |size: [u32; 2]| -> Result<()> {
+        if let Some(prev) = verified_window {
+            ensure!(prev == size, "各轮实测窗口尺寸不一致：{prev:?} vs {size:?}");
+        } else {
+            verified_window = Some(size);
+        }
+        Ok(())
+    };
 
     run_rounds(desktop, &options.binary, options.runs, |session| {
         let cold = measure_cold_start(desktop, session, Some(&accounts))?;
@@ -228,14 +251,17 @@ fn run_suite(desktop: &DesktopSession, options: RunOptions) -> Result<()> {
     })?;
 
     run_rounds(desktop, &options.binary, options.runs, |session| {
-        let stats = measure_home(desktop, session, home_seconds, Some(&accounts))?;
+        let (stats, size) = measure_home(desktop, session, home_seconds, Some(&accounts))?;
+        record_window(size)?;
         client.home.push(stats);
         Ok(format!("首页 {stats}"))
     })?;
 
     for (load, video) in [(Load::Daily, &daily), (Load::FourK, &four_k)] {
         run_rounds(desktop, &options.binary, options.runs, |session| {
-            let stats = measure_playback(desktop, session, video, load, play_seconds, &accounts)?;
+            let (stats, size) =
+                measure_playback(desktop, session, video, load, play_seconds, &accounts)?;
+            record_window(size)?;
             if load == Load::Daily {
                 client.daily.push(stats);
             } else {
@@ -245,10 +271,12 @@ fn run_suite(desktop: &DesktopSession, options: RunOptions) -> Result<()> {
         })?;
     }
 
+    client.danmaku_off_verified = true;
+    let verified_window = verified_window.context("未获取到实测窗口尺寸")?;
     let result = Benchmark {
         platform: Some("linux".into()),
         commit: options.commit,
-        window_size: Some([DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT]),
+        window_size: Some(verified_window),
         memory_metric: env.memory_metric.clone(),
         environment: meta.join(" · "),
         date: Local::now().format("%Y-%m-%d").to_string(),
@@ -267,10 +295,6 @@ fn run_suite(desktop: &DesktopSession, options: RunOptions) -> Result<()> {
     fs::write(&md_path, markdown)?;
     println!("{}\n{}", json_path.display(), md_path.display());
     Ok(())
-}
-
-fn resolve_accounts_dir(explicit: Option<&Path>) -> Option<PathBuf> {
-    explicit.map(Path::to_path_buf).or_else(default_accounts_dir)
 }
 
 fn run_rounds(
@@ -377,7 +401,7 @@ fn measure_home(
     session: &mut Session,
     seconds: u64,
     accounts_dir: Option<&Path>,
-) -> Result<Usage> {
+) -> Result<(Usage, [u32; 2])> {
     let profile = IsolatedProfile::create(
         VideoQualityPreset::Automatic,
         accounts_dir,
@@ -385,14 +409,18 @@ fn measure_home(
     )?;
     let started = spawn_isolated(desktop, session, &profile, None)?;
     let (root, window) = wait_for_window(desktop, session, started, &profile.trace_path())?;
-    desktop.align_window(window, DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)?;
+    let aligned = desktop.align_window(window, DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)?;
+    let verified_size = [
+        aligned.width.context("未确认窗口宽度")?,
+        aligned.height.context("未确认窗口高度")?,
+    ];
     settle(HOME_SETTLE_SECS, seconds)?;
     let (cpu, memory_mb, _) = perf::sample_usage(session, root, seconds, |session| {
         let tree = session.observe()?;
         ensure!(desktop.find_window(&tree.members)?.is_some(), "采样期间主窗口不可见");
         Ok(())
     })?;
-    Ok(Usage { cpu, memory_mb })
+    Ok((Usage { cpu, memory_mb }, verified_size))
 }
 
 fn measure_playback(
@@ -402,7 +430,7 @@ fn measure_playback(
     load: Load,
     seconds: u64,
     accounts_dir: &Path,
-) -> Result<Usage> {
+) -> Result<(Usage, [u32; 2])> {
     eprintln!("giligili · {} · {}", video.bvid(), load.label());
     let profile = IsolatedProfile::create(
         load.quality(),
@@ -412,8 +440,22 @@ fn measure_playback(
     let link = video.native_url();
     let started = spawn_isolated(desktop, session, &profile, Some(&link))?;
     let (root, window) = wait_for_window(desktop, session, started, &profile.trace_path())?;
-    desktop.align_window(window, DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)?;
+    let aligned = desktop.align_window(window, DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)?;
+    let verified_size = [
+        aligned.width.context("未确认窗口宽度")?,
+        aligned.height.context("未确认窗口高度")?,
+    ];
     wait_for_playback(desktop, session, &profile.trace_path())?;
+    let observed = desktop.verify_playback_stats(aligned, profile.root_path())?;
+    load.validate(observed.width, observed.height)?;
+    ensure!(
+        observed.avc,
+        "检测到 GiliGili 视频流为「{}」（{}×{}），不是 H.264（AVC）",
+        observed.stream_text,
+        observed.width,
+        observed.height
+    );
+    ensure!(observed.danmaku_off, "播放统计显示弹幕仍在绘制，未处于关闭状态");
     settle(PLAY_SETTLE_SECS, seconds)?;
     let before = read_progress(desktop, session)?;
     let (cpu, memory_mb, _) = perf::sample_usage(session, root, seconds, |session| {
@@ -427,7 +469,7 @@ fn measure_playback(
     })?;
     let after = read_progress(desktop, session)?;
     before.verify(after)?;
-    Ok(Usage { cpu, memory_mb })
+    Ok((Usage { cpu, memory_mb }, verified_size))
 }
 
 fn wait_for_playback(desktop: &DesktopSession, session: &mut Session, trace_path: &Path) -> Result<()> {

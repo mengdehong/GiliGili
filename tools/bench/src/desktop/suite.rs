@@ -108,7 +108,7 @@ pub fn run(options: Options) -> Result<()> {
     let mut result = Benchmark {
         platform: Some("macos".into()),
         commit: None,
-        window_size: Some([1280, 800]),
+        window_size: None,
         memory_metric: Some("phys_footprint_mb".into()),
         environment: meta.join(" · "),
         date: String::from_utf8(date.stdout)?.trim().to_owned(),

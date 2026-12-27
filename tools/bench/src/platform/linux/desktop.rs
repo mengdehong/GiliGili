@@ -3,6 +3,7 @@ use crate::{
     platform::{Display, check_interrupted, wait_until},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -11,6 +12,7 @@ use std::{
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::LazyLock,
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
@@ -188,44 +190,163 @@ impl DesktopSession {
     }
 
     pub fn align_window(&self, window: WindowInfo, width: u32, height: u32) -> Result<WindowInfo> {
-        let Some(sock) = self.niri_socket.as_deref() else {
-            return Ok(window);
-        };
-        let Some(id) = window.id else {
-            return Ok(window);
-        };
-        let run_action = |args: &[&str]| -> Result<()> {
-            let mut cmd = Command::new("niri");
-            cmd.env("NIRI_SOCKET", sock).args(["msg", "action"]).args(args);
-            let output = cmd.output().context("执行 niri msg action 失败")?;
+        let target = [ProcessIdentity { pid: window.pid, started_at_unix_micros: 0 }];
+        if let Some(sock) = self.niri_socket.as_deref() {
+            let id = window.id.context("Niri 窗口缺少 ID，无法调整尺寸")?;
+            let id_str = id.to_string();
+            let width_str = width.to_string();
+            let height_str = height.to_string();
+            niri_action(sock, &["move-window-to-floating", "--id", &id_str])?;
+            niri_action(sock, &["set-window-width", "--id", &id_str, &width_str])?;
+            niri_action(sock, &["set-window-height", "--id", &id_str, &height_str])?;
+            return wait_window_size(width, height, || {
+                let response = niri_request(sock, "\"Windows\"\n")?;
+                Ok(parse_niri_window(&response, &target))
+            });
+        }
+        if env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
+            let selector = format!("pid:{}", window.pid);
+            let _ = Command::new("hyprctl")
+                .args(["dispatch", "setfloating", &selector])
+                .stdin(Stdio::null())
+                .output();
+            let resize = format!("exact {width} {height},{selector}");
+            let output = Command::new("hyprctl")
+                .args(["dispatch", "resizewindowpixel", &resize])
+                .stdin(Stdio::null())
+                .output()
+                .context("执行 hyprctl 调整窗口尺寸失败")?;
             ensure!(
                 output.status.success(),
-                "niri msg action {:?} 失败：{}",
-                args,
+                "hyprctl 调整窗口尺寸失败：{}",
                 String::from_utf8_lossy(&output.stderr).trim()
             );
-            Ok(())
-        };
-        let id_str = id.to_string();
-        let width_str = width.to_string();
-        let height_str = height.to_string();
-        run_action(&["move-window-to-floating", "--id", &id_str])?;
-        run_action(&["set-window-width", "--id", &id_str, &width_str])?;
-        run_action(&["set-window-height", "--id", &id_str, &height_str])?;
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let target = [ProcessIdentity { pid: window.pid, started_at_unix_micros: 0 }];
-        while Instant::now() < deadline {
-            check_interrupted()?;
-            if let Ok(response) = niri_request(sock, "\"Windows\"\n")
-                && let Some(current) = parse_niri_window(&response, &target)
-                && current.width == Some(width)
-                && current.height == Some(height)
-            {
-                return Ok(current);
-            }
-            wait_until(Instant::now() + Duration::from_millis(25))?;
+            return wait_window_size(width, height, || hyprland_window(&target));
         }
-        Ok(WindowInfo { width: Some(width), height: Some(height), ..window })
+        if env::var_os("SWAYSOCK").is_some() {
+            let id = window.id.context("Sway 窗口缺少 ID，无法调整尺寸")?;
+            let cmd = format!("[con_id={id}] floating enable, resize set {width} {height}");
+            let output = Command::new("swaymsg")
+                .arg(&cmd)
+                .stdin(Stdio::null())
+                .output()
+                .context("执行 swaymsg 调整窗口尺寸失败")?;
+            ensure!(
+                output.status.success(),
+                "swaymsg 调整窗口尺寸失败：{}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+            return wait_window_size(width, height, || sway_window(&target));
+        }
+        if self.x11_display.is_some() {
+            let id = window.id.context("X11 窗口缺少 ID，无法调整尺寸")?;
+            let mut cmd = Command::new("xdotool");
+            self.apply_env(&mut cmd);
+            let output = cmd
+                .args([
+                    "windowsize",
+                    "--sync",
+                    &id.to_string(),
+                    &width.to_string(),
+                    &height.to_string(),
+                ])
+                .stdin(Stdio::null())
+                .output()
+                .context("执行 xdotool 调整窗口尺寸失败")?;
+            ensure!(
+                output.status.success(),
+                "xdotool 调整窗口尺寸失败：{}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+            return wait_window_size(width, height, || x11_window(self, &target));
+        }
+        ensure!(
+            window.width == Some(width) && window.height == Some(height),
+            "当前桌面环境无法确认窗口尺寸为 {width}×{height}（实际 {:?}×{:?}）",
+            window.width,
+            window.height
+        );
+        Ok(window)
+    }
+
+    pub fn verify_playback_stats(
+        &self,
+        window: WindowInfo,
+        work_dir: &Path,
+    ) -> Result<ObservedPlayback> {
+        let Some(sock) = self.niri_socket.as_deref() else {
+            bail!("当前桌面环境暂不支持自动截屏校验实际播放视频流与弹幕状态（目前支持 Niri Wayland）");
+        };
+        let id = window.id.context("缺少窗口 ID，无法校验实际播放视频流")?;
+        let id_str = id.to_string();
+        niri_action(sock, &["focus-window", "--id", &id_str])?;
+        wait_until(Instant::now() + Duration::from_millis(150))?;
+        self.send_shift_i()?;
+
+        struct OverlayGuard<'a> {
+            desktop: &'a DesktopSession,
+            sock: &'a Path,
+            id_str: String,
+        }
+        impl Drop for OverlayGuard<'_> {
+            fn drop(&mut self) {
+                let _ = niri_action(self.sock, &["focus-window", "--id", &self.id_str]);
+                let _ = self.desktop.send_shift_i();
+            }
+        }
+        let guard = OverlayGuard { desktop: self, sock, id_str: id_str.clone() };
+
+        let png_path = work_dir.join("playback-stats.png");
+        let mut last_ocr = String::new();
+        for _ in 0..4 {
+            check_interrupted()?;
+            wait_until(Instant::now() + Duration::from_millis(400))?;
+            let path_str = png_path.to_str().context("临时截图路径包含非 UTF-8 字符")?;
+            niri_action(
+                sock,
+                &[
+                    "screenshot-window",
+                    "--id",
+                    &id_str,
+                    "--silent",
+                    "--wait",
+                    "--path",
+                    path_str,
+                ],
+            )?;
+            let ocr = run_tesseract(&png_path)?;
+            if let Some(observed) = parse_stats_overlay(&ocr) {
+                drop(guard);
+                wait_until(Instant::now() + Duration::from_millis(200))?;
+                return Ok(observed);
+            }
+            last_ocr = ocr;
+        }
+        drop(guard);
+        wait_until(Instant::now() + Duration::from_millis(200))?;
+        let preview = last_ocr
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .take(8)
+            .collect::<Vec<_>>()
+            .join(" | ");
+        bail!("无法从播放统计浮层读取视频流或弹幕状态（OCR 摘要：{preview}）")
+    }
+
+    fn send_shift_i(&self) -> Result<()> {
+        let mut cmd = Command::new("wtype");
+        self.apply_env(&mut cmd);
+        let output = cmd
+            .args(["-M", "shift", "-k", "i", "-m", "shift"])
+            .stdin(Stdio::null())
+            .output()
+            .context("执行 wtype 切换播放统计浮层失败，请确认已安装 wtype")?;
+        ensure!(
+            output.status.success(),
+            "wtype 发送 Shift+I 失败：{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        Ok(())
     }
 
     pub fn mpris_owner_pid(&self) -> Result<Option<i32>> {
@@ -294,6 +415,15 @@ impl DesktopSession {
         }
         Ok(Some(String::from_utf8_lossy(&output.stdout).trim().to_owned()))
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObservedPlayback {
+    pub width: u32,
+    pub height: u32,
+    pub avc: bool,
+    pub stream_text: String,
+    pub danmaku_off: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -390,6 +520,10 @@ impl IsolatedProfile {
     pub fn trace_path(&self) -> PathBuf {
         self.root.path().join("stderr.log")
     }
+
+    pub fn root_path(&self) -> &Path {
+        self.root.path()
+    }
 }
 
 pub fn benchmark_settings(quality: VideoQualityPreset) -> Value {
@@ -425,13 +559,24 @@ pub fn benchmark_settings(quality: VideoQualityPreset) -> Value {
 }
 
 pub fn default_accounts_dir() -> Option<PathBuf> {
-    if let Some(dir) = env::var_os("XDG_DATA_HOME")
+    let candidate = if let Some(dir) = env::var_os("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
     {
-        return Some(dir.join("giligili"));
+        dir.join("giligili")
+    } else {
+        PathBuf::from(env::var_os("HOME")?).join(".local/share/giligili")
+    };
+    candidate.join("accounts.sqlite3").is_file().then_some(candidate)
+}
+
+pub fn resolve_accounts_dir(explicit: Option<&Path>) -> Result<Option<PathBuf>> {
+    if let Some(dir) = explicit {
+        let db = dir.join("accounts.sqlite3");
+        ensure!(db.is_file(), "未找到指定的账号数据库 {}", db.display());
+        return Ok(Some(dir.to_path_buf()));
     }
-    env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share/giligili"))
+    Ok(default_accounts_dir())
 }
 
 fn socket_exists(runtime_dir: &Path, name: &str) -> bool {
@@ -676,17 +821,143 @@ fn x11_window(session: &DesktopSession, members: &[ProcessIdentity]) -> Result<O
             .output();
         if let Ok(output) = output
             && output.status.success()
-            && !String::from_utf8_lossy(&output.stdout).trim().is_empty()
+            && let Some(first) = String::from_utf8_lossy(&output.stdout).lines().next()
+            && let Ok(wid) = first.trim().parse::<u64>()
         {
-            return Ok(Some(WindowInfo {
-                id: None,
-                pid: member.pid,
-                width: None,
-                height: None,
-            }));
+            let (width, height) = x11_window_geometry(session, wid);
+            return Ok(Some(WindowInfo { id: Some(wid), pid: member.pid, width, height }));
         }
     }
     Ok(None)
+}
+
+fn x11_window_geometry(session: &DesktopSession, wid: u64) -> (Option<u32>, Option<u32>) {
+    let mut cmd = Command::new("xdotool");
+    session.apply_env(&mut cmd);
+    let Ok(output) = cmd
+        .args(["getwindowgeometry", "--shell", &wid.to_string()])
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return (None, None);
+    };
+    if !output.status.success() {
+        return (None, None);
+    }
+    parse_x11_geometry(&String::from_utf8_lossy(&output.stdout))
+}
+
+pub fn parse_x11_geometry(output: &str) -> (Option<u32>, Option<u32>) {
+    let mut width = None;
+    let mut height = None;
+    for line in output.lines() {
+        if let Some(v) = line.strip_prefix("WIDTH=") {
+            width = v.trim().parse().ok();
+        } else if let Some(v) = line.strip_prefix("HEIGHT=") {
+            height = v.trim().parse().ok();
+        }
+    }
+    (width, height)
+}
+
+fn niri_action(sock: &Path, args: &[&str]) -> Result<()> {
+    let output = Command::new("niri")
+        .env("NIRI_SOCKET", sock)
+        .args(["msg", "action"])
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .context("执行 niri msg action 失败")?;
+    ensure!(
+        output.status.success(),
+        "niri msg action {:?} 失败：{}",
+        args,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
+}
+
+fn wait_window_size(
+    width: u32,
+    height: u32,
+    mut query: impl FnMut() -> Result<Option<WindowInfo>>,
+) -> Result<WindowInfo> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut last: Option<WindowInfo> = None;
+    while Instant::now() < deadline {
+        check_interrupted()?;
+        if let Ok(Some(current)) = query() {
+            if current.width == Some(width) && current.height == Some(height) {
+                return Ok(current);
+            }
+            last = Some(current);
+        }
+        wait_until(Instant::now() + Duration::from_millis(25))?;
+    }
+    match last {
+        Some(win) => bail!("窗口尺寸未对齐到 {width}×{height}（实际 {:?}×{:?}）", win.width, win.height),
+        None => bail!("调整窗口尺寸后未检测到目标窗口"),
+    }
+}
+
+fn run_tesseract(image: &Path) -> Result<String> {
+    let output = Command::new("tesseract")
+        .arg(image)
+        .arg("stdout")
+        .args(["-l", "chi_sim+eng"])
+        .stdin(Stdio::null())
+        .output()
+        .context("执行 tesseract OCR 失败，请确认已安装 tesseract 与 chi_sim/eng 语言包")?;
+    ensure!(
+        output.status.success(),
+        "tesseract OCR 失败：{}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+pub fn parse_stats_overlay(ocr_text: &str) -> Option<ObservedPlayback> {
+    static STREAM_LINE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"视\s*频\s*流").ok());
+    static SIZE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(r"(?:^|[^0-9])([0-9]{3,4})\s*[×xX]\s*([0-9]{3,4})(?:$|[^0-9])").ok()
+    });
+    static DANMAKU_FPS: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r"(?i)弹\s*幕\s*([^\n\r]{1,24}?)\s*fps").ok());
+
+    let stream_re = STREAM_LINE.as_ref()?;
+    let size_re = SIZE.as_ref()?;
+    let danmaku_re = DANMAKU_FPS.as_ref()?;
+
+    let mut stream_match = None;
+    for line in ocr_text.lines() {
+        if !stream_re.is_match(line) {
+            continue;
+        }
+        if let Some(cap) = size_re.captures(line)
+            && let (Ok(w), Ok(h)) = (cap[1].parse::<u32>(), cap[2].parse::<u32>())
+            && (256..=8192).contains(&w)
+            && (144..=8192).contains(&h)
+        {
+            let upper = line.to_ascii_uppercase();
+            let avc = upper.contains("H.264") || upper.contains("H264") || upper.contains("AVC");
+            stream_match = Some((w, h, avc, line.trim().to_owned()));
+            break;
+        }
+    }
+    let (width, height, avc, stream_text) = stream_match?;
+
+    let danmaku_cap = danmaku_re.captures(ocr_text)?;
+    let raw_fps = danmaku_cap[1].trim();
+    let has_digit = raw_fps.bytes().any(|b| b.is_ascii_digit());
+    let has_dash = raw_fps
+        .chars()
+        .any(|c| matches!(c, '—' | '一' | '-' | '–' | '−' | '_' | '~'));
+    if !has_digit && !has_dash {
+        return None;
+    }
+    let danmaku_off = !has_digit && has_dash;
+
+    Some(ObservedPlayback { width, height, avc, stream_text, danmaku_off })
 }
 
 pub fn parse_busctl_u32(output: &str) -> Option<u32> {
@@ -797,5 +1068,56 @@ mod tests {
                 })
                 .is_err()
         );
+    }
+
+    #[test]
+    fn parses_stats_overlay_for_resolution_avc_and_danmaku_state() {
+        let sample_1080 = "\
+视 频 流 1920X1080 - H.264 (AVC)
+重 绘 恭 率 界 面 14.9 - 弹 幕 一 fps
+";
+        let parsed = parse_stats_overlay(sample_1080);
+        assert_eq!(
+            parsed,
+            Some(ObservedPlayback {
+                width: 1920,
+                height: 1080,
+                avc: true,
+                stream_text: "视 频 流 1920X1080 - H.264 (AVC)".into(),
+                danmaku_off: true,
+            })
+        );
+
+        let sample_4k_hevc = "\
+视频流 3840×2160 · H.265 (HEVC) · 18.2 Mbps
+重绘帧率 界面 12.0 · 弹幕 — fps
+";
+        let hevc = parse_stats_overlay(sample_4k_hevc);
+        assert!(
+            hevc.as_ref()
+                .is_some_and(|p| p.width == 3840 && p.height == 2160 && !p.avc && p.danmaku_off)
+        );
+
+        let sample_danmaku_on = "\
+视频流 1920x1080 · H.264 (AVC)
+重绘帧率 界面 15.0 · 弹幕 59.8 fps
+";
+        let dm_on = parse_stats_overlay(sample_danmaku_on);
+        assert!(dm_on.as_ref().is_some_and(|p| p.avc && !p.danmaku_off));
+
+        assert_eq!(parse_stats_overlay("视频流 1920x1080 · H.264 (AVC)\n"), None);
+    }
+
+    #[test]
+    fn parses_x11_geometry_and_validates_explicit_accounts_dir() -> Result<()> {
+        assert_eq!(
+            parse_x11_geometry("WINDOW=12345\nX=0\nY=0\nWIDTH=1280\nHEIGHT=800\nSCREEN=0\n"),
+            (Some(1280), Some(800))
+        );
+        let dir = tempfile::tempdir()?;
+        assert!(resolve_accounts_dir(Some(dir.path())).is_err());
+        fs::write(dir.path().join("accounts.sqlite3"), b"")?;
+        assert_eq!(resolve_accounts_dir(Some(dir.path()))?, Some(dir.path().to_path_buf()));
+        Ok(())
     }
 }
