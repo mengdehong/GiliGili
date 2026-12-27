@@ -2889,16 +2889,19 @@ fn run_with<B: Backend + 'static>(
                 if passive {
                     platform::desktop::present_in_background(window, cx);
                 }
-                ui::after_next_draw(window, move |_, _cx| {
+                ui::after_next_draw(window, move |window, _cx| {
                     if let Some(started_at) = trace_startup {
                         use std::io::Write as _;
 
                         let elapsed_us =
                             u64::try_from(started_at.elapsed().as_micros()).unwrap_or(u64::MAX);
+                        let size = window.viewport_size();
+                        let width = f32::from(size.width).round().max(0.0) as u32;
+                        let height = f32::from(size.height).round().max(0.0) as u32;
                         let mut stderr = std::io::stderr().lock();
                         let _ = writeln!(
                             stderr,
-                            "giligili.startup stage=WindowPresented elapsed_us={elapsed_us}"
+                            "giligili.startup stage=WindowPresented elapsed_us={elapsed_us} width={width} height={height}"
                         );
                         let _ = stderr.flush();
                     }

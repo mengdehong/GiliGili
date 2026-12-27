@@ -342,6 +342,42 @@ impl Checkpoint {
     }
 }
 
+fn trace_playback(info: &media_core::playback::PlaybackInfo, danmaku_enabled: bool) {
+    use std::{
+        ffi::OsStr,
+        io::Write as _,
+        sync::{Mutex, OnceLock},
+    };
+
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    if !*ENABLED
+        .get_or_init(|| std::env::var_os("GILIGILI_TRACE_STARTUP").as_deref() == Some(OsStr::new("1")))
+    {
+        return;
+    }
+    let Some(video) = info.video.as_ref() else {
+        return;
+    };
+    let (Some([width, height]), Some(codec)) = (video.resolution, video.codec.as_deref()) else {
+        return;
+    };
+    let line = format!(
+        "giligili.playback resolution={width}x{height} codec={codec} danmaku={}",
+        if danmaku_enabled { "on" } else { "off" }
+    );
+    static LAST: OnceLock<Mutex<String>> = OnceLock::new();
+    let mut last = LAST
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if *last != line {
+        let mut stderr = std::io::stderr().lock();
+        let _ = writeln!(stderr, "{line}");
+        let _ = stderr.flush();
+        *last = line;
+    }
+}
+
 fn status_presentation_changed(previous: &Status, next: &Status) -> bool {
     previous.phase != next.phase
         || previous.duration != next.duration
@@ -2651,6 +2687,7 @@ impl DetailView {
         let manual_segment_before = self.manual_segment();
         let reviewing = self.reviewing();
         let seek_before = self.seek_revision;
+        let danmaku_enabled = self.danmaku_enabled();
         let Some(active) = self.playback.active_mut() else {
             return;
         };
@@ -2666,6 +2703,7 @@ impl DetailView {
             && let Some(info) = &current.info
         {
             self.api.remember_vod_routes(info);
+            trace_playback(info, danmaku_enabled);
         }
         self.watched.observe(
             &current,

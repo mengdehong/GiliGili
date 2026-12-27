@@ -24,6 +24,14 @@ pub struct WestonSession {
 
 impl WestonSession {
     pub fn start(width: usize, height: usize) -> Result<Self> {
+        Self::start_with_flag(width, height, "--use-pixman")
+    }
+
+    pub fn start_gl(width: usize, height: usize) -> Result<Self> {
+        Self::start_with_flag(width, height, "--use-gl")
+    }
+
+    fn start_with_flag(width: usize, height: usize, renderer_flag: &str) -> Result<Self> {
         let runtime_dir = tempfile::tempdir().context("创建 weston 运行目录失败")?;
         let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
         let socket = format!("giligili-perf-{}-{seq}", std::process::id());
@@ -32,7 +40,7 @@ impl WestonSession {
         let mut child = Command::new("weston")
             .args([
                 "--backend=headless-backend.so",
-                "--use-pixman",
+                renderer_flag,
                 "--fake-seat",
                 "--no-config",
                 &format!("--socket={socket}"),
@@ -80,6 +88,10 @@ impl WestonSession {
 
     pub fn socket(&self) -> &str {
         &self.socket
+    }
+
+    pub fn socket_path(&self) -> PathBuf {
+        self.runtime_dir.path().join(&self.socket)
     }
 
     pub fn display(&self) -> Display {

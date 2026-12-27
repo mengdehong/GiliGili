@@ -1,9 +1,10 @@
+use super::WestonSession;
 use crate::{
     metrics::ProcessIdentity,
     platform::{Display, check_interrupted, wait_until},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use regex::Regex;
+use clap::ValueEnum;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -12,7 +13,6 @@ use std::{
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::LazyLock,
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
@@ -20,7 +20,13 @@ use tempfile::TempDir;
 pub const DEFAULT_WINDOW_WIDTH: u32 = 1280;
 pub const DEFAULT_WINDOW_HEIGHT: u32 = 800;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum DisplayMode {
+    #[default]
+    Weston,
+    Native,
+}
+
 pub struct DesktopSession {
     pub runtime_dir: PathBuf,
     pub wayland_display: Option<String>,
@@ -28,6 +34,8 @@ pub struct DesktopSession {
     pub x11_display: Option<String>,
     pub xauthority: Option<PathBuf>,
     pub dbus_address: Option<String>,
+    weston: Option<WestonSession>,
+    weston_gl: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +44,22 @@ pub struct WindowInfo {
     pub pid: i32,
     pub width: Option<u32>,
     pub height: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowPresentedTrace {
+    pub elapsed_us: u64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObservedPlayback {
+    pub width: u32,
+    pub height: u32,
+    pub codec: String,
+    pub avc: bool,
+    pub danmaku_off: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,13 +80,44 @@ impl VideoQualityPreset {
 }
 
 impl DesktopSession {
-    pub fn discover() -> Result<Self> {
+    pub fn start(mode: DisplayMode) -> Result<Self> {
         let uid = unsafe { libc::geteuid() };
         let runtime_dir = env::var_os("XDG_RUNTIME_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .filter(|p| p.is_dir())
             .unwrap_or_else(|| PathBuf::from(format!("/run/user/{uid}")));
+
+        let dbus_address = env::var_os("DBUS_SESSION_BUS_ADDRESS")
+            .filter(|v| !v.is_empty())
+            .and_then(|v| v.into_string().ok())
+            .or_else(|| {
+                let bus = runtime_dir.join("bus");
+                bus.exists().then(|| format!("unix:path={}", bus.display()))
+            });
+
+        if mode == DisplayMode::Weston {
+            let width = DEFAULT_WINDOW_WIDTH as usize;
+            let height = DEFAULT_WINDOW_HEIGHT as usize;
+            let (weston, weston_gl) = match WestonSession::start_gl(width, height) {
+                Ok(session) => (session, true),
+                Err(gl_err) => {
+                    eprintln!("weston --use-gl 启动失败（{gl_err:#}），回退到 --use-pixman");
+                    (WestonSession::start(width, height)?, false)
+                }
+            };
+            let socket_path = weston.socket_path().to_string_lossy().into_owned();
+            return Ok(Self {
+                runtime_dir,
+                wayland_display: Some(socket_path),
+                niri_socket: None,
+                x11_display: None,
+                xauthority: None,
+                dbus_address,
+                weston: Some(weston),
+                weston_gl,
+            });
+        }
 
         let niri_socket = env::var_os("NIRI_SOCKET")
             .filter(|v| !v.is_empty())
@@ -97,17 +152,9 @@ impl DesktopSession {
                     .filter(|p| p.is_file())
             });
 
-        let dbus_address = env::var_os("DBUS_SESSION_BUS_ADDRESS")
-            .filter(|v| !v.is_empty())
-            .and_then(|v| v.into_string().ok())
-            .or_else(|| {
-                let bus = runtime_dir.join("bus");
-                bus.exists().then(|| format!("unix:path={}", bus.display()))
-            });
-
         ensure!(
             wayland_display.is_some() || x11_display.is_some(),
-            "未检测到可用的 Linux 图形会话（Wayland/X11）"
+            "未检测到可用的 Linux 图形会话（Wayland/X11），请使用默认 --display weston"
         );
 
         Ok(Self {
@@ -117,11 +164,23 @@ impl DesktopSession {
             x11_display,
             xauthority,
             dbus_address,
+            weston: None,
+            weston_gl: false,
         })
     }
 
+    pub fn is_weston(&self) -> bool {
+        self.weston.is_some()
+    }
+
     pub fn display_server(&self) -> &'static str {
-        if self.wayland_display.is_some() {
+        if self.weston.is_some() {
+            if self.weston_gl {
+                "weston-headless-gl"
+            } else {
+                "weston-headless-pixman"
+            }
+        } else if self.wayland_display.is_some() {
             "wayland"
         } else {
             "x11"
@@ -129,7 +188,13 @@ impl DesktopSession {
     }
 
     pub fn window_mode(&self) -> &'static str {
-        if self.niri_socket.is_some() {
+        if self.weston.is_some() {
+            if self.weston_gl {
+                "weston-gl"
+            } else {
+                "weston-pixman"
+            }
+        } else if self.niri_socket.is_some() {
             "wayland-niri"
         } else if self.wayland_display.is_some() {
             "wayland"
@@ -160,17 +225,29 @@ impl DesktopSession {
         }
         if let Some(niri) = &self.niri_socket {
             cmd.env("NIRI_SOCKET", niri);
+        } else {
+            cmd.env_remove("NIRI_SOCKET");
         }
     }
 
     pub fn primary_display(&self) -> Option<Display> {
+        if let Some(weston) = &self.weston {
+            return Some(weston.display());
+        }
         let sock = self.niri_socket.as_deref()?;
         let response = niri_request(sock, "\"Outputs\"\n").ok()?;
         parse_niri_primary_display(&response)
     }
 
+    pub fn ensure_alive(&mut self) -> Result<()> {
+        if let Some(weston) = self.weston.as_mut() {
+            weston.ensure_alive()?;
+        }
+        Ok(())
+    }
+
     pub fn find_window(&self, members: &[ProcessIdentity]) -> Result<Option<WindowInfo>> {
-        if members.is_empty() {
+        if members.is_empty() || self.weston.is_some() {
             return Ok(None);
         }
         if let Some(sock) = self.niri_socket.as_deref() {
@@ -189,7 +266,12 @@ impl DesktopSession {
         Ok(None)
     }
 
-    pub fn align_window(&self, window: WindowInfo, width: u32, height: u32) -> Result<WindowInfo> {
+    pub fn align_native_window(
+        &self,
+        window: WindowInfo,
+        width: u32,
+        height: u32,
+    ) -> Result<WindowInfo> {
         let target = [ProcessIdentity { pid: window.pid, started_at_unix_micros: 0 }];
         if let Some(sock) = self.niri_socket.as_deref() {
             let id = window.id.context("Niri 窗口缺少 ID，无法调整尺寸")?;
@@ -269,86 +351,6 @@ impl DesktopSession {
         Ok(window)
     }
 
-    pub fn verify_playback_stats(
-        &self,
-        window: WindowInfo,
-        work_dir: &Path,
-    ) -> Result<ObservedPlayback> {
-        let Some(sock) = self.niri_socket.as_deref() else {
-            bail!("当前桌面环境暂不支持自动截屏校验实际播放视频流与弹幕状态（目前支持 Niri Wayland）");
-        };
-        let id = window.id.context("缺少窗口 ID，无法校验实际播放视频流")?;
-        let id_str = id.to_string();
-        niri_action(sock, &["focus-window", "--id", &id_str])?;
-        wait_until(Instant::now() + Duration::from_millis(150))?;
-        self.send_shift_i()?;
-
-        struct OverlayGuard<'a> {
-            desktop: &'a DesktopSession,
-            sock: &'a Path,
-            id_str: String,
-        }
-        impl Drop for OverlayGuard<'_> {
-            fn drop(&mut self) {
-                let _ = niri_action(self.sock, &["focus-window", "--id", &self.id_str]);
-                let _ = self.desktop.send_shift_i();
-            }
-        }
-        let guard = OverlayGuard { desktop: self, sock, id_str: id_str.clone() };
-
-        let png_path = work_dir.join("playback-stats.png");
-        let mut last_ocr = String::new();
-        for _ in 0..4 {
-            check_interrupted()?;
-            wait_until(Instant::now() + Duration::from_millis(400))?;
-            let path_str = png_path.to_str().context("临时截图路径包含非 UTF-8 字符")?;
-            niri_action(
-                sock,
-                &[
-                    "screenshot-window",
-                    "--id",
-                    &id_str,
-                    "--silent",
-                    "--wait",
-                    "--path",
-                    path_str,
-                ],
-            )?;
-            let ocr = run_tesseract(&png_path)?;
-            if let Some(observed) = parse_stats_overlay(&ocr) {
-                drop(guard);
-                wait_until(Instant::now() + Duration::from_millis(200))?;
-                return Ok(observed);
-            }
-            last_ocr = ocr;
-        }
-        drop(guard);
-        wait_until(Instant::now() + Duration::from_millis(200))?;
-        let preview = last_ocr
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .take(8)
-            .collect::<Vec<_>>()
-            .join(" | ");
-        bail!("无法从播放统计浮层读取视频流或弹幕状态（OCR 摘要：{preview}）")
-    }
-
-    fn send_shift_i(&self) -> Result<()> {
-        let mut cmd = Command::new("wtype");
-        self.apply_env(&mut cmd);
-        let output = cmd
-            .args(["-M", "shift", "-k", "i", "-m", "shift"])
-            .stdin(Stdio::null())
-            .output()
-            .context("执行 wtype 切换播放统计浮层失败，请确认已安装 wtype")?;
-        ensure!(
-            output.status.success(),
-            "wtype 发送 Shift+I 失败：{}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-        Ok(())
-    }
-
     pub fn mpris_owner_pid(&self) -> Result<Option<i32>> {
         let mut cmd = Command::new("busctl");
         self.apply_env(&mut cmd);
@@ -415,15 +417,6 @@ impl DesktopSession {
         }
         Ok(Some(String::from_utf8_lossy(&output.stdout).trim().to_owned()))
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ObservedPlayback {
-    pub width: u32,
-    pub height: u32,
-    pub avc: bool,
-    pub stream_text: String,
-    pub danmaku_off: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -520,10 +513,6 @@ impl IsolatedProfile {
     pub fn trace_path(&self) -> PathBuf {
         self.root.path().join("stderr.log")
     }
-
-    pub fn root_path(&self) -> &Path {
-        self.root.path()
-    }
 }
 
 pub fn benchmark_settings(quality: VideoQualityPreset) -> Value {
@@ -577,6 +566,72 @@ pub fn resolve_accounts_dir(explicit: Option<&Path>) -> Result<Option<PathBuf>> 
         return Ok(Some(dir.to_path_buf()));
     }
     Ok(default_accounts_dir())
+}
+
+pub fn parse_window_presented(trace: &str) -> Option<WindowPresentedTrace> {
+    trace.lines().find_map(|line| {
+        let rest = line.strip_prefix("giligili.startup ")?;
+        let mut presented = false;
+        let mut elapsed_us = None;
+        let mut width = None;
+        let mut height = None;
+        for token in rest.split_ascii_whitespace() {
+            if token == "stage=WindowPresented" {
+                presented = true;
+            } else if let Some(v) = token.strip_prefix("elapsed_us=") {
+                elapsed_us = v.parse::<u64>().ok();
+            } else if let Some(v) = token.strip_prefix("width=") {
+                width = v.parse::<u32>().ok();
+            } else if let Some(v) = token.strip_prefix("height=") {
+                height = v.parse::<u32>().ok();
+            }
+        }
+        presented
+            .then_some(elapsed_us)
+            .flatten()
+            .map(|elapsed_us| WindowPresentedTrace { elapsed_us, width, height })
+    })
+}
+
+pub fn parse_playback_trace(trace: &str) -> Option<ObservedPlayback> {
+    trace.lines().rev().find_map(|line| {
+        let rest = line.strip_prefix("giligili.playback ")?;
+        let mut resolution = None;
+        let mut codec = None;
+        let mut danmaku_off = None;
+        for token in rest.split_ascii_whitespace() {
+            if let Some(res) = token.strip_prefix("resolution=")
+                && let Some((w, h)) = res.split_once('x')
+                && let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.parse::<u32>())
+            {
+                resolution = Some((w, h));
+            } else if let Some(c) = token.strip_prefix("codec=") {
+                codec = Some(c.to_owned());
+            } else if let Some(dm) = token.strip_prefix("danmaku=") {
+                danmaku_off = match dm {
+                    "off" => Some(true),
+                    "on" => Some(false),
+                    _ => None,
+                };
+            }
+        }
+        let ((width, height), codec, danmaku_off) = (resolution?, codec?, danmaku_off?);
+        let upper = codec.to_ascii_uppercase();
+        let avc = matches!(upper.as_str(), "H264" | "H.264" | "AVC" | "AVC1");
+        Some(ObservedPlayback { width, height, codec, avc, danmaku_off })
+    })
+}
+
+pub fn has_wayland_first_commit(trace: &str) -> bool {
+    let mut attached = false;
+    for line in trace.lines() {
+        if line.contains("wl_surface@") && line.contains(".attach(") && !line.contains(".attach(nil") {
+            attached = true;
+        } else if attached && line.contains("wl_surface@") && line.contains(".commit()") {
+            return true;
+        }
+    }
+    false
 }
 
 fn socket_exists(runtime_dir: &Path, name: &str) -> bool {
@@ -900,66 +955,6 @@ fn wait_window_size(
     }
 }
 
-fn run_tesseract(image: &Path) -> Result<String> {
-    let output = Command::new("tesseract")
-        .arg(image)
-        .arg("stdout")
-        .args(["-l", "chi_sim+eng"])
-        .stdin(Stdio::null())
-        .output()
-        .context("执行 tesseract OCR 失败，请确认已安装 tesseract 与 chi_sim/eng 语言包")?;
-    ensure!(
-        output.status.success(),
-        "tesseract OCR 失败：{}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-pub fn parse_stats_overlay(ocr_text: &str) -> Option<ObservedPlayback> {
-    static STREAM_LINE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"视\s*频\s*流").ok());
-    static SIZE: LazyLock<Option<Regex>> = LazyLock::new(|| {
-        Regex::new(r"(?:^|[^0-9])([0-9]{3,4})\s*[×xX]\s*([0-9]{3,4})(?:$|[^0-9])").ok()
-    });
-    static DANMAKU_FPS: LazyLock<Option<Regex>> =
-        LazyLock::new(|| Regex::new(r"(?i)弹\s*幕\s*([^\n\r]{1,24}?)\s*fps").ok());
-
-    let stream_re = STREAM_LINE.as_ref()?;
-    let size_re = SIZE.as_ref()?;
-    let danmaku_re = DANMAKU_FPS.as_ref()?;
-
-    let mut stream_match = None;
-    for line in ocr_text.lines() {
-        if !stream_re.is_match(line) {
-            continue;
-        }
-        if let Some(cap) = size_re.captures(line)
-            && let (Ok(w), Ok(h)) = (cap[1].parse::<u32>(), cap[2].parse::<u32>())
-            && (256..=8192).contains(&w)
-            && (144..=8192).contains(&h)
-        {
-            let upper = line.to_ascii_uppercase();
-            let avc = upper.contains("H.264") || upper.contains("H264") || upper.contains("AVC");
-            stream_match = Some((w, h, avc, line.trim().to_owned()));
-            break;
-        }
-    }
-    let (width, height, avc, stream_text) = stream_match?;
-
-    let danmaku_cap = danmaku_re.captures(ocr_text)?;
-    let raw_fps = danmaku_cap[1].trim();
-    let has_digit = raw_fps.bytes().any(|b| b.is_ascii_digit());
-    let has_dash = raw_fps
-        .chars()
-        .any(|c| matches!(c, '—' | '一' | '-' | '–' | '−' | '_' | '~'));
-    if !has_digit && !has_dash {
-        return None;
-    }
-    let danmaku_off = !has_digit && has_dash;
-
-    Some(ObservedPlayback { width, height, avc, stream_text, danmaku_off })
-}
-
 pub fn parse_busctl_u32(output: &str) -> Option<u32> {
     let trimmed = output.trim();
     trimmed.strip_prefix("u ")?.trim().parse().ok()
@@ -1021,6 +1016,47 @@ mod tests {
     }
 
     #[test]
+    fn parses_window_presented_playback_trace_and_wayland_commit() {
+        assert_eq!(
+            parse_window_presented(
+                "other\ngiligili.startup stage=WindowPresented elapsed_us=142500 width=1280 height=800\n"
+            ),
+            Some(WindowPresentedTrace {
+                elapsed_us: 142_500,
+                width: Some(1280),
+                height: Some(800),
+            })
+        );
+        assert_eq!(
+            parse_window_presented("giligili.startup stage=WindowPresented elapsed_us=99000\n"),
+            Some(WindowPresentedTrace { elapsed_us: 99_000, width: None, height: None })
+        );
+
+        let trace = "\
+giligili.playback resolution=1920x1080 codec=hevc danmaku=on
+giligili.playback resolution=3840x2160 codec=h264 danmaku=off
+";
+        assert_eq!(
+            parse_playback_trace(trace),
+            Some(ObservedPlayback {
+                width: 3840,
+                height: 2160,
+                codec: "h264".into(),
+                avc: true,
+                danmaku_off: true,
+            })
+        );
+        let hevc =
+            parse_playback_trace("giligili.playback resolution=3840x2160 codec=hevc danmaku=off\n");
+        assert!(hevc.as_ref().is_some_and(|p| !p.avc && p.danmaku_off));
+
+        assert!(!has_wayland_first_commit("[1.0] wl_surface@12.commit()\n"));
+        assert!(has_wayland_first_commit(
+            "[1.0] wl_surface@12.attach(wl_buffer@20, 0, 0)\n[1.1] wl_surface@12.commit()\n"
+        ));
+    }
+
+    #[test]
     fn parses_busctl_values_and_wayland_socket_from_niri() {
         assert_eq!(parse_busctl_u32("u 12345\n"), Some(12345));
         assert_eq!(parse_busctl_i64("x 15250000\n"), Some(15_250_000));
@@ -1048,7 +1084,7 @@ mod tests {
             before
                 .verify(Progress {
                     position_s: 25.0,
-                    at: start + Duration::from_secs(15),
+                    at: start + Duration::from_secs(15)
                 })
                 .is_ok()
         );
@@ -1056,7 +1092,7 @@ mod tests {
             before
                 .verify(Progress {
                     position_s: 10.0,
-                    at: start + Duration::from_secs(15),
+                    at: start + Duration::from_secs(15)
                 })
                 .is_err()
         );
@@ -1064,48 +1100,10 @@ mod tests {
             before
                 .verify(Progress {
                     position_s: 60.0,
-                    at: start + Duration::from_secs(15),
+                    at: start + Duration::from_secs(15)
                 })
                 .is_err()
         );
-    }
-
-    #[test]
-    fn parses_stats_overlay_for_resolution_avc_and_danmaku_state() {
-        let sample_1080 = "\
-视 频 流 1920X1080 - H.264 (AVC)
-重 绘 恭 率 界 面 14.9 - 弹 幕 一 fps
-";
-        let parsed = parse_stats_overlay(sample_1080);
-        assert_eq!(
-            parsed,
-            Some(ObservedPlayback {
-                width: 1920,
-                height: 1080,
-                avc: true,
-                stream_text: "视 频 流 1920X1080 - H.264 (AVC)".into(),
-                danmaku_off: true,
-            })
-        );
-
-        let sample_4k_hevc = "\
-视频流 3840×2160 · H.265 (HEVC) · 18.2 Mbps
-重绘帧率 界面 12.0 · 弹幕 — fps
-";
-        let hevc = parse_stats_overlay(sample_4k_hevc);
-        assert!(
-            hevc.as_ref()
-                .is_some_and(|p| p.width == 3840 && p.height == 2160 && !p.avc && p.danmaku_off)
-        );
-
-        let sample_danmaku_on = "\
-视频流 1920x1080 · H.264 (AVC)
-重绘帧率 界面 15.0 · 弹幕 59.8 fps
-";
-        let dm_on = parse_stats_overlay(sample_danmaku_on);
-        assert!(dm_on.as_ref().is_some_and(|p| p.avc && !p.danmaku_off));
-
-        assert_eq!(parse_stats_overlay("视频流 1920x1080 · H.264 (AVC)\n"), None);
     }
 
     #[test]
