@@ -1,10 +1,10 @@
 mod adapters;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod benchmark;
 #[cfg(target_os = "macos")]
 mod local;
 mod metrics;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 mod online;
 mod perf;
 mod platform;
@@ -13,6 +13,8 @@ mod viewport;
 
 #[cfg(target_os = "macos")]
 mod desktop;
+#[cfg(target_os = "linux")]
+mod desktop_linux;
 mod install;
 mod diagnostics;
 
@@ -44,6 +46,19 @@ enum Commands {
     #[cfg(target_os = "macos")]
     #[command(flatten)]
     Desktop(desktop::Scenario),
+    #[cfg(target_os = "linux")]
+    #[command(flatten)]
+    Desktop(desktop_linux::Scenario),
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[command(about = "对比两份 GiliGili 基准测试 JSON 并输出跨版本性能对比表格")]
+    Compare {
+        baseline: PathBuf,
+        candidate: PathBuf,
+        #[arg(long, help = "允许测试环境或内存口径不同（例如跨平台横向参考）")]
+        allow_env_diff: bool,
+        #[arg(long, value_name = "FILE", help = "将 Markdown 表格写入指定文件")]
+        out: Option<PathBuf>,
+    },
     #[command(about = "跨平台性能测试与基线对比")]
     Perf(perf::Options),
     #[cfg(target_os = "macos")]
@@ -75,6 +90,12 @@ fn main() -> Result<()> {
         Commands::Install { package } => install::run(&package),
         #[cfg(target_os = "macos")]
         Commands::Desktop(scenario) => desktop::run(scenario),
+        #[cfg(target_os = "linux")]
+        Commands::Desktop(scenario) => desktop_linux::run(scenario),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Commands::Compare { baseline, candidate, allow_env_diff, out } => {
+            benchmark::compare::run(&baseline, &candidate, allow_env_diff, out.as_deref())
+        }
         Commands::Perf(options) => perf::run(options),
         #[cfg(target_os = "macos")]
         Commands::Export { input, out } => benchmark::export(&input, &out),
@@ -150,6 +171,54 @@ mod perf_cli_tests {
             vec!["perf", "import", "report.json"],
             vec!["perf", "compare"],
             vec!["perf", "--only", "startup", "baseline"],
+        ] {
+            assert!(
+                Cli::try_parse_from(std::iter::once("bench").chain(args.iter().copied())).is_err(),
+                "{args:?}"
+            );
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_cli_tests {
+    use super::*;
+
+    #[test]
+    fn linux_desktop_and_compare_commands_parse() {
+        for args in [
+            vec!["run"],
+            vec![
+                "run",
+                "--binary",
+                "/usr/bin/giligili",
+                "--version-label",
+                "v0.1.24",
+                "--runs",
+                "3",
+                "--package",
+                "GiliGili.AppImage",
+                "--out",
+                "outputs/bench/v0.1.24",
+            ],
+            vec!["cold-start", "--binary", "/usr/bin/giligili", "--runs", "3"],
+            vec!["home", "--seconds", "30"],
+            vec!["online-1080p", "--bvid", "BV1GJ411x7h7"],
+            vec!["stress", "--bvid", "BV1R1e4zKEh1"],
+            vec!["compare", "a.json", "b.json"],
+            vec!["compare", "a.json", "b.json", "--allow-env-diff", "--out", "diff.md"],
+        ] {
+            assert!(
+                Cli::try_parse_from(std::iter::once("bench").chain(args.iter().copied())).is_ok(),
+                "{args:?}"
+            );
+        }
+        for args in [
+            vec!["run", "--runs", "0"],
+            vec!["home", "--seconds", "0"],
+            vec!["online-1080p"],
+            vec!["stress"],
+            vec!["compare", "only-one.json"],
         ] {
             assert!(
                 Cli::try_parse_from(std::iter::once("bench").chain(args.iter().copied())).is_err(),

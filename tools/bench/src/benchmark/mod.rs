@@ -1,10 +1,15 @@
+pub mod compare;
+#[cfg(target_os = "macos")]
 mod render;
 
-use crate::{adapters::TargetName, metrics::median, online::Video};
+use crate::{adapters::TargetName, online::Video};
+#[cfg(target_os = "macos")]
+use crate::metrics::median;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 
+#[cfg(target_os = "macos")]
 pub const CLIENTS: [(TargetName, &str, &str); 4] = [
     (TargetName::Giligili, "GiliGili", "#5AB8FF"),
     (TargetName::Bilibili, "哔哩哔哩官方", "#FB5D8D"),
@@ -25,11 +30,20 @@ pub struct PlaybackTiming {
 
 #[derive(Serialize, Deserialize)]
 pub struct Benchmark {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_size: Option<[u32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_metric: Option<String>,
     pub environment: String,
     pub date: String,
     pub daily: String,
     pub four_k: String,
     pub codec: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chrome_extensions: Option<u32>,
     pub seconds: u64,
     pub clients: Vec<Client>,
@@ -122,6 +136,7 @@ impl Client {
 }
 
 impl Benchmark {
+    #[cfg(any(target_os = "macos", test))]
     pub fn published() -> Result<Self> {
         Ok(serde_json::from_str(include_str!("../../benchmark.json"))?)
     }
@@ -131,6 +146,26 @@ impl Benchmark {
         serde_json::from_slice(&bytes).with_context(|| format!("解析 {}", path.display()))
     }
 
+    pub fn validate_giligili(&self) -> Result<&Client> {
+        Video::from_bvid(&self.daily)?;
+        Video::from_bvid(&self.four_k)?;
+        ensure!(
+            !self.codec.trim().is_empty() && !self.environment.trim().is_empty(),
+            "缺少编码或环境信息"
+        );
+        ensure!(self.seconds > 0, "采样时长应大于零");
+        let client = self
+            .clients
+            .iter()
+            .find(|c| c.name == TargetName::Giligili)
+            .context("缺少 giligili 测试数据")?;
+        let runs = client.cold_s.len();
+        ensure!(runs > 0, "缺少采样轮次");
+        client.validate(runs).context("giligili 数据无效")?;
+        Ok(client)
+    }
+
+    #[cfg(target_os = "macos")]
     pub fn reuse_comparisons(&mut self, baseline: Self, runs: usize) -> Result<()> {
         baseline.validate().context("基准数据不完整")?;
         ensure!(
@@ -156,6 +191,7 @@ impl Benchmark {
         Ok(())
     }
 
+    #[cfg(target_os = "macos")]
     pub fn validate(&self) -> Result<()> {
         Video::from_bvid(&self.daily)?;
         Video::from_bvid(&self.four_k)?;
@@ -177,6 +213,7 @@ impl Benchmark {
         Ok(())
     }
 
+    #[cfg(target_os = "macos")]
     pub fn write(&self, out: &Path) -> Result<()> {
         self.validate()?;
         fs::create_dir_all(out)?;
@@ -193,11 +230,12 @@ impl Benchmark {
     }
 }
 
+#[cfg(target_os = "macos")]
 pub fn export(input: &Path, out: &Path) -> Result<()> {
     Benchmark::read(input)?.write(out)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 

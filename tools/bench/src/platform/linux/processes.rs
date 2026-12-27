@@ -160,6 +160,21 @@ fn process_table() -> Result<Vec<Process>> {
     Ok(result)
 }
 
+fn process_cpu_time_ns(pid: i32) -> Option<u64> {
+    let mut clock_id: libc::clockid_t = 0;
+    if unsafe { libc::clock_getcpuclockid(pid, &mut clock_id) } != 0 {
+        return None;
+    }
+    let mut ts = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    if unsafe { libc::clock_gettime(clock_id, ts.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let ts = unsafe { ts.assume_init() };
+    let secs = u64::try_from(ts.tv_sec).ok()?;
+    let nanos = u64::try_from(ts.tv_nsec).ok()?;
+    secs.checked_mul(1_000_000_000)?.checked_add(nanos)
+}
+
 fn read_usage(process: ProcessIdentity) -> ProcessSample {
     let mut result = ProcessSample {
         identity: process,
@@ -170,6 +185,7 @@ fn read_usage(process: ProcessIdentity) -> ProcessSample {
         thread_count: None,
     };
     let dir = format!("/proc/{}", process.pid);
+    let exact_cpu_ns = process_cpu_time_ns(process.pid);
     let stat_text = fs::read_to_string(format!("{dir}/stat")).ok();
     let smaps_text = fs::read_to_string(format!("{dir}/smaps_rollup")).ok();
     let status_text = fs::read_to_string(format!("{dir}/status")).ok();
@@ -181,6 +197,10 @@ fn read_usage(process: ProcessIdentity) -> ProcessSample {
         result.user_cpu_ns = ticks_to_ns(stat.utime, clk);
         result.system_cpu_ns = ticks_to_ns(stat.stime, clk);
         result.thread_count = Some(stat.num_threads);
+    }
+    if let Some(total_ns) = exact_cpu_ns {
+        result.user_cpu_ns = Some(total_ns);
+        result.system_cpu_ns = Some(0);
     }
     let status = status_text.as_deref().map(parse_proc_status).unwrap_or_default();
     if let Some(threads) = status.thread_count {
@@ -201,12 +221,24 @@ mod tests {
     fn samples_current_linux_process_and_environment() -> Result<()> {
         let pid = i32::try_from(std::process::id())?;
         let id = identity(pid).ok_or_else(|| anyhow::anyhow!("missing current process identity"))?;
-        let sample = read_usage(id);
-        assert!(sample.footprint_bytes.is_some_and(|b| b > 0));
-        assert!(sample.rss_bytes.is_some_and(|b| b > 0));
-        assert!(sample.user_cpu_ns.is_some());
-        assert!(sample.system_cpu_ns.is_some());
-        assert!(sample.thread_count.is_some_and(|t| t >= 1));
+        let first = read_usage(id);
+        assert!(first.footprint_bytes.is_some_and(|b| b > 0));
+        assert!(first.rss_bytes.is_some_and(|b| b > 0));
+        assert!(first.user_cpu_ns.is_some_and(|ns| ns > 0));
+        assert!(first.system_cpu_ns.is_some());
+        assert!(first.thread_count.is_some_and(|t| t >= 1));
+
+        let mut acc = 0u64;
+        for i in 0..200_000u64 {
+            acc = acc.wrapping_add(i.wrapping_mul(3));
+        }
+        std::hint::black_box(acc);
+        let second = read_usage(id);
+        let delta = second
+            .user_cpu_ns
+            .unwrap_or(0)
+            .saturating_sub(first.user_cpu_ns.unwrap_or(0));
+        assert!(delta > 0, "expected sub-jiffy nanosecond CPU progress, got {delta}");
 
         let env = Linux.snapshot();
         assert_eq!(env.os, "Linux");

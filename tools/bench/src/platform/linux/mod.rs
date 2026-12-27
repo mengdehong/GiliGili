@@ -4,6 +4,8 @@ pub mod parse;
 #[cfg(target_os = "linux")]
 mod app;
 #[cfg(target_os = "linux")]
+pub mod desktop;
+#[cfg(target_os = "linux")]
 mod environment;
 #[cfg(target_os = "linux")]
 mod processes;

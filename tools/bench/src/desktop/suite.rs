@@ -106,6 +106,10 @@ pub fn run(options: Options) -> Result<()> {
     let date = Command::new("/bin/date").arg("+%F").output()?;
     ensure!(date.status.success(), "读取测试日期失败");
     let mut result = Benchmark {
+        platform: Some("macos".into()),
+        commit: None,
+        window_size: Some([1280, 800]),
+        memory_metric: Some("phys_footprint_mb".into()),
         environment: meta.join(" · "),
         date: String::from_utf8(date.stdout)?.trim().to_owned(),
         daily: options.daily,

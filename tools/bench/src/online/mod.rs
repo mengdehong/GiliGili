@@ -3,11 +3,12 @@ mod player;
 #[cfg(target_os = "macos")]
 pub mod playback;
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
+#[cfg(any(target_os = "macos", test))]
 const WEB_ORIGIN: &str = "https://www.bilibili.com";
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -17,7 +18,7 @@ pub struct Video {
 }
 
 impl Video {
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", target_os = "linux", test))]
     pub fn from_bvid(value: &str) -> Result<Self> {
         let (prefix, suffix) = value.split_at_checked(2).context("invalid Bilibili BV ID")?;
         ensure!(
@@ -38,11 +39,12 @@ impl Video {
         self.part.map_or(1, NonZeroU32::get)
     }
 
+    #[cfg(any(target_os = "macos", test))]
     pub fn web_url(&self) -> String {
         self.url(WEB_ORIGIN)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn native_url(&self) -> String {
         let mut url = format!("bilibili://video/{}", self.bvid);
         if let Some(part) = self.part {
@@ -51,6 +53,7 @@ impl Video {
         url
     }
 
+    #[cfg(any(target_os = "macos", test))]
     fn url(&self, origin: &str) -> String {
         let mut url = format!("{origin}/video/{}", self.bvid);
         if let Some(part) = self.part {
