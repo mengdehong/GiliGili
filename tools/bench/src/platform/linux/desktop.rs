@@ -625,9 +625,10 @@ pub fn parse_playback_trace(trace: &str) -> Option<ObservedPlayback> {
 pub fn has_wayland_first_commit(trace: &str) -> bool {
     let mut attached = false;
     for line in trace.lines() {
-        if line.contains("wl_surface@") && line.contains(".attach(") && !line.contains(".attach(nil") {
+        let is_surface = line.contains("wl_surface#") || line.contains("wl_surface@");
+        if is_surface && line.contains(".attach(") && !line.contains(".attach(nil") {
             attached = true;
-        } else if attached && line.contains("wl_surface@") && line.contains(".commit()") {
+        } else if attached && is_surface && line.contains(".commit()") {
             return true;
         }
     }
@@ -1050,7 +1051,11 @@ giligili.playback resolution=3840x2160 codec=h264 danmaku=off
             parse_playback_trace("giligili.playback resolution=3840x2160 codec=hevc danmaku=off\n");
         assert!(hevc.as_ref().is_some_and(|p| !p.avc && p.danmaku_off));
 
-        assert!(!has_wayland_first_commit("[1.0] wl_surface@12.commit()\n"));
+        assert!(!has_wayland_first_commit("[1.0] wl_surface#20.commit()\n"));
+        assert!(has_wayland_first_commit(
+            "[05:11:21.325236] {mesa vk display queue}  -> wl_surface#20.attach(wl_buffer#50, 0, 0)\n\
+             [05:11:21.325242] {mesa vk display queue}  -> wl_surface#20.commit()\n"
+        ));
         assert!(has_wayland_first_commit(
             "[1.0] wl_surface@12.attach(wl_buffer@20, 0, 0)\n[1.1] wl_surface@12.commit()\n"
         ));
