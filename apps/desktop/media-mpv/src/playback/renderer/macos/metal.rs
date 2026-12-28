@@ -498,6 +498,16 @@ impl Pool {
 }
 
 fn dispatch(encoder: &Encoder, pipeline: &Pipeline, textures: &[&Texture], grid: &Texture) {
+    dispatch_rows(encoder, pipeline, textures, grid, grid.height());
+}
+
+fn dispatch_rows(
+    encoder: &Encoder,
+    pipeline: &Pipeline,
+    textures: &[&Texture],
+    grid: &Texture,
+    rows: usize,
+) {
     encoder.setComputePipelineState(pipeline);
     for (index, texture) in textures.iter().copied().chain([grid]).enumerate() {
         unsafe { encoder.setTexture_atIndex(Some(texture), index) };
@@ -506,7 +516,7 @@ fn dispatch(encoder: &Encoder, pipeline: &Pipeline, textures: &[&Texture], grid:
     encoder.dispatchThreadgroups_threadsPerThreadgroup(
         MTLSize {
             width: grid.width().div_ceil(GROUP.width),
-            height: grid.height().div_ceil(GROUP.height),
+            height: rows.div_ceil(GROUP.height),
             depth: 1,
         },
         GROUP,
@@ -624,11 +634,18 @@ impl LumaNetwork {
             layer: pipeline(device, library, "luma_layer")?,
             output: pipeline(device, library, "luma_output")?,
             weights: luma_weights(quality).ok_or("通用超分权重无效")?,
-            scratch: scratch_textures(device, size, 3 * channels)?,
+            scratch: scratch_textures(device, scratch_size(size), 3 * channels)?,
         })
     }
 
     fn encode(&self, encoder: &Encoder, src: &[Texture; 2], dst: &[Texture; 2], params: [f32; 4]) {
+        for band in bands(src[0].height(), self.scratch[0].height()) {
+            constants(encoder, 2, &band);
+            self.encode_band(encoder, src, dst, params);
+        }
+    }
+
+    fn encode_band(&self, encoder: &Encoder, src: &[Texture; 2], dst: &[Texture; 2], params: [f32; 4]) {
         let n = self.scratch.len() / 3;
         let features = &self.scratch[..n];
         for (index, texture) in features.iter().enumerate() {
@@ -637,22 +654,33 @@ impl LumaNetwork {
             dispatch(encoder, &self.features, &[&src[0]], texture);
         }
         let mut input = features;
-        for layer in 1..=6 {
+        for (layer, weights) in self.weights.chunks(n).enumerate().skip(1) {
             let start = (2 - layer % 2) * n;
             let output = &self.scratch[start..start + n];
-            let textures: [&Texture; 8] =
-                std::array::from_fn(|i| if i < 4 { &input[i % n] } else { &features[i % n] });
-            for (index, texture) in output.iter().take(if layer == 6 { 1 } else { n }).enumerate() {
-                constants(encoder, 0, &self.weights[layer * n + index]);
-                constants(encoder, 1, &[u32::from(self.quality), layer as u32, index as u32, 0]);
-                dispatch(encoder, &self.layer, &textures, texture);
+            constants(encoder, 1, &[u32::from(self.quality), layer as u32]);
+            let (pairs, _) = output.as_chunks::<2>();
+            for ([first, second], kernels) in pairs.iter().zip(weights.chunks(2)) {
+                constants(encoder, 0, &kernels[0]);
+                constants(encoder, 3, kernels.get(1).unwrap_or(&kernels[0]));
+                let textures: [&Texture; 9] = std::array::from_fn(|i| match i {
+                    0..4 => &input[i % n],
+                    4..8 => &features[i % n],
+                    _ => first,
+                });
+                dispatch(encoder, &self.layer, &textures, second);
             }
             input = output;
         }
         let mut params = params;
         params[3] = f32::from(self.quality);
         constants(encoder, 0, &params);
-        dispatch(encoder, &self.output, &[&src[0], &src[1], &input[0], &dst[0]], &dst[1]);
+        dispatch_rows(
+            encoder,
+            &self.output,
+            &[&src[0], &src[1], &input[0], &dst[0]],
+            &dst[1],
+            input[0].height(),
+        );
     }
 }
 
@@ -702,6 +730,38 @@ fn luma_weights(quality: bool) -> Option<Vec<Vec<half::f16>>> {
         }
     }
     (layers.len() == n * 6 + 1).then_some(layers)
+}
+
+const CONVOLUTION_RADIUS: usize = 7;
+const BAND_MARGIN: usize = CONVOLUTION_RADIUS.next_multiple_of(2);
+const TARGET_BAND_ROWS: usize = 544;
+
+fn scratch_size([width, height]: [u32; 2]) -> [u32; 2] {
+    let height = height as usize;
+    let bands = height.div_ceil(TARGET_BAND_ROWS);
+    if bands <= 1 {
+        return [width, height as u32];
+    }
+    let interior = (height - 2 * BAND_MARGIN).div_ceil(bands).next_multiple_of(2);
+    [width, (interior + 2 * BAND_MARGIN + height % 2) as u32]
+}
+
+fn bands(height: usize, rows: usize) -> impl Iterator<Item = [u32; 3]> {
+    let mut first = 0usize;
+    std::iter::from_fn(move || {
+        if first == height {
+            return None;
+        }
+        let origin = first.saturating_sub(BAND_MARGIN).min(height - rows);
+        let end = if origin + rows == height {
+            height
+        } else {
+            origin + rows - BAND_MARGIN - rows % 2
+        };
+        let band = [origin as u32, first as u32, end as u32];
+        first = end;
+        Some(band)
+    })
 }
 
 fn scratch_textures(
@@ -810,7 +870,7 @@ impl AnimePipeline {
             downscale,
             first,
             upscale,
-            scratch: scratch_textures(device, work, count)?,
+            scratch: scratch_textures(device, scratch_size(work), count)?,
         })
     }
 
@@ -883,6 +943,21 @@ impl Network {
         mirrored: bool,
         scratch: &[Texture],
     ) {
+        for band in bands(src[0].height(), scratch[0].height()) {
+            constants(encoder, 2, &band);
+            self.encode_band(encoder, src, dst, yuv, mirrored, scratch);
+        }
+    }
+
+    fn encode_band(
+        &self,
+        encoder: &Encoder,
+        src: &[Texture; 2],
+        dst: &[Texture; 2],
+        yuv: Yuv,
+        mirrored: bool,
+        scratch: &[Texture],
+    ) {
         let restore = matches!(self.kind, Anime4k::Restore(_));
         let matrix = yuv.conversion();
         let offset = yuv.color.chroma_offset;
@@ -913,7 +988,13 @@ impl Network {
             }
             constants(encoder, 0, matrix.as_flattened());
             constants(encoder, 1, &[f32::from(mirrored)]);
-            dispatch(encoder, &self.output, &[&src[0], &src[1], &scratch[last], &dst[0]], &dst[1]);
+            dispatch_rows(
+                encoder,
+                &self.output,
+                &[&src[0], &src[1], &scratch[last], &dst[0]],
+                &dst[1],
+                scratch[last].height().div_ceil(2),
+            );
             return;
         }
         constants(encoder, 0, &[matrix[0][0], f32::from(mirrored)]);
@@ -1429,6 +1510,44 @@ mod tests {
         assert_eq!(output.yuv().unwrap().color.primaries, Primaries::Bt709);
         let image = output.capture().unwrap().into_bgra();
         assert!(image[(4, 4)][1] < image[(4, 28)][1]);
+    }
+
+    #[test]
+    fn banded_networks_match_full_frame_at_every_luma_and_chroma_sample() {
+        if MTLCreateSystemDefaultDevice().is_none() {
+            return;
+        }
+        let mut metal = Metal::new().unwrap();
+        let size = [74, 1130];
+        let source = yuv_pattern(
+            size,
+            false,
+            |x, y| (16 + (x * 19 + y * 53 + x * y) % 220) as u8,
+            |x| (16 + x * 29 % 224) as u8,
+        );
+        for tier in [EnhancementTier::Performance, EnhancementTier::Quality] {
+            for filter in [
+                Filter::General { quality: tier == EnhancementTier::Quality },
+                Filter::Anime4k(Anime4k::Upscale(tier)),
+                Filter::Anime4k(Anime4k::Restore(AnimeRestore::native(tier))),
+            ] {
+                let banded = render(&mut metal, &source, filter.clone(), true);
+                let scratch = match &mut metal.general {
+                    Some(model) => &mut model.scratch,
+                    None => &mut metal.network.as_mut().unwrap().scratch,
+                };
+                assert!(scratch[0].height() < size[1] as usize);
+                *scratch = scratch_textures(&metal.queue.device(), size, scratch.len()).unwrap();
+                let full = render(&mut metal, &source, filter, true);
+                for plane in 0..2 {
+                    assert!(
+                        plane_bytes(&banded, plane) == plane_bytes(&full, plane),
+                        "{tier:?}, plane {plane}"
+                    );
+                }
+                metal.trim();
+            }
+        }
     }
 
     #[test]

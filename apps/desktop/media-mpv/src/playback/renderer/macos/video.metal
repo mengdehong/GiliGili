@@ -266,14 +266,27 @@ kernel void sharpen_color(texture2d<float> luma [[texture(0)]],
     dst.write(float4(dot(signal, matrix[0]), dot(signal, matrix[1]), dot(signal, matrix[2]), 1), p);
 }
 
+struct Band {
+    uint origin;
+    uint first;
+    uint end;
+
+    bool contains(uint row) const constant {
+        return first <= row && row < end;
+    }
+};
+
 kernel void convert_yuv(texture2d<float> luma [[texture(0)]],
                         texture2d<float> chroma [[texture(1)]],
                         texture2d<float, access::write> out_uv [[texture(2)]],
                         texture2d<half, access::write> output [[texture(3)]],
                         constant float4 *matrix [[buffer(0)]],
                         constant float4 &params [[buffer(1)]],
+                        constant Band &band [[buffer(2)]],
                         uint2 p [[thread_position_in_grid]]) {
     if (p.x >= output.get_width() || p.y >= output.get_height()) return;
+    uint2 local = p;
+    p.y += band.origin;
     float y = luma.read(p).r;
     float2 uv;
     if (params.w) {
@@ -283,10 +296,10 @@ kernel void convert_yuv(texture2d<float> luma [[texture(0)]],
         uv = chroma_from_luma(luma, chroma, p, params.xy, y);
         uint2 dst = p;
         if (params.z != 0) dst.x = luma.get_width() - 1 - p.x;
-        out_uv.write(float4(uv, 0.0, 1.0), dst);
+        if (band.contains(p.y)) out_uv.write(float4(uv, 0.0, 1.0), dst);
     }
     float4 signal(y, uv, 1.0);
-    output.write(half4(dot(signal, matrix[0]), dot(signal, matrix[1]), dot(signal, matrix[2]), 1.0), p);
+    output.write(half4(dot(signal, matrix[0]), dot(signal, matrix[1]), dot(signal, matrix[2]), 1.0), local);
 }
 
 kernel void convolve(texture2d<half, access::read> input [[texture(0)]],
@@ -350,14 +363,16 @@ kernel void restore_anime(texture2d<float> luma [[texture(0)]],
                           texture2d<float, access::write> out_uv [[texture(4)]],
                           constant float4 *matrix [[buffer(0)]],
                           constant float &mirrored [[buffer(1)]],
+                          constant Band &band [[buffer(2)]],
                           uint2 p [[thread_position_in_grid]]) {
-    if (p.x >= out_uv.get_width() || p.y >= out_uv.get_height()) return;
+    p.y += band.origin / 2;
+    if (p.x >= out_uv.get_width() || !band.contains(p.y * 2)) return;
     float3 coeff(-matrix[1].z / matrix[0].z, 1, -matrix[1].y / matrix[2].y);
     coeff /= coeff.r + coeff.g + coeff.b;
     float2 delta = 0;
     for (uint i = 0; i < 4; ++i) {
         uint2 q = min(p * 2 + uint2(i & 1, i >> 1), uint2(luma.get_width(), luma.get_height()) - 1);
-        float3 rgb = float3(residual.read(q).rgb);
+        float3 rgb = float3(residual.read(q - uint2(0, band.origin)).rgb);
         float y = dot(rgb, coeff);
         float value = luma.read(q).r + y / matrix[0].x;
         if (mirrored) q.x = luma.get_width() - 1 - q.x;
@@ -374,19 +389,23 @@ kernel void project(texture2d<float> luma [[texture(0)]],
                     array<texture2d<half, access::read>, 7> layers [[texture(2)]],
                     constant float2 &params [[buffer(0)]],
                     constant half4 *weights [[buffer(1)]],
+                    constant Band &band [[buffer(2)]],
                     uint2 p [[thread_position_in_grid]]) {
-    if (p.x >= luma.get_width() || p.y >= luma.get_height()) return;
+    uint2 dst = p + uint2(0, band.origin);
+    if (p.x >= luma.get_width() || !band.contains(dst.y)) return;
     half4 sum = projection(layers, weights, p);
-    write_block(luma, out_y, params, float4(sum), p);
+    write_block(luma, out_y, params, float4(sum), dst);
 }
 
 kernel void upscale(texture2d<float> luma [[texture(0)]],
                     texture2d<float, access::write> out_y [[texture(1)]],
                     texture2d<half, access::read> residual [[texture(2)]],
                     constant float2 &params [[buffer(0)]],
+                    constant Band &band [[buffer(2)]],
                     uint2 p [[thread_position_in_grid]]) {
-    if (p.x >= residual.get_width() || p.y >= residual.get_height()) return;
-    write_block(luma, out_y, params, float4(residual.read(p)), p);
+    uint2 dst = p + uint2(0, band.origin);
+    if (p.x >= residual.get_width() || !band.contains(dst.y)) return;
+    write_block(luma, out_y, params, float4(residual.read(p)), dst);
 }
 
 float4 cubic_weights(float t) {
@@ -459,8 +478,11 @@ kernel void luma_features(texture2d<float> luma [[texture(0)]],
                           texture2d<half, access::write> output [[texture(1)]],
                           constant half4 *weights [[buffer(0)]],
                           constant uint &quality [[buffer(1)]],
+                          constant Band &band [[buffer(2)]],
                           uint2 p [[thread_position_in_grid]]) {
     if (p.x >= output.get_width() || p.y >= output.get_height()) return;
+    uint2 local = p;
+    p.y += band.origin;
     int2 end = int2(luma.get_width(), luma.get_height()) - 1;
     int n = quality ? 3 : 5;
     half4 result = weights[0];
@@ -469,22 +491,23 @@ kernel void luma_features(texture2d<float> luma [[texture(0)]],
         uint2 q = uint2(clamp(int2(p) + offset - n/2, int2(0), end));
         result += weights[i+1] * half(luma.read(q).r);
     }
-    output.write(result,p);
+    output.write(result, local);
 }
 
 kernel void luma_layer(array<texture2d<half, access::read>,4> input [[texture(0)]],
                        array<texture2d<half, access::read>,4> features [[texture(4)]],
-                       texture2d<half, access::write> output [[texture(8)]],
+                       array<texture2d<half, access::write>, 2> output [[texture(8)]],
                        constant half4 *weights [[buffer(0)]],
-                       constant uint3 &params [[buffer(1)]],
+                       constant uint2 &params [[buffer(1)]],
+                       constant half4 *other [[buffer(3)]],
                        uint2 p [[thread_position_in_grid]]) {
-    if (p.x >= output.get_width() || p.y >= output.get_height()) return;
-    int2 end = int2(output.get_width(), output.get_height()) - 1;
+    if (p.x >= output[0].get_width() || p.y >= output[0].get_height()) return;
+    int2 end = int2(output[0].get_width(), output[0].get_height()) - 1;
     bool art = params.x != 0;
     uint layer = params.y;
     bool residual = !art && layer == 5;
     uint count = art ? 36 : residual ? 2 : 18;
-    half4 sum = weights[0];
+    half4 sum = weights[0], next = other[0];
     for (uint i = 0; i < count; ++i) {
         uint channel = art ? i / 9 : i % 2;
         uint k = art ? i % 9 : i / 2;
@@ -494,11 +517,25 @@ kernel void luma_layer(array<texture2d<half, access::read>,4> input [[texture(0)
         if (art && layer == 6) x += features[channel].read(q);
         constant half4 *w = weights + 1 + i * 4;
         sum += half4x4(w[0], w[1], w[2], w[3]) * x;
+        if (layer < 6) {
+            constant half4 *v = other + 1 + i * 4;
+            next += half4x4(v[0], v[1], v[2], v[3]) * x;
+        }
     }
-    if (residual) sum += features[params.z].read(p);
-    if (art && layer <= 4) sum = max(sum, 0.0h);
-    if (!art && layer < 6) sum = max(sum, 0.0h) + weights[1 + count*4] * min(sum, 0.0h);
-    output.write(sum,p);
+    if (residual) {
+        sum += features[0].read(p);
+        next += features[1].read(p);
+    }
+    if (art && layer <= 4) {
+        sum = max(sum, 0.0h);
+        next = max(next, 0.0h);
+    }
+    if (!art && layer < 6) {
+        sum = max(sum, 0.0h) + weights[1 + count*4] * min(sum, 0.0h);
+        next = max(next, 0.0h) + other[1 + count*4] * min(next, 0.0h);
+    }
+    output[0].write(sum, p);
+    if (layer < 6) output[1].write(next, p);
 }
 
 kernel void luma_output(texture2d<float> luma [[texture(0)]],
@@ -507,13 +544,16 @@ kernel void luma_output(texture2d<float> luma [[texture(0)]],
                         texture2d<float, access::write> out_y [[texture(3)]],
                         texture2d<float, access::write> out_uv [[texture(4)]],
                         constant float4 &params [[buffer(0)]],
+                        constant Band &band [[buffer(2)]],
                         uint2 p [[thread_position_in_grid]]) {
-    if (p.x >= out_uv.get_width() || p.y >= out_uv.get_height()) return;
+    uint2 local = p;
+    p.y += band.origin;
+    if (p.x >= out_uv.get_width() || !band.contains(p.y)) return;
     float2 uv = chroma_from_luma(luma, chroma, p, params.xy, luma.read(p).r);
     uint2 dst = p;
     if (params.z) dst.x = luma.get_width()-1-p.x;
     out_uv.write(float4(uv,0,1),dst);
-    float4 y = float4(input.read(p));
+    float4 y = float4(input.read(local));
     for (uint i = 0; i < 4; i++) {
         uint2 offset(i & 1, i >> 1);
         if (!params.w) offset = offset.yx;
