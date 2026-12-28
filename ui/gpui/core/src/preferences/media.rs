@@ -466,8 +466,6 @@ impl Default for MediaPrefs {
 }
 
 impl MediaPrefs {
-    pub const GPU_BUFFER_SETTINGS: bool = cfg!(any(windows, target_os = "linux"));
-
     pub fn video_enhancement(
         &self,
         kind: Option<SeasonKind>,
@@ -496,7 +494,7 @@ impl MediaPrefs {
     }
 
     pub fn output(&self, live: bool, super_resolution: SuperResolution) -> OutputOptions {
-        let (hardware_frames, render_precision) = if Self::GPU_BUFFER_SETTINGS {
+        let (hardware_frames, render_precision) = if cfg!(any(windows, target_os = "linux")) {
             (self.hardware_frames, self.render_precision)
         } else {
             (None, RenderPrecision::Auto)

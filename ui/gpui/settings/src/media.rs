@@ -19,7 +19,7 @@ use crate::{
     preferences::media::{EnhancementPrefs, EnhancementTier, MediaPrefs, StreamPrefs},
 };
 use media_core::playback::{
-    Buffer, HardwareDecode, HardwareFrames, HdrOutput, RenderPrecision, Volume,
+    Buffer, HardwareDecode, HdrOutput, Volume,
     interpolation::{ComponentAction, Components, Engine, Quality},
 };
 
@@ -42,8 +42,6 @@ const INTERPOLATION_QUALITY: &str = "插帧质量";
 const COMPONENTS: &str = "插帧组件";
 const LOSSLESS: &str = "Lossless Scaling";
 const HARDWARE: &str = "硬件解码模式";
-const HARDWARE_FRAMES: &str = "硬件解码额外缓冲帧";
-const RENDER_PRECISION: &str = "渲染缓冲精度";
 const VIDEO_QUALITY: &str = "默认画质";
 const AUDIO_QUALITY: &str = "默认音质";
 const LIVE_QUALITY: &str = "直播默认画质";
@@ -160,11 +158,6 @@ pub(super) fn matches_quality(title: &str, query: &str) -> bool {
             "解码与网络缓冲",
         ]
         .into_iter()
-        .chain(
-            [HARDWARE_FRAMES, RENDER_PRECISION, "解码帧数", "显存", "10 位", "8 位"]
-                .into_iter()
-                .filter(|_| MediaPrefs::GPU_BUFFER_SETTINGS),
-        )
         .chain(CODEC_CHOICES.map(|codec| codec_choice(codec).1))
         .chain(
             [VOD_BUFFER, LIVE_BUFFER]
@@ -276,46 +269,12 @@ impl SettingsView {
             },
             cx,
         );
-        let mut decoding = vec![
+        let decoding = [
             SettingRow::new(CODEC, codec).help(codec_help(&prefs.stream)),
             SettingRow::new(HARDWARE, hardware).help(
                 "自动模式会尝试用显卡解码。出现绿屏或花屏时，可切换到兼容模式，仍有问题再关闭硬件解码。",
             ),
         ];
-        if MediaPrefs::GPU_BUFFER_SETTINGS {
-            let frames = prefs.hardware_frames.map(u16::from);
-            let extra = step_control(
-                "hardware-frames",
-                HARDWARE_FRAMES,
-                frames.map_or(0, |count| count + 1),
-                (0, HardwareFrames::MAX + 1, 1),
-                frames.map_or_else(|| "自动".into(), |count| format!("{count} 帧")),
-                |view, value, window, cx| {
-                    view.edit_settings(window, cx, |settings| {
-                        settings.media.hardware_frames = value.checked_sub(1).map(HardwareFrames::from);
-                    });
-                },
-                cx,
-            );
-            decoding.push(SettingRow::new(HARDWARE_FRAMES, extra).help(
-                "自动模式由播放器决定预分配的额外帧数。部分硬件解码器可调低帧数以节省显存，设为 0 可能导致卡顿。下次播放时生效。",
-            ));
-            let precision = segmented(
-                "render-precision",
-                RenderPrecision::ALL.map(|mode| (mode, mode.label())),
-                prefs.render_precision,
-                |view, value, window, cx| {
-                    view.edit_settings(window, cx, |settings| {
-                        settings.media.render_precision = value;
-                    });
-                },
-                cx,
-            );
-            decoding.push(
-                SettingRow::new(RENDER_PRECISION, precision)
-                    .help("下次播放时应用于 GPU 渲染的中间缓冲区。直接输出视频帧和软件渲染不受影响。"),
-            );
-        }
         let buffers = [
             SettingRow::new(
                 VOD_BUFFER.title,
@@ -338,7 +297,7 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(SECTION_GAP)
-            .child(section(DECODING, None, decoding.into_iter().map(|row| row.render(cx)), cx))
+            .child(section(DECODING, None, decoding.map(|row| row.render(cx)), cx))
             .child(section(
                 BUFFERING,
                 Some(reset.into_any_element()),
@@ -691,13 +650,6 @@ mod tests {
         assert!(matches_quality(ENGINE, "av1"));
         assert!(matches_quality(ENGINE, "硬件解码"));
         assert!(!matches_quality(ENGINE, "音视频同步"));
-    }
-
-    #[test]
-    fn gpu_buffer_search_matches_available_controls() {
-        for query in [HARDWARE_FRAMES, "解码帧数", RENDER_PRECISION, "10 位", "8 位"] {
-            assert_eq!(matches_quality(ENGINE, query), cfg!(any(windows, target_os = "linux")));
-        }
     }
 
     #[test]

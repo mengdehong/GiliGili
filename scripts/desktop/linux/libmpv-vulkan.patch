@@ -238,3 +238,66 @@ diff -urN a/video/out/vulkan/context_display.c b/video/out/vulkan/context_displa
  #endif
  };
  
+diff -urN a/video/out/gpu/video.c b/video/out/gpu/video.c
+--- a/video/out/gpu/video.c
++++ b/video/out/gpu/video.c
+@@ -197,4 +197,5 @@
+
+     const struct ra_format *fbo_format;
++    const struct ra_format *hook_formats[2];
+     struct ra_tex *merge_tex[4];
+     struct ra_tex *scale_tex[4];
+@@ -1377,8 +1378,17 @@
+ // w, h: required FBO target dimension, and also defines the target rectangle
+ //       used for rasterization
+-static void finish_pass_tex(struct gl_video *p, struct ra_tex **dst_tex,
+-                            int w, int h)
+-{
+-    if (!ra_tex_resize(p->ra, p->log, dst_tex, w, h, p->fbo_format)) {
++static void finish_pass_tex_components(struct gl_video *p, struct ra_tex **dst_tex,
++                                       int w, int h, int components)
++{
++    bool allocated = false;
++    if (p->num_tex_hooks > 1 && (components == 1 || components == 2)) {
++        const struct ra_format **fmt = &p->hook_formats[components - 1];
++        if (*fmt) {
++            allocated = ra_tex_resize(p->ra, p->log, dst_tex, w, h, *fmt);
++            if (!allocated)
++                *fmt = NULL;
++        }
++    }
++    if (!allocated && !ra_tex_resize(p->ra, p->log, dst_tex, w, h, p->fbo_format)) {
+         cleanup_binds(p);
+         gl_sc_reset(p->sc);
+@@ -1407,4 +1417,10 @@
+         finish_pass_fbo(p, &fbo, true, &(struct mp_rect){0, 0, w, h});
+     }
++}
++
++static void finish_pass_tex(struct gl_video *p, struct ra_tex **dst_tex,
++                            int w, int h)
++{
++    finish_pass_tex_components(p, dst_tex, w, h, 4);
+ }
+
+@@ -1670,5 +1686,5 @@
+
+         struct ra_tex **tex = next_hook_tex(p);
+-        finish_pass_tex(p, tex, w, h);
++        finish_pass_tex_components(p, tex, w, h, comps);
+         struct image saved_img = image_wrap(*tex, img.type, comps);
+
+@@ -4043,4 +4059,13 @@
+                     fmt, !!f, f ? f->renderable : 0,  f ? f->linear_filter : 0,
+                     fbo_test_result);
++        }
++    }
++
++    for (int i = 0; i < 2; i++) {
++        p->hook_formats[i] = NULL;
++        if (!user_specified_fbo_fmt && have_fbo && !strcmp(p->fbo_format->name, "rgba16f")) {
++            const struct ra_format *fmt = ra_find_named_format(ra, i ? "rg16f" : "r16f");
++            if (fmt && fmt->renderable && fmt->linear_filter && fmt->storable)
++                p->hook_formats[i] = fmt;
+         }
+     }

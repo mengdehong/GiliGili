@@ -1131,6 +1131,24 @@ fn over_budget_probe_downgrades_before_presenting_any_enhanced_frame() {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "requires Vulkan with RGBA16F support"]
+fn linux_auto_shader_buffers_match_rgba16f() {
+    let mut video = tempfile::Builder::new().suffix(".mp4").tempfile().unwrap();
+    video.write_all(include_bytes!("bt709.mp4")).unwrap();
+    let render = |format: &str| {
+        let mpv = player();
+        mpv.set_property("fbo-format", format).unwrap();
+        let mut renderer = gpu_renderer(&mpv, SuperResolution::ArtCnnC4F16);
+        load(&mpv, video.path());
+        let (image, _) = draw(&mut renderer, [1280, 720]);
+        assert_eq!(renderer.enhancement().state, EnhancementState::Submitted);
+        image
+    };
+    assert!(render("auto") == render("rgba16f"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[ignore = "requires Vulkan DMA-BUF and VA-API"]
 fn linux_vaapi_decoded_exports_dmabuf_with_sync_fd_and_switches_to_processed() {
     use media_output::{SharedFrame, Target};

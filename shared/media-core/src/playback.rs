@@ -460,18 +460,6 @@ pub enum RenderPrecision {
     EightBit,
 }
 
-impl RenderPrecision {
-    pub const ALL: [Self; 3] = [Self::Auto, Self::TenBit, Self::EightBit];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Auto => "自动",
-            Self::TenBit => "10 位",
-            Self::EightBit => "8 位",
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HardwareDecode {
