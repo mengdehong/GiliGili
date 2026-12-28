@@ -3884,6 +3884,7 @@ impl DetailView {
         let content = card
             .when(fullscreen, |card| card.size_full())
             .child(self.vod_overlay(layout, foreground_clear, window, cx))
+            .children(self.online_viewers_badge(layout, window))
             .children(self.hint.render(self.palette.player().accent, window, cx).map(|hint| {
                 hint.when(fullscreen, |hint| hint.top(ui::rem(player::FULLSCREEN_HEADER_HEIGHT)))
             }))

@@ -104,16 +104,16 @@ struct CopyFeedback {
     _expiry: Task<()>,
 }
 
-struct OnlineViewers {
+pub(super) struct OnlineViewers {
     cid: NonZeroU64,
-    total: Option<String>,
+    pub(super) total: Option<String>,
     _refresh: Task<()>,
 }
 
 #[derive(Default)]
 pub(super) struct VideoTools {
     pub(super) load_secondary_content: bool,
-    online_viewers: Option<OnlineViewers>,
+    pub(super) online_viewers: Option<OnlineViewers>,
     tags: Read<Rc<[Tag]>>,
     tags_expanded: bool,
     panel: Option<OpenPanel>,
@@ -817,7 +817,9 @@ impl DetailView {
         let selection = match &self.detail {
             Load::Ready(video)
                 if visible
-                    && matches!(self.tools.panel(), Some(Panel::Details))
+                    && (self.media_prefs.online_viewers
+                        != ui_core::preferences::media::OnlineViewersPosition::Off
+                        || matches!(self.tools.panel(), Some(Panel::Details)))
                     && self.playback_kind().is_online() =>
             {
                 self.interaction

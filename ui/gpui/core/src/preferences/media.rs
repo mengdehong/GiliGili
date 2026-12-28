@@ -267,6 +267,7 @@ pub struct MediaPrefs {
     pub system_media: SystemMedia,
     pub home_mini_player: bool,
     pub scroll_mini_player: bool,
+    pub online_viewers: OnlineViewersPosition,
     #[serde(skip_serializing_if = "ScreenshotPrefs::is_default")]
     pub screenshot: ScreenshotPrefs,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -275,6 +276,17 @@ pub struct MediaPrefs {
     pub player_sidebar_width: PlayerSidebarWidth,
     pub theater_sidebar_open: bool,
     pub theater_sidebar_tab: PlayerSidebarTab,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnlineViewersPosition {
+    #[default]
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    Off,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -450,6 +462,7 @@ impl Default for MediaPrefs {
             system_media: SystemMedia::default(),
             home_mini_player: false,
             scroll_mini_player: true,
+            online_viewers: OnlineViewersPosition::default(),
             screenshot: ScreenshotPrefs::default(),
             mini_player_width: None,
             player_sidebar_width: PlayerSidebarWidth::default(),
