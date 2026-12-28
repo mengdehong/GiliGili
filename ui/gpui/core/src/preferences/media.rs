@@ -13,7 +13,8 @@ use media_core::playlist::EndBehavior;
 
 pub use media_core::playback::{EnhancementPreset, EnhancementTier};
 use media_core::playback::{
-    Buffer, HdrOutput, Interpolation, HardwareDecode, OutputOptions, SuperResolution, Volume,
+    Buffer, HardwareFrames, HdrOutput, Interpolation, HardwareDecode, OutputOptions, RenderPrecision,
+    SuperResolution, Volume,
 };
 pub use ui_model::export::{ScreenshotFormat, ScreenshotPrefs};
 pub use ui_model::layout::{PlaybackLayout, PlaybackLayouts};
@@ -248,6 +249,8 @@ pub struct MediaPrefs {
     #[serde(flatten)]
     pub stream: StreamPrefs,
     pub hardware: HardwareDecode,
+    pub hardware_frames: HardwareFrames,
+    pub render_precision: RenderPrecision,
     #[serde(alias = "bangumi_super_resolution", deserialize_with = "enhancement_prefs")]
     pub enhancement: EnhancementPrefs,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
@@ -434,6 +437,8 @@ impl Default for MediaPrefs {
             layouts: PlaybackLayouts::default(),
             stream: StreamPrefs::default(),
             hardware: HardwareDecode::Auto,
+            hardware_frames: HardwareFrames::default(),
+            render_precision: RenderPrecision::default(),
             enhancement: EnhancementPrefs::default(),
             anime_repair: BTreeSet::new(),
             hdr: HdrOutput::default(),
@@ -490,6 +495,8 @@ impl MediaPrefs {
     pub fn output(&self, live: bool, super_resolution: SuperResolution) -> OutputOptions {
         OutputOptions {
             hardware: self.hardware,
+            hardware_frames: self.hardware_frames,
+            render_precision: self.render_precision,
             super_resolution,
             hdr: self.hdr,
             interpolation: if live {

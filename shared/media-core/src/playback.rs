@@ -421,12 +421,62 @@ impl VolumeChange {
 #[derive(Clone, Copy)]
 pub struct OutputOptions {
     pub hardware: HardwareDecode,
+    pub hardware_frames: HardwareFrames,
+    pub render_precision: RenderPrecision,
     pub super_resolution: SuperResolution,
     pub hdr: HdrOutput,
     pub interpolation: Interpolation,
     pub buffer: Buffer,
     pub volume: Volume,
     pub audio_delay_ms: i32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(from = "u16", into = "u16")]
+pub struct HardwareFrames(u16);
+
+impl HardwareFrames {
+    pub const DEFAULT: u16 = 0;
+    pub const RANGE: (u16, u16, u16) = (0, 16, 1);
+}
+
+impl Default for HardwareFrames {
+    fn default() -> Self {
+        Self(Self::DEFAULT)
+    }
+}
+
+impl From<u16> for HardwareFrames {
+    fn from(frames: u16) -> Self {
+        Self(frames.clamp(Self::RANGE.0, Self::RANGE.1))
+    }
+}
+
+impl From<HardwareFrames> for u16 {
+    fn from(frames: HardwareFrames) -> Self {
+        frames.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderPrecision {
+    #[default]
+    Auto,
+    TenBit,
+    EightBit,
+}
+
+impl RenderPrecision {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::TenBit, Self::EightBit];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "自动",
+            Self::TenBit => "10 位",
+            Self::EightBit => "8 位",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

@@ -60,6 +60,8 @@ fn recovers_external_audio_without_reloading_the_paused_video() -> io::Result<()
                 video: Default::default(),
                 output: OutputOptions {
                     hardware: HardwareDecode::Off,
+                    hardware_frames: Default::default(),
+                    render_precision: Default::default(),
                     super_resolution: Default::default(),
                     hdr: Default::default(),
                     interpolation: Default::default(),

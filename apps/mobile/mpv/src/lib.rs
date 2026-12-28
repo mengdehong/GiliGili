@@ -198,6 +198,8 @@ impl Request {
         };
         let output = OutputOptions {
             hardware: self.hardware.into(),
+            hardware_frames: Default::default(),
+            render_precision: Default::default(),
             super_resolution: if self.audio_only {
                 SuperResolution::Off
             } else {

@@ -767,6 +767,8 @@ pub(super) fn video_options(paused: bool) -> Options {
         video: Default::default(),
         output: OutputOptions {
             hardware: HardwareDecode::Off,
+            hardware_frames: Default::default(),
+            render_precision: Default::default(),
             super_resolution: Default::default(),
             hdr: Default::default(),
             interpolation: Default::default(),

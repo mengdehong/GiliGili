@@ -19,7 +19,7 @@ use crate::{
     preferences::media::{EnhancementPrefs, EnhancementTier, MediaPrefs, StreamPrefs},
 };
 use media_core::playback::{
-    Buffer, HardwareDecode, HdrOutput, Volume,
+    Buffer, HardwareDecode, HardwareFrames, HdrOutput, RenderPrecision, Volume,
     interpolation::{ComponentAction, Components, Engine, Quality},
 };
 
@@ -42,6 +42,8 @@ const INTERPOLATION_QUALITY: &str = "插帧质量";
 const COMPONENTS: &str = "插帧组件";
 const LOSSLESS: &str = "Lossless Scaling";
 const HARDWARE: &str = "硬件解码模式";
+const HARDWARE_FRAMES: &str = "硬件解码额外缓冲帧";
+const RENDER_PRECISION: &str = "渲染缓冲精度";
 const VIDEO_QUALITY: &str = "默认画质";
 const AUDIO_QUALITY: &str = "默认音质";
 const LIVE_QUALITY: &str = "直播默认画质";
@@ -150,7 +152,13 @@ pub(super) fn matches_quality(title: &str, query: &str) -> bool {
             RESET_BUFFERS,
             "首选编码顺序",
             HARDWARE,
+            HARDWARE_FRAMES,
+            RENDER_PRECISION,
             "硬解",
+            "解码帧数",
+            "显存",
+            "10 位",
+            "8 位",
             "软件解码",
             "播放引擎",
             "高级",
@@ -274,6 +282,38 @@ impl SettingsView {
             SettingRow::new(HARDWARE, hardware).help(
                 "自动模式会尝试用显卡解码。出现绿屏或花屏时，可切换到兼容模式，仍有问题再关闭硬件解码。",
             ),
+            SettingRow::new(
+                HARDWARE_FRAMES,
+                step_control(
+                    "hardware-frames",
+                    HARDWARE_FRAMES,
+                    u16::from(prefs.hardware_frames),
+                    HardwareFrames::RANGE,
+                    format!("{} 帧", u16::from(prefs.hardware_frames)),
+                    |view, value, window, cx| {
+                        view.edit_settings(window, cx, |settings| {
+                            settings.media.hardware_frames = value.into();
+                        });
+                    },
+                    cx,
+                ),
+            )
+            .help("额外预分配的硬件解码缓冲帧数。调低可减少显存与内存占用；高码率或高分辨率视频解码卡顿时可调高。"),
+            SettingRow::new(
+                RENDER_PRECISION,
+                segmented(
+                    "render-precision",
+                    RenderPrecision::ALL.map(|mode| (mode, mode.label())),
+                    prefs.render_precision,
+                    |view, value, window, cx| {
+                        view.edit_settings(window, cx, |settings| {
+                            settings.media.render_precision = value;
+                        });
+                    },
+                    cx,
+                ),
+            )
+            .help("渲染目标色彩精度。10 位可减少渐变断层；8 位可进一步降低显存占用。"),
         ];
         let buffers = [
             SettingRow::new(

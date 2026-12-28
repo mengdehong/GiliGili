@@ -275,6 +275,8 @@ fn seek_during_opening_defers_until_file_loaded_without_failing() {
             mode: Mode::vod(true),
             output: OutputOptions {
                 hardware: Default::default(),
+                hardware_frames: Default::default(),
+                render_precision: Default::default(),
                 super_resolution: Default::default(),
                 hdr: Default::default(),
                 interpolation: Default::default(),
@@ -414,6 +416,8 @@ fn session_reuses_mpv_across_jobs_with_different_gains_and_supports_labeled_af()
                 mode: Mode::vod(true),
                 output: OutputOptions {
                     hardware: Default::default(),
+                    hardware_frames: Default::default(),
+                    render_precision: Default::default(),
                     super_resolution: Default::default(),
                     hdr: Default::default(),
                     interpolation: Default::default(),
@@ -593,6 +597,8 @@ fn hidden_video_transitions_cover_grace_pause_seek_audio_only_and_suspend() {
             mode: Mode::Video,
             output: OutputOptions {
                 hardware: Default::default(),
+                hardware_frames: Default::default(),
+                render_precision: Default::default(),
                 super_resolution: Default::default(),
                 hdr: Default::default(),
                 interpolation: Default::default(),
@@ -775,6 +781,8 @@ fn audio_delay_applies_at_start_and_updates_in_real_time() {
             mode: Mode::vod(true),
             output: OutputOptions {
                 hardware: Default::default(),
+                hardware_frames: Default::default(),
+                render_precision: Default::default(),
                 super_resolution: Default::default(),
                 hdr: Default::default(),
                 interpolation: Default::default(),
@@ -899,6 +907,8 @@ fn non_error_and_early_play_exits_restore_capped_cache_limits() {
         mode: Mode::vod(true),
         output: OutputOptions {
             hardware: Default::default(),
+            hardware_frames: Default::default(),
+            render_precision: Default::default(),
             super_resolution: Default::default(),
             hdr: Default::default(),
             interpolation: Default::default(),
