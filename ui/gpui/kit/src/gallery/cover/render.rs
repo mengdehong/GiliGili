@@ -68,7 +68,7 @@ impl Gallery {
                     .shadow_xl()
                     .border_1()
                     .border_color(rgb(palette.border))
-                    .bg(rgb(palette.surface))
+                    .bg(palette.popover_fill())
                     .text_color(rgb(palette.ink))
                     .child(self.artwork(height, palette, cx))
                     .child(

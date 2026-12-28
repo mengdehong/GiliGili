@@ -755,7 +755,7 @@ impl MainView {
                         .rounded_full()
                         .p_0()
                         .size(arrow_size)
-                        .bg(rgb(palette.popover))
+                        .bg(palette.popover_fill())
                         .border_color(palette.panel_border())
                         .text_color(rgb(palette.ink))
                         .tab_stop(false)

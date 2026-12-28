@@ -285,7 +285,7 @@ impl DetailView {
                         .max_w(px(400.))
                         .rounded_lg()
                         .p_3()
-                        .bg(rgb(palette.surface))
+                        .bg(palette.popover_fill())
                         .child(
                             div()
                                 .flex()

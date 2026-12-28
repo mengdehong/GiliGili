@@ -19,7 +19,6 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    rgb,
 };
 use ui_core::services::CurrentSettings;
 use ui_kit::{
@@ -467,7 +466,12 @@ impl FavoritesView {
                         view.palette,
                     )
                 } else {
-                    thumbnail(div().size_full().bg(rgb(view.palette.surface)), None, None, view.palette)
+                    thumbnail(
+                        div().size_full().bg(view.palette.surface_fill()),
+                        None,
+                        None,
+                        view.palette,
+                    )
                 };
                 let mut row = grid.row(("favorite-resource", index));
                 if !selecting && view.panel.is_none() {

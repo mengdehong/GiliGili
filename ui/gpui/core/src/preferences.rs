@@ -18,7 +18,7 @@ use crate::{
     navigation::{Destination, FeedTab, FilmTab, HomeTab, LiveTab, MineTab, PgcMode},
     shortcuts::ShortcutBindings,
 };
-use platform::desktop::{SidebarPrefs, WindowPrefs};
+use platform::desktop::{SidebarPrefs, WindowMaterial, WindowPrefs};
 pub use ui_model::grid::{CardDensity, DynamicsGrid, GridKind};
 pub use ui_model::navigation::{NavigationLayout, Placement};
 
@@ -316,6 +316,12 @@ pub struct ThemeSettings {
     previous_light_theme: Option<LightTheme>,
     #[serde(skip_serializing_if = "Option::is_none")]
     previous_dark_theme: Option<DarkTheme>,
+    #[serde(skip_serializing_if = "WindowMaterial::is_solid")]
+    pub material: WindowMaterial,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material_opacity: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material_effect: Option<u8>,
 }
 
 impl ThemeSettings {
@@ -1740,5 +1746,37 @@ mod tests {
         assert_eq!(loaded.media.screenshot.format, super::media::ScreenshotFormat::Webp);
         assert_eq!(loaded.media.screenshot.quality, 60);
         assert_eq!(loaded.media.screenshot.template, "{time}_{id}");
+    }
+}
+
+#[cfg(test)]
+mod material_persistence_tests {
+    use super::*;
+
+    #[test]
+    fn switching_material_preserves_explicit_values_in_serialized_settings() {
+        let mut theme = ThemeSettings {
+            material: WindowMaterial::AcrylicThin,
+            material_opacity: Some(18),
+            material_effect: Some(100),
+            ..ThemeSettings::default()
+        };
+        theme.material = WindowMaterial::Mica;
+        let json = serde_json::to_string(&theme).unwrap();
+        let loaded: ThemeSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.material, WindowMaterial::Mica);
+        assert_eq!(loaded.material_opacity, Some(18));
+        assert_eq!(loaded.material_effect, Some(100));
+    }
+
+    #[test]
+    fn default_settings_omit_material_fields() {
+        let theme = ThemeSettings::default();
+        let json = serde_json::to_string(&theme).unwrap();
+        assert!(!json.contains("material"));
+        let loaded: ThemeSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.material, WindowMaterial::Solid);
+        assert_eq!(loaded.material_opacity, None);
+        assert_eq!(loaded.material_effect, None);
     }
 }

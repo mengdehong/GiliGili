@@ -2,7 +2,7 @@ mod fonts;
 mod palette;
 
 pub use fonts::{InterfaceFonts, PreparedInterfaceFonts};
-pub use palette::{Palette, StatusColor};
+pub use palette::{MaterialPreview, Palette, StatusColor};
 
 use std::{cell::RefCell, time::Duration};
 
@@ -42,6 +42,7 @@ pub fn apply(theme: &ThemeSettings, window: &Window, family: &str, cx: &mut App)
         motion::configure(&mut theme.motion);
 
         apply_colors(theme, palette);
+        theme.tokens = theme.colors.into();
     });
     let player_palette = palette.player();
     cx.set_global(PlayerTheme {
@@ -87,6 +88,28 @@ pub fn apply(theme: &ThemeSettings, window: &Window, family: &str, cx: &mut App)
         .with_motion(motion.with_idle(Duration::ZERO));
     cx.set_global(EdgeScrollbarTheme(RenderScope::default().with_global(edge)));
     cx.set_global(WallpaperTheme::default());
+}
+
+thread_local! {
+    static ROOT_BACKDROPS: std::cell::RefCell<std::collections::HashMap<gpui_kit::AnyWindowHandle, gpui_kit::Rgba>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+pub fn sync_window_backdrop(fill: gpui_kit::Rgba, window: &mut Window, cx: &mut App) {
+    let handle = window.window_handle();
+    let unchanged = ROOT_BACKDROPS.with(|cache| cache.borrow().get(&handle).copied() == Some(fill));
+    if unchanged {
+        return;
+    }
+    if let Some(Some(root)) = window.root::<gpui_kit::component::Root>() {
+        root.update(cx, |root, _| {
+            gpui_kit::Styled::style(root).background = Some(fill.into());
+        });
+        ROOT_BACKDROPS.with(|cache| {
+            cache.borrow_mut().insert(handle, fill);
+        });
+        window.refresh();
+    }
 }
 
 pub struct EdgeScrollbarTheme(RenderScope);
@@ -217,7 +240,7 @@ fn apply_colors(theme: &mut Theme, palette: Palette) {
     let accent = rgb(palette.accent).into();
 
     colors.background = background;
-    colors.list = rgb(palette.background).opacity(palette.interface_alpha()).into();
+    colors.list = palette.background_fill().into();
     colors.list_even = colors.list;
     colors.tab_bar = colors.list;
     colors.tab = colors.list;
@@ -225,9 +248,7 @@ fn apply_colors(theme: &mut Theme, palette: Palette) {
     colors.tab_bar_segmented = palette.segmented_background();
     colors.title_bar = chrome;
     colors.sidebar = chrome;
-    colors.popover = rgb(palette.popover)
-        .opacity(if palette.has_wallpaper() { 0.96 } else { 1. })
-        .into();
+    colors.popover = palette.popover_fill().into();
     colors.muted = palette.surface_fill().into();
     colors.button = palette.control_fill().into();
     colors.border = border;
@@ -367,7 +388,7 @@ mod tests {
                 assert_eq!(theme.input.a, palette.panel_border().a);
                 assert_eq!(theme.border.a, palette.panel_border().a);
                 assert_eq!(theme.colors.list.a, palette.interface_alpha());
-                assert_eq!(theme.popover.a, 0.96);
+                assert_eq!(theme.popover.a, palette.popover_fill().a);
                 assert_eq!(theme.foreground.a, 1.);
                 assert_eq!(theme.ring.a, 1.);
             }
