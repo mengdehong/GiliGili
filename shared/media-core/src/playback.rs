@@ -421,7 +421,7 @@ impl VolumeChange {
 #[derive(Clone, Copy)]
 pub struct OutputOptions {
     pub hardware: HardwareDecode,
-    pub hardware_frames: HardwareFrames,
+    pub hardware_frames: Option<HardwareFrames>,
     pub render_precision: RenderPrecision,
     pub super_resolution: SuperResolution,
     pub hdr: HdrOutput,
@@ -436,19 +436,12 @@ pub struct OutputOptions {
 pub struct HardwareFrames(u16);
 
 impl HardwareFrames {
-    pub const DEFAULT: u16 = 0;
-    pub const RANGE: (u16, u16, u16) = (0, 16, 1);
-}
-
-impl Default for HardwareFrames {
-    fn default() -> Self {
-        Self(Self::DEFAULT)
-    }
+    pub const MAX: u16 = 16;
 }
 
 impl From<u16> for HardwareFrames {
     fn from(frames: u16) -> Self {
-        Self(frames.clamp(Self::RANGE.0, Self::RANGE.1))
+        Self(frames.min(Self::MAX))
     }
 }
 

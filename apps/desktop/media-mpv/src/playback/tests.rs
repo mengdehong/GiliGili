@@ -856,6 +856,56 @@ fn first_picture(player: &dyn Player, updates: &mut Updates) -> (u8, Status) {
 }
 
 #[test]
+fn gpu_buffer_options_preserve_defaults_and_apply_explicit_overrides() {
+    use media_core::playback::RenderPrecision;
+    for (frames, precision, expected_frames, expected_format) in [
+        (None, RenderPrecision::Auto, "7", "auto"),
+        (Some(0), RenderPrecision::TenBit, "0", "rgb10_a2"),
+        (Some(16), RenderPrecision::EightBit, "16", "rgba8"),
+    ] {
+        let mut output = video_options(true).output;
+        output.hardware_frames = frames.map(Into::into);
+        output.render_precision = precision;
+        let (mpv, configured) = initialize_mpv(|init| {
+            init.set_option("hwdec-extra-frames", "7")?;
+            media_mpv::configure(&init, &output, "GiliGili test", false, false, 0.)
+        })
+        .unwrap();
+        configured.unwrap();
+        assert_eq!(
+            mpv.get_property::<String>("options/hwdec-extra-frames").unwrap(),
+            expected_frames
+        );
+        assert_eq!(mpv.get_property::<String>("options/fbo-format").unwrap(), expected_format);
+    }
+}
+
+#[test]
+fn changed_gpu_buffers_replace_the_playback_worker() {
+    use media_core::playback::RenderPrecision;
+    let backend = MpvBackend::default();
+    let video = video();
+    let play = |frames: Option<u16>, precision| {
+        let mut options = video_options(true);
+        options.output.hardware_frames = frames.map(Into::into);
+        options.output.render_precision = precision;
+        let (player, mut updates) = backend
+            .start(online(video.path()), String::new(), options, "GiliGili test")
+            .unwrap();
+        first_picture(player.as_ref(), &mut updates);
+        backend.sessions.get(0).worker_id().unwrap()
+    };
+    let initial = play(None, RenderPrecision::Auto);
+    let frames = play(Some(0), RenderPrecision::Auto);
+    let precision = play(Some(0), RenderPrecision::TenBit);
+    let reused = play(Some(0), RenderPrecision::TenBit);
+    backend.wait_for_stopped_players();
+    assert_ne!(initial, frames);
+    assert_ne!(frames, precision);
+    assert_eq!(precision, reused);
+}
+
+#[test]
 fn prepared_worker_switches_paused_frames_and_isolates_the_old_controller() {
     let backend = MpvBackend::default();
     let dark = solid_video(60);

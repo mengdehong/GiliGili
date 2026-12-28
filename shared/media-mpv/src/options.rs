@@ -84,10 +84,11 @@ pub fn configure(
     init.set_option("demuxer-max-back-bytes", if live { "0" } else { backwards.as_str() })?;
     init.set_option("demuxer-donate-buffer", "no")?;
     init.set_option("cache-secs", f64::from(output.buffer.seconds))?;
-    let extra_frames = u16::from(output.hardware_frames).to_string();
-    match init.set_option("hwdec-extra-frames", extra_frames.as_str()) {
-        Ok(()) | Err(MpvError::Raw(mpv_error::OptionNotFound)) => {}
-        Err(error) => return Err(error),
+    if let Some(frames) = output.hardware_frames {
+        match init.set_option("hwdec-extra-frames", u16::from(frames).to_string().as_str()) {
+            Ok(()) | Err(MpvError::Raw(mpv_error::OptionNotFound)) => {}
+            Err(error) => return Err(error),
+        }
     }
     if let Some(format) = match output.render_precision {
         RenderPrecision::Auto => None,

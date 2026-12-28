@@ -81,6 +81,8 @@ impl WorkerConfig {
             && other.reusable()
             && self.online == other.online
             && self.output.hardware == other.output.hardware
+            && self.output.hardware_frames == other.output.hardware_frames
+            && self.output.render_precision == other.output.render_precision
             && self.output.buffer == other.output.buffer
             && self.output.volume.limit == other.output.volume.limit
             && self.user_agent == other.user_agent
