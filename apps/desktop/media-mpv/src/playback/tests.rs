@@ -858,9 +858,14 @@ fn first_picture(player: &dyn Player, updates: &mut Updates) -> (u8, Status) {
 #[test]
 fn gpu_buffer_options_preserve_defaults_and_apply_explicit_overrides() {
     use media_core::playback::RenderPrecision;
+    let ten_bit = if cfg!(target_os = "linux") {
+        "rgb10a2"
+    } else {
+        "rgb10_a2"
+    };
     for (frames, precision, expected_frames, expected_format) in [
         (None, RenderPrecision::Auto, "7", "auto"),
-        (Some(0), RenderPrecision::TenBit, "0", "rgb10_a2"),
+        (Some(0), RenderPrecision::TenBit, "0", ten_bit),
         (Some(16), RenderPrecision::EightBit, "16", "rgba8"),
     ] {
         let mut output = video_options(true).output;

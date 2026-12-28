@@ -92,6 +92,7 @@ pub fn configure(
     }
     if let Some(format) = match output.render_precision {
         RenderPrecision::Auto => None,
+        RenderPrecision::TenBit if cfg!(target_os = "linux") => Some("rgb10a2"),
         RenderPrecision::TenBit => Some("rgb10_a2"),
         RenderPrecision::EightBit => Some("rgba8"),
     } {
