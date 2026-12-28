@@ -719,16 +719,13 @@ jobs:
         with:
           msystem: ${{ matrix.msystem }}
           update: true
-          install: make diffutils tar xz curl
 
-      - name: Install Windows playback dependencies
+      - name: Install Windows runtime and linker dependencies
         shell: msys2 {0}
         run: |
-          packages=(vulkan-loader vulkan-headers ninja pkgconf python python-jinja libass lcms2 zimg libiconv zlib shaderc spirv-cross)
-          if [[ $MSYSTEM == CLANGARM64 ]]; then
-            packages+=(clang llvm lld)
-          else
-            packages+=(gcc nasm)
+          packages=(vulkan-loader)
+          if [[ $MSYSTEM == MINGW64 ]]; then
+            packages+=(gcc)
           fi
           pacman -S --needed --noconfirm "${packages[@]/#/$MINGW_PACKAGE_PREFIX-}"
 
@@ -742,6 +739,7 @@ jobs:
           if ($env:MSYSTEM -eq 'MINGW64') { $mingwBin >> $env:GITHUB_PATH }
           "MINGW_BIN=$mingwBin" >> $env:GITHUB_ENV
           "MSYS2_LOCATION=$env:MSYS2_LOCATION" >> $env:GITHUB_ENV
+          "MSYSTEM=$env:MSYSTEM" >> $env:GITHUB_ENV
 
       - *install-rust
       - *cache-rust
@@ -807,24 +805,38 @@ jobs:
         if: runner.environment == 'self-hosted' && matrix.cpu == 'x64'
         run: echo "CARGO_TARGET_DIR=$RUNNER_TEMP/intel-target" >> "$GITHUB_ENV"
 
-      - name: Install macOS packaging tools
-        if: runner.arch == 'ARM64' && runner.environment == 'github-hosted'
-        run: brew install dylibbundler
+      - name: Cache dylibbundler
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: ${{ runner.temp }}/dylibbundler
+          key: dylibbundler-v1-${{ env.BUILD_SYSTEM }}-${{ runner.arch }}
 
-      - name: Install Intel macOS build tools
-        if: runner.arch == 'X64'
+      - name: Install macOS packaging tools
+        if: runner.environment == 'github-hosted'
         timeout-minutes: 12
+        shell: bash
         env:
           MACPORTS_URL: https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg
           MACPORTS_SHA256: 87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63
         run: |
-          installer="$RUNNER_TEMP/macports.pkg"
-          curl --fail --location --retry 3 --output "$installer" "$MACPORTS_URL"
-          printf '%s  %s\n' "$MACPORTS_SHA256" "$installer" | shasum -a 256 --check
-          sudo installer -pkg "$installer" -target /
-          sudo /opt/local/bin/port -N sync
-          sudo /opt/local/bin/port -N install autoconf automake libtool pkgconfig nasm dylibbundler ninja
-          echo /opt/local/bin >> "$GITHUB_PATH"
+          bin="$RUNNER_TEMP/dylibbundler"
+          mkdir -p "$bin"
+          if [[ ! -x "$bin/dylibbundler" ]]; then
+            if [[ "$RUNNER_ARCH" == ARM64 ]]; then
+              brew install dylibbundler
+              cp "$(command -v dylibbundler)" "$bin/dylibbundler"
+            else
+              installer="$RUNNER_TEMP/macports.pkg"
+              curl --fail --location --retry 3 --output "$installer" "$MACPORTS_URL"
+              printf '%s  %s\n' "$MACPORTS_SHA256" "$installer" | shasum -a 256 --check
+              sudo installer -pkg "$installer" -target /
+              sudo /opt/local/bin/port -N sync
+              sudo /opt/local/bin/port -N install dylibbundler
+              cp /opt/local/bin/dylibbundler "$bin/dylibbundler"
+            fi
+          fi
+          echo "$bin" >> "$GITHUB_PATH"
       - *install-rust
       - *cache-rust
       - uses: ./.github/actions/build-libmpv
