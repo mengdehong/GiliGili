@@ -239,7 +239,7 @@ impl Render for Preview {
             .rounded_md()
             .border_1()
             .border_color(rgb(self.palette.border))
-            .bg(rgb(self.palette.surface))
+            .bg(self.palette.popover_fill())
             .text_color(rgb(self.palette.ink))
             .shadow_md()
             .child(

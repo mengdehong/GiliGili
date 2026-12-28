@@ -243,7 +243,7 @@ impl DetailView {
                     .flex()
                     .items_center()
                     .rounded_md()
-                    .bg(rgb(palette.surface))
+                    .bg(palette.control_fill())
                     .child(step("subtitle-earlier", IconName::Minus, "提前", Direction::Backward))
                     .child(
                         ui::caption(palette)
@@ -307,7 +307,7 @@ impl DetailView {
                 .gap_1()
                 .p(px(2.))
                 .rounded_md()
-                .bg(rgb(palette.surface))
+                .bg(palette.control_fill())
                 .child(tab(
                     "subtitle-slot-primary",
                     "主字幕",

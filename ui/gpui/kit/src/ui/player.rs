@@ -303,7 +303,7 @@ pub fn frame(palette: Palette) -> Div {
         .overflow_hidden()
         .border_1()
         .border_color(rgb(palette.ink).opacity(0.08))
-        .bg(rgb(palette.background))
+        .bg(palette.background_fill())
 }
 
 pub fn stage(height: f32, embedded: bool) -> Div {
@@ -1090,7 +1090,7 @@ pub fn audio_delay_panel<V: 'static>(
                 .gap_1()
                 .p(px(2.))
                 .rounded_md()
-                .bg(rgb(palette.surface))
+                .bg(palette.control_fill())
                 .child(step_button(0, "-100", -AUDIO_DELAY_COARSE_STEP_MS))
                 .child(step_button(1, "-25", -AUDIO_DELAY_STEP_MS))
                 .child(step_button(2, "+25", AUDIO_DELAY_STEP_MS))

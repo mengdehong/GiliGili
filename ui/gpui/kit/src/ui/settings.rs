@@ -124,10 +124,9 @@ pub fn settings_switch(
     cx: &App,
 ) -> Switch {
     let theme = cx.theme();
-    super::switch(id, label, checked)
-        .when(!Palette::wallpaper(cx).is_some_and(|p| p.follows_wallpaper()), |toggle| {
-            toggle.color(theme.background.blend(theme.ring.alpha(0.62)))
-        })
+    super::switch(id, label, checked).when(!Palette::wallpaper(cx).is_some(), |toggle| {
+        toggle.color(theme.background.blend(theme.ring.alpha(0.62)))
+    })
 }
 
 pub enum Entry {

@@ -488,7 +488,7 @@ impl ComposerView {
                 div()
                     .w_full()
                     .h(px(320.))
-                    .bg(rgb(self.palette.background))
+                    .bg(self.palette.background_fill())
                     .child(picture.element(ObjectFit::Contain)),
             )
     }
@@ -811,7 +811,7 @@ fn attachment_time(
 fn thumbnail(picture: &PictureDraft, palette: Palette) -> Div {
     div()
         .size(px(72.))
-        .bg(rgb(palette.background))
+        .bg(palette.background_fill())
         .rounded_md()
         .overflow_hidden()
         .child(picture.element(ObjectFit::Cover))

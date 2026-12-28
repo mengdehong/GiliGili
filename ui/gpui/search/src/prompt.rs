@@ -926,7 +926,7 @@ impl Render for SearchPrompt {
             .child(
                 div()
                     .w_full()
-                    .bg(rgb(self.palette.popover))
+                    .bg(self.palette.popover_fill())
                     .text_color(rgb(self.palette.ink))
                     .rounded_b_lg()
                     .border_x_1()

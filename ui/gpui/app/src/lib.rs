@@ -573,6 +573,9 @@ impl MainView {
 
     fn apply_theme(&self, window: &Window, cx: &mut Context<Self>) {
         let family = cx.global::<InterfaceFonts>().resolve(&self.settings).to_owned();
+        let dark = self.settings.theme.effective_mode(window.appearance())
+            == gpui_kit::component::ThemeMode::Dark;
+        desktop::Desktop::set_window_material(self.settings.theme.material, dark, cx);
         ui::theme::apply(&self.settings.theme, window, &family, cx);
     }
 
@@ -2264,7 +2267,11 @@ impl Render for MainView {
         } else {
             None
         };
-        let palette = preview.unwrap_or_else(|| self.palette(window));
+        let material_preview = ui::theme::MaterialPreview::read()
+            .filter(|_| matches!(self.history.current(), Route::List(Page::Settings(_), _)));
+        let palette = preview
+            .unwrap_or_else(|| self.palette(window))
+            .with_preview(material_preview);
         let (palette, background) = if let Some((image, adjustments)) = wallpaper {
             let playback = matches!(self.history.current(), Route::Detail { .. } | Route::Live { .. });
             let (palette, layer) = ui::wallpaper::layer(
@@ -2484,7 +2491,7 @@ impl Render for MainView {
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .bg(rgb(palette.background))
+                .bg(palette.workspace_fill())
                 .text_color(rgb(palette.ink))
                 .text_base()
                 .font_family(cx.global::<InterfaceFonts>().resolve(&self.settings).to_owned())
@@ -2694,6 +2701,7 @@ impl Render for MainView {
             .children(self.gallery.clone())
             .children(self.lightbox.clone())
             .children(self.scale_hud(player_fullscreen, window, cx));
+        ui::theme::sync_window_backdrop(palette.window_fill(), window, cx);
         ui::theme::workspace(palette, preview.is_some(), workspace, cx)
     }
 }
@@ -2837,6 +2845,7 @@ fn run_with<B: Backend + 'static>(
         .detach();
         let offline_root = downloads::cache_path(settings.offline_cache_path.as_ref(), cx);
         let window_prefs = settings.window;
+        let window_material = settings.theme.material;
         sponsor::init(&settings.segments, cx);
         cx.set_global(CurrentSettings(settings));
         watch_sync::init(cx);
@@ -2870,8 +2879,13 @@ fn run_with<B: Backend + 'static>(
         let mut startup = MainView::prepare(session, accounts, cx);
         startup.wallpaper = wallpaper;
         let (presented, first_draw) = async_channel::bounded(1);
-        let opening =
-            desktop::Desktop::open(cx, window_prefs, placement, background, move |window, cx| {
+        let opening = desktop::Desktop::open(
+            cx,
+            window_prefs,
+            window_material,
+            placement,
+            background,
+            move |window, cx| {
                 #[cfg(any(target_os = "macos", windows))]
                 if passive {
                     platform::desktop::present_in_background(window, cx);
@@ -2898,13 +2912,21 @@ fn run_with<B: Backend + 'static>(
                     }
                     let _ = presented.try_send(());
                 });
+                let dark = cx
+                    .global::<CurrentSettings>()
+                    .0
+                    .theme
+                    .effective_mode(window.appearance())
+                    == gpui_kit::component::ThemeMode::Dark;
+                desktop::Desktop::apply_window_material(window, window_material, dark);
                 cx.new(|cx| {
                     let mut view = MainView::new(startup, settings_error, true, window, cx);
                     view.opening_external_target = opening_external_target;
                     started(window, cx);
                     view
                 })
-            });
+            },
+        );
         cx.spawn(async move |cx| {
             if let Err(error) = opening.await {
                 local.record_error("无法打开主窗口", &error.to_string());
