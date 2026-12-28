@@ -267,7 +267,7 @@ pub struct MediaPrefs {
     pub system_media: SystemMedia,
     pub home_mini_player: bool,
     pub scroll_mini_player: bool,
-    pub online_viewers: OnlineViewersPosition,
+    pub show_online_viewers: bool,
     #[serde(skip_serializing_if = "ScreenshotPrefs::is_default")]
     pub screenshot: ScreenshotPrefs,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -276,17 +276,6 @@ pub struct MediaPrefs {
     pub player_sidebar_width: PlayerSidebarWidth,
     pub theater_sidebar_open: bool,
     pub theater_sidebar_tab: PlayerSidebarTab,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OnlineViewersPosition {
-    #[default]
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    BottomRight,
-    Off,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -462,7 +451,7 @@ impl Default for MediaPrefs {
             system_media: SystemMedia::default(),
             home_mini_player: false,
             scroll_mini_player: true,
-            online_viewers: OnlineViewersPosition::default(),
+            show_online_viewers: true,
             screenshot: ScreenshotPrefs::default(),
             mini_player_width: None,
             player_sidebar_width: PlayerSidebarWidth::default(),
@@ -926,6 +915,16 @@ mod tests {
         let huge: MediaPrefs = serde_json::from_str(r#"{"mini_player_width":800}"#).unwrap();
         assert_eq!(tiny.mini_player_width.map(u16::from), Some(200));
         assert_eq!(huge.mini_player_width.map(u16::from), Some(640));
+    }
+
+    #[test]
+    fn viewer_overlay_defaults_on_and_persists_opt_out() {
+        let mut prefs: MediaPrefs = serde_json::from_str("{}").unwrap();
+        assert!(prefs.show_online_viewers);
+        prefs.show_online_viewers = false;
+        let saved = serde_json::to_string(&prefs).unwrap();
+        let restored: MediaPrefs = serde_json::from_str(&saved).unwrap();
+        assert!(!restored.show_online_viewers);
     }
 
     #[test]

@@ -104,16 +104,16 @@ struct CopyFeedback {
     _expiry: Task<()>,
 }
 
-pub(super) struct OnlineViewers {
+struct OnlineViewers {
     cid: NonZeroU64,
-    pub(super) total: Option<String>,
+    total: Option<String>,
     _refresh: Task<()>,
 }
 
 #[derive(Default)]
 pub(super) struct VideoTools {
     pub(super) load_secondary_content: bool,
-    pub(super) online_viewers: Option<OnlineViewers>,
+    online_viewers: Option<OnlineViewers>,
     tags: Read<Rc<[Tag]>>,
     tags_expanded: bool,
     panel: Option<OpenPanel>,
@@ -813,14 +813,29 @@ impl DetailView {
         cx.notify();
     }
 
+    fn show_viewer_overlay(&self) -> bool {
+        use media_core::playback::Phase;
+
+        self.media_prefs.show_online_viewers
+            && !self.media.audio_only
+            && !self.player_window.shows_placeholder()
+            && self.playback.active().is_some_and(|active| {
+                matches!(active.status.phase, Phase::Playing | Phase::Paused | Phase::Buffering)
+            })
+    }
+
+    pub(super) fn overlay_viewer_count(&self) -> Option<&str> {
+        let viewers = self.tools.online_viewers.as_ref()?;
+        viewers.total.as_deref().filter(|_| self.show_viewer_overlay())
+    }
+
     pub(super) fn sync_online_viewers(&mut self, visible: bool, cx: &mut Context<Self>) {
         let selection = match &self.detail {
             Load::Ready(video)
                 if visible
-                    && (self.media_prefs.online_viewers
-                        != ui_core::preferences::media::OnlineViewersPosition::Off
-                        || matches!(self.tools.panel(), Some(Panel::Details)))
-                    && self.playback_kind().is_online() =>
+                    && self.playback_kind().is_online()
+                    && (self.show_viewer_overlay()
+                        || matches!(self.tools.panel(), Some(Panel::Details))) =>
             {
                 self.interaction
                     .active_cid()

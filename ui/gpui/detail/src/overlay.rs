@@ -145,15 +145,6 @@ impl PlayerLayout {
         }
     }
 
-    fn overlay_right_inset(self) -> f32 {
-        match self {
-            Self::Expanded(layout) if !layout.sidebar.is_some_and(|sidebar| sidebar.pushes_stage()) => {
-                layout.overlay_inset()
-            }
-            _ => 0.,
-        }
-    }
-
     fn sidebar_overlays_stage(self) -> bool {
         match self {
             Self::Expanded(layout) => layout.sidebar.is_some_and(|sidebar| !sidebar.pushes_stage()),
@@ -539,56 +530,33 @@ impl DetailView {
             )
     }
 
-    pub(super) fn online_viewers_badge(&self, layout: PlayerLayout, window: &Window) -> Option<Div> {
-        use ui_core::preferences::media::OnlineViewersPosition;
-
-        let position = self.media_prefs.online_viewers;
-        if position == OnlineViewersPosition::Off
-            || self.media.audio_only
-            || !self.playback_kind().is_online()
-            || !self.playback.is_active()
-        {
-            return None;
-        }
-        let total = self.tools.online_viewers.as_ref()?.total.as_ref()?;
-        let fullscreen = layout.fullscreen().is_some();
-        let sidebar_inset = layout.overlay_right_inset();
-        let scale = player::control_scale(ui_kit::ui::scale(window), layout.stage()[0], 336.);
-        let dock_offset = if fullscreen {
-            player::vod_strip_height(scale) + 20.
+    pub(super) fn viewer_overlay(&self, fullscreen: bool) -> Option<Div> {
+        let total = self.overlay_viewer_count()?;
+        let label = gpui_kit::SharedString::from(format!("{total} 人正在看"));
+        let header = if fullscreen {
+            player::FULLSCREEN_HEADER_HEIGHT
         } else {
-            player::vod_strip_height(scale) * 0.5 + 20.
+            0.
         };
-        let top_inset = if fullscreen {
-            player::FULLSCREEN_HEADER_HEIGHT + 10.
-        } else {
-            12.
-        };
-        let badge = div()
-            .absolute()
-            .rounded_full()
-            .bg(gpui_kit::black().opacity(0.45))
-            .px_2p5()
-            .py_1()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .text_size(ui::rem(12.))
-            .text_color(white().opacity(0.92))
-            .font_features(ui::tabular_numbers())
-            .child(div().size(px(6.)).flex_none().rounded_full().bg(rgb(0x7ee787)))
-            .child(format!("{total} 人在看"));
-        Some(match position {
-            OnlineViewersPosition::TopLeft => badge.top(px(top_inset)).left_3(),
-            OnlineViewersPosition::TopRight => {
-                badge.top(px(top_inset.max(48.))).right(px(12. + sidebar_inset))
-            }
-            OnlineViewersPosition::BottomLeft => badge.bottom(px(dock_offset)).left_3(),
-            OnlineViewersPosition::BottomRight => {
-                badge.bottom(px(dock_offset)).right(px(12. + sidebar_inset))
-            }
-            OnlineViewersPosition::Off => return None,
-        })
+        Some(
+            div()
+                .absolute()
+                .top(ui::rem(header + 16.))
+                .left(ui::rem(16.))
+                .text_size(ui::rem(12.))
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .font_features(ui::tabular_numbers())
+                .text_color(white().opacity(0.75))
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(1.))
+                        .left_0()
+                        .text_color(gpui_kit::black().opacity(0.45))
+                        .child(label.clone()),
+                )
+                .child(label),
+        )
     }
 
     fn fullscreen_action_panel(&self, window: &Window, cx: &Context<Self>) -> Option<impl IntoElement> {

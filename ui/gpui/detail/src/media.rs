@@ -242,12 +242,8 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) {
         let previous = self.player_volume();
-        let viewers_changed = self.media_prefs.online_viewers != prefs.online_viewers;
         self.sync_picture_preferences(&prefs, cx);
         self.media_prefs = prefs;
-        if viewers_changed {
-            self.sync_online_viewers(window.is_visible() && window.is_window_active(), cx);
-        }
         let volume = self.player_volume();
         if previous != volume {
             self.volume.sync_slider(self.media_prefs.volume, window, cx);
@@ -257,6 +253,10 @@ impl DetailView {
     }
 
     pub fn sync_picture_preferences(&mut self, prefs: &MediaPrefs, cx: &mut Context<Self>) {
+        if self.media_prefs.show_online_viewers != prefs.show_online_viewers {
+            self.media_prefs.show_online_viewers = prefs.show_online_viewers;
+            cx.notify();
+        }
         if prefs.hdr == self.media_prefs.hdr
             && prefs.interpolation == self.media_prefs.interpolation
             && prefs.enhancement == self.media_prefs.enhancement

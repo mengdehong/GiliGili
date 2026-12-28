@@ -18,7 +18,6 @@ use media_core::playback::{
 };
 
 use ui_core::playlist::END_BEHAVIORS;
-use ui_core::preferences::media::OnlineViewersPosition;
 
 use crate::{
     LocalHistory, SettingsView,
@@ -45,7 +44,7 @@ pub(super) const HOME_MINI: &str = "返回首页续播";
 pub(super) const SCROLL_MINI: &str = "滚动时悬浮";
 pub(super) const CUSTOM_RATE_TITLE: &str = "自定义倍速";
 pub(super) const AUDIO_DELAY_TITLE: &str = "音画同步偏移";
-pub(super) const ONLINE_VIEWERS: &str = "视频内显示在看人数";
+pub(super) const ONLINE_VIEWERS: &str = "显示在看人数";
 
 const LAYOUT_TITLE: &str = "默认播放布局";
 const LAYOUTS: [PlaybackLayout; 2] = [PlaybackLayout::Standard, PlaybackLayout::Theater];
@@ -417,7 +416,6 @@ impl SettingsView {
             )
         };
         let [buttons, progress] = self.control_rows(options, palette, cx);
-        let online_viewers = self.online_viewers_row(cx);
         let fullscreen = vec![
             flag("开始播放时进入全屏", options.enter_fullscreen, |o| {
                 &mut o.enter_fullscreen
@@ -429,7 +427,19 @@ impl SettingsView {
         ];
         let controls = vec![
             progress,
-            online_viewers,
+            (
+                card,
+                ONLINE_VIEWERS,
+                "在视频、番剧和影视画面的左上角显示同时观看人数。",
+                self.settings_toggle(
+                    "show-online-viewers",
+                    ONLINE_VIEWERS,
+                    self.settings.media.show_online_viewers,
+                    |settings| &mut settings.media.show_online_viewers,
+                    cx,
+                )
+                .into_any_element(),
+            ),
             self.volume_limit_row(cx),
             self.balance_row(cx),
             self.audio_delay_row(palette, cx),
@@ -534,33 +544,6 @@ impl SettingsView {
                 [(5, "5 秒"), (10, "10 秒"), (15, "15 秒")],
                 settings.seek_seconds,
                 |view, seek_seconds, _, cx| view.save_seek_seconds(seek_seconds, cx),
-                cx,
-            )
-            .into_any_element(),
-        )
-    }
-
-    fn online_viewers_row(&self, cx: &Context<Self>) -> Row {
-        const POSITIONS: [(OnlineViewersPosition, &str); 5] = [
-            (OnlineViewersPosition::TopLeft, "左上角"),
-            (OnlineViewersPosition::TopRight, "右上角"),
-            (OnlineViewersPosition::BottomLeft, "左下角"),
-            (OnlineViewersPosition::BottomRight, "右下角"),
-            (OnlineViewersPosition::Off, "关闭"),
-        ];
-        (
-            Card::PlaybackBehavior,
-            ONLINE_VIEWERS,
-            "在在线视频画面角标显示同时观看人数，不遮挡点击；窗口不可见时暂停获取。",
-            segmented(
-                "online-viewers-position",
-                POSITIONS,
-                self.settings.media.online_viewers,
-                |view, position, window, cx| {
-                    view.edit_settings(window, cx, |settings| {
-                        settings.media.online_viewers = position;
-                    });
-                },
                 cx,
             )
             .into_any_element(),
