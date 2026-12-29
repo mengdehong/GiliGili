@@ -9,7 +9,7 @@ use cosmic_text::fontdb::Database;
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-use super::{read_bounded, write_private};
+use super::write_private;
 
 const MAX_FONT_BYTES: usize = 48 * 1024 * 1024;
 pub(super) const MAX_RECORD_BYTES: usize = MAX_FONT_BYTES + 4096;
@@ -86,42 +86,25 @@ fn inspect_font(bytes: &[u8]) -> Result<String, String> {
         .ok_or_else(|| "无法识别字体。请选择有效的 TTF、OTF 或 TTC 文件。".to_owned())
 }
 
-fn read_zip_from_file(file: File, file_len: u64) -> Result<(Comment, Vec<u8>), String> {
+fn read_zip(file: impl Read + Seek) -> Result<(Comment, Vec<u8>, bool), String> {
     let mut zip = ZipArchive::new(file).map_err(|_| RECORD_ERROR)?;
     if zip.len() != 1 {
         return Err(RECORD_ERROR.into());
     }
     let comment = parse_comment(zip.comment())?;
-    let stored = {
-        let index = zip.index_for_name_raw(FILENAME.as_bytes()).ok_or(RECORD_ERROR)?;
-        let entry = zip.by_index_raw(index).map_err(|_| RECORD_ERROR)?;
-        let size = usize::try_from(entry.size()).map_err(|_| "备份内容超过大小限制。")?;
-        super::check_size(size, MAX_FONT_BYTES)?;
-        if entry.compression() == CompressionMethod::Stored
-            && !entry.encrypted()
-            && entry.compressed_size() == entry.size()
-        {
-            let start = entry.data_start().ok_or(RECORD_ERROR)?;
-            let end = start.checked_add(entry.size()).ok_or(RECORD_ERROR)?;
-            if end > file_len {
-                return Err(RECORD_ERROR.into());
-            }
-            Some((start, size))
-        } else {
-            None
-        }
-    };
-    let bytes = if let Some((start, size)) = stored {
-        let mut file = zip.into_inner();
-        file.seek(SeekFrom::Start(start)).map_err(|_| RECORD_ERROR)?;
-        let mut bytes = vec![0u8; size];
-        file.read_exact(&mut bytes).map_err(|_| RECORD_ERROR)?;
-        bytes
-    } else {
-        let entry = zip.by_name(FILENAME).map_err(|_| RECORD_ERROR)?;
-        read_bounded(entry, MAX_FONT_BYTES)?
-    };
-    Ok((comment, bytes))
+    let entry = zip.by_name(FILENAME).map_err(|_| RECORD_ERROR)?;
+    let stored = entry.compression() == CompressionMethod::Stored && !entry.encrypted();
+    let size = usize::try_from(entry.size()).map_err(|_| "备份内容超过大小限制。")?;
+    super::check_size(size, MAX_FONT_BYTES)?;
+    let mut bytes = Vec::with_capacity(size);
+    entry
+        .take(size as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| RECORD_ERROR)?;
+    if bytes.len() != size {
+        return Err(RECORD_ERROR.into());
+    }
+    Ok((comment, bytes, stored))
 }
 
 fn encode_zip_record(file: &FontFile, family: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
@@ -162,7 +145,7 @@ pub(super) fn load_font(data_dir: &Path) -> Result<Option<CustomFont>, String> {
     file.seek(SeekFrom::Start(0))
         .map_err(|_| "无法打开自定义字体。".to_owned())?;
     if is_zip {
-        let (comment, bytes) = read_zip_from_file(file, file_len)?;
+        let (comment, bytes, _) = read_zip(file)?;
         match comment {
             Comment::Metadata(meta) => Ok(Some(CustomFont {
                 file: FontFile { name: meta.name, content_id: meta.content_id },
@@ -190,14 +173,7 @@ pub(super) fn load_font(data_dir: &Path) -> Result<Option<CustomFont>, String> {
 
 pub(super) fn prepare_record(record: Vec<u8>) -> Result<(Vec<u8>, FontFile), String> {
     if record.starts_with(&ZIP_MAGIC) {
-        let mut zip = ZipArchive::new(Cursor::new(record.as_slice())).map_err(|_| RECORD_ERROR)?;
-        if zip.len() != 1 {
-            return Err(RECORD_ERROR.into());
-        }
-        let comment = parse_comment(zip.comment())?;
-        let entry = zip.by_name(FILENAME).map_err(|_| RECORD_ERROR)?;
-        let stored_zip = entry.compression() == CompressionMethod::Stored && !entry.encrypted();
-        let bytes = read_bounded(entry, MAX_FONT_BYTES)?;
+        let (comment, bytes, stored_zip) = read_zip(Cursor::new(&record))?;
         let family = inspect_font(&bytes)?;
         let name = match &comment {
             Comment::Metadata(meta) => meta.name.clone(),
@@ -267,6 +243,20 @@ mod tests {
                 .map(|_| path.clone()),
             _ => None,
         })
+    }
+
+    #[test]
+    fn corrupted_stored_font_is_rejected_on_startup() {
+        let bytes = b"font payload";
+        let file = FontFile::new("test.ttf".into(), bytes);
+        let mut record = encode_zip_record(&file, "Test", bytes).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        save_record(dir.path(), &record).unwrap();
+        assert_eq!(load_font(dir.path()).unwrap().unwrap().bytes, bytes);
+        let start = record.windows(bytes.len()).position(|data| data == bytes).unwrap();
+        record[start] ^= 1;
+        save_record(dir.path(), &record).unwrap();
+        assert!(load_font(dir.path()).is_err());
     }
 
     #[test]
