@@ -929,6 +929,45 @@ fn phone_home_drag_shows_only_the_neighbor_until_release() -> Result<(), String>
 }
 
 #[test]
+fn phone_live_layout_only_opens_from_directory_and_edits_are_staged() -> Result<(), String> {
+    let (_private, mut ui) = start_harness(false, 390., 844., 412)?;
+    ui.wait_for("id:live-directory-open")?;
+    assert!(!ui.shows("首页布局"));
+    ui.press("id:live-directory-open")?;
+    ui.wait_for("id:live-layout")?;
+    ui.press("id:live-layout")?;
+    ui.wait_for("id:live-layout-editor")?;
+    ui.drag(
+        "id:live-drag-1",
+        point(px(0.), px(-56.)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    assert!(
+        ui.screen()
+            .match_texts("id:live-layout-row-0")?
+            .iter()
+            .any(|s| s.contains("英雄联盟"))
+    );
+    ui.press("id:live-edit-pins")?;
+    ui.wait_for("id:live-pins-editor")?;
+    ui.type_text("id:live-pins-query", "无畏")?;
+    ui.press("id:live-add-2-92")?;
+    ui.press("id:live-edit-done")?;
+    ui.wait_for("id:live-layout-editor")?;
+    assert!(ui.shows("无畏契约"));
+    ui.press("id:live-layout-row-0")?;
+    ui.wait_for("text:仅快捷入口")?;
+    ui.back()?;
+    ui.wait_for("id:live-layout-editor")?;
+    ui.press("id:index-back")?;
+    ui.wait_for("id:live-directory")?;
+    ui.press("id:live-layout")?;
+    ui.wait_for("id:live-layout-editor")?;
+    assert!(!ui.shows("无畏契约"));
+    Ok(())
+}
+
+#[test]
 fn phone_live_more_hides_room_without_claiming_preview_gesture() -> Result<(), String> {
     let (_private, mut ui) = start_harness(false, 390., 844., 412)?;
     ui.wait_for("id:card-more-0")?;
