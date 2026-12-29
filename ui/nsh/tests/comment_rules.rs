@@ -27,7 +27,7 @@ fn overlay(screen: &Screen) -> Option<Value> {
 #[test]
 #[ignore = "needs a public guest video with an accessible comment segment"]
 fn private_rule_edits_and_session_overrides() -> Result<(), &'static str> {
-    let (_private, mut ui) = guest()?;
+    let (_private, mut ui) = guest_live()?;
     expect(&mut ui, "id:video-card-0")?;
     rules(&mut ui)?;
     ui.press("id:rule-mode").map_err(|_| "pattern mode")?;

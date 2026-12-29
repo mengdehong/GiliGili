@@ -6,7 +6,7 @@ use nsh_testing::DragOptions;
 #[test]
 #[ignore = "loads a public multi-part video and comments as a guest"]
 fn tablet_split_sidebar() -> Result<(), String> {
-    let (_root, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
+    let (_root, mut ui) = guest_live_with_device(false, false, true, false, Some(800))?;
     ui.set_viewport(Size {
         width: px(1280.),
         height: px(800.),

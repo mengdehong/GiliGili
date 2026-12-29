@@ -23,7 +23,7 @@ fn resize(ui: &mut Headless, width: f32, height: f32) -> Result<(), &'static str
 #[test]
 #[ignore = "resolves a public guest video"]
 fn portrait_stage_preserves_the_media_and_the_detail_tabs() -> Result<(), &'static str> {
-    let (_private, mut ui) = guest_platform(false, true, false)?;
+    let (_private, mut ui) = guest_live_platform(false, true, false)?;
     resize(&mut ui, 410., 800.)?;
     ui.answer_dialogs_myself();
     ui.send_url_scheme("https://www.bilibili.com/video/BV1et411b73Z?p=2&t=44");

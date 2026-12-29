@@ -43,7 +43,7 @@ fn menu(ui: &mut Headless) -> Result<(), &'static str> {
 #[test]
 #[ignore = "resolves a public guest video"]
 fn fit_menu_works_while_paused_without_replacing_the_media() -> Result<(), &'static str> {
-    let (_private, mut ui) = guest_with_pip(true)?;
+    let (_private, mut ui) = guest_live_with_pip(true)?;
     ui.answer_dialogs_myself();
     ui.send_url_scheme("https://www.bilibili.com/video/BV1B7411m7LV?t=12");
     ui.wait_until("preview", Duration::from_secs(5), |s| {

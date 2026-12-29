@@ -4,7 +4,7 @@ use common::*;
 #[test]
 #[ignore = "opens a public upload using temporary guest data"]
 fn tablet_forward_reopens_the_video_without_duplicating_the_grid() -> Result<(), String> {
-    let (_root, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
+    let (_root, mut ui) = guest_live_with_device(false, false, true, false, Some(800))?;
     expect(&mut ui, "id:rail-home")?;
     ui.press("id:home-tab-1")?;
     open_upload(&mut ui, "https://www.bilibili.com/video/BV1et411b73Z?p=2")?;

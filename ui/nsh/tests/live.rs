@@ -24,7 +24,7 @@ fn volume(ui: &Headless) -> Result<f64, &'static str> {
 #[test]
 #[ignore = "opens a public live room as a guest"]
 fn room_controls_keep_the_stream_and_ignore_horizontal_seek() -> Result<(), &'static str> {
-    let (_private, mut ui) = guest()?;
+    let (_private, mut ui) = guest_live()?;
     expect(&mut ui, "id:rail-live")?;
     ui.press("id:rail-live").map_err(|_| "live")?;
     expect(&mut ui, "id:channel-option-1")?;

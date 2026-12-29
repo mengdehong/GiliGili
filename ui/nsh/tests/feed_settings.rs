@@ -6,7 +6,7 @@ use std::time::Duration;
 #[ignore = "reads guest recommendations and edits a temporary local profile"]
 fn remote_filters_reject_invalid_input_and_continue_after_an_empty_page() -> Result<(), &'static str>
 {
-    let (_dir, mut ui) = guest()?;
+    let (_dir, mut ui) = guest_live()?;
     expect(&mut ui, "id:video-card-0")?;
     for step in ["up", "menu", "ok"] {
         key(&mut ui, step)?;

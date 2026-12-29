@@ -7,7 +7,7 @@ use nsh_testing::{DragOptions, Headless};
 #[test]
 #[ignore = "uses a public upload and guest recommendations"]
 fn fullscreen_browsing_on_tablet() -> Result<(), &'static str> {
-    let (_dir, mut ui) = guest_platform(false, false, false)?;
+    let (_dir, mut ui) = guest_live_platform(false, false, false)?;
     let first = open_upload(&mut ui, "https://www.bilibili.com/video/BV1et411b73Z?p=2")?;
 
     ui.send_host_event("giligili.shortcut", serde_json::json!("f"))

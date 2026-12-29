@@ -10,7 +10,7 @@ use std::time::Duration;
 #[test]
 #[ignore = "public guest manifest and private history database"]
 fn a_short_source_keeps_completion_and_resume_out_of_history() -> Result<(), &'static str> {
-    let (_dir, mut ui) = guest_platform(false, false, true)?;
+    let (_dir, mut ui) = guest_live_platform(false, false, true)?;
     expect(&mut ui, "id:video-card-0")?;
     ui.answer_dialogs_myself();
     ui.send_url_scheme("https://www.bilibili.com/video/BV1SMCtzXE3J?t=900");

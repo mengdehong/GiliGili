@@ -8,7 +8,7 @@ use std::time::Duration;
 #[test]
 #[ignore = "reads a public guest download catalog without submitting a transfer"]
 fn audio_mode_is_reachable_after_resize_and_excludes_video_controls() -> Result<(), &'static str> {
-    let (_private, mut ui) = guest_platform(false, true, true)?;
+    let (_private, mut ui) = guest_live_platform(false, true, true)?;
     ui.answer_dialogs_myself();
     ui.send_url_scheme("https://www.bilibili.com/video/BV1hp4y1k7SV?p=1");
     ui.wait_until("preview", Duration::from_secs(5), |s| {

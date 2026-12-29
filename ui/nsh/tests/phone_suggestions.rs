@@ -5,7 +5,7 @@ use nsh_core::prelude::{Size, px};
 #[test]
 #[ignore = "requires public suggestion endpoint"]
 fn phone_suggestion_arrow_edits_and_row_submits() -> Result<(), String> {
-    let (_private, mut ui) = guest_with_device(false, false, false, false, Some(412))?;
+    let (_private, mut ui) = guest_live_with_device(false, false, false, false, Some(412))?;
     ui.set_viewport(Size {
         width: px(320.),
         height: px(640.),

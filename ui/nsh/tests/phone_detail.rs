@@ -7,7 +7,7 @@ use std::time::Duration;
 #[test]
 #[ignore = "opens a public upload with temporary guest data"]
 fn phone_overview_keeps_two_tabs_and_restores_the_player() -> Result<(), String> {
-    let (_root, mut ui) = guest_with_device(false, false, true, true, Some(320))?;
+    let (_root, mut ui) = guest_live_with_device(false, false, true, true, Some(320))?;
     ui.set_viewport(Size {
         width: px(320.),
         height: px(740.),

@@ -75,7 +75,15 @@ fn tablet_live_audio_only_shields_medals_and_like_controls_work() -> Result<(), 
     .map_err(|_| "keyword stayed")?;
     key(&mut ui, "back")?;
 
-    let initial_auto = mobile_client::live::auto_wear_enabled();
+    struct AutoWearGuard(bool);
+    impl Drop for AutoWearGuard {
+        fn drop(&mut self) {
+            mobile_client::live::set_auto_wear_enabled(self.0);
+        }
+    }
+
+    let auto_wear_guard = AutoWearGuard(mobile_client::live::auto_wear_enabled());
+    let initial_auto = auto_wear_guard.0;
     ui.press("id:live-more").map_err(|_| "more for medals")?;
     ui.press("id:live-more-medals").map_err(|_| "open medals")?;
     expect(&mut ui, "id:live-medals")?;
@@ -83,7 +91,7 @@ fn tablet_live_audio_only_shields_medals_and_like_controls_work() -> Result<(), 
     ui.press("id:live-medal-auto-wear")
         .map_err(|_| "toggle auto wear")?;
     assert_ne!(mobile_client::live::auto_wear_enabled(), initial_auto);
-    mobile_client::live::set_auto_wear_enabled(initial_auto);
+    drop(auto_wear_guard);
     key(&mut ui, "back")?;
 
     Ok(())

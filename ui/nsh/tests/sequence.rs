@@ -48,7 +48,7 @@ fn repeat(ui: &mut Headless) -> Result<(), &'static str> {
 #[ignore = "loads guest recommendations and stream catalogs"]
 fn repeat_temporarily_overrides_stop_and_reversing_keeps_the_current_session()
 -> Result<(), &'static str> {
-    let (_dir, mut ui) = guest()?;
+    let (_dir, mut ui) = guest_live()?;
     expect(&mut ui, "id:card-more-0")?;
     ui.press("id:card-more-0").map_err(|_| "more")?;
     ui.press("text:播放列表").map_err(|_| "queue")?;

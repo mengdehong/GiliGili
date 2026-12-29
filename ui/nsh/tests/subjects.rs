@@ -33,7 +33,7 @@ fn wait_window(ui: &mut Headless, after: u64) -> Result<u64, &'static str> {
 #[test]
 #[ignore = "needs a public video with a subject track"]
 fn change_seek_cancel_and_leave() -> Result<(), &'static str> {
-    let (_private, mut ui) = guest()?;
+    let (_private, mut ui) = guest_live()?;
     ui.answer_dialogs_myself();
     ui.send_url_scheme("https://www.bilibili.com/video/BV1GJ411x7h7?t=12");
     ui.wait_until("preview", Duration::from_secs(6), |s| {

@@ -22,7 +22,7 @@ fn read(ui: &Headless, name: &str) -> Result<f64, &'static str> {
 #[test]
 #[ignore = "reads a public guest video"]
 fn wheel_routes_both_axes_without_changing_mute_or_brightness() -> Result<(), &'static str> {
-    let (_private, mut ui) = guest_platform(false, true, false)?;
+    let (_private, mut ui) = guest_live_platform(false, true, false)?;
     ui.answer_dialogs_myself();
     ui.send_url_scheme("https://www.bilibili.com/video/BV1B7411m7LV?t=12");
     ui.wait_until("preview", Duration::from_secs(5), |s| {

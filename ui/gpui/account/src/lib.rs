@@ -186,28 +186,51 @@ impl SearchableListItem for AccountOption {
     }
 }
 
+fn membership_status_at(
+    summary: Option<&ProfileSummary>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Membership {
+    summary.map_or(Membership::Unknown, |profile| profile.membership.at(now))
+}
+
 pub fn membership_status(summary: Option<&ProfileSummary>) -> Membership {
-    summary.map_or(Membership::Unknown, |profile| profile.membership.at(chrono::Utc::now()))
+    membership_status_at(summary, chrono::Utc::now())
+}
+
+fn membership_label_at(
+    summary: Option<&ProfileSummary>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<&'static str> {
+    matches!(membership_status_at(summary, now), Membership::Active { .. }).then_some("大会员")
 }
 
 pub fn membership_label(summary: Option<&ProfileSummary>) -> Option<&'static str> {
-    matches!(membership_status(summary), Membership::Active { .. }).then_some("大会员")
+    membership_label_at(summary, chrono::Utc::now())
 }
 
-fn account_status(summary: Option<&ProfileSummary>) -> String {
+fn account_status_at<Tz: chrono::TimeZone>(
+    summary: Option<&ProfileSummary>,
+    now: chrono::DateTime<chrono::Utc>,
+    tz: &Tz,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
     let mut parts = Vec::with_capacity(2);
     if let Some(level) = summary.and_then(|profile| profile.level) {
         parts.push(format!("Lv.{level}"));
     }
-    if let Membership::Active { expires_at, .. } = membership_status(summary) {
+    if let Membership::Active { expires_at, .. } = membership_status_at(summary, now) {
         parts.push(match expires_at {
-            Some(date) => {
-                format!("大会员（{} 到期）", date.with_timezone(&chrono::Local).format("%Y-%m-%d"))
-            }
+            Some(date) => format!("大会员（{} 到期）", date.with_timezone(tz).format("%Y-%m-%d")),
             None => "大会员".to_owned(),
         });
     }
     parts.join(" · ")
+}
+
+fn account_status(summary: Option<&ProfileSummary>) -> String {
+    account_status_at(summary, chrono::Utc::now(), &chrono::Local)
 }
 
 fn account_identity(
@@ -1222,24 +1245,26 @@ mod tests {
 
     #[test]
     fn secondary_line_only_includes_active_membership() {
+        let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let tz = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
         let mut profile = summary();
-        assert_eq!(account_status(None), "");
-        assert_eq!(membership_label(None), None);
+        assert_eq!(account_status_at(None, now, &tz), "");
+        assert_eq!(membership_label_at(None, now), None);
         for tier in [MembershipTier::Monthly, MembershipTier::Annual, MembershipTier::Other] {
             profile.membership = Membership::Active {
                 tier,
-                expires_at: Some(chrono::Utc::now() + chrono::Duration::days(1)),
+                expires_at: Some(now + chrono::Duration::days(1)),
             };
-            assert_eq!(membership_label(Some(&profile)), Some("大会员"));
-            assert!(account_status(Some(&profile)).contains("到期"));
+            assert_eq!(membership_label_at(Some(&profile), now), Some("大会员"));
+            assert!(account_status_at(Some(&profile), now, &tz).contains("到期"));
         }
         for membership in [Membership::Expired, Membership::Inactive, Membership::Unknown] {
             profile.membership = membership;
-            assert_eq!(account_status(Some(&profile)), "Lv.5");
-            assert_eq!(membership_label(Some(&profile)), None);
+            assert_eq!(account_status_at(Some(&profile), now, &tz), "Lv.5");
+            assert_eq!(membership_label_at(Some(&profile), now), None);
         }
         profile.membership = Membership::Active { tier: MembershipTier::Annual, expires_at: None };
-        assert_eq!(account_status(Some(&profile)), "Lv.5 · 大会员");
+        assert_eq!(account_status_at(Some(&profile), now, &tz), "Lv.5 · 大会员");
     }
 
     #[test]

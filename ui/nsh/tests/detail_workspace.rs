@@ -9,7 +9,7 @@ use nsh_testing::DragOptions;
 #[test]
 #[ignore = "loads a public multi-part video and comments as a guest"]
 fn workspace_keeps_player_size_while_reading_and_restores_video() -> Result<(), String> {
-    let (_root, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
+    let (_root, mut ui) = guest_live_with_device(false, false, true, false, Some(800))?;
     ui.set_viewport(Size {
         width: px(1280.),
         height: px(800.),

@@ -575,13 +575,14 @@ mod tests {
         })
     }
 
-    fn open_levels_fixture() -> Result<(tempfile::TempDir, nsh_testing::Headless), String> {
+    fn open_levels_fixture(
+        storage: &mobile_client::IsolatedProcessGuard,
+    ) -> Result<(tempfile::TempDir, nsh_testing::Headless), String> {
         use nsh_core::platform::Os;
         use nsh_engine::EngineConfig;
         use nsh_testing::{Headless, windowed_root};
 
         let private = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let dir = crate::fixture_storage();
         let root = windowed_root::<LevelsFixture>()
             .app_id("io.github.giligili.levels-memory")
             .capabilities_json(r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.codecs","test.preview","test.commit","test.set","test.adjust","test.toggle","test.flush"]}"#);
@@ -600,8 +601,9 @@ mod tests {
                 "device_kind": "handheld",
                 "smallest_width_dp": 412,
                 "secure_storage": false,
-                "files": dir.join("files"),
-                "cache": dir.join("cache")
+                "offline_replay": true,
+                "files": storage.files(),
+                "cache": storage.cache()
             }),
         )?;
         cfg.host
@@ -615,6 +617,7 @@ mod tests {
     #[test]
     fn levels_remembers_volume_across_sessions_and_handles_mute_and_cancel() -> Result<(), String> {
         use mobile_client::preferences::Preferences;
+        let storage = crate::fixture_root();
 
         let wait_saved = |ui: &mut nsh_testing::Headless, expected: u16| -> Result<(), String> {
             let deadline = std::time::Instant::now() + Duration::from_secs(2);
@@ -633,7 +636,7 @@ mod tests {
         };
 
         {
-            let (_dir, mut ui) = open_levels_fixture()?;
+            let (_dir, mut ui) = open_levels_fixture(&storage)?;
             ui.wait_for("text:vol:100 muted:false silent:false")?;
 
             ui.send_host_event("test.preview", json!(40))?;
@@ -655,7 +658,7 @@ mod tests {
         }
 
         {
-            let (_dir, mut ui) = open_levels_fixture()?;
+            let (_dir, mut ui) = open_levels_fixture(&storage)?;
             ui.wait_for("text:vol:45 muted:false silent:false")?;
 
             ui.send_host_event("test.toggle", json!(true))?;
@@ -670,7 +673,7 @@ mod tests {
         }
 
         {
-            let (_dir, mut ui) = open_levels_fixture()?;
+            let (_dir, mut ui) = open_levels_fixture(&storage)?;
             ui.wait_for("text:vol:0 muted:false silent:true")?;
 
             ui.send_host_event("test.toggle", json!(true))?;

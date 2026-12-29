@@ -6,7 +6,7 @@ use common::*;
 #[test]
 #[ignore = "reads a real public article with the NSH engine"]
 fn remote_reading_and_return() -> Result<(), &'static str> {
-    let (_private, mut ui) = guest()?;
+    let (_private, mut ui) = guest_live()?;
     expect(&mut ui, "id:video-card-0")?;
     key(&mut ui, "search")?;
     expect(&mut ui, "id:search-input")?;

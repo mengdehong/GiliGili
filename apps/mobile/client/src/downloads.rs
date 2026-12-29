@@ -71,6 +71,8 @@ struct Owner {
     shared: Arc<Shared>,
     app: Application,
     root: PathBuf,
+    #[cfg(any(test, feature = "test-fixtures"))]
+    worker: Option<thread::JoinHandle<()>>,
 }
 
 struct Shared {
@@ -375,6 +377,12 @@ impl Drop for Owner {
             None
         };
         self.shared.wake.notify_all();
+        #[cfg(any(test, feature = "test-fixtures"))]
+        if let Some(worker) = self.worker.take()
+            && worker.thread().id() != thread::current().id()
+        {
+            let _ = worker.join();
+        }
         emit_background(notification);
     }
 }
@@ -436,11 +444,19 @@ impl Downloads {
         });
         let worker = shared.clone();
         let remote = app.clone();
-        thread::Builder::new()
+        let handle = thread::Builder::new()
             .name("giligili-download".into())
             .spawn(move || run(worker, remote))
             .map_err(|_| failure("无法启动离线工作线程。"))?;
-        Ok(Self(Arc::new(Owner { shared, app, root })))
+        #[cfg(not(any(test, feature = "test-fixtures")))]
+        let _ = handle;
+        Ok(Self(Arc::new(Owner {
+            shared,
+            app,
+            root,
+            #[cfg(any(test, feature = "test-fixtures"))]
+            worker: Some(handle),
+        })))
     }
 
     pub fn media_bytes(&self) -> Result<u64, RequestError> {

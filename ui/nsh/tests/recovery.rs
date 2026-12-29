@@ -8,7 +8,7 @@ use serde_json::json;
 #[ignore = "requires a guest upload with multiple supported qualities"]
 fn bounded_recovery_preserves_intent_and_ignores_replaced_native_events() -> Result<(), &'static str>
 {
-    let (_private, mut ui) = guest()?;
+    let (_private, mut ui) = guest_live()?;
     expect(&mut ui, "id:video-card-0")?;
     key(&mut ui, "ok")?;
     let first = wait_media(&mut ui, 0)?;

@@ -6,7 +6,7 @@ use mobile_client::preferences::Preferences;
 #[test]
 fn tv_exposes_only_sponsor_toggle_and_preserves_synced_config_until_webdav_restore()
 -> Result<(), String> {
-    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let dir = mobile_client::IsolatedProcessGuard::new().map_err(|e| e.to_string())?;
     {
         let mut ui = guest_in(dir.path(), true, false, false, false, None)?;
         ui.wait_for("id:rail-settings")?;

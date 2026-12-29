@@ -13,7 +13,7 @@ fn focused(ui: &Headless, id: &str) -> bool {
 #[test]
 #[ignore = "requires public topic feed"]
 fn topic_origin_and_reader_return() -> Result<(), &'static str> {
-    let (_root, mut ui) = guest()?;
+    let (_root, mut ui) = guest_live()?;
     expect(&mut ui, "id:video-card-0")?;
     ui.press("id:rail-social").map_err(|_| "rail")?;
     expect(&mut ui, "id:social-card-0")?;

@@ -63,6 +63,7 @@ fn start_host(
         "offline": false,
         "incoming": false,
         "clipboard": false,
+        "offline_replay": true,
         "files": storage_root.join("files"),
         "cache": storage_root.join("cache")
     });
@@ -103,7 +104,7 @@ fn start_host(
 
 #[test]
 fn voice_search_tv_flow_and_platform_gating() -> Result<(), String> {
-    let private = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let private = mobile_client::IsolatedProcessGuard::new().map_err(|e| e.to_string())?;
     let storage_root = private.path().join("shared");
 
     let replies = Arc::new(Mutex::new(VecDeque::from([

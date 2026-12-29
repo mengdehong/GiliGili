@@ -13,7 +13,7 @@ use std::sync::{
 #[test]
 fn clear_all_data_requires_confirmation_invokes_host_hook_and_schedules_reset() -> Result<(), String>
 {
-    let dir = tempfile::tempdir().map_err(|_| "tempdir")?;
+    let dir = mobile_client::IsolatedProcessGuard::new().map_err(|_| "tempdir")?;
     let giligili_files = dir.path().join("files/giligili");
     std::fs::create_dir_all(giligili_files.join("settings")).map_err(|_| "mkdir settings")?;
     std::fs::create_dir_all(giligili_files.join("data")).map_err(|_| "mkdir data")?;
@@ -58,6 +58,7 @@ fn clear_all_data_requires_confirmation_invokes_host_hook_and_schedules_reset() 
         "offline": false,
         "incoming": true,
         "clipboard": true,
+        "offline_replay": true,
         "files": dir.path().join("files"),
         "cache": dir.path().join("cache")
     });

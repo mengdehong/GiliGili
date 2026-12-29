@@ -42,6 +42,14 @@ fn feedback_cache() -> &'static Mutex<VecDeque<(String, CardFeedback)>> {
     CACHE.get_or_init(|| Mutex::new(VecDeque::new()))
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn clear_feedback_for_test() {
+    feedback_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+}
+
 pub fn remember_feedback(key: String, feedback: CardFeedback) {
     if feedback.app.is_none() && feedback.aid.is_none() && feedback.categories.is_empty() {
         return;

@@ -11,7 +11,7 @@ fn room_id(s: &Screen) -> Option<i64> {
 #[test]
 #[ignore = "opens a public live room as a guest"]
 fn tablet_preserves_stream_across_chat_and_fullscreen() -> Result<(), &'static str> {
-    let (_private, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
+    let (_private, mut ui) = guest_live_with_device(false, false, true, false, Some(800))?;
     ui.set_viewport(nsh_core::prelude::Size {
         width: px(1280.),
         height: px(800.),

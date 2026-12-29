@@ -23,7 +23,7 @@ fn report(ui: &mut Headless, id: i64, phase: &str, position: u64) -> Result<(), 
 #[test]
 #[ignore = "opens a public guest upload to exercise playback layout changes"]
 fn tablet_playback_uses_the_selected_meter_and_consumes_fullscreen_once() -> Result<(), String> {
-    let (_root, mut ui) = guest_with_device(false, false, false, true, Some(800))?;
+    let (_root, mut ui) = guest_live_with_device(false, false, false, true, Some(800))?;
     ui.wait_for("id:rail-settings")?;
     ui.press("id:rail-settings")?;
     ui.wait_for("id:settings-viewing")?;

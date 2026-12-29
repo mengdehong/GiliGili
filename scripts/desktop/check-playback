@@ -3,6 +3,14 @@ set -euo pipefail
 results=${PLAYBACK_RESULTS:-$PWD/playback-results}
 mkdir -p "$results"
 tmp=$(mktemp -d)
+client=
+cleanup() {
+    if [[ -n $client ]]; then
+        kill "$client" 2>/dev/null || true
+    fi
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
 ffmpeg -nostdin -loglevel error -f lavfi -i 'color=red:s=480x270:r=15,drawbox=color=blue:t=fill:enable=gte(mod(t\,6)\,3)' \
     -f lavfi -i sine=frequency=440:sample_rate=48000 -t 30 -c:v libx264 -preset ultrafast -c:a aac "$tmp/test.mp4"
 
@@ -33,7 +41,6 @@ if [[ -n ${WAYLAND_DISPLAY:-} ]]; then
 fi
 "$@" --open-file "$tmp/test.mp4" >"$results/client.log" 2>&1 &
 client=$!
-trap 'kill "$client" 2>/dev/null || true' EXIT
 
 wait_for_color() {
     local color=$1 other=$2

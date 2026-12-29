@@ -1305,9 +1305,9 @@ fn check_paused_switch(suffix: &str, data: &[u8], start_ms: u64) {
     for _ in 0..2 {
         assert!(player.switch_audio_only(true));
         next_matching(&mut updates, |u| {
-            u.status
-                .as_ref()
-                .is_some_and(|s| s.info.as_ref().is_some_and(|i| i.video.is_none()))
+            u.status.as_ref().is_some_and(|s| {
+                s.phase == Phase::Paused && s.info.as_ref().is_some_and(|i| i.video.is_none())
+            })
         });
         complete(levels.recv(), Instant::now() + Duration::from_secs(2)).unwrap();
         assert!(player.switch_audio_only(false));
@@ -1316,7 +1316,7 @@ fn check_paused_switch(suffix: &str, data: &[u8], start_ms: u64) {
             restored.abs_diff(first) < Duration::from_millis(50),
             "paused position changed from {first:?} to {restored:?}"
         );
-        let _ = levels.try_recv();
+        while levels.try_recv().is_ok() {}
         thread::sleep(Duration::from_millis(100));
         assert!(levels.is_empty());
     }
@@ -1595,7 +1595,7 @@ fn prepared_worker_is_reused_for_non_zero_gain_and_consecutive_gain_changes() {
 
 #[test]
 fn hidden_video_with_audio_disables_decoding_and_restores_across_pause_seek_and_suspend() {
-    let backend = MpvBackend::default();
+    let backend = MpvBackend::default().with_hidden_disable_delay(Duration::from_millis(80));
     let clip = video();
     let sound = audio();
     let media = Source::Local(LocalMedia {
@@ -1608,21 +1608,43 @@ fn hidden_video_with_audio_disables_decoding_and_restores_across_pause_seek_and_
     let (player, mut updates) = backend
         .start(media, String::new(), video_options(false), "GiliGili test")
         .unwrap();
-    next_matching(&mut updates, |u| u.frame.is_some());
+    let first = next_matching(&mut updates, |u| u.frame.is_some());
+    let start_position = first.status.as_ref().map_or(0.0, |status| status.position);
 
     let gate = player.output_gate();
     gate.set_video_visible(false);
     let hidden_at = Instant::now();
-    let mut advanced = 0.0;
-    while hidden_at.elapsed() < Duration::from_millis(1800) {
-        let update = next_matching(&mut updates, |_| true);
-        assert!(update.frame.is_none());
-        if let Some(status) = update.status {
-            assert!(status.info.as_ref().is_some_and(|info| info.video.is_some()));
-            advanced = status.position;
+    let mut advanced = start_position;
+    let probe_deadline = hidden_at + Duration::from_millis(180);
+    while Instant::now() < probe_deadline {
+        let mut next = pin!(updates.next());
+        let mut cx = Context::from_waker(Waker::noop());
+        if let Poll::Ready(Some(update)) = next.as_mut().poll(&mut cx) {
+            assert!(update.frame.is_none());
+            if let Some(status) = update.status {
+                assert!(!matches!(status.phase, Phase::Failed(_)));
+                assert!(status.info.as_ref().is_some_and(|info| info.video.is_some()));
+                advanced = status.position;
+            }
+        } else {
+            thread::sleep(Duration::from_millis(10));
         }
     }
-    assert!(advanced > 1.0, "expected audio clock to advance while hidden: {advanced}");
+    player.send(Command::SetVolume(99));
+    let hidden = next_matching(&mut updates, |u| {
+        assert!(u.frame.is_none());
+        if let Some(status) = &u.status {
+            assert!(status.info.as_ref().is_some_and(|info| info.video.is_some()));
+        }
+        u.status.as_ref().is_some_and(|s| s.volume == Some(99))
+    });
+    if let Some(status) = hidden.status {
+        advanced = status.position;
+    }
+    assert!(
+        advanced > start_position + 0.1,
+        "expected audio clock to advance while hidden: {advanced} (start {start_position})"
+    );
 
     player.send(Command::SetPaused(true));
     player.send(Command::SeekTo { position: 4., revision: 1 });
@@ -1646,7 +1668,7 @@ fn hidden_video_with_audio_disables_decoding_and_restores_across_pause_seek_and_
     });
 
     gate.set_video_visible(false);
-    thread::sleep(Duration::from_millis(1700));
+    thread::sleep(Duration::from_millis(160));
     player.send(Command::Suspend);
     player.send(Command::SetVolume(33));
     next_matching(&mut updates, |u| u.status.as_ref().is_some_and(|s| s.volume == Some(33)));

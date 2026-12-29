@@ -920,7 +920,7 @@ mod tests {
         webdav.prefs.username = "private-user".into();
         webdav.prefs.password = "private-password".into();
         assert_eq!(webdav_status(&webdav, false, None), "已配置 · 未备份");
-        webdav.last_backup_at = Some(Utc::now());
+        webdav.last_backup_at = chrono::DateTime::from_timestamp(1_735_689_600, 0);
         assert_eq!(webdav_status(&webdav, false, None), last_backup(&webdav));
         assert_eq!(webdav_status(&webdav, true, None), "有未保存的更改");
         let failure = WebDavFeedback::Failed("private error details".into());

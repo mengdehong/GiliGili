@@ -32,7 +32,7 @@ fn issued(ui: &Headless, id: i64) -> bool {
 #[ignore = "uses an ordinary guest video with an independent audio track"]
 fn only_the_current_playing_audio_page_can_request_a_background_session() -> Result<(), &'static str>
 {
-    let (_private, mut ui) = guest_platform(false, true, true)?;
+    let (_private, mut ui) = guest_live_platform(false, true, true)?;
     expect(&mut ui, "id:video-card-0")?;
     ui.answer_dialogs_myself();
     ui.send_url_scheme("https://www.bilibili.com/video/BV1vYsL6AEu2?t=42");

@@ -115,7 +115,7 @@ fn transcript_links_keep_their_own_tap_target_and_recycled_row_identity() -> Res
 #[test]
 #[ignore = "opens a subtitled upload in a guest tablet session"]
 fn tablet_transcript_keeps_fullscreen_and_caption_policy() -> Result<(), String> {
-    let (_private, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
+    let (_private, mut ui) = guest_live_with_device(false, false, true, false, Some(800))?;
     expect(&mut ui, "id:rail-home")?;
     ui.set_viewport(Size {
         width: px(1280.),

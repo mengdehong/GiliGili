@@ -13,7 +13,7 @@ use std::time::Duration;
 
 #[test]
 fn handheld_navigation_survives_rotation_split_screen_and_settings() -> Result<(), String> {
-    let private = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let private = mobile_client::IsolatedProcessGuard::new().map_err(|e| e.to_string())?;
     let dir = private.path();
     let root = windowed_root::<ui_nsh::App>()
         .app_id("io.github.giligili.test")
@@ -40,6 +40,7 @@ fn handheld_navigation_survives_rotation_split_screen_and_settings() -> Result<(
         "offline": true,
         "incoming": false,
         "clipboard": true,
+        "offline_replay": true,
         "files": dir.join("files"),
         "cache": dir.join("cache")
     });

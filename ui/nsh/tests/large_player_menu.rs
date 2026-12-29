@@ -9,7 +9,7 @@ use std::time::Duration;
 #[ignore = "uses public guest video metadata"]
 fn tablet_menus_adjust_multiple_times_without_leaking_controls_or_exiting_fullscreen()
 -> Result<(), String> {
-    let (_root, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
+    let (_root, mut ui) = guest_live_with_device(false, false, true, false, Some(800))?;
     let id = open_upload(&mut ui, "https://www.bilibili.com/video/BV1et411b73Z?p=2")?;
     ui.native_event("id:native-player","status",json!({"id":id,"phase":"ready","playing":false,"firstFrame":true,"foreground":true,"durationMs":650000,"positionMs":12000}))?;
     ui.press("id:player-fullscreen")?;

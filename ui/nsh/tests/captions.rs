@@ -36,7 +36,7 @@ fn press(ui: &mut Headless, id: &'static str) -> Result<(), &'static str> {
 #[test]
 #[ignore = "uses a public tutorial with one automatic Chinese subtitle track"]
 fn mute_policy_transcript_search_and_return() -> Result<(), &'static str> {
-    let (_private, mut ui) = guest()?;
+    let (_private, mut ui) = guest_live()?;
     expect(&mut ui, "id:rail-home")?;
     press(&mut ui, "id:rail-settings")?;
     open_setting(&mut ui, "id:settings-subtitles")?;

@@ -5,7 +5,7 @@ use nsh_core::prelude::{Size, px};
 #[test]
 #[ignore = "loads a public single-part upload as a guest"]
 fn tablet_starts_with_recommendations_and_switches_timeline_tabs() -> Result<(), String> {
-    let (_root, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
+    let (_root, mut ui) = guest_live_with_device(false, false, true, false, Some(800))?;
     ui.set_viewport(Size {
         width: px(1280.),
         height: px(800.),

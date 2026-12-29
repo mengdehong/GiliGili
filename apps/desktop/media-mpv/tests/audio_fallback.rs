@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
     task::{Context, Poll, Waker},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use media_core::{
@@ -80,8 +80,9 @@ fn recovers_external_audio_without_reloading_the_paused_video() -> io::Result<()
     let mut video_opens = 0;
     let mut attempted_audio = Vec::new();
     let mut update = pin!(updates.next());
+    let deadline = Instant::now() + Duration::from_secs(15);
     let ready = loop {
-        if let Ok((mut connection, _)) = server.accept() {
+        while let Ok((mut connection, _)) = server.accept() {
             let (path, offset) = request(&connection)?;
             match path.as_str() {
                 "/video.y4m" => {
@@ -99,7 +100,15 @@ fn recovers_external_audio_without_reloading_the_paused_video() -> io::Result<()
             }
         }
         if let Poll::Ready(update) = update.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-            break update.unwrap();
+            break update.ok_or_else(|| io::Error::other("playback closed"))?;
+        }
+        if Instant::now() >= deadline {
+            drop(player);
+            backend.wait_for_stopped_players();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("timed out waiting for audio fallback; attempted {attempted_audio:?}"),
+            ));
         }
         thread::sleep(Duration::from_millis(5));
     };

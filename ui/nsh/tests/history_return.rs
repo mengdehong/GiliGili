@@ -38,7 +38,7 @@ fn progress(ui: &mut Headless, stamp: &str) -> Result<(), &'static str> {
 #[ignore = "public guest upload, isolated local history"]
 fn returning_to_history_keeps_the_row_and_updates_its_resume_and_removal_key()
 -> Result<(), &'static str> {
-    let (_dir, mut ui) = guest_platform(false, false, false)?;
+    let (_dir, mut ui) = guest_live_platform(false, false, false)?;
     expect(&mut ui, "id:video-card-0")?;
     ui.answer_dialogs_myself();
     let mut previous = 0;

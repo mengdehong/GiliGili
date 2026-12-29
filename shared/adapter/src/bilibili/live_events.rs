@@ -59,6 +59,14 @@ impl LiveEvents for Api {
     ) -> Receiver<Events> {
         let (sender, receiver) = async_channel::bounded(128);
         #[cfg(feature = "memory-soak")]
+        if matches!(self.transport.replay, Some(super::soak::Replay::Offline)) {
+            static OPEN: Mutex<Vec<async_channel::Sender<Events>>> = Mutex::new(Vec::new());
+            let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+            open.retain(|tx| !tx.is_closed());
+            open.push(sender);
+            return receiver;
+        }
+        #[cfg(feature = "memory-soak")]
         if matches!(self.transport.replay, Some(super::soak::Replay::Screenshots)) {
             for (index, text) in
                 ["画面清晰", "颜色正常，声音也同步", "这是测试信号吗？", "下一站去看灯塔"]

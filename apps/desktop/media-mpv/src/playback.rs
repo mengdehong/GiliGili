@@ -40,6 +40,8 @@ pub struct MpvBackend {
     component_download: Option<Box<ComponentDownload>>,
     sessions: Sessions,
     previews: Sessions,
+    #[cfg(test)]
+    hidden_disable_delay: Option<Duration>,
 }
 
 type Job = media_mpv::Job<Target, Frame, media_output::Capture>;
@@ -53,6 +55,8 @@ struct WorkerConfig {
     online: bool,
     preview: bool,
     trace: Option<StartupTrace>,
+    #[cfg(test)]
+    hidden_disable_delay: Option<Duration>,
 }
 
 impl WorkerConfig {
@@ -65,6 +69,8 @@ impl WorkerConfig {
             online: true,
             preview: false,
             trace: options.startup_trace,
+            #[cfg(test)]
+            hidden_disable_delay: None,
         }
     }
 
@@ -127,6 +133,12 @@ impl MpvBackend {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_hidden_disable_delay(mut self, delay: Duration) -> Self {
+        self.hidden_disable_delay = Some(delay);
+        self
+    }
+
     fn start_in(
         &self,
         preview: bool,
@@ -151,6 +163,8 @@ impl MpvBackend {
         let config = WorkerConfig {
             online: matches!(media, Source::Online(_)),
             preview,
+            #[cfg(test)]
+            hidden_disable_delay: self.hidden_disable_delay,
             ..WorkerConfig::online(&options, user_agent)
         };
         let can_switch = !preview && options.mode == Mode::Video && media.can_switch_audio_only();
@@ -295,6 +309,8 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
         user_agent,
         online,
         trace: startup_trace,
+        #[cfg(test)]
+        hidden_disable_delay,
         ..
     } = config;
     if let Some(trace) = startup_trace {
@@ -352,6 +368,10 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
         trace.mark(StartupStage::MpvConfigured);
     }
     let mut session = media_mpv::Session::new(&mpv, 0.)?;
+    #[cfg(test)]
+    if let Some(delay) = hidden_disable_delay {
+        session.set_hidden_disable_delay(delay);
+    }
     let mut renderer = (!audio_only)
         .then(|| Renderer::new(&mpv, output.hardware, output.super_resolution, target.as_ref()))
         .transpose()

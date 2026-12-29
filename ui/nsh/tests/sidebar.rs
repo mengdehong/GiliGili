@@ -46,7 +46,14 @@ fn rail_previews_collapses_and_restores_across_split_screen() -> Result<(), Stri
     )?;
     assert_eq!(rail(&ui)?, 126.);
     ui.drop_held()?;
-    ui.wait(Duration::from_millis(150))?;
+    ui.wait_until("rail width persisted", Duration::from_secs(2), |s| {
+        s.layout("id:side-rail")
+            .ok()
+            .flatten()
+            .is_some_and(|l| (l.bounds.size.width.0 - 126.).abs() < 1.)
+            && mobile_client::preferences::Preferences::load()
+                .is_ok_and(|p| p.sidebars.navigation == Some(126))
+    })?;
     assert_eq!(rail(&ui)?, 126.);
     ui.press("id:rail-settings")?;
     ui.wait_for("id:settings-autoplay")?;

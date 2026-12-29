@@ -37,7 +37,7 @@ fn source(ui: &Headless) -> Result<(u64, bool, u64), &'static str> {
 #[test]
 #[ignore = "resolves public interactive clips"]
 fn choose_backtrack_and_ignore_late_end_events() -> Result<(), &'static str> {
-    let (_dir, mut ui) = guest_platform(false, true, true)?;
+    let (_dir, mut ui) = guest_live_platform(false, true, true)?;
     ui.answer_dialogs_myself();
     ui.send_url_scheme("https://www.bilibili.com/video/BV11t411n7EH?t=26");
     ui.wait_until("preview", Duration::from_secs(5), |s| {

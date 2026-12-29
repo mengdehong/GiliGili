@@ -4,7 +4,7 @@ use common::*;
 #[test]
 #[ignore = "uses public weekly issues and film filters"]
 fn toolbar_and_in_page_choices_restore_the_selected_query() -> Result<(), String> {
-    let (_guest, mut ui) = guest()?;
+    let (_guest, mut ui) = guest_live()?;
     expect(&mut ui, "id:home-tab-3")?;
     ui.press("id:home-tab-3")?;
     expect(&mut ui, "id:video-card-0")?;

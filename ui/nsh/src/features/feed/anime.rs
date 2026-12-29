@@ -993,8 +993,7 @@ mod tests {
 
     #[test]
     fn tablet_scrolls_recent_anime_and_opens_the_focused_season() -> Result<(), String> {
-        let private = tempfile::tempdir().unwrap();
-        let dir = private.path();
+        let private = crate::fixture_root();
         let root = windowed_root::<FeaturedPage>()
             .app_id("io.github.giligili.anime")
             .capabilities_json(
@@ -1006,11 +1005,11 @@ mod tests {
             width: px(800.),
             height: px(840.),
         };
-        cfg.support_dir = Some(dir.join("runtime"));
-        cfg.data_dir = Some(dir.join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         let launch = json!({
             "tv": false, "smallest_width_dp": 800, "secure_storage": false,
-            "files": crate::fixture_storage().join("files"), "cache": crate::fixture_storage().join("cache")
+            "offline_replay": true, "files": private.files(), "cache": private.cache()
         });
         cfg.host.send("giligili.environment", launch).unwrap();
         cfg.host
@@ -1126,8 +1125,7 @@ mod tests {
 
     #[test]
     fn phone_film_follows_show_list_metadata_and_undo_unfollow() -> Result<(), String> {
-        let private = tempfile::tempdir().unwrap();
-        let dir = private.path();
+        let private = crate::fixture_root();
         let root = windowed_root::<PhoneFilmFollowListPage>()
             .app_id("io.github.giligili.film")
             .capabilities_json(
@@ -1139,11 +1137,11 @@ mod tests {
             width: px(390.),
             height: px(844.),
         };
-        cfg.support_dir = Some(dir.join("runtime"));
-        cfg.data_dir = Some(dir.join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         let launch = json!({
             "tv": false, "smallest_width_dp": 390, "secure_storage": true,
-            "files": crate::fixture_storage().join("files"), "cache": crate::fixture_storage().join("cache")
+            "offline_replay": true, "files": private.files(), "cache": private.cache()
         });
         cfg.host.send("giligili.environment", launch).unwrap();
         cfg.host

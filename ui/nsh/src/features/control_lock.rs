@@ -175,8 +175,7 @@ mod tests {
             })
         }
 
-        let private = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let dir = crate::fixture_storage();
+        let private = crate::fixture_root();
         let root = windowed_root::<LockLayerFixture>()
             .app_id("io.github.giligili.control-lock")
             .capabilities_json(r#"{"host":["giligili.environment","giligili.getEnvironment"]}"#);
@@ -186,8 +185,8 @@ mod tests {
             width: px(844.),
             height: px(390.),
         };
-        cfg.support_dir = Some(private.path().join("runtime"));
-        cfg.data_dir = Some(private.path().join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         cfg.host.send(
             "giligili.environment",
             json!({
@@ -195,8 +194,9 @@ mod tests {
                 "device_kind": "handheld",
                 "smallest_width_dp": 390,
                 "secure_storage": false,
-                "files": dir.join("files"),
-                "cache": dir.join("cache")
+                "offline_replay": true,
+                "files": private.files(),
+                "cache": private.cache()
             }),
         )?;
         let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;

@@ -1573,6 +1573,7 @@ mod tests {
 
     #[test]
     fn watch_trace_respects_incognito_pause_and_privacy_revocation() {
+        let _guard = crate::IsolatedProcessGuard::new().unwrap();
         let target = TraceTarget {
             room: NonZeroU64::new(42).unwrap(),
             anchor: NonZeroU64::new(88).unwrap(),

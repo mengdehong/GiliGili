@@ -479,9 +479,11 @@ mod tests {
         })
     }
 
-    fn start_tv(device_kind: &str, os: Os) -> Result<(tempfile::TempDir, Headless), String> {
-        let private = tempfile::tempdir().unwrap();
-        let dir = private.path();
+    fn start_tv(
+        device_kind: &str,
+        os: Os,
+    ) -> Result<(mobile_client::IsolatedProcessGuard, Headless), String> {
+        let private = crate::fixture_root();
         let root = windowed_root::<TvHomePage>()
             .app_id("io.github.giligili.tvhome")
             .capabilities_json(
@@ -493,15 +495,16 @@ mod tests {
             width: px(960.),
             height: px(540.),
         };
-        cfg.support_dir = Some(dir.join("runtime"));
-        cfg.data_dir = Some(dir.join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         let launch = json!({
             "tv": true,
             "device_kind": device_kind,
             "smallest_width_dp": 540,
             "secure_storage": false,
-            "files": crate::fixture_storage().join("files"),
-            "cache": crate::fixture_storage().join("cache")
+            "offline_replay": true,
+            "files": private.files(),
+            "cache": private.cache()
         });
         cfg.host.send("giligili.environment", launch).unwrap();
         cfg.host

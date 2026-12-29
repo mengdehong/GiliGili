@@ -7,7 +7,7 @@ use std::time::Duration;
 #[test]
 #[ignore = "opens a public upload on phone to verify dislike/report, danmaku list, and public notes"]
 fn phone_detail_more_danmaku_and_public_notes_end_to_end() -> Result<(), String> {
-    let (_root, mut ui) = guest_with_device(false, false, true, true, Some(390))?;
+    let (_root, mut ui) = guest_live_with_device(false, false, true, true, Some(390))?;
     ui.set_viewport(Size {
         width: px(390.),
         height: px(844.),

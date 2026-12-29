@@ -12,7 +12,7 @@ fn selected(ui: &Headless, id: &str) -> bool {
 #[test]
 #[ignore = "loads the public online catalog in a fresh guest profile"]
 fn remote_discovery_and_return() -> Result<(), &'static str> {
-    let (_private, mut ui) = guest()?;
+    let (_private, mut ui) = guest_live()?;
     expect(&mut ui, "id:video-card-0")?;
     assert!(selected(&ui, "id:video-card-0"));
     key(&mut ui, "right")?;

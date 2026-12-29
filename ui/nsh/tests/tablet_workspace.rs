@@ -62,12 +62,16 @@ fn tablet_workspace_handles_rail_hybrid_input_and_live_ime() -> Result<(), Strin
             .is_some_and(|l| (l.bounds.size.width.0 - 110.).abs() < 1.)
     })?;
     assert!(ui.shows("首页"));
-    ui.wait(Duration::from_millis(120))?;
-    let prefs = mobile_client::preferences::Preferences::load().map_err(|_| "prefs load")?;
-    assert_eq!(
-        prefs.sidebars.navigation,
-        Some(mobile_client::preferences::SidebarWidths::RAIL_DEFAULT)
-    );
+    ui.wait_until(
+        "navigation sidebar width saved",
+        Duration::from_secs(2),
+        |_| {
+            mobile_client::preferences::Preferences::load().is_ok_and(|prefs| {
+                prefs.sidebars.navigation
+                    == Some(mobile_client::preferences::SidebarWidths::RAIL_DEFAULT)
+            })
+        },
+    )?;
 
     for (width, height, expected) in [
         (800., 1280., 110.),
@@ -89,9 +93,14 @@ fn tablet_workspace_handles_rail_hybrid_input_and_live_ime() -> Result<(), Strin
             .flatten()
             .is_some_and(|l| (l.bounds.size.width.0 - 56.).abs() < 1.)
     })?;
-    ui.wait(Duration::from_millis(120))?;
-    let prefs = mobile_client::preferences::Preferences::load().map_err(|_| "prefs load")?;
-    assert_eq!(prefs.sidebars.navigation, None);
+    ui.wait_until(
+        "navigation sidebar collapse saved",
+        Duration::from_secs(2),
+        |_| {
+            mobile_client::preferences::Preferences::load()
+                .is_ok_and(|prefs| prefs.sidebars.navigation.is_none())
+        },
+    )?;
 
     let down = TouchAction::Down {
         target: "id:sidebar-divider".into(),
@@ -154,13 +163,12 @@ fn tablet_workspace_handles_rail_hybrid_input_and_live_ime() -> Result<(), Strin
         height: px(380.),
     })?;
     ui.set_environment("show tablet ime", |env| env.keyboard_height = px(260.))?;
-    assert!(ui.screen().id("id:live-input").is_ok());
-    let input = ui
-        .screen()
-        .layout("id:live-input")?
-        .ok_or("live input layout")?
-        .bounds;
-    assert!(input.origin.y.0 + input.size.height.0 <= 380. - 260.);
+    ui.wait_until("live input avoids ime", Duration::from_secs(2), |s| {
+        s.layout("id:live-input")
+            .ok()
+            .flatten()
+            .is_some_and(|l| l.bounds.origin.y.0 + l.bounds.size.height.0 <= 380. - 260.)
+    })?;
 
     ui.set_environment("hide tablet ime", |env| env.keyboard_height = px(0.))?;
     ui.set_viewport(Size {

@@ -2161,7 +2161,7 @@ mod tests {
     #[test]
     fn headless_modals_validate_compose_edit_report_repost_delete_and_reactions()
     -> Result<(), String> {
-        let private = tempfile::tempdir().map_err(|_| "tempdir")?;
+        let private = crate::fixture_root();
         let root = windowed_root::<ModalHarness>()
             .app_id("io.github.giligili.social.modals.test")
             .capabilities_json(
@@ -2173,17 +2173,17 @@ mod tests {
             width: px(840.),
             height: px(640.),
         };
-        let dir = private.path();
-        cfg.support_dir = Some(dir.join("runtime"));
-        cfg.data_dir = Some(dir.join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         cfg.host.send(
             "giligili.environment",
             json!({
                 "tv": false,
                 "smallest_width_dp": 840,
                 "secure_storage": true,
-                "files": crate::fixture_storage().join("files"),
-                "cache": crate::fixture_storage().join("cache")
+                "offline_replay": true,
+                "files": private.files(),
+                "cache": private.cache()
             }),
         )?;
         cfg.host

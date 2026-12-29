@@ -9,7 +9,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-test-fixtures = []
+test-fixtures = ["storage/test-roots", "adapter/memory-soak"]
 
 [dependencies]
 adapter = { workspace = true, features = ["native-login"] }
@@ -32,4 +32,6 @@ tempfile.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+adapter = { workspace = true, features = ["memory-soak"] }
 futures-executor = "0.3"
+storage = { workspace = true, features = ["test-roots"] }

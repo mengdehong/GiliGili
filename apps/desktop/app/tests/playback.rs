@@ -162,8 +162,7 @@ fn run(input: &str, mode: Mode) -> Result<()> {
         .spawn()?;
     let deadline = Instant::now()
         + Duration::from_secs(match mode {
-            Mode::Controls | Mode::Tray => 25,
-            Mode::Journey => 45,
+            Mode::Controls | Mode::Tray | Mode::Journey => 45,
             Mode::Metrics => 135,
         });
     loop {

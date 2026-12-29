@@ -8,7 +8,7 @@ use std::time::Duration;
 
 #[test]
 fn tv_exposes_volume_balance_with_dpad_and_hides_buffer_controls() -> Result<(), String> {
-    let private = tempfile::tempdir().map_err(|_| "temporary root")?;
+    let private = mobile_client::IsolatedProcessGuard::new().map_err(|_| "temporary root")?;
     let settings_dir = private
         .path()
         .join("files")

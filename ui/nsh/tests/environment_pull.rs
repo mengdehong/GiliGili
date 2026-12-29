@@ -16,7 +16,7 @@ use std::{
 #[test]
 fn missed_push_recovers_via_get_environment_pull_fallback_single_shot() -> Result<(), &'static str>
 {
-    let private = tempfile::tempdir().map_err(|_| "temporary root")?;
+    let private = mobile_client::IsolatedProcessGuard::new().map_err(|_| "temporary root")?;
     let dir = private.path();
     let root = windowed_root::<ui_nsh::App>()
         .app_id("io.github.giligili.environment.pull.test")
@@ -42,6 +42,7 @@ fn missed_push_recovers_via_get_environment_pull_fallback_single_shot() -> Resul
             "device_kind": "handheld",
             "smallest_width_dp": 412.0,
             "secure_storage": false,
+            "offline_replay": true,
             "files": files,
             "cache": cache,
         }));

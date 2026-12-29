@@ -5,7 +5,7 @@ use nsh_core::prelude::{Size, px};
 #[test]
 #[ignore = "loads public weekly issues"]
 fn tablet_weekly_popover_filters_by_issue_and_restores_the_trigger() -> Result<(), String> {
-    let (_guest, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
+    let (_guest, mut ui) = guest_live_with_device(false, false, true, false, Some(800))?;
     expect(&mut ui, "id:home-tab-3")?;
     ui.press("id:home-tab-3")?;
     expect(&mut ui, "id:video-card-0")?;

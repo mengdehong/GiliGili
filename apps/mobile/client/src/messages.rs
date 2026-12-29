@@ -1159,7 +1159,7 @@ mod tests {
 
     #[test]
     fn share_card_and_report_mutations_validate_inputs_before_network() {
-        let client = crate::catalog::engagement::test_client();
+        let (_guard, client) = crate::catalog::engagement::test_client();
         let owner = NonZeroU64::MIN;
         let peer = ConversationId::Direct(NonZeroU64::new(2).unwrap());
         let invalid_card = ShareCard {

@@ -5,7 +5,7 @@ use nsh_core::prelude::{Size, px};
 #[test]
 #[ignore = "opens a public upload using temporary guest data"]
 fn tablet_keeps_the_active_episode_list_and_comments_sort_across_layouts() -> Result<(), String> {
-    let (_root, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
+    let (_root, mut ui) = guest_live_with_device(false, false, true, false, Some(800))?;
     expect(&mut ui, "id:rail-home")?;
     let media = open_upload(&mut ui, "https://www.bilibili.com/video/BV1et411b73Z?p=2")?;
     expect(&mut ui, "id:large-detail")?;

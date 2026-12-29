@@ -6,7 +6,7 @@ use std::time::Duration;
 
 #[test]
 fn settings_audio_delay_persists_across_tv_tablet_and_phone() -> Result<(), String> {
-    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let dir = mobile_client::IsolatedProcessGuard::new().map_err(|e| e.to_string())?;
     {
         let mut ui = guest_in(dir.path(), true, false, false, false, None)?;
         ui.wait_for("id:rail-settings")?;

@@ -34,7 +34,7 @@ fn edit(ui: &mut Headless) -> Result<(), &'static str> {
 #[ignore = "uses the public home and popular lists"]
 fn reordered_routes_keep_identity_and_hidden_tabs_leave_the_back_stack() -> Result<(), &'static str>
 {
-    let (_private, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
+    let (_private, mut ui) = guest_live_with_device(false, false, true, false, Some(800))?;
     expect(&mut ui, "id:video-card-0")?;
     key(&mut ui, "up")?;
     for _ in 0..4 {

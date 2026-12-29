@@ -129,6 +129,33 @@ impl QueueControl {
     }
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
+#[derive(Default)]
+pub(crate) struct WorkerJoiner(Mutex<Vec<thread::JoinHandle<()>>>);
+
+#[cfg(any(test, feature = "test-fixtures"))]
+impl WorkerJoiner {
+    fn push(&self, handle: thread::JoinHandle<()>) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(handle);
+    }
+}
+
+#[cfg(any(test, feature = "test-fixtures"))]
+impl Drop for WorkerJoiner {
+    fn drop(&mut self) {
+        let current = thread::current().id();
+        let handles = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
+        for handle in handles {
+            if handle.thread().id() != current {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Client {
     app: Application,
@@ -143,6 +170,8 @@ pub struct Client {
     downloads: Option<downloads::Downloads>,
     network: Arc<Mutex<NetworkState>>,
     queue_control: Option<Arc<QueueControlHandle>>,
+    #[cfg(any(test, feature = "test-fixtures"))]
+    _workers: Arc<WorkerJoiner>,
 }
 
 fn failure() -> RequestError {
@@ -154,12 +183,13 @@ fn workers(
     name: &str,
     count: usize,
     capacity: usize,
+    #[cfg(any(test, feature = "test-fixtures"))] joiner: &WorkerJoiner,
 ) -> Result<Sender<Job>, RequestError> {
     let (tx, rx) = bounded::<Job>(capacity);
     for _ in 0..count {
         let rx = rx.clone();
         let app = app.clone();
-        thread::Builder::new()
+        let handle = thread::Builder::new()
             .name(name.to_owned())
             .spawn(move || {
                 while let Ok(job) = rx.recv_blocking() {
@@ -167,6 +197,10 @@ fn workers(
                 }
             })
             .map_err(|_| failure())?;
+        #[cfg(any(test, feature = "test-fixtures"))]
+        joiner.push(handle);
+        #[cfg(not(any(test, feature = "test-fixtures")))]
+        let _ = handle;
     }
     Ok(tx)
 }
@@ -176,6 +210,63 @@ pub fn set_roots(files: PathBuf, cache: PathBuf) -> std::io::Result<()> {
 }
 
 static PROCESS: Mutex<Option<Client>> = Mutex::new(None);
+
+#[cfg(any(test, feature = "test-fixtures"))]
+static PROCESS_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(any(test, feature = "test-fixtures"))]
+fn reset_process_state() {
+    let dropped = PROCESS.lock().unwrap_or_else(|e| e.into_inner()).take();
+    drop(dropped);
+    storage::reset_roots_for_test();
+    history::set_remember(true);
+    live::set_auto_wear_enabled(false);
+    snapshots::invalidate();
+    catalog::feed::clear_feedback_for_test();
+}
+
+#[cfg(any(test, feature = "test-fixtures"))]
+pub struct IsolatedProcessGuard {
+    dir: tempfile::TempDir,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(any(test, feature = "test-fixtures"))]
+impl IsolatedProcessGuard {
+    pub fn new() -> std::io::Result<Self> {
+        let lock = PROCESS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_process_state();
+        let dir = tempfile::tempdir()?;
+        Ok(Self { dir, _lock: lock })
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        self.dir.path()
+    }
+
+    pub fn files(&self) -> PathBuf {
+        self.dir.path().join("files")
+    }
+
+    pub fn cache(&self) -> PathBuf {
+        self.dir.path().join("cache")
+    }
+
+    pub fn runtime(&self) -> PathBuf {
+        self.dir.path().join("runtime")
+    }
+
+    pub fn state(&self) -> PathBuf {
+        self.dir.path().join("state")
+    }
+}
+
+#[cfg(any(test, feature = "test-fixtures"))]
+impl Drop for IsolatedProcessGuard {
+    fn drop(&mut self) {
+        reset_process_state();
+    }
+}
 
 pub fn suspend_background_downloads() {
     let downloads = PROCESS
@@ -197,17 +288,31 @@ impl BackgroundDownloadStream {
 
 impl Client {
     pub async fn open(files: PathBuf, cache: PathBuf, offline: bool) -> Result<Self, RequestError> {
+        Self::open_with_replay(files, cache, offline, false).await
+    }
+
+    pub async fn open_with_replay(
+        files: PathBuf,
+        cache: PathBuf,
+        offline: bool,
+        offline_replay: bool,
+    ) -> Result<Self, RequestError> {
         let (tx, rx) = oneshot::channel();
         thread::Builder::new()
             .name("giligili-open".to_owned())
             .spawn(move || {
-                let _ = tx.send(Self::connect(files, cache, offline));
+                let _ = tx.send(Self::connect(files, cache, offline, offline_replay));
             })
             .map_err(|_| failure())?;
         rx.await.map_err(|_| failure())?
     }
 
-    fn connect(files: PathBuf, cache: PathBuf, offline: bool) -> Result<Self, RequestError> {
+    fn connect(
+        files: PathBuf,
+        cache: PathBuf,
+        offline: bool,
+        offline_replay: bool,
+    ) -> Result<Self, RequestError> {
         set_roots(files, cache)
             .map_err(|_| RequestError::Unavailable("无法打开应用私有目录。".to_owned()))?;
         let mut process = PROCESS.lock().map_err(|_| failure())?;
@@ -234,13 +339,35 @@ impl Client {
         });
         let prefs = preferences.network.requests();
         let cache = Cache::open_or_memory(prefs.cache_max_bytes);
-        let app = Application::new(
-            adapter::connect(&prefs, cache, adapter::MediaBudget::Compact),
-            storage::Repositories,
-            MobileWebDav,
-            LocalFiles,
-        )
-        .with_snapshots(PageSnapshots::open_or_memory());
+        #[cfg(any(test, feature = "test-fixtures"))]
+        let app = if offline_replay {
+            Application::new(
+                adapter::offline_replay(&prefs, cache, adapter::MediaBudget::Compact),
+                storage::Repositories,
+                MobileWebDav,
+                LocalFiles,
+            )
+            .with_snapshots(PageSnapshots::open_or_memory())
+        } else {
+            Application::new(
+                adapter::connect(&prefs, cache, adapter::MediaBudget::Compact),
+                storage::Repositories,
+                MobileWebDav,
+                LocalFiles,
+            )
+            .with_snapshots(PageSnapshots::open_or_memory())
+        };
+        #[cfg(not(any(test, feature = "test-fixtures")))]
+        let app = {
+            let _ = offline_replay;
+            Application::new(
+                adapter::connect(&prefs, cache, adapter::MediaBudget::Compact),
+                storage::Repositories,
+                MobileWebDav,
+                LocalFiles,
+            )
+            .with_snapshots(PageSnapshots::open_or_memory())
+        };
         preferences.apply_history(&app);
         let downloads = offline
             .then(|| {
@@ -262,10 +389,12 @@ impl Client {
                     .ok()
             })
             .flatten();
+        #[cfg(any(test, feature = "test-fixtures"))]
+        let worker_joiner = Arc::new(WorkerJoiner::default());
         let queue_control = if let Some(queue) = downloads.clone() {
             let control = Arc::new(QueueControl::new());
             let worker = control.clone();
-            thread::Builder::new()
+            let handle = thread::Builder::new()
                 .name("giligili-lifecycle".into())
                 .spawn(move || {
                     while let Some((network, visible)) = worker.take() {
@@ -288,13 +417,22 @@ impl Client {
                     }
                 })
                 .map_err(|_| failure())?;
+            #[cfg(any(test, feature = "test-fixtures"))]
+            worker_joiner.push(handle);
+            #[cfg(not(any(test, feature = "test-fixtures")))]
+            let _ = handle;
             Some(Arc::new(QueueControlHandle(control)))
         } else {
             None
         };
         let client = Self {
             app: app.clone(),
-            watch: watch::Sync::new(&app, &preferences)?,
+            watch: watch::Sync::new(
+                &app,
+                &preferences,
+                #[cfg(any(test, feature = "test-fixtures"))]
+                &worker_joiner,
+            )?,
             sponsor: sponsor::Service::new(&preferences.sponsor),
             preferences: Arc::new(Mutex::new(preferences)),
             downloads,
@@ -305,11 +443,36 @@ impl Client {
                 "giligili-browse",
                 FOREGROUND_WORKERS,
                 FOREGROUND_QUEUE_CAPACITY,
+                #[cfg(any(test, feature = "test-fixtures"))]
+                &worker_joiner,
             )?,
-            playback: workers(&app, "giligili-playback", 1, PLAYBACK_QUEUE_CAPACITY)?,
-            background: workers(&app, "giligili-prefetch", 2, 16)?,
-            writes: workers(&app, "giligili-save", 1, 32)?,
+            playback: workers(
+                &app,
+                "giligili-playback",
+                1,
+                PLAYBACK_QUEUE_CAPACITY,
+                #[cfg(any(test, feature = "test-fixtures"))]
+                &worker_joiner,
+            )?,
+            background: workers(
+                &app,
+                "giligili-prefetch",
+                2,
+                16,
+                #[cfg(any(test, feature = "test-fixtures"))]
+                &worker_joiner,
+            )?,
+            writes: workers(
+                &app,
+                "giligili-save",
+                1,
+                32,
+                #[cfg(any(test, feature = "test-fixtures"))]
+                &worker_joiner,
+            )?,
             user_agent: app.catalog().user_agent(),
+            #[cfg(any(test, feature = "test-fixtures"))]
+            _workers: worker_joiner,
         };
         *process = Some(client.clone());
         Ok(client)

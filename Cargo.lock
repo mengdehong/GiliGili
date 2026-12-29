@@ -4996,6 +4996,7 @@ dependencies = [
  "libmpv2",
  "libmpv2-sys",
  "media-core",
+ "tempfile",
  "url",
 ]
 

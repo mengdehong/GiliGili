@@ -38,7 +38,7 @@ fn seeks(ui: &Headless) -> Vec<u64> {
 #[ignore = "uses a public multi-part upload"]
 fn validated_seek_and_canonical_confirmed_time_on_remote_and_keyboard() -> Result<(), &'static str>
 {
-    let (_dir, mut ui) = guest_with_pip(true)?;
+    let (_dir, mut ui) = guest_live_with_pip(true)?;
     expect(&mut ui, "id:rail-home")?;
     let id = open_upload(
         &mut ui,

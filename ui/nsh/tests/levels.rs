@@ -48,7 +48,7 @@ fn drag(ui: &mut Headless, x: f32, dy: f32, end: TouchAction) -> Result<(), &'st
 #[test]
 #[ignore = "reads a public guest video"]
 fn vertical_adjustments_cancel_restore_and_never_clear_mute_or_seek() -> Result<(), &'static str> {
-    let (_private, mut ui) = guest_platform(false, true, false)?;
+    let (_private, mut ui) = guest_live_platform(false, true, false)?;
     ui.answer_dialogs_myself();
     ui.send_url_scheme("https://www.bilibili.com/video/BV1B7411m7LV?t=12");
     ui.wait_until("preview", Duration::from_secs(5), |s| {

@@ -106,12 +106,11 @@ fn start_harness_observed<C: Component>(
     height: f32,
     smallest_width_dp: u16,
     observer: impl FnMut(&str, &nsh_core::MountBatch) + Send + 'static,
-) -> Result<(tempfile::TempDir, Headless), String>
+) -> Result<(mobile_client::IsolatedProcessGuard, Headless), String>
 where
     C::Props: Default,
 {
-    let private = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let dir = private.path();
+    let private = crate::fixture_root();
     let root = windowed_root::<C>()
         .app_id("io.github.giligili.space.test")
         .capabilities_json(r#"{"clipboard":true,"picker":true,"host":["giligili.secure","giligili.environment","giligili.getEnvironment","giligili.key","giligili.keyUp","giligili.shortcut","giligili.codecs","giligili.fullscreen","giligili.rotate","giligili.canRotate","giligili.finish","giligili.canBack","giligili.pip","giligili.pipMode"],"network":{"hosts":["hdslb.com","*.hdslb.com"]}}"#);
@@ -121,8 +120,8 @@ where
         width: px(width),
         height: px(height),
     };
-    cfg.support_dir = Some(dir.join("runtime"));
-    cfg.data_dir = Some(dir.join("state"));
+    cfg.support_dir = Some(private.runtime());
+    cfg.data_dir = Some(private.state());
     let launch = json!({
         "tv": false,
         "smallest_width_dp": smallest_width_dp,
@@ -139,8 +138,9 @@ where
         "offline": false,
         "incoming": false,
         "clipboard": true,
-        "files": crate::fixture_storage().join("files"),
-        "cache": crate::fixture_storage().join("cache")
+        "offline_replay": true,
+        "files": private.files(),
+        "cache": private.cache()
     });
     cfg.host
         .send("giligili.environment", launch)
@@ -164,7 +164,7 @@ pub(super) fn start_harness<C: Component>(
     width: f32,
     height: f32,
     smallest_width_dp: u16,
-) -> Result<(tempfile::TempDir, Headless), String>
+) -> Result<(mobile_client::IsolatedProcessGuard, Headless), String>
 where
     C::Props: Default,
 {
@@ -565,6 +565,8 @@ fn phone_own_space_fans_account_sections_ime_and_rotation() -> Result<(), String
 
     ui.send_host_event("test.cmd", json!("sign-out"))?;
     ui.wait_for("id:mine-page")?;
+    drop(ui);
+    drop(_dir);
 
     let (_tablet_dir, mut tablet) = start_harness::<OwnSpaceHarness>(1280., 800., 800)?;
     tablet.wait_for("id:mine-page")?;
@@ -1006,6 +1008,8 @@ fn phone_and_tablet_space_subfilters_switch_between_segmented_and_filter_strip()
                 .accessibility_state("id:space-filter-9")?
                 .selected
         );
+        drop(own);
+        drop(_dir);
 
         let (_dir2, mut creator_ui) = start_harness::<PublicSpaceDmHarness>(width, height, sw)?;
         creator_ui.wait_for("id:creator-subfilters")?;
@@ -1444,6 +1448,8 @@ fn creator_and_own_space_keep_avatar_image_stable_across_route_and_profile_updat
             .contains(&pub_avatar_id),
         "creator avatar node should not be unmounted across banner/route/profile updates"
     );
+    drop(pub_ui);
+    drop(_dir);
 
     let (_dir2, mut own_ui) = start_harness::<OwnSpaceHarness>(360., 800., 360)?;
     own_ui.wait_for("id:mine-page")?;

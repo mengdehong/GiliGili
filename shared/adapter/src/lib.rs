@@ -15,7 +15,9 @@ use app_core::{NetworkPrefs, Remote, cache::ResponseCache};
 use std::sync::Arc;
 
 #[cfg(feature = "memory-soak")]
-pub use bilibili::soak::{connect as memory_soak, screenshots as screenshot_replay};
+pub use bilibili::soak::{
+    connect as memory_soak, offline as offline_replay, screenshots as screenshot_replay,
+};
 
 #[derive(Clone, Copy)]
 pub enum MediaBudget {

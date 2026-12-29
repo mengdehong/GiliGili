@@ -4,7 +4,7 @@ use common::*;
 #[test]
 #[ignore = "opens a public episode using temporary guest data"]
 fn tablet_episode_back_leaves_theater_and_forward_restores_it() -> Result<(), String> {
-    let (_root, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
+    let (_root, mut ui) = guest_live_with_device(false, false, true, false, Some(800))?;
     expect(&mut ui, "id:rail-home")?;
     open_upload(&mut ui, "https://www.bilibili.com/bangumi/play/ep826497")?;
     expect(&mut ui, "id:detail-sidebar-toggle")?;

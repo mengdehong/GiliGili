@@ -51,7 +51,7 @@ fn find(ui: &mut Headless, term: &str) -> Result<(), &'static str> {
 #[test]
 #[ignore = "uses a long public upload and guest catalogs"]
 fn groups_search_and_cancel_keep_original_rows() -> Result<(), &'static str> {
-    let (_dir, mut ui) = guest()?;
+    let (_dir, mut ui) = guest_live()?;
     ui.answer_dialogs_myself();
     ui.send_url_scheme("https://www.bilibili.com/video/BV1et411b73Z?p=2&t=21");
     ui.wait_until("offer", Duration::from_secs(5), |s| !s.dialogs().is_empty())

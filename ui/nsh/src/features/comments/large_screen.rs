@@ -343,8 +343,7 @@ mod tests {
     #[test]
     fn tablet_top_level_comment_renders_dislike_action_and_updates_vote_state() -> Result<(), String>
     {
-        let private = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let dir = private.path();
+        let private = crate::fixture_root();
         let root = windowed_root::<WorkspaceFixture>().capabilities_json(
             r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.codecs","giligili.testVote","giligili.testFocusAction","giligili.testReadOnly"]}"#,
         );
@@ -354,8 +353,8 @@ mod tests {
             width: px(820.),
             height: px(660.),
         };
-        cfg.support_dir = Some(dir.join("runtime"));
-        cfg.data_dir = Some(dir.join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         cfg.host
             .send(
                 "giligili.environment",
@@ -363,8 +362,9 @@ mod tests {
                     "tv": false,
                     "smallest_width_dp": 820,
                     "secure_storage": false,
-                    "files": crate::fixture_storage().join("files"),
-                    "cache": crate::fixture_storage().join("cache")
+                    "offline_replay": true,
+                    "files": private.files(),
+                    "cache": private.cache()
                 }),
             )
             .map_err(|_| "launch")?;
@@ -527,6 +527,7 @@ mod tests {
 
     #[test]
     fn tablet_pull_to_refresh_works_and_tv_disables_pull_refresh() -> Result<(), String> {
+        let storage = crate::fixture_root();
         let start = |tv: bool, width: f32| -> Result<(tempfile::TempDir, Headless), String> {
             let private = tempfile::tempdir().map_err(|e| e.to_string())?;
             let dir = private.path();
@@ -548,8 +549,9 @@ mod tests {
                         "tv": tv,
                         "smallest_width_dp": width as u16,
                         "secure_storage": false,
-                        "files": crate::fixture_storage().join("files"),
-                        "cache": crate::fixture_storage().join("cache")
+                        "offline_replay": true,
+                        "files": storage.files(),
+                        "cache": storage.cache()
                     }),
                 )
                 .map_err(|_| "launch")?;
@@ -561,20 +563,22 @@ mod tests {
             Ok((private, ui))
         };
 
-        let (_tablet_dir, mut tablet) = start(false, 820.)?;
-        assert!(tablet.screen().id("id:pull-refresh-indicator").is_ok());
-        assert!(tablet.shows("refreshing:false"));
-        tablet.drag(
-            "id:comment-0",
-            point(px(0.), px(160.)),
-            nsh_testing::DragOptions::default(),
-        )?;
-        tablet.send_host_event("giligili.cancelRequest", json!(true))?;
-        assert!(tablet.shows("refreshing:true"));
-        assert!(tablet.shows("平板初始评论"));
-        tablet.send_host_event("giligili.finishRefreshOk", json!(true))?;
-        assert!(tablet.shows("refreshing:false"));
-        assert!(tablet.shows("平板刷新评论"));
+        {
+            let (_tablet_dir, mut tablet) = start(false, 820.)?;
+            assert!(tablet.screen().id("id:pull-refresh-indicator").is_ok());
+            assert!(tablet.shows("refreshing:false"));
+            tablet.drag(
+                "id:comment-0",
+                point(px(0.), px(160.)),
+                nsh_testing::DragOptions::default(),
+            )?;
+            tablet.send_host_event("giligili.cancelRequest", json!(true))?;
+            assert!(tablet.shows("refreshing:true"));
+            assert!(tablet.shows("平板初始评论"));
+            tablet.send_host_event("giligili.finishRefreshOk", json!(true))?;
+            assert!(tablet.shows("refreshing:false"));
+            assert!(tablet.shows("平板刷新评论"));
+        }
 
         let (_tv_dir, mut tv) = start(true, 1280.)?;
         assert!(tv.screen().id("id:pull-refresh-indicator").is_err());

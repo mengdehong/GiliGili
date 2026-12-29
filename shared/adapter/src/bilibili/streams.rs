@@ -240,21 +240,39 @@ impl StreamsPort for Api {
         cookie: Option<&HeaderValue>,
     ) -> Result<LiveRoom, RequestError> {
         #[cfg(feature = "memory-soak")]
-        if matches!(self.transport.replay, Some(super::soak::Replay::Screenshots)) {
-            let path = std::env::var("GILIGILI_SCREENSHOT_VIDEO")
-                .map_err(|_| RequestError::InvalidResponse("缺少本地视频".into()))?;
+        if let Some(replay @ (super::soak::Replay::Screenshots | super::soak::Replay::Offline)) =
+            self.transport.replay
+        {
+            let url = if matches!(replay, super::soak::Replay::Screenshots) {
+                std::env::var("GILIGILI_SCREENSHOT_VIDEO")
+                    .map_err(|_| RequestError::InvalidResponse("缺少本地视频".into()))?
+            } else {
+                format!("https://media.invalid/live/{room}.m3u8")
+            };
             let media = Media {
                 audio_key: None,
                 volume: None,
-                candidates: vec![MediaCandidate { url: path, audio: None }],
-                referer: String::new(),
+                candidates: vec![MediaCandidate { url, audio: None }],
+                referer: if matches!(replay, super::soak::Replay::Offline) {
+                    format!("{LIVE_SITE}/{room}")
+                } else {
+                    String::new()
+                },
             };
             return Ok(LiveRoom {
                 info: LiveRoomInfo {
                     id: room,
                     title: "海岸观测站 · 镜头调试".into(),
-                    anchor: None,
-                    area: None,
+                    anchor: if matches!(replay, super::soak::Replay::Offline) {
+                        Some(room)
+                    } else {
+                        None
+                    },
+                    area: if matches!(replay, super::soak::Replay::Offline) {
+                        live_area(Some(1), Some(1))
+                    } else {
+                        None
+                    },
                     area_name: Some("自然".into()),
                     popularity: Some(1234),
                     cover: Some("https://i0.hdslb.com/bfs/archive/1.jpg".into()),
@@ -323,12 +341,22 @@ impl StreamsPort for Api {
         cookie: Option<&HeaderValue>,
     ) -> Result<LiveRoomInfo, RequestError> {
         #[cfg(feature = "memory-soak")]
-        if matches!(self.transport.replay, Some(super::soak::Replay::Screenshots)) {
+        if let Some(replay @ (super::soak::Replay::Screenshots | super::soak::Replay::Offline)) =
+            self.transport.replay
+        {
             return Ok(LiveRoomInfo {
                 id: room,
                 title: "海岸观测站 · 镜头调试".into(),
-                anchor: None,
-                area: None,
+                anchor: if matches!(replay, super::soak::Replay::Offline) {
+                    Some(room)
+                } else {
+                    None
+                },
+                area: if matches!(replay, super::soak::Replay::Offline) {
+                    live_area(Some(1), Some(1))
+                } else {
+                    None
+                },
                 area_name: Some("自然".into()),
                 popularity: Some(1234),
                 cover: Some("https://i0.hdslb.com/bfs/archive/1.jpg".into()),

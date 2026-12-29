@@ -28,6 +28,9 @@ media-mpv = { path = "../../../shared/media-mpv", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+[dev-dependencies]
+tempfile = "3.27"
+
 [patch.crates-io]
 libmpv2-sys = { path = "../../../vendor/libmpv2-sys" }
 

@@ -96,41 +96,91 @@ pub fn wait_media(ui: &mut Headless, after: i64) -> Result<i64, &'static str> {
 }
 
 #[allow(dead_code)]
-pub fn guest() -> Result<(tempfile::TempDir, Headless), &'static str> {
+pub fn guest() -> Result<(mobile_client::IsolatedProcessGuard, Headless), &'static str> {
     guest_with_pip(false)
 }
 
-pub fn guest_with_pip(pip: bool) -> Result<(tempfile::TempDir, Headless), &'static str> {
+#[allow(dead_code)]
+pub fn guest_with_pip(
+    pip: bool,
+) -> Result<(mobile_client::IsolatedProcessGuard, Headless), &'static str> {
     guest_platform(true, pip, false)
 }
 
+#[allow(dead_code)]
 pub fn guest_platform(
     tv: bool,
     pip: bool,
     offline: bool,
-) -> Result<(tempfile::TempDir, Headless), &'static str> {
+) -> Result<(mobile_client::IsolatedProcessGuard, Headless), &'static str> {
     guest_with_device(tv, pip, offline, false, None)
 }
 
+#[allow(dead_code)]
 pub fn guest_with_device(
     tv: bool,
     pip: bool,
     offline: bool,
     secure_storage: bool,
     smallest_width_dp: Option<u16>,
-) -> Result<(tempfile::TempDir, Headless), &'static str> {
-    let private = tempfile::tempdir().map_err(|_| "temporary root")?;
-    let ui = guest_in(
+) -> Result<(mobile_client::IsolatedProcessGuard, Headless), &'static str> {
+    guest_with_mode(tv, pip, offline, secure_storage, smallest_width_dp, true)
+}
+
+#[allow(dead_code)]
+pub fn guest_live() -> Result<(mobile_client::IsolatedProcessGuard, Headless), &'static str> {
+    guest_live_with_pip(false)
+}
+
+#[allow(dead_code)]
+pub fn guest_live_with_pip(
+    pip: bool,
+) -> Result<(mobile_client::IsolatedProcessGuard, Headless), &'static str> {
+    guest_live_platform(true, pip, false)
+}
+
+#[allow(dead_code)]
+pub fn guest_live_platform(
+    tv: bool,
+    pip: bool,
+    offline: bool,
+) -> Result<(mobile_client::IsolatedProcessGuard, Headless), &'static str> {
+    guest_live_with_device(tv, pip, offline, false, None)
+}
+
+#[allow(dead_code)]
+pub fn guest_live_with_device(
+    tv: bool,
+    pip: bool,
+    offline: bool,
+    secure_storage: bool,
+    smallest_width_dp: Option<u16>,
+) -> Result<(mobile_client::IsolatedProcessGuard, Headless), &'static str> {
+    guest_with_mode(tv, pip, offline, secure_storage, smallest_width_dp, false)
+}
+
+fn guest_with_mode(
+    tv: bool,
+    pip: bool,
+    offline: bool,
+    secure_storage: bool,
+    smallest_width_dp: Option<u16>,
+    offline_replay: bool,
+) -> Result<(mobile_client::IsolatedProcessGuard, Headless), &'static str> {
+    let private = mobile_client::IsolatedProcessGuard::new().map_err(|_| "temporary root")?;
+    let ui = guest_in_with_mode(
         private.path(),
         tv,
         pip,
         offline,
         secure_storage,
         smallest_width_dp,
+        offline_replay,
     )?;
     Ok((private, ui))
 }
 
+#[allow(dead_code)]
 pub fn guest_in(
     dir: &std::path::Path,
     tv: bool,
@@ -138,6 +188,46 @@ pub fn guest_in(
     offline: bool,
     secure_storage: bool,
     smallest_width_dp: Option<u16>,
+) -> Result<Headless, &'static str> {
+    guest_in_with_mode(
+        dir,
+        tv,
+        pip,
+        offline,
+        secure_storage,
+        smallest_width_dp,
+        true,
+    )
+}
+
+#[allow(dead_code)]
+pub fn guest_live_in(
+    dir: &std::path::Path,
+    tv: bool,
+    pip: bool,
+    offline: bool,
+    secure_storage: bool,
+    smallest_width_dp: Option<u16>,
+) -> Result<Headless, &'static str> {
+    guest_in_with_mode(
+        dir,
+        tv,
+        pip,
+        offline,
+        secure_storage,
+        smallest_width_dp,
+        false,
+    )
+}
+
+fn guest_in_with_mode(
+    dir: &std::path::Path,
+    tv: bool,
+    pip: bool,
+    offline: bool,
+    secure_storage: bool,
+    smallest_width_dp: Option<u16>,
+    offline_replay: bool,
 ) -> Result<Headless, &'static str> {
     let root = windowed_root::<ui_nsh::App>()
         .app_id("io.github.giligili.test")
@@ -152,7 +242,7 @@ pub fn guest_in(
     cfg.support_dir = Some(dir.join("runtime"));
     cfg.data_dir = Some(dir.join("state"));
     let launch = json!({"tv":tv, "smallest_width_dp":smallest_width_dp, "can_rotate":false, "online_audio":true, "system_media":true, "audio_disconnect":true,"playback_tuning":true,"caption_drag":true, "background_audio":!tv, "pip":pip, "secure_storage":secure_storage, "system_menu":true, "offline":offline, "incoming":true,"clipboard":true,
-        "files":dir.join("files"),"cache":dir.join("cache")});
+        "offline_replay":offline_replay, "files":dir.join("files"),"cache":dir.join("cache")});
     cfg.host
         .send("giligili.environment", launch)
         .map_err(|_| "launch environment")?;

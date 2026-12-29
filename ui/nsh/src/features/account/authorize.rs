@@ -777,7 +777,10 @@ mod tests {
         ))
     }
 
-    fn start(dir: &std::path::Path, confirm: bool) -> Result<nsh_testing::Headless, String> {
+    fn start(
+        dir: &mobile_client::IsolatedProcessGuard,
+        confirm: bool,
+    ) -> Result<nsh_testing::Headless, String> {
         let root = if confirm {
             nsh_testing::windowed_root::<Confirmation>()
         } else {
@@ -795,11 +798,11 @@ mod tests {
             width: px(320.),
             height: px(600.),
         };
-        cfg.support_dir = Some(dir.join("runtime"));
-        cfg.data_dir = Some(dir.join("state"));
+        cfg.support_dir = Some(dir.runtime());
+        cfg.data_dir = Some(dir.state());
         cfg.host.send("giligili.environment", json!({
             "tv": false, "smallest_width_dp": 320, "secure_storage": false, "clipboard": true, "qr_scan": true,
-            "files": crate::fixture_storage().join("files"), "cache": crate::fixture_storage().join("cache")
+            "offline_replay": true, "files": dir.files(), "cache": dir.cache()
         }))?;
         cfg.host
             .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
@@ -813,8 +816,8 @@ mod tests {
 
     #[test]
     fn confirmation_is_centered_and_actions_stay_visible() -> Result<(), String> {
-        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let mut ui = start(dir.path(), true)?;
+        let dir = crate::fixture_root();
+        let mut ui = start(&dir, true)?;
         ui.wait_for("id:authorize-confirm")?;
         assert!(ui.shows("确认登录"));
         assert!(ui.shows("仍允许登录"));
@@ -849,8 +852,8 @@ mod tests {
 
     #[test]
     fn scanner_paste_can_retry_and_switch_accounts_on_a_narrow_phone() -> Result<(), String> {
-        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let mut ui = start(dir.path(), false)?;
+        let dir = crate::fixture_root();
+        let mut ui = start(&dir, false)?;
         ui.wait_for("text:请先复制登录二维码或链接")?;
         ui.press("id:authorize-account")?;
         ui.wait_for("text:切换账号")?;

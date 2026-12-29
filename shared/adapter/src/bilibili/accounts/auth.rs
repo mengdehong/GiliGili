@@ -39,12 +39,13 @@ impl Authentication for Api {
 
     fn begin_qr(&self) -> Result<QrChallenge, AuthError> {
         #[cfg(feature = "memory-soak")]
-        if matches!(self.transport.replay, Some(crate::bilibili::soak::Replay::Screenshots)) {
-            return Ok(QrChallenge::new(
-                "https://example.invalid/preview".parse().unwrap(),
-                "preview".into(),
-                Instant::now() + QR_VALIDITY,
-            ));
+        if matches!(
+            self.transport.replay,
+            Some(crate::bilibili::soak::Replay::Screenshots | crate::bilibili::soak::Replay::Offline)
+        ) {
+            let url = url::Url::parse("https://example.invalid/preview")
+                .map_err(|_| AuthError::InvalidResponse)?;
+            return Ok(QrChallenge::new(url, "preview".into(), Instant::now() + QR_VALIDITY));
         }
         let started_at = Instant::now();
         let mut response = self.qr_request(
@@ -63,7 +64,10 @@ impl Authentication for Api {
 
     fn poll_qr(&self, challenge: &QrChallenge) -> Result<QrPoll, AuthError> {
         #[cfg(feature = "memory-soak")]
-        if matches!(self.transport.replay, Some(crate::bilibili::soak::Replay::Screenshots)) {
+        if matches!(
+            self.transport.replay,
+            Some(crate::bilibili::soak::Replay::Screenshots | crate::bilibili::soak::Replay::Offline)
+        ) {
             return Ok(QrPoll::WaitingForScan);
         }
         if Instant::now() >= challenge.expires_at() {

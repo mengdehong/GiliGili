@@ -51,7 +51,7 @@ fn seeks(ui: &Headless) -> Vec<u64> {
 #[test]
 #[ignore = "official episode and guest streams with ending at 43:55 to 47:58"]
 fn manual_then_skip_once_allows_user_replay() -> Result<(), &'static str> {
-    let (_dir, mut ui) = guest_platform(false, true, false)?;
+    let (_dir, mut ui) = guest_live_platform(false, true, false)?;
     expect(&mut ui, "id:video-card-0")?;
     ui.answer_dialogs_myself();
     let id = episode(&mut ui)?;
@@ -113,7 +113,7 @@ fn manual_then_skip_once_allows_user_replay() -> Result<(), &'static str> {
 #[test]
 #[ignore = "official episode and guest streams with ending at 43:55 to 47:58"]
 fn tv_confirm_and_up_skip_overlay_preserve_normal_ok() -> Result<(), &'static str> {
-    let (_dir, mut ui) = guest_platform(true, false, false)?;
+    let (_dir, mut ui) = guest_live_platform(true, false, false)?;
     expect(&mut ui, "id:video-card-0")?;
     ui.answer_dialogs_myself();
     let id = episode(&mut ui)?;

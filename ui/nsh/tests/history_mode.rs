@@ -62,7 +62,7 @@ fn mode(ui: &mut Headless) -> Result<(), &'static str> {
 #[ignore = "reads the public guest catalog and online media, uses a private progress store"]
 fn playing_without_history_keeps_earlier_resume_point_and_hides_system_title()
 -> Result<(), &'static str> {
-    let (_private, mut ui) = guest_platform(false, false, true)?;
+    let (_private, mut ui) = guest_live_platform(false, false, true)?;
     expect(&mut ui, "id:video-card-0")?;
     let play = |ui: &mut Headless| ui.press("id:video-card-0").map_err(|_| "normal playback");
     play(&mut ui)?;

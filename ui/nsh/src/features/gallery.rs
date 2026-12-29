@@ -234,8 +234,7 @@ mod tests {
     #[test]
     fn gallery_shows_live_photo_controls_and_save_buttons_and_resets_on_page_switch()
     -> Result<(), String> {
-        let private = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let dir = private.path();
+        let private = crate::fixture_root();
         let root = windowed_root::<GalleryFixture>().capabilities_json(
             r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.codecs","giligili.saveMedia"]}"#,
         );
@@ -245,8 +244,8 @@ mod tests {
             width: px(420.),
             height: px(760.),
         };
-        cfg.support_dir = Some(dir.join("runtime"));
-        cfg.data_dir = Some(dir.join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         cfg.host
             .send(
                 "giligili.environment",
@@ -254,8 +253,9 @@ mod tests {
                     "tv": false,
                     "smallest_width_dp": 420,
                     "secure_storage": false,
-                    "files": crate::fixture_storage().join("files"),
-                    "cache": crate::fixture_storage().join("cache")
+                    "offline_replay": true,
+                    "files": private.files(),
+                    "cache": private.cache()
                 }),
             )
             .map_err(|_| "launch")?;

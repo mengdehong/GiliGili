@@ -1214,10 +1214,8 @@ mod tests {
         request.audio_delay_ms = -175;
         request.hardware = DecodeMode::Auto;
         request.super_resolution = ShaderPreset::ArtCnnC4F16;
-        let shader_dir =
-            std::env::temp_dir().join(format!("giligili-mobile-mpv-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&shader_dir);
-        request.shader_dir = Some(shader_dir.clone());
+        let shader_dir = tempfile::tempdir()?;
+        request.shader_dir = Some(shader_dir.path().to_path_buf());
         unsafe { libmpv2_sys::load(std::path::Path::new("libmpv.so.2"))? };
         let (output, gain) = request.output();
         assert_eq!(output.volume.level, 60);
@@ -1334,7 +1332,7 @@ mod tests {
         } else {
             assert!(mpv.get_property::<String>("options/af")?.contains("-4dB"));
         }
-        let _ = std::fs::remove_dir_all(&shader_dir);
+        drop(shader_dir);
 
         let mut live_request = self::request()?;
         live_request.live = true;

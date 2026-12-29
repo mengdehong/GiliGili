@@ -63,7 +63,7 @@ fn seek_targets(ui: &Headless) -> Vec<u64> {
 #[test]
 #[ignore = "uses public video metadata"]
 fn portrait_timeline_spans_above_one_row_of_touch_targets() -> Result<(), String> {
-    let (_dir, mut ui) = guest_with_device(false, true, false, false, Some(320))?;
+    let (_dir, mut ui) = guest_live_with_device(false, true, false, false, Some(320))?;
     ui.set_viewport(Size {
         width: px(320.),
         height: px(690.),

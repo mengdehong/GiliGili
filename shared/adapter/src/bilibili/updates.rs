@@ -731,7 +731,8 @@ mod tests {
     }
 
     pub(super) fn with_staging<T>(run: impl FnOnce(&mut File) -> T) -> (T, Vec<u8>) {
-        let staging_path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let dir = tempfile::tempdir().unwrap();
+        let staging_path = dir.path().join("staging");
         let mut output = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -741,7 +742,6 @@ mod tests {
         let result = run(&mut output);
         drop(output);
         let staged = std::fs::read(&staging_path).unwrap();
-        std::fs::remove_file(staging_path).unwrap();
         (result, staged)
     }
 

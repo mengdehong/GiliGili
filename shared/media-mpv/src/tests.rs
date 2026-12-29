@@ -242,8 +242,8 @@ fn seek_during_opening_defers_until_file_loaded_without_failing() {
         source::LocalMedia,
     };
 
-    let path =
-        std::env::temp_dir().join(format!("giligili-mpv-opening-seek-{}.wav", std::process::id()));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("opening-seek.wav");
     write_test_wav(&path, 6);
 
     load_test_libmpv();
@@ -328,7 +328,6 @@ fn seek_during_opening_defers_until_file_loaded_without_failing() {
     drop(updates);
     drop(tx);
     let outcome = worker.join().unwrap();
-    let _ = std::fs::remove_file(&path);
     assert!(failed.is_none(), "pre-load seek failed playback: {failed:?}");
     assert!(outcome.is_ok(), "unexpected playback error: {outcome:?}");
     let status = confirmed.expect("pre-load seek revision 2 should confirm at >= 3.0s");
@@ -378,8 +377,8 @@ fn session_reuses_mpv_across_jobs_with_different_gains_and_supports_labeled_af()
         source::LocalMedia,
     };
 
-    let path =
-        std::env::temp_dir().join(format!("giligili-mpv-session-gain-{}.wav", std::process::id()));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session-gain.wav");
     write_test_wav(&path, 6);
     load_test_libmpv();
 
@@ -480,8 +479,6 @@ fn session_reuses_mpv_across_jobs_with_different_gains_and_supports_labeled_af()
         mpv.command("stop", &[]).unwrap();
         while mpv.wait_event(0.).is_some() {}
     }
-
-    let _ = std::fs::remove_file(&path);
 }
 
 #[test]
@@ -575,9 +572,9 @@ fn hidden_video_transitions_cover_grace_pause_seek_audio_only_and_suspend() {
         }
     }
 
-    let pid = std::process::id();
-    let y4m = std::env::temp_dir().join(format!("giligili-mpv-hidden-{pid}.y4m"));
-    let wav = std::env::temp_dir().join(format!("giligili-mpv-hidden-{pid}.wav"));
+    let dir = tempfile::tempdir().unwrap();
+    let y4m = dir.path().join("hidden.y4m");
+    let wav = dir.path().join("hidden.wav");
     write_test_y4m(&y4m, 80);
     write_test_wav(&wav, 8);
     load_test_libmpv();
@@ -590,56 +587,74 @@ fn hidden_video_transitions_cover_grace_pause_seek_audio_only_and_suspend() {
         Ok(())
     })
     .unwrap();
+    let make_job =
+        |reporter: Arc<media_core::playback::session::Reporter<()>>, commands, gate: OutputGate| Job {
+            relay: None,
+            media: Source::Local(LocalMedia {
+                tracks: LocalTracks::Video {
+                    parts: vec![(y4m.clone(), 0)],
+                    audio: Some(wav.clone()),
+                },
+                volume: None,
+            }),
+            options: Options {
+                window_id: 0,
+                target: None::<()>,
+                mode: Mode::Video,
+                output: OutputOptions {
+                    hardware: Default::default(),
+                    hardware_frames: Default::default(),
+                    render_precision: Default::default(),
+                    super_resolution: Default::default(),
+                    hdr: Default::default(),
+                    interpolation: Default::default(),
+                    buffer: Buffer::VOD,
+                    volume: Volume::default(),
+                    audio_delay_ms: 0,
+                },
+                mode_switch: false,
+                startup_trace: None,
+                start: Start { position: None, paused: false },
+                video: VideoOptions::default(),
+            },
+            initial_read_ahead: None,
+            title: "hidden".into(),
+            reporter,
+            commands,
+            gate,
+        };
+
+    let (mut grace_updates, grace_reporter) = Updates::channel();
+    let (grace_tx, grace_rx) = mpsc::channel();
+    let grace_gate = OutputGate::default();
+    let grace_job = make_job(Arc::new(grace_reporter), grace_rx, grace_gate.clone());
+
     let (mut updates, reporter) = Updates::channel();
-    let reporter = Arc::new(reporter);
     let (tx, rx) = mpsc::channel();
     let gate = OutputGate::default();
+    let job = make_job(Arc::new(reporter), rx, gate.clone());
     let trace = Arc::new(Trace::default());
-
-    let job = Job {
-        relay: None,
-        media: Source::Local(LocalMedia {
-            tracks: LocalTracks::Video {
-                parts: vec![(y4m.clone(), 0)],
-                audio: Some(wav.clone()),
-            },
-            volume: None,
-        }),
-        options: Options {
-            window_id: 0,
-            target: None::<()>,
-            mode: Mode::Video,
-            output: OutputOptions {
-                hardware: Default::default(),
-                hardware_frames: Default::default(),
-                render_precision: Default::default(),
-                super_resolution: Default::default(),
-                hdr: Default::default(),
-                interpolation: Default::default(),
-                buffer: Buffer::VOD,
-                volume: Volume::default(),
-                audio_delay_ms: 0,
-            },
-            mode_switch: false,
-            startup_trace: None,
-            start: Start { position: None, paused: false },
-            video: VideoOptions::default(),
-        },
-        initial_read_ahead: None,
-        title: "hidden".into(),
-        reporter: reporter.clone(),
-        commands: rx,
-        gate: gate.clone(),
-    };
 
     let worker_trace = trace.clone();
     let worker = std::thread::spawn(move || {
         let mut session = Session::new(&mpv, 0.0)?;
+        session.set_hidden_disable_delay(Duration::from_secs(5));
+        session.play(grace_job, |_, _| {
+            Ok(RecordingOutput {
+                mpv: &mpv,
+                trace: worker_trace.clone(),
+                emitted: false,
+            })
+        })?;
+        let _ = mpv.command("stop", &[]);
+        while mpv.wait_event(0.).is_some() {}
         session.set_hidden_disable_delay(Duration::from_millis(120));
         session.play(job, |_, _| {
             Ok(RecordingOutput { mpv: &mpv, trace: worker_trace, emitted: false })
         })
     });
+    grace_updates.wake_worker_on_close(worker.thread().clone());
+    grace_gate.wake_worker_on_change(worker.thread().clone());
     updates.wake_worker_on_close(worker.thread().clone());
     gate.wake_worker_on_change(worker.thread().clone());
 
@@ -678,13 +693,17 @@ fn hidden_video_transitions_cover_grace_pause_seek_audio_only_and_suspend() {
         panic!("timed out waiting for event {target}; got {:?}", trace.events.lock().unwrap());
     };
 
-    next_matching(&mut updates, |u| u.frame.is_some());
-
-    gate.set_video_visible(false);
-    std::thread::sleep(Duration::from_millis(30));
-    gate.set_video_visible(true);
-    next_matching(&mut updates, |u| u.frame.is_some());
+    next_matching(&mut grace_updates, |u| u.frame.is_some());
+    grace_gate.set_video_visible(false);
+    wait_for_event("hidden");
+    grace_gate.set_video_visible(true);
+    wait_for_event("visible");
+    next_matching(&mut grace_updates, |u| u.frame.is_some());
     assert!(!trace.events.lock().unwrap().contains(&"decode_off"));
+    drop(grace_updates);
+    drop(grace_tx);
+
+    next_matching(&mut updates, |u| u.frame.is_some());
 
     trace.events.lock().unwrap().clear();
     gate.set_video_visible(false);
@@ -731,7 +750,8 @@ fn hidden_video_transitions_cover_grace_pause_seek_audio_only_and_suspend() {
     send(Command::SetVolume(55));
     next_matching(&mut updates, |u| u.status.as_ref().is_some_and(|s| s.volume == Some(55)));
     gate.set_video_visible(true);
-    std::thread::sleep(Duration::from_millis(80));
+    send(Command::SetVolume(54));
+    next_matching(&mut updates, |u| u.status.as_ref().is_some_and(|s| s.volume == Some(54)));
     assert!(!trace.events.lock().unwrap().contains(&"decode_on"));
     send(Command::Resume { paused: true });
     wait_for_event("decode_on");
@@ -740,6 +760,8 @@ fn hidden_video_transitions_cover_grace_pause_seek_audio_only_and_suspend() {
     trace.events.lock().unwrap().clear();
     gate.set_video_visible(false);
     send(Command::Suspend);
+    send(Command::SetVolume(56));
+    next_matching(&mut updates, |u| u.status.as_ref().is_some_and(|s| s.volume == Some(56)));
     std::thread::sleep(Duration::from_millis(200));
     assert!(!trace.events.lock().unwrap().contains(&"decode_off"));
     send(Command::Resume { paused: false });
@@ -748,8 +770,6 @@ fn hidden_video_transitions_cover_grace_pause_seek_audio_only_and_suspend() {
     drop(updates);
     drop(tx);
     let outcome = worker.join().unwrap();
-    let _ = std::fs::remove_file(&y4m);
-    let _ = std::fs::remove_file(&wav);
     assert!(outcome.is_ok(), "unexpected playback error: {outcome:?}");
 }
 
@@ -767,7 +787,35 @@ fn audio_delay_applies_at_start_and_updates_in_real_time() {
         source::LocalMedia,
     };
 
-    let path = std::env::temp_dir().join(format!("giligili-mpv-delay-{}.wav", std::process::id()));
+    struct DelayProbeOutput<'a>(&'a Mpv);
+
+    impl VideoOutput for DelayProbeOutput<'_> {
+        type Frame = ();
+        type Capture = mpsc::Sender<f64>;
+        fn command(
+            &mut self,
+            _: media_core::playback::VideoCommand,
+            _: &Phase,
+            _: &mut Measurements,
+        ) -> Changes {
+            Changes::default()
+        }
+        fn capture(&self, reply: mpsc::Sender<f64>) {
+            let _ = reply.send(self.0.get_property::<f64>("audio-delay").unwrap());
+        }
+        fn can_fallback(&self) -> bool {
+            false
+        }
+        fn fallback(&mut self) -> Result<(), String> {
+            Err("probe".into())
+        }
+        fn render(&mut self, _: &mut Render<()>) -> Result<Option<()>, String> {
+            Ok(None)
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("delay.wav");
     write_test_wav(&path, 8);
     load_test_libmpv();
 
@@ -819,7 +867,6 @@ fn audio_delay_applies_at_start_and_updates_in_real_time() {
     let worker_thread = std::thread::current();
     updates.wake_worker_on_close(worker_thread.clone());
 
-    let mpv_ptr = (&mpv as *const Mpv) as usize;
     let driver = std::thread::spawn(move || {
         let wait_ready = |updates: &mut Updates<()>| {
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -836,42 +883,24 @@ fn audio_delay_applies_at_start_and_updates_in_real_time() {
             }
             panic!("timed out waiting for paused/playing status");
         };
-        let wait_volume = |updates: &mut Updates<()>, target: u16| {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while Instant::now() < deadline {
-                let mut next = pin!(updates.next());
-                let mut cx = Context::from_waker(Waker::noop());
-                if let Poll::Ready(Some(update)) = next.as_mut().poll(&mut cx)
-                    && update.status.as_ref().is_some_and(|s| s.volume == Some(target))
-                {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            panic!("timed out waiting for volume {target}");
+        let read_delay = |tx: &mpsc::Sender<Command<mpsc::Sender<f64>>>| {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            tx.send(Command::CaptureFrame(reply_tx)).unwrap();
+            worker_thread.unpark();
+            reply_rx.recv_timeout(Duration::from_secs(5)).unwrap()
         };
         wait_ready(&mut updates);
-        let mpv_ref = unsafe { &*(mpv_ptr as *const Mpv) };
-        assert!((mpv_ref.get_property::<f64>("audio-delay").unwrap() - (-0.175)).abs() < 1e-6);
+        assert!((read_delay(&tx) - (-0.175)).abs() < 1e-6);
 
         tx.send(Command::SetAudioDelay(250)).unwrap();
-        tx.send(Command::SetVolume(81)).unwrap();
-        worker_thread.unpark();
-        wait_volume(&mut updates, 81);
-        assert!((mpv_ref.get_property::<f64>("audio-delay").unwrap() - 0.25).abs() < 1e-6);
+        assert!((read_delay(&tx) - 0.25).abs() < 1e-6);
 
         tx.send(Command::SetAudioDelay(-9999)).unwrap();
-        tx.send(Command::SetVolume(82)).unwrap();
-        worker_thread.unpark();
-        wait_volume(&mut updates, 82);
         let expected_min = f64::from(AUDIO_DELAY_MIN_MS) / 1000.;
-        assert!((mpv_ref.get_property::<f64>("audio-delay").unwrap() - expected_min).abs() < 1e-6);
+        assert!((read_delay(&tx) - expected_min).abs() < 1e-6);
 
         tx.send(Command::SetAudioDelay(0)).unwrap();
-        tx.send(Command::SetVolume(83)).unwrap();
-        worker_thread.unpark();
-        wait_volume(&mut updates, 83);
-        assert!(mpv_ref.get_property::<f64>("audio-delay").unwrap().abs() < 1e-6);
+        assert!(read_delay(&tx).abs() < 1e-6);
 
         drop(updates);
         drop(tx);
@@ -879,9 +908,8 @@ fn audio_delay_applies_at_start_and_updates_in_real_time() {
     });
 
     let mut session = Session::new(&mpv, 0.0).unwrap();
-    let result = session.play(job, |_, _| Ok(NullOutput));
+    let result = session.play(job, |_, _| Ok(DelayProbeOutput(&mpv)));
     driver.join().unwrap();
-    let _ = std::fs::remove_file(&path);
     assert!(result.is_ok(), "unexpected error: {result:?}");
 }
 
@@ -897,8 +925,8 @@ fn non_error_and_early_play_exits_restore_capped_cache_limits() {
         source::{LocalMedia, Media},
     };
 
-    let path =
-        std::env::temp_dir().join(format!("giligili-mpv-cache-restore-{}.wav", std::process::id()));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cache-restore.wav");
     write_test_wav(&path, 6);
     load_test_libmpv();
 
@@ -1032,6 +1060,4 @@ fn non_error_and_early_play_exits_restore_capped_cache_limits() {
         session.play(job, |_, _| Ok(NullOutput)).unwrap();
         assert_eq!(read_cache(), (37.0, 15.0));
     }
-
-    let _ = std::fs::remove_file(&path);
 }

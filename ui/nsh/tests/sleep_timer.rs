@@ -37,7 +37,7 @@ fn pauses(ui: &Headless) -> usize {
 #[test]
 #[ignore = "fetches a real guest playlist"]
 fn alarm_cancellation_pip_and_wait_for_end_before_queue_handoff() -> Result<(), &'static str> {
-    let (_private, mut ui) = guest_with_pip(true)?;
+    let (_private, mut ui) = guest_live_with_pip(true)?;
     expect(&mut ui, "id:card-more-0")?;
     ui.press("id:card-more-0").map_err(|_| "more")?;
     ui.press("text:播放列表").map_err(|_| "playlist")?;
@@ -62,8 +62,16 @@ fn alarm_cancellation_pip_and_wait_for_end_before_queue_handoff() -> Result<(), 
     ui.clear_commands();
     ui.send_host_event("giligili.pipMode", json!(true))
         .map_err(|_| "pip")?;
-    ui.wait(Duration::from_millis(1250))
-        .map_err(|_| "pip wait")?;
+    ui.wait_until("pip timer pause", Duration::from_secs(3), |s| {
+        s.commands()
+            .iter()
+            .filter(
+                |(_, cmd)| matches!(cmd, Command::Native { name, .. } if name.as_ref() == "pause"),
+            )
+            .count()
+            == 1
+    })
+    .map_err(|_| "pip wait")?;
     assert_eq!(pauses(&ui), 1);
     ui.send_host_event("giligili.pipMode", json!(false))
         .map_err(|_| "leave pip")?;

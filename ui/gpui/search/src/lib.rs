@@ -220,13 +220,16 @@ impl Results {
     }
 
     fn reusable(&self, key: &SearchKey) -> bool {
+        self.reusable_at(key, Instant::now())
+    }
+
+    fn reusable_at(&self, key: &SearchKey, now: Instant) -> bool {
         &self.key == key
             && (matches!(self.state, ResultsState::Loading { page: NonZeroU32::MIN, .. })
                 || !matches!(self.state, ResultsState::Failed { .. })
-                    && self
-                        .ready
-                        .fetched
-                        .is_some_and(|time| time.elapsed() < Duration::from_secs(15)))
+                    && self.ready.fetched.is_some_and(|time| {
+                        now.saturating_duration_since(time) < Duration::from_secs(15)
+                    }))
     }
 
     fn fetch(
@@ -1089,14 +1092,14 @@ mod tests {
         let mut results = combined_results();
         let key = results.key.clone();
         results.accept(NonZeroU32::MIN, Ok(SearchPage { items: vec![], has_next: false }));
-        assert!(results.reusable(&key));
+        let fetched = results.ready.fetched.unwrap();
+        assert!(results.reusable_at(&key, fetched));
         let account = SearchAccount::Recommendations(2);
-        assert!(!results.reusable(&SearchKey { account, ..key.clone() }));
-        assert!(!results.reusable(&SearchKey { category: Category::Live, ..key.clone() }));
-        results.ready.fetched = Some(Instant::now() - Duration::from_secs(16));
-        assert!(!results.reusable(&key));
+        assert!(!results.reusable_at(&SearchKey { account, ..key.clone() }, fetched));
+        assert!(!results.reusable_at(&SearchKey { category: Category::Live, ..key.clone() }, fetched));
+        assert!(!results.reusable_at(&key, fetched + Duration::from_secs(16)));
         results.accept(NonZeroU32::MIN, Err(RequestError::Retryable(String::new())));
-        assert!(!results.reusable(&key));
+        assert!(!results.reusable_at(&key, fetched));
     }
 
     #[test]

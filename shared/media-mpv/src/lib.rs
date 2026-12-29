@@ -385,8 +385,7 @@ impl<'a> Session<'a> {
         self.gain = gain;
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_hidden_disable_delay(&mut self, delay: Duration) {
+    pub fn set_hidden_disable_delay(&mut self, delay: Duration) {
         self.hidden_disable_delay = delay;
     }
 
@@ -1701,12 +1700,15 @@ fn set_video_track(
     status: &Status,
     stream: &StreamState,
 ) -> libmpv2::Result<()> {
-    let paused_position =
-        if pause.is_paused() && status.phase == Phase::Paused && !stream.awaiting_seek() {
-            playback_position(mpv)
+    let paused_position = if pause.is_paused() && stream.ready() && !stream.awaiting_seek() {
+        if status.phase == Phase::Paused {
+            playback_position(mpv).or(status.confirmed_position)
         } else {
-            None
-        };
+            status.confirmed_position
+        }
+    } else {
+        None
+    };
     mpv.set_property("vid", if enabled { "auto" } else { "no" })?;
     if let Some(position) = paused_position {
         mpv.command("seek", &[&position.as_secs_f64().to_string(), "absolute+exact"])?;

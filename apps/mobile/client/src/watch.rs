@@ -54,10 +54,21 @@ pub(crate) struct Sync {
 }
 
 impl Sync {
-    pub(crate) fn new(app: &Application, prefs: &Preferences) -> Result<Self, RequestError> {
+    pub(crate) fn new(
+        app: &Application,
+        prefs: &Preferences,
+        #[cfg(any(test, feature = "test-fixtures"))] joiner: &crate::WorkerJoiner,
+    ) -> Result<Self, RequestError> {
         let sync = Self {
             permission: Permission::default(),
-            reports: workers(app, "giligili-watch", 1, 12)?,
+            reports: workers(
+                app,
+                "giligili-watch",
+                1,
+                12,
+                #[cfg(any(test, feature = "test-fixtures"))]
+                joiner,
+            )?,
         };
         sync.configure(prefs);
         Ok(sync)

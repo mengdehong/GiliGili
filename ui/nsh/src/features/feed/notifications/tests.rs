@@ -139,7 +139,7 @@ fn ShareAndContactsHost() -> impl IntoElement {
 
 #[test]
 fn share_modal_and_contacts_sheet_support_uid_selection_and_filters() -> Result<(), String> {
-    let private = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let private = crate::fixture_root();
     let root = windowed_root::<ShareAndContactsHost>()
         .app_id("io.github.giligili.dm_share")
         .capabilities_json(
@@ -151,14 +151,14 @@ fn share_modal_and_contacts_sheet_support_uid_selection_and_filters() -> Result<
         width: px(412.),
         height: px(840.),
     };
-    cfg.support_dir = Some(private.path().join("runtime"));
-    cfg.data_dir = Some(private.path().join("state"));
+    cfg.support_dir = Some(private.runtime());
+    cfg.data_dir = Some(private.state());
     cfg.host
         .send(
             "giligili.environment",
-            serde_json::json!({"tv":false,"smallest_width_dp":412,"secure_storage":false,
-                "files":crate::fixture_storage().join("files"),
-                "cache":crate::fixture_storage().join("cache")}),
+            serde_json::json!({"tv":false,"smallest_width_dp":412,"secure_storage":false,"offline_replay":true,
+                "files":private.files(),
+                "cache":private.cache()}),
         )
         .map_err(|e| e.to_string())?;
     cfg.host.handle("giligili.codecs", |call| {

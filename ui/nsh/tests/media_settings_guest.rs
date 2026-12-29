@@ -9,7 +9,7 @@ use serde_json::json;
 #[test]
 #[ignore = "opens a public guest upload and checks the native playback contract"]
 fn private_metadata_and_media_keys_reach_the_current_player() -> Result<(), String> {
-    let (_root, mut ui) = guest_with_device(false, false, false, true, Some(800))?;
+    let (_root, mut ui) = guest_live_with_device(false, false, false, true, Some(800))?;
     configure(&mut ui)?;
     ui.press("id:settings-interaction")?;
     ui.wait_for("id:interaction-settings")?;

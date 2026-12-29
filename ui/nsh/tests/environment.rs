@@ -15,7 +15,7 @@ use std::{
 
 #[test]
 fn missing_then_invalid_launch_is_visible_and_does_not_open_a_store() -> Result<(), &'static str> {
-    let private = tempfile::tempdir().map_err(|_| "temporary root")?;
+    let private = mobile_client::IsolatedProcessGuard::new().map_err(|_| "temporary root")?;
     let root = windowed_root::<ui_nsh::App>()
         .app_id("io.github.giligili.environment.test")
         .capabilities_json(
@@ -48,7 +48,7 @@ fn missing_then_invalid_launch_is_visible_and_does_not_open_a_store() -> Result<
 
 #[test]
 fn retry_button_pulls_environment_after_timeout() -> Result<(), &'static str> {
-    let private = tempfile::tempdir().map_err(|_| "temporary root")?;
+    let private = mobile_client::IsolatedProcessGuard::new().map_err(|_| "temporary root")?;
     let dir = private.path();
     let root = windowed_root::<ui_nsh::App>()
         .app_id("io.github.giligili.environment.retry.test")
@@ -74,6 +74,7 @@ fn retry_button_pulls_environment_after_timeout() -> Result<(), &'static str> {
                 "device_kind": "android_tv",
                 "smallest_width_dp": 540.0,
                 "secure_storage": false,
+                "offline_replay": true,
                 "files": files,
                 "cache": cache,
             }));

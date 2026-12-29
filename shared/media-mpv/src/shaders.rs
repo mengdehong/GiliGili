@@ -301,36 +301,35 @@ mod tests {
 
     #[test]
     fn preset_staging_writes_expected_glsl_files_and_notices() {
-        let base =
-            std::env::temp_dir().join(format!("giligili-shader-stage-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
 
-        assert!(stage_preset(&base, SuperResolution::Off, false).unwrap().is_empty());
+        assert!(stage_preset(base, SuperResolution::Off, false).unwrap().is_empty());
 
-        let anime_s = stage_preset(&base, SuperResolution::Anime4kS, false).unwrap();
+        let anime_s = stage_preset(base, SuperResolution::Anime4kS, false).unwrap();
         assert_eq!(anime_s.len(), 1);
         assert!(anime_s[0].ends_with("Anime4K_Upscale_CNN_x2_S.glsl"));
         assert!(anime_s[0].is_file());
 
-        let anime_m = stage_preset(&base, SuperResolution::Anime4kM, false).unwrap();
+        let anime_m = stage_preset(base, SuperResolution::Anime4kM, false).unwrap();
         assert_eq!(anime_m.len(), 1);
         assert!(anime_m[0].ends_with("Anime4K_Upscale_CNN_x2_M.glsl"));
         assert!(anime_m[0].is_file());
 
-        let fsrcnnx = stage_preset(&base, SuperResolution::Fsrcnnx, false).unwrap();
+        let fsrcnnx = stage_preset(base, SuperResolution::Fsrcnnx, false).unwrap();
         assert_eq!(fsrcnnx.len(), 1);
         assert!(fsrcnnx[0].ends_with("fsrcnnx/FSRCNNX_x2_8-0-4-1.glsl"));
         assert!(base.join("fsrcnnx/COPYING").is_file());
 
-        let art_frag = stage_preset(&base, SuperResolution::ArtCnnC4F16, false).unwrap();
+        let art_frag = stage_preset(base, SuperResolution::ArtCnnC4F16, false).unwrap();
         assert_eq!(art_frag.len(), 1);
         assert!(art_frag[0].ends_with("ArtCNN_C4F16_Fragment.glsl"));
 
-        let art_compute = stage_preset(&base, SuperResolution::ArtCnnC4F16, true).unwrap();
+        let art_compute = stage_preset(base, SuperResolution::ArtCnnC4F16, true).unwrap();
         assert_eq!(art_compute.len(), 1);
         assert!(art_compute[0].ends_with("ArtCNN_C4F16.glsl"));
 
-        let gles_fsr = stage_pipeline_gles(&base, Pipeline::Preset(SuperResolution::Fsr)).unwrap();
+        let gles_fsr = stage_pipeline_gles(base, Pipeline::Preset(SuperResolution::Fsr)).unwrap();
         assert_eq!(gles_fsr.len(), 2);
         let easu = fs::read_to_string(&gles_fsr[0]).unwrap();
         let rcas = fs::read_to_string(&gles_fsr[1]).unwrap();
@@ -339,28 +338,25 @@ mod tests {
         assert!(rcas.contains("#define HOOKED_texOff(o)"));
 
         let mobile_fsr =
-            stage_pipeline_gles(&base, Pipeline::MobileFsr(EnhancementTier::Quality)).unwrap();
+            stage_pipeline_gles(base, Pipeline::MobileFsr(EnhancementTier::Quality)).unwrap();
         assert_eq!(mobile_fsr.len(), 2);
         assert!(mobile_fsr[1].ends_with("fsr/FSR_RCAS_sharp.glsl"));
         let mobile_rcas = fs::read_to_string(&mobile_fsr[1]).unwrap();
         assert!(mobile_rcas.contains("RCAS_SHARPNESS_STOPS 0.2"));
 
-        let restore_s = stage_pipeline_gles(&base, Pipeline::Anime4kRestoreS { upscale: true }).unwrap();
+        let restore_s = stage_pipeline_gles(base, Pipeline::Anime4kRestoreS { upscale: true }).unwrap();
         assert_eq!(restore_s.len(), 2);
         assert!(restore_s[0].ends_with("Anime4K_Restore_CNN_S.glsl"));
         assert!(restore_s[1].ends_with("Anime4K_Upscale_CNN_x2_S.glsl"));
 
-        let gles_cas = stage_pipeline_gles(&base, Pipeline::Cas).unwrap();
+        let gles_cas = stage_pipeline_gles(base, Pipeline::Cas).unwrap();
         assert_eq!(gles_cas.len(), 1);
         let cas = fs::read_to_string(&gles_cas[0]).unwrap();
         assert!(cas.contains("#define HOOKED_texOff(o)"));
 
-        let gles_anime =
-            stage_pipeline_gles(&base, Pipeline::Preset(SuperResolution::Anime4kS)).unwrap();
+        let gles_anime = stage_pipeline_gles(base, Pipeline::Preset(SuperResolution::Anime4kS)).unwrap();
         let anime = fs::read_to_string(&gles_anime[0]).unwrap();
         assert!(anime.contains("#undef MAIN_tex"));
         assert!(anime.contains("#define MAIN_texOff(o)"));
-
-        let _ = fs::remove_dir_all(&base);
     }
 }

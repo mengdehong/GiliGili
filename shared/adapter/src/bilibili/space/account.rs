@@ -193,7 +193,10 @@ impl OwnSpaceSession for OwnSpace {
 
         let owner = self.0.auth()?.account().mid;
         #[cfg(feature = "memory-soak")]
-        if matches!(self.0.api.transport.replay, Some(crate::bilibili::soak::Replay::Screenshots)) {
+        if matches!(
+            self.0.api.transport.replay,
+            Some(crate::bilibili::soak::Replay::Screenshots | crate::bilibili::soak::Replay::Offline)
+        ) {
             return Ok(ProfileSummary {
                 membership: Membership::Inactive,
                 avatar: None,

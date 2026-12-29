@@ -1862,8 +1862,8 @@ mod tests {
         width: f32,
         height: f32,
         smallest_width: u16,
-    ) -> Result<(tempfile::TempDir, Headless), String> {
-        let private = tempfile::tempdir().unwrap();
+    ) -> Result<(mobile_client::IsolatedProcessGuard, Headless), String> {
+        let private = crate::fixture_root();
         let root = windowed_root::<RelationsPage>()
             .app_id(app_id)
             .capabilities_json(
@@ -1875,14 +1875,14 @@ mod tests {
             width: px(width),
             height: px(height),
         };
-        cfg.support_dir = Some(private.path().join("runtime"));
-        cfg.data_dir = Some(private.path().join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         cfg.host
             .send(
                 "giligili.environment",
-                json!({"tv":false,"smallest_width_dp":smallest_width,"secure_storage":false,
-                    "files":crate::fixture_storage().join("files"),
-                    "cache":crate::fixture_storage().join("cache")}),
+                json!({"tv":false,"smallest_width_dp":smallest_width,"secure_storage":false,"offline_replay":true,
+                    "files":private.files(),
+                    "cache":private.cache()}),
             )
             .unwrap();
         cfg.host
@@ -2013,6 +2013,8 @@ mod tests {
         ui.send_host_event("test.switch_shelf", json!("blacklist"))?;
         ui.press("id:relation-batch-toggle")?;
         ui.wait_for("id:relation-batch-unblock")?;
+        drop(ui);
+        drop(_private);
 
         let (_private_phone, mut phone) =
             start_relations("io.github.giligili.relations.phone", 390., 780., 390)?;

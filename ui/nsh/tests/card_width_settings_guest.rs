@@ -10,7 +10,7 @@ use std::time::Duration;
 #[test]
 #[ignore = "compares guest feed and search result geometry across layout changes"]
 fn tablet_widths_reflow_loaded_cards_and_respect_split_screen() -> Result<(), String> {
-    let (_root, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
+    let (_root, mut ui) = guest_live_with_device(false, false, true, false, Some(800))?;
     let width = |ui: &mut Headless, min: f32, max: f32| {
         ui.wait_until("visible card width", Duration::from_secs(15), |s| {
             s.layout("id:video-card-0")

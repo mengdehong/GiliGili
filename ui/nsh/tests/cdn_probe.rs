@@ -5,7 +5,7 @@ use std::time::Duration;
 #[test]
 #[ignore = "uses a guest playback route and bounded CDN samples"]
 fn cancelled_probe_cannot_replace_the_next_result() -> Result<(), String> {
-    let (_dir, mut ui) = guest_with_device(false, false, false, true, Some(800))?;
+    let (_dir, mut ui) = guest_live_with_device(false, false, false, true, Some(800))?;
     expect(&mut ui, "id:rail-settings")?;
     let id = open_upload(&mut ui, "https://www.bilibili.com/video/BV1vYsL6AEu2")?;
     ui.native_event(

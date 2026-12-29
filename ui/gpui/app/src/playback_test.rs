@@ -772,17 +772,35 @@ async fn check_playlist_fling(
         );
     })?;
     let detail = current(main, cx)?;
-    draw_frame(cx).await?;
-    let scroll = detail.update_in(cx, |view, _, _| view.sampled_episodes())?;
+    let layout_deadline = Instant::now() + Duration::from_secs(1);
+    let scroll = loop {
+        draw_frame(cx).await?;
+        let scroll = detail.update_in(cx, |view, _, _| view.sampled_episodes())?;
+        if (scroll.bounds().size.height > px(0.) && scroll.max_offset().y > px(0.))
+            || Instant::now() >= layout_deadline
+        {
+            break scroll;
+        }
+    };
     let selected = detail.read_with(cx, |view, _| view.sampled_video().cloned())?;
     let center = scroll.bounds().center();
     let send = |phase, dy, cx: &mut AsyncWindowContext| {
         send_touch(20, phase, center + point(px(0.), px(dy)), cx)
     };
     let start = scroll.offset().y;
-    send(Started, 30., cx)?;
-    send(Moved, -30., cx)?;
-    send(Ended, -30., cx)?;
+    cx.update(|window, cx| {
+        for (phase, dy) in [(Started, 30.), (Moved, -30.), (Ended, -30.)] {
+            window.dispatch_event(
+                gpui::PlatformInput::Touch(gpui::TouchEvent {
+                    id: gpui::TouchId(20),
+                    phase,
+                    position: center + point(px(0.), px(dy)),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        }
+    })?;
     let released = scroll.offset().y;
     let deadline = Instant::now() + Duration::from_secs(1);
     while scroll.offset().y == released && Instant::now() < deadline {

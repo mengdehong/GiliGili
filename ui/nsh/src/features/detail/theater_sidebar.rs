@@ -2307,11 +2307,11 @@ mod tests {
     fn start_tablet<C: Component + 'static>(
         w: f32,
         h: f32,
-    ) -> Result<(tempfile::TempDir, Headless), String>
+    ) -> Result<(mobile_client::IsolatedProcessGuard, Headless), String>
     where
         C::Props: Default,
     {
-        let private = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let private = crate::fixture_root();
         let root = windowed_root::<C>()
             .app_id("io.github.giligili.tablet.theater")
             .capabilities_json(
@@ -2323,8 +2323,8 @@ mod tests {
             width: px(w),
             height: px(h),
         };
-        cfg.support_dir = Some(private.path().join("runtime"));
-        cfg.data_dir = Some(private.path().join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         cfg.host
             .send(
                 "giligili.environment",
@@ -2335,8 +2335,9 @@ mod tests {
                     "offline": true,
                     "clipboard": true,
                     "shortcuts": true,
-                    "files": crate::fixture_storage().join("files"),
-                    "cache": crate::fixture_storage().join("cache")
+                    "offline_replay": true,
+                    "files": private.files(),
+                    "cache": private.cache()
                 }),
             )
             .map_err(|e| e.to_string())?;

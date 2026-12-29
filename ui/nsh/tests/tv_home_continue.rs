@@ -72,6 +72,7 @@ fn launch_app(
         "offline": false,
         "incoming": false,
         "clipboard": !tv,
+        "offline_replay": true,
         "files": dir.join("files"),
         "cache": dir.join("cache")
     });
@@ -192,7 +193,7 @@ fn clear_guest_history(dir: &Path) -> Result<(), String> {
 #[test]
 fn tv_home_continue_row_gates_platforms_hides_empty_and_restores_remote_focus() -> Result<(), String>
 {
-    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let dir = mobile_client::IsolatedProcessGuard::new().map_err(|e| e.to_string())?;
     let root = dir.path();
 
     {

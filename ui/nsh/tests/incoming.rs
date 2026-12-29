@@ -53,7 +53,7 @@ fn media_state(ui: &Headless) -> Option<(u64, bool)> {
 #[test]
 #[ignore = "requires a public video and guest catalog"]
 fn newer_offer_supersedes_old_and_return_restores_paused_parent() -> Result<(), &'static str> {
-    let (_private, mut ui) = guest()?;
+    let (_private, mut ui) = guest_live()?;
     ui.answer_dialogs_myself();
     receive(&mut ui, "https://b23.tv/abc?tracking=discard")?;
     let old = ui.pending_dialog().ok_or("preview")?.id;

@@ -1,11 +1,12 @@
 mod disk;
 
+#[cfg(any(not(feature = "test-roots"), test))]
+use std::thread;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
-    thread,
     time::SystemTime,
 };
 
@@ -504,16 +505,29 @@ impl Cache {
 
     pub fn open_or_memory(max_bytes: u64) -> Arc<dyn ResponseCache> {
         let cache = Arc::new(Self::new(max_bytes));
-        let pending = cache.clone();
-        if let Err(error) = thread::Builder::new().name("http-cache-open".into()).spawn(move || {
-            let result = crate::paths::http_cache_dir()
-                .map_err(io::Error::other)
-                .and_then(|path| pending.attach_disk(&path, max_bytes));
-            if let Err(error) = result {
+        let path = match crate::paths::http_cache_dir() {
+            Ok(path) => path,
+            Err(error) => {
+                report("初始化", &io::Error::other(error));
+                return cache;
+            }
+        };
+        #[cfg(feature = "test-roots")]
+        {
+            if let Err(error) = cache.attach_disk(&path, max_bytes) {
                 report("初始化", &error);
             }
-        }) {
-            report("初始化", &error);
+        }
+        #[cfg(not(feature = "test-roots"))]
+        {
+            let pending = cache.clone();
+            if let Err(error) = thread::Builder::new().name("http-cache-open".into()).spawn(move || {
+                if let Err(error) = pending.attach_disk(&path, max_bytes) {
+                    report("初始化", &error);
+                }
+            }) {
+                report("初始化", &error);
+            }
         }
         cache
     }

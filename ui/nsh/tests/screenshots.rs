@@ -9,7 +9,7 @@ use serde_json::json;
 
 #[test]
 fn screenshot_launch_opens_requested_settings_surface() -> Result<(), &'static str> {
-    let private = tempfile::tempdir().map_err(|_| "private storage")?;
+    let private = mobile_client::IsolatedProcessGuard::new().map_err(|_| "private storage")?;
     let dir = private.path();
     let registry: serde_json::Value =
         serde_json::from_str(include_str!("../../../scripts/mobile/screenshot-ids.json"))

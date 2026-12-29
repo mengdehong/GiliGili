@@ -6,7 +6,7 @@ use std::time::Duration;
 
 #[test]
 fn about_and_updates_section_persists_channel_auto_check_and_adapts_for_tv() -> Result<(), String> {
-    let root = tempfile::tempdir().map_err(|_| "temporary root")?;
+    let root = mobile_client::IsolatedProcessGuard::new().map_err(|_| "temporary root")?;
     let mut ui = guest_in(root.path(), false, false, false, true, Some(800))?;
     ui.wait_for("id:rail-settings")?;
     ui.press("id:rail-settings")?;

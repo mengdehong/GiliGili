@@ -330,7 +330,8 @@ mod tests {
 
     #[test]
     fn explicit_file_takes_precedence_over_the_last_page() {
-        let file = std::env::temp_dir().join("clip.mp4");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("clip.mp4");
         let activation = Activation::try_from(Handoff {
             target: HandoffTarget::LocalVideo(file.clone()),
             #[cfg(target_os = "linux")]

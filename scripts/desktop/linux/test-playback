@@ -3,18 +3,41 @@ set -euo pipefail
 export LIBGL_ALWAYS_SOFTWARE=1
 export PIPEWIRE_REMOTE=giligili-no-pipewire
 export PULSE_SINK=giligili_ci
+host_xdg_runtime_dir=${XDG_RUNTIME_DIR:-}
 XDG_RUNTIME_DIR=$(mktemp -d)
 export XDG_RUNTIME_DIR
-pulseaudio --start --exit-idle-time=-1
-pactl load-module module-null-sink sink_name="$PULSE_SINK" rate=48000
-pactl set-default-sink "$PULSE_SINK"
+started_pulseaudio=0
+null_sink_module=
 cleanup() {
     if [[ -n ${weston_pid:-} ]]; then
         kill "$weston_pid" 2>/dev/null || true
     fi
-    pulseaudio --kill || true
+    if [[ -n $null_sink_module ]]; then
+        pactl unload-module "$null_sink_module" 2>/dev/null || true
+    fi
+    if (( started_pulseaudio )); then
+        pulseaudio --kill || true
+    fi
+    rm -rf "$XDG_RUNTIME_DIR"
 }
 trap cleanup EXIT
+
+if [[ -z ${PULSE_SERVER:-} && -n $host_xdg_runtime_dir && -S $host_xdg_runtime_dir/pulse/native ]]; then
+    export PULSE_SERVER="unix:$host_xdg_runtime_dir/pulse/native"
+fi
+if pactl info >/dev/null 2>&1; then
+    export PULSE_SINK="giligili_ci_$$"
+    null_sink_module=$(pactl load-module module-null-sink sink_name="$PULSE_SINK" rate=48000)
+elif command -v pulseaudio >/dev/null 2>&1; then
+    unset PULSE_SERVER
+    pulseaudio --start --exit-idle-time=-1
+    started_pulseaudio=1
+    pactl load-module module-null-sink sink_name="$PULSE_SINK" rate=48000 >/dev/null
+    pactl set-default-sink "$PULSE_SINK"
+elif [[ ${1:-} != check ]]; then
+    echo "PulseAudio or PipeWire Pulse server is required" >&2
+    exit 1
+fi
 
 unset WAYLAND_DISPLAY
 if [[ ${1:-} == check ]]; then

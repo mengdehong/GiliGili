@@ -1636,7 +1636,7 @@ mod tests {
 
     #[test]
     fn tablet_directory_reflows_and_keeps_selection_and_content() -> Result<(), String> {
-        let private = tempfile::tempdir().unwrap();
+        let private = crate::fixture_root();
         let root = windowed_root::<FavoritesPage>()
             .app_id("io.github.giligili.favorites")
             .capabilities_json(
@@ -1648,10 +1648,10 @@ mod tests {
             width: px(1280.),
             height: px(800.),
         };
-        cfg.support_dir = Some(private.path().join("runtime"));
-        cfg.data_dir = Some(private.path().join("state"));
-        cfg.host.send("giligili.environment",json!({"tv":false,"smallest_width_dp":800,"secure_storage":false,
-            "files":crate::fixture_storage().join("files"), "cache":crate::fixture_storage().join("cache")
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
+        cfg.host.send("giligili.environment",json!({"tv":false,"smallest_width_dp":800,"secure_storage":false,"offline_replay":true,
+            "files":private.files(), "cache":private.cache()
         })).unwrap();
         cfg.host
             .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
@@ -1930,7 +1930,7 @@ mod tests {
     #[test]
     fn phone_favorites_supports_directory_search_categories_editor_ime_and_rotation()
     -> Result<(), String> {
-        let private = tempfile::tempdir().unwrap();
+        let private = crate::fixture_root();
         let root = windowed_root::<PhoneFavoritesPage>()
             .app_id("io.github.giligili.phone.favorites")
             .capabilities_json(
@@ -1948,8 +1948,8 @@ mod tests {
             bottom: px(16.),
             left: px(0.),
         };
-        cfg.support_dir = Some(private.path().join("runtime"));
-        cfg.data_dir = Some(private.path().join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         cfg.host
             .send(
                 "giligili.environment",
@@ -1957,8 +1957,9 @@ mod tests {
                     "tv": false,
                     "smallest_width_dp": 390,
                     "secure_storage": true,
-                    "files": crate::fixture_storage().join("files"),
-                    "cache": crate::fixture_storage().join("cache")
+                    "offline_replay": true,
+                    "files": private.files(),
+                    "cache": private.cache()
                 }),
             )
             .unwrap();
@@ -2287,7 +2288,7 @@ mod tests {
     #[test]
     fn tv_library_exposes_folders_subscriptions_collection_sort_and_back_focus()
     -> Result<(), String> {
-        let private = tempfile::tempdir().unwrap();
+        let private = crate::fixture_root();
         let root = windowed_root::<TvSubscriptionsPage>()
             .app_id("io.github.giligili.tv.subscriptions")
             .capabilities_json(
@@ -2299,8 +2300,8 @@ mod tests {
             width: px(960.),
             height: px(540.),
         };
-        cfg.support_dir = Some(private.path().join("runtime"));
-        cfg.data_dir = Some(private.path().join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         cfg.host
             .send(
                 "giligili.environment",
@@ -2308,8 +2309,9 @@ mod tests {
                     "tv": true,
                     "smallest_width_dp": 540,
                     "secure_storage": true,
-                    "files": crate::fixture_storage().join("files"),
-                    "cache": crate::fixture_storage().join("cache")
+                    "offline_replay": true,
+                    "files": private.files(),
+                    "cache": private.cache()
                 }),
             )
             .unwrap();
@@ -2392,8 +2394,8 @@ mod tests {
         width: f32,
         height: f32,
         smallest_width: u16,
-    ) -> Result<(tempfile::TempDir, Headless), String> {
-        let private = tempfile::tempdir().unwrap();
+    ) -> Result<(mobile_client::IsolatedProcessGuard, Headless), String> {
+        let private = crate::fixture_root();
         let root = windowed_root::<FavoritesPage>()
             .app_id(app_id)
             .capabilities_json(
@@ -2405,14 +2407,14 @@ mod tests {
             width: px(width),
             height: px(height),
         };
-        cfg.support_dir = Some(private.path().join("runtime"));
-        cfg.data_dir = Some(private.path().join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         cfg.host
             .send(
                 "giligili.environment",
-                json!({"tv":false,"smallest_width_dp":smallest_width,"secure_storage":false,
-                    "files":crate::fixture_storage().join("files"),
-                    "cache":crate::fixture_storage().join("cache")}),
+                json!({"tv":false,"smallest_width_dp":smallest_width,"secure_storage":false,"offline_replay":true,
+                    "files":private.files(),
+                    "cache":private.cache()}),
             )
             .unwrap();
         cfg.host
@@ -2482,6 +2484,8 @@ mod tests {
         assert!(ui.screen().id("id:favorite-resource-order").is_ok());
         ui.press("id:favorite-reorder-cancel")?;
         assert!(ui.screen().id("id:favorite-resource-order").is_err());
+        drop(ui);
+        drop(_private);
 
         let (_private_phone, mut phone) = start_favorites_reorder(
             "io.github.giligili.favorites.phone.reorder",
@@ -2553,7 +2557,7 @@ mod tests {
 
     #[test]
     fn favorite_folder_actions_cover_clean_share_delete_and_subscriptions() -> Result<(), String> {
-        let private = tempfile::tempdir().unwrap();
+        let private = crate::fixture_root();
         let root = windowed_root::<FavoritesPage>()
             .app_id("io.github.giligili.favorites.manage")
             .capabilities_json(
@@ -2565,14 +2569,14 @@ mod tests {
             width: px(1280.),
             height: px(800.),
         };
-        cfg.support_dir = Some(private.path().join("runtime"));
-        cfg.data_dir = Some(private.path().join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         cfg.host
             .send(
                 "giligili.environment",
-                json!({"tv":false,"smallest_width_dp":800,"clipboard":true,"secure_storage":false,
-                    "files":crate::fixture_storage().join("files"),
-                    "cache":crate::fixture_storage().join("cache")}),
+                json!({"tv":false,"smallest_width_dp":800,"clipboard":true,"secure_storage":false,"offline_replay":true,
+                    "files":private.files(),
+                    "cache":private.cache()}),
             )
             .unwrap();
         cfg.host

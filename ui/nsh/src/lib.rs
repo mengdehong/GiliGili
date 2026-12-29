@@ -99,6 +99,8 @@ struct Platform {
     auto_update_check: bool,
     #[serde(default)]
     fullscreen_input: bool,
+    #[serde(default)]
+    offline_replay: bool,
 }
 
 impl Platform {
@@ -647,9 +649,14 @@ impl Drop for VisibleClient {
 async fn bootstrap(params: Value) -> Result<(Client, Platform), String> {
     let launch: Launch = serde_json::from_value(params).map_err(|_| "无法获取应用目录")?;
     let offline = launch.platform.offline && !launch.platform.device().is_tv();
-    let client = Client::open(launch.files, launch.cache, offline)
-        .await
-        .map_err(|e| describe(&e))?;
+    let client = Client::open_with_replay(
+        launch.files,
+        launch.cache,
+        offline,
+        launch.platform.offline_replay,
+    )
+    .await
+    .map_err(|e| describe(&e))?;
     let platform = launch.platform;
     #[cfg(feature = "screenshots")]
     let platform = {
@@ -823,6 +830,7 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                     app_update,
                     auto_update_check,
                     fullscreen_input,
+                    offline_replay: _,
                 } = platform;
                 let tv = device_kind.is_tv();
                 let keys = signal(tv);
@@ -997,10 +1005,8 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
 }
 
 #[cfg(test)]
-fn fixture_storage() -> &'static std::path::Path {
-    static ROOT: std::sync::LazyLock<tempfile::TempDir> =
-        std::sync::LazyLock::new(|| tempfile::tempdir().unwrap());
-    ROOT.path()
+pub(crate) fn fixture_root() -> mobile_client::IsolatedProcessGuard {
+    mobile_client::IsolatedProcessGuard::new().unwrap()
 }
 
 #[cfg(test)]
@@ -1116,7 +1122,7 @@ mod tests {
             })
         }
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fixture_root();
         let root = nsh_testing::windowed_root::<OrientationHarness>()
             .app_id("io.github.giligili.orientation.test")
             .capabilities_json(r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.codecs","giligili.rotate","giligili.canRotate","giligili.pipMode","giligili.multiWindow"]}"#);
@@ -1126,8 +1132,8 @@ mod tests {
             width: px(800.),
             height: px(1280.),
         };
-        cfg.support_dir = Some(dir.path().join("runtime"));
-        cfg.data_dir = Some(dir.path().join("state"));
+        cfg.support_dir = Some(dir.runtime());
+        cfg.data_dir = Some(dir.state());
         cfg.host
             .send(
                 "giligili.environment",
@@ -1137,8 +1143,9 @@ mod tests {
                     "can_rotate": true,
                     "pip": true,
                     "secure_storage": false,
-                    "files": fixture_storage().join("files"),
-                    "cache": fixture_storage().join("cache")
+                    "offline_replay": true,
+                    "files": dir.files(),
+                    "cache": dir.cache()
                 }),
             )
             .unwrap();

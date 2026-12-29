@@ -1188,8 +1188,8 @@ mod tests {
         width: f32,
         height: f32,
         session_calls: Arc<Mutex<Vec<String>>>,
-    ) -> (Headless, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
+    ) -> (mobile_client::IsolatedProcessGuard, Headless) {
+        let dir = crate::fixture_root();
         let caps = json!({
             "host": [
                 "giligili.environment",
@@ -1212,8 +1212,8 @@ mod tests {
             width: px(width),
             height: px(height),
         };
-        cfg.support_dir = Some(dir.path().join("runtime"));
-        cfg.data_dir = Some(dir.path().join("state"));
+        cfg.support_dir = Some(dir.runtime());
+        cfg.data_dir = Some(dir.state());
         cfg.host
             .send(
                 "giligili.environment",
@@ -1221,8 +1221,9 @@ mod tests {
                     "tv": tv,
                     "smallest_width_dp": width.min(height) as u32,
                     "secure_storage": false,
-                    "files": crate::fixture_storage().join("files"),
-                    "cache": crate::fixture_storage().join("cache")
+                    "offline_replay": true,
+                    "files": dir.files(),
+                    "cache": dir.cache()
                 }),
             )
             .unwrap();
@@ -1242,14 +1243,14 @@ mod tests {
         ui.first_render().unwrap();
         ui.wait_for_within("id:open-note", Duration::from_secs(5))
             .unwrap();
-        (ui, dir)
+        (dir, ui)
     }
 
     #[test]
     fn web_overlay_opens_handles_navigation_prompts_closes_and_clears_on_account_switch()
     -> Result<(), String> {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let (mut ui, _dir) = start_harness(false, true, 390., 780., calls.clone());
+        let (_dir, mut ui) = start_harness(false, true, 390., 780., calls.clone());
 
         ui.press("id:open-native-link")?;
         ui.wait_for_within("text:closed=0 native=1 notice=", Duration::from_secs(2))?;
@@ -1296,13 +1297,15 @@ mod tests {
 
     #[test]
     fn web_overlay_stays_disabled_on_tv_and_falls_back_when_unavailable() -> Result<(), String> {
-        let tv_calls = Arc::new(Mutex::new(Vec::new()));
-        let (mut tv_ui, _tv_dir) = start_harness(true, false, 960., 540., tv_calls);
-        tv_ui.press("id:open-note")?;
-        assert!(!tv_ui.shows("新建/编辑笔记"));
+        {
+            let tv_calls = Arc::new(Mutex::new(Vec::new()));
+            let (_tv_dir, mut tv_ui) = start_harness(true, false, 960., 540., tv_calls);
+            tv_ui.press("id:open-note")?;
+            assert!(!tv_ui.shows("新建/编辑笔记"));
+        }
 
         let fallback_calls = Arc::new(Mutex::new(Vec::new()));
-        let (mut phone_ui, _phone_dir) = start_harness(false, false, 390., 780., fallback_calls);
+        let (_phone_dir, mut phone_ui) = start_harness(false, false, 390., 780., fallback_calls);
         phone_ui.press("id:open-note")?;
         phone_ui.wait_for_gone("id:web-overlay", Duration::from_secs(2))?;
         phone_ui.wait_until(

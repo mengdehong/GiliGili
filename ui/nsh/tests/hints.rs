@@ -17,7 +17,7 @@ fn selected(ui: &Headless, id: &str) -> bool {
 
 #[test]
 fn apple_tv_home_chrome_and_immediate_search_tab_switching() -> Result<(), String> {
-    let private = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let private = mobile_client::IsolatedProcessGuard::new().map_err(|e| e.to_string())?;
     let dir = private.path();
     let root = windowed_root::<ui_nsh::App>()
         .app_id("io.github.giligili.test")
@@ -45,6 +45,7 @@ fn apple_tv_home_chrome_and_immediate_search_tab_switching() -> Result<(), Strin
         "offline": false,
         "incoming": false,
         "clipboard": false,
+        "offline_replay": true,
         "files": dir.join("files"),
         "cache": dir.join("cache")
     });
@@ -118,7 +119,7 @@ fn apple_tv_home_chrome_and_immediate_search_tab_switching() -> Result<(), Strin
 #[test]
 #[ignore = "requires public catalog and suggestion endpoints"]
 fn choose_suggested_query_and_reopen_recent_history() -> Result<(), &'static str> {
-    let (_private, mut ui) = guest()?;
+    let (_private, mut ui) = guest_live()?;
     expect(&mut ui, "id:video-card-0")?;
     key(&mut ui, "search")?;
     expect(&mut ui, "id:search-input")?;

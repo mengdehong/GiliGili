@@ -253,6 +253,20 @@ fn start_fixture<F: Component + 'static>(
     width: f32,
     height: f32,
     smallest_width_dp: u16,
+) -> Result<(mobile_client::IsolatedProcessGuard, Headless), String>
+where
+    F::Props: Default,
+{
+    let storage = crate::fixture_root();
+    let (_private, ui) = start_fixture_in::<F>(&storage, width, height, smallest_width_dp)?;
+    Ok((storage, ui))
+}
+
+fn start_fixture_in<F: Component + 'static>(
+    storage: &mobile_client::IsolatedProcessGuard,
+    width: f32,
+    height: f32,
+    smallest_width_dp: u16,
 ) -> Result<(tempfile::TempDir, Headless), String>
 where
     F::Props: Default,
@@ -283,8 +297,9 @@ where
                 "pip": false,
                 "secure_storage": true,
                 "clipboard": true,
-                "files": crate::fixture_storage().join("files"),
-                "cache": crate::fixture_storage().join("cache")
+                "offline_replay": true,
+                "files": storage.files(),
+                "cache": storage.cache()
             }),
         )
         .map_err(|e| e.to_string())?;
@@ -2153,22 +2168,24 @@ fn android_floating_window_adapts_between_player_only_and_detail_layout() -> Res
 #[test]
 fn floating_player_only_back_exits_detail_from_inline_subtab_and_fullscreen() -> Result<(), String>
 {
-    let (_dir, mut ui) = start_fixture::<FloatingDetailHost>(390., 844., 390)?;
-    ui.wait_for("id:detail-more")?;
-    ui.press("id:detail-more")?;
-    ui.wait_for("text:弹幕列表")?;
-    ui.press("text:弹幕列表")?;
-    ui.wait_for("id:detail-timeline")?;
+    {
+        let (_dir, mut ui) = start_fixture::<FloatingDetailHost>(390., 844., 390)?;
+        ui.wait_for("id:detail-more")?;
+        ui.press("id:detail-more")?;
+        ui.wait_for("text:弹幕列表")?;
+        ui.press("text:弹幕列表")?;
+        ui.wait_for("id:detail-timeline")?;
 
-    ui.send_host_event("giligili.multiWindow", json!(true))?;
-    ui.set_viewport(Size::new(px(360.), px(203.)))?;
-    assert!(
-        ui.screen()
-            .layout("id:phone-detail")?
-            .is_none_or(|detail| detail.hidden)
-    );
-    send_key(&mut ui, "back")?;
-    ui.wait_for("id:detail-closed")?;
+        ui.send_host_event("giligili.multiWindow", json!(true))?;
+        ui.set_viewport(Size::new(px(360.), px(203.)))?;
+        assert!(
+            ui.screen()
+                .layout("id:phone-detail")?
+                .is_none_or(|detail| detail.hidden)
+        );
+        send_key(&mut ui, "back")?;
+        ui.wait_for("id:detail-closed")?;
+    }
 
     let (_dir2, mut ui_full) = start_fixture::<FloatingDetailHost>(390., 844., 390)?;
     ui_full.wait_for("id:detail-more")?;
@@ -2280,8 +2297,9 @@ fn player_remembers_volume_across_reopen_and_unmutes_from_zero() -> Result<(), S
         )])
     };
 
+    let storage = crate::fixture_root();
     let remembered = {
-        let (_dir, mut ui) = start_fixture::<PhoneWithOwner>(1280., 800., 800)?;
+        let (_dir, mut ui) = start_fixture_in::<PhoneWithOwner>(&storage, 1280., 800., 800)?;
         ui.wait_for("id:player-more")?;
         ui.send_host_event("test.active", json!(true))?;
         assert_eq!(read_volume(&ui)?, 1.);
@@ -2303,7 +2321,7 @@ fn player_remembers_volume_across_reopen_and_unmutes_from_zero() -> Result<(), S
     };
 
     {
-        let (_dir, mut ui) = start_fixture::<PhoneWithOwner>(390., 844., 390)?;
+        let (_dir, mut ui) = start_fixture_in::<PhoneWithOwner>(&storage, 390., 844., 390)?;
         ui.wait_for("id:player-more")?;
         ui.send_host_event("test.active", json!(true))?;
         assert_eq!(read_volume(&ui)?, remembered);
@@ -2322,7 +2340,7 @@ fn player_remembers_volume_across_reopen_and_unmutes_from_zero() -> Result<(), S
     }
 
     {
-        let (_dir, mut ui) = start_fixture::<PhoneWithOwner>(390., 844., 390)?;
+        let (_dir, mut ui) = start_fixture_in::<PhoneWithOwner>(&storage, 390., 844., 390)?;
         ui.wait_for("id:player-unmute")?;
         ui.send_host_event("test.active", json!(true))?;
         assert_eq!(read_volume(&ui)?, 0.);
@@ -2446,12 +2464,11 @@ fn start_rotatable_fixture<F: Component + 'static>(
     width: f32,
     height: f32,
     smallest_width_dp: u16,
-) -> Result<(tempfile::TempDir, Headless, HostLog), String>
+) -> Result<(mobile_client::IsolatedProcessGuard, Headless, HostLog), String>
 where
     F::Props: Default,
 {
-    let private = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let dir = private.path();
+    let private = crate::fixture_root();
     let root = windowed_root::<F>().capabilities_json(
         r#"{"clipboard":true,"picker":true,"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.keyUp","giligili.shortcut","giligili.codecs","giligili.fullscreen","giligili.rotate","giligili.canRotate","giligili.pipMode","giligili.multiWindow","giligili.secure","test.status","test.danmaku","test.danmaku_liked","test.notes","test.full","test.active"]}"#,
     );
@@ -2462,8 +2479,8 @@ where
         width: px(width),
         height: px(height),
     };
-    cfg.support_dir = Some(dir.join("runtime"));
-    cfg.data_dir = Some(dir.join("state"));
+    cfg.support_dir = Some(private.runtime());
+    cfg.data_dir = Some(private.state());
     cfg.host
         .send(
             "giligili.environment",
@@ -2476,8 +2493,9 @@ where
                 "pip": false,
                 "secure_storage": true,
                 "clipboard": true,
-                "files": crate::fixture_storage().join("files"),
-                "cache": crate::fixture_storage().join("cache")
+                "offline_replay": true,
+                "files": private.files(),
+                "cache": private.cache()
             }),
         )
         .map_err(|e| e.to_string())?;
@@ -2658,12 +2676,14 @@ fn phone_landscape_auto_fullscreen_respects_modals_locks_manual_rotate_and_aspec
 
 #[test]
 fn phone_multi_window_and_tablet_never_auto_fullscreen_on_landscape() -> Result<(), String> {
-    let (_dir, mut phone, _log) = start_rotatable_fixture::<PhoneWithOwner>(390., 844., 390)?;
-    phone.wait_for("id:player-fullscreen")?;
-    phone.send_host_event("test.active", json!(true))?;
-    phone.send_host_event("giligili.multiWindow", json!(true))?;
-    phone.set_viewport(Size::new(px(844.), px(390.)))?;
-    assert!(phone.screen().id("id:player-exit-fullscreen").is_err());
+    {
+        let (_dir, mut phone, _log) = start_rotatable_fixture::<PhoneWithOwner>(390., 844., 390)?;
+        phone.wait_for("id:player-fullscreen")?;
+        phone.send_host_event("test.active", json!(true))?;
+        phone.send_host_event("giligili.multiWindow", json!(true))?;
+        phone.set_viewport(Size::new(px(844.), px(390.)))?;
+        assert!(phone.screen().id("id:player-exit-fullscreen").is_err());
+    }
 
     let (_dir2, mut tablet, _log2) = start_rotatable_fixture::<PhoneWithOwner>(800., 1280., 800)?;
     tablet.wait_for("id:player-fullscreen")?;

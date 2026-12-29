@@ -28,7 +28,12 @@ fn check_statistics(ui: &mut Headless, id: i64) -> Result<(), &'static str> {
     ui.clear_commands();
     chord(ui, "shift-i")?;
     expect(ui, "id:media-statistics")?;
-    ui.wait(Duration::from_millis(40)).map_err(|_| "start")?;
+    ui.wait_until("statistics request", Duration::from_secs(2), |s| {
+        s.commands().iter().any(
+            |(_, cmd)| matches!(cmd, Command::Native { name, .. } if name.as_ref() == "statistics"),
+        )
+    })
+    .map_err(|_| "start")?;
     let token = commands(ui, "statistics")
         .first()
         .and_then(Value::as_u64)
@@ -75,7 +80,7 @@ fn check_statistics(ui: &mut Headless, id: i64) -> Result<(), &'static str> {
 #[test]
 #[ignore = "uses a guest video and checks NSH shortcut dispatch"]
 fn browser_player_and_modal_focus_use_shared_shortcuts() -> Result<(), &'static str> {
-    let (_private, mut ui) = guest_platform(false, true, true)?;
+    let (_private, mut ui) = guest_live_platform(false, true, true)?;
     expect(&mut ui, "id:video-card-0")?;
     chord(&mut ui, "shift-/")?;
     expect(&mut ui, "id:keys-help")?;

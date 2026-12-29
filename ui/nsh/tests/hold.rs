@@ -37,7 +37,7 @@ fn release(ui: &mut Headless, cancelled: bool) -> Result<(), &'static str> {
 #[test]
 #[ignore = "resolves a public guest video"]
 fn remote_right_tap_hold_repeat_and_cancel_in_fullscreen() -> Result<(), &'static str> {
-    let (_private, mut ui) = guest()?;
+    let (_private, mut ui) = guest_live()?;
     ui.answer_dialogs_myself();
     ui.send_url_scheme("https://www.bilibili.com/video/BV1B7411m7LV?t=12");
     ui.wait_until("preview", Duration::from_secs(5), |s| {

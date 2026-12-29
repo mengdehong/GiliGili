@@ -31,7 +31,7 @@ fn release(ui: &mut Headless, cancel: bool) -> Result<(), &'static str> {
 #[test]
 #[ignore = "loads guest recommendations and uses a private block list"]
 fn remote_and_touch_card_menu_without_playback() -> Result<(), &'static str> {
-    let (_dir, mut ui) = guest()?;
+    let (_dir, mut ui) = guest_live()?;
     expect(&mut ui, "id:video-card-0")?;
     assert!(ui.screen().id("id:card-more-0").is_ok());
     assert!(ui.screen().id("id:card-more-1").is_err());

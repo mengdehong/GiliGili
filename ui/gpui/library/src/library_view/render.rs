@@ -55,12 +55,21 @@ fn entry_title(item: &ListItem) -> std::borrow::Cow<'_, str> {
 
 impl HistoryGroups {
     fn update(&mut self, items: &[ListItem], today: chrono::NaiveDate) {
+        self.update_in(items, today, &Local);
+    }
+
+    fn update_in<Tz: chrono::TimeZone>(
+        &mut self,
+        items: &[ListItem],
+        today: chrono::NaiveDate,
+        tz: &Tz,
+    ) {
         if self.day != Some(today) {
             *self = Self { day: Some(today), ..Default::default() };
         }
         let yesterday = today.pred_opt();
         for (index, item) in items.iter().enumerate().skip(self.indexed) {
-            let group = match item.viewed_at.map(|date| date.with_timezone(&Local).date_naive()) {
+            let group = match item.viewed_at.map(|date| date.with_timezone(tz).date_naive()) {
                 Some(date) if date == today => 0,
                 Some(date) if Some(date) == yesterday => 1,
                 Some(date) if date < today => 2,
@@ -1045,6 +1054,7 @@ mod tests {
 
     #[test]
     fn history_groups_append_once_and_update_at_midnight() -> Result<(), &'static str> {
+        let tz = chrono::FixedOffset::east_opt(8 * 3600).ok_or("invalid offset")?;
         let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 13).ok_or("invalid date")?;
         let item = |day: Option<chrono::NaiveDate>| ListItem {
             title: String::new(),
@@ -1056,17 +1066,17 @@ mod tests {
             progress: None,
             duration: None,
             viewed_at: day
-                .and_then(|date| date.and_hms_opt(12, 0, 0)?.and_local_timezone(Local).single())
+                .and_then(|date| date.and_hms_opt(12, 0, 0)?.and_local_timezone(tz).single())
                 .map(|date| date.with_timezone(&Utc)),
             queueable: false,
         };
         let items = [item(Some(today)), item(None), item(today.pred_opt()), item(Some(today))];
         let mut history = HistoryGroups::default();
-        history.update(&items[..2], today);
-        history.update(&items, today);
-        history.update(&items, today);
+        history.update_in(&items[..2], today, &tz);
+        history.update_in(&items, today, &tz);
+        history.update_in(&items, today, &tz);
         assert_eq!(history.groups, [vec![0, 3], vec![2], vec![], vec![1]]);
-        history.update(&items, today.succ_opt().ok_or("missing next day")?);
+        history.update_in(&items, today.succ_opt().ok_or("missing next day")?, &tz);
         assert_eq!(history.groups, [vec![], vec![0, 3], vec![2], vec![1]]);
         Ok(())
     }

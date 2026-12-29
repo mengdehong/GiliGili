@@ -770,15 +770,12 @@ pub fn sort_folder_resources(
 }
 
 #[cfg(test)]
-pub(crate) fn test_client() -> crate::Client {
-    static ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    let root = ROOT.get_or_init(|| tempfile::tempdir().unwrap());
-    futures_executor::block_on(crate::Client::open(
-        root.path().join("files"),
-        root.path().join("cache"),
-        false,
-    ))
-    .unwrap()
+pub(crate) fn test_client() -> (crate::IsolatedProcessGuard, crate::Client) {
+    let guard = crate::IsolatedProcessGuard::new().unwrap();
+    let client =
+        futures_executor::block_on(crate::Client::open(guard.files(), guard.cache(), false))
+            .unwrap();
+    (guard, client)
 }
 
 #[cfg(test)]
@@ -789,7 +786,7 @@ mod tests {
 
     #[test]
     fn favorite_management_and_watch_later_batch_validate_inputs_and_auth() {
-        let client = test_client();
+        let (_guard, client) = test_client();
         let id = VideoId::Av(NonZeroU64::MIN);
         let target = VideoTarget {
             bvid: Bvid::parse("BV17x411w7KC").unwrap(),

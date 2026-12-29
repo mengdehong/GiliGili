@@ -9,7 +9,7 @@ use std::time::Duration;
 #[test]
 #[ignore = "guest upload, public notes, second page and article"]
 fn second_page_returns_to_the_note_and_a_paused_player() -> Result<(), &'static str> {
-    let (_private, mut ui) = guest_platform(false, false, false)?;
+    let (_private, mut ui) = guest_live_platform(false, false, false)?;
     expect(&mut ui, "id:video-card-0")?;
     ui.answer_dialogs_myself();
     ui.send_url_scheme("https://www.bilibili.com/video/BV1et411b73Z?p=2&t=46");

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 #[test]
 fn watch_later_auto_remove_settings_require_tv_and_secure_storage() -> Result<(), String> {
-    let private = tempfile::tempdir().map_err(|_| "tempdir")?;
+    let private = mobile_client::IsolatedProcessGuard::new().map_err(|_| "tempdir")?;
     let root = private.path();
 
     {

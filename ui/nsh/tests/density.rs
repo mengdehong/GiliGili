@@ -39,7 +39,7 @@ fn adjust(ui: &mut Headless, keys: &[&'static str]) -> Result<(), &'static str> 
 #[test]
 #[ignore = "uses the public guest catalog"]
 fn selected_card_stays_in_view_when_columns_change() -> Result<(), &'static str> {
-    let (_private, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
+    let (_private, mut ui) = guest_live_with_device(false, false, true, false, Some(800))?;
     expect(&mut ui, "id:video-card-0")?;
     for direction in ["right", "right", "down", "down"] {
         key(&mut ui, direction)?;

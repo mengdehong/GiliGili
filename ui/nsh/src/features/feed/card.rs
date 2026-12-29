@@ -517,13 +517,16 @@ mod tests {
             width: px(390.),
             height: px(844.),
         };
-        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-        cfg.support_dir = Some(dir.path().join("runtime"));
-        cfg.data_dir = Some(dir.path().join("state"));
-        cfg.host.send("giligili.environment", json!({
-            "tv":false, "smallest_width_dp":390, "secure_storage":false,
-            "files":crate::fixture_storage().join("files"),"cache":crate::fixture_storage().join("cache")
-        }))?;
+        let dir = crate::fixture_root();
+        cfg.support_dir = Some(dir.runtime());
+        cfg.data_dir = Some(dir.state());
+        cfg.host.send(
+            "giligili.environment",
+            json!({
+                "tv":false, "smallest_width_dp":390, "secure_storage":false,
+                "offline_replay":true, "files":dir.files(),"cache":dir.cache()
+            }),
+        )?;
         cfg.host
             .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
         let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;

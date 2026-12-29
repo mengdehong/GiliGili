@@ -5,9 +5,9 @@ use nsh_core::prelude::{Size, px};
 #[test]
 #[ignore = "loads public cards under a temporary guest account"]
 fn guest_menu_routes_watch_later_to_login() -> Result<(), String> {
-    let root = tempfile::tempdir().map_err(|_| "tempdir")?;
+    let root = mobile_client::IsolatedProcessGuard::new().map_err(|_| "tempdir")?;
     for (width, viewport) in [(800, (960., 540.)), (390, (390., 740.))] {
-        let mut ui = guest_in(root.path(), false, false, true, true, Some(width))?;
+        let mut ui = guest_live_in(root.path(), false, false, true, true, Some(width))?;
         ui.set_viewport(Size {
             width: px(viewport.0),
             height: px(viewport.1),

@@ -363,8 +363,8 @@ fn build_fixture(
     smallest_width_dp: u16,
     width: f32,
     height: f32,
-) -> Result<(tempfile::TempDir, Headless), String> {
-    let private = tempfile::tempdir().map_err(|e| e.to_string())?;
+) -> Result<(mobile_client::IsolatedProcessGuard, Headless), String> {
+    let private = crate::fixture_root();
     let root = match kind {
         SeasonKind::Film => windowed_root::<FilmFixture>(),
         _ => windowed_root::<AnimeFixture>(),
@@ -379,8 +379,8 @@ fn build_fixture(
         width: px(width),
         height: px(height),
     };
-    cfg.support_dir = Some(private.path().join("runtime"));
-    cfg.data_dir = Some(private.path().join("state"));
+    cfg.support_dir = Some(private.runtime());
+    cfg.data_dir = Some(private.state());
     cfg.host
         .send(
             "giligili.environment",
@@ -390,8 +390,9 @@ fn build_fixture(
                 "secure_storage": true,
                 "offline": true,
                 "clipboard": true,
-                "files": crate::fixture_storage().join("files"),
-                "cache": crate::fixture_storage().join("cache")
+                "offline_replay": true,
+                "files": private.files(),
+                "cache": private.cache()
             }),
         )
         .map_err(|e| e.to_string())?;
@@ -706,7 +707,7 @@ fn tablet_film_opens_details_in_theater_from_fullscreen() -> Result<(), String> 
 #[test]
 fn phone_pgc_renders_full_width_parts_and_seasons_bars_and_locks_scroll_on_reviews()
 -> Result<(), String> {
-    let private = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let private = crate::fixture_root();
     let root = windowed_root::<MultiSeasonAnimeFixture>()
         .app_id("io.github.giligili.bangumi.seasons")
         .capabilities_json(
@@ -718,8 +719,8 @@ fn phone_pgc_renders_full_width_parts_and_seasons_bars_and_locks_scroll_on_revie
         width: px(360.),
         height: px(740.),
     };
-    cfg.support_dir = Some(private.path().join("runtime"));
-    cfg.data_dir = Some(private.path().join("state"));
+    cfg.support_dir = Some(private.runtime());
+    cfg.data_dir = Some(private.state());
     cfg.host
         .send(
             "giligili.environment",
@@ -729,8 +730,9 @@ fn phone_pgc_renders_full_width_parts_and_seasons_bars_and_locks_scroll_on_revie
                 "secure_storage": true,
                 "offline": true,
                 "clipboard": true,
-                "files": crate::fixture_storage().join("files"),
-                "cache": crate::fixture_storage().join("cache")
+                "offline_replay": true,
+                "files": private.files(),
+                "cache": private.cache()
             }),
         )
         .map_err(|e| e.to_string())?;

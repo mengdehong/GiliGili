@@ -158,9 +158,11 @@ fn Fixture() -> impl IntoElement {
     })
 }
 
-fn comments_ui(width: u16, clipboard: bool) -> Result<(tempfile::TempDir, Headless), String> {
-    let private = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let dir = private.path();
+fn comments_ui(
+    width: u16,
+    clipboard: bool,
+) -> Result<(mobile_client::IsolatedProcessGuard, Headless), String> {
+    let private = crate::fixture_root();
     let root = windowed_root::<Fixture>().capabilities_json(
         r#"{"clipboard":true,"host":["giligili.key","giligili.environment","giligili.getEnvironment","giligili.codecs"]}"#,
     );
@@ -171,9 +173,22 @@ fn comments_ui(width: u16, clipboard: bool) -> Result<(tempfile::TempDir, Headle
         width: px(f32::from(width)),
         height: px(660.),
     };
-    cfg.support_dir = Some(dir.join("runtime"));
-    cfg.data_dir = Some(dir.join("state"));
-    cfg.host.send("giligili.environment",json!({"tv":false,"clipboard":clipboard,"smallest_width_dp":width,"secure_storage":false,"files":crate::fixture_storage().join("files"),"cache":crate::fixture_storage().join("cache")})).map_err(|_|"launch")?;
+    cfg.support_dir = Some(private.runtime());
+    cfg.data_dir = Some(private.state());
+    cfg.host
+        .send(
+            "giligili.environment",
+            json!({
+                "tv": false,
+                "clipboard": clipboard,
+                "smallest_width_dp": width,
+                "secure_storage": false,
+                "offline_replay": true,
+                "files": private.files(),
+                "cache": private.cache()
+            }),
+        )
+        .map_err(|_| "launch")?;
     cfg.host
         .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
     let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
@@ -375,8 +390,7 @@ fn EpochSwitchFixture() -> impl IntoElement {
 #[test]
 fn discussion_epoch_gate_tracks_rapid_account_switches_and_never_swallows_reloads()
 -> Result<(), String> {
-    let private = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let dir = private.path();
+    let private = crate::fixture_root();
     let root = windowed_root::<EpochSwitchFixture>().capabilities_json(
         r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.codecs","giligili.testEpoch","giligili.testProbe","giligili.testDoubleRefresh"]}"#,
     );
@@ -386,9 +400,21 @@ fn discussion_epoch_gate_tracks_rapid_account_switches_and_never_swallows_reload
         width: px(320.),
         height: px(660.),
     };
-    cfg.support_dir = Some(dir.join("runtime"));
-    cfg.data_dir = Some(dir.join("state"));
-    cfg.host.send("giligili.environment",json!({"tv":false,"smallest_width_dp":320,"secure_storage":false,"files":crate::fixture_storage().join("files"),"cache":crate::fixture_storage().join("cache")})).map_err(|_|"launch")?;
+    cfg.support_dir = Some(private.runtime());
+    cfg.data_dir = Some(private.state());
+    cfg.host
+        .send(
+            "giligili.environment",
+            json!({
+                "tv": false,
+                "smallest_width_dp": 320,
+                "secure_storage": false,
+                "offline_replay": true,
+                "files": private.files(),
+                "cache": private.cache()
+            }),
+        )
+        .map_err(|_| "launch")?;
     cfg.host
         .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
     let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
@@ -523,8 +549,7 @@ fn RichCommentInteractionsFixture() -> impl IntoElement {
 
 #[test]
 fn composer_tools_and_comment_management_actions_work_end_to_end() -> Result<(), String> {
-    let private = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let dir = private.path();
+    let private = crate::fixture_root();
     let root = windowed_root::<RichCommentInteractionsFixture>().capabilities_json(
         r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.codecs","giligili.seedEmotes","giligili.seedMention","giligili.seedAttachment","giligili.applyPin","giligili.applyDelete","giligili.applyReport"]}"#,
     );
@@ -534,8 +559,8 @@ fn composer_tools_and_comment_management_actions_work_end_to_end() -> Result<(),
         width: px(390.),
         height: px(760.),
     };
-    cfg.support_dir = Some(dir.join("runtime"));
-    cfg.data_dir = Some(dir.join("state"));
+    cfg.support_dir = Some(private.runtime());
+    cfg.data_dir = Some(private.state());
     cfg.host
         .send(
             "giligili.environment",
@@ -543,8 +568,9 @@ fn composer_tools_and_comment_management_actions_work_end_to_end() -> Result<(),
                 "tv": false,
                 "smallest_width_dp": 390,
                 "secure_storage": false,
-                "files": crate::fixture_storage().join("files"),
-                "cache": crate::fixture_storage().join("cache")
+                "offline_replay": true,
+                "files": private.files(),
+                "cache": private.cache()
             }),
         )
         .map_err(|_| "launch")?;
@@ -661,8 +687,7 @@ fn RichDisplayFixture() -> impl IntoElement {
 
 #[test]
 fn phone_comment_shows_medal_level_author_liked_and_owner_reply_preview() -> Result<(), String> {
-    let private = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let dir = private.path();
+    let private = crate::fixture_root();
     let root = windowed_root::<RichDisplayFixture>().capabilities_json(
         r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.codecs"]}"#,
     );
@@ -672,8 +697,8 @@ fn phone_comment_shows_medal_level_author_liked_and_owner_reply_preview() -> Res
         width: px(360.),
         height: px(660.),
     };
-    cfg.support_dir = Some(dir.join("runtime"));
-    cfg.data_dir = Some(dir.join("state"));
+    cfg.support_dir = Some(private.runtime());
+    cfg.data_dir = Some(private.state());
     cfg.host
         .send(
             "giligili.environment",
@@ -681,8 +706,9 @@ fn phone_comment_shows_medal_level_author_liked_and_owner_reply_preview() -> Res
                 "tv": false,
                 "smallest_width_dp": 360,
                 "secure_storage": false,
-                "files": crate::fixture_storage().join("files"),
-                "cache": crate::fixture_storage().join("cache")
+                "offline_replay": true,
+                "files": private.files(),
+                "cache": private.cache()
             }),
         )
         .map_err(|_| "launch")?;
@@ -804,8 +830,7 @@ fn PullRefreshFixture() -> impl IntoElement {
 
 #[test]
 fn phone_comments_pull_to_refresh_preserves_rows_and_recovers_from_errors() -> Result<(), String> {
-    let private = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let dir = private.path();
+    let private = crate::fixture_root();
     let root = windowed_root::<PullRefreshFixture>().capabilities_json(
         r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.codecs","giligili.finishRefreshOk","giligili.finishRefreshErr","giligili.setBusy","giligili.clearRows","giligili.switchEpoch","giligili.cancelRequest"]}"#,
     );
@@ -815,8 +840,8 @@ fn phone_comments_pull_to_refresh_preserves_rows_and_recovers_from_errors() -> R
         width: px(390.),
         height: px(760.),
     };
-    cfg.support_dir = Some(dir.join("runtime"));
-    cfg.data_dir = Some(dir.join("state"));
+    cfg.support_dir = Some(private.runtime());
+    cfg.data_dir = Some(private.state());
     cfg.host
         .send(
             "giligili.environment",
@@ -824,8 +849,9 @@ fn phone_comments_pull_to_refresh_preserves_rows_and_recovers_from_errors() -> R
                 "tv": false,
                 "smallest_width_dp": 390,
                 "secure_storage": false,
-                "files": crate::fixture_storage().join("files"),
-                "cache": crate::fixture_storage().join("cache")
+                "offline_replay": true,
+                "files": private.files(),
+                "cache": private.cache()
             }),
         )
         .map_err(|_| "launch")?;

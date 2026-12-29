@@ -5,7 +5,7 @@ use std::time::Duration;
 #[test]
 #[ignore = "uses public popular and weekly lists"]
 fn phone_charts_restore_the_popular_list_after_a_weekly_visit() -> Result<(), String> {
-    let (_root, mut ui) = guest_with_device(false, false, true, false, Some(320))?;
+    let (_root, mut ui) = guest_live_with_device(false, false, true, false, Some(320))?;
     ui.set_viewport(Size {
         width: px(320.),
         height: px(740.),

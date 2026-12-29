@@ -43,7 +43,7 @@ fn phone_exposes_drag_captions_setting() -> Result<(), String> {
 #[test]
 #[ignore = "uses a public guest upload with a Chinese subtitle track"]
 fn drag_active_caption_in_picture_coordinates_and_save_only_on_release() -> Result<(), String> {
-    let (_root, mut ui) = guest_with_device(false, false, false, true, Some(800))?;
+    let (_root, mut ui) = guest_live_with_device(false, false, false, true, Some(800))?;
     ui.wait_for("id:rail-settings")?;
     ui.press("id:rail-settings")?;
     ui.press("id:settings-viewing")?;

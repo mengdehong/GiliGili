@@ -608,7 +608,7 @@ mod tests {
 
     #[test]
     fn merged_history_rejects_empty_selection_and_guest_cloud_deletion() {
-        let client = crate::catalog::engagement::test_client();
+        let (_guard, client) = crate::catalog::engagement::test_client();
         let empty = futures_executor::block_on(
             client.write(move |app| delete_selected(app, Identity::Guest, &HistoryKeys::default())),
         );
