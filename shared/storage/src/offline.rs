@@ -322,4 +322,171 @@ mod batch_tests {
         assert_eq!(queue.entries().len(), 3);
         assert!(queue.entries().iter().all(|e| e.state == State::Queued));
     }
+
+    fn sample_episode(n: u64) -> Episode {
+        Episode {
+            bvid: Bvid::parse("BV1B7411m7LV").unwrap(),
+            aid: None,
+            cid: NonZeroU64::new(n).unwrap(),
+            part: NonZeroU32::new(n as u32).unwrap(),
+            episode_id: None,
+            video_title: String::new(),
+            title: n.to_string(),
+            cover: None,
+            duration_ms: 1_000,
+            group: None,
+        }
+    }
+
+    #[test]
+    fn reset_downloads_keeps_lock_always_and_database_files_only_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok_reset = ResetDownloads {
+            _lock: Queue::lock(dir.path()).unwrap(),
+            error: None,
+        };
+        let lock_file = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.path().join("other.lock"))
+            .unwrap();
+        let err_reset = ResetDownloads { _lock: lock_file, error: Some("failed".into()) };
+
+        let cases = [
+            ("offline.lock", true, true),
+            ("offline.sqlite3", false, true),
+            ("offline.sqlite3-wal", false, true),
+            ("offline.sqlite3-shm", false, true),
+            ("offline.sqlite3-journal", false, true),
+            ("offline.sqlite3-other", false, false),
+            ("offline.sqlite3.bak", false, false),
+            ("other.db", false, false),
+            ("giligili-cache", false, false),
+            ("", false, false),
+        ];
+        for (name, expected_ok, expected_err) in cases {
+            let os = OsStr::new(name);
+            assert_eq!(ok_reset.keeps(os), expected_ok, "ok_reset.keeps({name:?})");
+            assert_eq!(err_reset.keeps(os), expected_err, "err_reset.keeps({name:?})");
+        }
+    }
+
+    #[test]
+    fn reset_downloads_clears_entries_and_media_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue = Queue::open(dir.path()).unwrap();
+        let options = Options::Video { video: 16, audio: None, play_info: false };
+        queue
+            .enqueue(
+                vec![sample_episode(1), sample_episode(2)],
+                options,
+                Identity::Guest,
+                dir.path(),
+            )
+            .unwrap();
+        let folders: Vec<PathBuf> = queue.entries().iter().map(Entry::directory).collect();
+        for folder in &folders {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("video-0.mp4"), b"data").unwrap();
+        }
+        drop(queue);
+
+        let reset = Queue::reset_downloads(dir.path()).unwrap();
+        assert_eq!(reset.error, None);
+        for folder in &folders {
+            assert!(!folder.exists());
+        }
+        drop(reset);
+
+        let reopened = Queue::open(dir.path()).unwrap();
+        assert!(reopened.entries().is_empty());
+    }
+
+    #[test]
+    fn update_entries_persists_valid_changes_and_rejects_key_mutations() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue = Queue::open(dir.path()).unwrap();
+        let options = Options::Video { video: 16, audio: None, play_info: false };
+        queue
+            .enqueue(
+                vec![sample_episode(1), sample_episode(2)],
+                options,
+                Identity::Guest,
+                dir.path(),
+            )
+            .unwrap();
+
+        queue
+            .update_entries(|e| {
+                let mut next = e.clone();
+                next.state = State::Paused;
+                Some(next)
+            })
+            .unwrap();
+        assert!(queue.entries().iter().all(|e| e.state == State::Paused));
+
+        let err = queue.update_entries(|e| {
+            let mut mutated = e.clone();
+            mutated.episode.cid = NonZeroU64::new(999).unwrap();
+            mutated.state = State::Complete;
+            Some(mutated)
+        });
+        assert!(err.is_err());
+        assert!(queue.entries().iter().all(|e| e.state == State::Paused));
+
+        drop(queue);
+        let reopened = Queue::open(dir.path()).unwrap();
+        assert_eq!(reopened.entries().len(), 2);
+        assert!(reopened.entries().iter().all(|e| e.state == State::Paused));
+    }
+
+    #[test]
+    fn progress_and_refresh_progress_track_and_reload_disk_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue = Queue::open(dir.path()).unwrap();
+        let options = Options::Video { video: 16, audio: None, play_info: false };
+        queue
+            .enqueue(vec![sample_episode(1)], options, Identity::Guest, dir.path())
+            .unwrap();
+        let key = queue.entries()[0].key();
+        let folder = queue.entries()[0].directory();
+
+        let reported = Progress { bytes: 123, total: Some(456) };
+        queue.progress(&key, reported);
+        assert_eq!(queue.get(&key).unwrap().progress, reported);
+
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("transfer.json"),
+            r#"{"video":[{"identity":"v","size":10,"etag":null,"duration_ms":1000}],"audio":null,"duration_ms":1000}"#,
+        )
+        .unwrap();
+        fs::write(folder.join("video-0.mp4"), b"12345").unwrap();
+        queue.refresh_progress(&key);
+        assert_eq!(queue.get(&key).unwrap().progress, Progress { bytes: 5, total: Some(10) });
+        drop(queue);
+
+        let reopened = Queue::open(dir.path()).unwrap();
+        assert_eq!(reopened.get(&key).unwrap().progress, Progress { bytes: 5, total: Some(10) });
+    }
+
+    #[test]
+    fn finish_removal_ignores_missing_media_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue = Queue::open(dir.path()).unwrap();
+        let options = Options::Audio { audio_quality: 80 };
+        queue
+            .enqueue(vec![sample_episode(1)], options, Identity::Guest, dir.path())
+            .unwrap();
+        let key = queue.entries()[0].key();
+        assert!(!queue.entries()[0].directory().exists());
+
+        queue.finish_removal(&key).unwrap();
+        assert!(queue.entries().is_empty());
+        drop(queue);
+
+        let reopened = Queue::open(dir.path()).unwrap();
+        assert!(reopened.entries().is_empty());
+    }
 }

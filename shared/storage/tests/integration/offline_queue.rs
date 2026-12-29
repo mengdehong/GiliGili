@@ -173,3 +173,388 @@ fn paused_work_and_active_removal_survive_reopen() -> Result<(), String> {
     assert_eq!(queue.get(&first).unwrap().state, State::Queued);
     Ok(())
 }
+
+#[cfg(test)]
+mod property_tests {
+    use std::collections::HashSet;
+    use std::fs;
+    use std::num::NonZeroU64;
+
+    use app_core::{
+        accounts::Identity,
+        offline::{Key, Kind, Options, QueueStore, Scheduler, State},
+    };
+    use proptest::prelude::*;
+    use storage::offline::Queue;
+    use tempfile::tempdir;
+
+    use super::episode;
+
+    #[derive(Clone, Debug)]
+    enum OfflineOp {
+        Enqueue {
+            cid: u64,
+            kind: Kind,
+            account: u8,
+            create_dir: bool,
+        },
+        Start,
+        Activate {
+            cid: u64,
+            kind: Kind,
+        },
+        Finish {
+            cid: u64,
+            kind: Kind,
+            duration_ms: Option<u64>,
+        },
+        RetryCached {
+            cid: u64,
+            kind: Kind,
+        },
+        SavePosition {
+            cid: u64,
+            kind: Kind,
+            pos_ms: u64,
+        },
+        ClearPositions,
+        SetPaused(bool),
+        HoldActive,
+        Remove {
+            cid: u64,
+            kind: Kind,
+        },
+        Reopen,
+    }
+
+    fn kind_strategy() -> impl Strategy<Value = Kind> {
+        prop_oneof![Just(Kind::Video), Just(Kind::Audio)]
+    }
+
+    fn offline_op_strategy() -> impl Strategy<Value = OfflineOp> {
+        prop_oneof![
+            5 => (1u64..=6, kind_strategy(), 0u8..=2, any::<bool>()).prop_map(
+                |(cid, kind, account, create_dir)| OfflineOp::Enqueue {
+                    cid,
+                    kind,
+                    account,
+                    create_dir,
+                },
+            ),
+            4 => Just(OfflineOp::Start),
+            3 => (1u64..=6, kind_strategy()).prop_map(|(cid, kind)| OfflineOp::Activate { cid, kind }),
+            4 => (1u64..=6, kind_strategy(), prop::option::of(100u64..=50_000)).prop_map(
+                |(cid, kind, duration_ms)| OfflineOp::Finish {
+                    cid,
+                    kind,
+                    duration_ms,
+                },
+            ),
+            2 => (1u64..=6, kind_strategy())
+                .prop_map(|(cid, kind)| OfflineOp::RetryCached { cid, kind }),
+            3 => (1u64..=6, kind_strategy(), 0u64..=10_000).prop_map(|(cid, kind, pos_ms)| {
+                OfflineOp::SavePosition { cid, kind, pos_ms }
+            }),
+            1 => Just(OfflineOp::ClearPositions),
+            2 => any::<bool>().prop_map(OfflineOp::SetPaused),
+            2 => Just(OfflineOp::HoldActive),
+            3 => (1u64..=6, kind_strategy()).prop_map(|(cid, kind)| OfflineOp::Remove { cid, kind }),
+            2 => Just(OfflineOp::Reopen),
+        ]
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct ModelEntry {
+        key: Key,
+        state: State,
+        position_ms: u64,
+        duration_ms: u64,
+    }
+
+    struct OfflineModel {
+        limit: usize,
+        entries: Vec<ModelEntry>,
+        active: Vec<Key>,
+        next: Option<Key>,
+    }
+
+    impl OfflineModel {
+        fn new(limit: usize) -> Self {
+            Self {
+                limit,
+                entries: Vec::new(),
+                active: Vec::new(),
+                next: None,
+            }
+        }
+
+        fn find(&self, key: &Key) -> Option<&ModelEntry> {
+            self.entries.iter().find(|e| e.key == *key)
+        }
+
+        fn find_mut(&mut self, key: &Key) -> Option<&mut ModelEntry> {
+            self.entries.iter_mut().find(|e| e.key == *key)
+        }
+    }
+
+    fn key_for(cid: u64, kind: Kind) -> Key {
+        let ep = episode(cid).unwrap();
+        kind.key(&ep)
+    }
+
+    fn options_for(kind: Kind) -> Options {
+        match kind {
+            Kind::Video => Options::Video { video: 16, audio: None, play_info: false },
+            Kind::Audio => Options::Audio { audio_quality: 80 },
+        }
+    }
+
+    fn identity_for(account: u8) -> Identity {
+        match NonZeroU64::new(u64::from(account)) {
+            None => Identity::Guest,
+            Some(uid) => Identity::Saved(uid),
+        }
+    }
+
+    fn assert_model_parity(
+        queue: &Queue,
+        scheduler: &Scheduler,
+        model: &OfflineModel,
+    ) -> Result<(), TestCaseError> {
+        let entries = queue.entries();
+        let mut seen = HashSet::new();
+        for entry in entries {
+            prop_assert!(seen.insert(entry.key()));
+        }
+        let downloading_count = entries.iter().filter(|e| e.state == State::Downloading).count();
+        prop_assert!(downloading_count <= model.limit);
+        prop_assert_eq!(scheduler.priority(), model.next.as_ref());
+
+        let actual: Vec<ModelEntry> = entries
+            .iter()
+            .map(|e| ModelEntry {
+                key: e.key(),
+                state: e.state.clone(),
+                position_ms: e.position_ms,
+                duration_ms: e.episode.duration_ms,
+            })
+            .collect();
+        prop_assert_eq!(actual, model.entries.clone());
+        Ok(())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 32,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn offline_queue_and_scheduler_stateful_model_matches_reference(
+            ops in prop::collection::vec(offline_op_strategy(), 1..=30),
+        ) {
+            let dir = tempdir().unwrap();
+            let root = dir.path();
+            let mut queue = Queue::open(root).unwrap();
+            let mut scheduler = Scheduler::with_limit(2);
+            let mut model = OfflineModel::new(2);
+
+            assert_model_parity(&queue, &scheduler, &model)?;
+
+            for op in ops {
+                match op {
+                    OfflineOp::Enqueue { cid, kind, account, create_dir } => {
+                        let ep = episode(cid).unwrap();
+                        let key = kind.key(&ep);
+                        let added = queue
+                            .enqueue(vec![ep], options_for(kind), identity_for(account), root)
+                            .unwrap();
+                        if model.find(&key).is_some() {
+                            prop_assert_eq!(added, 0);
+                        } else {
+                            prop_assert_eq!(added, 1);
+                            if create_dir {
+                                let folder = queue.get(&key).unwrap().directory();
+                                fs::create_dir_all(&folder).unwrap();
+                            }
+                            model.entries.push(ModelEntry {
+                                key,
+                                state: State::Queued,
+                                position_ms: 0,
+                                duration_ms: 1_000,
+                            });
+                        }
+                    }
+                    OfflineOp::Start => {
+                        let started = scheduler.start(&mut queue).unwrap();
+                        let expected_key = if model.active.len() >= model.limit {
+                            None
+                        } else {
+                            let is_ready = |e: &ModelEntry, active: &[Key]| {
+                                e.state == State::Queued && !active.contains(&e.key)
+                            };
+                            model
+                                .next
+                                .as_ref()
+                                .and_then(|k| model.find(k))
+                                .filter(|e| is_ready(e, &model.active))
+                                .or_else(|| {
+                                    model.entries.iter().find(|e| is_ready(e, &model.active))
+                                })
+                                .map(|e| e.key.clone())
+                        };
+                        prop_assert_eq!(started.as_ref().map(|(e, _)| e.key()), expected_key.clone());
+                        if let Some(key) = expected_key {
+                            model.find_mut(&key).unwrap().state = State::Downloading;
+                            if model.next.as_ref() == Some(&key) {
+                                model.next = None;
+                            }
+                            model.active.push(key);
+                        }
+                    }
+                    OfflineOp::Activate { cid, kind } => {
+                        let key = key_for(cid, kind);
+                        let actual = scheduler.activate(&mut queue, &key).unwrap();
+                        let expected = match model.find(&key).map(|e| e.state.clone()) {
+                            None => false,
+                            Some(State::Downloading) => {
+                                model.find_mut(&key).unwrap().state = State::Paused;
+                                true
+                            }
+                            Some(State::Queued | State::Paused | State::Failed(_)) => {
+                                model.find_mut(&key).unwrap().state = State::Queued;
+                                model.next = Some(key);
+                                true
+                            }
+                            Some(State::Complete | State::Removing | State::DeleteFailed(_)) => {
+                                false
+                            }
+                        };
+                        prop_assert_eq!(actual, expected);
+                    }
+                    OfflineOp::Finish { cid, kind, duration_ms } => {
+                        let key = key_for(cid, kind);
+                        let result = duration_ms.ok_or_else(|| "err".to_owned());
+                        scheduler.finish(&mut queue, &key, result.clone()).unwrap();
+                        if let Some(idx) = model.active.iter().position(|k| *k == key) {
+                            model.active.swap_remove(idx);
+                            if matches!(model.find(&key).map(|e| &e.state), Some(State::Removing)) {
+                                model.entries.retain(|e| e.key != key);
+                            } else if let Some(entry) = model.find_mut(&key) {
+                                match result {
+                                    Ok(dur) => {
+                                        entry.duration_ms = dur;
+                                        entry.state = State::Complete;
+                                    }
+                                    Err(msg) if entry.state == State::Downloading => {
+                                        entry.state = State::Failed(msg);
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                        }
+                    }
+                    OfflineOp::RetryCached { cid, kind } => {
+                        let key = key_for(cid, kind);
+                        let actual = scheduler.retry_cached(&mut queue, &key).unwrap();
+                        let expected = if model
+                            .find(&key)
+                            .is_some_and(|e| e.state == State::Complete)
+                        {
+                            model.find_mut(&key).unwrap().state = State::Queued;
+                            model.next = Some(key);
+                            true
+                        } else {
+                            false
+                        };
+                        prop_assert_eq!(actual, expected);
+                    }
+                    OfflineOp::SavePosition { cid, kind, pos_ms } => {
+                        let key = key_for(cid, kind);
+                        let actual = Scheduler::save_position(&mut queue, &key, pos_ms).unwrap();
+                        let expected = if model
+                            .find(&key)
+                            .is_some_and(|e| e.state == State::Complete && e.position_ms != pos_ms)
+                        {
+                            model.find_mut(&key).unwrap().position_ms = pos_ms;
+                            true
+                        } else {
+                            false
+                        };
+                        prop_assert_eq!(actual, expected);
+                    }
+                    OfflineOp::ClearPositions => {
+                        Scheduler::clear_positions(&mut queue).unwrap();
+                        for entry in &mut model.entries {
+                            entry.position_ms = 0;
+                        }
+                    }
+                    OfflineOp::SetPaused(paused) => {
+                        scheduler.set_paused(&mut queue, paused).unwrap();
+                        if paused {
+                            model.next = None;
+                            for entry in &mut model.entries {
+                                if matches!(entry.state, State::Queued | State::Downloading) {
+                                    entry.state = State::Paused;
+                                }
+                            }
+                        } else {
+                            for entry in &mut model.entries {
+                                if entry.state == State::Paused {
+                                    entry.state = State::Queued;
+                                }
+                            }
+                        }
+                    }
+                    OfflineOp::HoldActive => {
+                        scheduler.hold_active(&mut queue).unwrap();
+                        if let Some(first_dl) = model
+                            .entries
+                            .iter()
+                            .find(|e| e.state == State::Downloading)
+                            .map(|e| e.key.clone())
+                        {
+                            model.next = Some(first_dl);
+                        }
+                        for entry in &mut model.entries {
+                            if entry.state == State::Downloading {
+                                entry.state = State::Queued;
+                            }
+                        }
+                    }
+                    OfflineOp::Remove { cid, kind } => {
+                        let key = key_for(cid, kind);
+                        scheduler.remove(&mut queue, &key).unwrap();
+                        if model.next.as_ref() == Some(&key) {
+                            model.next = None;
+                        }
+                        if model.active.contains(&key) {
+                            if let Some(entry) = model.find_mut(&key) {
+                                entry.state = State::Removing;
+                            }
+                        } else {
+                            model.entries.retain(|e| e.key != key);
+                        }
+                    }
+                    OfflineOp::Reopen => {
+                        drop(scheduler);
+                        drop(queue);
+                        queue = Queue::open(root).unwrap();
+                        scheduler = Scheduler::with_limit(2);
+                        model.active.clear();
+                        model.next = None;
+                        model.entries.retain(|e| e.state != State::Removing);
+                        for entry in &mut model.entries {
+                            if entry.state == State::Downloading {
+                                entry.state = State::Queued;
+                            }
+                        }
+                    }
+                }
+
+                assert_model_parity(&queue, &scheduler, &model)?;
+            }
+        }
+    }
+}

@@ -95,3 +95,215 @@ fn empty_and_malformed_subtitles_are_distinct() {
         assert!(parse(source).is_err());
     }
 }
+
+mod property_tests {
+    use std::collections::BTreeSet;
+    use std::time::Duration;
+
+    use media_core::subtitles::{Cue, TextFormat, Transcript, TranscriptFormat, ordered, render};
+    use proptest::prelude::*;
+
+    fn vtt_line_strategy() -> impl Strategy<Value = String> {
+        prop::collection::vec(
+            prop_oneof![
+                Just("abc"),
+                Just("你好"),
+                Just("012"),
+                Just(" "),
+                Just("<tag>"),
+                Just("x & y"),
+                Just("&amp;"),
+                Just("-->"),
+                Just("NOTE"),
+                Just("字幕!"),
+            ],
+            1..=5,
+        )
+        .prop_map(|parts| parts.concat())
+        .prop_filter("non-blank line", |s| !s.trim().is_empty())
+    }
+
+    fn srt_line_strategy() -> impl Strategy<Value = String> {
+        prop::collection::vec(
+            prop_oneof![
+                Just("hello"),
+                Just("字幕"),
+                Just("123"),
+                Just(" "),
+                Just("A,B"),
+                Just("!?."),
+                Just("行"),
+            ],
+            1..=5,
+        )
+        .prop_map(|parts| parts.concat())
+        .prop_filter("non-blank line", |s| !s.trim().is_empty())
+    }
+
+    fn adversarial_subtitle_strategy() -> impl Strategy<Value = String> {
+        prop_oneof![
+            any::<String>(),
+            prop::collection::vec(
+                prop_oneof![
+                    Just("WEBVTT"),
+                    Just("\u{feff}"),
+                    Just("\r\n"),
+                    Just("\n\n"),
+                    Just("\n"),
+                    Just(" --> "),
+                    Just("-->"),
+                    Just("00:00:01.250"),
+                    Just("00:00:03,000"),
+                    Just("0:00:01.25"),
+                    Just("999999999999999:00:00.000"),
+                    Just("00:60.000"),
+                    Just("NOTE comment"),
+                    Just("STYLE"),
+                    Just("REGION"),
+                    Just("[Events]"),
+                    Just("Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,"),
+                    Just("Dialogue: bad"),
+                    Just("<i>"),
+                    Just("</i>"),
+                    Just("{{\\b1}}"),
+                    Just("\\N"),
+                    Just("&lt;&gt;&amp;&nbsp;"),
+                    Just("中文🙂"),
+                    Just("1"),
+                ],
+                0..=30,
+            )
+            .prop_map(|parts| parts.concat()),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn render_parse_round_trip_webvtt(
+            raw in prop::collection::vec(
+                (0u64..360_000_000, 1u64..60_000, prop::collection::vec(vtt_line_strategy(), 1..=3)),
+                0..=16,
+            )
+        ) {
+            let mut expected_cues = Vec::new();
+            let mut render_cues = Vec::new();
+            for (start_ms, dur_ms, lines) in raw {
+                let text = lines.join("\n");
+                let from = start_ms as f64 / 1000.0;
+                let to = (start_ms + dur_ms) as f64 / 1000.0;
+                expected_cues.push(Cue::new(from, to, text.clone()).unwrap());
+                render_cues.push(Cue::new(from, to, text).unwrap());
+            }
+            let expected: Vec<(u64, u64, String)> = ordered(expected_cues)
+                .into_iter()
+                .map(Cue::into_parts)
+                .collect();
+            let rendered = render(render_cues, TextFormat::WebVtt);
+            let parsed = Transcript::parse(&rendered, TranscriptFormat::WebVtt).unwrap();
+            let actual: Vec<(u64, u64, String)> =
+                parsed.into_cues().into_iter().map(Cue::into_parts).collect();
+            prop_assert_eq!(actual, expected);
+        }
+
+        #[test]
+        fn render_parse_round_trip_srt(
+            raw in prop::collection::vec(
+                (0u64..360_000_000, 1u64..60_000, prop::collection::vec(srt_line_strategy(), 1..=3)),
+                0..=16,
+            )
+        ) {
+            let mut expected_cues = Vec::new();
+            let mut render_cues = Vec::new();
+            for (start_ms, dur_ms, lines) in raw {
+                let text = lines.join("\n");
+                let from = start_ms as f64 / 1000.0;
+                let to = (start_ms + dur_ms) as f64 / 1000.0;
+                expected_cues.push(Cue::new(from, to, text.clone()).unwrap());
+                render_cues.push(Cue::new(from, to, text).unwrap());
+            }
+            let expected: Vec<(u64, u64, String)> = ordered(expected_cues)
+                .into_iter()
+                .map(Cue::into_parts)
+                .collect();
+            let rendered = render(render_cues, TextFormat::Srt);
+            let parsed = Transcript::parse(&rendered, TranscriptFormat::Srt).unwrap();
+            let actual: Vec<(u64, u64, String)> =
+                parsed.into_cues().into_iter().map(Cue::into_parts).collect();
+            prop_assert_eq!(actual, expected);
+        }
+
+        #[test]
+        fn transcript_current_matches_bruteforce_oracle(
+            raw in prop::collection::vec((0u64..=200, 1u64..=100), 0..=24)
+        ) {
+            let cues: Vec<Cue> = raw
+                .into_iter()
+                .enumerate()
+                .map(|(idx, (start_ms, dur_ms))| {
+                    Cue::new(
+                        start_ms as f64 / 1000.0,
+                        (start_ms + dur_ms) as f64 / 1000.0,
+                        format!("cue-{idx}"),
+                    )
+                    .unwrap()
+                })
+                .collect();
+            let rendered = render(cues, TextFormat::WebVtt);
+            let transcript = Transcript::parse(&rendered, TranscriptFormat::WebVtt).unwrap();
+            let parts: Vec<(u64, u64, String)> = Transcript::parse(&rendered, TranscriptFormat::WebVtt)
+                .unwrap()
+                .into_cues()
+                .into_iter()
+                .map(Cue::into_parts)
+                .collect();
+            prop_assert_eq!(transcript.cues().len(), parts.len());
+
+            let mut probes = BTreeSet::from([0u64]);
+            for &(start, end, _) in &parts {
+                probes.insert(start.saturating_sub(1));
+                probes.insert(start);
+                probes.insert(start + (end - start) / 2);
+                probes.insert(end.saturating_sub(1));
+                probes.insert(end);
+                probes.insert(end + 1);
+            }
+
+            for t in probes {
+                let expected = parts
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, (s, e, _))| *s <= t && t < *e)
+                    .map(|(idx, _)| idx);
+                prop_assert_eq!(transcript.current(Duration::from_millis(t)), expected);
+            }
+        }
+
+        #[test]
+        fn adversarial_subtitle_parse_never_panics(source in adversarial_subtitle_strategy()) {
+            for format in [
+                TranscriptFormat::WebVtt,
+                TranscriptFormat::Srt,
+                TranscriptFormat::SubStation,
+            ] {
+                if let Ok(transcript) = Transcript::parse(&source, format) {
+                    let parts: Vec<(u64, u64, String)> =
+                        transcript.into_cues().into_iter().map(Cue::into_parts).collect();
+                    for window in parts.windows(2) {
+                        prop_assert!(window[0].0 <= window[1].0);
+                    }
+                    for (start, end, text) in parts {
+                        prop_assert!(start < end);
+                        prop_assert!(!text.trim().is_empty());
+                    }
+                }
+            }
+        }
+    }
+}

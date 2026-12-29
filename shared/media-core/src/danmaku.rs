@@ -120,9 +120,9 @@ impl Motion {
 
         let horizon = if self.speed_up_at.is_some() {
             self.velocity = prev.velocity.min(prev.rate);
-            self.limit = self
-                .limit
-                .min(self.progress + MAX_EXTRAPOLATION * self.velocity.max(prev.rate));
+            self.limit = self.limit.min(
+                (self.progress + MAX_EXTRAPOLATION * self.velocity.max(prev.rate)).max(self.anchor),
+            );
             CORRECTION_HORIZON
         } else {
             let error = self.progress - self.anchor;
@@ -498,5 +498,246 @@ mod tests {
             min_step >= nominal * 0.94 && max_step <= nominal * 1.06,
             "velocity jitter too wide: min={min_step:.6}, max={max_step:.6}, nominal={nominal:.6}"
         );
+    }
+
+    #[test]
+    fn slowing_then_speeding_up_while_stalled_never_jumps_backwards() {
+        let mut clock = Clock::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        clock.observe(10.0, true, 3.0, at(0));
+        clock.observe(10.0, true, 1.0, at(200));
+        let before = clock.position(at(200)).unwrap().0;
+        clock.observe(10.0, true, 2.0, at(200));
+        let (after, moving) = clock.position(at(200)).unwrap();
+        assert_eq!(after, before);
+        assert!(!moving);
+    }
+
+    mod property_tests {
+        use std::time::{Duration, Instant};
+
+        use proptest::prelude::*;
+
+        use super::{Clock, MAX_FORWARD_GAP, Motion};
+
+        #[derive(Clone, Copy, Debug)]
+        enum ClockOp {
+            Observe {
+                dt_ms: u64,
+                delta_pos_ms: i32,
+                playing: bool,
+                rate_centis: u16,
+            },
+            Query {
+                dt_ms: u64,
+            },
+            Reset,
+        }
+
+        fn clock_op_strategy() -> impl Strategy<Value = ClockOp> {
+            prop_oneof![
+                6 => (0u64..=500, -50i32..=2000, any::<bool>(), 25u16..=300).prop_map(
+                    |(dt_ms, delta_pos_ms, playing, rate_centis)| ClockOp::Observe {
+                        dt_ms,
+                        delta_pos_ms,
+                        playing,
+                        rate_centis,
+                    },
+                ),
+                3 => (0u64..=1000).prop_map(|dt_ms| ClockOp::Query { dt_ms }),
+                1 => Just(ClockOp::Reset),
+            ]
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 128,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn clock_stateful_invariants(
+                initial_pos_ms in 0u64..=600_000,
+                ops in prop::collection::vec(clock_op_strategy(), 1..=40),
+            ) {
+                let mut clock = Clock::default();
+                let mut now = Instant::now();
+                let mut media_pos = initial_pos_ms as f64 / 1000.0;
+                let mut last_displayed: Option<f64> = None;
+                let mut was_playing = false;
+                let mut frozen_at: Option<f64> = None;
+
+                for op in ops {
+                    match op {
+                        ClockOp::Observe { dt_ms, delta_pos_ms, playing, rate_centis } => {
+                            now += Duration::from_millis(dt_ms);
+                            media_pos = (media_pos + f64::from(delta_pos_ms) / 1000.0).max(0.0);
+                            let rate = f64::from(rate_centis) / 100.0;
+                            let before = clock.position(now);
+                            clock.observe(media_pos, playing, rate, now);
+                            let after = clock.position(now);
+                            let (pos, moving) = after.unwrap();
+                            prop_assert!(pos.is_finite());
+                            if let Some(prev) = last_displayed {
+                                prop_assert!(
+                                    pos >= prev - 1e-12,
+                                    "clock moved backwards: {prev} -> {pos}"
+                                );
+                            }
+                            if let Some((before_pos, _)) = before {
+                                prop_assert!(
+                                    pos >= before_pos - 1e-12,
+                                    "observe moved backwards: {before_pos} -> {pos}"
+                                );
+                                if was_playing && playing && media_pos - before_pos <= MAX_FORWARD_GAP {
+                                    prop_assert!(
+                                        (pos - before_pos).abs() <= 1e-12,
+                                        "continuous handoff jumped: {before_pos} -> {pos}"
+                                    );
+                                }
+                            }
+                            if !playing {
+                                prop_assert!(!moving);
+                                frozen_at = Some(pos);
+                            } else {
+                                frozen_at = None;
+                            }
+                            let (far_pos, far_moving) =
+                                clock.position(now + Duration::from_secs(100)).unwrap();
+                            prop_assert!(far_pos.is_finite());
+                            prop_assert!(!far_moving);
+                            prop_assert!(far_pos >= pos - 1e-12);
+
+                            last_displayed = Some(pos);
+                            was_playing = playing;
+                        }
+                        ClockOp::Query { dt_ms } => {
+                            now += Duration::from_millis(dt_ms);
+                            if let Some((pos, moving)) = clock.position(now) {
+                                prop_assert!(pos.is_finite());
+                                if let Some(prev) = last_displayed {
+                                    prop_assert!(
+                                        pos >= prev - 1e-12,
+                                        "query moved backwards: {prev} -> {pos}"
+                                    );
+                                }
+                                if let Some(frozen) = frozen_at {
+                                    prop_assert_eq!(pos, frozen);
+                                    prop_assert!(!moving);
+                                }
+                                last_displayed = Some(pos);
+                            } else {
+                                prop_assert_eq!(last_displayed, None);
+                            }
+                        }
+                        ClockOp::Reset => {
+                            clock.reset();
+                            prop_assert_eq!(clock.position(now), None);
+                            last_displayed = None;
+                            was_playing = false;
+                            frozen_at = None;
+                        }
+                    }
+                }
+            }
+
+            #[test]
+            fn stalled_clock_never_exceeds_ceiling_under_rate_and_jitter(
+                initial_pos_ms in 0u64..=600_000,
+                initial_rate_centis in 25u16..=300,
+                steps in prop::collection::vec((0u64..=200, 0u32..=500, 25u16..=300), 1..=25),
+            ) {
+                let mut clock = Clock::default();
+                let mut now = Instant::now();
+                let base_pos = initial_pos_ms as f64 / 1000.0;
+                clock.observe(base_pos, true, f64::from(initial_rate_centis) / 100.0, now);
+                let (ceiling, far_moving) =
+                    clock.position(now + Duration::from_secs(100)).unwrap();
+                prop_assert!(!far_moving);
+
+                let mut last_pos = base_pos;
+                for (dt_ms, back_jitter_ms, rate_centis) in steps {
+                    now += Duration::from_millis(dt_ms);
+                    let jittered = (base_pos - f64::from(back_jitter_ms) / 1000.0).max(0.0);
+                    let before = clock.position(now).unwrap().0;
+                    clock.observe(jittered, true, f64::from(rate_centis) / 100.0, now);
+                    let (after, _) = clock.position(now).unwrap();
+                    prop_assert!(
+                        after >= last_pos - 1e-12,
+                        "stalled clock moved backwards: {last_pos} -> {after}"
+                    );
+                    prop_assert!(
+                        (after - before).abs() <= 1e-12,
+                        "stalled clock jumped: {before} -> {after}"
+                    );
+                    prop_assert!(after <= ceiling + 1e-12);
+                    let (far_pos, far_moving) =
+                        clock.position(now + Duration::from_secs(100)).unwrap();
+                    prop_assert!(!far_moving);
+                    prop_assert!(far_pos <= ceiling + 1e-12);
+                    last_pos = after;
+                }
+            }
+
+            #[test]
+            fn motion_from_raw_validates_and_round_trips(
+                progress in -1000.0f64..=1000.0,
+                rate in 0.01f64..=10.0,
+                anchor in -1000.0f64..=1000.0,
+                velocity in 0.0f64..=10.0,
+                limit in -1000.0f64..=1000.0,
+                speed_up_at in prop::option::of(-1000.0f64..=1000.0),
+            ) {
+                let motion = Motion::from_raw(progress, rate, anchor, velocity, limit, speed_up_at);
+                let motion = motion.unwrap();
+                prop_assert_eq!(motion.progress(), progress);
+                prop_assert_eq!(motion.rate(), rate);
+                prop_assert_eq!(motion.anchor, anchor);
+                prop_assert_eq!(motion.velocity, velocity);
+                prop_assert_eq!(motion.limit, limit);
+                prop_assert_eq!(motion.speed_up_at(), speed_up_at);
+
+                for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                    prop_assert_eq!(
+                        Motion::from_raw(bad, rate, anchor, velocity, limit, speed_up_at),
+                        None
+                    );
+                    prop_assert_eq!(
+                        Motion::from_raw(progress, bad, anchor, velocity, limit, speed_up_at),
+                        None
+                    );
+                    prop_assert_eq!(
+                        Motion::from_raw(progress, rate, bad, velocity, limit, speed_up_at),
+                        None
+                    );
+                    prop_assert_eq!(
+                        Motion::from_raw(progress, rate, anchor, bad, limit, speed_up_at),
+                        None
+                    );
+                    prop_assert_eq!(
+                        Motion::from_raw(progress, rate, anchor, velocity, bad, speed_up_at),
+                        None
+                    );
+                    prop_assert_eq!(
+                        Motion::from_raw(progress, rate, anchor, velocity, limit, Some(bad)),
+                        None
+                    );
+                }
+                prop_assert_eq!(
+                    Motion::from_raw(progress, 0.0, anchor, velocity, limit, speed_up_at),
+                    None
+                );
+                prop_assert_eq!(
+                    Motion::from_raw(progress, -rate, anchor, velocity, limit, speed_up_at),
+                    None
+                );
+                prop_assert_eq!(
+                    Motion::from_raw(progress, rate, anchor, -0.01, limit, speed_up_at),
+                    None
+                );
+            }
+        }
     }
 }

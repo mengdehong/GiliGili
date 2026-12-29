@@ -932,3 +932,533 @@ fn brief_review_updates_history_without_moving_the_collection_after_reopen() -> 
     );
     Ok(())
 }
+
+#[cfg(test)]
+mod property_tests {
+    use std::collections::{BTreeMap, HashSet};
+    use std::num::{NonZeroU32, NonZeroU64};
+    use std::time::Duration;
+
+    use app_core::{
+        accounts::Identity,
+        history::{
+            AccountResume, LocalWatch, PlaybackHistory, PlaybackSettings, ResumePoint, WatchPoint,
+            WatchProgress,
+        },
+        links::Bvid,
+        list::{Cursor, HistoryKey, ListKey, Progress},
+    };
+    use proptest::prelude::*;
+    use storage::history::HistoryStore;
+    use tempfile::tempdir;
+
+    #[derive(Clone, Copy, Debug)]
+    enum ProgressChoice {
+        Zero,
+        At(u64),
+        Completed,
+    }
+
+    impl ProgressChoice {
+        fn into_watch_progress(self) -> WatchProgress {
+            match self {
+                Self::Zero => WatchProgress::At(Duration::ZERO),
+                Self::At(ms) => WatchProgress::At(Duration::from_millis(ms)),
+                Self::Completed => WatchProgress::Completed,
+            }
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    enum HistoryOp {
+        SaveGuestResume {
+            bvid_idx: usize,
+            cid: u64,
+            part: u32,
+            pos_ms: u64,
+        },
+        ClearGuestResume {
+            bvid_idx: usize,
+            cid: u64,
+        },
+        SaveGuestCompletion {
+            bvid_idx: usize,
+            cid: u64,
+            part: u32,
+        },
+        SaveAccountResume {
+            uid: u64,
+            bvid_idx: usize,
+            cid: u64,
+            part: u32,
+            progress: ProgressChoice,
+        },
+        SaveSyncedResume {
+            uid: u64,
+            bvid_idx: usize,
+            cid: u64,
+            progress: ProgressChoice,
+        },
+        SaveReview {
+            identity: u8,
+            bvid_idx: usize,
+            cid: u64,
+            part: u32,
+            progress: ProgressChoice,
+        },
+        DeleteLocalHistory {
+            identity: u8,
+            all: bool,
+        },
+        SetSettings {
+            seek_seconds: i32,
+        },
+        Reopen,
+    }
+
+    fn progress_strategy() -> impl Strategy<Value = ProgressChoice> {
+        prop_oneof![
+            1 => Just(ProgressChoice::Zero),
+            4 => (1u64..=60_000).prop_map(ProgressChoice::At),
+            2 => Just(ProgressChoice::Completed),
+        ]
+    }
+
+    fn history_op_strategy() -> impl Strategy<Value = HistoryOp> {
+        let pos_ms = prop_oneof![
+            1 => Just(0u64),
+            4 => 1u64..=60_000,
+        ];
+        prop_oneof![
+            4 => (0usize..4, 1u64..=6, 1u32..=4, pos_ms).prop_map(
+                |(bvid_idx, cid, part, pos_ms)| HistoryOp::SaveGuestResume {
+                    bvid_idx,
+                    cid,
+                    part,
+                    pos_ms,
+                },
+            ),
+            2 => (0usize..4, 1u64..=6).prop_map(|(bvid_idx, cid)| HistoryOp::ClearGuestResume {
+                bvid_idx,
+                cid,
+            }),
+            2 => (0usize..4, 1u64..=6, 1u32..=4).prop_map(|(bvid_idx, cid, part)| {
+                HistoryOp::SaveGuestCompletion { bvid_idx, cid, part }
+            }),
+            4 => (1u64..=2, 0usize..4, 1u64..=6, 1u32..=4, progress_strategy()).prop_map(
+                |(uid, bvid_idx, cid, part, progress)| HistoryOp::SaveAccountResume {
+                    uid,
+                    bvid_idx,
+                    cid,
+                    part,
+                    progress,
+                },
+            ),
+            3 => (1u64..=2, 0usize..4, 1u64..=6, progress_strategy()).prop_map(
+                |(uid, bvid_idx, cid, progress)| HistoryOp::SaveSyncedResume {
+                    uid,
+                    bvid_idx,
+                    cid,
+                    progress,
+                },
+            ),
+            2 => (0u8..=2, 0usize..4, 1u64..=6, 1u32..=4, progress_strategy()).prop_map(
+                |(identity, bvid_idx, cid, part, progress)| HistoryOp::SaveReview {
+                    identity,
+                    bvid_idx,
+                    cid,
+                    part,
+                    progress,
+                },
+            ),
+            2 => (0u8..=2, any::<bool>()).prop_map(|(identity, all)| {
+                HistoryOp::DeleteLocalHistory { identity, all }
+            }),
+            1 => prop_oneof![Just(5), Just(10), Just(15)]
+                .prop_map(|seek_seconds| HistoryOp::SetSettings { seek_seconds }),
+            2 => Just(HistoryOp::Reopen),
+        ]
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct ModelActivity {
+        cid: NonZeroU64,
+        progress: WatchProgress,
+        review: bool,
+        order: u64,
+    }
+
+    struct HistoryModel {
+        guest_resume: BTreeMap<usize, ResumePoint>,
+        account_resume: BTreeMap<(u64, usize), AccountResume>,
+        activity: BTreeMap<(u8, usize, u32), ModelActivity>,
+        settings: PlaybackSettings,
+        seq: u64,
+    }
+
+    impl HistoryModel {
+        fn new() -> Self {
+            Self {
+                guest_resume: BTreeMap::new(),
+                account_resume: BTreeMap::new(),
+                activity: BTreeMap::new(),
+                settings: PlaybackSettings::default(),
+                seq: 0,
+            }
+        }
+
+        fn next_seq(&mut self) -> u64 {
+            self.seq += 1;
+            self.seq
+        }
+
+        fn upsert_activity(
+            &mut self,
+            identity: u8,
+            bvid_idx: usize,
+            part: u32,
+            cid: NonZeroU64,
+            progress: WatchProgress,
+            review: bool,
+        ) {
+            if matches!(progress, WatchProgress::At(d) if d.is_zero()) {
+                return;
+            }
+            let order = self.next_seq();
+            self.activity
+                .insert((identity, bvid_idx, part), ModelActivity { cid, progress, review, order });
+        }
+
+        fn latest_activity_for(&self, identity: u8) -> Option<(usize, u32)> {
+            self.activity
+                .iter()
+                .filter(|(key, _)| key.0 == identity)
+                .max_by_key(|(_, entry)| entry.order)
+                .map(|(&(_, bvid_idx, part), _)| (bvid_idx, part))
+        }
+    }
+
+    fn identity_from_id(id: u8) -> Identity {
+        match NonZeroU64::new(u64::from(id)) {
+            None => Identity::Guest,
+            Some(uid) => Identity::Saved(uid),
+        }
+    }
+
+    fn all_bvids() -> [Bvid; 4] {
+        [
+            Bvid::from_aid(NonZeroU64::new(1).unwrap()).unwrap(),
+            Bvid::from_aid(NonZeroU64::new(2).unwrap()).unwrap(),
+            Bvid::from_aid(NonZeroU64::new(3).unwrap()).unwrap(),
+            Bvid::from_aid(NonZeroU64::new(4).unwrap()).unwrap(),
+        ]
+    }
+
+    fn drain_local_history(
+        store: &HistoryStore,
+        identity: Identity,
+    ) -> Result<Vec<(HistoryKey, Progress)>, TestCaseError> {
+        let mut cursor = None;
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        let mut prev_kid: Option<NonZeroU64> = None;
+        for _ in 0..16 {
+            let page = store.local_history(identity, "", cursor).unwrap();
+            for item in page.items {
+                let Some(ListKey::History(key)) = item.key else {
+                    prop_assert!(false, "missing history key");
+                    unreachable!();
+                };
+                if let Some(prev) = prev_kid {
+                    prop_assert!(key.kid < prev);
+                }
+                prev_kid = Some(key.kid);
+                prop_assert!(seen.insert((key.business.clone(), key.kid)));
+                out.push((key, item.progress.unwrap()));
+            }
+            match page.next {
+                Some(Cursor::Local(next_before)) => cursor = Some(next_before),
+                Some(_) => {
+                    prop_assert!(false, "unexpected non-local cursor");
+                    break;
+                }
+                None => break,
+            }
+        }
+        Ok(out)
+    }
+
+    fn assert_store_matches_model(
+        store: &HistoryStore,
+        model: &HistoryModel,
+        bvids: &[Bvid; 4],
+        check_keywords: bool,
+    ) -> Result<(), TestCaseError> {
+        prop_assert_eq!(store.playback_settings().unwrap(), model.settings);
+
+        for (idx, bvid) in bvids.iter().enumerate() {
+            let guest_actual = store.resume(Identity::Guest, bvid).unwrap().map(|(_, p)| p);
+            prop_assert_eq!(guest_actual, model.guest_resume.get(&idx).copied());
+
+            for uid_raw in 1u64..=2 {
+                let uid = NonZeroU64::new(uid_raw).unwrap();
+                let expected_acc =
+                    model.account_resume.get(&(uid_raw, idx)).copied().unwrap_or_default();
+                let actual_acc = store.account_resume(uid, bvid).unwrap();
+                prop_assert_eq!(actual_acc, expected_acc);
+
+                let actual_resume = store.resume(Identity::Saved(uid), bvid).unwrap().map(|(_, p)| p);
+                let expected_resume = expected_acc.local.and_then(LocalWatch::resume_point);
+                prop_assert_eq!(actual_resume, expected_resume);
+            }
+        }
+
+        for id in 0u8..=2 {
+            let identity = identity_from_id(id);
+            let actual_map = store.playback_activity(identity, bvids).unwrap();
+            let mut expected_all: Vec<(u64, usize, u32, ModelActivity)> = model
+                .activity
+                .iter()
+                .filter(|(key, _)| key.0 == id)
+                .map(|(&(_, bvid_idx, part), &entry)| (entry.order, bvid_idx, part, entry))
+                .collect();
+            expected_all.sort_by_key(|(order, _, _, _)| std::cmp::Reverse(*order));
+
+            for (idx, bvid) in bvids.iter().enumerate() {
+                let expected_for_bvid: Vec<(NonZeroU32, Option<NonZeroU64>, WatchProgress, bool)> =
+                    expected_all
+                        .iter()
+                        .filter(|(_, b, _, _)| *b == idx)
+                        .map(|(_, _, p, e)| {
+                            (NonZeroU32::new(*p).unwrap(), Some(e.cid), e.progress, e.review)
+                        })
+                        .collect();
+                let actual_for_bvid = actual_map.get(bvid).map(Vec::as_slice).unwrap_or(&[]);
+                for window in actual_for_bvid.windows(2) {
+                    prop_assert!(window[0].recency > window[1].recency);
+                }
+                let projected: Vec<(NonZeroU32, Option<NonZeroU64>, WatchProgress, bool)> =
+                    actual_for_bvid
+                        .iter()
+                        .map(|a| (a.part, a.cid, a.progress, a.review))
+                        .collect();
+                prop_assert_eq!(projected, expected_for_bvid);
+            }
+
+            let drained = drain_local_history(store, identity)?;
+            prop_assert_eq!(drained.len(), expected_all.len());
+            for ((key, progress), (_, bvid_idx, _, entry)) in drained.iter().zip(&expected_all) {
+                prop_assert_eq!(key.business.as_str(), bvids[*bvid_idx].as_str());
+                let expected_progress = match entry.progress {
+                    WatchProgress::At(d) => Progress::Elapsed(d),
+                    WatchProgress::Completed => Progress::Completed,
+                };
+                prop_assert_eq!(*progress, expected_progress);
+            }
+
+            if check_keywords {
+                let all_keys: HashSet<(String, NonZeroU64)> =
+                    drained.into_iter().map(|(k, _)| (k.business, k.kid)).collect();
+                for keyword in ["'", "%", "_", "\0", "Ｐ ２", "p1", "' OR 1=1 --", "bv1"] {
+                    let filtered = store.local_history(identity, keyword, None).unwrap();
+                    for item in filtered.items {
+                        let Some(ListKey::History(key)) = item.key else {
+                            prop_assert!(false, "missing history key in filtered results");
+                            unreachable!();
+                        };
+                        prop_assert!(all_keys.contains(&(key.business, key.kid)));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 32,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn history_store_stateful_model_preserves_isolation_pagination_and_reopen(
+            ops in prop::collection::vec(history_op_strategy(), 1..=30),
+        ) {
+            let dir = tempdir().unwrap();
+            let path = dir.path().join("history.sqlite3");
+            let bvids = all_bvids();
+            let mut store = HistoryStore::open(&path).unwrap();
+            let mut model = HistoryModel::new();
+
+            assert_store_matches_model(&store, &model, &bvids, false)?;
+
+            for op in ops {
+                let is_reopen = matches!(op, HistoryOp::Reopen);
+                match op {
+                    HistoryOp::SaveGuestResume { bvid_idx, cid, part, pos_ms } => {
+                        let cid_nz = NonZeroU64::new(cid).unwrap();
+                        let part_nz = NonZeroU32::new(part).unwrap();
+                        let point = ResumePoint {
+                            cid: cid_nz,
+                            part: part_nz,
+                            position: Duration::from_millis(pos_ms),
+                        };
+                        store.save_resume(&bvids[bvid_idx], point).unwrap();
+                        if pos_ms == 0 {
+                            if model
+                                .guest_resume
+                                .get(&bvid_idx)
+                                .is_some_and(|existing| existing.cid == cid_nz)
+                            {
+                                model.guest_resume.remove(&bvid_idx);
+                            }
+                        } else {
+                            model.guest_resume.insert(bvid_idx, point);
+                            model.upsert_activity(
+                                0,
+                                bvid_idx,
+                                part,
+                                cid_nz,
+                                WatchProgress::At(Duration::from_millis(pos_ms)),
+                                false,
+                            );
+                        }
+                    }
+                    HistoryOp::ClearGuestResume { bvid_idx, cid } => {
+                        let cid_nz = NonZeroU64::new(cid).unwrap();
+                        store.clear_resume(&bvids[bvid_idx], cid_nz).unwrap();
+                        if model
+                            .guest_resume
+                            .get(&bvid_idx)
+                            .is_some_and(|existing| existing.cid == cid_nz)
+                        {
+                            model.guest_resume.remove(&bvid_idx);
+                        }
+                    }
+                    HistoryOp::SaveGuestCompletion { bvid_idx, cid, part } => {
+                        let cid_nz = NonZeroU64::new(cid).unwrap();
+                        let part_nz = NonZeroU32::new(part).unwrap();
+                        store
+                            .save_guest_completion(&bvids[bvid_idx], cid_nz, part_nz)
+                            .unwrap();
+                        if model
+                            .guest_resume
+                            .get(&bvid_idx)
+                            .is_some_and(|existing| existing.cid == cid_nz)
+                        {
+                            model.guest_resume.remove(&bvid_idx);
+                        }
+                        model.upsert_activity(
+                            0,
+                            bvid_idx,
+                            part,
+                            cid_nz,
+                            WatchProgress::Completed,
+                            false,
+                        );
+                    }
+                    HistoryOp::SaveAccountResume { uid, bvid_idx, cid, part, progress } => {
+                        let uid_nz = NonZeroU64::new(uid).unwrap();
+                        let cid_nz = NonZeroU64::new(cid).unwrap();
+                        let part_nz = NonZeroU32::new(part).unwrap();
+                        let wp = progress.into_watch_progress();
+                        let watch = LocalWatch {
+                            part: part_nz,
+                            point: WatchPoint { cid: cid_nz, progress: wp },
+                        };
+                        store
+                            .save_account_resume(uid_nz, &bvids[bvid_idx], watch)
+                            .unwrap();
+                        let entry = model.account_resume.entry((uid, bvid_idx)).or_default();
+                        entry.local = Some(watch);
+                        model.upsert_activity(uid as u8, bvid_idx, part, cid_nz, wp, false);
+                    }
+                    HistoryOp::SaveSyncedResume { uid, bvid_idx, cid, progress } => {
+                        let uid_nz = NonZeroU64::new(uid).unwrap();
+                        let cid_nz = NonZeroU64::new(cid).unwrap();
+                        let point = WatchPoint {
+                            cid: cid_nz,
+                            progress: progress.into_watch_progress(),
+                        };
+                        store
+                            .save_synced_resume(uid_nz, &bvids[bvid_idx], point)
+                            .unwrap();
+                        let entry = model.account_resume.entry((uid, bvid_idx)).or_default();
+                        entry.last_synced = Some(point);
+                    }
+                    HistoryOp::SaveReview { identity, bvid_idx, cid, part, progress } => {
+                        let cid_nz = NonZeroU64::new(cid).unwrap();
+                        let part_nz = NonZeroU32::new(part).unwrap();
+                        let wp = progress.into_watch_progress();
+                        let watch = LocalWatch {
+                            part: part_nz,
+                            point: WatchPoint { cid: cid_nz, progress: wp },
+                        };
+                        store
+                            .save_review(identity_from_id(identity), &bvids[bvid_idx], watch)
+                            .unwrap();
+                        model.upsert_activity(identity, bvid_idx, part, cid_nz, wp, true);
+                    }
+                    HistoryOp::DeleteLocalHistory { identity, all } => {
+                        let ident = identity_from_id(identity);
+                        if all {
+                            store.delete_local_history(ident, None).unwrap();
+                            model.activity.retain(|&(id, _, _), _| id != identity);
+                            if identity == 0 {
+                                model.guest_resume.clear();
+                            } else {
+                                let uid = u64::from(identity);
+                                model.account_resume.retain(|&(u, _), _| u != uid);
+                            }
+                        } else {
+                            let page = store.local_history(ident, "", None).unwrap();
+                            if let Some(ListKey::History(key)) =
+                                page.items.first().and_then(|item| item.key.clone())
+                            {
+                                store.delete_local_history(ident, Some(&[key])).unwrap();
+                                let (bvid_idx, part) =
+                                    model.latest_activity_for(identity).unwrap();
+                                model.activity.remove(&(identity, bvid_idx, part));
+                                let part_nz = NonZeroU32::new(part).unwrap();
+                                if identity == 0 {
+                                    if model
+                                        .guest_resume
+                                        .get(&bvid_idx)
+                                        .is_some_and(|r| r.part == part_nz)
+                                    {
+                                        model.guest_resume.remove(&bvid_idx);
+                                    }
+                                } else {
+                                    let uid = u64::from(identity);
+                                    if model
+                                        .account_resume
+                                        .get(&(uid, bvid_idx))
+                                        .and_then(|r| r.local)
+                                        .is_some_and(|l| l.part == part_nz)
+                                    {
+                                        model.account_resume.remove(&(uid, bvid_idx));
+                                    }
+                                }
+                            } else {
+                                prop_assert_eq!(model.latest_activity_for(identity), None);
+                            }
+                        }
+                    }
+                    HistoryOp::SetSettings { seek_seconds } => {
+                        let settings = PlaybackSettings { seek_seconds };
+                        store.set_playback_settings(settings).unwrap();
+                        model.settings = settings;
+                    }
+                    HistoryOp::Reopen => {
+                        drop(store);
+                        store = HistoryStore::open(&path).unwrap();
+                    }
+                }
+
+                assert_store_matches_model(&store, &model, &bvids, is_reopen)?;
+            }
+            assert_store_matches_model(&store, &model, &bvids, true)?;
+        }
+    }
+}
