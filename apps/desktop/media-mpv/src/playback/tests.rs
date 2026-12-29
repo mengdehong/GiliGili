@@ -93,6 +93,60 @@ fn audio_meter_tracks_real_pcm_and_detaches_without_changing_gain() {
 }
 
 #[test]
+fn audio_meter_parks_and_detaches_filter_when_inaudible_then_resumes() {
+    use std::io::{Seek, SeekFrom};
+    let mut wav = audio();
+    wav.seek(SeekFrom::Start(44)).unwrap();
+    wav.write_all(&[160, 128, 96, 128].repeat(8000)).unwrap();
+    let (mpv, configured) = initialize_mpv(|init| init.set_option("vid", "no")).unwrap();
+    configured.unwrap();
+    mpv.command("loadfile", &[wav.path().to_str().unwrap()]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while !matches!(mpv.wait_event(0.1), Some(Ok(Event::PlaybackRestart))) {
+        assert!(Instant::now() < deadline);
+    }
+    let gate = OutputGate::default();
+    let mut meter = AudioMeter::default();
+    let rx = gate.subscribe_levels();
+
+    assert!(meter.sample(&mpv, &gate, false).is_none());
+    assert_eq!(rx.try_recv().ok(), Some(0.));
+    assert!(!mpv.get_property::<String>("af").unwrap().contains("gili-level"));
+    assert!(meter.sample(&mpv, &gate, false).is_none());
+    assert!(rx.try_recv().is_err());
+
+    let mut peak = 0_f32;
+    while peak < 0.3 {
+        assert!(Instant::now() < deadline, "meter did not resume when audible");
+        assert!(meter.sample(&mpv, &gate, true).is_some());
+        peak = peak.max(rx.try_recv().unwrap_or_default());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(mpv.get_property::<String>("af").unwrap().contains("gili-level"));
+
+    let mut next = meter.sample(&mpv, &gate, false);
+    assert!(!mpv.get_property::<String>("af").unwrap().contains("gili-level"));
+    while next.is_some() {
+        assert!(Instant::now() < deadline, "meter did not park after decay");
+        std::thread::sleep(Duration::from_millis(45));
+        next = meter.sample(&mpv, &gate, false);
+    }
+    assert_eq!(meter.level(), 0.);
+    assert!(meter.sample(&mpv, &gate, false).is_none());
+
+    let mut resumed_peak = 0_f32;
+    while resumed_peak < 0.3 {
+        assert!(Instant::now() < deadline, "meter did not resume after park");
+        assert!(meter.sample(&mpv, &gate, true).is_some());
+        resumed_peak = resumed_peak.max(rx.try_recv().unwrap_or_default());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(rx);
+    assert!(meter.sample(&mpv, &gate, true).is_none());
+    assert!(!mpv.get_property::<String>("af").unwrap().contains("gili-level"));
+}
+
+#[test]
 fn closing_active_audio_releases_the_meter_on_reuse_and_shutdown() {
     let backend = MpvBackend::default();
     let wav = audio();
@@ -366,7 +420,7 @@ fn playing_video_delivers_original_frames_before_upscaling() {
     player.send(Command::Video(VideoCommand::SetSuperResolution(SuperResolution::Fsrcnnx)));
     let mut originals = 0;
     next_matching(&mut updates, |update| {
-        if let Some(Frame::Shared(frame)) = &update.frame {
+        if let Some(Frame::Shared(frame, _)) = &update.frame {
             if frame.size() == [32, 32] {
                 return true;
             }
@@ -410,7 +464,7 @@ fn paused_resize_switches_between_restore_and_upscale() {
                     assert!(status.phase == Phase::Paused);
                     submitted = status.super_resolution.state == EnhancementState::Submitted;
                 }
-                if let Some(Frame::Shared(frame)) = &update.frame {
+                if let Some(Frame::Shared(frame, _)) = &update.frame {
                     rendered = frame.size() == size;
                 }
                 submitted && rendered
@@ -452,7 +506,7 @@ fn paused_player_repaints_when_switching_enhancement() {
                 assert!(status.phase == Phase::Paused);
                 position = status.confirmed_position;
             }
-            if let Some(Frame::Shared(SharedFrame::CoreVideo(output))) = &update.frame {
+            if let Some(Frame::Shared(SharedFrame::CoreVideo(output), _)) = &update.frame {
                 frame = Some(output.clone());
             }
             frame.is_some() && position.is_some()
@@ -575,7 +629,7 @@ fn an_enqueued_capture_survives_session_replacement() {
         backend.wait_for_stopped_players();
         return;
     }
-    let media_output::Frame::Shared(frame) = first.frame.unwrap() else {
+    let media_output::Frame::Shared(frame, _) = first.frame.unwrap() else {
         panic!("CoreVideo shared frame unavailable");
     };
 
@@ -875,7 +929,7 @@ fn first_picture(player: &dyn Player, updates: &mut Updates) -> (u8, Status) {
     let update = next_matching(updates, |update| update.frame.is_some());
     let image = match update.frame.unwrap() {
         media_output::Frame::Pixels(image) => image,
-        media_output::Frame::Shared(frame) => {
+        media_output::Frame::Shared(frame, _) => {
             complete(player.capture(frame), Instant::now() + Duration::from_secs(5)).unwrap()
         }
     };
@@ -1073,7 +1127,7 @@ fn interpolation_keeps_original_pts_and_recovers_from_speed_changes_and_seeks() 
     let mut last_fps = None;
     loop {
         let update = next_matching(&mut updates, |_| true);
-        if let Some(Frame::Shared(SharedFrame::CoreVideo(frame))) = update.frame
+        if let Some(Frame::Shared(SharedFrame::CoreVideo(frame), _)) = update.frame
             && let Some(yuv) = frame.yuv()
         {
             pts.push(yuv.pts);
@@ -1158,7 +1212,7 @@ fn interpolation_keeps_original_pts_and_recovers_from_speed_changes_and_seeks() 
             assert_eq!(status.interpolation.state, State::Off);
             assert!(status.position < 2.);
         }
-        if let Some(Frame::Shared(SharedFrame::CoreVideo(frame))) = update.frame
+        if let Some(Frame::Shared(SharedFrame::CoreVideo(frame), _)) = update.frame
             && let Some(yuv) = frame.yuv()
         {
             assert!((0.0..2.).contains(&yuv.pts));
@@ -1207,7 +1261,7 @@ fn paused_mirror_stays_shared_and_import_failure_recovers_without_playing() {
     player.resize(128., 64., 1.);
     let shared = |updates: &mut Updates| {
         let update = next_matching(updates, |u| u.frame.is_some());
-        let Some(Frame::Shared(frame)) = update.frame else {
+        let Some(Frame::Shared(frame, _)) = update.frame else {
             panic!("expected DMA-BUF")
         };
         assert_eq!(frame.size(), [64, 32]);
@@ -1223,13 +1277,13 @@ fn paused_mirror_stays_shared_and_import_failure_recovers_without_playing() {
     assert!(normal.get_pixel(8, 8)[0] < normal.get_pixel(56, 8)[0]);
     player.send(Command::Video(VideoCommand::SetMirror(true)));
     let mirrored = next_matching(&mut updates, |update| {
-        let Some(Frame::Shared(frame)) = &update.frame else {
+        let Some(Frame::Shared(frame, _)) = &update.frame else {
             return false;
         };
         let image = capture(frame.clone());
         image.get_pixel(8, 8)[0] > image.get_pixel(56, 8)[0]
     });
-    let Some(Frame::Shared(mirrored)) = mirrored.frame else {
+    let Some(Frame::Shared(mirrored, _)) = mirrored.frame else {
         unreachable!()
     };
     assert!(matches!(mirrored, video_frame::SharedFrame::Decoded(_)));
@@ -1477,7 +1531,7 @@ fn dolby_vision_uses_native_hdr_and_sdr_output() {
             let mut pts = None;
             next_matching(&mut updates, |update| {
                 let Some(frame) = &update.frame else { return false };
-                let Frame::Shared(SharedFrame::CoreVideo(frame)) = frame else {
+                let Frame::Shared(SharedFrame::CoreVideo(frame), _) = frame else {
                     panic!("Dolby Vision fell back to software output");
                 };
                 let yuv = frame.yuv().unwrap();
@@ -1529,7 +1583,7 @@ fn paused_multipart_playback_seeks_across_cached_files_without_resuming() {
         if let Some(frame) = update.frame {
             let image = match frame {
                 Frame::Pixels(image) => image,
-                Frame::Shared(frame) => complete(player.capture(frame), deadline).unwrap(),
+                Frame::Shared(frame, _) => complete(player.capture(frame), deadline).unwrap(),
             };
             picture |= image.into_bgra().get_pixel(8, 8)[0] < 100;
         }

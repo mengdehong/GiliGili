@@ -798,9 +798,7 @@ impl<V: VideoOutput> Playback<'_, V> {
                 command = Some(next);
             }
         }
-        if self.relay.is_some() {
-            command = self.seeks.update(command, Instant::now());
-        }
+        command = self.seeks.update(command, Instant::now());
         Ok(command)
     }
 

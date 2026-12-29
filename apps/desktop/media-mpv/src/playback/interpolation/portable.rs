@@ -181,19 +181,19 @@ impl<'a> Session<'a> {
             return Some(frame);
         };
         let (frame, pixels) = match frame {
-            Frame::Shared(surface) => {
+            Frame::Shared(surface, release) => {
                 let size = surface.size();
                 if size[0].max(size[1]) > 1920 || size[0].min(size[1]) > 1080 {
                     self.pipeline.report.state = State::Resolution;
                     self.previous = None;
-                    return Some(Frame::Shared(surface));
+                    return Some(Frame::Shared(surface, release));
                 }
                 let Ok(pixels) = renderer.capture(&surface) else {
                     self.previous = None;
                     self.pipeline.report.state = State::Unsupported;
-                    return Some(Frame::Shared(surface));
+                    return Some(Frame::Shared(surface, release));
                 };
-                (Frame::Shared(surface), pixels.into_bgra())
+                (Frame::Shared(surface, release), pixels.into_bgra())
             }
             Frame::Pixels(image) => {
                 let pixels = image.into_bgra();

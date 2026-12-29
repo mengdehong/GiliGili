@@ -1,4 +1,4 @@
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod color;
 #[cfg(target_os = "linux")]
 mod vulkan;
@@ -49,6 +49,72 @@ impl RedrawState {
             Self::Clean | Self::Dirty => Self::Dirty,
             Self::Backpressure => Self::Backpressure,
         };
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[derive(Default)]
+pub(super) struct SlotWake {
+    wake: std::sync::Mutex<Option<Arc<Wake>>>,
+    waiting: std::sync::atomic::AtomicBool,
+    released: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+impl SlotWake {
+    pub(super) fn set_wake(&self, wake: Option<Arc<Wake>>) {
+        if wake.is_none() {
+            self.waiting.store(false, std::sync::atomic::Ordering::Release);
+            self.released.store(false, std::sync::atomic::Ordering::Release);
+        }
+        *self.wake.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = wake;
+    }
+
+    pub(super) fn arm(&self) {
+        self.released.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.waiting.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(super) fn disarm(&self) {
+        self.waiting.store(false, std::sync::atomic::Ordering::Release);
+        self.released.store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(super) fn take_released(&self) -> bool {
+        self.released.swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    pub(super) fn wake_now(&self) {
+        self.waiting.store(false, std::sync::atomic::Ordering::Release);
+        if let Some(wake) = self
+            .wake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            wake.request_render();
+        }
+    }
+
+    pub(super) fn release(self: &Arc<Self>) -> media_output::FrameRelease {
+        let slot_wake = Arc::clone(self);
+        media_output::FrameRelease::new(move || {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+            if slot_wake.waiting.load(std::sync::atomic::Ordering::Relaxed)
+                && slot_wake.waiting.swap(false, std::sync::atomic::Ordering::AcqRel)
+            {
+                slot_wake.released.store(true, std::sync::atomic::Ordering::Release);
+                if let Some(wake) = slot_wake
+                    .wake
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                {
+                    wake.request_render();
+                }
+            }
+        })
     }
 }
 
@@ -252,7 +318,7 @@ impl<'mpv> Renderer<'mpv> {
                         let hdr_off = sr.hdr == media_core::playback::HdrOutput::Off;
                         let frame =
                             renderer.frame(size, rotation, mirrored, sr.native_mode(), hdr_off)?;
-                        if let Some(Frame::Shared(SharedFrame::CoreVideo(buffer))) = &frame {
+                        if let Some(Frame::Shared(SharedFrame::CoreVideo(buffer), _)) = &frame {
                             buffer.set_sdr_to_hdr(
                                 sr.presentation().range == video_frame::VideoRange::Expand,
                             );
@@ -290,11 +356,11 @@ impl<'mpv> Renderer<'mpv> {
             return Ok(frame);
         }
         #[cfg(any(target_os = "linux", target_os = "windows"))]
-        if matches!(&frame, Some(Frame::Shared(_))) {
+        if matches!(&frame, Some(Frame::Shared(_, _))) {
             return Ok(frame);
         }
         #[cfg(target_os = "macos")]
-        if matches!(&frame, Some(Frame::Shared(SharedFrame::CoreVideo(_)))) {
+        if matches!(&frame, Some(Frame::Shared(SharedFrame::CoreVideo(_), _))) {
             return Ok(frame);
         }
         let Some(frame) = frame else {
@@ -302,7 +368,7 @@ impl<'mpv> Renderer<'mpv> {
         };
         let mut image = match frame {
             Frame::Pixels(image) => image,
-            Frame::Shared(frame) => self.capture(&frame)?,
+            Frame::Shared(frame, _) => self.capture(&frame)?,
         }
         .into_bgra();
         image::imageops::flip_horizontal_in_place(&mut image);
@@ -310,7 +376,19 @@ impl<'mpv> Renderer<'mpv> {
     }
 
     pub(super) fn set_wake(&mut self, wake: Option<Arc<Wake>>) {
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        if let Output::Gpu(renderer) = &mut self.output {
+            renderer.set_slot_wake(wake.clone());
+        }
         self.context_mut().set_wake(wake);
+    }
+
+    pub(super) fn take_slot_released(&self) -> bool {
+        match &self.output {
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            Output::Gpu(renderer) => renderer.take_slot_released(),
+            Output::Software(_) => false,
+        }
     }
 
     #[cfg(any(test, not(target_os = "macos")))]
@@ -634,5 +712,63 @@ mod tests {
         for target in [0, -1, clock - 1, clock + 2_000_000_000, i64::MAX] {
             assert_eq!(target_offset(target, clock), None);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn slot_wake_fires_after_shared_frame_drops_and_only_when_armed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::{
+            Weak,
+            atomic::{AtomicBool, Ordering},
+        };
+        use video_frame::linux::{Buffer, BufferFormat, ExternalMemory, Frame as Shared};
+
+        let fd =
+            || -> std::io::Result<std::os::fd::OwnedFd> { Ok(std::fs::File::open("/dev/null")?.into()) };
+        let buffer = Arc::new(Buffer::new(
+            1,
+            BufferFormat::Rgba8Unorm,
+            ExternalMemory::DmaBuf { modifier: 0, stride: 4, offset: 0 },
+            fd()?,
+            1,
+            1,
+        ));
+        let wake = Wake::new();
+        let slot_wake = Arc::new(SlotWake::default());
+        slot_wake.set_wake(Some(wake.clone()));
+
+        let idle_shared = Arc::new(Shared::new(buffer.clone(), Some(fd()?), Arc::default()));
+        let idle_frame = Frame::Shared(SharedFrame::DmaBuf(idle_shared), Some(slot_wake.release()));
+        drop(idle_frame);
+        assert!(!slot_wake.take_released());
+
+        let busy_shared = Arc::new(Shared::new(buffer, Some(fd()?), Arc::default()));
+        let weak: Weak<Shared> = Arc::downgrade(&busy_shared);
+        let saw_free_on_drop = Arc::new(AtomicBool::new(false));
+        let fires = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let check = saw_free_on_drop.clone();
+        let fires_cb = fires.clone();
+        let inner_release = std::sync::Mutex::new(Some(slot_wake.release()));
+        let probe_release = media_output::FrameRelease::new(move || {
+            fires_cb.fetch_add(1, Ordering::AcqRel);
+            check.store(weak.strong_count() == 0, Ordering::Release);
+            let _ = inner_release
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+        });
+        let extra_clone = probe_release.clone();
+        let busy_frame = Frame::Shared(SharedFrame::DmaBuf(busy_shared), Some(probe_release));
+        slot_wake.arm();
+        drop(extra_clone);
+        assert_eq!(fires.load(Ordering::Acquire), 0);
+        assert!(!slot_wake.take_released());
+        drop(busy_frame);
+        assert_eq!(fires.load(Ordering::Acquire), 1);
+        assert!(saw_free_on_drop.load(Ordering::Acquire));
+        assert!(slot_wake.take_released());
+        assert!(!slot_wake.take_released());
+        Ok(())
     }
 }

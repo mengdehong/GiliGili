@@ -1,4 +1,4 @@
-use std::{io, pin::Pin};
+use std::{io, pin::Pin, sync::Arc};
 use media_core::{
     playback::{
         self, EnhancementPipeline, FrameBackend, HdrOutput, SubtitleFile, VideoCapabilities,
@@ -21,9 +21,29 @@ pub struct Capture {
     pub reply: async_channel::Sender<Result<BgraImage, String>>,
 }
 
+struct FrameReleaseGuard<F: ?Sized + Fn() + Send + Sync>(F);
+
+impl<F: ?Sized + Fn() + Send + Sync> Drop for FrameReleaseGuard<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+#[derive(Clone)]
+pub struct FrameRelease {
+    _guard: Arc<FrameReleaseGuard<dyn Fn() + Send + Sync>>,
+}
+
+impl FrameRelease {
+    pub fn new(on_drop: impl Fn() + Send + Sync + 'static) -> Self {
+        let guard: Arc<FrameReleaseGuard<dyn Fn() + Send + Sync>> = Arc::new(FrameReleaseGuard(on_drop));
+        Self { _guard: guard }
+    }
+}
+
 pub enum Frame {
     Pixels(BgraImage),
-    Shared(SharedFrame),
+    Shared(SharedFrame, Option<FrameRelease>),
 }
 
 pub fn presentation(
@@ -134,5 +154,25 @@ mod tests {
                 assert_eq!(presentation(fallback, hdr, None).range, VideoRange::Sdr);
             }
         }
+    }
+
+    #[test]
+    fn frame_release_runs_once_only_when_final_clone_drops() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let fires = Arc::new(AtomicUsize::new(0));
+        let counter = fires.clone();
+        let first = FrameRelease::new(move || {
+            counter.fetch_add(1, Ordering::AcqRel);
+        });
+        let second = first.clone();
+        let third = second.clone();
+
+        drop(first);
+        assert_eq!(fires.load(Ordering::Acquire), 0);
+        drop(second);
+        assert_eq!(fires.load(Ordering::Acquire), 0);
+        drop(third);
+        assert_eq!(fires.load(Ordering::Acquire), 1);
     }
 }

@@ -19,7 +19,7 @@ use gpui_kit::{
     px, size,
 };
 use media_core::playback::{DisplayTiming, PictureFit, StartupStage, StartupTrace, VideoCommand};
-use media_output::{BgraImage, Command, Frame, OutputGate, Player, SharedFrame};
+use media_output::{BgraImage, Command, Frame, FrameRelease, OutputGate, Player, SharedFrame};
 use smallvec::smallvec;
 use ui_core::{
     export::{
@@ -36,17 +36,20 @@ use crate::ui::export;
 pub struct RenderedFrame {
     pub image: Arc<RenderImage>,
     shared: Option<SharedFrame>,
+    _release: Option<FrameRelease>,
 }
 
 impl RenderedFrame {
     fn new(frame: Frame) -> Self {
-        let (image, shared) = match frame {
+        let (image, shared, release) = match frame {
             Frame::Pixels(pixels) => {
-                (RenderImage::new(smallvec![image::Frame::new(pixels.into_bgra())]), None)
+                (RenderImage::new(smallvec![image::Frame::new(pixels.into_bgra())]), None, None)
             }
-            Frame::Shared(frame) => (RenderImage::from_video_frame(frame.clone()), Some(frame)),
+            Frame::Shared(frame, release) => {
+                (RenderImage::from_video_frame(frame.clone()), Some(frame), release)
+            }
         };
-        Self { image: Arc::new(image), shared }
+        Self { image: Arc::new(image), shared, _release: release }
     }
 
     fn atlas_image(self) -> Option<Arc<RenderImage>> {

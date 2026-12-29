@@ -10,7 +10,8 @@ use media_output::{Capture, Frame, Options};
 
 use super::{interpolation, renderer::Renderer};
 
-const RENDER_RETRY: Duration = Duration::from_millis(2);
+const RENDER_RETRY_MIN: Duration = Duration::from_millis(16);
+const RENDER_RETRY_MAX: Duration = Duration::from_millis(500);
 
 struct Geometry {
     viewport: [u32; 2],
@@ -86,6 +87,13 @@ impl FrameSchedule {
         }
     }
 
+    fn has_pending_retry(&self, now: Instant) -> bool {
+        match self {
+            Self::RetryAt(retry) | Self::ScheduledWithRetry { retry, .. } => *retry > now,
+            Self::Idle | Self::Scheduled(_) => false,
+        }
+    }
+
     fn retry_due(&self, now: Instant, changed: bool) -> bool {
         match self {
             Self::RetryAt(retry) | Self::ScheduledWithRetry { retry, .. } => now >= *retry || changed,
@@ -143,6 +151,7 @@ pub(super) struct DesktopVideo<'r, 'm> {
     interpolation: interpolation::Session<'m>,
     geometry: Geometry,
     frames: FrameSchedule,
+    retry_delay: Duration,
 }
 
 impl<'r, 'm> DesktopVideo<'r, 'm> {
@@ -179,6 +188,7 @@ impl<'r, 'm> DesktopVideo<'r, 'm> {
                 pacer: FramePacer::default(),
             },
             frames: FrameSchedule::Idle,
+            retry_delay: RENDER_RETRY_MIN,
         }
     }
 
@@ -272,10 +282,12 @@ impl VideoOutput for DesktopVideo<'_, '_> {
     fn reset(&mut self) {
         self.interpolation.reset();
         self.geometry.pacer.reset();
+        self.retry_delay = RENDER_RETRY_MIN;
     }
 
     fn discard(&mut self) {
         self.frames = FrameSchedule::Idle;
+        self.retry_delay = RENDER_RETRY_MIN;
     }
 
     fn loaded(&mut self) {
@@ -308,6 +320,7 @@ impl VideoOutput for DesktopVideo<'_, '_> {
                 renderer.redraw();
             } else {
                 renderer.trim();
+                self.retry_delay = RENDER_RETRY_MIN;
             }
         }
     }
@@ -323,6 +336,7 @@ impl VideoOutput for DesktopVideo<'_, '_> {
                 render.redraw();
             } else {
                 self.frames = FrameSchedule::Idle;
+                self.retry_delay = RENDER_RETRY_MIN;
                 render.super_resolution.interrupt();
                 render.set_wake(None);
                 render.trim();
@@ -342,6 +356,7 @@ impl VideoOutput for DesktopVideo<'_, '_> {
             match self.mode {
                 OutputMode::AudioOnly => {
                     self.frames = FrameSchedule::Idle;
+                    self.retry_delay = RENDER_RETRY_MIN;
                     render.set_wake(None);
                     render.trim();
                     self.interpolation.update(None, status.speed, false, &status.stats);
@@ -428,6 +443,7 @@ impl VideoOutput for DesktopVideo<'_, '_> {
             }
             #[cfg(not(target_os = "macos"))]
             let timing = self.interpolation.timing(renderer);
+            let mut slot_released = renderer.take_slot_released();
             frame = renderer.frame(
                 pass.display_size,
                 pass.rotation,
@@ -437,7 +453,21 @@ impl VideoOutput for DesktopVideo<'_, '_> {
             if let Some(elapsed) = renderer.take_render_time() {
                 measurements.render_call(elapsed);
             }
-            frames.set_retry(renderer.needs_retry().then(|| Instant::now() + RENDER_RETRY));
+            slot_released |= renderer.take_slot_released();
+            if renderer.needs_retry() {
+                let retry_now = Instant::now();
+                if slot_released {
+                    frames.set_retry(Some(retry_now + RENDER_RETRY_MIN));
+                    self.retry_delay = (RENDER_RETRY_MIN * 2).min(RENDER_RETRY_MAX);
+                } else if !frames.has_pending_retry(retry_now) {
+                    let delay = self.retry_delay;
+                    frames.set_retry(Some(retry_now + delay));
+                    self.retry_delay = (delay * 2).min(RENDER_RETRY_MAX);
+                }
+            } else {
+                self.retry_delay = RENDER_RETRY_MIN;
+                frames.set_retry(None);
+            }
             #[cfg(target_os = "macos")]
             if renderer.has_deferred_submission() {
                 self.wake.request_render();
@@ -533,7 +563,7 @@ impl VideoOutput for DesktopVideo<'_, '_> {
     }
 
     fn needs_import_check(frame: &Frame) -> bool {
-        matches!(frame, Frame::Shared(_))
+        matches!(frame, Frame::Shared(_, _))
     }
 
     fn retry_at(&mut self, deadline: Instant) {
