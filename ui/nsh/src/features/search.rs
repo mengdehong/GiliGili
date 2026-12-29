@@ -682,7 +682,7 @@ impl Search {
         let (limit, placeholder) = match self.scope {
             Scope::Within(Area::Live, _) => (2048, "直播间号或直播链接"),
             Scope::Within(Area::Topics, _) => (64u32, "搜索话题"),
-            Scope::Within(Area::Creator, _) => (80, "搜索当前栏目"),
+            Scope::Within(Area::Creator, _) => (80, "搜索空间内容"),
             Scope::Within(Area::Library, _) => (128, "搜索此列表"),
             Scope::Global(..) => (2048, "搜索关键词、BV 号或链接"),
         };

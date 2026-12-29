@@ -1483,7 +1483,12 @@ impl Browser {
                     self.follows.load_groups(self, query.at.uid, refresh);
                 }
             }
-            Browse::Creator(query) => self.creator.load(self.shell, query.at.uid, refresh),
+            Browse::Creator(query) => {
+                self.creator.load(self.shell, query.at.uid, refresh);
+                if refresh {
+                    self.follows.refresh_creator();
+                }
+            }
             Browse::Social(query) => {
                 if self.shell.secure_storage && social::timeline(route) {
                     self.following.load(self.shell, refresh);
@@ -1530,6 +1535,9 @@ impl Browser {
                     mobile_client::creator::Shelf::Start | mobile_client::creator::Shelf::Overview
                 )
             {
+                if mode == Load::Refresh {
+                    self.follows.refresh_creator();
+                }
                 self.creator.enter(self, query.clone(), mode);
                 return;
             }
@@ -2063,15 +2071,23 @@ impl Browser {
                     .or_else(|| self.section_snapshot(&route))
             })
             .flatten();
+        let same_creator = self.route.with_untracked(|previous| {
+            matches!(
+                (previous, &route),
+                (Browse::Creator(a), Browse::Creator(b))
+                    if !a.mine && !b.mine && a.at.uid == b.at.uid
+            )
+        });
         if saved.is_some() {
             self.favorites.expanded.set(false);
-            self.creator.reset();
+            if !same_creator {
+                self.creator.reset();
+            }
             self.social.reset();
             self.cancel_grid_work();
             self.visible.replace(None);
             self.load.set(FeedLoad::Idle);
-        } else if self.shell.policy_untracked().is_tablet() && self.route.with_untracked(|previous|
-            matches!((previous, &route), (Browse::Creator(a),Browse::Creator(b)) if !a.mine && !b.mine && a.at.uid==b.at.uid)) {
+        } else if self.shell.policy_untracked().is_tablet() && same_creator {
             self.reset_grid();
         } else {
             self.reset();
