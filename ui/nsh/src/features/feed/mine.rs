@@ -6,7 +6,6 @@ mod strips;
 
 use super::*;
 use crate::kit::focus::{focus_chrome, reveal_focused};
-use app_core::list::Progress;
 pub(super) use state::State;
 use std::num::NonZeroU64;
 
@@ -191,9 +190,16 @@ impl Browser {
                 .flex_1()
                 .content_offset(point(px(0.), px(state.offsets.get()[5])))
                 .on_scroll(move |e: &ScrollEvent| {
-                    state.offsets.with(|v| v[5] = e.offset.y.0.max(0.))
+                    let y = e.offset.y.0.max(0.);
+                    state.offsets.with(|v| v[5] = y);
+                    if y > 1. {
+                        state.reveal.on_scroll();
+                    }
                 })
-                .on_scroll_drag_start(move |_: &Point<Points>| shell.note_touch_input())
+                .on_scroll_drag_start(move |_: &Point<Points>| {
+                    shell.note_touch_input();
+                    state.reveal.on_scroll();
+                })
                 .child(view().w_full().pb(px(18.)).child(self.library_sections())),
         )
     }

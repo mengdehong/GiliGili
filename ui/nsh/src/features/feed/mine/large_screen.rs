@@ -192,9 +192,16 @@ impl Browser {
                     .flex_1()
                     .content_offset(point(px(0.), px(state.offsets.get()[5])))
                     .on_scroll(move |event: &ScrollEvent| {
-                        state.offsets.with(|all| all[5] = event.offset.y.0.max(0.))
+                        let y = event.offset.y.0.max(0.);
+                        state.offsets.with(|all| all[5] = y);
+                        if y > 1. {
+                            state.reveal.on_scroll();
+                        }
                     })
-                    .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
+                    .on_scroll_drag_start(move |_: &Point<Points>| {
+                        self.shell.note_touch_input();
+                        state.reveal.on_scroll();
+                    })
                     .child(
                         view()
                             .w_full()

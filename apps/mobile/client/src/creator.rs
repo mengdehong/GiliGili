@@ -890,7 +890,16 @@ pub fn edit_connections(
     }
     let space = require_owner_space(app, owner)?;
     let requested = targets.len();
+    let affects_following = matches!(
+        edit,
+        ConnectionEdit::Relationship(
+            RelationshipChange::Follow | RelationshipChange::Unfollow | RelationshipChange::Block
+        )
+    );
     let result = space.edit_connections(owner, edit, targets)?;
+    if affects_following {
+        app_core::snapshots::mine_following(owner).remove(app.snapshots());
+    }
     app.verify_reader(Purpose::Main, Identity::Saved(owner))?;
     Ok(BatchSummary::from_result(requested, result))
 }
