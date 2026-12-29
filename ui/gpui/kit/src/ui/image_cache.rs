@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use super::image_policy::{Budget, Motion, Uploads, Visibility, MAX_LOADS, MAX_LOADS_WHILE_WARMING};
 use ui_core::services::CachePolicy;
-use super::{CoverImage, CoverSource, CoverVariant, LocalImage, LocalImageSource};
+use super::{CoverImage, CoverSource, CoverVariant, LocalImage, LocalImageSource, LocalStamp};
 use crate::gallery::pictures::{ThumbnailAsset, ThumbnailSource};
 use ui_core::navigation::VisitKey;
 
@@ -39,7 +39,7 @@ impl ImageKey {
                 .peek_asset::<ThumbnailAsset>(source)
                 .flatten()
                 .map(|p| p.image.clone()),
-            Self::Local(source) => cx.peek_asset::<LocalImage>(source).flatten(),
+            Self::Local(source) => cx.peek_asset::<LocalImage>(source).and_then(|picture| picture.image),
         }
     }
 
@@ -128,6 +128,8 @@ pub(crate) struct ImageCache {
     variants: HashMap<Arc<str>, Vec<CoverVariant>>,
     pending: usize,
     collect_scheduled: bool,
+    local_checks: HashMap<LocalImageSource, (EntityId, Option<LocalStamp>)>,
+    checking_local: bool,
     gpu_pressure: bool,
     #[cfg(target_os = "macos")]
     last_sample: Option<Instant>,
@@ -582,6 +584,9 @@ impl ImageCache {
         let mut freed_pixels = false;
         for key in keys {
             let cache = cx.global_mut::<Self>();
+            if let ImageKey::Local(source) = &key {
+                cache.local_checks.remove(source);
+            }
             if let Some(entry) = cache.entries.remove(&key) {
                 match entry.status {
                     Status::Pending { .. } => {
@@ -609,6 +614,59 @@ impl ImageCache {
             Self::wake_waiting(cx);
         }
         freed_pixels
+    }
+
+    pub(super) fn check_local(source: &LocalImageSource, stamp: Option<LocalStamp>, cx: &mut App) {
+        let cache = cx.global_mut::<Self>();
+        let Some(entry) = cache.entries.get(&ImageKey::Local(source.clone())) else {
+            return;
+        };
+        cache
+            .local_checks
+            .insert(source.clone(), (entry.scene_read.entity_id(), stamp));
+        Self::schedule_local_checks(cx);
+    }
+
+    fn schedule_local_checks(cx: &mut App) {
+        let cache = cx.global_mut::<Self>();
+        if cache.checking_local || cache.local_checks.is_empty() {
+            return;
+        }
+        cache.checking_local = true;
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let checks = cx.update(|cx| std::mem::take(&mut cx.global_mut::<Self>().local_checks));
+            let changed = cx
+                .background_executor()
+                .spawn(async move {
+                    checks
+                        .into_iter()
+                        .filter_map(|(source, (id, stamp))| {
+                            let current =
+                                std::fs::metadata(&source.path).ok().and_then(LocalStamp::from_metadata);
+                            (current != stamp).then_some((ImageKey::Local(source), id))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            cx.update(|cx| {
+                let cache = cx.global_mut::<Self>();
+                cache.checking_local = false;
+                let keys: Vec<_> = changed
+                    .into_iter()
+                    .filter_map(|(key, id)| {
+                        let entry = cache.entries.get(&key)?;
+                        (entry.scene_read.entity_id() == id).then_some(key)
+                    })
+                    .collect();
+                if !keys.is_empty() {
+                    Self::dispose(keys, cx, None);
+                    cx.refresh_windows();
+                }
+                Self::schedule_local_checks(cx);
+            });
+        })
+        .detach();
     }
 
     pub(super) fn schedule_collect(cx: &mut App) {

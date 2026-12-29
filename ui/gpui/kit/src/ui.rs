@@ -410,10 +410,29 @@ impl From<LocalFit> for Fit {
 #[derive(Clone, Hash, PartialEq, Eq)]
 pub(crate) struct LocalImageSource {
     path: Arc<Path>,
-    len: u64,
-    modified: Option<SystemTime>,
     size: CoverSize,
     fit: LocalFit,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LocalStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl LocalStamp {
+    fn from_metadata(metadata: std::fs::Metadata) -> Option<Self> {
+        (metadata.is_file() && metadata.len() <= MAX_LOCAL_IMAGE_BYTES).then(|| Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+struct LocalPicture {
+    stamp: Option<LocalStamp>,
+    image: Option<Arc<RenderImage>>,
 }
 
 impl PageImage for LocalImage {
@@ -421,39 +440,37 @@ impl PageImage for LocalImage {
         ImageKey::Local(source.clone())
     }
 
-    fn image(output: &Option<Arc<RenderImage>>) -> Option<&Arc<RenderImage>> {
-        output.as_ref()
+    fn image(output: &LocalPicture) -> Option<&Arc<RenderImage>> {
+        output.image.as_ref()
     }
 }
 
 impl Asset for LocalImage {
     type Source = LocalImageSource;
-    type Output = Option<Arc<RenderImage>>;
+    type Output = LocalPicture;
 
     fn load(
         source: LocalImageSource,
         cx: &mut App,
     ) -> impl Future<Output = Self::Output> + Send + 'static {
         cx.background_executor().spawn(async move {
-            let file = File::open(&source.path).ok()?;
-            let metadata = file.metadata().ok()?;
-            if !metadata.is_file() || metadata.len() > MAX_LOCAL_IMAGE_BYTES {
-                return None;
-            }
-            let mut bytes = Vec::with_capacity(metadata.len() as usize);
-            file.take(MAX_LOCAL_IMAGE_BYTES + 1).read_to_end(&mut bytes).ok()?;
-            if bytes.len() as u64 > MAX_LOCAL_IMAGE_BYTES {
-                return None;
-            }
-            raster::decode(&bytes, |_| (source.size, source.fit.into())).map(|decoded| decoded.image)
+            let Ok(file) = File::open(&source.path) else {
+                return LocalPicture::default();
+            };
+            let Some(stamp) = file.metadata().ok().and_then(LocalStamp::from_metadata) else {
+                return LocalPicture::default();
+            };
+            let mut bytes = Vec::with_capacity(stamp.len as usize);
+            let image = match file.take(MAX_LOCAL_IMAGE_BYTES + 1).read_to_end(&mut bytes) {
+                Ok(len) if len as u64 == stamp.len => {
+                    raster::decode(&bytes, |_| (source.size, source.fit.into()))
+                        .map(|decoded| decoded.image)
+                }
+                _ => None,
+            };
+            LocalPicture { stamp: Some(stamp), image }
         })
     }
-}
-
-fn local_stamp(path: &Path) -> Option<(u64, Option<SystemTime>)> {
-    let metadata = std::fs::metadata(path).ok()?;
-    (metadata.is_file() && metadata.len() <= MAX_LOCAL_IMAGE_BYTES)
-        .then(|| (metadata.len(), metadata.modified().ok()))
 }
 
 struct CoverImage;
@@ -767,19 +784,17 @@ fn display_local_picture(path: Arc<Path>, fit: ObjectFit, radius: Pixels) -> gpu
             if visibility == image_policy::Visibility::Distant {
                 return None;
             }
-            let (len, modified) = local_stamp(&path)?;
             let size = cover_size(bounds.size.width, bounds.size.height, window.scale_factor());
             let source = LocalImageSource {
                 path: path.clone(),
-                len,
-                modified,
                 size,
                 fit: LocalFit::from(&fit),
             };
             match visibility {
                 image_policy::Visibility::Visible => {
-                    let image = ImageCache::use_image::<LocalImage>(&source, window, cx).flatten()?;
-                    Some((image, fit))
+                    let picture = ImageCache::use_image::<LocalImage>(&source, window, cx)?;
+                    ImageCache::check_local(&source, picture.stamp, cx);
+                    Some((picture.image?, fit))
                 }
                 image_policy::Visibility::Nearby(distance) => {
                     ImageCache::nearby(ImageKey::Local(source), distance, size.rgba_bytes(), window, cx);
@@ -1430,6 +1445,7 @@ mod tests {
 
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         app.update(gpui_kit::init);
+        let clock = app.executor();
         let (view, cx) = app.add_window_view(|_, _| LocalHost { path: Some(file.clone()), visit: 1 });
         for _ in 0..3 {
             cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -1442,27 +1458,30 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(cx.update(|_, cx| decoded_image_cache_bytes(cx)), first_bytes);
 
+        let pixel = |window: &mut Window, cx: &mut App| {
+            let source = LocalImageSource {
+                path: Arc::from(file.clone()),
+                size: cover_size(px(64.), px(64.), window.scale_factor()),
+                fit: LocalFit::Cover,
+            };
+            cx.peek_asset::<LocalImage>(&source)
+                .and_then(|picture| picture.image)
+                .and_then(|image| image.as_bytes(0).map(|bytes| bytes[..4].to_vec()))
+        };
         write_png(320, [0, 0, 255, 255]);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| decoded_image_cache_bytes(cx)), first_bytes);
+        assert_eq!(cx.update(pixel).as_deref(), Some(&[0, 0, 255, 255][..]));
+        clock.advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
         for _ in 0..3 {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             cx.run_until_parked();
         }
         cx.update(|_, cx| cx.set_global(ui_core::services::ReclaimCaches));
         cx.run_until_parked();
-        let reloaded_pixel = cx.update(|window, cx| {
-            let (len, modified) = local_stamp(&file).unwrap();
-            let source = LocalImageSource {
-                path: Arc::from(file.clone()),
-                len,
-                modified,
-                size: cover_size(px(64.), px(64.), window.scale_factor()),
-                fit: LocalFit::Cover,
-            };
-            cx.peek_asset::<LocalImage>(&source)
-                .flatten()
-                .and_then(|image| image.as_bytes(0).map(|bytes| bytes[..4].to_vec()))
-        });
-        assert_eq!(reloaded_pixel.as_deref(), Some(&[255, 0, 0, 255][..]));
+        assert_eq!(cx.update(pixel).as_deref(), Some(&[255, 0, 0, 255][..]));
         assert_eq!(cx.update(|_, cx| decoded_image_cache_bytes(cx)), first_bytes);
 
         view.update(cx, |host, cx| {
