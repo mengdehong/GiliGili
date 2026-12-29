@@ -31,3 +31,6 @@ reqwest = { workspace = true, features = ["native-tls"] }
 
 [target.'cfg(any(target_os = "android", target_os = "tvos"))'.dependencies]
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
+
+[dev-dependencies]
+proptest.workspace = true

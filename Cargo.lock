@@ -108,6 +108,7 @@ dependencies = [
  "md-5 0.10.6",
  "media-core",
  "oxicast",
+ "proptest",
  "prost",
  "quick-xml",
  "regex",
@@ -303,6 +304,7 @@ dependencies = [
  "crc32fast",
  "http",
  "media-core",
+ "proptest",
  "regex",
  "semver",
  "serde",
@@ -1584,6 +1586,7 @@ name = "danmaku-core"
 version = "0.1.25"
 dependencies = [
  "app-core",
+ "proptest",
  "regex",
  "serde",
  "serde_json",
@@ -4985,6 +4988,7 @@ dependencies = [
  "async-io",
  "fastrand",
  "futures-util",
+ "proptest",
  "regex",
  "serde",
 ]
@@ -8012,6 +8016,7 @@ dependencies = [
  "dirs 5.0.1",
  "http",
  "media-core",
+ "proptest",
  "reqwest 0.13.5",
  "roxmltree 0.21.2",
  "rusqlite",
@@ -9027,6 +9032,7 @@ dependencies = [
  "image",
  "material-colors",
  "media-core",
+ "proptest",
  "qrcode",
  "regex",
  "rqrr",
