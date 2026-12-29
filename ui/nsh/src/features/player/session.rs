@@ -1199,11 +1199,12 @@ impl Player {
         let detail = self.detail.get();
         let part = self.part.get_untracked();
         let client = self.shell.client.get();
-        let queue = client.downloads();
+        let queue_client = client.clone();
         let review = self.protected_review();
         let result = client.save(move |app| {
             if let Some(local) = detail.local() {
-                if let (Some(queue), Some(recording)) = (queue, detail.recording) {
+                if let (Some(queue), Some(recording)) = (queue_client.downloads(), detail.recording)
+                {
                     queue.save_position(
                         &local.key,
                         if completed { 0 } else { position },

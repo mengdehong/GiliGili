@@ -211,7 +211,7 @@ impl AccountPage {
             if let Some(image) = clipboard_image().await {
                 let url = image.url.to_string();
                 let decoded = client
-                    .read(Priority::Interactive, move |_| {
+                    .read_local(move |_| {
                         Ok(nsh_core::image::decode_data_uri(&url)
                             .ok()
                             .and_then(|(_, bytes)| account::decode_qr_image_bytes(&bytes)))

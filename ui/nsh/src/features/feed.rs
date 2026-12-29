@@ -1681,9 +1681,7 @@ impl Browser {
             SnapshotLoad::Refresh
         };
         let opening = client
-            .read(Priority::Interactive, move |app| {
-                snapshots::open(app, tab, mode, &selection)
-            })
+            .read_local(move |app| snapshots::open(app, tab, mode, &selection))
             .await?;
         if let Some(page) = opening.cached {
             log::info!("home snapshot stale={}", opening.stale);

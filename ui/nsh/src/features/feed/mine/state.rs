@@ -209,9 +209,8 @@ impl State {
             }
             let forced = last_refresh.replace(refresh) != refresh;
             let current = move || shell.identity_epoch.get_untracked() == epoch;
-            shell.load(
+            shell.load_local(
                 account,
-                Priority::Interactive,
                 move |app| mobile_client::mine::main_account(app, true),
                 move |result| {
                     if !current() {
@@ -285,8 +284,7 @@ impl State {
             let current = move || shell.identity_epoch.get_untracked() == epoch;
             let client = shell.client.get();
             let [history, offline] = tasks;
-            let downloads = shell.offline.then(|| client.downloads()).flatten();
-            self.pending.set(1 + u8::from(downloads.is_some()));
+            self.pending.set(1 + u8::from(shell.offline));
             let done = move || self.pending.update(|n| *n = n.saturating_sub(1));
             let history_status = self.status[Rail::History as usize];
             if !matches!(
@@ -296,8 +294,10 @@ impl State {
                 history_status.set(RailStatus::Loading);
             }
             let route = Browser::initial_history(shell);
+            let history_client = client.clone();
             history.start(async move {
-                let result = mobile_client::mine::history_preview(&client, route, !shell.tv).await;
+                let result =
+                    mobile_client::mine::history_preview(&history_client, route, !shell.tv).await;
                 if current() {
                     let warning = result.as_ref().ok().and_then(|preview| preview.warning);
                     self.update(b, Rail::History, result.map(|preview| preview.items));
@@ -307,7 +307,7 @@ impl State {
                     done();
                 }
             });
-            if let Some(downloads) = downloads {
+            if shell.offline {
                 let downloads_status = self.status[Rail::Downloads as usize];
                 if !matches!(
                     downloads_status.get_untracked(),
@@ -315,10 +315,12 @@ impl State {
                 ) {
                     downloads_status.set(RailStatus::Loading);
                 }
-                shell.load(
+                shell.load_local(
                     offline,
-                    Priority::Interactive,
                     move |_| {
+                        let downloads = client
+                            .downloads()
+                            .ok_or_else(|| RequestError::Unavailable("离线存储暂不可用".into()))?;
                         downloads.snapshot("").map(|snapshot| {
                             snapshot
                                 .rows
@@ -335,8 +337,6 @@ impl State {
                         }
                     },
                 );
-            } else if shell.offline {
-                self.status[Rail::Downloads as usize].set(RailStatus::Failed);
             }
         });
         let profile = Task::new();

@@ -421,6 +421,20 @@ impl Downloads {
         {
             return Err(failure("离线索引引用了应用私有目录以外的位置。"));
         }
+        Self::from_store(app, root, store)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_in(app: Application, root: PathBuf) -> Result<Self, RequestError> {
+        let store = storage::offline::Queue::open(&root).map_err(queue_error)?;
+        Self::from_store(app, root, Box::new(store))
+    }
+
+    fn from_store(
+        app: Application,
+        root: PathBuf,
+        store: Box<dyn QueueStore>,
+    ) -> Result<Self, RequestError> {
         let mut queue = Queue {
             store,
             scheduler: Scheduler::default(),

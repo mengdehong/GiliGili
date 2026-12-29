@@ -111,7 +111,7 @@ impl Shell {
         let epoch = self.identity_epoch.get_untracked();
         state.phase.set(Phase::Loading);
         state.read.start(async move {
-            let source = client.read(Priority::Interactive, cloud::cached).await;
+            let source = client.read_local(cloud::cached).await;
             if self.identity_epoch.get_untracked() != epoch {
                 return;
             }

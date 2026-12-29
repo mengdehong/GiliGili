@@ -237,7 +237,7 @@ pub(super) fn page(
     let load = move || {
         loading.set(None);
         let link = target.get();
-        let queue = shell.client.get().downloads();
+        let client = shell.client.get();
         let sync = shell.preferences.with_untracked(|p| p.watch_sync);
         let remember = shell.preferences.with_untracked(|p| p.remember());
         shell.load(
@@ -271,7 +271,8 @@ pub(super) fn page(
                 | Target::Creator(_)
                 | Target::Social(_) => Err(RequestError::Unavailable("请从浏览页打开".into())),
                 Target::Offline(key) => {
-                    let queue = queue
+                    let queue = client
+                        .downloads()
                         .ok_or_else(|| RequestError::Unavailable("离线存储暂不可用".to_owned()))?;
                     Detail::offline(&queue, key, remember)
                 }

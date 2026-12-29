@@ -342,9 +342,7 @@ impl WebOverlay {
                 return;
             }
             if auth == AuthMode::MainAccount
-                && let Ok(session) = client
-                    .read(app_core::network::Priority::Interactive, main_session)
-                    .await
+                && let Ok(session) = client.read_local(main_session).await
             {
                 if self.generation.get() != id {
                     return;

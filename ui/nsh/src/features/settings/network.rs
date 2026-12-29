@@ -56,13 +56,18 @@ impl Panel {
         self.query.cancel();
         if matches!(page, Category::System | Category::Detail(Detail::Cache)) {
             let system = page == Category::System;
-            let downloads = system.then(|| shell.client.get().downloads()).flatten();
+            let client = shell.client.get();
             let check_residual = system && !shell.offline;
-            shell.load(
+            shell.load_local(
                 self.query,
-                Priority::Interactive,
                 move |app| {
-                    let bytes = downloads.and_then(|queue| queue.media_bytes().ok());
+                    let bytes = system
+                        .then(|| {
+                            client
+                                .downloads()
+                                .and_then(|queue| queue.media_bytes().ok())
+                        })
+                        .flatten();
                     let residual = check_residual
                         .then(maintenance::residual_offline_bytes)
                         .flatten();
