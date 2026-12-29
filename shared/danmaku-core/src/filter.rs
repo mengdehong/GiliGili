@@ -7,7 +7,10 @@ use std::{
 use app_core::danmaku::{Danmaku, Mode, UserHash};
 use regex::{RegexSet, RegexSetBuilder};
 
-use crate::preferences::{BlockType, Prefs, Rule};
+use crate::{
+    cloud::KeywordMatcher,
+    preferences::{BlockType, Prefs, Rule},
+};
 
 pub const MERGE_WINDOW: Duration = Duration::from_secs(5);
 
@@ -23,7 +26,7 @@ pub enum RuleError {
 /// desktop substring semantics. User hashes are never exported to the host.
 #[derive(Default)]
 pub struct Filter {
-    keywords: Vec<String>,
+    keywords: KeywordMatcher,
     patterns: Option<RegexSet>,
     users: HashSet<UserHash>,
 }
@@ -43,6 +46,7 @@ impl Filter {
             return Err(RuleError::TooMany);
         }
         let mut filter = Self::default();
+        let mut keywords = Vec::new();
         let mut patterns = Vec::new();
         for rule in rules {
             if let Rule::Keyword(s) | Rule::Regex(s) = rule {
@@ -54,13 +58,14 @@ impl Filter {
                 }
             }
             match rule {
-                Rule::Keyword(text) => filter.keywords.push(text.clone()),
+                Rule::Keyword(text) => keywords.push(text.as_str()),
                 Rule::Regex(pattern) => patterns.push(pattern),
                 Rule::User(uid) => {
                     filter.users.insert(UserHash::from_uid(*uid));
                 }
             }
         }
+        filter.keywords = KeywordMatcher::new(keywords);
         if !patterns.is_empty() {
             filter.patterns = Some(
                 RegexSetBuilder::new(patterns)
@@ -75,8 +80,8 @@ impl Filter {
     }
 
     pub fn blocks(&self, text: &str, user: Option<UserHash>) -> bool {
-        user.is_some_and(|user| self.users.contains(&user))
-            || self.keywords.iter().any(|word| text.contains(word))
+        (!self.users.is_empty() && user.is_some_and(|user| self.users.contains(&user)))
+            || self.keywords.is_match(text)
             || self.patterns.as_ref().is_some_and(|patterns| patterns.is_match(text))
     }
 
@@ -249,6 +254,48 @@ mod tests {
         assert!(Filter::compile(&[Rule::Keyword(" ".into())]).is_err());
         assert!(Filter::compile(&[Rule::Keyword("好".repeat(129))]).is_err());
         assert!(Filter::compile(&vec![Rule::Keyword("a".into()); 101]).is_err());
+    }
+
+    #[test]
+    fn select_with_cloud_matches_literal_metacharacters_unicode_and_cloud_rules() {
+        use app_core::danmaku::{AccountRule, BlockRule, BlockRules};
+        use std::time::SystemTime;
+
+        let filter = Filter::compile(&[
+            Rule::Keyword("[vip]+".into()),
+            Rule::Keyword("剧透".into()),
+            Rule::Regex("^ads_[0-9]+".into()),
+        ])
+        .unwrap();
+        let cloud = crate::cloud::CloudRules::compile(BlockRules {
+            owner: NonZeroU64::MIN,
+            rules: vec![
+                AccountRule {
+                    id: None, value: BlockRule::Keyword("引战".into())
+                },
+                AccountRule {
+                    id: None,
+                    value: BlockRule::Regex("/spam/i".into()),
+                },
+            ],
+            synced_at: SystemTime::now(),
+            valid_for: Duration::from_hours(1),
+        });
+        let rows = [
+            line(1, 10, "contains [vip]+ literal"),
+            line(2, 20, "vvvip should pass"),
+            line(3, 30, "前方剧透"),
+            line(4, 40, "ads_123"),
+            line(5, 50, "不要引战"),
+            line(6, 60, "SPAM message"),
+            line(7, 70, "正常弹幕"),
+        ];
+        let kept: Vec<_> = filter
+            .select_with_cloud(&rows, &Prefs::default(), None, Some(&cloud))
+            .into_iter()
+            .map(|group| group.row.id.get())
+            .collect();
+        assert_eq!(kept, [2, 7]);
     }
 
     #[test]

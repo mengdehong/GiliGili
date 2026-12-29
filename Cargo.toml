@@ -19,6 +19,7 @@ unwrap_used = "deny"
 
 [workspace.dependencies]
 adapter = { path = "shared/adapter" }
+aho-corasick = "1.1"
 app-core = { path = "shared/app-core" }
 app-ui = { path = "ui/gpui/app" }
 async-channel = "2"
@@ -251,6 +252,9 @@ opt-level = "z"
 
 [profile.dist.package.ui-settings]
 opt-level = "z"
+
+[profile.dist.package.aho-corasick]
+opt-level = 3
 
 [profile.dist.package.cosmic-text]
 opt-level = 3

@@ -91,7 +91,7 @@ impl DetailView {
                         .on_click(cx.listener(move |view, _, _, cx| {
                             if let Some(quick) = view.danmaku_quick_mut(cx) {
                                 quick.defaults.blocked.insert(kind, shown);
-                                view.danmaku.rebuild_cues();
+                                view.danmaku.rebuild_cues_and_clear_overlay(cx);
                                 view.danmaku_defaults_changed(cx);
                             }
                         }))
@@ -396,7 +396,7 @@ impl DetailView {
                         if let Some(quick) = view.danmaku_quick_mut(cx) {
                             *field(&mut quick.defaults) = Some(*next);
                             if previous_merge != view.danmaku.merge() {
-                                view.danmaku.rebuild_cues();
+                                view.danmaku.rebuild_cues_and_clear_overlay(cx);
                             }
                             match (previous_avoidance, view.danmaku.avoid_subjects()) {
                                 (false, true) => view.update_danmaku(cx),
@@ -413,7 +413,7 @@ impl DetailView {
         if let Some(quick) = self.danmaku_quick_mut(cx) {
             quick.defaults.numeric.insert(kind, value);
             if kind == Numeric::Cloud {
-                self.danmaku.rebuild_cues();
+                self.danmaku.rebuild_cues_and_clear_overlay(cx);
             }
             self.danmaku_defaults_changed(cx);
         }

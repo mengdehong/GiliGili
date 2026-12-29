@@ -99,7 +99,14 @@ impl Face {
         position >= self.next_batch || position + BATCH_SECONDS < self.next_batch
     }
 
+    pub(super) fn discard_before(&mut self, index: usize) {
+        while self.upcoming.front().is_some_and(|(at, _)| *at < index) {
+            self.upcoming.pop_front();
+        }
+    }
+
     pub(super) fn take(&mut self, index: usize) -> Option<Item> {
+        self.discard_before(index);
         self.upcoming.pop_front_if(|(at, _)| *at == index).map(|(_, item)| item)
     }
 

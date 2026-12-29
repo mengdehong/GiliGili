@@ -391,7 +391,7 @@ mod tests {
                         for cue in Arc::make_mut(&mut cues) {
                             Arc::make_mut(cue.advanced.as_mut().unwrap()).text.push('!');
                         }
-                        layout.update_cues(cues);
+                        layout.update_cues(cues, false);
                         cx.notify();
                     })
                 });

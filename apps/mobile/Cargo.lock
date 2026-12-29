@@ -794,6 +794,7 @@ dependencies = [
 name = "danmaku-core"
 version = "0.1.25"
 dependencies = [
+ "aho-corasick",
  "app-core",
  "regex",
  "serde",

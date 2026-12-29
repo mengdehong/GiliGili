@@ -257,7 +257,7 @@ fn active_and_prepared_bitmaps_share_entry_and_byte_limits() {
     let mut app = tests::apple_app();
     app.add_empty_window().update(|window, cx| {
         for (scale, label) in [(1., "MW"), (2., "MWMWMWMWMWMW")] {
-            let mut layout = lines(Mode::Scroll, size(px(500.), px(100.)), scale);
+            let mut layout = lines(Mode::Scroll, size(px(1920.), px(1200.)), scale);
             layout.cues = crowded(180, 0.02, label);
             layout.style.massive = true;
             let mut peak = (0, 0);

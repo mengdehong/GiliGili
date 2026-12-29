@@ -2,7 +2,6 @@ mod color;
 
 use std::{
     num::NonZeroU32,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -139,7 +138,7 @@ impl DetailView {
             && self.danmaku.composer.is_none()
             && self.bind_danmaku(cx).is_some()
         {
-            self.danmaku.refresh_account(&self.api);
+            self.danmaku.refresh_account(&self.api, cx);
             self.danmaku.composer = Some(Composer::new(window, cx));
         }
     }
@@ -433,7 +432,7 @@ impl DetailView {
     }
 
     pub(crate) fn load_danmaku_style_options(&mut self, cx: &mut Context<Self>) {
-        self.danmaku.refresh_account(&self.api);
+        self.danmaku.refresh_account(&self.api, cx);
         self.fetch_danmaku_index(false, cx);
         let (session, buvid) = match &self.danmaku.source {
             DanmakuSource::Online(online) => match (&online.membership, &online.account) {
@@ -676,7 +675,7 @@ impl DetailView {
         if self.danmaku.write.is_some() {
             return None;
         }
-        if self.danmaku.refresh_account(&self.api) {
+        if self.danmaku.refresh_account(&self.api, cx) {
             self.danmaku.notice = Some("主账号已切换，请确认后再操作。".into());
             if self.control_menu.active() == Some(ControlPanel::DanmakuStyle) {
                 self.load_danmaku_style_options(cx);
@@ -770,17 +769,22 @@ impl DetailView {
                         let id = sent.id;
                         let row = sent_row(sent, uid, draft);
                         let mode = row.mode;
+                        let sent_allowed = state
+                            .timeline_page
+                            .is_some_and(|page| page.abs_diff(segment_index(row.position)) <= 1)
+                            && state.filter_snapshot().allows(&row);
                         if let DanmakuSource::Online(online) = &mut state.source {
                             let page = online.pages.entry(segment_index(row.position)).or_default();
-                            let rows = Arc::make_mut(&mut page.rows);
-                            if !rows.iter().any(|existing| existing.id == id) {
-                                let index =
-                                    rows.partition_point(|existing| existing.position <= row.position);
-                                rows.insert(index, row.clone());
-                            }
+                            page.mutate_rows(|rows| {
+                                if !rows.iter().any(|existing| existing.id == id) {
+                                    let index = rows
+                                        .partition_point(|existing| existing.position <= row.position);
+                                    rows.insert(index, row.clone());
+                                }
+                            });
                             online.sent.insert(id, row);
                         }
-                        state.rebuild_cues();
+                        state.rebuild_cues(cx);
                         let style = state.style(fullscreen);
                         let visible_duration = match mode {
                             Mode::Top | Mode::Bottom if !style.fixed_to_scroll => style.fixed_duration,
@@ -790,10 +794,7 @@ impl DetailView {
                             && state.prefs.enabled
                             && style.opacity > 0.
                             && !state.has_closed_danmaku()
-                            && state
-                                .cues
-                                .iter()
-                                .any(|cue| cue.occurrences.iter().any(|entry| entry.id == id))
+                            && sent_allowed
                             && view.playback.active().is_some_and(|active| {
                                 active.status.phase != Phase::Ended
                                     && active.status.danmaku_clock.position(Instant::now()).is_some_and(
