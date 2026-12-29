@@ -479,8 +479,10 @@ mod tests {
                 },
             );
 
-            on_host_event("giligili.cancelRequest", move |_| {
-                d.request.cancel();
+            effect(move || {
+                if d.is_refreshing() {
+                    d.request.cancel();
+                }
             });
             on_host_event("giligili.finishRefreshOk", move |_| {
                 d.request.cancel();
@@ -532,7 +534,7 @@ mod tests {
             let private = tempfile::tempdir().map_err(|e| e.to_string())?;
             let dir = private.path();
             let root = windowed_root::<PullRefreshLargeScreenFixture>().capabilities_json(
-                r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.codecs","giligili.cancelRequest","giligili.finishRefreshOk"]}"#,
+                r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.codecs","giligili.finishRefreshOk"]}"#,
             );
             let mut cfg = EngineConfig::new(root);
             cfg.environment.os = Os::Android;
@@ -572,7 +574,6 @@ mod tests {
                 point(px(0.), px(160.)),
                 nsh_testing::DragOptions::default(),
             )?;
-            tablet.send_host_event("giligili.cancelRequest", json!(true))?;
             assert!(tablet.shows("refreshing:true"));
             assert!(tablet.shows("平板初始评论"));
             tablet.send_host_event("giligili.finishRefreshOk", json!(true))?;

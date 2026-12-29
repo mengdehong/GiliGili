@@ -853,8 +853,10 @@ fn PullRefreshFixture() -> impl IntoElement {
             shell.identity_epoch.set(next);
             d.request.cancel();
         });
-        on_host_event("giligili.cancelRequest", move |_| {
-            d.request.cancel();
+        effect(move || {
+            if d.is_refreshing() {
+                d.request.cancel();
+            }
         });
 
         view()
@@ -884,7 +886,7 @@ fn PullRefreshFixture() -> impl IntoElement {
 fn phone_comments_pull_to_refresh_preserves_rows_and_recovers_from_errors() -> Result<(), String> {
     let private = crate::fixture_root();
     let root = windowed_root::<PullRefreshFixture>().capabilities_json(
-        r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.codecs","giligili.finishRefreshOk","giligili.finishRefreshErr","giligili.setBusy","giligili.clearRows","giligili.switchEpoch","giligili.cancelRequest"]}"#,
+        r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.codecs","giligili.finishRefreshOk","giligili.finishRefreshErr","giligili.setBusy","giligili.clearRows","giligili.switchEpoch"]}"#,
     );
     let mut cfg = EngineConfig::new(root);
     cfg.environment.os = Os::Android;
@@ -927,7 +929,6 @@ fn phone_comments_pull_to_refresh_preserves_rows_and_recovers_from_errors() -> R
         point(px(0.), px(160.)),
         nsh_testing::DragOptions::default(),
     )?;
-    ui.send_host_event("giligili.cancelRequest", json!(true))?;
     assert!(ui.shows("refreshing:true"));
     assert!(ui.shows("sort:new"));
     assert!(ui.shows("初始评论内容"));
@@ -943,7 +944,6 @@ fn phone_comments_pull_to_refresh_preserves_rows_and_recovers_from_errors() -> R
     assert!(ui.shows("total:Some(12)"));
 
     ui.press("id:comment-sort-new")?;
-    ui.send_host_event("giligili.cancelRequest", json!(true))?;
     assert!(ui.shows("refreshing:true"));
     assert!(ui.shows("刷新后的评论"));
     ui.send_host_event(
@@ -957,7 +957,6 @@ fn phone_comments_pull_to_refresh_preserves_rows_and_recovers_from_errors() -> R
         point(px(0.), px(160.)),
         nsh_testing::DragOptions::default(),
     )?;
-    ui.send_host_event("giligili.cancelRequest", json!(true))?;
     assert!(ui.shows("refreshing:true"));
     ui.send_host_event("giligili.finishRefreshErr", json!("刷新超时"))?;
     assert!(ui.shows("refreshing:false"));
@@ -966,7 +965,6 @@ fn phone_comments_pull_to_refresh_preserves_rows_and_recovers_from_errors() -> R
     assert!(ui.shows("重试"));
 
     ui.press("text:重试")?;
-    ui.send_host_event("giligili.cancelRequest", json!(true))?;
     assert!(ui.shows("refreshing:true"));
     assert!(ui.shows("再次点击最新后的评论"));
     ui.send_host_event(
@@ -991,7 +989,6 @@ fn phone_comments_pull_to_refresh_preserves_rows_and_recovers_from_errors() -> R
         point(px(0.), px(160.)),
         nsh_testing::DragOptions::default(),
     )?;
-    ui.send_host_event("giligili.cancelRequest", json!(true))?;
     assert!(ui.shows("refreshing:true"));
     ui.send_host_event("giligili.switchEpoch", json!(1))?;
     assert!(ui.shows("refreshing:false"));

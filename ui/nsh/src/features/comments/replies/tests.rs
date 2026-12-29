@@ -95,8 +95,10 @@ fn Conversation() -> impl IntoElement {
             panel.next.set(NonZeroU32::new(2));
             panel.failed(Request::Reset, RequestError::Unavailable("不可用".into()));
         });
-        on_host_event("giligili.testCancelRequest", move |_| {
-            panel.request.cancel();
+        effect(move || {
+            if panel.is_refreshing() {
+                panel.request.cancel();
+            }
         });
         on_host_event("giligili.testRefreshSuccess", move |_| {
             panel.request.cancel();
@@ -192,7 +194,7 @@ fn start_ui(
 ) -> Result<(mobile_client::IsolatedProcessGuard, Headless), String> {
     let dir = crate::fixture_root();
     let root = windowed_root::<Conversation>().capabilities_json(
-        r#"{"clipboard":true,"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.codecs","giligili.testCancelRequest","giligili.testRefreshSuccess","giligili.testEpoch"]}"#,
+        r#"{"clipboard":true,"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.codecs","giligili.testRefreshSuccess","giligili.testEpoch"]}"#,
     );
     let mut cfg = EngineConfig::new(root);
     cfg.environment.os = Os::Android;
@@ -483,7 +485,6 @@ fn reply_overlay_pull_to_refresh_tracks_state_and_tv_disables_it() -> Result<(),
             point(px(0.), px(160.)),
             nsh_testing::DragOptions::default(),
         )?;
-        ui.send_host_event("giligili.testCancelRequest", json!(true))?;
         assert!(ui.shows("reply_refreshing:true:closed:false"));
         assert!(ui.shows("第一条"));
         assert!(!ui.shows("正在加载回复…"));
@@ -498,7 +499,6 @@ fn reply_overlay_pull_to_refresh_tracks_state_and_tv_disables_it() -> Result<(),
             point(px(0.), px(160.)),
             nsh_testing::DragOptions::default(),
         )?;
-        ui.send_host_event("giligili.testCancelRequest", json!(true))?;
         assert!(ui.shows("reply_refreshing:true:closed:false"));
         ui.send_host_event("giligili.testFailure", json!(true))?;
         assert!(ui.shows("reply_refreshing:false:closed:false"));
@@ -510,7 +510,6 @@ fn reply_overlay_pull_to_refresh_tracks_state_and_tv_disables_it() -> Result<(),
             point(px(0.), px(160.)),
             nsh_testing::DragOptions::default(),
         )?;
-        ui.send_host_event("giligili.testCancelRequest", json!(true))?;
         assert!(ui.shows("reply_refreshing:true:closed:false"));
         ui.send_host_event("giligili.testEpoch", json!(1))?;
         assert!(ui.shows("reply_refreshing:false:closed:true"));
