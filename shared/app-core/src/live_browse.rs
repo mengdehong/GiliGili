@@ -34,6 +34,12 @@ pub struct LiveRoomCard {
     pub online: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveSort {
+    Popular,
+    Newest,
+}
+
 pub trait LiveDirectory {
     fn live_hot(
         &self,
@@ -54,6 +60,17 @@ pub trait LiveDirectory {
         &self,
         parent: NonZeroU32,
         child: Option<NonZeroU32>,
+        page: NonZeroU32,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<LiveRoomPage, RequestError> {
+        self.live_area_sorted(parent, child, LiveSort::Popular, page, cookie)
+    }
+
+    fn live_area_sorted(
+        &self,
+        parent: NonZeroU32,
+        child: Option<NonZeroU32>,
+        sort: LiveSort,
         page: NonZeroU32,
         cookie: Option<&HeaderValue>,
     ) -> Result<LiveRoomPage, RequestError>;

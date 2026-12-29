@@ -469,7 +469,9 @@ pub async fn load_with_priority(
 ) -> Result<Loaded, RequestError> {
     if matches!(
         &route,
-        Browse::History(_) | Browse::Library(library::Query::History { .. }, _)
+        Browse::History(_)
+            | Browse::Library(library::Query::History { .. }, _)
+            | Browse::Live(live::Browse::History, _)
     ) {
         let mode = if refresh {
             app_core::snapshots::SnapshotLoad::Refresh
@@ -522,6 +524,18 @@ pub async fn load_history_with_mode(
             })
             .await;
     }
+    let route = if matches!(route, Browse::Live(live::Browse::History, _)) {
+        Browse::Library(
+            library::Query::History {
+                merged: false,
+                category: library::HistoryFilter::Live,
+                keyword: String::new(),
+            },
+            String::new(),
+        )
+    } else {
+        route
+    };
     let Browse::Library(query @ library::Query::History { merged, .. }, _) = route else {
         return Err(RequestError::Unavailable("观看历史来源无效。".into()));
     };
