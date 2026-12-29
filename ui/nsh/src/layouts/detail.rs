@@ -2,6 +2,13 @@ use ui_model::design::{self, ActionLeading, VideoActionLayout};
 
 use crate::policy::{self, UiContext, UiFamily, WindowClass};
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum StageHeightMode {
+    #[default]
+    Expanded,
+    Compact,
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Layout {
     pub(crate) x: f32,
@@ -15,6 +22,9 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
+    pub(crate) const COMPACT_STAGE_MIN_HEIGHT: f32 = 168.;
+    pub(crate) const COLLAPSE_MAX_ASPECT: f32 = 1.05;
+    pub(crate) const COLLAPSE_MIN_DELTA: f32 = 72.;
     // Questions can be part of the last decoded frame. Reserve space for
     // that whole frame, including in fullscreen and narrow split windows.
     pub(crate) fn story(mut self, tv: bool) -> Self {
@@ -57,7 +67,49 @@ impl Layout {
         }
     }
 
+    pub(crate) fn inline_compact_height(width: f32, room: f32, aspect: f32) -> f32 {
+        let expanded = Self::inline_height(width, room, aspect);
+        let target = (width * 9. / 16.)
+            .min(room.max(1.) * 0.32)
+            .max(Self::COMPACT_STAGE_MIN_HEIGHT);
+        target.min(expanded)
+    }
+
+    pub(crate) fn can_collapse_stage(width: f32, room: f32, aspect: f32) -> bool {
+        aspect.is_finite()
+            && aspect > 0.
+            && aspect <= Self::COLLAPSE_MAX_ASPECT
+            && Self::inline_height(width, room, aspect)
+                - Self::inline_compact_height(width, room, aspect)
+                >= Self::COLLAPSE_MIN_DELTA
+    }
+
+    pub(crate) fn phone_stage_bounds(ctx: UiContext, aspect: f32) -> Option<(f32, f32)> {
+        if ctx.family() != UiFamily::Phone || ctx.window == WindowClass::ShortWide {
+            return None;
+        }
+        let pad = ctx.overscan_padding();
+        let w = (ctx.viewport.width.0 - pad.horizontal()).max(1.);
+        let h = (ctx.viewport.height.0 - pad.vertical()).max(1.);
+        if !Self::can_collapse_stage(w, h, aspect) {
+            return None;
+        }
+        Some((
+            Self::inline_height(w, h, aspect),
+            Self::inline_compact_height(w, h, aspect),
+        ))
+    }
+
     pub(crate) fn read(ctx: UiContext, full: bool, aspect: f32) -> Self {
+        Self::read_stage(ctx, full, aspect, StageHeightMode::Expanded)
+    }
+
+    pub(crate) fn read_stage(
+        ctx: UiContext,
+        full: bool,
+        aspect: f32,
+        mode: StageHeightMode,
+    ) -> Self {
         let pad = if full {
             policy::Inset::ZERO
         } else {
@@ -83,7 +135,18 @@ impl Layout {
                     frame.player_w = ctx.phone_landscape_player_width();
                     frame.player_h = h;
                 }
-                UiFamily::Phone => frame.player_h = Self::inline_height(w, h, aspect),
+                UiFamily::Phone => {
+                    frame.player_h = match mode {
+                        StageHeightMode::Compact
+                            if aspect.is_finite()
+                                && aspect > 0.
+                                && aspect <= Self::COLLAPSE_MAX_ASPECT =>
+                        {
+                            Self::inline_compact_height(w, h, aspect)
+                        }
+                        _ => Self::inline_height(w, h, aspect),
+                    };
+                }
                 UiFamily::LargeScreen => frame.workspace(ctx),
             }
         }

@@ -38,7 +38,20 @@ impl Discussion {
         press: impl Fn(usize) + Copy + 'static,
         login: impl Fn() + Copy + 'static,
     ) -> View {
-        self.with_content(panel, focused, press, login, (0, |_| view()), |list| list)
+        self.phone_view_with(panel, focused, press, login, move |list| {
+            self.wrap_pull_refresh(list)
+        })
+    }
+
+    pub(in crate::features) fn phone_view_with(
+        self,
+        panel: ElementRef,
+        focused: impl Fn(usize) -> bool + Copy + 'static,
+        press: impl Fn(usize) + Copy + 'static,
+        login: impl Fn() + Copy + 'static,
+        wrap: impl FnOnce(List) -> View,
+    ) -> View {
+        self.with_content(panel, focused, press, login, (0, |_| view()), wrap)
     }
 
     pub(in crate::features) fn with_content(
@@ -48,42 +61,35 @@ impl Discussion {
         press: impl Fn(usize) + Copy + 'static,
         login: impl Fn() + Copy + 'static,
         (count, prefix): (usize, impl Fn(usize) -> View + Copy + 'static),
-        attach: impl FnOnce(List) -> List,
+        wrap: impl FnOnce(List) -> View,
     ) -> View {
         self.phone.panel.replace(panel);
         view()
             .flex_1()
             .min_h_0()
             .child(self.status())
-            .child(
-                self.wrap_pull_refresh(
-                    attach(
-                        self.prefixed_list(panel, count, prefix, move |row, index, pinned| {
-                            self.flat_row(
-                                &row,
-                                None,
-                                pinned,
-                                move || {
-                                    !self.in_replies()
-                                        && !self.links.visible()
-                                        && kit::focus::shows_focus(
-                                            self.shell.policy(),
-                                            focused(index),
-                                        )
-                                },
-                                move || press(index),
-                                login,
-                            )
-                            .test_id(&format!("comment-{index}"))
-                        }),
+            .child(wrap(
+                self.prefixed_list(panel, count, prefix, move |row, index, pinned| {
+                    self.flat_row(
+                        &row,
+                        None,
+                        pinned,
+                        move || {
+                            !self.in_replies()
+                                && !self.links.visible()
+                                && kit::focus::shows_focus(self.shell.policy(), focused(index))
+                        },
+                        move || press(index),
+                        login,
                     )
-                    .element_ref(&panel)
-                    .min_h_0()
-                    .overflow_hidden()
-                    .flex_1()
-                    .estimated_item_size(px(154.)),
-                ),
-            )
+                    .test_id(&format!("comment-{index}"))
+                })
+                .element_ref(&panel)
+                .min_h_0()
+                .overflow_hidden()
+                .flex_1()
+                .estimated_item_size(px(154.)),
+            ))
             .child(self.continuation(focused))
             .child(self.list_status(focused))
             .child(when(

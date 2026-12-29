@@ -426,6 +426,7 @@ impl Player {
             match vertical {
                 Some(Vertical::Level(level)) => level.cancel(self),
                 Some(Vertical::Caption(_)) => self.caption_preview.set(None),
+                Some(Vertical::Details(_)) => self.finish_details(true),
                 None => {}
             }
         }
@@ -571,6 +572,13 @@ impl Player {
                 let vertical = self
                     .start_caption_drag(point.location, width, height)
                     .map(Vertical::Caption)
+                    .or_else(|| {
+                        (crate::features::output::level_zone(fraction).is_none()
+                            && untracked(|| self.portrait_fullscreen())
+                            && !self.selecting()
+                            && !self.has_error_untracked())
+                        .then(|| Vertical::Details(untracked(|| self.detail_fraction())))
+                    })
                     .or_else(|| self.start_level(fraction, height).map(Vertical::Level));
                 ActiveGesture::Pending {
                     id: point.id,
@@ -599,6 +607,7 @@ impl Player {
             match vertical {
                 Some(Vertical::Level(level)) => level.update(self, dy),
                 Some(Vertical::Caption(drag)) => drag.update(self, dy),
+                Some(Vertical::Details(start)) => self.drag_details(*start, dy),
                 None => {}
             }
         }
@@ -615,6 +624,7 @@ impl Player {
                         self.levels.finish_touch();
                     }
                     Some(Vertical::Caption(_)) => self.finish_caption_drag(),
+                    Some(Vertical::Details(_)) => self.finish_details(false),
                     None => {}
                 }
             }
@@ -919,6 +929,7 @@ impl Player {
 
 #[derive(Clone, Copy)]
 enum Vertical {
+    Details(f32),
     Level(levels::Drag),
     Caption(caption_drag::Drag),
 }

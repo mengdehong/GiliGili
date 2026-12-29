@@ -724,6 +724,15 @@ impl Discussion {
     }
 
     pub(super) fn wrap_pull_refresh(self, list: List) -> View {
+        self.wrap_pull(list, || None, || {})
+    }
+
+    pub(super) fn wrap_pull(
+        self,
+        list: List,
+        pull_hint: impl Fn() -> Option<&'static str> + Copy + 'static,
+        on_pull: impl Fn() + 'static,
+    ) -> View {
         let can_pull = !self.shell.tv && self.topic.is_some();
         let pull = animated_value(0.0);
         let dismiss = signal(false);
@@ -738,18 +747,40 @@ impl Discussion {
                     .pull_value(&pull)
                     .refresh_indicator(Some(px(ui_nsh_widgets::status::pull_refresh_height())))
                     .on_refresh(move || {
-                        if !self.pull_refresh() && !self.is_refreshing_untracked() {
-                            dismiss.set(true);
-                            dismiss_task.start(async move {
-                                next_frame().await;
-                                dismiss.set(false);
-                            });
+                        if untracked(pull_hint).is_some() {
+                            on_pull();
                         }
+                        if self.pull_refresh() {
+                            return;
+                        }
+                        dismiss.set(true);
+                        dismiss_task.start(async move {
+                            next_frame().await;
+                            dismiss.set(false);
+                        });
                     })
             }))
-            .child(
-                can_pull.then(|| ui_nsh_widgets::status::pull_refresh_indicator(pull, refreshing)),
-            )
+            .child(can_pull.then(|| {
+                when(
+                    move || pull_hint().is_some() && !self.is_refreshing(),
+                    move || {
+                        let h = ui_nsh_widgets::status::pull_refresh_height();
+                        view()
+                            .absolute()
+                            .top_0()
+                            .w_full()
+                            .h(px(h))
+                            .items_center()
+                            .justify_center()
+                            .pointer_events(PointerEvents::None)
+                            .accessibility_elements_hidden(true)
+                            .bind_translate_y(&pull.interpolate(&[0., h], &[-h, 0.]))
+                            .bind_opacity(&pull.interpolate(&[0., h], &[0., 1.]))
+                            .child(label(move || pull_hint().unwrap_or_default(), 13., MUTED))
+                    },
+                )
+                .otherwise(move || ui_nsh_widgets::status::pull_refresh_indicator(pull, refreshing))
+            }))
     }
 
     pub(super) fn row_anchor(self, index: usize) -> Option<CommentAnchor> {

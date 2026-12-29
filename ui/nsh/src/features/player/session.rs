@@ -53,8 +53,8 @@ impl Player {
         let locked =
             full && transfer.as_ref().is_some_and(|t| t.locked) && offline != Some(Kind::Audio);
         let on_start = media_core::playback::AutoFullscreen::new(
-            prefs.enter_fullscreen
-                && shell.policy_untracked().is_tablet()
+            (shell.policy_untracked().is_phone()
+                || (prefs.enter_fullscreen && shell.policy_untracked().is_tablet()))
                 && options.is_none()
                 && !listen
                 && !full,
@@ -148,6 +148,7 @@ impl Player {
             picture: signal(options.map_or_else(Picture::default, |s| s.picture)),
             sr_override: signal(None),
             source_aspect: signal(media_core::playback::ASPECT_RATIO),
+            portrait: phone::Portrait::new(),
             video: element_ref(),
             part: signal(
                 returning
@@ -1050,9 +1051,11 @@ impl Player {
                 watch.flush();
             }
         });
+        let policy = self.shell.policy_untracked();
         let fullscreen = ready
             && !released
             && visible
+            && (!policy.is_phone() || (next.width > 0 && next.height > 0))
             && self
                 .on_start
                 .with(|start| start.take_on_start(&next.playback_phase()));
@@ -1067,7 +1070,12 @@ impl Player {
         if !released && duration_ms > 0 {
             self.sync_heat(duration_ms);
         }
-        if fullscreen && self.can_auto_fullscreen() {
+        if fullscreen
+            && self.can_auto_fullscreen()
+            && (policy.is_tablet()
+                || (policy.auto_fullscreen_on_portrait(untracked(|| self.inline_aspect()))
+                    && untracked(|| keyboard_height().0 <= policy.safe_area.bottom)))
+        {
             self.set_full(true);
         }
         if old_ended && !ended {
@@ -1374,8 +1382,7 @@ impl Player {
     }
 
     fn can_auto_fullscreen(self) -> bool {
-        self.shell.policy_untracked().is_tablet()
-            && !self.audio_only()
+        !self.audio_only()
             && !self.shell.in_pip.get_untracked()
             && untracked(lifecycle) != Lifecycle::Background
             && !self.downloading.get_untracked()
@@ -1385,6 +1392,7 @@ impl Player {
 
     pub(super) fn stop_at_end(self) {
         if self.is_fullscreen_untracked()
+            && self.shell.policy_untracked().is_tablet()
             && self.shell.preferences.with_untracked(|p| p.exit_fullscreen)
             && self.with_native_untracked(|s| s.is_some_and(|s| s.foreground && !s.is_released()))
             && self.can_auto_fullscreen()
@@ -1668,6 +1676,7 @@ impl Player {
             stage_w - padding < buttons * tokens::MIN_TOUCH_TARGET + QUALITY_WIDTH + 60.
         };
         Toolbar {
+            portrait: untracked(|| self.portrait_fullscreen()),
             quality_in_more,
             tv: policy.is_tv(),
             pointer: policy.is_tablet()
@@ -1741,6 +1750,39 @@ impl Player {
             );
         }
         if !audio {
+            if bar.portrait {
+                if bar.has_episodes {
+                    push(
+                        ToolEntry::action("more-episodes", PLAYLIST, "选集"),
+                        Some(MoreToolAction::Episodes),
+                    );
+                }
+                if bar.pip {
+                    push(
+                        ToolEntry::action("more-pip", PICTURE, "画中画"),
+                        Some(MoreToolAction::Picture),
+                    );
+                }
+                push(
+                    ToolEntry::action("more-lock", tokens::icons::LOCK, "锁定控件"),
+                    Some(MoreToolAction::Lock),
+                );
+                if bar.rotate {
+                    push(
+                        ToolEntry::action("more-rotate", ROTATE, "切换横竖屏"),
+                        Some(MoreToolAction::Rotate),
+                    );
+                    push(
+                        ToolEntry::toggle(
+                            "more-orientation",
+                            tokens::icons::LOCK,
+                            "锁定屏幕方向",
+                            self.shell.orientation_locked_untracked(),
+                        ),
+                        Some(MoreToolAction::OrientationLock),
+                    );
+                }
+            }
             if !bar.visible(Tool::DanmakuSettings) && !self.centered_danmaku_compose_for(bar) {
                 push(
                     ToolEntry::submenu(
@@ -1954,6 +1996,11 @@ impl Player {
 
     fn run_more_action(self, action: MoreToolAction) {
         match action {
+            MoreToolAction::Lock => self.activate(Tool::Lock),
+            MoreToolAction::Rotate => self.activate(Tool::Rotate),
+            MoreToolAction::OrientationLock => self.activate(Tool::OrientationLock),
+            MoreToolAction::Picture => self.activate(Tool::Picture),
+            MoreToolAction::Episodes => self.activate(Tool::Episodes),
             MoreToolAction::Video => self.show_menu_from(Menu::Video, None, Some(action)),
             MoreToolAction::AudioOnly => self.toggle_audio(),
             MoreToolAction::Speed => self.show_menu_from(Menu::Speed, None, Some(action)),

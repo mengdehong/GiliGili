@@ -78,6 +78,17 @@ pub(in crate::features::comments) fn item() -> Comment {
     }
 }
 
+impl Discussion {
+    pub(in crate::features) fn test_fill_comments(self, count: u64) {
+        self.rows.set(
+            (1..=count)
+                .filter_map(NonZeroU64::new)
+                .map(|id| Arc::new(Comment { id, ..item() }))
+                .collect(),
+        );
+    }
+}
+
 #[component]
 fn Fixture() -> impl IntoElement {
     with_shell(|shell| {
