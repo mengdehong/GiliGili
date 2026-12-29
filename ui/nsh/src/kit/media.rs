@@ -3,10 +3,12 @@ mod tile;
 
 pub use rail::MediaRail;
 pub use tile::{TileState, VideoTile};
+pub(crate) use tile::CardPreview;
 
 use super::{
     controls::{cover_scrim, with_card_menu},
     focus::{focus_card_chrome, focus_chrome, focus_ring_only, reveal_focused, shows_focus},
+    reveal::RevealSlot,
     style::*,
 };
 use crate::{
@@ -250,7 +252,19 @@ impl VideoCover {
         self.render(Format::Row)
     }
 
+    pub(crate) fn thumbnail_revealed(self, reveal: Option<RevealSlot>) -> View {
+        self.render_revealed(Format::Row, reveal)
+    }
+
     fn render(self, format: Format) -> View {
+        self.render_inner(format, None)
+    }
+
+    fn render_revealed(self, format: Format, reveal: Option<RevealSlot>) -> View {
+        self.render_inner(format, reveal)
+    }
+
+    fn render_inner(self, format: Format, reveal: Option<RevealSlot>) -> View {
         let Self { ctx, data } = self;
         let large = ctx.get_untracked().family() == UiFamily::LargeScreen;
         let grid = matches!(format, Format::Grid(_));
@@ -284,49 +298,145 @@ impl VideoCover {
             })
         });
         let radius = TileMetrics::cover_radius(large);
-        let art = VideoCard::cover_image(
-            move || data.with(|v| v.cover.clone()),
-            matches!(format, Format::Row) && ctx.get_untracked().is_tablet(),
+        let placeholder = matches!(format, Format::Row) && ctx.get_untracked().is_tablet();
+        let fallback = move || {
+            view()
+                .absolute()
+                .inset_0()
+                .items_center()
+                .justify_center()
+                .when(grid, |v| v.bg(tokens::SELECTION))
+                .child(dynamic(move || {
+                    let glyph = data.with(|v| v.fallback.as_ref().map_or(PLAY, |pair| pair.0));
+                    let size = if !grid {
+                        22.
+                    } else if ctx.get().is_tv() {
+                        44.
+                    } else {
+                        32.
+                    };
+                    icon(glyph, size, move || {
+                        (if grid { tokens::ACCENT } else { tokens::MUTED }).rgba()
+                    })
+                }))
+                .child(when(
+                    move || data.with(|v| v.fallback.is_some()),
+                    move || {
+                        text(move || {
+                            data.with(|v| {
+                                v.fallback
+                                    .as_ref()
+                                    .map(|pair| pair.1.clone())
+                                    .unwrap_or_default()
+                            })
+                        })
+                        .mt(px(5.))
+                        .number_of_lines(1)
+                        .text_color(tokens::MUTED)
+                        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
+                    },
+                ))
+        };
+        let art = if let Some(slot) = reveal {
+            VideoCard::cover_image_observed(
+                move || data.with(|v| v.cover.clone()),
+                placeholder,
+                fallback,
+                move || slot.on_load(),
+                move || slot.on_error(),
+            )
+        } else {
+            VideoCard::cover_image(
+                move || data.with(|v| v.cover.clone()),
+                placeholder,
+                fallback,
+            )
+        };
+        let progress = VideoCard::progress(
             move || {
+                data.with(|v| {
+                    if matches!(format, Format::Row) && v.history && !ctx.get().is_tv() {
+                        0.
+                    } else {
+                        v.fraction()
+                    }
+                })
+            },
+            2.,
+        )
+        .bg(move || {
+            if !large && data.with(|video| video.finished()) {
+                tokens::status::SUCCESS.rgba()
+            } else {
+                tokens::ACCENT.rgba()
+            }
+        });
+        let history_overlay = history_grid.then(move || {
+            dynamic(move || {
+                let video = data.get();
+                video.history.then(|| history_badges(&video))
+            })
+        });
+        let badge_overlay = when(
+            move || badge.with(Option::is_some),
+            move || {
+                if grid {
+                    return VideoCard::duration(
+                        move || badge.get().unwrap_or_default(),
+                        move || size() / 11.,
+                        rgb(tokens::player::COVER_BADGE).opacity(tokens::player::COVER_BADGE_ALPHA),
+                        rgb(tokens::player::INK),
+                    );
+                }
                 view()
                     .absolute()
                     .inset_0()
-                    .items_center()
-                    .justify_center()
-                    .when(grid, |v| v.bg(tokens::SELECTION))
-                    .child(dynamic(move || {
-                        let glyph = data.with(|v| v.fallback.as_ref().map_or(PLAY, |pair| pair.0));
-                        let size = if !grid {
-                            22.
-                        } else if ctx.get().is_tv() {
-                            44.
-                        } else {
-                            32.
-                        };
-                        icon(glyph, size, move || {
-                            (if grid { tokens::ACCENT } else { tokens::MUTED }).rgba()
-                        })
-                    }))
-                    .child(when(
-                        move || data.with(|v| v.fallback.is_some()),
-                        move || {
-                            text(move || {
-                                data.with(|v| {
-                                    v.fallback
-                                        .as_ref()
-                                        .map(|pair| pair.1.clone())
-                                        .unwrap_or_default()
-                                })
+                    .pointer_events(PointerEvents::None)
+                    .child(compact.then(|| cover_scrim(30.)))
+                    .child(
+                        view()
+                            .absolute()
+                            .right(px(4.))
+                            .bottom(px(4.))
+                            .when(!compact, |v| {
+                                v.px(px(4.))
+                                    .py(px(2.))
+                                    .rounded(px(if large {
+                                        design::COVER_RADIUS
+                                    } else {
+                                        tokens::radius::SM
+                                    }))
+                                    .bg(rgb(tokens::player::COVER_BADGE)
+                                        .opacity(tokens::player::COVER_BADGE_ALPHA))
                             })
-                            .mt(px(5.))
-                            .number_of_lines(1)
-                            .text_color(tokens::MUTED)
-                            .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                        },
-                    ))
+                            .child(
+                                text(move || badge.get().unwrap_or_default())
+                                    .text_size(move || px(size()))
+                                    .text_color(rgb(tokens::player::INK))
+                                    .number_of_lines(1),
+                            ),
+                    )
             },
         );
-        VideoCard::cover(art, radius)
+        let content = if let Some(slot) = reveal {
+            view()
+                .absolute()
+                .inset_0()
+                .bind_motion(&slot.cover)
+                .child(art)
+                .child(progress)
+                .child(history_overlay)
+                .child(badge_overlay)
+        } else {
+            view()
+                .absolute()
+                .inset_0()
+                .child(art)
+                .child(progress)
+                .child(history_overlay)
+                .child(badge_overlay)
+        };
+        VideoCard::cover(content, radius)
             .bg(tokens::RAISED)
             .aspect_ratio(move || {
                 let portrait = matches!(format, Format::Grid(geo) if geo.get().portrait);
@@ -336,75 +446,6 @@ impl VideoCover {
                     TileMetrics::aspect_ratio(portrait)
                 }
             })
-            .child(
-                VideoCard::progress(
-                    move || {
-                        data.with(|v| {
-                            if matches!(format, Format::Row) && v.history && !ctx.get().is_tv() {
-                                0.
-                            } else {
-                                v.fraction()
-                            }
-                        })
-                    },
-                    2.,
-                )
-                .bg(move || {
-                    if !large && data.with(|video| video.finished()) {
-                        tokens::status::SUCCESS.rgba()
-                    } else {
-                        tokens::ACCENT.rgba()
-                    }
-                }),
-            )
-            .child(history_grid.then(move || {
-                dynamic(move || {
-                    let video = data.get();
-                    video.history.then(|| history_badges(&video))
-                })
-            }))
-            .child(when(
-                move || badge.with(Option::is_some),
-                move || {
-                    if grid {
-                        return VideoCard::duration(
-                            move || badge.get().unwrap_or_default(),
-                            move || size() / 11.,
-                            rgb(tokens::player::COVER_BADGE)
-                                .opacity(tokens::player::COVER_BADGE_ALPHA),
-                            rgb(tokens::player::INK),
-                        );
-                    }
-                    view()
-                        .absolute()
-                        .inset_0()
-                        .pointer_events(PointerEvents::None)
-                        .child(compact.then(|| cover_scrim(30.)))
-                        .child(
-                            view()
-                                .absolute()
-                                .right(px(4.))
-                                .bottom(px(4.))
-                                .when(!compact, |v| {
-                                    v.px(px(4.))
-                                        .py(px(2.))
-                                        .rounded(px(if large {
-                                            design::COVER_RADIUS
-                                        } else {
-                                            tokens::radius::SM
-                                        }))
-                                        .bg(rgb(tokens::player::COVER_BADGE)
-                                            .opacity(tokens::player::COVER_BADGE_ALPHA))
-                                })
-                                .child(
-                                    text(move || badge.get().unwrap_or_default())
-                                        .text_size(move || px(size()))
-                                        .text_color(rgb(tokens::player::INK))
-                                        .number_of_lines(1),
-                                ),
-                        )
-                },
-            ))
     }
 }
 

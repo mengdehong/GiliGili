@@ -64,6 +64,7 @@ pub mod navigation;
 pub mod paging;
 pub(crate) mod picker;
 pub mod player_chrome;
+pub(crate) mod reveal;
 pub mod search;
 pub mod sheet;
 pub mod status;

@@ -1,5 +1,10 @@
 use super::*;
 
+pub(crate) trait CardPreview {
+    fn cover(&self, cover: View) -> View;
+    fn bind(&self, card: View) -> View;
+}
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub struct TileState {
     pub focused: bool,
@@ -24,6 +29,20 @@ impl VideoTile {
         options: impl Fn() + Copy + 'static,
         creator: impl Fn() + Copy + 'static,
     ) -> View {
+        self.grid_revealed(index, state, open, options, creator, None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn grid_revealed(
+        self,
+        index: impl Fn() -> usize + Copy + 'static,
+        state: impl Fn() -> TileState + 'static,
+        open: impl Fn() + 'static,
+        options: impl Fn() + Copy + 'static,
+        creator: impl Fn() + Copy + 'static,
+        reveal: Option<RevealSlot>,
+        preview: Option<&dyn CardPreview>,
+    ) -> View {
         let state = computed(state);
         let focused = move || state.get().focused;
         let ranked = move || state.get().ranked;
@@ -31,7 +50,7 @@ impl VideoTile {
         let hovered = signal(false);
         let ctx = self.cover.ctx;
         let policy = ctx.get_untracked();
-        let overflow = policy.card_shows_overflow_button();
+        let overflow = policy.card_shows_overflow_button() || preview.is_some();
         let has_menu = move || {
             state.get().has_menu && (overflow || policy.is_tv() && (focused() || hovered.get()))
         };
@@ -48,7 +67,7 @@ impl VideoTile {
         };
         let art = self
             .cover
-            .render(Format::Grid(geo))
+            .render_revealed(Format::Grid(geo), reveal)
             .w_full()
             .child(dynamic(move || {
                 if ranked() || geo.get().portrait {
@@ -124,7 +143,16 @@ impl VideoTile {
                             .number_of_lines(1),
                     )
             }));
-        let caption = self.caption(state, hovered, index, creator, options);
+        let art = match preview {
+            Some(preview) => preview.cover(art),
+            None => art,
+        };
+        let caption = self.caption(state, hovered, index, creator, options, overflow);
+        let caption = if let Some(slot) = reveal {
+            caption.bind_opacity(&slot.text)
+        } else {
+            caption
+        };
         let base = VideoCard::content(summary, art, caption)
             .p(move || {
                 px(if large {
@@ -163,7 +191,11 @@ impl VideoTile {
                 options,
             )
         } else {
-            let base = with_card_menu(base.on_press(open), options);
+            let base = base.on_press(open);
+            let base = match preview {
+                Some(preview) => preview.bind(base),
+                None => with_card_menu(base, options),
+            };
             focus_card_chrome(base, ctx, focused, tokens::radius::LG).bg(move || {
                 if shows_focus(ctx.get(), focused()) {
                     tokens::FOCUS_SURFACE.rgba()
@@ -222,6 +254,7 @@ impl VideoTile {
         index: impl Fn() -> usize + Copy + 'static,
         creator: impl Fn() + Copy + 'static,
         options: impl Fn() + Copy + 'static,
+        overflow: bool,
     ) -> View {
         let geo = self.metrics;
         let data = self.cover.data;
@@ -257,6 +290,7 @@ impl VideoTile {
             },
             self.metadata(
                 state,
+                overflow,
                 self.creator_slot(state, index, creator, options, meta_height, owner),
             ),
         )
@@ -304,11 +338,11 @@ impl VideoTile {
         )
         .otherwise(move || view().flex_1().min_w_0().child(owner()))
     }
-    fn metadata(self, state: Memo<TileState>, owner: impl IntoElement) -> View {
+    fn metadata(self, state: Memo<TileState>, overflow: bool, owner: impl IntoElement) -> View {
         let geo = self.metrics;
         let policy = self.cover.ctx.get_untracked();
         let phone = policy.is_phone();
-        let reserve_menu = policy.is_tv() || policy.card_shows_overflow_button();
+        let reserve_menu = policy.is_tv() || overflow;
         let menu = move || {
             if !reserve_menu || !state.get().has_menu {
                 0.
