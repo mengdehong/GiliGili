@@ -466,13 +466,13 @@ mod tests {
         assert!(actions.is_empty());
         assert_eq!(wake, Some(start + MAX_WAIT));
 
-        for r in 0..3 {
-            for c in 0..3 {
+        for (r, row) in gens.iter().enumerate() {
+            for (c, &generation) in row.iter().enumerate() {
                 if (r, c) == (0, 0) || (r, c) == (2, 2) {
                     continue;
                 }
                 let (actions, _) =
-                    engine.mark_loaded(r, c, gens[r][c], true, start + Duration::from_millis(5));
+                    engine.mark_loaded(r, c, generation, true, start + Duration::from_millis(5));
                 assert!(actions.is_empty());
             }
         }
