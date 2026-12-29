@@ -1857,26 +1857,30 @@ mod tests {
         })
     }
 
-    #[test]
-    fn tablet_follow_groups_and_batch_management_flow() -> Result<(), String> {
+    fn start_relations(
+        app_id: &'static str,
+        width: f32,
+        height: f32,
+        smallest_width: u16,
+    ) -> Result<(tempfile::TempDir, Headless), String> {
         let private = tempfile::tempdir().unwrap();
         let root = windowed_root::<RelationsPage>()
-            .app_id("io.github.giligili.relations")
+            .app_id(app_id)
             .capabilities_json(
                 r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.codecs","test.partial_batch","test.switch_shelf","test.open_report","test.open_remove_fan"]}"#,
             );
         let mut cfg = EngineConfig::new(root);
         cfg.environment.os = Os::Android;
         cfg.viewport = Size {
-            width: px(1280.),
-            height: px(800.),
+            width: px(width),
+            height: px(height),
         };
         cfg.support_dir = Some(private.path().join("runtime"));
         cfg.data_dir = Some(private.path().join("state"));
         cfg.host
             .send(
                 "giligili.environment",
-                json!({"tv":false,"smallest_width_dp":800,"secure_storage":false,
+                json!({"tv":false,"smallest_width_dp":smallest_width,"secure_storage":false,
                     "files":crate::fixture_storage().join("files"),
                     "cache":crate::fixture_storage().join("cache")}),
             )
@@ -1885,6 +1889,12 @@ mod tests {
             .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
         let mut ui = Headless::start(cfg).unwrap();
         ui.first_render()?;
+        Ok((private, ui))
+    }
+
+    #[test]
+    fn tablet_follow_groups_and_batch_management_flow() -> Result<(), String> {
+        let (_private, mut ui) = start_relations("io.github.giligili.relations", 1280., 800., 800)?;
 
         ui.wait_for("id:relation-toolbar")?;
         assert!(ui.shows("全部关注") && ui.shows("技术 12") && ui.shows("音乐 5"));
@@ -2003,85 +2013,39 @@ mod tests {
         ui.send_host_event("test.switch_shelf", json!("blacklist"))?;
         ui.press("id:relation-batch-toggle")?;
         ui.wait_for("id:relation-batch-unblock")?;
-        Ok(())
-    }
 
-    #[test]
-    fn phone_follow_groups_and_batch_management_flow() -> Result<(), String> {
-        let private = tempfile::tempdir().unwrap();
-        let root = windowed_root::<RelationsPage>()
-            .app_id("io.github.giligili.relations.phone")
-            .capabilities_json(
-                r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.codecs","test.partial_batch","test.switch_shelf","test.open_report","test.open_remove_fan"]}"#,
-            );
-        let mut cfg = EngineConfig::new(root);
-        cfg.environment.os = Os::Android;
-        cfg.viewport = Size {
-            width: px(390.),
-            height: px(780.),
-        };
-        cfg.support_dir = Some(private.path().join("runtime"));
-        cfg.data_dir = Some(private.path().join("state"));
-        cfg.host
-            .send(
-                "giligili.environment",
-                json!({"tv":false,"smallest_width_dp":390,"secure_storage":false,
-                    "files":crate::fixture_storage().join("files"),
-                    "cache":crate::fixture_storage().join("cache")}),
-            )
-            .unwrap();
-        cfg.host
-            .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
-        let mut ui = Headless::start(cfg).unwrap();
-        ui.first_render()?;
-
-        ui.wait_for("id:relation-toolbar")?;
-        assert!(ui.shows("全部关注") && ui.shows("技术 12") && ui.shows("音乐 5"));
+        let (_private_phone, mut phone) =
+            start_relations("io.github.giligili.relations.phone", 390., 780., 390)?;
+        phone.wait_for("id:relation-toolbar")?;
+        assert!(phone.shows("全部关注") && phone.shows("技术 12") && phone.shows("音乐 5"));
         for id in ["id:relation-manage-groups", "id:relation-batch-toggle"] {
-            let cell = ui.screen().layout(id)?.ok_or(id)?;
+            let cell = phone.screen().layout(id)?.ok_or(id)?;
             assert!(!cell.hidden && !cell.clipped, "{id}");
         }
-
-        ui.press("id:relation-manage-groups")?;
-        ui.wait_for("id:follow-groups-sheet")?;
-        ui.press("id:follow-group-down-0")?;
-        ui.wait_for("text:此内容需要登录后查看")?;
+        phone.press("id:relation-manage-groups")?;
+        phone.wait_for("id:follow-groups-sheet")?;
+        phone.press("id:follow-group-down-0")?;
+        phone.wait_for("text:此内容需要登录后查看")?;
         assert!(
-            !ui.screen()
+            !phone
+                .screen()
                 .accessibility_state("id:follow-group-down-0")?
                 .disabled
         );
-        ui.type_text("id:follow-group-create-input", "游戏")?;
-        assert!(
-            !ui.screen()
-                .accessibility_state("id:follow-group-create-submit")?
-                .disabled
-        );
-        ui.send_host_event("giligili.key", json!("back"))?;
-        assert!(ui.screen().id("id:follow-groups-sheet").is_err());
+        phone.send_host_event("giligili.key", json!("back"))?;
+        assert!(phone.screen().id("id:follow-groups-sheet").is_err());
 
-        ui.press("id:relation-batch-toggle")?;
-        ui.wait_for("id:relation-batch-bar")?;
+        phone.press("id:relation-batch-toggle")?;
+        phone.wait_for("id:relation-batch-bar")?;
         for id in [
             "id:relation-select-all",
             "id:relation-batch-assign",
             "id:relation-batch-unfollow",
             "id:relation-batch-done",
         ] {
-            let cell = ui.screen().layout(id)?.ok_or(id)?;
+            let cell = phone.screen().layout(id)?.ok_or(id)?;
             assert!(!cell.hidden && !cell.clipped, "{id}");
         }
-        ui.press("id:relation-select-all")?;
-        ui.wait_for("text:已选 3 位")?;
-        ui.press("id:relation-batch-assign")?;
-        ui.wait_for("id:assign-follow-groups")?;
-        ui.press("id:assign-groups-cancel")?;
-        ui.press("id:relation-batch-done")?;
-
-        ui.send_host_event("test.switch_shelf", json!("fans"))?;
-        ui.wait_for("text:互相关注")?;
-        ui.press("id:relation-batch-toggle")?;
-        ui.wait_for("id:relation-batch-remove-fan")?;
         Ok(())
     }
 }

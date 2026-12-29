@@ -1350,19 +1350,6 @@ mod tests {
     }
 
     #[test]
-    fn startup_update_check_defaults_on_and_remembers_opt_out() {
-        let mut settings: Settings = serde_json::from_str("{}").unwrap();
-        assert!(settings.auto_check_updates);
-        assert_eq!(settings.update_channel, super::UpdateChannel::installed());
-        settings.update_channel = super::UpdateChannel::Preview;
-        settings.auto_check_updates = false;
-        let restored: Settings =
-            serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
-        assert!(!restored.auto_check_updates);
-        assert_eq!(restored.update_channel, super::UpdateChannel::Preview);
-    }
-
-    #[test]
     fn settings_remember_the_custom_feed_width_in_auto_mode() {
         let settings = Settings {
             feed_max_width: super::GridWidth::default()

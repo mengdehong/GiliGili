@@ -303,26 +303,22 @@ mod tests {
     }
 
     #[test]
-    fn maps_review_avatar_and_likes() -> serde_json::Result<()> {
-        let row: super::ReviewRow = serde_json::from_str(
+    fn maps_review_avatars_face_aliases_and_likes() -> serde_json::Result<()> {
+        let row: ReviewRow = serde_json::from_str(
             r#"{"author":{"avatar":"//i0.hdslb.com/bfs/face/a.jpg"},"stat":{"likes":42}}"#,
         )?;
         let review = row.into_review();
         assert_eq!(review.avatar.as_deref(), Some("https://i0.hdslb.com/bfs/face/a.jpg"));
         assert_eq!(review.likes, Some(42));
-        Ok(())
-    }
 
-    #[test]
-    fn maps_long_review_avatar_and_face_alias() -> serde_json::Result<()> {
-        let long_row: super::ReviewRow = serde_json::from_str(
+        let long_row: ReviewRow = serde_json::from_str(
             r#"{"article_id":6105314,"url":"https://www.bilibili.com/read/cv6105314","author":{"avatar":"http://i0.hdslb.com/bfs/face/long.jpg","uname":"北海大妖"}}"#,
         )?;
         let long_review = long_row.into_review();
         assert_eq!(long_review.avatar.as_deref(), Some("https://i0.hdslb.com/bfs/face/long.jpg"));
         assert!(long_review.article.is_some());
 
-        let face_row: super::ReviewRow = serde_json::from_str(
+        let face_row: ReviewRow = serde_json::from_str(
             r#"{"article_id":42,"author":{"face":" //i1.hdslb.com/bfs/face/alias.jpg ","uname":"作者"}}"#,
         )?;
         assert_eq!(

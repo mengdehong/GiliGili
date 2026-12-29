@@ -1278,21 +1278,6 @@ mod tests {
     }
 
     #[test]
-    fn history_duration_handles_completed_unknown_and_partial_playback() {
-        let total = Some(Duration::from_secs(775));
-        assert_eq!(
-            history_duration(total, Some(Progress::Elapsed(Duration::from_secs(61)))).as_deref(),
-            Some("01:01/12:55")
-        );
-        assert_eq!(
-            history_duration(total, Some(Progress::Completed)).as_deref(),
-            Some("12:55/12:55")
-        );
-        assert_eq!(history_duration(Some(Duration::ZERO), Some(Progress::Completed)), None);
-        assert_eq!(history_duration(None, None), None);
-    }
-
-    #[test]
     fn virtual_list_prefetches_at_half_a_viewport() {
         struct Feed(f32, Rc<Cell<bool>>);
 

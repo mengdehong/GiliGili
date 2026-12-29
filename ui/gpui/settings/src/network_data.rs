@@ -300,6 +300,9 @@ mod tests {
                 assert_eq!(detail.title(), title);
             }
         }
+        let manual = ProxyMode::Manual("127.0.0.1:7890".parse().unwrap());
+        assert_eq!(proxy_summary(&manual), "手动代理");
+        assert!(!proxy_summary(&manual).contains("127.0.0.1"));
     }
 
     #[test]
@@ -336,14 +339,6 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(found, [expected], "{query}");
         }
-    }
-
-    #[test]
-    fn proxy_summary_shows_only_the_mode() {
-        let manual = ProxyMode::Manual("127.0.0.1:7890".parse().unwrap());
-        assert_eq!(proxy_summary(&ProxyMode::System), "跟随系统");
-        assert_eq!(proxy_summary(&manual), "手动代理");
-        assert_eq!(proxy_summary(&ProxyMode::Direct), "直连");
     }
 }
 

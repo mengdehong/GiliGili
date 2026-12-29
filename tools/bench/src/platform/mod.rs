@@ -136,3 +136,20 @@ pub fn descendants(
     }
     tracked
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn descendants_include_late_grandchildren_without_pid_reuse() {
+        let id = |pid, started_at_unix_micros| ProcessIdentity { pid, started_at_unix_micros };
+        let root = id(2, 50);
+        let child = id(3, 51);
+        let grandchild = id(4, 52);
+        let unrelated = id(5, 49);
+        let children = HashMap::from([(2, vec![child, unrelated]), (3, vec![grandchild])]);
+        assert_eq!(descendants(&children, vec![root]), HashSet::from([root, child, grandchild]));
+        assert_eq!(descendants(&children, vec![child]), HashSet::from([child, grandchild]));
+    }
+}

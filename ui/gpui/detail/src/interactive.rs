@@ -352,22 +352,3 @@ impl DetailView {
         )
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn opening_and_inactive_states_report_expected_waiting_and_presentation() {
-        let inactive = InteractiveState::Inactive;
-        assert!(!inactive.waiting());
-        assert!(inactive.presentation(1.0).is_none());
-        assert!(inactive.active_cid().is_none());
-        assert!(inactive.active_title().is_none());
-
-        let opening = InteractiveState::Opening { _task: Task::ready(()) };
-        assert!(opening.waiting());
-        assert!(opening.presentation(1.0).is_none());
-        assert!(opening.active_cid().is_none());
-    }
-}

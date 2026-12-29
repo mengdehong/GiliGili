@@ -303,7 +303,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_enabled_departure_to_home_opens_the_mini_player() {
+    fn departure_presentation_follows_destination_and_external_playback() {
         let home = Page::Home(HomeTab::Recommend);
         let other = Page::Section(Destination::Search);
         assert_eq!(
@@ -313,17 +313,9 @@ mod tests {
         assert_eq!(Departure::to_page(home, false).presentation(false, true), None);
         assert_eq!(Departure::to_page(other, true).presentation(false, true), None);
         assert_eq!(Departure::to_page(home, true).presentation(false, false), None);
-    }
-
-    #[test]
-    fn opening_another_player_does_not_keep_the_previous_presentation() {
         for departure in [Departure::Playback, Departure::FullscreenPlayback] {
             assert_eq!(departure.presentation(true, true), None);
         }
-    }
-
-    #[test]
-    fn external_playback_continues_without_opening_the_mini_player() {
         for departure in [Departure::HomeMiniPlayer, Departure::Other] {
             assert_eq!(departure.presentation(true, true), Some(Presentation::External));
             assert_eq!(departure.presentation(true, false), Some(Presentation::External));

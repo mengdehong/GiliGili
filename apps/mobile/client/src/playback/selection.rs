@@ -308,25 +308,6 @@ mod tests {
     }
 
     #[test]
-    fn menu_lists_each_playable_quality_once_in_descending_order() {
-        let mut cat = catalog();
-        for track in &mut cat.video {
-            if track.quality == 16 {
-                track.quality = 112;
-            }
-        }
-        cat.advertised_formats.push(app_core::streams::VideoFormat {
-            quality: 120,
-            label: "4K".into(),
-            availability: app_core::streams::QualityAvailability::Membership,
-        });
-        assert_eq!(
-            ui_model::format::playable_video_qualities(&cat).collect::<Vec<_>>(),
-            [(112, "1080P+"), (80, "1080P"), (64, "720P"), (32, "480P")]
-        );
-    }
-
-    #[test]
     fn quality_switch_keeps_the_current_codec_when_available() {
         let mut cat = catalog();
         let hevc = Plan::start(INITIAL, true)

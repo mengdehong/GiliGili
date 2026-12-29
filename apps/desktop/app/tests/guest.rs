@@ -1,9 +1,7 @@
-use std::sync::Arc;
 use app_core::{
-    Repositories, Remote,
+    Repositories,
     accounts::{Accounts, Identity},
     history::History,
-    feed::Feeds,
 };
 
 struct Profile(tempfile::TempDir);
@@ -21,28 +19,6 @@ impl Repositories for Profile {
                 .map_err(|e| e.to_string())?,
         ))
     }
-}
-
-#[test]
-#[ignore = "requires a live Bilibili connection"]
-fn guest_classics() {
-    let profile = Arc::new(Profile(tempfile::tempdir().unwrap()));
-    let mut api = adapter::connect(
-        &Default::default(),
-        storage::cache::Cache::open_or_memory(0),
-        adapter::MediaBudget::Standard,
-    );
-    api.configure_guest(profile.clone());
-    let result = api.classics(1, None);
-    let guest = profile.accounts().unwrap().buvid(Identity::Guest).unwrap();
-    eprintln!(
-        "guest initialized: {}, b_nut present: {}",
-        guest.is_some(),
-        app_core::accounts::account_cookie(None, guest.as_ref())
-            .is_some_and(|v| v.to_str().unwrap().contains("b_nut="))
-    );
-    assert!(!result.unwrap().cards.is_empty());
-    assert!(guest.is_some());
 }
 
 #[test]

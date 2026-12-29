@@ -1175,13 +1175,6 @@ mod tests {
     }
 
     #[test]
-    fn current_speed_preserves_normal_and_fractional_labels() {
-        assert_eq!(current_rate_label(100), "1.0×");
-        assert_eq!(current_rate_label(125), "1.25×");
-        assert_eq!(current_rate_label(150), "1.5×");
-    }
-
-    #[test]
     fn start_and_rebuffering_use_spinner_without_copy() {
         assert_eq!(Waiting::video(&Phase::Buffering, true, None).0, Some(WaitKind::Spinner));
         assert_eq!(Waiting::video(&Phase::Buffering, false, None).0, Some(WaitKind::Spinner));

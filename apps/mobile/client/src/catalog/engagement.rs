@@ -788,7 +788,7 @@ mod tests {
     use futures_executor::block_on;
 
     #[test]
-    fn watch_later_mutations_require_an_authenticated_account() {
+    fn favorite_management_and_watch_later_batch_validate_inputs_and_auth() {
         let client = test_client();
         let id = VideoId::Av(NonZeroU64::MIN);
         let target = VideoTarget {
@@ -796,69 +796,53 @@ mod tests {
             aid: NonZeroU64::MIN,
         };
         let uid = NonZeroU64::MIN;
+        let folder = NonZeroU64::new(11).unwrap();
+        let f2 = NonZeroU64::new(22).unwrap();
+        let r1 = app_core::favorites::ResourceId::video(NonZeroU64::new(101).unwrap());
+        let r2 = app_core::favorites::ResourceId::video(NonZeroU64::new(102).unwrap());
+        let aid = NonZeroU64::new(42).unwrap();
+        let long_text = "a".repeat(501);
 
         let remove = block_on(client.write({
             let id = id.clone();
             move |app| remove_watch_later(app, &id, uid)
         }));
         assert!(matches!(remove, Err(RequestError::SignIn(_))));
-
         let add = block_on(client.write(move |app| add_watch_later(app, &id, uid)));
         assert!(matches!(add, Err(RequestError::SignIn(_))));
-
         let toggle = block_on(client.write(move |app| toggle_watch_later(app, &target, uid)));
         assert!(matches!(toggle, Err(RequestError::SignIn(_))));
-    }
-
-    #[test]
-    fn favorite_sort_validates_inputs_and_requires_authentication() {
-        let client = test_client();
-        let uid = NonZeroU64::MIN;
-        let f1 = NonZeroU64::new(11).unwrap();
-        let f2 = NonZeroU64::new(22).unwrap();
-        let r1 = app_core::favorites::ResourceId::video(NonZeroU64::new(101).unwrap());
-        let r2 = app_core::favorites::ResourceId::video(NonZeroU64::new(102).unwrap());
 
         assert!(matches!(
-            block_on(client.write(move |app| sort_folders(app, uid, &[f1]))),
+            block_on(client.write(move |app| sort_folders(app, uid, &[folder]))),
             Err(RequestError::Unavailable(_))
         ));
         assert!(matches!(
-            block_on(client.write(move |app| sort_folders(app, uid, &[f1, f1]))),
+            block_on(client.write(move |app| sort_folders(app, uid, &[folder, folder]))),
             Err(RequestError::Unavailable(_))
         ));
         assert!(matches!(
-            block_on(client.write(move |app| sort_folders(app, uid, &[f1, f2]))),
+            block_on(client.write(move |app| sort_folders(app, uid, &[folder, f2]))),
             Err(RequestError::SignIn(_))
         ));
-
         assert!(matches!(
-            block_on(client.write(move |app| sort_folder_resources(app, uid, f1, &[r1]))),
+            block_on(client.write(move |app| sort_folder_resources(app, uid, folder, &[r1]))),
             Err(RequestError::Unavailable(_))
         ));
         assert!(matches!(
-            block_on(client.write(move |app| sort_folder_resources(app, uid, f1, &[r1, r1]))),
+            block_on(client.write(move |app| sort_folder_resources(app, uid, folder, &[r1, r1]))),
             Err(RequestError::Unavailable(_))
         ));
         assert!(matches!(
-            block_on(client.write(move |app| sort_folder_resources(app, uid, f1, &[r1, r2]))),
+            block_on(client.write(move |app| sort_folder_resources(app, uid, folder, &[r1, r2]))),
             Err(RequestError::SignIn(_))
         ));
         assert!(matches!(
             block_on(client.read(crate::Priority::Interactive, move |app| {
-                folder_resources_for_sort(app, uid, f1)
+                folder_resources_for_sort(app, uid, folder)
             })),
             Err(RequestError::SignIn(_))
         ));
-    }
-
-    #[test]
-    fn favorite_management_and_watch_later_batch_validate_inputs_and_auth() {
-        let client = test_client();
-        let uid = NonZeroU64::MIN;
-        let folder = NonZeroU64::new(11).unwrap();
-        let aid = NonZeroU64::new(42).unwrap();
-        let long_text = "a".repeat(501);
 
         assert!(matches!(
             block_on(client.write(move |app| delete_watch_later_batch(app, uid, &[]))),

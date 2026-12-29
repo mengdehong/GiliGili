@@ -441,6 +441,14 @@ mod tests {
 
     #[test]
     fn can_send_with_media_accepts_picture_only_and_enforces_limit() {
+        assert!(!can_send(" ", false));
+        assert!(can_send("hello", false));
+        assert!(!can_send("hello", true));
+        assert!(!can_send(&"字".repeat(LIMIT + 1), false));
+        assert_eq!(reply_address(Some((7, 9)), Some(7)), Some((7, 9)));
+        assert_eq!(reply_address(None, Some(7)), Some((7, 7)));
+        assert_eq!(reply_address(None, None::<u32>), None);
+
         assert!(!can_send_with_media("  ", 0, false));
         assert!(can_send_with_media("  ", 1, false));
         assert!(!can_send_with_media("  ", 1, true));

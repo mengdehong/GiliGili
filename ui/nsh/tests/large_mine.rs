@@ -15,8 +15,6 @@ fn tablet_keeps_the_media_library_when_narrow_and_restores_it_from_history() -> 
         })?;
         expect(&mut ui, "id:mine-account")?;
         expect(&mut ui, "text:观看记录")?;
-        assert!(ui.screen().id("id:mine-cloud").is_err());
-        assert!(ui.screen().id("id:mine-play-later").is_err());
         assert!(ui.screen().id("id:mine-later").is_ok());
         let rect = |key: &str| ui.screen().layout(key).ok().flatten().unwrap().bounds;
         let user = rect("id:mine-account");

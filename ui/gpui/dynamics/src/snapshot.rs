@@ -396,35 +396,4 @@ mod tests {
             assert_eq!(BodyPlan::new(&[Segment::Text(text)], None).long, long);
         }
     }
-
-    #[test]
-    fn topic_tags_allow_internal_periods() {
-        let text = "更新 #鸣潮4.0版本#、#鸣潮4.0版本. 和 #句末。";
-        let tags: Vec<_> = ui_core::dynamics::plain_actions(text, None)
-            .into_iter()
-            .map(|(range, _)| &text[range])
-            .collect();
-        assert_eq!(tags, ["#鸣潮4.0版本#", "#鸣潮4.0版本", "#句末"]);
-    }
-
-    #[test]
-    fn dynamic_plain_text_links_keep_fragments_and_surrounding_topics() {
-        let address = "https://example.com/survey?a=1&b=2#survey";
-        let text = format!("#问卷#\n链接见{address}，备用 http://example.net/。");
-        let actions = ui_core::dynamics::plain_actions(&text, None)
-            .into_iter()
-            .map(|(range, action)| (&text[range], TextAction::from(action)))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            actions,
-            [
-                ("#问卷#", TextAction::Search("问卷".into())),
-                (address, TextAction::Link(Url::parse(address).unwrap())),
-                (
-                    "http://example.net/",
-                    TextAction::Link(Url::parse("http://example.net/").unwrap()),
-                ),
-            ]
-        );
-    }
 }

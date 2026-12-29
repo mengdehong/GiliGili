@@ -658,7 +658,7 @@ mod tests {
     }
 
     #[test]
-    fn theater_reserves_side_space_only_in_wide_viewports() {
+    fn theater_reserves_side_space_only_in_wide_viewports_even_while_dragging() {
         let wide = gpui_kit::size(px(1440.), px(800.));
         let narrow = gpui_kit::size(px(1000.), px(800.));
         let closed = ExpandedLayout::new(ExpandedPlayerMode::Theater, wide, None, 1.);
@@ -676,6 +676,23 @@ mod tests {
         assert_eq!(narrow_open.stage, [1000., 800.]);
         assert_eq!(narrow_open.overlay_inset(), 420.);
         assert_eq!(narrow_open.sidebar.unwrap().bottom_inset(), player::vod_strip_height(1.));
+
+        for width in [320, 520] {
+            let wide = ExpandedLayout::new(
+                ExpandedPlayerMode::Theater,
+                gpui_kit::size(px(1240.), px(800.)),
+                Some((width.into(), 1.)),
+                1.,
+            );
+            let narrow = ExpandedLayout::new(
+                ExpandedPlayerMode::Theater,
+                gpui_kit::size(px(1239.), px(800.)),
+                Some((width.into(), 1.)),
+                1.,
+            );
+            assert_eq!(wide.stage[0], 1240. - f32::from(width));
+            assert_eq!(narrow.stage[0], 1239.);
+        }
     }
 
     #[test]
@@ -703,27 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn theater_placement_does_not_switch_while_dragging_the_sidebar() {
-        for width in [320, 520] {
-            let wide = ExpandedLayout::new(
-                ExpandedPlayerMode::Theater,
-                gpui_kit::size(px(1240.), px(800.)),
-                Some((width.into(), 1.)),
-                1.,
-            );
-            let narrow = ExpandedLayout::new(
-                ExpandedPlayerMode::Theater,
-                gpui_kit::size(px(1239.), px(800.)),
-                Some((width.into(), 1.)),
-                1.,
-            );
-            assert_eq!(wide.stage[0], 1240. - f32::from(width));
-            assert_eq!(narrow.stage[0], 1239.);
-        }
-    }
-
-    #[test]
-    fn fullscreen_sidebar_does_not_change_the_video_stage() {
+    fn fullscreen_sidebar_tracks_clock_without_resizing_stage_or_dock() {
         let viewport = gpui_kit::size(px(1280.), px(800.));
         let closed = fullscreen(viewport, None);
         assert_eq!(closed.stage, [1280., 800.]);
@@ -732,12 +729,6 @@ mod tests {
             assert_eq!(open.stage, closed.stage);
             assert_eq!(open.dock_width(), closed.dock_width());
         }
-    }
-
-    #[test]
-    fn fullscreen_clock_tracks_the_sidebar_without_resizing_the_dock() {
-        let viewport = gpui_kit::size(px(1280.), px(800.));
-        let closed = fullscreen(viewport, None);
         let sliding = fullscreen(viewport, Some((420.into(), 0.5)));
         assert_eq!(sliding.sidebar.unwrap().right(), px(-210.));
         assert_eq!(sliding.overlay_inset(), 210.);

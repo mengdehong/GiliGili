@@ -454,17 +454,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cancelling_invalidates_every_clone() -> Result<(), AccountError> {
-        let flow = QrLogin::default();
-        let clone = flow.clone();
-        let generation = flow.state()?.generation;
-        clone.cancel();
-        assert_ne!(flow.state()?.generation, generation);
-        assert!(matches!(flow.state()?.state, QrFlowState::Closed));
-        Ok(())
-    }
-
-    #[test]
     fn closing_foreground_invalidates_in_flight_results() -> Result<(), AccountError> {
         let flow = QrLogin::default();
         let generation = flow.state()?.generation;
@@ -479,6 +468,7 @@ mod tests {
     fn qr_flow_state_rejects_finish_when_idle_or_closed_and_blocks_restart_after_close()
     -> Result<(), AccountError> {
         let flow = QrLogin::default();
+        let clone = flow.clone();
         assert_eq!(
             flow.state()?.take_confirmed(Instant::now()).err(),
             Some(AccountError::Cancelled)
@@ -486,7 +476,9 @@ mod tests {
         let gen1 = flow.state()?.reserve_generation()?;
         let gen2 = flow.state()?.reserve_generation()?;
         assert_ne!(gen1, gen2);
-        flow.cancel();
+        let before_cancel = flow.state()?.generation;
+        clone.cancel();
+        assert_ne!(flow.state()?.generation, before_cancel);
         assert_eq!(
             flow.state()?.reserve_generation().err(),
             Some(AccountError::Cancelled)

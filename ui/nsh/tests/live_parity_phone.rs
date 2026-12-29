@@ -19,13 +19,10 @@ fn phone_live_exposes_interaction_bar_and_audio_only_toggle() -> Result<(), Stri
     ui.answer_dialog(nsh_testing::DialogAnswer::Press("打开".into()))?;
     expect(&mut ui, "id:live-room")?;
 
-    assert!(ui.screen().id("id:live-interaction-bar").is_err());
-    assert!(ui.screen().id("id:live-like").is_err());
     expect(&mut ui, "id:live-listen")?;
     expect(&mut ui, "id:live-share")?;
     expect(&mut ui, "id:live-details-toggle")?;
     assert!(ui.screen().id("id:live-details-drawer").is_err());
-    assert!(!ui.shows("榜单") && !ui.shows("贡献榜") && !ui.shows("公告"));
 
     ui.press("id:live-details-toggle")?;
     expect(&mut ui, "id:live-details-drawer")?;
@@ -59,7 +56,6 @@ fn phone_live_exposes_interaction_bar_and_audio_only_toggle() -> Result<(), Stri
     expect(&mut ui, "id:live-more-audio-only")?;
     expect(&mut ui, "id:live-more-medals")?;
     expect(&mut ui, "id:live-more-shields")?;
-    assert!(ui.screen().id("id:live-more-like").is_err());
     ui.press("id:live-more-audio-only")?;
     expect(&mut ui, "id:live-audio-only")?;
     expect(&mut ui, "id:live-restore-video")?;

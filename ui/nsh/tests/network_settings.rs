@@ -37,16 +37,8 @@ fn tablet_connection_settings_validate_manual_input_and_clear_only_after_confirm
     ui.wait_for("id:settings-proxy >> text:直连")?;
     ui.wait_for("id:settings-offline-media >> text:0 B")?;
     ui.wait_for("id:settings-cache")?;
-    for id in [
-        "settings-http2",
-        "settings-retry-count",
-        "settings-retry-delay",
-    ] {
-        assert!(ui.screen().id(&format!("id:{id}")).is_err());
-    }
     ui.press("id:settings-cache")?;
     ui.wait_for("id:settings-cache-usage")?;
-    assert!(ui.screen().id("id:settings-cache-limit").is_err());
     ui.press("id:settings-clear-cache-action")?;
     ui.wait_for("id:settings-confirm-cache")?;
     key(&mut ui, "ok")?;

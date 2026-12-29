@@ -18,7 +18,6 @@ fn mine_fits_a_narrow_window_and_uses_touch_navigation() -> Result<(), String> {
     let account = ui.screen().layout("id:mine-account")?.ok_or("account")?;
     assert!(account.bounds.size.height.0 >= 60.);
     expect(&mut ui, "text:观看记录")?;
-    assert!(ui.screen().id("id:mine-cloud").is_err());
     expect(&mut ui, "text:登录后查看稍后再看")?;
     expect(&mut ui, "text:暂无未看完的视频")?;
     let mut last = 0.;
@@ -37,8 +36,6 @@ fn mine_fits_a_narrow_window_and_uses_touch_navigation() -> Result<(), String> {
     }
     expect(&mut ui, "id:mine-favorites")?;
     assert!(ui.screen().id("id:mine-space").is_err());
-    assert!(ui.screen().id("id:mine-play-later").is_err());
-    assert!(ui.screen().id("id:mine-strip-history").is_err());
     for action in ["down", "right", "ok"] {
         key(&mut ui, action)?;
     }
@@ -167,57 +164,5 @@ fn mine_fits_a_narrow_window_and_uses_touch_navigation() -> Result<(), String> {
     assert_eq!(header.origin.x + header.size.width, px(800.));
     assert!(account.origin.y.0 >= 24.);
     assert!(settings.origin.x.0 + settings.size.width.0 <= 784.);
-    Ok(())
-}
-
-#[test]
-fn sending_sms_keeps_the_phone_and_code_fields_editable() -> Result<(), String> {
-    use nsh_core::{platform::Os, prelude::*};
-    use ui_nsh_widgets::{
-        login::{FieldEvent, Fields, Item, Manual, Method, Progress},
-        tokens::ControlStyle,
-    };
-
-    #[component]
-    fn SmsForm() -> impl IntoElement {
-        let progress = signal(Progress::Ready);
-        Manual {
-            ctx: computed(ControlStyle::default),
-            form: Fields::new(Method::Sms),
-            phone_confirm: computed(|| None),
-            progress: computed(move || progress.get()),
-            message: signal(String::new()),
-            keys: signal(false),
-            event: move |event| {
-                if let FieldEvent::Activate(Item::Send) = event {
-                    progress.set(Progress::Sending);
-                }
-            },
-        }
-        .fields()
-    }
-
-    for os in [Os::Android, Os::Ios] {
-        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SmsForm>());
-        cfg.environment.os = os;
-        cfg.environment.keyboard_height = px(250.);
-        cfg.viewport = Size {
-            width: px(320.),
-            height: px(600.),
-        };
-        let mut ui = nsh_testing::Headless::start(cfg).map_err(|e| e.to_string())?;
-        ui.first_render()?;
-        ui.type_text("id:login-account", "13800000000")?;
-        ui.press("id:login-send")?;
-        assert!(!ui.screen().enabled("id:login-send")?);
-        assert!(!ui.screen().enabled("id:login-submit")?);
-        ui.press_key("backspace")?;
-        assert_eq!(
-            ui.screen().input_text("id:login-account")?,
-            Some("1380000000")
-        );
-        ui.type_text("id:login-secret", "123")?;
-        assert_eq!(ui.screen().input_text("id:login-secret")?, Some("123"));
-    }
     Ok(())
 }

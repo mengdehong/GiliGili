@@ -636,10 +636,6 @@ mod tests {
         assert_eq!(prefs.min_duration, 0.25);
         Field::UserId.parse("").unwrap().apply(&mut prefs);
         assert!(prefs.user_id.is_empty());
-    }
-
-    #[test]
-    fn minimum_duration_rejects_invalid_input_and_accepts_zero() {
         for value in ["", "NaN", "inf", "-0.1", "1e999", "abc"] {
             assert!(Field::Duration.parse(value).is_err());
         }

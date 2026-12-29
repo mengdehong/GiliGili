@@ -22,3 +22,18 @@ pub fn upload_sections(sections: &[ContentKind]) -> Vec<ContentKind> {
     }
     sections
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upload_filters_require_multiple_sections() {
+        use ContentKind::*;
+        assert!(upload_sections(&[]).is_empty());
+        assert!(upload_sections(&[Articles]).is_empty());
+        assert!(upload_sections(&[Videos]).is_empty());
+        assert_eq!(upload_sections(&[Articles, Videos]), [AllUploads, Videos, Articles]);
+        assert_eq!(upload_sections(&[Videos, Collections]), [AllUploads, Videos, Collections]);
+    }
+}

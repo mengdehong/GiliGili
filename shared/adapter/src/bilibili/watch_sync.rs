@@ -323,38 +323,43 @@ mod tests {
     }
 
     #[test]
-    fn verified_progress_can_refer_to_a_different_part_and_uses_milliseconds() {
-        let info: WireWatchPoint = serde_json::from_value(json!({
-            "cid": CID, "login_mid": UID, "last_play_cid": OTHER_CID, "last_play_time": 7_000,
-        }))
-        .unwrap();
-        assert_eq!(
-            info.into_point(UID, CID).unwrap(),
-            Some(WatchPoint {
-                cid: OTHER_CID,
-                progress: WatchProgress::At(Duration::from_secs(7)),
-            })
-        );
+    fn wire_watch_point_maps_milliseconds_zero_completion_and_unknown_progress() {
+        for (value, expected) in [
+            (
+                json!({
+                    "cid": CID, "login_mid": UID, "last_play_cid": OTHER_CID, "last_play_time": 7_000,
+                }),
+                Some(WatchPoint {
+                    cid: OTHER_CID,
+                    progress: WatchProgress::At(Duration::from_secs(7)),
+                }),
+            ),
+            (
+                json!({
+                    "cid": CID, "login_mid": UID, "last_play_cid": OTHER_CID, "last_play_time": -1000,
+                }),
+                Some(WatchPoint { cid: OTHER_CID, progress: WatchProgress::Completed }),
+            ),
+        ] {
+            let info: WireWatchPoint = serde_json::from_value(value).unwrap();
+            assert_eq!(info.into_point(UID, CID).unwrap(), expected);
+        }
 
-        let info: WireWatchPoint = serde_json::from_value(json!({
-            "cid": CID, "login_mid": UID, "last_play_cid": OTHER_CID, "last_play_time": -1000,
-        }))
-        .unwrap();
-        assert_eq!(
-            info.into_point(UID, CID).unwrap(),
-            Some(WatchPoint { cid: OTHER_CID, progress: WatchProgress::Completed })
-        );
-    }
-
-    #[test]
-    fn missing_or_unrecognized_progress_is_unknown() {
-        for (cid, time) in [
-            (None, None),
-            (Some(0), Some(8_000)),
-            (Some(2), None),
-            (Some(0), Some(0)),
-            (Some(2), Some(-1)),
-            (Some(2), Some(-50)),
+        for (cid, time, expected) in [
+            (
+                Some(CID.get()),
+                Some(0),
+                Some(WatchPoint {
+                    cid: CID,
+                    progress: WatchProgress::At(Duration::ZERO),
+                }),
+            ),
+            (None, None, None),
+            (Some(0), Some(8_000), None),
+            (Some(2), None, None),
+            (Some(0), Some(0), None),
+            (Some(2), Some(-1), None),
+            (Some(2), Some(-50), None),
         ] {
             let info = WireWatchPoint {
                 cid: CID,
@@ -362,25 +367,8 @@ mod tests {
                 last_play_cid: cid,
                 last_play_time: time,
             };
-            assert_eq!(info.into_point(UID, CID).unwrap(), None);
+            assert_eq!(info.into_point(UID, CID).unwrap(), expected);
         }
-    }
-
-    #[test]
-    fn a_played_part_at_zero_is_not_missing_or_completed() {
-        let info = WireWatchPoint {
-            cid: CID,
-            login_mid: UID.get(),
-            last_play_cid: Some(CID.get()),
-            last_play_time: Some(0),
-        };
-        assert_eq!(
-            info.into_point(UID, CID).unwrap(),
-            Some(WatchPoint {
-                cid: CID,
-                progress: WatchProgress::At(Duration::ZERO),
-            })
-        );
     }
 
     #[test]

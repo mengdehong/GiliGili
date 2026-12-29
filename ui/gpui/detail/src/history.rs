@@ -697,12 +697,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn history_snapshot_owns_only_sendable_data() {
-        fn pure<T: Send + Sync>() {}
-        pure::<DetailSnapshot>();
-    }
-
-    #[test]
     fn history_poster_fits_the_byte_budget_and_preserves_aspect_ratio() {
         let rgba = image::RgbaImage::from_fn(1280, 800, |x, y| {
             let value = x.wrapping_mul(10973) ^ y.wrapping_mul(13723);

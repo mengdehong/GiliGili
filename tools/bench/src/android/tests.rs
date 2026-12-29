@@ -260,29 +260,6 @@ fn only_test_devices_and_sanctioned_playback_links_are_accepted() {
     }
 }
 
-#[test]
-fn valid_android_diagnostic_subcommands_parse_and_reject_invalid_values() {
-    use clap::Parser;
-    #[derive(Parser)]
-    struct Cli {
-        #[command(flatten)]
-        options: Options,
-    }
-    for cmd in [
-        "android monitor --ace3 --duration 86400",
-        "android startup --serial emulator-5588 --kind warm --warm-mode resume",
-    ] {
-        assert!(Cli::try_parse_from(cmd.split_whitespace()).is_ok(), "{cmd}");
-    }
-    for cmd in [
-        "android sample --ace3 --profile android-ace3-mpv",
-        "android sample --ace3 --duration NaN",
-        "android sample --ace3 --interval 0",
-    ] {
-        assert!(Cli::try_parse_from(cmd.split_whitespace()).is_err(), "{cmd}");
-    }
-}
-
 #[cfg(unix)]
 fn fake_adb() -> Result<(tempfile::TempDir, Device)> {
     use std::{fs, os::unix::fs::PermissionsExt};

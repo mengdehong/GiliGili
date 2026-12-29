@@ -89,3 +89,23 @@ impl SettingsSection {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{SettingsCategory as Category, SettingsSection as Section};
+
+    #[test]
+    fn toolbar_keeps_the_active_subtab() {
+        for category in Category::ALL {
+            let first = category.target(Section::Accounts);
+            assert_eq!(first.category(), category);
+            if let Some(&tab) = category.tabs().first() {
+                assert_eq!(first, tab);
+            }
+            for &section in category.tabs() {
+                assert_eq!(section.category(), category);
+                assert_eq!(category.target(section), section);
+            }
+        }
+    }
+}

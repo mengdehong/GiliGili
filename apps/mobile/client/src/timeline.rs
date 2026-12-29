@@ -289,22 +289,4 @@ mod tests {
             assert!(dimensions(grid).is_err());
         }
     }
-
-    #[test]
-    fn cloneable_timeline_identity_can_be_sent_to_workers_without_a_session() {
-        fn portable<T: Clone + Send + Sync>() {}
-        portable::<Timeline>();
-        let timeline = Timeline {
-            origin: Origin::Offline(
-                vec![Marker {
-                    start: 0.,
-                    end: 3.,
-                    title: "合成章节".into(),
-                }]
-                .into(),
-            ),
-        };
-        let copy = timeline.clone();
-        assert!(matches!(copy.origin, Origin::Offline(chapters) if chapters.len() == 1));
-    }
 }

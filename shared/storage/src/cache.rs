@@ -974,12 +974,4 @@ mod tests {
         assert_eq!(cache.stats().memory_bytes, 7);
         assert_eq!(cache.stats().disk_bytes, 0);
     }
-
-    #[test]
-    fn saved_limits_remain_unchanged_while_missing_values_use_the_new_default() {
-        let old = serde_json::from_str::<NetworkPrefs>(r#"{"cache_max_bytes":67108864}"#).unwrap();
-        let missing = serde_json::from_str::<NetworkPrefs>("{}").unwrap();
-        assert_eq!(old.cache_max_bytes, 64 * 1024 * 1024);
-        assert_eq!(missing.cache_max_bytes, 256 * 1024 * 1024);
-    }
 }

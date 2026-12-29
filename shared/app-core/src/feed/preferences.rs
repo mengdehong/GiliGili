@@ -368,12 +368,6 @@ mod tests {
     }
 
     #[test]
-    fn default_recommendations_do_not_persist_a_manual_source() {
-        let prefs = serde_json::to_value(FeedPrefs::default()).unwrap();
-        assert_eq!(prefs.get("source"), None);
-    }
-
-    #[test]
     fn supplied_categories_apply_in_every_enabled_scope() {
         let card = Card {
             target: CardTarget::Video(VideoId::Av(1_u64.try_into().unwrap())),

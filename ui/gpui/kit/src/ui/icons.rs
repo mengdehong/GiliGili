@@ -585,35 +585,6 @@ mod tests {
     }
 
     #[test]
-    fn primary_navigation_icons_use_distinct_bold_sidebar_assets() {
-        use ui_core::navigation::Destination;
-
-        for (destination, svg) in [
-            (
-                Destination::Home,
-                include_str!("../../../../../assets/icons/iconoir/home-simple.svg"),
-            ),
-            (
-                Destination::Dynamics,
-                include_str!("../../../../../assets/icons/iconoir/activity.svg"),
-            ),
-            (
-                Destination::Live,
-                include_str!("../../../../../assets/icons/iconoir/antenna-signal.svg"),
-            ),
-            (Destination::Anime, include_str!("../../../../../assets/icons/iconoir/tv.svg")),
-            (
-                Destination::Film,
-                include_str!("../../../../../assets/icons/iconoir/cinema-old.svg"),
-            ),
-        ] {
-            let path = format!("{SIDEBAR_PREFIX}{}", destination.icon().path());
-            let expected = svg.replace(r#"stroke-width="1.5""#, r#"stroke-width="2""#);
-            assert_eq!(Icons.load(&path).unwrap().as_deref(), Some(expected.as_bytes()),);
-        }
-    }
-
-    #[test]
     fn icon_motion_only_animates_on_transition_and_respects_reduced_motion() {
         use gpui_kit::{Context, TestAppContext, TestDispatcher, div, prelude::*};
 

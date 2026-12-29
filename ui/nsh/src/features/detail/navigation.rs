@@ -813,34 +813,3 @@ impl Details {
         });
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn detail_route_carries_launch_and_restore_states_exhaustively() {
-        let closed = DetailRoute::Closed;
-        assert!(!closed.is_open());
-        assert!(closed.target().is_none());
-        assert!(!closed.unconsumed_fullscreen_transfer());
-
-        let target = Target::Series(SeasonLink::Season(NonZeroU64::MIN));
-        let open = DetailRoute::Open {
-            target: target.clone(),
-            launch: LaunchMode::fresh(true, None, false),
-            queue: Rc::new(RefCell::new(None)),
-        };
-        assert!(open.is_open());
-        assert!(open.target().is_some());
-        assert!(!open.unconsumed_fullscreen_transfer());
-
-        let restoring = DetailRoute::Restoring {
-            target,
-            previous: RestorePayload(Rc::new(RefCell::new(None))),
-        };
-        assert!(restoring.is_open());
-        assert!(restoring.target().is_some());
-        assert!(!restoring.unconsumed_fullscreen_transfer());
-    }
-}

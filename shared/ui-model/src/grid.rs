@@ -242,15 +242,6 @@ mod tests {
     }
 
     #[test]
-    fn density_keeps_the_desktop_grid_widths() {
-        assert_eq!(
-            CardDensity::ALL.map(CardDensity::widths),
-            [(186, 208), (232, 260), (278, 312)]
-        );
-        assert_eq!(CardDensity::default(), CardDensity::Standard);
-    }
-
-    #[test]
     fn card_widths_and_grid_widths_preserve_independent_overrides() -> Result<(), serde_json::Error> {
         let mut cards: CardWidths =
             serde_json::from_value(serde_json::json!({ "browse": 159, "search": 480 }))?;

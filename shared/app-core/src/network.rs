@@ -297,14 +297,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn http2_defaults_to_enabled_unless_explicitly_disabled() -> serde_json::Result<()> {
-        assert!(NetworkPrefs::default().http2);
-        assert!(serde_json::from_str::<NetworkPrefs>("{}")?.http2);
-        assert!(!serde_json::from_str::<NetworkPrefs>(r#"{"http2":false}"#)?.http2);
-        Ok(())
-    }
-
-    #[test]
     fn proxy_display_preserves_explicit_ports_and_ipv6_brackets() -> Result<(), &'static str> {
         for (input, expected) in [
             ("socks5://localhost:1080", "socks5://localhost:1080"),

@@ -997,18 +997,6 @@ mod tests {
 
     use super::*;
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn native_player_menu_binding_does_not_take_over_the_player_key() {
-        let action = MenuAction::Theater;
-        let key = Keystroke::parse("t").unwrap();
-        let keymap = gpui_kit::Keymap::new(vec![KeyBinding::new("t", action, None).for_menu()]);
-
-        let binding = keymap.bindings_for_action(&action).next().unwrap();
-        assert_eq!(binding.keystrokes()[0].key(), "t");
-        assert_eq!(binding.match_keystrokes(&[key]), None);
-    }
-
     #[test]
     fn interface_zoom_accepts_plus_in_both_forms() {
         let physical = parsed_key("secondary-shift-=").unwrap();

@@ -627,11 +627,7 @@ mod tests {
             client.write(move |app| delete_selected(app, Identity::Guest, &mixed)),
         );
         assert!(matches!(guest, Err(RequestError::SignIn(_))));
-    }
 
-    #[test]
-    fn cloud_history_mutations_validate_empty_keys_and_require_saved_account() {
-        let client = crate::catalog::engagement::test_client();
         let uid = uid(1);
         let key = HistoryKey {
             business: "archive".into(),

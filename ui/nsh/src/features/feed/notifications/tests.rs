@@ -98,49 +98,6 @@ fn narrow_list_renders_actor_message_and_quote() -> Result<(), String> {
 }
 
 #[component]
-fn DmSystemChat() -> impl IntoElement {
-    let draft = signal(String::new());
-    let busy = signal(false);
-    view()
-        .size_full()
-        .child(
-            workspace::Bubble::<MessageTarget> {
-                outgoing: false,
-                system: true,
-                name: None,
-                timestamp: Some("12-27 12:29".into()),
-                avatar: None,
-                body: vec![RichRun::Plain(
-                    "对方主动回复或关注你前，最多发送1条消息".into(),
-                )],
-                cover: None,
-                image: None,
-                hint: String::new(),
-            }
-            .render(|| 360., 14., |_| {}),
-        )
-        .child(workspace::composer(draft, busy, || {}))
-}
-
-#[test]
-fn dm_chat_renders_system_notice_centered_without_outgoing_bubble() -> Result<(), String> {
-    let mut cfg = EngineConfig::new(windowed_root::<DmSystemChat>());
-    cfg.environment.os = Os::Android;
-    cfg.viewport = Size {
-        width: px(360.),
-        height: px(500.),
-    };
-    let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
-    ui.first_render()?;
-    ui.wait_for("id:chat-system-notice")?;
-    assert!(ui.screen().id("id:chat-bubble-outgoing").is_err());
-    assert!(ui.screen().id("id:chat-bubble-incoming").is_err());
-    assert!(ui.shows("对方主动回复或关注你前，最多发送1条消息"));
-    ui.wait_for("id:message-input")?;
-    Ok(())
-}
-
-#[component]
 fn ShareAndContactsHost() -> impl IntoElement {
     crate::with_shell(|shell| {
         let mode = signal(0u8);

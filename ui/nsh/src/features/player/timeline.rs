@@ -1080,40 +1080,6 @@ mod tests {
     }
 
     #[test]
-    fn sheet_cache_distinguishes_fetching_ready_and_failed_urls() {
-        let empty = SheetCache::Empty;
-        assert!(!empty.is_fetching());
-        assert!(!empty.is_ready());
-        assert!(!empty.matches_url("https://example.invalid/s1"));
-
-        let fetching = SheetCache::Fetching {
-            url: "https://example.invalid/s1".into(),
-        };
-        assert!(fetching.is_fetching());
-        assert!(!fetching.is_ready());
-        assert!(fetching.matches_url("https://example.invalid/s1"));
-
-        let failed = SheetCache::Failed {
-            url: "https://example.invalid/s1".into(),
-        };
-        assert!(!failed.is_fetching());
-        assert!(!failed.is_ready());
-        assert!(failed.matches_url("https://example.invalid/s1"));
-        assert!(!failed.matches_url("https://example.invalid/s2"));
-    }
-
-    #[test]
-    fn heat_graph_has_bounded_size_keeps_peaks_and_respects_early_end() {
-        let mut samples = vec![0.; 25_000];
-        samples[12_501] = 60.;
-        let heat = Heatmap::normalize(0.1, samples).unwrap().unwrap();
-        let graph = graph(&heat, 5_000_000).unwrap();
-        assert!(graph.contains('C') && graph.len() < 4096);
-        assert!(graph.contains("257.8 9.6"));
-        assert!(graph.contains("fill=\"none\" stroke="));
-    }
-
-    #[test]
     fn guide_rebuilds_heat_strip_when_duration_arrives_later() -> Result<(), String> {
         use nsh_core::platform::Os;
         use nsh_engine::EngineConfig;

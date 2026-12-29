@@ -120,3 +120,110 @@ fn family_rows_omit_role_slots_and_switch_guest_and_members() {
     assert!(rows.iter().any(|r| r.command == Command::Select(Some(bob))));
     assert!(rows.iter().any(|r| r.command == Command::Remove(alice)));
 }
+
+#[component]
+fn SmsForm() -> impl IntoElement {
+    let progress = signal(Progress::Ready);
+    let form = Fields::new(crate::login::Method::Sms);
+    view()
+        .child(
+            Manual {
+                ctx: computed(ControlStyle::default),
+                form,
+                phone_confirm: computed(|| None),
+                progress: computed(move || progress.get()),
+                message: signal(String::new()),
+                keys: signal(false),
+                event: move |event| {
+                    if let FieldEvent::Activate(Item::Send) = event {
+                        progress.set(Progress::Sending);
+                    }
+                },
+            }
+            .fields(),
+        )
+        .child(text(move || {
+            format!(
+                "account={} secret={}",
+                form.account.get(),
+                form.secret.get()
+            )
+        }))
+}
+
+#[test]
+fn sending_sms_keeps_the_phone_and_code_fields_editable() -> Result<(), &'static str> {
+    use crate::test_support::find;
+    use nsh_core::{EventKind, EventPayload, MountBatch, MountItem};
+
+    let mut core = Core::new(
+        ApproxTextEngine,
+        Size {
+            width: px(320.),
+            height: px(600.),
+        },
+    );
+    core.mount_root(&Root::of::<SmsForm>());
+    let initial = core.commit().ok_or("render")?;
+    let account = find(&initial, "login-account")?.0;
+    let secret = find(&initial, "login-secret")?.0;
+    let send = find(&initial, "login-send")?.0;
+    let submit = find(&initial, "login-submit")?.0;
+
+    let editable = |batch: &MountBatch, target: u32| {
+        batch.items.iter().rev().find_map(|item| match item {
+            MountItem::Input { id, config } if *id == target => Some(config.editable),
+            _ => None,
+        })
+    };
+    let disabled = |batch: &MountBatch, target: u32| {
+        batch.items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == target => {
+                Some(props.accessibility.state.disabled)
+            }
+            _ => None,
+        })
+    };
+    assert_eq!(editable(&initial, account), Some(true));
+    assert_eq!(editable(&initial, secret), Some(true));
+
+    core.component_event(
+        account,
+        EventKind::ChangeText,
+        &EventPayload::Text {
+            text: "13800000000".into(),
+            count: 1,
+        },
+    );
+    let typed = core.commit().ok_or("account typed")?;
+    assert!(shows(&typed, "account=13800000000 secret="));
+
+    let sending = press(&mut core, &initial, "login-send")?;
+    assert_eq!(disabled(&sending, send), Some(true));
+    assert_eq!(disabled(&sending, submit), Some(true));
+    assert_ne!(editable(&sending, account), Some(false));
+    assert_ne!(editable(&sending, secret), Some(false));
+
+    core.component_event(
+        account,
+        EventKind::ChangeText,
+        &EventPayload::Text {
+            text: "1380000000".into(),
+            count: 2,
+        },
+    );
+    let edited = core.commit().ok_or("account edited")?;
+    assert!(shows(&edited, "account=1380000000 secret="));
+
+    core.component_event(
+        secret,
+        EventKind::ChangeText,
+        &EventPayload::Text {
+            text: "123".into(),
+            count: 1,
+        },
+    );
+    let coded = core.commit().ok_or("secret typed")?;
+    assert!(shows(&coded, "account=1380000000 secret=123"));
+    Ok(())
+}

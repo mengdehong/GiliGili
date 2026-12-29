@@ -1844,10 +1844,7 @@ mod tests {
         assert!(local == Browse::History("电影".into()));
         assert_eq!(history_heading(&local), "观看记录  ·  电影");
         assert!(HistorySource::Cloud.route(&local) == with_keyword(section(3), "电影"));
-    }
 
-    #[test]
-    fn library_heading_matches_scope_and_secure_storage() {
         assert_eq!(heading(&Browse::History(String::new()), true), "媒体库");
         assert_eq!(
             heading(&Browse::History("rust".into()), true),

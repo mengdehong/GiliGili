@@ -122,7 +122,7 @@ fn closing_active_audio_releases_the_meter_on_reuse_and_shutdown() {
 }
 
 #[test]
-fn fade_changes_only_gain_and_delays_pause_until_silent() {
+fn fade_and_mode_switch_adjust_gain_and_preserve_output_state() {
     let mpv = cached_player(false);
     mpv.set_property("volume", 61_f64).unwrap();
 
@@ -140,26 +140,42 @@ fn fade_changes_only_gain_and_delays_pause_until_silent() {
         pause.resume(&mpv, false).unwrap();
         assert!(!read_flag(&mpv, "pause").unwrap());
         assert_eq!(mpv.get_property::<f64>("volume").unwrap(), 61.);
-        return;
+    } else {
+        let gain = || mpv.get_property::<f64>("volume-gain").unwrap();
+        assert!(gain() <= -90.);
+        let now = Instant::now();
+        let faded_in = now + Duration::from_millis(160);
+        let faded_out = faded_in + Duration::from_millis(160);
+        assert!(pause.tick(&mpv, false, now).unwrap().is_none());
+        assert!(pause.tick(&mpv, true, now).unwrap().is_some());
+        assert!(pause.tick(&mpv, true, faded_in).unwrap().is_none());
+        assert_eq!(gain(), -4.);
+        pause.set_paused(&mpv, true).unwrap();
+        assert!(pause.tick(&mpv, true, faded_in).unwrap().is_some());
+        assert!(!read_flag(&mpv, "pause").unwrap());
+        assert!(pause.tick(&mpv, true, faded_out).unwrap().is_none());
+        assert!(read_flag(&mpv, "pause").unwrap());
+        assert!(gain() <= -90.);
+        pause.resume(&mpv, false).unwrap();
+        assert!(pause.tick(&mpv, true, faded_out).unwrap().is_some());
+        assert_eq!(mpv.get_property::<f64>("volume").unwrap(), 61.);
     }
-    let gain = || mpv.get_property::<f64>("volume-gain").unwrap();
-    assert!(gain() <= -90.);
-    let now = Instant::now();
-    let faded_in = now + Duration::from_millis(160);
-    let faded_out = faded_in + Duration::from_millis(160);
-    assert!(pause.tick(&mpv, false, now).unwrap().is_none());
-    assert!(pause.tick(&mpv, true, now).unwrap().is_some());
-    assert!(pause.tick(&mpv, true, faded_in).unwrap().is_none());
-    assert_eq!(gain(), -4.);
-    pause.set_paused(&mpv, true).unwrap();
-    assert!(pause.tick(&mpv, true, faded_in).unwrap().is_some());
-    assert!(!read_flag(&mpv, "pause").unwrap());
-    assert!(pause.tick(&mpv, true, faded_out).unwrap().is_none());
-    assert!(read_flag(&mpv, "pause").unwrap());
-    assert!(gain() <= -90.);
-    pause.resume(&mpv, false).unwrap();
-    assert!(pause.tick(&mpv, true, faded_out).unwrap().is_some());
-    assert_eq!(mpv.get_property::<f64>("volume").unwrap(), 61.);
+
+    mpv.set_property("mute", true).unwrap();
+    mpv.set_property("speed", 1.25f64).unwrap();
+    let mut switch = PlaybackPause::new(&mpv, false, None);
+    switch.begin_fade(&mpv, -3., true);
+    assert!(switch.tick(&mpv, true, Instant::now()).unwrap().is_none());
+    match mpv.get_property::<f64>("volume-gain") {
+        Ok(actual) => assert_eq!(actual, -3.),
+        Err(MpvError::Raw(mpv_error::PropertyNotFound)) => {
+            let af = mpv.get_property::<String>("af").unwrap();
+            assert!(af.contains("gili-gain") && af.contains("-3dB"), "unexpected af: {af:?}");
+        }
+        Err(error) => panic!("unexpected volume-gain error: {error:?}"),
+    }
+    assert!(read_flag(&mpv, "mute").unwrap());
+    assert_eq!(mpv.get_property::<f64>("speed").unwrap(), 1.25);
 }
 
 #[test]
@@ -193,53 +209,6 @@ fn subtitle_delay_updates_paused_text_and_resets_with_the_track() {
     let video = video();
     let (player, mut updates) = start(&backend, video.path(), true);
     first_picture(player.as_ref(), &mut updates);
-    let file = backend
-        .prepare_vtt(
-            "WEBVTT\n\n00:00:00.000 --> 00:00:00.500\nFirst\n\n00:00:00.500 --> 00:00:02.000\nSecond\n",
-        )
-        .unwrap();
-    let mut expect = |revision, text: Option<&str>| {
-        next_matching(&mut updates, |update| {
-            update.status.as_ref().is_some_and(|s| {
-                assert_eq!(s.subtitle_error, None);
-                s.phase == Phase::Paused
-                    && s.subtitle_revision == revision
-                    && s.subtitle_text.as_deref() == text
-            })
-        });
-    };
-    let zero = SubtitleDelay::default();
-    let early = (0..10).fold(zero, |delay, _| delay.step(Direction::Backward));
-    player.send(Command::SetSubtitle {
-        file: Some(file.clone()),
-        secondary: None,
-        delay: zero,
-        revision: 1,
-    });
-    expect(1, Some("First"));
-    player.send(Command::SetSubtitleDelay(early));
-    expect(1, Some("Second"));
-    player.send(Command::SetSubtitleDelay(zero.step(Direction::Forward)));
-    expect(1, None);
-    player.send(Command::SetSubtitle {
-        file: Some(file),
-        secondary: None,
-        delay: zero,
-        revision: 2,
-    });
-    expect(2, Some("First"));
-    drop(player);
-    backend.wait_for_stopped_players();
-}
-
-#[test]
-fn dual_subtitles_render_together_share_delay_and_clear_on_primary_off() {
-    use media_core::playback::{Direction, SubtitleDelay};
-
-    let backend = MpvBackend::default();
-    let video = video();
-    let (player, mut updates) = start(&backend, video.path(), true);
-    first_picture(player.as_ref(), &mut updates);
     let primary = backend
         .prepare_vtt(
             "WEBVTT\n\n00:00:00.000 --> 00:00:00.500\n主一\n\n00:00:00.500 --> 00:00:02.000\n主二\n",
@@ -265,27 +234,45 @@ fn dual_subtitles_render_together_share_delay_and_clear_on_primary_off() {
     let early = (0..10).fold(zero, |delay, _| delay.step(Direction::Backward));
     player.send(Command::SetSubtitle {
         file: Some(primary.clone()),
-        secondary: Some(secondary.clone()),
+        secondary: None,
         delay: zero,
         revision: 1,
     });
-    expect(1, Some("主一"), Some("Sub One"));
+    expect(1, Some("主一"), None);
     player.send(Command::SetSubtitleDelay(early));
-    expect(1, Some("主二"), Some("Sub Two"));
+    expect(1, Some("主二"), None);
+    player.send(Command::SetSubtitleDelay(zero.step(Direction::Forward)));
+    expect(1, None, None);
     player.send(Command::SetSubtitle {
-        file: Some(primary),
+        file: Some(primary.clone()),
         secondary: None,
         delay: zero,
         revision: 2,
     });
     expect(2, Some("主一"), None);
     player.send(Command::SetSubtitle {
-        file: None,
-        secondary: Some(secondary),
+        file: Some(primary.clone()),
+        secondary: Some(secondary.clone()),
         delay: zero,
         revision: 3,
     });
-    expect(3, None, None);
+    expect(3, Some("主一"), Some("Sub One"));
+    player.send(Command::SetSubtitleDelay(early));
+    expect(3, Some("主二"), Some("Sub Two"));
+    player.send(Command::SetSubtitle {
+        file: Some(primary),
+        secondary: None,
+        delay: zero,
+        revision: 4,
+    });
+    expect(4, Some("主一"), None);
+    player.send(Command::SetSubtitle {
+        file: None,
+        secondary: Some(secondary),
+        delay: zero,
+        revision: 5,
+    });
+    expect(5, None, None);
     drop(player);
     backend.wait_for_stopped_players();
 }
@@ -1339,26 +1326,6 @@ fn check_paused_switch(suffix: &str, data: &[u8], start_ms: u64) {
     next_matching(&mut updates, |u| u.frame.is_some());
     drop(player);
     backend.wait_for_stopped_players();
-}
-
-#[test]
-fn switching_modes_starts_at_compensated_gain_and_preserves_mute_and_rate() {
-    let mpv = cached_player(false);
-    mpv.set_property("mute", true).unwrap();
-    mpv.set_property("speed", 1.25f64).unwrap();
-    let mut pause = PlaybackPause::new(&mpv, false, None);
-    pause.begin_fade(&mpv, -3., true);
-    assert!(pause.tick(&mpv, true, Instant::now()).unwrap().is_none());
-    match mpv.get_property::<f64>("volume-gain") {
-        Ok(actual) => assert_eq!(actual, -3.),
-        Err(MpvError::Raw(mpv_error::PropertyNotFound)) => {
-            let af = mpv.get_property::<String>("af").unwrap();
-            assert!(af.contains("gili-gain") && af.contains("-3dB"), "unexpected af: {af:?}");
-        }
-        Err(error) => panic!("unexpected volume-gain error: {error:?}"),
-    }
-    assert!(read_flag(&mpv, "mute").unwrap());
-    assert_eq!(mpv.get_property::<f64>("speed").unwrap(), 1.25);
 }
 
 #[test]

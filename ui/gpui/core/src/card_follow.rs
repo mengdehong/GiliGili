@@ -288,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn a_confirmed_follow_can_be_undone() {
+    fn confirmed_and_failed_follow_states_preserve_expected_intents() {
         assert_eq!(FollowState::intent(None), Some(FollowIntent::Follow));
         assert_eq!(
             FollowState::intent(Some(&FollowState::Confirmed(true))),
@@ -299,17 +299,12 @@ mod tests {
             Some(FollowIntent::Follow)
         );
         assert_eq!(FollowState::intent(Some(&FollowState::Saving(false))), None);
-    }
-
-    #[test]
-    fn a_failed_write_keeps_the_previous_label_and_retries_the_same_intent() {
         for (followed, intent) in [(false, FollowIntent::Follow), (true, FollowIntent::Unfollow)] {
             let state = FollowState::Failed {
                 followed,
                 intent,
                 error: RequestError::Unavailable("暂时无法处理。".into()),
             };
-
             assert_eq!(state.followed(), followed);
             assert_eq!(FollowState::intent(Some(&state)), Some(intent));
         }

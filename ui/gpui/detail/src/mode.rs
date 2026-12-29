@@ -327,7 +327,7 @@ mod tests {
     }
 
     #[test]
-    fn online_operations_require_the_right_playback_kind() {
+    fn playback_kind_capabilities_separate_online_and_cached_access() {
         use PlaybackKind as K;
 
         let standard_video = &[Vod, ANIME, FILM];
@@ -350,14 +350,6 @@ mod tests {
             ("offer recommendations", (K::supports_related_videos, standard_video)),
             ("fetch chapters and heatmap", (K::supports_online_timeline, online)),
             ("cast", (K::supports_cast, online)),
-        ]);
-    }
-
-    #[test]
-    fn cached_features_do_not_imply_online_access() {
-        use PlaybackKind as K;
-
-        assert_capabilities(&[
             ("offline", (K::is_offline, &[OfflineVideo, OfflineAudio])),
             ("local file", (K::is_local_file, &[LocalFile])),
             (

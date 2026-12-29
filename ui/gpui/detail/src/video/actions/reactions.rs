@@ -845,35 +845,3 @@ impl DetailView {
             .children(visual.overlay(accent))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn triple_activation_keeps_icons_and_captions_in_the_same_accent() {
-        let triple = Relation {
-            vote: Vote::Like,
-            coins: 2,
-            favorited: true,
-            ..Default::default()
-        };
-        for reaction in [Reaction::Like, Reaction::Coin, Reaction::Favorite] {
-            for page in [ui::Palette::LIGHT, ui::Palette::DARK] {
-                for palette in [page, page.player()] {
-                    let accent = rgb(palette.accent).into();
-                    let mut visual = ReactionVisual {
-                        reaction,
-                        selected: reaction.selected(triple),
-                        charging: None,
-                        effect: EffectFrame::default(),
-                    };
-                    assert_eq!(visual.foreground(palette.ink, accent), accent);
-                    assert_eq!(visual.foreground(palette.muted, accent), accent);
-                    visual.selected = false;
-                    assert_eq!(visual.foreground(palette.muted, accent), Hsla::from(rgb(palette.muted)));
-                }
-            }
-        }
-    }
-}

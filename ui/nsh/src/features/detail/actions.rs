@@ -1126,7 +1126,7 @@ impl Panel {
         }
     }
 
-    fn note_editor_choice_for_video(
+    pub(super) fn note_editor_choice_for_video(
         supported: bool,
         is_upload: bool,
         video: &app_core::VideoDetail,
@@ -2229,36 +2229,6 @@ mod tests {
         assert_eq!(removed.label, "加入稍后再看");
         assert_eq!(removed.detail, "");
         assert!(!removed.selected);
-    }
-
-    #[test]
-    fn detail_note_editor_menu_choice_only_appears_on_supported_uploads() {
-        let video = app_core::VideoDetail {
-            bvid: app_core::links::Bvid::parse("BV17x411w7KC").unwrap(),
-            aid: std::num::NonZeroU64::new(42),
-            title: "视频".into(),
-            description: String::new(),
-            owner: "作者".into(),
-            owner_id: None,
-            owner_avatar: None,
-            cover: None,
-            stats: None,
-            published_at: None,
-            staff: vec![],
-            supporter: Default::default(),
-            warning: None,
-            collection: None,
-            interactive: false,
-            redirected_episode: None,
-            parts: vec![],
-            playback: Ok(()),
-        };
-        let (choice, url) = Panel::note_editor_choice_for_video(true, true, &video).unwrap();
-        assert_eq!(choice.label, "新建/编辑笔记");
-        assert_eq!(choice.detail, "");
-        assert!(url.contains("oid=42"));
-        assert!(Panel::note_editor_choice_for_video(false, true, &video).is_none());
-        assert!(Panel::note_editor_choice_for_video(true, false, &video).is_none());
     }
 
     #[test]

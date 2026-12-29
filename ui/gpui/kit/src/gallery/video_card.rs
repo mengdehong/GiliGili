@@ -925,13 +925,10 @@ impl RenderOnce for CardOverlay {
 }
 
 #[test]
-fn cover_gap_and_title_open_video_but_watch_later_and_metadata_do_not() {
-    check_watch_later_overlay(false);
-}
-
-#[test]
-fn watch_later_does_not_open_enclosing_video_or_post() {
-    check_watch_later_overlay(true);
+fn watch_later_and_metadata_do_not_open_video_or_enclosing_post() {
+    for nested in [false, true] {
+        check_watch_later_overlay(nested);
+    }
 }
 
 #[cfg(test)]

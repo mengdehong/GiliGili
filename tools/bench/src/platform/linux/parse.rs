@@ -245,8 +245,6 @@ pub fn detect_virtualized_strings(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{core::metrics::ProcessIdentity, platform::descendants};
-    use std::collections::{HashMap, HashSet};
 
     #[test]
     fn parses_proc_stat_with_parentheses_and_spaces_in_comm() {
@@ -326,7 +324,7 @@ core id\t\t: 1\n";
     }
 
     #[test]
-    fn detects_virtualization_and_protects_descendants_against_pid_reuse() {
+    fn detects_virtualization() {
         assert_eq!(detect_virtualized_strings(Some("kvm"), None, None, None), Some(true));
         assert_eq!(
             detect_virtualized_strings(Some("none"), Some("QEMU"), None, None),
@@ -344,11 +342,5 @@ core id\t\t: 1\n";
             detect_virtualized_strings(None, Some("ThinkPad"), None, Some("flags : fpu sse")),
             Some(false)
         );
-        let id = |pid, started_at_unix_micros| ProcessIdentity { pid, started_at_unix_micros };
-        let root = id(10, 100);
-        let child = id(11, 105);
-        let stale = id(12, 50);
-        let children = HashMap::from([(10, vec![child, stale])]);
-        assert_eq!(descendants(&children, vec![root]), HashSet::from([root, child]));
     }
 }

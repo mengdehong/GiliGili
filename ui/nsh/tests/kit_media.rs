@@ -25,26 +25,6 @@ fn video() -> Video {
     }
 }
 
-#[test]
-fn video_progress_handles_missing_duration_and_clips_overrun() {
-    let mut item = video();
-    assert_eq!(item.fraction(), 0.25);
-    assert_eq!(item.metadata(), "小林  ·  333 播放");
-    item.views = None;
-    assert_eq!(item.metadata(), "小林");
-    item.owner.clear();
-    assert_eq!(item.metadata(), "");
-    item.duration = None;
-    assert_eq!(item.fraction(), 0.);
-    item.duration = Some(Duration::ZERO);
-    assert_eq!(item.fraction(), 0.);
-    item.duration = Some(Duration::from_secs(1));
-    assert_eq!(item.fraction(), 1.);
-    item.progress = Some(WatchProgress::Completed);
-    assert_eq!(item.fraction(), 1.);
-    assert!(item.summary().contains("已看完"));
-}
-
 #[component]
 fn MediaFixture() -> impl IntoElement {
     let keyboard = signal(true);

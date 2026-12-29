@@ -602,19 +602,6 @@ fn phone_pgc_detail_guards_owner_supports_one_tap_subscribe_episode_reactions_an
 }
 
 #[test]
-fn film_season_uses_film_follow_copy() -> Result<(), String> {
-    let (_root, mut ui) = build_fixture(SeasonKind::Film, false, 360, 360., 740.)?;
-    ui.wait_for("id:detail-subscribe")?;
-    assert!(ui.shows("追剧"));
-    ui.send_host_event("test.cmd", json!("sub-watching"))?;
-    ui.wait_for("text:已追剧 · 在看")?;
-    ui.press("id:detail-subscribe")?;
-    ui.wait_for("id:detail-actions-menu")?;
-    ui.wait_for("text:取消追剧")?;
-    Ok(())
-}
-
-#[test]
 fn tv_pgc_exposes_inline_subscribe_dpad_focus_back_stack_and_hides_reviews() -> Result<(), String> {
     let (_root, mut ui) = build_fixture(SeasonKind::Anime, true, 540, 960., 540.)?;
     ui.wait_for("id:detail-action-bar")?;
@@ -670,21 +657,25 @@ fn tv_pgc_exposes_inline_subscribe_dpad_focus_back_stack_and_hides_reviews() -> 
 }
 
 #[test]
-fn tablet_pgc_unifies_one_tap_subscribe_status_label_and_adaptive_reviews_drawer()
--> Result<(), String> {
-    let (_root, mut ui) = build_fixture(SeasonKind::Anime, false, 800, 1280., 800.)?;
+fn tablet_film_opens_details_in_theater_from_fullscreen() -> Result<(), String> {
+    let (_root, mut ui) = build_fixture(SeasonKind::Film, false, 800, 1280., 800.)?;
     ui.wait_for("id:detail-sidebar-toggle")?;
     ui.press("id:detail-sidebar-toggle")?;
     ui.wait_for("id:detail-subscribe")?;
     ui.wait_for("id:detail-reviews")?;
-    assert!(ui.shows("追番") && ui.shows("9.6 评价"));
+    assert!(ui.shows("追剧") && ui.shows("9.6 评价"));
 
     ui.send_host_event("test.cmd", json!("sub-unfollowed"))?;
     ui.press("id:detail-subscribe")?;
     ui.send_host_event("test.cmd", json!("assert-one-tap-busy"))?;
     assert!(!ui.shows("追更状态"));
     ui.send_host_event("test.cmd", json!("sub-watching"))?;
-    ui.wait_for("text:已追番 · 在看")?;
+    ui.wait_for("text:已追剧 · 在看")?;
+
+    ui.press("id:detail-subscribe")?;
+    ui.wait_for("id:detail-actions-menu")?;
+    ui.wait_for("text:取消追剧")?;
+    ui.back()?;
 
     ui.press("id:detail-reviews")?;
     ui.wait_for("id:pgc-reviews")?;
@@ -693,12 +684,13 @@ fn tablet_pgc_unifies_one_tap_subscribe_status_label_and_adaptive_reviews_drawer
     ui.send_host_event("test.cmd", json!("reviews-page1"))?;
     ui.wait_for("id:review-item-0")?;
     assert!(ui.shows("深度长评标题"));
-    Ok(())
-}
+    ui.back()?;
 
-#[test]
-fn tablet_film_opens_details_in_theater_from_fullscreen() -> Result<(), String> {
-    let (_root, mut ui) = build_fixture(SeasonKind::Film, false, 800, 800., 1280.)?;
+    ui.send_host_event("test.cmd", json!("sub-cancel"))?;
+    ui.set_viewport(Size {
+        width: px(800.),
+        height: px(1280.),
+    })?;
     ui.wait_for("id:detail-sidebar-toggle")?;
     assert!(ui.screen().id("id:detail-theater").is_err());
     ui.send_host_event("giligili.shortcut", json!("f"))?;

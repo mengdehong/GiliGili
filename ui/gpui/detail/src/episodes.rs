@@ -3181,56 +3181,49 @@ mod tests {
     }
 
     #[test]
-    fn single_episode_danmaku_starts_closed_and_toggles() {
-        let danmaku = SidebarTab::Danmaku;
-        let tabs = |requested| SidebarTabs::new(vec![(danmaku, "弹幕列表".into())], requested, None);
-        let closed = tabs(None);
-        assert!(closed.items.iter().map(|(tab, _)| *tab).eq([danmaku]));
-        assert!(closed.selected.is_none());
-        assert!(closed.cycle(true, false) == Some(danmaku));
-        let opened = tabs(closed.selection_after_click(danmaku));
-        assert!(opened.selected == Some(danmaku));
-        assert!(opened.selection_after_click(danmaku).is_none());
-        assert!(opened.cycle(true, false).is_none());
-    }
+    fn sidebar_tabs_toggle_only_when_collapsible() {
+        use SidebarTab::{Danmaku, Episodes, Subtitles};
 
-    #[test]
-    fn transcript_and_danmaku_share_the_collapsible_rail() {
-        use SidebarTab::{Danmaku, Subtitles};
-        let tabs = |selected| {
+        let single = |requested| SidebarTabs::new(vec![(Danmaku, "弹幕列表".into())], requested, None);
+        let closed = single(None);
+        assert!(closed.items.iter().map(|(tab, _)| *tab).eq([Danmaku]));
+        assert!(closed.selected.is_none());
+        assert!(closed.cycle(true, false) == Some(Danmaku));
+        let opened = single(closed.selection_after_click(Danmaku));
+        assert!(opened.selected == Some(Danmaku));
+        assert!(opened.selection_after_click(Danmaku).is_none());
+        assert!(opened.cycle(true, false).is_none());
+
+        let collapsible = |selected| {
             SidebarTabs::new(
                 vec![(Danmaku, "弹幕列表".into()), (Subtitles, "字幕列表".into())],
                 selected,
                 None,
             )
         };
-        assert!(tabs(None).selected.is_none());
-        assert!(tabs(None).cycle(true, true) == Some(Subtitles));
-        let open = tabs(Some(Subtitles));
+        assert!(collapsible(None).selected.is_none());
+        assert!(collapsible(None).cycle(true, true) == Some(Subtitles));
+        let open = collapsible(Some(Subtitles));
         assert!(open.selection_after_click(Danmaku) == Some(Danmaku));
         assert!(open.selection_after_click(Subtitles).is_none());
         assert!(open.cycle(false, false) == Some(Danmaku));
         assert!(open.cycle(true, false).is_none());
-    }
 
-    #[test]
-    fn episode_lists_remain_selected_and_danmaku_is_not_a_toggle() {
-        let parts = SidebarTab::Episodes(EpisodeList::Parts);
-        let collection = SidebarTab::Episodes(EpisodeList::Collection);
-        let danmaku = SidebarTab::Danmaku;
-        let tabs = |requested| {
+        let parts = Episodes(EpisodeList::Parts);
+        let collection = Episodes(EpisodeList::Collection);
+        let fixed = |requested| {
             SidebarTabs::new(
                 vec![
                     (parts, "分 P".into()),
                     (collection, "合集".into()),
-                    (danmaku, "弹幕列表".into()),
+                    (Danmaku, "弹幕列表".into()),
                 ],
                 requested,
                 Some(collection),
             )
         };
-        assert!(tabs(None).selected == Some(collection));
-        assert!(tabs(Some(danmaku)).selection_after_click(danmaku) == Some(danmaku));
+        assert!(fixed(None).selected == Some(collection));
+        assert!(fixed(Some(Danmaku)).selection_after_click(Danmaku) == Some(Danmaku));
     }
 
     #[test]

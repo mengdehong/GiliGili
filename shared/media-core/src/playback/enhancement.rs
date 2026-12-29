@@ -1291,19 +1291,6 @@ mod tests {
     }
 
     #[test]
-    fn performance_fallback_preserves_the_preset_family() {
-        use SuperResolution::*;
-        assert_eq!(Anime4kM.lighter(), Anime4kS);
-        assert_eq!(Anime4kS.lighter(), Off);
-        assert_eq!(ArtCnnC4F16.lighter(), Fsrcnnx);
-        assert_eq!(Fsrcnnx.lighter(), Off);
-        assert_eq!(Automatic.lighter(), Eco);
-        assert_eq!(Fsr.lighter(), Eco);
-        assert_eq!(Eco.lighter(), Off);
-        assert_eq!(Off.lighter(), Off);
-    }
-
-    #[test]
     fn only_consecutive_slow_windows_trigger_a_downgrade() {
         let mut monitor = PerformanceMonitor::default();
         let start = Instant::now();

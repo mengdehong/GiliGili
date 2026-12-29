@@ -2420,7 +2420,7 @@ mod tests {
     }
 
     #[test]
-    fn coin_cards_distinguish_quota_from_fractional_balance() {
+    fn coin_cards_distinguish_quota_from_fractional_or_unavailable_balance() {
         let picker = CoinPicker {
             also_like: true,
             balance: ActiveLoad::Ready(CoinBalance::new(1.9)),
@@ -2430,12 +2430,12 @@ mod tests {
         assert_eq!(picker.choice(Some(0), CoinAmount::Two), CoinChoice::Insufficient);
         assert_eq!(picker.choice(Some(1), CoinAmount::Two), CoinChoice::Limit { remaining: 1 });
         assert_eq!(picker.choice(Some(2), CoinAmount::One), CoinChoice::Limit { remaining: 0 });
-    }
 
-    #[test]
-    fn an_unavailable_balance_does_not_override_the_video_quota() {
-        let picker = CoinPicker { also_like: false, balance: ActiveLoad::Ready(None) };
-        assert_eq!(picker.choice(Some(0), CoinAmount::Two), CoinChoice::Available);
-        assert_eq!(picker.choice(Some(1), CoinAmount::Two), CoinChoice::Limit { remaining: 1 });
+        let unavailable = CoinPicker { also_like: false, balance: ActiveLoad::Ready(None) };
+        assert_eq!(unavailable.choice(Some(0), CoinAmount::Two), CoinChoice::Available);
+        assert_eq!(
+            unavailable.choice(Some(1), CoinAmount::Two),
+            CoinChoice::Limit { remaining: 1 }
+        );
     }
 }

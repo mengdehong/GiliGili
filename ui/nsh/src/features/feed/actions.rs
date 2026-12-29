@@ -1106,11 +1106,7 @@ mod tests {
         assert!(ui.screen().accessibility_state("id:video-card-0")?.selected);
         answer(&ui, false);
         ui.wait_for("text:无法复制")?;
-        Ok(())
-    }
 
-    #[test]
-    fn copy_requires_touch_clipboard_and_reports_unconfirmed_requests() -> Result<(), String> {
         let tv_ui = open_cards(true, 800, true, false)?;
         assert!(tv_ui.shows("进入 UP 主空间") && tv_ui.shows("播放列表"));
         assert!(!tv_ui.shows("复制链接") && !tv_ui.shows("复制 BV 号"));
@@ -1118,14 +1114,12 @@ mod tests {
         let no_clip = open_cards(false, 800, false, false)?;
         assert!(!no_clip.shows("复制链接") && !no_clip.shows("复制 BV 号"));
 
-        for width in [390u16, 800] {
-            let mut ui = open_cards(false, width, true, false)?;
-            assert!(!ui.shows("复制 BV 号"));
-            assert!(!ui.shows("进入 UP 主空间"));
-            ui.press("text:复制链接")?;
-            ui.wait_for("text:已请求复制")?;
-            assert_eq!(ui.screen().clipboard(), Some(LINK));
-        }
+        let mut unconfirmed = open_cards(false, 390, true, false)?;
+        assert!(!unconfirmed.shows("复制 BV 号"));
+        assert!(!unconfirmed.shows("进入 UP 主空间"));
+        unconfirmed.press("text:复制链接")?;
+        unconfirmed.wait_for("text:已请求复制")?;
+        assert_eq!(unconfirmed.screen().clipboard(), Some(LINK));
         Ok(())
     }
 

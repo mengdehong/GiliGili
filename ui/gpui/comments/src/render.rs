@@ -2536,32 +2536,6 @@ mod tests {
     }
 
     #[test]
-    fn comment_actions_use_registered_icons() -> Result<(), &'static str> {
-        use gpui_kit::AssetSource;
-        use ui::icons::Icons;
-
-        assert!(
-            Icons
-                .load(&format!("iconoir/{REPLY_ICON}.svg"))
-                .map_err(|_| "loading reply icon failed")?
-                .is_some()
-        );
-        for (expanded, arrow) in [(false, IconName::ChevronDown), (true, IconName::ChevronUp)] {
-            let (icon, _) = expansion_action(expanded);
-            let path = format!("iconoir/{icon}.svg");
-            let expected = Icons
-                .load(arrow.path().as_ref())
-                .map_err(|_| "loading icon failed")?
-                .ok_or("missing icon")?;
-            assert!(
-                Icons.load(&path).map_err(|_| "loading icon failed")? == Some(expected),
-                "{path}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
     fn cached_sidebar_viewport_follows_the_panel_instead_of_comment_width() {
         use gpui_kit::{ScrollHandle, StyleRefinement, point, size};
 

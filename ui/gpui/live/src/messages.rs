@@ -848,7 +848,7 @@ mod tests {
     }
 
     #[test]
-    fn expired_batch_leaves_the_next_message_queued() {
+    fn collect_message_batch_flushes_at_deadline_and_leaves_overflow_queued() {
         let (sender, events) = async_channel::bounded(1);
         let error = || Err(RequestError::Unavailable("unavailable".into()));
         sender.try_send(error()).unwrap();
@@ -859,6 +859,22 @@ mod tests {
         };
         assert_eq!(batch.len(), 1);
         assert_eq!(events.len(), 1);
+
+        let (sender, events) = async_channel::unbounded();
+        let (wake, deadline) = async_channel::bounded(1);
+        for _ in 0..CHAT_ROWS {
+            sender.try_send(error()).unwrap();
+        }
+        let mut batch = pin!(collect_message_batch(&events, error(), async {
+            deadline.recv().await.unwrap()
+        }));
+        assert!(batch.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(events.len(), 1);
+        wake.try_send(()).unwrap();
+        let Poll::Ready(batch) = batch.as_mut().poll(&mut cx) else {
+            panic!("full batch must flush once its deadline elapses");
+        };
+        assert_eq!(batch.len(), CHAT_ROWS);
     }
 
     #[test]
@@ -874,26 +890,5 @@ mod tests {
             drain_immediate_batch(&events, Ok(LiveEvent::Danmaku(Box::new(danmaku("one".into())))));
         assert_eq!(batch.len(), 3);
         assert!(events.is_empty());
-    }
-
-    #[test]
-    fn full_batch_waits_for_its_deadline() {
-        let (sender, events) = async_channel::unbounded();
-        let (wake, deadline) = async_channel::bounded(1);
-        let error = || Err(RequestError::Unavailable("unavailable".into()));
-        for _ in 0..CHAT_ROWS {
-            sender.try_send(error()).unwrap();
-        }
-        let mut batch = pin!(collect_message_batch(&events, error(), async {
-            deadline.recv().await.unwrap()
-        }));
-        let mut cx = TaskContext::from_waker(Waker::noop());
-        assert!(batch.as_mut().poll(&mut cx).is_pending());
-        assert_eq!(events.len(), 1);
-        wake.try_send(()).unwrap();
-        let Poll::Ready(batch) = batch.as_mut().poll(&mut cx) else {
-            panic!("full batch must flush once its deadline elapses");
-        };
-        assert_eq!(batch.len(), CHAT_ROWS);
     }
 }

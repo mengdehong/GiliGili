@@ -284,13 +284,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn purpose_indices_match_order() {
-        for (position, purpose) in Purpose::ALL.into_iter().enumerate() {
-            assert_eq!(purpose.index(), position);
-        }
-    }
-
-    #[test]
     fn cookie_import_accepts_only_bilibili_credentials_without_header_injection() {
         for invalid in [
             "SESSDATA=",

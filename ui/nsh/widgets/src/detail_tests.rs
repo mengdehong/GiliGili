@@ -90,22 +90,12 @@ fn expanding_header_reveals_season_metadata() -> Result<(), &'static str> {
     let update = press(&mut core, &batch, "作品")?;
     assert!(shows(&update, "评分 9.8") && shows(&update, "第 2 集"));
     assert_eq!(intro_preview(" a\n\n b "), "a b");
-    Ok(())
-}
 
-#[test]
-fn reactions_distinguish_click_and_hold() -> Result<(), &'static str> {
-    let (mut core, batch) = mount()?;
     assert!(shows(&press(&mut core, &batch, "点赞")?, "liked"));
     let id = node(&batch, "点赞").ok_or("like")?;
     core.component_event(id, EventKind::LongPress, &EventPayload::None);
     assert!(shows(&core.commit().ok_or("hold")?, "triple"));
-    Ok(())
-}
 
-#[test]
-fn episode_sources_keep_identity() -> Result<(), &'static str> {
-    let (mut core, batch) = mount()?;
     assert!(shows(&batch, "01:30"));
     for (label, out) in [
         ("合集", "episode-1"),
@@ -114,12 +104,7 @@ fn episode_sources_keep_identity() -> Result<(), &'static str> {
     ] {
         assert!(shows(&press(&mut core, &batch, label)?, out));
     }
-    Ok(())
-}
 
-#[test]
-fn tags_and_credits_only_dispatch_available_targets() -> Result<(), &'static str> {
-    let (mut core, batch) = mount()?;
     assert!(shows(&press(&mut core, &batch, "制作人")?, "staff-0"));
     assert!(shows(&press(&mut core, &batch, "# 演出")?, "tag-1"));
     assert!(press(&mut core, &batch, "无主页").is_err());

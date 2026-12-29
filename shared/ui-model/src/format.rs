@@ -473,4 +473,128 @@ mod tests {
         assert_eq!(format_bytes(1 << 20), "1.0 MiB");
         assert_eq!(format_bytes(1 << 30), "1.00 GiB");
     }
+
+    #[test]
+    fn published_label_uses_elapsed_time_across_new_year_and_omits_current_year() {
+        use chrono::{TimeDelta, TimeZone};
+        let new_year = Local.with_ymd_and_hms(2026, 1, 1, 1, 30, 0).unwrap();
+        for (seconds, expected) in [
+            (0, "刚刚"),
+            (59, "刚刚"),
+            (60, "1分钟前"),
+            (3599, "59分钟前"),
+            (3600, "1小时前"),
+            (10800, "3小时前"),
+            (86399, "23小时前"),
+            (86400, "2025-12-31"),
+        ] {
+            assert_eq!(published_label(new_year - TimeDelta::seconds(seconds), new_year), expected);
+        }
+        let now = Local.with_ymd_and_hms(2026, 12, 19, 14, 30, 0).unwrap();
+        assert_eq!(published_label(now - TimeDelta::hours(24), now), "12-18");
+        let old = Local.with_ymd_and_hms(2022, 7, 25, 14, 30, 0).unwrap();
+        assert_eq!(published_label(old, now), "2022-07-25");
+    }
+
+    #[test]
+    fn history_duration_handles_completed_unknown_and_partial_playback() {
+        let total = Some(Duration::from_secs(775));
+        assert_eq!(
+            history_duration(total, Some(Progress::Elapsed(Duration::from_secs(61)))).as_deref(),
+            Some("01:01/12:55")
+        );
+        assert_eq!(
+            history_duration(total, Some(Progress::Completed)).as_deref(),
+            Some("12:55/12:55")
+        );
+        assert_eq!(history_duration(Some(Duration::ZERO), Some(Progress::Completed)), None);
+        assert_eq!(history_duration(None, None), None);
+    }
+
+    #[test]
+    fn anime_details_keep_dates_and_episode_information() {
+        assert_eq!(
+            compact_pgc_details(&["2021年12月25日上映 · 9.6亿次播放".into()], BrowseKind::Anime),
+            "2021年12月25日上映 · 9.6亿播放",
+        );
+        assert_eq!(
+            compact_pgc_details(
+                &["19:30".into(), "第12话".into(), "延期至1月6日".into()],
+                BrowseKind::Anime,
+            ),
+            "19:30 · 第12话 · 延期至1月6日",
+        );
+    }
+
+    #[test]
+    fn film_details_fit_a_short_metadata_line() {
+        assert_eq!(
+            compact_pgc_details(&["2021年12月25日上映 · 837.4万追剧".into()], BrowseKind::Film),
+            "2021 · 837.4万追剧",
+        );
+        assert_eq!(
+            compact_pgc_details(&["全16集".into(), "9.6亿次播放".into()], BrowseKind::Film),
+            "全16集 · 9.6亿播放",
+        );
+        assert_eq!(
+            compact_pgc_details(&["看到第3集".into(), "尚未上映".into()], BrowseKind::Film),
+            "看到第3集 · 尚未上映",
+        );
+    }
+
+    #[test]
+    fn menu_lists_each_playable_quality_once_in_descending_order() {
+        use app_core::streams::{AudioTrack, AudioTranslation, Codec, VideoFormat, VideoSource};
+
+        let mut cat = StreamCatalog {
+            volume: None,
+            video: vec![],
+            audio: [30216, 30280]
+                .into_iter()
+                .map(|quality| AudioTrack {
+                    key: None,
+                    quality,
+                    label: String::new(),
+                    bitrate_bps: None,
+                    urls: vec![],
+                })
+                .collect(),
+            translations: vec![],
+            translation: AudioTranslation::Off,
+            access: PlaybackAccess::Full,
+            advertised_formats: vec![],
+            account_uid: None,
+            pgc_segments: vec![],
+            resume_position: None,
+            referer: String::new(),
+        };
+        for quality in [80, 64, 32, 16] {
+            for codec in [Codec::Avc, Codec::Hevc] {
+                cat.add_video(
+                    quality,
+                    String::new(),
+                    Some(codec),
+                    VideoSource {
+                        manifest: Default::default(),
+                        segments: vec![],
+                        separate_audio: true,
+                    },
+                );
+            }
+        }
+        for track in &mut cat.video {
+            if track.quality == 16 {
+                track.quality = 112;
+            }
+        }
+        cat.advertised_formats.push(VideoFormat {
+            quality: 120,
+            label: "4K".into(),
+            availability: QualityAvailability::Membership,
+        });
+        assert_eq!(
+            playable_video_qualities(&cat).collect::<Vec<_>>(),
+            [(112, "1080P+"), (80, "1080P"), (64, "720P"), (32, "480P")]
+        );
+    }
 }

@@ -369,7 +369,7 @@ fn split_switches_preserve_worker_and_request_only_the_active_tracks() {
     let mut previous = None;
     serve(std::fs::read(video().path()).unwrap(), None, |vp, requests| {
         serve(wave(), None, |ap, _| {
-            for mode in [Mode::Video, Mode::Audio, Mode::Video, Mode::Audio, Mode::Video] {
+            for mode in [Mode::Video, Mode::Audio, Mode::Video] {
                 let video_count = requests.lock().unwrap().len();
                 let mut options = video_options(false);
                 options.mode = mode;

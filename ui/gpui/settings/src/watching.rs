@@ -271,17 +271,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn details_start_collapsed_and_toggle_independently() {
-        let mut panel = PlaybackPanel::default();
-        assert!(panel.expanded.is_empty());
-        assert!(panel.toggle(Detail::Rates));
-        assert!(panel.toggle(Detail::Danmaku));
-        assert!(!panel.toggle(Detail::Rates));
-        assert_eq!(panel.expanded.len(), 1);
-        assert!(panel.expanded.contains(&Detail::Danmaku));
-    }
-
-    #[test]
     fn search_can_find_merged_and_conditional_controls() {
         for (card, row, query) in [
             (Card::PlaybackBehavior, playback::MINI_PLAYER, "迷你播放器"),

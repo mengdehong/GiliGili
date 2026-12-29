@@ -1072,51 +1072,21 @@ mod tests {
     }
 
     #[test]
-    fn fragmented_mp4_avc_precedes_ts_without_rewriting_signed_sources() {
-        let playback = described(&[
-            (
-                "https://first.invalid/ts.m3u8?sign=one",
-                Some(LiveContainer::Ts),
-                Some(Codec::Avc),
-            ),
-            (
-                "https://second.invalid/ts.m3u8?sign=two",
-                Some(LiveContainer::Ts),
-                Some(Codec::Avc),
-            ),
-            (
-                "https://third.invalid/fmp4.m3u8?sign=three%2Ffour",
-                Some(LiveContainer::Fmp4),
-                Some(Codec::Avc),
-            ),
-        ]);
-        assert_eq!(
-            playback.source(Transport::Hls).unwrap().urls,
-            [
-                "https://third.invalid/fmp4.m3u8?sign=three%2Ffour",
-                "https://first.invalid/ts.m3u8?sign=one",
-                "https://second.invalid/ts.m3u8?sign=two",
-            ]
-        );
-        assert_eq!(playback.quality(), 400);
-    }
-
-    #[test]
     fn declared_codecs_and_containers_rank_without_mime_guessing() {
         let playback = described(&[
             (
-                "https://a.invalid/ts_avc.m3u8",
+                "https://a.invalid/ts_avc.m3u8?sign=one",
                 Some(LiveContainer::Ts),
                 Some(Codec::Hevc),
             ),
             ("https://b.invalid/unknown.m3u8?codec=avc", None, None),
             (
-                "https://c.invalid/fragmented",
+                "https://c.invalid/fragmented?sign=two",
                 Some(LiveContainer::Fmp4),
                 Some(Codec::Hevc),
             ),
             (
-                "https://d.invalid/fragmented",
+                "https://d.invalid/fragmented?sign=three%2Ffour",
                 Some(LiveContainer::Fmp4),
                 Some(Codec::Avc),
             ),
@@ -1124,12 +1094,13 @@ mod tests {
         assert_eq!(
             playback.source(Transport::Hls).unwrap().urls,
             [
-                "https://d.invalid/fragmented",
-                "https://c.invalid/fragmented",
+                "https://d.invalid/fragmented?sign=three%2Ffour",
+                "https://c.invalid/fragmented?sign=two",
                 "https://b.invalid/unknown.m3u8?codec=avc",
-                "https://a.invalid/ts_avc.m3u8",
+                "https://a.invalid/ts_avc.m3u8?sign=one",
             ]
         );
+        assert_eq!(playback.quality(), 400);
         assert!(playback.source(Transport::Flv).is_err());
     }
 
@@ -1240,7 +1211,7 @@ mod tests {
     }
 
     #[test]
-    fn room_field_accepts_positive_numbers_and_live_links_only() {
+    fn explicit_live_links_do_not_capture_numeric_searches_or_video_links() {
         assert_eq!(room_input(" 234 "), NonZeroU64::new(234));
         assert_eq!(
             room_input("https://live.bilibili.com/blanc/234?from=app"),
@@ -1255,10 +1226,6 @@ mod tests {
         ] {
             assert_eq!(room_input(invalid), None);
         }
-    }
-
-    #[test]
-    fn explicit_live_links_do_not_capture_numeric_searches_or_video_links() {
         assert_eq!(direct("live:42").unwrap().get(), 42);
         assert_eq!(
             direct(" https://live.bilibili.com/blanc/42?from=share ")
@@ -1285,24 +1252,36 @@ mod tests {
 
     #[test]
     fn hls_and_flv_are_not_interchangeable_and_signed_addresses_are_preserved() {
-        let playback = playback(&[
+        let both = playback(&[
             "https://cdn.invalid/live.flv?sign=a%2Fb",
             "https://cdn.invalid/live.m3u8?sign=x%2By",
             "https://cdn.invalid/live.m3u8?sign=x%2By",
         ]);
-        assert_eq!(playback.transports(), [Transport::Hls, Transport::Flv]);
-        assert_eq!(playback.preferred(true), Some(Transport::Flv));
-        assert_eq!(playback.preferred(false), Some(Transport::Hls));
-        assert_eq!(playback.quality(), 10000);
-        assert_eq!(playback.qualities().len(), 2);
-        let hls = playback.source(Transport::Hls).unwrap();
+        assert_eq!(both.transports(), [Transport::Hls, Transport::Flv]);
+        assert_eq!(both.preferred(true), Some(Transport::Flv));
+        assert_eq!(both.preferred(false), Some(Transport::Hls));
+        assert_eq!(both.quality(), 10000);
+        assert_eq!(both.qualities().len(), 2);
+        let hls = both.source(Transport::Hls).unwrap();
         assert_eq!(hls.urls, ["https://cdn.invalid/live.m3u8?sign=x%2By"]);
         assert_eq!(hls.mime, "application/vnd.apple.mpegurl");
         assert_eq!(hls.referer, "https://live.bilibili.com/42");
         assert_eq!(
-            playback.source(Transport::Flv).unwrap().urls,
+            both.source(Transport::Flv).unwrap().urls,
             ["https://cdn.invalid/live.flv?sign=a%2Fb"]
         );
+        let flv = playback(&["https://cdn.invalid/live.flv"]);
+        assert!(flv.source(Transport::Hls).is_err());
+        assert_eq!(flv.preferred(false), None);
+        assert_eq!(flv.preferred(true), Some(Transport::Flv));
+        let unsupported = playback(&[
+            "http://cdn.invalid/live.m3u8",
+            "https://cdn.invalid/play?format=hls",
+            "https://user:password@cdn.invalid/live.m3u8",
+        ]);
+        assert!(unsupported.transports().is_empty());
+        assert!(unsupported.source(Transport::Hls).is_err());
+        assert!(unsupported.source(Transport::Flv).is_err());
     }
 
     #[test]
@@ -1318,22 +1297,6 @@ mod tests {
         assert_eq!(urls[1], "https://cdn.invalid/fourth.m3u8?codec=avc1.640028");
         assert_eq!(urls[2], "https://cdn.invalid/first.m3u8?codec=hevc");
         assert_eq!(urls[3], "https://cdn.invalid/second.m3u8");
-    }
-
-    #[test]
-    fn unsupported_or_cleartext_sources_do_not_silently_change_transport_policy() {
-        let flv = playback(&["https://cdn.invalid/live.flv"]);
-        assert!(flv.source(Transport::Hls).is_err());
-        assert_eq!(flv.preferred(false), None);
-        assert_eq!(flv.preferred(true), Some(Transport::Flv));
-        let unsupported = playback(&[
-            "http://cdn.invalid/live.m3u8",
-            "https://cdn.invalid/play?format=hls",
-            "https://user:password@cdn.invalid/live.m3u8",
-        ]);
-        assert!(unsupported.transports().is_empty());
-        assert!(unsupported.source(Transport::Hls).is_err());
-        assert!(unsupported.source(Transport::Flv).is_err());
     }
 
     struct MockLive {

@@ -248,23 +248,15 @@ mod tests {
     }
 
     #[test]
-    fn confirmed_request_uses_the_in_flight_catalog_without_a_second_fetch() {
+    fn confirmed_request_reuses_in_flight_prefetch_except_on_transient_errors() {
         assert!(matches!(
             selected(request(), request(), RequestError::Unavailable("prefetched".into())),
             RequestError::Unavailable(reason) if reason == "prefetched"
         ));
-    }
-
-    #[test]
-    fn confirmed_request_does_not_repeat_an_offline_prefetch() {
         assert!(matches!(
             selected(request(), request(), RequestError::Network(NetworkFailure::Offline)),
             RequestError::Network(NetworkFailure::Offline)
         ));
-    }
-
-    #[test]
-    fn a_transient_prefetch_error_allows_the_confirmed_request() {
         assert!(matches!(
             selected(request(), request(), RequestError::Retryable("prefetch timeout".into())),
             RequestError::SignIn(reason) if reason == "confirmed"

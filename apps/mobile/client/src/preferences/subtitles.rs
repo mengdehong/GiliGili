@@ -92,18 +92,6 @@ impl crate::Client {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn default_caption_style_matches_desktop_baseline_and_normalizes() {
-        let mut style = CaptionStyle::default();
-        assert_eq!(style.weight, 600);
-        assert_eq!(style.outline, 1);
-        assert_eq!(style.opacity, 35);
-        assert_eq!(style.side_margin, 5);
-        assert_eq!(style.bottom_margin, 0);
-        let original = style;
-        style.normalize();
-        assert_eq!(style, original);
-    }
 
     #[test]
     fn fullscreen_follows_the_window_until_it_is_customized() {

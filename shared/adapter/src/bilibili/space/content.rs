@@ -483,23 +483,6 @@ impl Envelope<NativeList<VideoEntry>> {
     }
 }
 
-#[test]
-fn only_empty_charging_archives_accept_a_successful_null_payload() {
-    let archive = |code, kind| {
-        Envelope::<NativeList<VideoEntry>> { code, message: None, data: None }.into_archive(kind, 1, "")
-    };
-    let empty = archive(0, ContentKind::ChargingVideos).unwrap();
-    assert!(empty.items.is_empty() && empty.next.is_none());
-    assert!(matches!(
-        archive(-403, ContentKind::ChargingVideos),
-        Err(RequestError::PermissionDenied)
-    ));
-    assert!(matches!(
-        archive(0, ContentKind::Videos),
-        Err(RequestError::InvalidResponse(_))
-    ));
-}
-
 impl<T> NativeList<T> {
     fn numbered(self, page: u64, limit: u64, item: impl Fn(T) -> ContentItem) -> ContentPage {
         let items = self.item.unwrap_or_default();
@@ -640,4 +623,27 @@ fn content_from_favorites(data: FavoritePage, page: u64) -> ContentPage {
         page,
         data.has_more,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_empty_charging_archives_accept_a_successful_null_payload() {
+        let archive = |code, kind| {
+            Envelope::<NativeList<VideoEntry>> { code, message: None, data: None }
+                .into_archive(kind, 1, "")
+        };
+        let empty = archive(0, ContentKind::ChargingVideos).unwrap();
+        assert!(empty.items.is_empty() && empty.next.is_none());
+        assert!(matches!(
+            archive(-403, ContentKind::ChargingVideos),
+            Err(RequestError::PermissionDenied)
+        ));
+        assert!(matches!(
+            archive(0, ContentKind::Videos),
+            Err(RequestError::InvalidResponse(_))
+        ));
+    }
 }

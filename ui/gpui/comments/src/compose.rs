@@ -1193,12 +1193,26 @@ mod tests {
     }
 
     #[test]
-    fn top_level_comment_ignores_an_open_inline_editor() {
+    fn destination_comment_targets_main_inline_replies_and_rejects_stale_targets() {
         let active = target(5, 8);
         let input = InputContent::new(" 顶部草稿 ");
         let comment = Destination::Main.comment(Some(&active), &input).unwrap();
         assert_eq!(comment.reply_to, None);
         assert_eq!(comment.message, "顶部草稿");
+
+        for (active, expected) in [(target(5, 5), "你好"), (target(5, 8), "回复 @小明 : 你好")] {
+            let input = InputContent::new(" 你好 ");
+            let comment = Destination::Reply(active.id).comment(Some(&active), &input).unwrap();
+            assert_eq!(comment.reply_to, Some(active.address()));
+            assert_eq!(comment.message, expected);
+        }
+
+        let first = target(5, 8);
+        let second = target(5, 9);
+        let input = InputContent::new("只回复第一位");
+        let destination = Destination::Reply(first.id);
+        assert!(destination.comment(None, &input).is_none());
+        assert!(destination.comment(Some(&second), &input).is_none());
     }
 
     #[test]
@@ -1224,25 +1238,5 @@ mod tests {
         let reply = Destination::Reply(active.id).comment(Some(&active), &input).unwrap();
         assert_eq!(reply.message, format!("回复 @小明 : {text}"));
         assert!(reply.mentions.is_empty());
-    }
-
-    #[test]
-    fn inline_reply_keeps_root_and_clicked_parent() {
-        for (active, expected) in [(target(5, 5), "你好"), (target(5, 8), "回复 @小明 : 你好")] {
-            let input = InputContent::new(" 你好 ");
-            let comment = Destination::Reply(active.id).comment(Some(&active), &input).unwrap();
-            assert_eq!(comment.reply_to, Some(active.address()));
-            assert_eq!(comment.message, expected);
-        }
-    }
-
-    #[test]
-    fn queued_reply_action_cannot_post_after_cancel_or_target_switch() {
-        let first = target(5, 8);
-        let second = target(5, 9);
-        let input = InputContent::new("只回复第一位");
-        let destination = Destination::Reply(first.id);
-        assert!(destination.comment(None, &input).is_none());
-        assert!(destination.comment(Some(&second), &input).is_none());
     }
 }

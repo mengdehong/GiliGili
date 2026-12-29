@@ -753,6 +753,11 @@ mod tests {
         assert!(md.contains("| 首页静置 · CPU（%） | 0.00 | 0.20 | +0.20 pp |"));
         assert!(md.contains("| 启动耗时（s） | 0.250 | 0.200 | -0.050 (-20.0%) |"));
         assert!(md.contains("| 安装包（MB） | 40.00 | 36.00 | -4.00 (-10.0%) |"));
+        let macos = Benchmark::published()?;
+        let linux = sample_benchmark("v0.1.25-preview.3", 1.0, 1.0, 0.200);
+        let published = render_comparison(&macos, &linux, true)?;
+        assert!(published.contains("| 指标 | 0.1.24 | v0.1.25-preview.3 | 变化幅度 |"));
+        assert!(published.contains("| 1080p 在线播放 · CPU（%） | 8.05 | 20.00 |"));
         Ok(())
     }
 
@@ -767,16 +772,6 @@ mod tests {
         diff_env.environment = "Apple M5 · 16 GB · macOS 26.7.2".into();
         assert!(render_comparison(&base, &diff_env, false).is_err());
         assert!(render_comparison(&base, &diff_env, true).is_ok());
-        Ok(())
-    }
-
-    #[test]
-    fn extracts_giligili_from_published_four_client_benchmark() -> Result<()> {
-        let macos = Benchmark::published()?;
-        let linux = sample_benchmark("v0.1.25-preview.3", 1.0, 1.0, 0.200);
-        let md = render_comparison(&macos, &linux, true)?;
-        assert!(md.contains("| 指标 | 0.1.24 | v0.1.25-preview.3 | 变化幅度 |"));
-        assert!(md.contains("| 1080p 在线播放 · CPU（%） | 8.05 | 20.00 |"));
         Ok(())
     }
 

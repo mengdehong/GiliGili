@@ -281,19 +281,14 @@ mod tests {
     use gpui_kit::{TestAppContext, TestDispatcher, TouchEvent, TouchPhase};
 
     #[test]
-    fn controls_hide_only_after_the_latest_grace_period() {
+    fn controls_hide_only_after_the_latest_or_released_grace_period() {
         let now = Instant::now();
         let delay = Duration::from_secs(2);
         let grace = Visibility::Held.update(false, false, now);
         let moved = grace.update(false, true, now + Duration::from_secs(1));
         assert!(moved.update(false, false, now + delay).shown());
         assert!(!moved.update(false, false, now + delay + Duration::from_secs(1)).shown());
-    }
 
-    #[test]
-    fn releasing_a_hold_starts_a_fresh_grace_period() {
-        let now = Instant::now();
-        let delay = Duration::from_secs(2);
         let held = Visibility::Hidden.update(true, false, now);
         let release = now + delay;
         let grace = held.update(false, false, release);

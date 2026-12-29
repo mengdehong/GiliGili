@@ -484,12 +484,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn season_counts_have_units_and_text_is_preserved() {
+    fn season_and_favorite_counts_format_units_and_preserve_text() {
         for (value, expected) in [("12", "共 12 集"), ("更新至第 3 话", "更新至第 3 话"), ("OVA", "OVA")]
         {
             let entry = serde_json::from_value(serde_json::json!({"newest_ep_index": value})).unwrap();
             assert_eq!(season(entry).description, expected);
         }
+        let entry = serde_json::from_value(serde_json::json!({"media_count": 43})).unwrap();
+        assert_eq!(favorite(entry).description, "43 个视频");
     }
 
     #[test]
@@ -504,11 +506,5 @@ mod tests {
         }
         let item = video(serde_json::from_value(serde_json::json!({"desc": "简介"})).unwrap());
         assert!(item.video_metadata.is_none());
-    }
-
-    #[test]
-    fn favorite_count_has_a_video_unit() {
-        let entry = serde_json::from_value(serde_json::json!({"media_count": 43})).unwrap();
-        assert_eq!(favorite(entry).description, "43 个视频");
     }
 }

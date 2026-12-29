@@ -689,12 +689,14 @@ fn phone_index_combines_options_and_restores_year_endpoints_on_reopen() -> Resul
             .accessibility_state("id:index-option-1-0")?
             .selected
     );
-    Ok(())
-}
 
-#[test]
-fn phone_index_film_reopens_without_a_secondary_index_tab() -> Result<(), String> {
-    let (_private, mut ui) = start_harness(false, 320., 660., 320)?;
+    ui.back()?;
+    ui.wait_for("id:chart-back")?;
+    ui.press("id:chart-back")?;
+    ui.set_viewport(Size {
+        width: px(320.),
+        height: px(660.),
+    })?;
     ui.wait_for("id:home-tab-6")?;
     ui.long_press("id:home-tab-6")?;
     ui.wait_for("id:index-apply")?;

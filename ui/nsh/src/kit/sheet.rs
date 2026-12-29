@@ -277,85 +277,65 @@ pub fn confirmation_dialog(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::policy::{DeviceKind, InputMode, Inset};
-
-    #[test]
-    fn sheet_presentation_matches_form_factors() {
-        let phone_p = UiContext::from_metrics(
-            DeviceKind::Handheld,
-            InputMode::Touch,
-            Size {
-                width: px(412.),
-                height: px(915.),
-            },
-            Inset::ZERO,
-            Some(412.),
-        );
-        assert_eq!(
-            SheetPresentation::from(phone_p),
-            SheetPresentation::BottomSheet
-        );
-
-        let phone_l = UiContext::from_metrics(
-            DeviceKind::Handheld,
-            InputMode::Touch,
-            Size {
-                width: px(915.),
-                height: px(412.),
-            },
-            Inset::ZERO,
-            Some(412.),
-        );
-        assert_eq!(
-            SheetPresentation::from(phone_l),
-            SheetPresentation::RightDrawer
-        );
-
-        let tablet_p = UiContext::from_metrics(
-            DeviceKind::Handheld,
-            InputMode::Touch,
-            Size {
-                width: px(800.),
-                height: px(1280.),
-            },
-            Inset::ZERO,
-            Some(800.),
-        );
-        assert_eq!(
-            SheetPresentation::from(tablet_p),
-            SheetPresentation::RightDrawer
-        );
-
-        let tablet_l = UiContext::from_metrics(
-            DeviceKind::Handheld,
-            InputMode::Touch,
-            Size {
-                width: px(1280.),
-                height: px(800.),
-            },
-            Inset::ZERO,
-            Some(800.),
-        );
-        assert_eq!(
-            SheetPresentation::from(tablet_l),
-            SheetPresentation::RightDrawer
-        );
-
-        let tv = UiContext::from_metrics(
-            DeviceKind::AndroidTv,
-            InputMode::DpadRemote,
-            Size {
-                width: px(960.),
-                height: px(540.),
-            },
-            Inset::ZERO,
-            Some(540.),
-        );
-        assert_eq!(SheetPresentation::from(tv), SheetPresentation::RightDrawer);
-    }
+    use crate::policy::{DeviceKind, InputMode, Inset, reactive_context};
 
     #[test]
     fn short_wide_right_drawer_respects_top_safe_area_and_aligns_over_right_pane() {
+        for (device, input, w, h, sw, expected) in [
+            (
+                DeviceKind::Handheld,
+                InputMode::Touch,
+                412.,
+                915.,
+                412.,
+                SheetPresentation::BottomSheet,
+            ),
+            (
+                DeviceKind::Handheld,
+                InputMode::Touch,
+                915.,
+                412.,
+                412.,
+                SheetPresentation::RightDrawer,
+            ),
+            (
+                DeviceKind::Handheld,
+                InputMode::Touch,
+                800.,
+                1280.,
+                800.,
+                SheetPresentation::RightDrawer,
+            ),
+            (
+                DeviceKind::Handheld,
+                InputMode::Touch,
+                1280.,
+                800.,
+                800.,
+                SheetPresentation::RightDrawer,
+            ),
+            (
+                DeviceKind::AndroidTv,
+                InputMode::DpadRemote,
+                960.,
+                540.,
+                540.,
+                SheetPresentation::RightDrawer,
+            ),
+        ] {
+            let ctx = UiContext::from_metrics(
+                device,
+                input,
+                Size {
+                    width: px(w),
+                    height: px(h),
+                },
+                Inset::ZERO,
+                Some(sw),
+            );
+            assert_eq!(SheetPresentation::from(ctx), expected);
+        }
+
         let safe = Inset::new(24., 16., 16., 48.);
         let phone_l = UiContext::from_metrics(
             DeviceKind::Handheld,
@@ -539,6 +519,134 @@ mod tests {
             .ok_or("compact-save restored")?
             .bounds;
         assert!((restored.origin.y.0 - closed_save.origin.y.0).abs() < 1.);
+        Ok(())
+    }
+
+    #[component]
+    fn AdaptiveSheetFixture() -> impl IntoElement {
+        let keys = signal(false);
+        let ctx = reactive_context(DeviceKind::Handheld, keys, Some(412.));
+        adaptive_sheet(
+            ctx,
+            SheetConfig::new("coexist-sheet", "新建收藏夹"),
+            || {},
+            view().test_id("coexist-body").flex_1().min_h_0().child(
+                scroll().flex_1().child(
+                    view()
+                        .p(px(16.))
+                        .gap(px(12.))
+                        .child(view().h(px(48.)).test_id("coexist-field"))
+                        .child(view().h(px(44.)).test_id("coexist-save")),
+                ),
+            ),
+        )
+    }
+
+    #[test]
+    fn adaptive_sheet_preserves_ime_bottom_padding_and_short_wide_right_drawer_safe_top()
+    -> Result<(), String> {
+        use nsh_core::platform::Os;
+        use nsh_engine::EngineConfig;
+        use nsh_testing::{Headless, windowed_root};
+
+        let mut cfg = EngineConfig::new(windowed_root::<AdaptiveSheetFixture>());
+        cfg.environment.os = Os::Android;
+        cfg.viewport = Size {
+            width: px(390.),
+            height: px(700.),
+        };
+        cfg.environment.safe_area = Edges {
+            top: px(24.),
+            right: px(0.),
+            bottom: px(16.),
+            left: px(0.),
+        };
+        let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+        ui.first_render()?;
+        ui.wait_for("id:coexist-save")?;
+        ui.set_environment("asymmetric insets", |env| {
+            env.safe_area.left = px(32.);
+            env.safe_area.right = px(8.);
+        })?;
+        let handle = ui
+            .screen()
+            .layout("id:sheet-handle")?
+            .ok_or("sheet handle")?
+            .bounds;
+        assert!((handle.origin.x.0 + handle.size.width.0 / 2. - 195.).abs() < 1.);
+        let before = ui
+            .screen()
+            .layout("id:coexist-save")?
+            .ok_or("coexist-save before")?
+            .bounds;
+
+        ui.set_environment("open ime", |env| env.keyboard_height = px(300.))?;
+        let lifted = ui
+            .screen()
+            .layout("id:coexist-save")?
+            .ok_or("coexist-save lifted")?
+            .bounds;
+        assert!(lifted.origin.y.0 < before.origin.y.0);
+        assert!(lifted.origin.y.0 + lifted.size.height.0 <= 700. - 300. + 1.);
+        assert!(lifted.origin.y.0 >= 24.);
+
+        ui.set_environment("close ime", |env| env.keyboard_height = px(0.))?;
+        let restored = ui
+            .screen()
+            .layout("id:coexist-save")?
+            .ok_or("coexist-save restored")?
+            .bounds;
+        assert!((restored.origin.y.0 - before.origin.y.0).abs() < 1.);
+
+        ui.set_viewport(Size {
+            width: px(915.),
+            height: px(412.),
+        })?;
+        ui.set_environment("landscape safe area", |env| {
+            env.safe_area = Edges {
+                top: px(24.),
+                right: px(16.),
+                bottom: px(16.),
+                left: px(48.),
+            };
+        })?;
+        assert!(ui.screen().id("id:sheet-handle").is_err());
+        let safe = Inset::new(24., 16., 16., 48.);
+        let expected_ctx = UiContext::from_metrics(
+            DeviceKind::Handheld,
+            InputMode::Touch,
+            Size {
+                width: px(915.),
+                height: px(412.),
+            },
+            safe,
+            Some(412.),
+        );
+        assert_eq!(expected_ctx.window, WindowClass::ShortWide);
+        let content_w = 915. - safe.left - safe.right;
+        let player_w = (content_w * 0.54)
+            .round()
+            .clamp(260., (content_w - 240.).max(260.));
+        let expected_drawer_w = (content_w - player_w).max(240.) + safe.right;
+        let body = ui
+            .screen()
+            .layout("id:coexist-body")?
+            .ok_or("coexist-body drawer")?
+            .bounds;
+        assert!((body.size.width.0 - (expected_drawer_w - safe.right)).abs() < 2.);
+        assert!((body.origin.x.0 - (915. - expected_drawer_w)).abs() < 2.);
+        let close = ui
+            .screen()
+            .layout("label:关闭")?
+            .ok_or("close button in drawer")?
+            .bounds;
+        assert!(close.origin.y.0 >= safe.top + tokens::space::XS);
+        let field = ui
+            .screen()
+            .layout("id:coexist-field")?
+            .ok_or("coexist-field drawer")?
+            .bounds;
+        assert!(field.origin.y.0 > close.origin.y.0);
         Ok(())
     }
 }

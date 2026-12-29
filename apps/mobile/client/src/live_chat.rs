@@ -613,30 +613,6 @@ mod tests {
     }
 
     #[test]
-    fn shields_remove_retained_messages_and_prevent_new_ones() {
-        let (_tx, rx) = async_channel::bounded(128);
-        let mut sub = Subscription::new(rx);
-        let now = SystemTime::now();
-        sub.apply(message("保留的合成文本", None), now);
-        sub.set_shields(Shields {
-            keywords: vec!["合成".into()],
-            users: Vec::new(),
-        });
-        assert!(sub.snapshot(ROWS).rows.is_empty());
-        sub.apply(message("合成新文本", None), now);
-        assert!(sub.snapshot(ROWS).rows.is_empty());
-        sub.set_shields(Shields {
-            keywords: Vec::new(),
-            users: vec![ShieldUser {
-                uid: NonZeroU64::MIN,
-                name: String::new(),
-            }],
-        });
-        sub.apply(message("其他内容", None), now);
-        assert!(sub.snapshot(ROWS).rows.is_empty());
-    }
-
-    #[test]
     fn highlights_expire_and_updates_keep_one_identity() {
         let (_tx, rx) = async_channel::bounded(128);
         let mut sub = Subscription::new(rx);
@@ -733,6 +709,8 @@ mod tests {
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].text, "普通消息");
         assert!(!rules.blocks_row(&remaining[0]));
+        sub.apply(message("新的刷屏消息", None), now);
+        assert_eq!(sub.snapshot(ROWS).rows.len(), 1);
 
         assert!(rules.apply(&ShieldEdit::RemoveKeyword("刷屏".into()), None));
         assert!(rules.apply(
@@ -746,6 +724,17 @@ mod tests {
         sub.set_shields(rules.to_shields());
         sub.apply(message("解除后的刷屏", None), now);
         assert_eq!(sub.snapshot(ROWS).rows.len(), 2);
+
+        sub.set_shields(Shields {
+            keywords: Vec::new(),
+            users: vec![ShieldUser {
+                uid: NonZeroU64::MIN,
+                name: String::new(),
+            }],
+        });
+        assert!(sub.snapshot(ROWS).rows.is_empty());
+        sub.apply(message("被屏蔽用户的消息", None), now);
+        assert!(sub.snapshot(ROWS).rows.is_empty());
     }
 
     #[test]

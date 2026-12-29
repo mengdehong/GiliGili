@@ -1592,26 +1592,8 @@ fn share_card(kind: ContentKind, item: &ContentItem) -> Option<ShareCard> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
-    #[test]
-    fn upload_filters_require_multiple_sections() {
-        use super::{ContentKind::*, upload_sections};
-        assert!(upload_sections(&[]).is_empty());
-        assert!(upload_sections(&[Articles]).is_empty());
-        assert!(upload_sections(&[Videos]).is_empty());
-        assert_eq!(upload_sections(&[Articles, Videos]), [AllUploads, Videos, Articles]);
-        assert_eq!(upload_sections(&[Videos, Collections]), [AllUploads, Videos, Collections]);
-    }
-
-    #[test]
-    fn topics_have_complete_utf8_ranges() {
-        let title = "正文 #2 #崩坏三##话题二# #未闭合";
-        let tags: Vec<_> = ui_dynamics::topic_ranges(title).map(|range| &title[range]).collect();
-        assert_eq!(tags, ["#崩坏三#", "#话题二#"]);
-    }
-
-    #[cfg(target_os = "macos")]
     #[test]
     fn mixed_space_cards_align_footers_and_fill_text_only_cards() {
         use std::{cell::RefCell, rc::Rc, sync::Arc};

@@ -704,20 +704,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn system_notification_preferences_default_private_and_round_trip() {
-        let defaults = Preferences::default();
-        assert!(!defaults.system_notifications);
-        assert!(!defaults.badges.notification_preview);
-        let mut prefs = defaults;
-        prefs.system_notifications = true;
-        prefs.badges.notification_preview = true;
-        let encoded = prefs.encode(json!({})).unwrap();
-        let decoded = Preferences::decode(encoded).unwrap();
-        assert!(decoded.system_notifications);
-        assert!(decoded.badges.notification_preview);
-    }
-
-    #[test]
     fn cellular_quality_persists_and_selects_by_network_state() {
         use crate::{NetworkKind, NetworkState};
 
@@ -922,21 +908,6 @@ mod tests {
     }
 
     #[test]
-    fn density_round_trips_and_a_bad_preset_only_resets_the_grid() {
-        for card_density in CardDensity::ALL {
-            let prefs = Preferences {
-                card_density,
-                ..Preferences::default()
-            };
-            let saved = prefs.encode(Value::Null).unwrap();
-            assert_eq!(Preferences::decode(saved).unwrap(), prefs);
-        }
-        let prefs = Preferences::decode(json!({"card_density":"unknown","muted":true})).unwrap();
-        assert_eq!(prefs.card_density, CardDensity::Standard);
-        assert!(prefs.muted);
-    }
-
-    #[test]
     fn grid_widths_keep_the_manual_choice_across_adaptive_and_fill_modes()
     -> Result<(), RequestError> {
         let mut p = Preferences::decode(json!({}))?;
@@ -1038,9 +1009,31 @@ mod tests {
     }
     #[test]
     fn older_partial_settings_keep_valid_values_and_default_invalid_fields() {
-        let prefs = Preferences::decode(json!({"muted":true,"remember":false,"rate_percent":65535,
-            "quality":{"fixed":"Unknown"},"skip_seconds":0,"continuous":"yes",
-            "opening":null,"ending":"new-policy","caption_position":"unknown","caption_scale":999}))
+        let defaults = Preferences::default();
+        assert!(!defaults.system_notifications);
+        assert!(!defaults.badges.notification_preview);
+        assert!(!defaults.wifi_only_download);
+        assert!(!defaults.watch_later_auto_remove);
+        assert!(defaults.auto_check_updates);
+        assert_eq!(defaults.update_channel, UpdateChannel::installed());
+
+        let prefs = Preferences::decode(json!({
+            "muted": true,
+            "remember": false,
+            "rate_percent": 65535,
+            "quality": {"fixed": "Unknown"},
+            "skip_seconds": 0,
+            "continuous": "yes",
+            "opening": null,
+            "ending": "new-policy",
+            "caption_position": "unknown",
+            "caption_scale": 999,
+            "card_density": "unknown",
+            "wifi_only_download": "yes",
+            "watch_later_auto_remove": "yes",
+            "auto_check_updates": "no",
+            "update_channel": "nightly"
+        }))
         .unwrap();
         assert!(prefs.muted);
         assert!(!prefs.remember());
@@ -1051,6 +1044,17 @@ mod tests {
         assert!(!prefs.segments().enabled);
         assert_eq!(prefs.quality, VideoQualityPreference::Automatic);
         assert_eq!(prefs.end_behavior, None);
+        assert_eq!(prefs.card_density, CardDensity::Standard);
+        assert!(!prefs.wifi_only_download);
+        assert!(!prefs.watch_later_auto_remove);
+        assert!(prefs.auto_check_updates);
+        assert_eq!(prefs.update_channel, UpdateChannel::installed());
+        let legacy = Preferences::decode(json!({"muted": true})).unwrap();
+        assert!(legacy.muted);
+        assert!(!legacy.wifi_only_download);
+        assert!(!legacy.watch_later_auto_remove);
+        assert!(legacy.auto_check_updates);
+        assert_eq!(legacy.update_channel, UpdateChannel::installed());
         let continuous = Preferences::decode(json!({"continuous": true})).unwrap();
         assert_eq!(continuous.end_behavior, Some(EndBehavior::Advance));
         let reset = Preferences::default()
@@ -1059,10 +1063,7 @@ mod tests {
         assert_eq!(Preferences::decode(reset).unwrap().end_behavior, None);
         assert_eq!(prefs.caption_position, CaptionPosition::Bottom);
         assert_eq!(prefs.caption_scale, 100);
-        assert_eq!(
-            Preferences::decode(Value::Null).unwrap(),
-            Preferences::default()
-        );
+        assert_eq!(Preferences::decode(Value::Null).unwrap(), defaults);
     }
 
     #[test]
@@ -1191,7 +1192,7 @@ mod tests {
 
     #[test]
     fn preferences_round_trip_without_removing_other_settings() {
-        let prefs = Preferences {
+        let mut prefs = Preferences {
             sidebars: SidebarWidths {
                 navigation: Some(127),
                 detail: Some(390),
@@ -1215,12 +1216,28 @@ mod tests {
             ending: Policy::ShowOnly,
             quality: VideoQualityPreference::Fixed(VideoQuality::P1080),
             muted: true,
+            system_notifications: true,
+            wifi_only_download: true,
+            watch_later_auto_remove: true,
+            auto_check_updates: false,
+            update_channel: UpdateChannel::Preview,
             ..Preferences::default()
         };
+        prefs.badges.notification_preview = true;
         let document = prefs.encode(json!({"unrelated":{"value":42}})).unwrap();
         assert_eq!(document["unrelated"]["value"], 42);
         assert_eq!(document["version"], VERSION);
+        assert_eq!(document["wifi_only_download"], true);
+        assert_eq!(document["watch_later_auto_remove"], true);
         assert_eq!(Preferences::decode(document).unwrap(), prefs);
+        for card_density in CardDensity::ALL {
+            let density = Preferences {
+                card_density,
+                ..Preferences::default()
+            };
+            let saved = density.encode(Value::Null).unwrap();
+            assert_eq!(Preferences::decode(saved).unwrap(), density);
+        }
     }
 
     #[test]
@@ -1230,78 +1247,6 @@ mod tests {
         assert!(Preferences::default().encode(future).is_err());
         assert!(Preferences::decode(json!({"version":"invalid"})).is_err());
         assert!(Preferences::default().encode(json!([1, 2])).is_err());
-    }
-
-    #[test]
-    fn wifi_only_download_defaults_false_and_preserves_backward_compatibility()
-    -> Result<(), RequestError> {
-        assert!(!Preferences::default().wifi_only_download);
-
-        let legacy = Preferences::decode(json!({"muted": true}))?;
-        assert!(legacy.muted);
-        assert!(!legacy.wifi_only_download);
-
-        let malformed = Preferences::decode(json!({"wifi_only_download": "yes", "muted": true}))?;
-        assert!(malformed.muted);
-        assert!(!malformed.wifi_only_download);
-
-        let enabled = Preferences::decode(json!({"wifi_only_download": true}))?;
-        assert!(enabled.wifi_only_download);
-        let encoded = enabled.encode(Value::Null)?;
-        assert_eq!(encoded["wifi_only_download"], true);
-        assert!(Preferences::decode(encoded)?.wifi_only_download);
-        Ok(())
-    }
-
-    #[test]
-    fn watch_later_auto_remove_defaults_false_and_preserves_backward_compatibility()
-    -> Result<(), RequestError> {
-        assert!(!Preferences::default().watch_later_auto_remove);
-
-        let legacy = Preferences::decode(json!({"muted": true}))?;
-        assert!(legacy.muted);
-        assert!(!legacy.watch_later_auto_remove);
-
-        let malformed =
-            Preferences::decode(json!({"watch_later_auto_remove": "yes", "muted": true}))?;
-        assert!(malformed.muted);
-        assert!(!malformed.watch_later_auto_remove);
-
-        let enabled = Preferences::decode(json!({"watch_later_auto_remove": true}))?;
-        assert!(enabled.watch_later_auto_remove);
-        let encoded = enabled.encode(Value::Null)?;
-        assert_eq!(encoded["watch_later_auto_remove"], true);
-        assert!(Preferences::decode(encoded)?.watch_later_auto_remove);
-        Ok(())
-    }
-
-    #[test]
-    fn update_preferences_default_and_round_trip() -> Result<(), RequestError> {
-        let default = Preferences::default();
-        assert!(default.auto_check_updates);
-        assert_eq!(default.update_channel, UpdateChannel::installed());
-
-        let legacy = Preferences::decode(json!({"muted": true}))?;
-        assert!(legacy.auto_check_updates);
-        assert_eq!(legacy.update_channel, UpdateChannel::installed());
-
-        let malformed = Preferences::decode(json!({
-            "auto_check_updates": "no",
-            "update_channel": "nightly"
-        }))?;
-        assert!(malformed.auto_check_updates);
-        assert_eq!(malformed.update_channel, UpdateChannel::installed());
-
-        let custom = Preferences {
-            auto_check_updates: false,
-            update_channel: UpdateChannel::Preview,
-            ..Preferences::default()
-        };
-        let encoded = custom.encode(Value::Null)?;
-        let decoded = Preferences::decode(encoded)?;
-        assert!(!decoded.auto_check_updates);
-        assert_eq!(decoded.update_channel, UpdateChannel::Preview);
-        Ok(())
     }
 
     #[test]

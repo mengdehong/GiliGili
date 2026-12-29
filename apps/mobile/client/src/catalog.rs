@@ -1351,10 +1351,7 @@ mod tests {
         );
         detail.requested.part = NonZeroU32::new(u32::MAX);
         assert!(detail.start().is_err());
-    }
 
-    #[test]
-    fn explicit_time_and_interactive_videos_do_not_select_a_saved_different_part() {
         let mut detail = fixture_detail();
         detail.resume = Some(ResumePoint {
             part: NonZeroU32::new(2).unwrap(),
@@ -1530,26 +1527,6 @@ mod tests {
         });
         assert_eq!(nameless.owner, "");
         assert_eq!(nameless.owner_id, None);
-        Ok(())
-    }
-
-    #[test]
-    fn list_item_card_preserves_owner_id() -> Result<(), &'static str> {
-        let uid = NonZeroU64::new(9527).ok_or("uid")?;
-        let card = Card::from_list_item(app_core::list::ListItem {
-            key: None,
-            title: "本地历史".into(),
-            subtitle: "作者".into(),
-            owner_id: Some(uid),
-            cover: None,
-            target: LinkTarget::parse("av1"),
-            progress: None,
-            duration: Some(Duration::from_secs(60)),
-            viewed_at: None,
-            queueable: true,
-        })
-        .ok_or("card")?;
-        assert_eq!(card.owner_id, Some(uid));
         Ok(())
     }
 }

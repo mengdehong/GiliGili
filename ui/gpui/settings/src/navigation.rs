@@ -405,19 +405,6 @@ mod tests {
     use gpui_kit::{MouseButton, TestAppContext, TestDispatcher, component::Root, point};
     use ui_core::preferences::NavigationPrefs;
 
-    #[test]
-    fn last_choice_follows_the_visible_tabs_in_their_configured_order() {
-        let tabs = [(HomeTab::Popular, "热门"), (HomeTab::Recommend, "推荐")];
-        assert_eq!(
-            with_last_tab(tabs).collect::<Vec<_>>(),
-            [
-                (Some(HomeTab::Popular), "热门"),
-                (Some(HomeTab::Recommend), "推荐"),
-                (None, "上次选择")
-            ]
-        );
-    }
-
     #[derive(Default)]
     struct Navigation(NavigationPrefs);
 

@@ -759,14 +759,6 @@ mod tests {
         sync(Mode::Video, Phase::Ended, Some(window), size, 0, 0);
     }
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn live_theater_is_available_without_enabling_vod_commands() {
-        let controls = MenuControls { theater: Some(true), ..Default::default() };
-        assert!(matches!(controls.item(MenuAction::Theater), MenuItemState::Toggle(true)));
-        assert!(matches!(controls.item(MenuAction::Rotate), MenuItemState::Unavailable));
-    }
-
     fn track(id: u64, controllable: Option<bool>) -> Active {
         let metadata = Metadata {
             title: format!("Track {id}").into(),

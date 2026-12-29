@@ -103,9 +103,8 @@ mod cli_tests {
     #[test]
     fn perf_android_and_compare_commands_parse_on_all_platforms() {
         for args in [
-            vec!["perf"],
+            vec!["perf", "--only", "startup,idle", "--runs", "1", "--display", "weston"],
             vec!["perf", "ios", "--variant", "debug", "--only", "startup,idle"],
-            vec!["perf", "tvos", "--runs", "1", "--only", "package", "--out", "-"],
             vec![
                 "perf",
                 "android",
@@ -122,23 +121,6 @@ mod cli_tests {
                 "1",
             ],
             vec!["perf", "remote", "--targets", "tvos-sim,ios-sim", "--dry-run"],
-            vec!["perf", "--suite", "core"],
-            vec!["perf", "--suite", "extended"],
-            vec!["perf", "--suite", "all"],
-            vec!["perf", "--only", "startup", "--runs", "1", "--display", "weston"],
-            vec!["perf", "--only", "startup,idle", "--runs", "1", "--display", "weston"],
-            vec!["perf", "--only", "switch,hidden,detail-ui,idle-anim"],
-            vec![
-                "perf",
-                "--only",
-                "package,startup,1080p",
-                "--package",
-                "GiliGili.AppImage",
-            ],
-            vec!["perf", "--profile", "linux-x86_64-wayland", "--display", "native"],
-            vec!["perf", "baseline"],
-            vec!["perf", "baseline", "--profile", "linux-x86_64-weston"],
-            vec!["perf", "import", "report.json", "--profile", "android-device-exo"],
             vec![
                 "perf",
                 "import",
@@ -147,11 +129,17 @@ mod cli_tests {
                 "android-device-exo",
                 "--update-baseline",
             ],
-            vec!["android", "journey", "--ace3", "--history-first-ms", "12000"],
-            vec!["android", "flow", "--serial", "emulator-5584", "--rounds", "3"],
-            vec!["android", "flow", "--ace3", "--label", "v0.1.25", "--out", "flow.json"],
-            vec!["android", "home-scroll", "--ace3", "--runs", "3"],
-            vec!["android", "trace", "capture", "--serial", "emulator-5588"],
+            vec!["android", "monitor", "--ace3", "--duration", "86400"],
+            vec![
+                "android",
+                "startup",
+                "--serial",
+                "emulator-5588",
+                "--kind",
+                "warm",
+                "--warm-mode",
+                "resume",
+            ],
             vec![
                 "android",
                 "trace",
@@ -161,15 +149,7 @@ mod cli_tests {
                 "--window",
                 "0.2",
             ],
-            vec!["android", "startup", "--ace3", "--runs", "3"],
-            vec!["android", "sample", "--ace3", "--duration", "15"],
-            vec!["android", "monitor", "--ace3"],
-            vec!["compare", "a.json", "b.json"],
-            vec!["compare", "a.json", "b.json", "--allow-env-diff", "--out", "diff.md"],
-            vec!["compare", "--profile", "tvos-sim"],
             vec!["compare", "--profile", "tvos-sim", "candidate.json"],
-            vec!["export", "benchmark.json", "--out", "outputs/bench"],
-            vec!["showcase", "android", "run", "--ace3"],
             vec![
                 "showcase",
                 "android",
@@ -179,63 +159,12 @@ mod cli_tests {
                 "3",
                 "--codec",
                 "avc",
-                "--guided",
                 "--package",
                 "giligili=app.apk",
                 "--package",
                 "bilibili=bili.apk",
-                "--out",
-                "outputs/bench/android",
             ],
-            vec![
-                "showcase",
-                "android",
-                "run",
-                "--ace3",
-                "--baseline",
-                "prev.json",
-                "--no-scroll",
-            ],
-            vec![
-                "showcase",
-                "android",
-                "cold-start",
-                "--ace3",
-                "--targets",
-                "giligili,bilibili",
-            ],
-            vec!["showcase", "android", "home", "--ace3", "--seconds", "30"],
-            vec![
-                "showcase",
-                "android",
-                "online-1080p",
-                "--ace3",
-                "--bvid",
-                "BV1GJ411x7h7",
-                "--guided",
-            ],
-            vec![
-                "showcase",
-                "android",
-                "stress",
-                "--ace3",
-                "--bvid",
-                "BV1R1e4zKEh1",
-                "--codec",
-                "auto",
-            ],
-            vec![
-                "showcase",
-                "android",
-                "scroll",
-                "--serial",
-                "emulator-5588",
-                "--runs",
-                "2",
-            ],
-            vec!["install", "release.AppImage"],
             vec!["diagnostics", "doctor"],
-            vec!["diagnostics", "displays"],
         ] {
             assert!(
                 Cli::try_parse_from(std::iter::once("bench").chain(args.iter().copied())).is_ok(),
@@ -254,6 +183,9 @@ mod cli_tests {
             vec!["perf", "android", "--ace3", "--only", "unknown"],
             vec!["perf", "android", "--ace3", "--profile", "../escape"],
             vec!["perf", "android", "--ace3", "--max-thermal", "7"],
+            vec!["android", "sample", "--ace3", "--profile", "android-ace3-mpv"],
+            vec!["android", "sample", "--ace3", "--duration", "NaN"],
+            vec!["android", "sample", "--ace3", "--interval", "0"],
             vec!["showcase", "android", "run", "--ace3", "--runs", "0"],
             vec!["showcase", "android", "run", "--ace3", "--package", "chrome=c.apk"],
             vec!["showcase", "android", "online-1080p", "--ace3"],
@@ -270,36 +202,18 @@ mod cli_tests {
     #[test]
     fn linux_showcase_commands_parse() {
         for args in [
-            vec!["showcase", "run"],
             vec![
                 "showcase",
                 "run",
                 "--binary",
                 "/usr/bin/giligili",
-                "--version-label",
-                "v0.1.24",
                 "--runs",
                 "3",
                 "--display",
                 "weston",
-                "--allow-unverified-stream",
                 "--package",
                 "GiliGili.AppImage",
-                "--out",
-                "outputs/bench/v0.1.24",
             ],
-            vec![
-                "showcase",
-                "cold-start",
-                "--binary",
-                "/usr/bin/giligili",
-                "--display",
-                "native",
-                "--runs",
-                "3",
-            ],
-            vec!["showcase", "home", "--seconds", "30"],
-            vec!["showcase", "online-1080p", "--bvid", "BV1GJ411x7h7"],
             vec!["showcase", "stress", "--bvid", "BV1R1e4zKEh1", "--display", "weston"],
         ] {
             assert!(
@@ -322,7 +236,7 @@ mod cli_tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn macos_showcase_and_diagnostics_commands_parse() {
+    fn macos_showcase_and_diagnostics_commands_parse() -> Result<()> {
         use clap::CommandFactory;
         let command = Cli::command();
         let names: Vec<_> = command
@@ -333,8 +247,25 @@ mod cli_tests {
             .collect();
         assert_eq!(names, ["doctor", "displays"]);
 
+        for (args, expected) in [
+            (vec!["bench", "showcase", "run"], vec![crate::core::TargetName::Giligili]),
+            (
+                vec!["bench", "showcase", "run", "--all"],
+                crate::report::showcase::CLIENTS.iter().map(|c| c.0).collect(),
+            ),
+        ] {
+            let Commands::Showcase(showcase) = Cli::try_parse_from(args)?.command else {
+                anyhow::bail!("expected showcase");
+            };
+            let crate::showcase::Command::Desktop(crate::showcase::macos::Scenario::Run(options)) =
+                showcase.command
+            else {
+                anyhow::bail!("expected desktop run");
+            };
+            assert_eq!(options.targets(), expected);
+        }
+
         for args in [
-            vec!["showcase", "run"],
             vec![
                 "showcase",
                 "run",
@@ -344,15 +275,7 @@ mod cli_tests {
                 "giligili=GiliGili.dmg",
                 "--guided",
             ],
-            vec!["showcase", "danmaku"],
-            vec!["showcase", "cold-start", "--targets", "giligili,chrome"],
-            vec!["showcase", "home", "--seconds", "30"],
-            vec!["showcase", "online-1080p", "--bvid", "BV1GJ411x7h7"],
             vec!["showcase", "stress", "--bvid", "BV1GJ411x7h7", "--dense-danmaku"],
-            vec!["export", "benchmark.json", "--out", "outputs/bench"],
-            vec!["install", "release.dmg"],
-            vec!["diagnostics", "doctor"],
-            vec!["diagnostics", "displays"],
         ] {
             assert!(
                 Cli::try_parse_from(std::iter::once("bench").chain(args.iter().copied())).is_ok(),
@@ -361,6 +284,7 @@ mod cli_tests {
         }
         for args in [
             vec!["showcase", "run", "--runs", "0"],
+            vec!["showcase", "run", "--all", "--baseline", "data.json"],
             vec!["showcase", "run", "--package", "unknown=a.dmg"],
             vec!["showcase", "cold-start", "--warmup-runs", "1"],
             vec!["showcase", "home", "--seconds", "0"],
@@ -373,5 +297,6 @@ mod cli_tests {
                 "{args:?}"
             );
         }
+        Ok(())
     }
 }

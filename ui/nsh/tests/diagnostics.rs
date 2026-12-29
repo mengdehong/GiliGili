@@ -14,16 +14,7 @@ fn system_shows_one_list_and_diagnostics_copy_environment_only() -> Result<(), S
             width: px(width),
             height: px(700.),
         })?;
-        for id in [
-            "id:settings-general",
-            "id:settings-keys",
-            "id:settings-data",
-            "id:settings-remember",
-            "id:settings-repository",
-            "id:settings-cdn-start",
-        ] {
-            assert!(ui.screen().id(id).is_err(), "{id}");
-        }
+        assert!(ui.screen().id("id:settings-cdn-start").is_err());
         for id in [
             "id:settings-proxy",
             "id:settings-cache",

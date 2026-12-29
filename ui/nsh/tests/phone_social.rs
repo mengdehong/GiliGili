@@ -14,7 +14,6 @@ fn phone_guest_timeline_keeps_filter_and_offers_topics_from_search() -> Result<(
     ui.press("id:rail-social")?;
     ui.wait_for("id:social-guest")?;
     assert!(ui.screen().accessibility_state("id:social-tab-0")?.selected);
-    assert!(!ui.shows("更多") && !ui.shows("动态与话题"));
     assert!(
         ui.shows("全部")
             && ui.shows("投稿")

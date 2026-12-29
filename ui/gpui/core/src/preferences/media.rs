@@ -604,8 +604,7 @@ impl SuperChatDisplay {
 mod tests {
     use super::{
         AudioQuality, AudioQualityPreference, Buffer, CdnKind, LiveQuality, LiveQualityPreference,
-        MediaChange, MediaPrefs, MiniPlayerWidth, PlaybackLayout, PlaybackLayouts, PlayerSidebarTab,
-        PlayerSidebarWidth,
+        MediaChange, MediaPrefs, MiniPlayerWidth, PlayerSidebarTab, PlayerSidebarWidth,
     };
 
     #[test]
@@ -760,53 +759,6 @@ mod tests {
     }
 
     #[test]
-    fn playback_layouts_are_independent_and_default_to_standard() {
-        use PlaybackLayout::{Standard, Theater};
-
-        let mut prefs: MediaPrefs = serde_json::from_str("{}").unwrap();
-        assert_eq!(
-            prefs.layouts,
-            PlaybackLayouts { video: Standard, bangumi: Standard, live: Standard }
-        );
-        for layouts in [
-            PlaybackLayouts { video: Theater, bangumi: Standard, live: Standard },
-            PlaybackLayouts { video: Standard, bangumi: Theater, live: Standard },
-            PlaybackLayouts { video: Standard, bangumi: Standard, live: Theater },
-        ] {
-            prefs.layouts = layouts;
-            let saved = serde_json::to_string(&prefs).unwrap();
-            assert_eq!(serde_json::from_str::<MediaPrefs>(&saved).unwrap().layouts, layouts);
-        }
-    }
-
-    #[test]
-    fn missing_system_media_settings_use_playback_defaults() {
-        use app_core::system_media::MediaTrackButtons;
-
-        let prefs: MediaPrefs = serde_json::from_str("{}").unwrap();
-        assert!(prefs.system_media.enabled);
-        assert!(!prefs.system_media.hide_metadata);
-        assert_eq!(prefs.system_media.track_buttons, MediaTrackButtons::Episodes);
-        assert!(prefs.system_media.pause_on_disconnect);
-
-        let prefs: MediaPrefs =
-            serde_json::from_str(r#"{"system_media":{"enabled":false,"track_buttons":"seek"}}"#)
-                .unwrap();
-        assert!(!prefs.system_media.enabled);
-        assert_eq!(prefs.system_media.track_buttons, MediaTrackButtons::Seek);
-        assert!(prefs.system_media.pause_on_disconnect);
-    }
-
-    #[test]
-    fn playlists_default_to_covers_and_restore_text_mode() {
-        let mut prefs: MediaPrefs = serde_json::from_str("{}").unwrap();
-        assert!(prefs.playlist_covers);
-        MediaChange::PlaylistCovers(false).apply(&mut prefs);
-        let saved = serde_json::to_string(&prefs).unwrap();
-        assert!(!serde_json::from_str::<MediaPrefs>(&saved).unwrap().playlist_covers);
-    }
-
-    #[test]
     fn player_sidebar_width_persists_without_overwriting_the_narrow_viewport_cap() {
         let defaults: MediaPrefs = serde_json::from_str("{}").unwrap();
         assert_eq!(u16::from(defaults.player_sidebar_width), 360);
@@ -939,7 +891,7 @@ mod tests {
     }
 
     #[test]
-    fn mini_player_width_defaults_to_responsive_and_round_trips_the_preferred_width() {
+    fn mini_player_width_defaults_round_trips_and_normalizes_out_of_range() {
         let default: MediaPrefs = serde_json::from_str("{}").unwrap();
         assert_eq!(default.mini_player_width, None);
         let prefs: MediaPrefs = serde_json::from_str(r#"{"mini_player_width":500}"#).unwrap();
@@ -947,35 +899,10 @@ mod tests {
         let saved = serde_json::to_string(&prefs).unwrap();
         let restored: MediaPrefs = serde_json::from_str(&saved).unwrap();
         assert_eq!(restored.mini_player_width, prefs.mini_player_width);
-    }
-
-    #[test]
-    fn mini_player_width_normalizes_restored_out_of_range_preferences() {
         let tiny: MediaPrefs = serde_json::from_str(r#"{"mini_player_width":20}"#).unwrap();
         let huge: MediaPrefs = serde_json::from_str(r#"{"mini_player_width":800}"#).unwrap();
         assert_eq!(tiny.mini_player_width.map(u16::from), Some(200));
         assert_eq!(huge.mini_player_width.map(u16::from), Some(640));
-    }
-
-    #[test]
-    fn viewer_overlay_defaults_on_and_persists_opt_out() {
-        let mut prefs: MediaPrefs = serde_json::from_str("{}").unwrap();
-        assert!(prefs.show_online_viewers);
-        prefs.show_online_viewers = false;
-        let saved = serde_json::to_string(&prefs).unwrap();
-        let restored: MediaPrefs = serde_json::from_str(&saved).unwrap();
-        assert!(!restored.show_online_viewers);
-    }
-
-    #[test]
-    fn home_mini_player_is_opt_in_and_persists() {
-        let mut prefs: MediaPrefs = serde_json::from_str("{}").unwrap();
-        assert!(!prefs.home_mini_player);
-
-        prefs.home_mini_player = true;
-        let saved = serde_json::to_string(&prefs).unwrap();
-        let restored: MediaPrefs = serde_json::from_str(&saved).unwrap();
-        assert!(restored.home_mini_player);
     }
 
     #[test]

@@ -833,6 +833,9 @@ mod tests {
         assert_eq!(media.danmaku.as_deref(), Some("123"));
         let snapshot = serde_json::to_value(card).unwrap();
         assert!(snapshot.get("post").is_none());
+        assert!(snapshot.get("document").is_none());
+        let decoded: crate::catalog::Card = serde_json::from_value(snapshot).unwrap();
+        assert!(decoded.document.is_none());
     }
 
     #[test]
@@ -894,32 +897,6 @@ mod tests {
         let oversized = sample(201, MAX_PREPARED_ITEM);
         store.insert(oversized.clone());
         assert!(store.get(oversized.source).is_none());
-    }
-
-    #[test]
-    fn transient_document_is_never_part_of_a_serialized_card() {
-        let doc = sample(7, 128);
-        let card = crate::catalog::Card {
-            target: Target::Reading(doc.source),
-            title: "test".into(),
-            owner: String::new(),
-            cover: None,
-            views: None,
-            progress: None,
-            badge: None,
-            duration: None,
-            document: Some(doc),
-            post: None,
-            published: None,
-            owner_id: None,
-            danmaku: None,
-            viewed_at: None,
-            history_key: None,
-        };
-        let encoded = serde_json::to_string(&card).unwrap();
-        assert!(!encoded.contains("document") && !encoded.contains("xxxxx"));
-        let decoded: crate::catalog::Card = serde_json::from_str(&encoded).unwrap();
-        assert!(decoded.document.is_none());
     }
 
     #[test]

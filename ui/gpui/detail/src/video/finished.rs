@@ -211,21 +211,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn large_fullscreen_fits_three_cards_in_744_pixels() {
-        let row = RecommendationRow::fit([1920., 1080.], true, 5).unwrap();
-        assert_eq!(row.count, 3);
-        assert_eq!(row.card_width * 3. + 2. * CARD_GAP, 744.);
-    }
+    fn recommendation_row_fits_windowed_fullscreen_and_constrained_viewports() {
+        let fullscreen = RecommendationRow::fit([1920., 1080.], true, 5).unwrap();
+        assert_eq!(fullscreen.count, 3);
+        assert_eq!(fullscreen.card_width * 3. + 2. * CARD_GAP, 744.);
 
-    #[test]
-    fn windowed_cards_keep_their_original_width() {
-        let row = RecommendationRow::fit([1920., 1080.], false, 3).unwrap();
-        assert_eq!(row.count, 3);
-        assert_eq!(row.card_width, 206.);
-    }
+        let windowed = RecommendationRow::fit([1920., 1080.], false, 3).unwrap();
+        assert_eq!(windowed.count, 3);
+        assert_eq!(windowed.card_width, 206.);
 
-    #[test]
-    fn fullscreen_cards_fit_narrow_and_short_viewports() {
         let narrow = RecommendationRow::fit([440., 900.], true, 3).unwrap();
         assert_eq!(narrow.count, 2);
         assert_eq!(narrow.card_width * 2. + CARD_GAP, 400.);
@@ -233,13 +227,10 @@ mod tests {
         let short = RecommendationRow::fit([1280., 242.], true, 3).unwrap();
         assert_eq!(short.count, 3);
         assert_eq!(short.card_width, 192.);
-    }
 
-    #[test]
-    fn fullscreen_omits_cards_when_missing_or_too_large_to_fit() {
         assert_eq!(RecommendationRow::fit([1920., 1080.], true, 1).unwrap().count, 1);
-        assert!(RecommendationRow::fit([1920., 1080.], true, 0).is_none());
-        assert!(RecommendationRow::fit([160., 900.], true, 3).is_none());
-        assert!(RecommendationRow::fit([1280., 200.], true, 3).is_none());
+        for (viewport, count) in [([1920., 1080.], 0), ([160., 900.], 3), ([1280., 200.], 3)] {
+            assert!(RecommendationRow::fit(viewport, true, count).is_none());
+        }
     }
 }

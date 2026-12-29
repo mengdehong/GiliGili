@@ -611,6 +611,19 @@ mod reply_export_tests {
         assert_eq!(rows.first().unwrap().id.get(), 2);
         assert_eq!(rows.last().unwrap().id.get(), 101);
     }
+
+    #[test]
+    fn blocked_author_is_filtered_for_roots_and_replies() {
+        let uid = NonZeroU64::MIN;
+        let prefs = Preferences::default();
+        for root in [None, Some(uid)] {
+            let mut item = comment(2, 0);
+            item.root = root;
+            item.author.id = Some(uid);
+            assert!(!prefs.allows(&item, None, |id| id == uid));
+            assert!(prefs.allows(&item, None, |_| false));
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

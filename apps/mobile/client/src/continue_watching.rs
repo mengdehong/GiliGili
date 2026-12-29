@@ -854,10 +854,6 @@ mod tests {
             items[0].progress,
             Some(Progress::Elapsed(Duration::from_secs(180)))
         );
-    }
-
-    #[test]
-    fn empty_sources_produce_empty_list() {
         assert!(merge(None, None).is_empty());
         assert!(merge(Some(&LocalData::default()), Some(&RemoteData::default())).is_empty());
     }

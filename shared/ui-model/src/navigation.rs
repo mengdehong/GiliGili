@@ -323,4 +323,17 @@ mod tests {
         assert_eq!(Placement::available(&entries, Popular, None), Weekly);
         assert_eq!(Placement::visible(&entries).count(), 1);
     }
+
+    #[test]
+    fn last_choice_follows_the_visible_tabs_in_their_configured_order() {
+        let tabs = [(HomeTab::Popular, "热门"), (HomeTab::Recommend, "推荐")];
+        assert_eq!(
+            with_last_tab(tabs).collect::<Vec<_>>(),
+            [
+                (Some(HomeTab::Popular), "热门"),
+                (Some(HomeTab::Recommend), "推荐"),
+                (None, "上次选择")
+            ]
+        );
+    }
 }

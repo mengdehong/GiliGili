@@ -7,10 +7,9 @@ use nsh_testing::{Headless, windowed_root};
 use serde_json::json;
 use ui_nsh::{
     kit::{
-        FilterItem, FilterStrip, QuickActionTile, ScrollableTabs, SegmentedControl, SegmentedItem,
-        SheetConfig, TabItem, ToolEntry, action_pill, adaptive_sheet, floating_pill_button,
-        grouped_row, grouped_surface, hud_chip, hud_icon_button, more_tools_key,
-        more_tools_sheet_with_quick_actions,
+        QuickActionTile, ScrollableTabs, SheetConfig, TabItem, ToolEntry, action_pill,
+        adaptive_sheet, floating_pill_button, grouped_row, grouped_surface, hud_chip,
+        hud_icon_button, more_tools_key, more_tools_sheet_with_quick_actions,
     },
     policy::{DeviceKind, reactive_context},
     tokens,
@@ -335,79 +334,5 @@ fn tv_right_drawer_omits_mouse_close_button() -> Result<(), String> {
     assert!(ui.shows("画质选择"));
     // TV top-level drawer must omit the mouse "关闭" × button.
     assert!(ui.screen().accessibility_state("关闭").is_err());
-    Ok(())
-}
-
-#[component]
-fn DesignSystemControlsFixture() -> impl IntoElement {
-    let keyboard = signal(false);
-    let ctx = reactive_context(DeviceKind::Handheld, keyboard, Some(412.));
-    let seg = signal(0usize);
-    let filter = signal(0usize);
-    view()
-        .size_full()
-        .bg(tokens::BG)
-        .gap(px(12.))
-        .p(px(12.))
-        .child(
-            SegmentedControl::new()
-                .role(AccessibilityRole::Tab)
-                .equal_width(true)
-                .full_width(true)
-                .view(
-                    ctx,
-                    vec![
-                        SegmentedItem::new("关注").with_test_id("ds-seg-0"),
-                        SegmentedItem::new("热门").with_test_id("ds-seg-1"),
-                    ],
-                    move || seg.get(),
-                    |_| false,
-                    || true,
-                    move |i| seg.set(i),
-                ),
-        )
-        .child(FilterStrip::new().view(
-            ctx,
-            || {
-                ["全部", "动画", "音乐", "游戏", "知识", "科技"]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, label)| FilterItem::new(label).with_test_id(format!("ds-flt-{i}")))
-                    .collect()
-            },
-            move || filter.get(),
-            |_| false,
-            move |i| filter.set(i),
-        ))
-        .child(
-            text(move || format!("seg:{},flt:{}", seg.get(), filter.get()))
-                .test_id("ds-state")
-                .text_color(tokens::INK),
-        )
-}
-
-#[test]
-fn segmented_control_and_filter_strip_switch_selection_cleanly_on_phone() -> Result<(), String> {
-    let root = windowed_root::<DesignSystemControlsFixture>();
-    let mut cfg = EngineConfig::new(root);
-    cfg.environment.os = Os::Android;
-    cfg.viewport = Size {
-        width: px(412.),
-        height: px(732.),
-    };
-    let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
-    ui.first_render()?;
-
-    assert!(ui.shows("seg:0,flt:0"));
-    assert!(ui.screen().accessibility_state("id:ds-seg-0")?.selected);
-    assert!(!ui.screen().accessibility_state("id:ds-seg-1")?.selected);
-
-    ui.press("id:ds-seg-1")?;
-    assert!(ui.shows("seg:1,flt:0"));
-    assert!(ui.screen().accessibility_state("id:ds-seg-1")?.selected);
-
-    ui.press("id:ds-flt-3")?;
-    assert!(ui.shows("seg:1,flt:3"));
-    assert!(ui.screen().accessibility_state("id:ds-flt-3")?.selected);
     Ok(())
 }

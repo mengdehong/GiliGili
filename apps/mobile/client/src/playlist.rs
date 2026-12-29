@@ -803,19 +803,14 @@ mod tests {
                 .build(Start::First, None)
                 .is_err()
         );
-    }
-
-    #[test]
-    fn watch_later_flag_defaults_false_and_survives_advancing() {
-        let cards = [video(1), video(2)];
-        let mut queue = Entries::capture(cards.iter(), None)
+        let mut queue = Entries::capture(cards[1..3].iter(), None)
             .build(Start::First, None)
             .unwrap();
         assert!(!queue.watch_later);
         queue.watch_later = true;
-        assert_eq!(queue.finished(EndBehavior::Advance).unwrap().key(), "av2/1");
+        assert_eq!(queue.finished(EndBehavior::Advance).unwrap().key(), "av3/1");
         assert!(queue.watch_later);
-        assert_eq!(queue.change(Move::Previous).unwrap().key(), "av1/1");
+        assert_eq!(queue.change(Move::Previous).unwrap().key(), "av2/1");
         assert!(queue.watch_later);
     }
 }

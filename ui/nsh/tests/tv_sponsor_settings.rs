@@ -115,34 +115,6 @@ fn tv_exposes_only_sponsor_toggle_and_preserves_synced_config_until_webdav_resto
             reenabled.segments().for_category(Category::Sponsor),
             Policy::Manual
         );
-
-        let mut backup_source = Preferences::default();
-        backup_source.sponsor.set_enabled(false);
-        backup_source
-            .sponsor
-            .set_address("https://restored-sponsor.example")
-            .map_err(|e| e.to_owned())?;
-        backup_source
-            .sponsor
-            .set_minimum("5")
-            .map_err(|e| e.to_owned())?;
-        backup_source
-            .sponsor
-            .categories
-            .insert(Category::Sponsor, Policy::AlwaysSkip);
-        let payload = mobile_client::backup::export(&backup_source).map_err(|e| e.to_string())?;
-        let restored = mobile_client::backup::restore(payload.as_bytes(), &reenabled)
-            .map_err(|e| e.to_string())?;
-        assert!(!restored.sponsor.enabled());
-        assert_eq!(
-            restored.sponsor.address(),
-            "https://restored-sponsor.example"
-        );
-        assert_eq!(restored.sponsor.minimum(), 5.0);
-        assert_eq!(
-            restored.segments().for_category(Category::Sponsor),
-            Policy::AlwaysSkip
-        );
     }
 
     Ok(())

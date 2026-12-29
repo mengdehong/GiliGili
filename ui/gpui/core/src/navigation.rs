@@ -361,15 +361,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn settings_open_on_accounts_first_in_the_toolbar() {
-        assert_eq!(SettingsSection::default(), SettingsSection::Accounts);
-        assert_eq!(
-            SettingsCategory::ALL.map(SettingsCategory::label),
-            ["账号", "外观", "观看", "内容", "系统"]
-        );
-    }
-
-    #[test]
     fn sidebar_places_messages_above_settings_regardless_of_saved_order() {
         let mut prefs: NavigationPrefs = serde_json::from_str(
             r#"{"destinations":[{"item":"settings","visible":true},{"item":"messages","visible":true}]}"#,

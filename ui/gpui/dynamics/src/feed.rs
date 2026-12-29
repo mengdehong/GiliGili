@@ -945,7 +945,7 @@ mod tests {
     }
 
     #[test]
-    fn account_switch_discards_pending_and_inactive_feeds() {
+    fn account_switch_discards_pending_inactive_feeds_and_followed_rail() {
         let original = Some(NonZeroU64::MIN);
         let mut feed = Feed::new(FeedTab::All, original);
         let now = Instant::now();
@@ -966,29 +966,26 @@ mod tests {
         feed.active.replace(page(20, "new account"), now, false);
         feed.set_owner(None);
         assert_eq!(feed.active.listing.posts.rows.len(), 0);
-    }
 
-    #[test]
-    fn switching_accounts_resets_the_followed_rail_and_author_filter() {
-        let original = Some(NonZeroU64::MIN);
-        let mut feed = Feed::new(FeedTab::All, original);
+        let mut followed_feed = Feed::new(FeedTab::All, original);
         let author = followed_author(42);
         let id = author.person.id;
-        feed.receive_followed(Ok(Page { items: vec![author], next: Some("more".into()) }), None);
-        assert!(feed.select_followed_author(Some(id)));
-        feed.followed.request = Some(Task::ready(()));
+        followed_feed
+            .receive_followed(Ok(Page { items: vec![author], next: Some("more".into()) }), None);
+        assert!(followed_feed.select_followed_author(Some(id)));
+        followed_feed.followed.request = Some(Task::ready(()));
 
-        feed.set_owner(original);
-        assert_eq!(feed.active.listing.source, Source::Followed(id));
-        assert!(feed.followed.request.is_some());
+        followed_feed.set_owner(original);
+        assert_eq!(followed_feed.active.listing.source, Source::Followed(id));
+        assert!(followed_feed.followed.request.is_some());
 
-        feed.set_owner(NonZeroU64::new(2));
-        assert!(feed.shows_followed());
-        assert_eq!(feed.active.listing.source, Source::All);
-        assert!(feed.followed.rows.is_empty());
-        assert!(!feed.followed.loaded);
-        assert!(feed.followed.request.is_none());
-        assert!(feed.followed.next.is_none());
+        followed_feed.set_owner(NonZeroU64::new(2));
+        assert!(followed_feed.shows_followed());
+        assert_eq!(followed_feed.active.listing.source, Source::All);
+        assert!(followed_feed.followed.rows.is_empty());
+        assert!(!followed_feed.followed.loaded);
+        assert!(followed_feed.followed.request.is_none());
+        assert!(followed_feed.followed.next.is_none());
     }
 
     #[test]

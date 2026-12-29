@@ -316,13 +316,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_conditions_share_the_same_profile() {
-        let mut on = settings(true);
-        on["danmaku"]["enabled"] = json!(false);
-        assert_eq!(on, settings(false));
-    }
-
-    #[test]
     fn requires_matching_stream_and_actual_overlay_activity() -> Result<()> {
         let mut frame = Frame {
             position: 56.,

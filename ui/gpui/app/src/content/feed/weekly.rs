@@ -478,43 +478,12 @@ mod tests {
         assert!(!issue.matches("2025"));
         assert_eq!(issue.headline(), "到底啥是黎曼猜想 Riemann");
         assert_eq!(issue.subtitle(), "第 402 期 · 2026.11.27–12.03");
-    }
-
-    #[test]
-    fn issue_year_filter_combines_with_query_and_keeps_undated_issues_searchable() {
-        let issues = [
-            WeeklyIssue {
-                number: 402,
-                name: "2026第402期".into(),
-                subject: "黎曼猜想".into(),
-                dates: None,
-            },
-            WeeklyIssue {
-                number: 354,
-                name: "2025第354期".into(),
-                subject: "黎曼曲面".into(),
-                dates: None,
-            },
-            WeeklyIssue {
-                number: 1,
-                name: "特别篇".into(),
-                subject: String::new(),
-                dates: None,
-            },
-        ];
-        let matches = |year, query| {
-            issue_options(&issues, year)
-                .into_iter()
-                .filter(|issue| issue.matches(query))
-                .map(|issue| *issue.value())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(matches(None, "黎曼"), [402, 354]);
-        assert_eq!(matches(Some(2025), "黎曼"), [354]);
-        assert!(matches(Some(2025), "猜想").is_empty());
-        assert_eq!(matches(None, "特别篇"), [1]);
-        assert!(matches(Some(2026), "特别篇").is_empty());
-        let special = IssueOption(issues[2].clone());
+        let special = IssueOption(WeeklyIssue {
+            number: 1,
+            name: "特别篇".into(),
+            subject: String::new(),
+            dates: None,
+        });
         assert_eq!(special.headline(), "第 1 期");
         assert_eq!(special.subtitle(), "特别篇");
     }

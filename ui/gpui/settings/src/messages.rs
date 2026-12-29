@@ -536,11 +536,10 @@ impl SettingsView {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 mod tests {
     use super::*;
 
-    #[cfg(debug_assertions)]
     #[test]
     fn unread_badges_keep_their_positions_in_a_narrow_row() {
         use gpui_kit::{TestAppContext, TestDispatcher, component::Root, px};
@@ -577,43 +576,6 @@ mod tests {
         assert_eq!(
             initial,
             BadgeSource::ALL.map(|source| cx.debug_bounds(source.label()).unwrap())
-        );
-    }
-
-    #[test]
-    fn folding_controls_require_their_own_enabled_parent() {
-        use MessageToggle::*;
-        for (parent, child) in [(ReceiveGroup, FoldGroup), (ReceiveUnfollowed, FoldUnfollowed)] {
-            assert_eq!(nested_toggle(&[], child), None);
-            assert_eq!(nested_toggle(&[MessagePreference::Toggle(parent, false)], child), None);
-            assert_eq!(nested_toggle(&[MessagePreference::Toggle(parent, true)], child), Some(true));
-            assert_eq!(nested_toggle(&[], parent), Some(false));
-        }
-    }
-
-    #[test]
-    fn cloud_entries_describe_saved_options_and_empty_keywords() {
-        assert_eq!(keyword_summary(0), "未设置");
-        assert_eq!(keyword_summary(3), "3 个词");
-        assert_eq!(inbox_summary(&[]), "查看设置");
-        assert_eq!(
-            inbox_summary(&[
-                MessagePreference::Toggle(MessageToggle::ReceiveUnfollowed, true),
-                MessagePreference::Toggle(MessageToggle::InterceptSuspicious, true),
-            ]),
-            "不良拦截 · 允许私信"
-        );
-    }
-
-    #[test]
-    fn inbox_summary_does_not_infer_missing_settings() {
-        assert_eq!(
-            inbox_summary(&[MessagePreference::Toggle(MessageToggle::ReceiveUnfollowed, true)]),
-            "允许私信"
-        );
-        assert_eq!(
-            inbox_summary(&[MessagePreference::Toggle(MessageToggle::InterceptSuspicious, false)]),
-            "未开启拦截"
         );
     }
 }

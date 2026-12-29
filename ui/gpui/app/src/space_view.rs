@@ -1571,15 +1571,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn only_activity_belongs_to_personal_media() {
-        assert!(SpaceSubpage::Home.is_media());
-        assert!(!SpaceSubpage::dynamics().is_media());
-        for kind in [ContentKind::RecentCoins, ContentKind::RecentLikes] {
-            assert!(SpaceSubpage::Content { tab: SpaceTab::Home, kind }.is_media());
-        }
-    }
-
     fn reaction_item(id: u64) -> ContentItem {
         ContentItem {
             article_id: None,

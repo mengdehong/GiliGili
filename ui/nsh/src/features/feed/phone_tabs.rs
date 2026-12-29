@@ -319,7 +319,7 @@ fn weekly_caption(issue: &app_core::feed::WeeklyIssue, count: Option<usize>) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{WEEKLY_CAPTION_TONE, tokens, weekly_caption};
+    use super::weekly_caption;
     use app_core::feed::{WeeklyIssue, WeeklyIssueDates};
 
     #[test]
@@ -340,10 +340,5 @@ mod tests {
             weekly_caption(&issue, Some(7)),
             "第35期 · 12.29 - 01.04 · 共7个视频"
         );
-    }
-
-    #[test]
-    fn weekly_caption_uses_muted_theme_token() {
-        assert_eq!(WEEKLY_CAPTION_TONE, tokens::MUTED);
     }
 }

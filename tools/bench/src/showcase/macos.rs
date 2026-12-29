@@ -86,7 +86,7 @@ pub struct SuiteOptions {
 }
 
 impl SuiteOptions {
-    fn targets(&self) -> Vec<TargetName> {
+    pub(crate) fn targets(&self) -> Vec<TargetName> {
         if self.all {
             CLIENTS.iter().map(|c| c.0).collect()
         } else {
@@ -424,35 +424,4 @@ pub(super) fn sample(
 ) -> Result<Usage> {
     let (cpu, memory_mb, _) = sample_usage(session, root, seconds, check)?;
     Ok(Usage { memory_mb, cpu })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Cli, Commands};
-    use clap::Parser;
-
-    #[test]
-    fn run_only_selects_other_clients_with_all() -> Result<()> {
-        for (args, expected) in [
-            (vec!["bench", "showcase", "run"], vec![TargetName::Giligili]),
-            (
-                vec!["bench", "showcase", "run", "--all"],
-                CLIENTS.iter().map(|c| c.0).collect(),
-            ),
-        ] {
-            let Commands::Showcase(showcase) = Cli::try_parse_from(args)?.command else {
-                anyhow::bail!("expected showcase");
-            };
-            let crate::showcase::Command::Desktop(Scenario::Run(options)) = showcase.command else {
-                anyhow::bail!("expected desktop run");
-            };
-            assert_eq!(options.targets(), expected);
-        }
-        assert!(
-            Cli::try_parse_from(["bench", "showcase", "run", "--all", "--baseline", "data.json"])
-                .is_err()
-        );
-        Ok(())
-    }
 }

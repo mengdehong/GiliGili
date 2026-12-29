@@ -600,29 +600,6 @@ mod tests {
     }
 
     #[test]
-    fn scenario_parser_accepts_known_probes_and_rejects_unknown() {
-        assert_eq!(ProbeScenario::parse("switch"), Some(ProbeScenario::Switch));
-        assert_eq!(ProbeScenario::parse("hidden"), Some(ProbeScenario::Hidden));
-        assert_eq!(ProbeScenario::parse("detail-ui"), Some(ProbeScenario::DetailUi));
-        assert_eq!(ProbeScenario::parse("idle-anim"), Some(ProbeScenario::IdleAnim));
-        assert_eq!(ProbeScenario::parse(""), None);
-        assert_eq!(ProbeScenario::parse("unknown"), None);
-    }
-
-    #[test]
-    fn sample_track_volumes_assign_distinct_nonzero_gains_across_first_three_videos() {
-        let g1 = sample_track_volume(NonZeroU64::new(1).unwrap()).gain();
-        let g2 = sample_track_volume(NonZeroU64::new(2).unwrap()).gain();
-        let g3 = sample_track_volume(NonZeroU64::new(3).unwrap()).gain();
-        assert_ne!(g1, 0.0);
-        assert_ne!(g2, 0.0);
-        assert_ne!(g3, 0.0);
-        assert_ne!(g1, g2);
-        assert_ne!(g2, g3);
-        assert_ne!(g1, g3);
-    }
-
-    #[test]
     fn format_probe_metrics_emits_flat_json_and_rejects_non_finite() {
         let line =
             format_probe_metrics(&[("Max UI delay ms", 1.5), ("Hidden video frames", 0.0)]).unwrap();

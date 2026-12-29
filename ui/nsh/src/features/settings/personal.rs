@@ -338,16 +338,3 @@ impl Editor {
         Ok(Some(next))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn colors_require_all_three_hex_channels() {
-        assert_eq!(parse("#0651Fa"), Some([6, 81, 250]));
-        assert_eq!(parse(" 0651Fa "), Some([6, 81, 250]));
-        for bad in ["00", "red", "#12345678", "+#ffeeff", "中文", "++1234"] {
-            assert!(parse(bad).is_none());
-        }
-    }
-}

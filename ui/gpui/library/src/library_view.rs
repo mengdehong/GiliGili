@@ -1166,36 +1166,39 @@ mod tests {
     fn watch_later_cards_start_a_queue_in_preview_grid_and_list() {
         use std::{cell::RefCell, rc::Rc};
 
+        let mut app = library_app(Incognito::Off);
+        let opened = Rc::new(RefCell::new(None));
+        let mut library = None;
+        let list = LibraryList::WatchLater;
+        let (_, cx) = app.add_window_view(|window, cx| {
+            window.set_rem_size(ui_kit::ui::BASE_REM_SIZE);
+            let view = cx.new(|cx| LibraryView::new(LibraryVisit::new(list), true, window, cx));
+            let events = opened.clone();
+            cx.subscribe(&view, move |_, _, event, _| {
+                if let LibraryEvent::Playlist(playback) = event {
+                    events.replace(Some(playback.clone()));
+                }
+            })
+            .detach();
+            library = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let library = library.unwrap();
         for layout in [None, Some(MediaLayout::Grid), Some(MediaLayout::List)] {
-            let mut app = library_app(Incognito::Off);
-            let opened = Rc::new(RefCell::new(None));
-            let (_, cx) = app.add_window_view(|window, cx| {
-                window.set_rem_size(ui_kit::ui::BASE_REM_SIZE);
-                let view = cx.new(|cx| {
-                    let list = LibraryList::WatchLater;
-                    let mut visit = LibraryVisit::new(list);
-                    visit.layout = layout.unwrap_or_default();
-                    let mut view = LibraryView::new(visit, layout.is_none(), window, cx);
-                    let mut page = page(1..=4, 0);
-                    page.items[2].queueable = false;
-                    view.contents = ContentsState::Ready {
-                        contents: Contents::Entries(Entries::boxed(
-                            page,
-                            vec![],
-                            view.preview.then_some(list),
-                        )),
-                        revalidation: Revalidation::Fresh,
-                    };
-                    view
-                });
-                let events = opened.clone();
-                cx.subscribe(&view, move |_, _, event, _| {
-                    if let LibraryEvent::Playlist(playback) = event {
-                        events.replace(Some(playback.clone()));
-                    }
-                })
-                .detach();
-                Root::new(view, window, cx)
+            library.update(cx, |view, cx| {
+                view.preview = layout.is_none();
+                view.layout = layout.unwrap_or_default();
+                let mut page = page(1..=4, 0);
+                page.items[2].queueable = false;
+                view.contents = ContentsState::Ready {
+                    contents: Contents::Entries(Entries::boxed(
+                        page,
+                        vec![],
+                        view.preview.then_some(list),
+                    )),
+                    revalidation: Revalidation::Fresh,
+                };
+                cx.notify();
             });
             cx.run_until_parked();
             let card = cx.update(|window, _| {

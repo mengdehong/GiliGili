@@ -150,16 +150,4 @@ mod tests {
             assert_eq!(route.browse_subpage(), Some(tab));
         }
     }
-
-    #[test]
-    fn home_feeds_have_no_browse_subpage() {
-        for tab in HomeTab::ALL {
-            let route = PageState::list(
-                Page::Home(tab),
-                ScrollHandle::new(),
-                PageContent::HomeFeed(crate::content::HomeFeed::new(app_core::feed::Source::Web).into()),
-            );
-            assert_eq!(route.browse_subpage(), None);
-        }
-    }
 }

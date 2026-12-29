@@ -133,15 +133,6 @@ impl ControlLock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CLOCK, SHIELD, tokens};
-
-    #[test]
-    fn lock_unlock_and_speed_use_distinct_glyphs() {
-        assert_ne!(tokens::icons::LOCK, SHIELD);
-        assert_ne!(tokens::icons::UNLOCK, SHIELD);
-        assert_ne!(tokens::icons::LOCK, tokens::icons::UNLOCK);
-        assert_ne!(tokens::icons::SPEED, CLOCK);
-    }
 
     #[test]
     fn lock_hint_durations_are_brief_and_auto_hide_on_left_edge() -> Result<(), String> {

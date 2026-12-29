@@ -20,9 +20,6 @@ fn phone_live_guest_browses_without_a_second_toolbar_or_sign_in() -> Result<(), 
     ui.back()?;
     assert!(ui.screen().accessibility_state("id:home-tab-0")?.selected);
     ui.press("id:home-tab-live")?;
-    assert!(ui.screen().id("id:areas-open").is_err());
-    assert!(ui.screen().id("id:live-tab-segment").is_err());
-    assert!(ui.screen().id("id:live-following").is_err());
     assert!(ui.screen().id("id:library-sign-in").is_err());
     for (width, height) in [(320., 660.), (844., 390.), (390., 844.)] {
         ui.set_viewport(Size {

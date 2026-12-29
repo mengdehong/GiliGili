@@ -249,6 +249,8 @@ fn mounted_chat_expands_highlight_and_sends_emote_draft() -> Result<(), &'static
     let batch = core.commit().ok_or("initial render")?;
     assert!(!has_text(&batch, "星 7"));
     node(&batch, "[花]").ok_or("[花]")?;
+    let selected = crate::test_support::press(&mut core, &batch, "live-row-7")?;
+    assert!(has_text(&selected, "selected:7"));
     core.component_event(
         node(&batch, "live-super-chat").ok_or("live-super-chat")?,
         EventKind::Press,
@@ -407,21 +409,5 @@ fn anchor_bar_toggles_collapsible_details() -> Result<(), &'static str> {
     node(&expanded, "live-details-drawer").ok_or("live-details-drawer")?;
     assert!(has_text(&expanded, "收起"));
     assert!(has_text(&expanded, "房间简介内容"));
-    Ok(())
-}
-
-#[test]
-fn pressing_chat_row_emits_message_action() -> Result<(), &'static str> {
-    let mut core = Core::new(
-        ApproxTextEngine,
-        Size {
-            width: px(340.),
-            height: px(620.),
-        },
-    );
-    core.mount_root(&Root::of::<ChatFixture>());
-    let batch = core.commit().ok_or("chat")?;
-    let updated = crate::test_support::press(&mut core, &batch, "live-row-7")?;
-    assert!(has_text(&updated, "selected:7"));
     Ok(())
 }

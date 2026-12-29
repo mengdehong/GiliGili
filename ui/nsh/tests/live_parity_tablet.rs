@@ -22,14 +22,11 @@ fn tablet_live_audio_only_shields_medals_and_like_controls_work() -> Result<(), 
         .map_err(|_| "accept live link")?;
     expect(&mut ui, "id:live-room")?;
 
-    assert!(ui.screen().id("id:live-interaction-bar").is_err());
-    assert!(ui.screen().id("id:live-like").is_err());
     expect(&mut ui, "id:live-listen")?;
     expect(&mut ui, "id:live-share")?;
 
     ui.press("id:live-more").map_err(|_| "more")?;
     expect(&mut ui, "id:live-more-audio-only")?;
-    assert!(ui.screen().id("id:live-more-like").is_err());
     expect(&mut ui, "id:live-more-medals")?;
     expect(&mut ui, "id:live-more-shields")?;
 

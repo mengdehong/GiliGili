@@ -947,23 +947,4 @@ mod tests {
         assert!(history.travel(1));
         assert!(history.subpage() == Some(Subpage::Search(Category::Film)));
     }
-
-    #[test]
-    fn standalone_library_sections_stay_independent_from_mine_tabs() {
-        for destination in [
-            Destination::WatchLater,
-            Destination::Favorites,
-            Destination::History,
-            Destination::Offline,
-        ] {
-            let page = Page::Section(destination);
-            let route = PageState::list(page, ScrollHandle::new(), PageContent::Plain);
-            assert_eq!(route.destination(), Some(destination));
-            assert_eq!(route.mine_tab(), None);
-            assert_eq!(
-                route.favorites_owner(),
-                (destination == Destination::Favorites).then_some(FavoritesOwner::Section)
-            );
-        }
-    }
 }

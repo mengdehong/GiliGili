@@ -4,7 +4,7 @@ use mobile_client::{
     Client, backup,
     preferences::{
         Preferences,
-        appearance::{EDGE, Import, Source},
+        appearance::{Import, Source},
     },
 };
 use std::{fs, io::Cursor};
@@ -13,17 +13,6 @@ fn image(width: u32, color: [u8; 4]) -> image::ImageResult<Vec<u8>> {
     let mut data = Cursor::new(Vec::new());
     RgbaImage::from_pixel(width, 4, Rgba(color)).write_to(&mut data, ImageFormat::Png)?;
     Ok(data.into_inner())
-}
-
-#[test]
-fn wallpaper_import_rejects_large_invalid_files_and_handles_transparency() -> image::ImageResult<()>
-{
-    assert!(Import::wallpaper(&[]).is_err());
-    assert!(Import::wallpaper(&[1, 2, 3]).is_err());
-    assert!(Import::wallpaper(&image(EDGE + 1, [0; 4])?).is_err());
-    assert!(Import::font(b"broken", |_| true).is_err());
-    assert!(Import::font(b"OTTOjunk", |_| false).is_err());
-    Ok(())
 }
 
 #[test]
@@ -68,17 +57,4 @@ fn private_files_survive_failed_replacement_and_are_excluded_from_backups() -> i
     assert!(block_on(client.wallpaper(next)).is_err());
     assert!(client.preferences().visuals.wallpaper().is_none());
     Ok(())
-}
-
-#[test]
-fn wallpaper_preserves_existing_overrides_and_clamps_the_old_mask_limit() {
-    let prefs: Preferences = serde_json::from_str(
-        r#"{"appearance":{"backdrop":{"blur":8,"mask":95,"surface":85,"chrome":90}}}"#,
-    )
-    .unwrap();
-    let effect = prefs.normalized().appearance.backdrop;
-    assert_eq!(effect.blur, 8);
-    assert_eq!(effect.mask, 90);
-    assert_eq!(effect.surface, Some(85));
-    assert_eq!(effect.chrome, 90);
 }

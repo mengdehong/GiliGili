@@ -25,7 +25,6 @@ fn settings_search_locates_shortcut_cheat_sheet_across_viewports() -> Result<(),
     }
     key(&mut ui, "ok")?;
     wait_selected(&mut ui, "id:settings-shortcuts")?;
-    assert!(ui.screen().id("id:settings-key-search").is_err());
     ui.press("id:settings-shortcuts")?;
     ui.wait_for("id:keys-help")?;
     key(&mut ui, "back")?;

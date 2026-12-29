@@ -302,6 +302,11 @@ mod tests {
         assert!(!is_allowed_url("https://bilibili.com.evil.example/"));
         assert!(!is_allowed_url("https://github.com/owner/repo"));
         assert!(!is_allowed_url("bilibili://video/42"));
+        assert_eq!(
+            host_label("https://www.bilibili.com/h5/note-app?oid=42&secret=1"),
+            Some("www.bilibili.com".into())
+        );
+        assert_eq!(host_label("bilibili://video/42"), None);
     }
 
     #[test]
@@ -325,15 +330,6 @@ mod tests {
     }
 
     #[test]
-    fn host_label_hides_paths_and_queries() {
-        assert_eq!(
-            host_label("https://www.bilibili.com/h5/note-app?oid=42&secret=1"),
-            Some("www.bilibili.com".into())
-        );
-        assert_eq!(host_label("bilibili://video/42"), None);
-    }
-
-    #[test]
     fn session_cookie_keeps_csrf_readable_and_sessdata_http_only() {
         let sess = cookie_entry("SESSDATA", "secret-token".into());
         let csrf = cookie_entry("bili_jct", "csrf-token".into());
@@ -343,10 +339,6 @@ mod tests {
         assert!(csrf.secure);
         let debug = format!("{sess:?}");
         assert!(!debug.contains("secret-token"));
-    }
-
-    #[test]
-    fn session_payload_formats_sync_and_clear() {
         let sync = SessionSync {
             key: SessionKey {
                 mid: NonZeroU64::new(7),
