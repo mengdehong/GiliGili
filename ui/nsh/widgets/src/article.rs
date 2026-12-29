@@ -357,11 +357,7 @@ pub fn repost_card(
         .children(children)
 }
 
-pub fn expand_toggle(
-    id: &str,
-    expanded: Signal<bool>,
-    toggle: impl Fn() + 'static,
-) -> View {
+pub fn expand_toggle(id: &str, expanded: Signal<bool>, toggle: impl Fn() + 'static) -> View {
     view().flex_row().child(
         view()
             .test_id(&format!("article-expand-{id}"))
@@ -590,9 +586,7 @@ pub fn media(
                 })
             })
             .flex_none()
-            .child(
-                badge.map(|s| VideoCard::duration(s, || 1., rgb(0).opacity(0.7), rgb(0xffffff))),
-            )
+            .child(badge.map(|s| VideoCard::duration(s, || 1., rgb(0).opacity(0.7), rgb(0xffffff))))
         }))
         .child(
             view()

@@ -572,7 +572,12 @@ mod tests {
             _: u32,
             _: SnapshotPolicy,
         ) -> SnapshotLookup<Vec<u8>> {
-            let Some(bytes) = self.entries.lock().unwrap().get(&(scope, key.into())).cloned()
+            let Some(bytes) = self
+                .entries
+                .lock()
+                .unwrap()
+                .get(&(scope, key.into()))
+                .cloned()
             else {
                 return SnapshotLookup::Miss;
             };

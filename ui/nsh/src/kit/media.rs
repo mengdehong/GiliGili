@@ -2,8 +2,8 @@ mod rail;
 mod tile;
 
 pub use rail::MediaRail;
-pub use tile::{TileState, VideoTile};
 pub(crate) use tile::CardPreview;
+pub use tile::{TileState, VideoTile};
 
 use super::{
     controls::{cover_scrim, with_card_menu},

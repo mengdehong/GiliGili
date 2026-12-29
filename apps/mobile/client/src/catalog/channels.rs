@@ -228,7 +228,10 @@ pub(super) fn issues_for_with_mode(
     issues.dedup_by_key(|issue| issue.number);
     issues.truncate(1024);
     let identity = reader.uid().map_or(Identity::Guest, Identity::Saved);
-    if app.verify_reader(Purpose::Recommendations, identity).is_ok() {
+    if app
+        .verify_reader(Purpose::Recommendations, identity)
+        .is_ok()
+    {
         snapshot.write_at(app.snapshots(), revision, &issues);
     }
     Ok((issues, false))

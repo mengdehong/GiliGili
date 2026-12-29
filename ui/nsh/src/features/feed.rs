@@ -5,8 +5,8 @@ mod card;
 mod channels;
 mod confirm;
 mod continue_watching;
-mod discovery;
 mod creator;
+mod discovery;
 mod filters;
 mod following;
 mod grid_width;
@@ -312,9 +312,7 @@ fn subpage_slide(old: &Browse, new: &Browse) -> Option<f32> {
             Browse::Library(mobile_client::library::Query::Category(a), _),
             Browse::Library(mobile_client::library::Query::Category(b), _),
         ) => library::favorites::category_slide(*a, *b),
-        (Browse::Creator(a), Browse::Creator(b))
-            if a.mine && b.mine && a.at.uid == b.at.uid =>
-        {
+        (Browse::Creator(a), Browse::Creator(b)) if a.mine && b.mine && a.at.uid == b.at.uid => {
             mine::space::secondary_slide(a.at.shelf, b.at.shelf)
         }
         _ => library::history_slide(old, new),
@@ -1699,16 +1697,20 @@ impl Browser {
                         )
                         .await
                     } else {
-                        catalog::load(&client, route.clone(), cursor, prefs.clone(), mode == Load::Refresh)
-                            .await
+                        catalog::load(
+                            &client,
+                            route.clone(),
+                            cursor,
+                            prefs.clone(),
+                            mode == Load::Refresh,
+                        )
+                        .await
                     };
                     match result {
                         Ok(loaded) => {
                             let identity = loaded.identity;
                             if append && self.history.identity.get() != identity {
-                                Err(RequestError::Unavailable(
-                                    "内容库账号已切换，请刷新".into(),
-                                ))
+                                Err(RequestError::Unavailable("内容库账号已切换，请刷新".into()))
                             } else if !append && mode == Load::Open && loaded.stale {
                                 self.display(loaded, Load::Open);
                                 self.load.set(FeedLoad::Idle);
@@ -1736,7 +1738,10 @@ impl Browser {
                                     Ok(fresh) => {
                                         let engaged = self.detail.is_open_untracked()
                                             || self.away.get_untracked()
-                                            || !matches!(self.focus.get_untracked(), Focus::Card(0));
+                                            || !matches!(
+                                                self.focus.get_untracked(),
+                                                Focus::Card(0)
+                                            );
                                         Ok((!engaged).then_some(fresh))
                                     }
                                     Err(error) => {
@@ -4794,17 +4799,11 @@ mod tests {
             )
         };
         assert_eq!(
-            subpage_slide(
-                &history(HistoryFilter::All),
-                &history(HistoryFilter::Video)
-            ),
+            subpage_slide(&history(HistoryFilter::All), &history(HistoryFilter::Video)),
             Some(12.)
         );
         assert_eq!(
-            subpage_slide(
-                &history(HistoryFilter::Video),
-                &history(HistoryFilter::All)
-            ),
+            subpage_slide(&history(HistoryFilter::Video), &history(HistoryFilter::All)),
             Some(-12.)
         );
     }

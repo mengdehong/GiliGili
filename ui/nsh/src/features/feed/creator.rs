@@ -486,9 +486,8 @@ impl Header {
             ui_nsh_widgets::space::scrim_icon_button(ctx, MORE_HORIZ, "空间操作", || false, press)
                 .test_id("creator-actions")
         });
-        let show_dock_stats = move || {
-            ctx.get().content_height() > 460. && self.data.with(|p| !p.stats.is_empty())
-        };
+        let show_dock_stats =
+            move || ctx.get().content_height() > 460. && self.data.with(|p| !p.stats.is_empty());
         Some(
             ui_nsh_widgets::space::scrim_actions()
                 .test_id("creator-banner-actions")
@@ -558,56 +557,57 @@ impl Header {
                 move || uid.with(Option::is_some),
                 move || {
                     let can_copy = browser.shell.clipboard;
-                    let uid_meta = view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(4.))
-                        .self_start()
-                        .min_w_0()
-                        .max_w_full()
-                        .rounded(px(tokens::radius::XS))
-                        .when(can_copy, |v| {
-                            v.hit_slop(EdgeInsets {
-                                top: px(6.),
-                                bottom: px(8.),
-                                left: px(4.),
-                                right: px(8.),
-                            })
-                            .role(AccessibilityRole::Button)
-                            .label("复制 UID")
-                            .tooltip(ui_nsh_widgets::controls::icon_hint("复制 UID"))
-                            .active(|s| s.opacity(0.72))
-                            .on_press(move || {
-                                browser.shell.note_touch_input();
-                                if let Some(uid) = uid.get_untracked() {
-                                    browser.copy(uid.to_string());
-                                }
-                            })
-                        })
-                        .test_id("creator-banner-meta")
-                        .child(
-                            text(move || {
-                                let Some(uid) = uid.get() else {
-                                    return String::new();
-                                };
-                                let compact_height = ctx.get().content_height() <= 460.;
-                                self.data.with(|p| {
-                                    if compact_height && !p.stats.is_empty() {
-                                        format!("UID {uid} · {}", p.stats)
-                                    } else {
-                                        format!("UID {uid}")
+                    let uid_meta =
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.))
+                            .self_start()
+                            .min_w_0()
+                            .max_w_full()
+                            .rounded(px(tokens::radius::XS))
+                            .when(can_copy, |v| {
+                                v.hit_slop(EdgeInsets {
+                                    top: px(6.),
+                                    bottom: px(8.),
+                                    left: px(4.),
+                                    right: px(8.),
+                                })
+                                .role(AccessibilityRole::Button)
+                                .label("复制 UID")
+                                .tooltip(ui_nsh_widgets::controls::icon_hint("复制 UID"))
+                                .active(|s| s.opacity(0.72))
+                                .on_press(move || {
+                                    browser.shell.note_touch_input();
+                                    if let Some(uid) = uid.get_untracked() {
+                                        browser.copy(uid.to_string());
                                     }
                                 })
                             })
-                            .min_w_0()
-                            .flex_shrink(1.)
-                            .text_size(px(12.))
-                            .text_color(rgb(tokens::player::INK))
-                            .number_of_lines(1),
-                        )
-                        .child(can_copy.then(|| {
-                            icon(COPY, 11.5, || rgb(tokens::player::INK).opacity(0.75))
-                        }));
+                            .test_id("creator-banner-meta")
+                            .child(
+                                text(move || {
+                                    let Some(uid) = uid.get() else {
+                                        return String::new();
+                                    };
+                                    let compact_height = ctx.get().content_height() <= 460.;
+                                    self.data.with(|p| {
+                                        if compact_height && !p.stats.is_empty() {
+                                            format!("UID {uid} · {}", p.stats)
+                                        } else {
+                                            format!("UID {uid}")
+                                        }
+                                    })
+                                })
+                                .min_w_0()
+                                .flex_shrink(1.)
+                                .text_size(px(12.))
+                                .text_color(rgb(tokens::player::INK))
+                                .number_of_lines(1),
+                            )
+                            .child(can_copy.then(|| {
+                                icon(COPY, 11.5, || rgb(tokens::player::INK).opacity(0.75))
+                            }));
                     let identity = ui_nsh_widgets::space::Identity::reactive_view(
                         move || {
                             self.data.with(|p| {
@@ -634,14 +634,12 @@ impl Header {
                     let top_actions = when(
                         move || attached.get(),
                         move || {
-                            view()
-                                .absolute()
-                                .top(px(10.))
-                                .right(px(10.))
-                                .child(dynamic(move || {
+                            view().absolute().top(px(10.)).right(px(10.)).child(dynamic(
+                                move || {
                                     let (uid, room) = actions_key.get()?;
                                     self.secondary_actions(browser, uid, room)
-                                }))
+                                },
+                            ))
                         },
                     );
                     let banner = ui_nsh_widgets::space::reactive_banner(
@@ -686,7 +684,8 @@ impl Header {
                                                 .test_id("creator-bio")
                                         },
                                     );
-                                    let follow = browser.follows.creator_button(browser, uid, false);
+                                    let follow =
+                                        browser.follows.creator_button(browser, uid, false);
                                     view()
                                         .w_full()
                                         .gap(px(6.))

@@ -306,7 +306,10 @@ impl Directory {
             if stale
                 && let Ok((fresh_uid, fresh_folders, _)) = client
                     .read(Priority::Background, |app| {
-                        library::directory_with_mode(app, app_core::snapshots::SnapshotLoad::Refresh)
+                        library::directory_with_mode(
+                            app,
+                            app_core::snapshots::SnapshotLoad::Refresh,
+                        )
                     })
                     .await
                 && epoch == b.shell.identity_epoch.get_untracked()

@@ -85,11 +85,7 @@ fn phone_portrait_and_shortwide_browse_bangumi_and_film_follows_by_status() -> R
             (135., "id:follow-0"),
             (135., "id:follow-0"),
         ] {
-            ui.drag(
-                "id:videos",
-                point(px(dx), px(4.)),
-                DragOptions::default(),
-            )?;
+            ui.drag("id:videos", point(px(dx), px(4.)), DragOptions::default())?;
             assert!(ui.screen().accessibility_state(id)?.selected);
         }
 

@@ -308,7 +308,7 @@ impl Featured {
         let reveal = self.reveal[slot(kind)];
         let visible_cols = ((ctx.get_untracked().content_width()
             / (geo.get_untracked().width + geo.get_untracked().spacing).max(1.))
-            .ceil() as usize
+        .ceil() as usize
             + 1)
         .clamp(2, 8);
         reveal.reset_viewport();

@@ -121,7 +121,11 @@ fn load_follow_library(
     Ok(Some((uid, library, false)))
 }
 
-fn recent_from_library(uid: NonZeroU64, kind: BrowseKind, library: &FollowLibrary) -> Vec<RecentAnime> {
+fn recent_from_library(
+    uid: NonZeroU64,
+    kind: BrowseKind,
+    library: &FollowLibrary,
+) -> Vec<RecentAnime> {
     library
         .continue_watching()
         .into_iter()

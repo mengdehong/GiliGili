@@ -52,9 +52,7 @@ fn history_categories_inline(ctx: UiContext, categories: &[HistoryFilter]) -> bo
 }
 
 pub(in crate::features::feed) fn swipe_history(b: Browser, route: &Browse, swipe: Swipe) {
-    if b.shell.tv
-        || b.history.editing.get_untracked()
-        || b.cloud_history.selecting.get_untracked()
+    if b.shell.tv || b.history.editing.get_untracked() || b.cloud_history.selecting.get_untracked()
     {
         return;
     }

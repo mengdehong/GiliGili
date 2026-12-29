@@ -737,9 +737,9 @@ impl Rules {
                                     })
                                     .flex_1()
                                     .keyboard_taps(KeyboardTaps::Handled)
-                                    .on_scroll_drag_start(move |_: &Point<Points>| {
-                                        self.shell.note_touch_input()
-                                    }),
+                                    .on_scroll_drag_start(
+                                        move |_: &Point<Points>| self.shell.note_touch_input(),
+                                    ),
                                 ),
                         ),
                     ),

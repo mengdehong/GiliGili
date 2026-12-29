@@ -2051,13 +2051,14 @@ fn CreatorFollowStabilityHarness() -> impl IntoElement {
                 _ => {}
             }
         });
-        view().size_full().bg(tokens::BG).child(
-            if shell.family == UiFamily::Phone {
+        view()
+            .size_full()
+            .bg(tokens::BG)
+            .child(if shell.family == UiFamily::Phone {
                 b.phone_workspace()
             } else {
                 b.large_workspace()
-            },
-        )
+            })
     })
 }
 

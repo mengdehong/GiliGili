@@ -49,24 +49,10 @@ impl Default for Row {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RevealAction {
-    Wave {
-        row: usize,
-        col: usize,
-        delay: Duration,
-    },
-    QuickFade {
-        row: usize,
-        col: usize,
-        text_ready: bool,
-    },
-    ShowText {
-        row: usize,
-        col: usize,
-    },
-    ShowImmediate {
-        row: usize,
-        col: usize,
-    },
+    Wave { row: usize, col: usize, delay: Duration },
+    QuickFade { row: usize, col: usize, text_ready: bool },
+    ShowText { row: usize, col: usize },
+    ShowImmediate { row: usize, col: usize },
 }
 
 #[derive(Default)]
@@ -100,10 +86,8 @@ impl RevealScheduler {
     fn ensure_row(&mut self, row: usize) -> &mut Row {
         if self.rows.len() <= row {
             let cols = self.default_visible_cols.max(1);
-            self.rows.resize_with(row + 1, || Row {
-                visible_cols: cols,
-                ..Row::default()
-            });
+            self.rows
+                .resize_with(row + 1, || Row { visible_cols: cols, ..Row::default() });
         }
         &mut self.rows[row]
     }
@@ -181,11 +165,7 @@ impl RevealScheduler {
                 phase: SlotPhase::Shown,
             });
         }
-        entry.slots[col] = Slot {
-            generation,
-            identity,
-            phase,
-        };
+        entry.slots[col] = Slot { generation, identity, phase };
         (generation, immediate)
     }
 
@@ -214,11 +194,7 @@ impl RevealScheduler {
                 slot.phase = SlotPhase::Shown;
                 self.shown.insert(slot.identity.clone());
                 return (
-                    vec![RevealAction::QuickFade {
-                        row,
-                        col,
-                        text_ready: true,
-                    }],
+                    vec![RevealAction::QuickFade { row, col, text_ready: true }],
                     self.next_wake(now),
                 );
             }
@@ -227,11 +203,7 @@ impl RevealScheduler {
                     slot.phase = SlotPhase::Shown;
                     self.shown.insert(slot.identity.clone());
                     return (
-                        vec![RevealAction::QuickFade {
-                            row,
-                            col,
-                            text_ready: false,
-                        }],
+                        vec![RevealAction::QuickFade { row, col, text_ready: false }],
                         self.next_wake(now),
                     );
                 }
@@ -322,11 +294,7 @@ impl RevealScheduler {
                         SlotPhase::Buffered(_) => {
                             slot.phase = SlotPhase::Shown;
                             self.shown.insert(slot.identity.clone());
-                            actions.push(RevealAction::QuickFade {
-                                row: r,
-                                col: c,
-                                text_ready: false,
-                            });
+                            actions.push(RevealAction::QuickFade { row: r, col: c, text_ready: false });
                         }
                         SlotPhase::Loading(since) => {
                             let at = since + MAX_WAIT + ENTRANCE;
@@ -416,13 +384,8 @@ impl RevealScheduler {
                         SlotPhase::Buffered(_) => {
                             slot.phase = SlotPhase::Shown;
                             self.shown.insert(slot.identity.clone());
-                            let delay = (start + COLUMN_DELAY * c as u32)
-                                .saturating_duration_since(now);
-                            actions.push(RevealAction::Wave {
-                                row: r,
-                                col: c,
-                                delay,
-                            });
+                            let delay = (start + COLUMN_DELAY * c as u32).saturating_duration_since(now);
+                            actions.push(RevealAction::Wave { row: r, col: c, delay });
                             released = true;
                         }
                         SlotPhase::Late | SlotPhase::Shown => {}
@@ -438,11 +401,7 @@ impl RevealScheduler {
                 if matches!(slot.phase, SlotPhase::Buffered(_)) {
                     slot.phase = SlotPhase::Shown;
                     self.shown.insert(slot.identity.clone());
-                    actions.push(RevealAction::QuickFade {
-                        row: r,
-                        col: c,
-                        text_ready: false,
-                    });
+                    actions.push(RevealAction::QuickFade { row: r, col: c, text_ready: false });
                 }
             }
         }
@@ -452,11 +411,7 @@ impl RevealScheduler {
                 if matches!(slot.phase, SlotPhase::Buffered(_)) {
                     slot.phase = SlotPhase::Shown;
                     self.shown.insert(slot.identity.clone());
-                    actions.push(RevealAction::QuickFade {
-                        row: r,
-                        col: c,
-                        text_ready: false,
-                    });
+                    actions.push(RevealAction::QuickFade { row: r, col: c, text_ready: false });
                 }
             }
         }
@@ -529,11 +484,7 @@ mod tests {
             for c in 0..3 {
                 let expected = ROW_DELAY * r as u32 + COLUMN_DELAY * c as u32;
                 assert!(
-                    actions.contains(&RevealAction::Wave {
-                        row: r,
-                        col: c,
-                        delay: expected,
-                    }),
+                    actions.contains(&RevealAction::Wave { row: r, col: c, delay: expected }),
                     "missing wave for ({r}, {c}) with delay {expected:?}, got {actions:?}"
                 );
             }
@@ -555,16 +506,8 @@ mod tests {
 
         let (actions, _) = engine.flush(start + MAX_WAIT, true);
         assert!(actions.contains(&RevealAction::ShowText { row: 0, col: 0 }));
-        assert!(actions.contains(&RevealAction::Wave {
-            row: 0,
-            col: 1,
-            delay: COLUMN_DELAY,
-        }));
-        assert!(actions.contains(&RevealAction::Wave {
-            row: 1,
-            col: 0,
-            delay: ROW_DELAY,
-        }));
+        assert!(actions.contains(&RevealAction::Wave { row: 0, col: 1, delay: COLUMN_DELAY }));
+        assert!(actions.contains(&RevealAction::Wave { row: 1, col: 0, delay: ROW_DELAY }));
         assert!(actions.contains(&RevealAction::Wave {
             row: 1,
             col: 1,
@@ -573,14 +516,7 @@ mod tests {
 
         let (actions, _) =
             engine.mark_loaded(0, 0, gens[0][0], true, start + Duration::from_millis(200));
-        assert_eq!(
-            actions,
-            vec![RevealAction::QuickFade {
-                row: 0,
-                col: 0,
-                text_ready: true,
-            }]
-        );
+        assert_eq!(actions, vec![RevealAction::QuickFade { row: 0, col: 0, text_ready: true }]);
     }
 
     #[test]
@@ -602,16 +538,8 @@ mod tests {
         assert_eq!(
             actions,
             vec![
-                RevealAction::Wave {
-                    row: 1,
-                    col: 0,
-                    delay: Duration::ZERO,
-                },
-                RevealAction::Wave {
-                    row: 1,
-                    col: 1,
-                    delay: COLUMN_DELAY,
-                },
+                RevealAction::Wave { row: 1, col: 0, delay: Duration::ZERO },
+                RevealAction::Wave { row: 1, col: 1, delay: COLUMN_DELAY },
             ]
         );
     }
@@ -624,25 +552,10 @@ mod tests {
         assert!(actions.is_empty());
 
         let (actions, _) = engine.on_scroll(start + Duration::from_millis(5), true);
-        assert_eq!(
-            actions,
-            vec![RevealAction::QuickFade {
-                row: 0,
-                col: 1,
-                text_ready: false,
-            }]
-        );
+        assert_eq!(actions, vec![RevealAction::QuickFade { row: 0, col: 1, text_ready: false }]);
 
-        let (actions, _) =
-            engine.mark_loaded(0, 0, gens[0][0], true, start + Duration::from_millis(10));
-        assert_eq!(
-            actions,
-            vec![RevealAction::QuickFade {
-                row: 0,
-                col: 0,
-                text_ready: false,
-            }]
-        );
+        let (actions, _) = engine.mark_loaded(0, 0, gens[0][0], true, start + Duration::from_millis(10));
+        assert_eq!(actions, vec![RevealAction::QuickFade { row: 0, col: 0, text_ready: false }]);
     }
 
     #[test]
@@ -674,14 +587,7 @@ mod tests {
 
         // Overscan row 2 finishes first while visible row 0 is still loading.
         let (actions, _) = engine.mark_loaded(2, 0, g20, true, start);
-        assert_eq!(
-            actions,
-            vec![RevealAction::QuickFade {
-                row: 2,
-                col: 0,
-                text_ready: false,
-            }]
-        );
+        assert_eq!(actions, vec![RevealAction::QuickFade { row: 2, col: 0, text_ready: false }]);
 
         // Visible row 0 still releases on its diagonal wave when ready.
         let (actions, _) = engine.mark_loaded(0, 1, g01, true, start);
@@ -690,16 +596,8 @@ mod tests {
         assert_eq!(
             actions,
             vec![
-                RevealAction::Wave {
-                    row: 0,
-                    col: 0,
-                    delay: Duration::ZERO,
-                },
-                RevealAction::Wave {
-                    row: 0,
-                    col: 1,
-                    delay: COLUMN_DELAY,
-                },
+                RevealAction::Wave { row: 0, col: 0, delay: Duration::ZERO },
+                RevealAction::Wave { row: 0, col: 1, delay: COLUMN_DELAY },
             ]
         );
     }

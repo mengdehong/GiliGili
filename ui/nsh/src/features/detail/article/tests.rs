@@ -742,7 +742,11 @@ fn RepostDynamicPhoneFixture() -> impl IntoElement {
                 grid_link,
                 Some(Location::start(Arc::new(doc))),
             ))
-            .child(view().test_id("repost-opened").child(text(move || opened.get())))
+            .child(
+                view()
+                    .test_id("repost-opened")
+                    .child(text(move || opened.get())),
+            )
     })
 }
 

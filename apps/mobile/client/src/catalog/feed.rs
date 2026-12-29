@@ -238,7 +238,10 @@ pub(super) fn list_cached(
     }
     let page = listing.fetch(app, PageRequest::Initial, reader)?;
     let identity = reader.uid().map_or(Identity::Guest, Identity::Saved);
-    if app.verify_reader(Purpose::Recommendations, identity).is_ok() {
+    if app
+        .verify_reader(Purpose::Recommendations, identity)
+        .is_ok()
+    {
         snapshot.write_at(app.snapshots(), revision, &page);
     }
     Ok((map_feed_page(listing, page, filters), false))

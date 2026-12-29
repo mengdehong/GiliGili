@@ -355,8 +355,12 @@ impl State {
         let folders = Task::new();
         let following = Task::new();
         let identity = computed(move || {
-            self.user
-                .with(|u| (u.id, !shell.secure_storage || u.id.is_some() || !u.name.is_empty()))
+            self.user.with(|u| {
+                (
+                    u.id,
+                    !shell.secure_storage || u.id.is_some() || !u.name.is_empty(),
+                )
+            })
         });
         let last_refresh = stored(self.refresh.get_untracked());
         effect(move || {
@@ -431,7 +435,10 @@ impl State {
             open.start(async move {
                 if matches!(
                     &open_route,
-                    Browse::Library(mobile_client::library::Query::History { merged: true, .. }, _)
+                    Browse::Library(
+                        mobile_client::library::Query::History { merged: true, .. },
+                        _
+                    )
                 ) {
                     let _ = open_client.write(|_| Ok(())).await;
                 }
@@ -554,7 +561,9 @@ impl State {
                     shell.load(
                         later,
                         priority,
-                        move |app| mobile_client::mine::watch_later(app, mid, SnapshotLoad::Refresh),
+                        move |app| {
+                            mobile_client::mine::watch_later(app, mid, SnapshotLoad::Refresh)
+                        },
                         move |result| {
                             if current() {
                                 if let Ok(ref cards) = result {

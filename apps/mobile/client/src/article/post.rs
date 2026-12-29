@@ -467,7 +467,10 @@ fn weight(document: &Document) -> usize {
     fn extra(block: &Block) -> usize {
         match block {
             Block::Tag(label) => label.capacity(),
-            Block::Repost { meta, blocks: items } => {
+            Block::Repost {
+                meta,
+                blocks: items,
+            } => {
                 meta.title.capacity()
                     + meta.published.as_ref().map_or(0, String::capacity)
                     + meta.author.as_ref().map_or(0, |p| {
@@ -487,10 +490,7 @@ fn weight(document: &Document) -> usize {
                         .sum::<usize>()
             }
             Block::Media {
-                cover,
-                badge,
-                meta,
-                ..
+                cover, badge, meta, ..
             } => {
                 cover.as_ref().map_or(0, String::capacity)
                     + badge.as_ref().map_or(0, String::capacity)
