@@ -953,7 +953,7 @@ pub fn related(
     video: &VideoDetail,
     filters: &Filters,
 ) -> Result<Page, RequestError> {
-    let local = creator::blocked(app)?;
+    let local = creator::blocked_uids(app)?;
     Ok(Page {
         items: Reader::selected(app, Purpose::Recommendations)?
             .related(app, &video.bvid, filters, &local)?

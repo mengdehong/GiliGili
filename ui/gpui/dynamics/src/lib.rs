@@ -36,7 +36,7 @@ use url::Url;
 
 use ui_core::{
     accounts::AccountChanges,
-    feed::local_blocks,
+    feed::LocalBlocks,
     snapshot::{LoadMode, Read},
 };
 use ui_account::login_and_resume;
@@ -609,7 +609,7 @@ pub struct DynamicsView {
     scale: f32,
     prefs: DynamicsPrefs,
     blocked_authors: BlockedAuthors,
-    _platform_events: Subscription,
+    _block_events: [Subscription; 2],
     comment_prefs: CommentPrefs,
     interactions: InteractionPrefs,
 }
@@ -622,13 +622,13 @@ struct InlineComments {
 
 #[derive(Default)]
 struct BlockedAuthors {
-    local: HashSet<NonZeroU64>,
+    local: LocalBlocks,
     platform: ui_core::feed::PlatformBlocks,
 }
 
 fn allows_post(prefs: &DynamicsPrefs, blocked_authors: &BlockedAuthors, post: &Post) -> bool {
     prefs.filters.allows(post, &|id| {
-        blocked_authors.local.contains(&id) || blocked_authors.platform.contains(id)
+        blocked_authors.local.contains(id) || blocked_authors.platform.contains(id)
     })
 }
 
@@ -707,13 +707,23 @@ impl DynamicsView {
             prefs: DynamicsPrefs::default(),
             blocked_authors: BlockedAuthors {
                 platform: ui_core::feed::PlatformBlocks::current(cx),
-                local: HashSet::new(),
+                local: LocalBlocks::current(cx),
             },
-            _platform_events: cx.observe_global::<ui_core::feed::PlatformBlocks>(|view, cx| {
-                view.blocked_authors.platform = ui_core::feed::PlatformBlocks::current(cx);
-                view.body.for_each_listing(|listing| listing.viewport.invalidate());
-                cx.notify();
-            }),
+            _block_events: [
+                cx.observe_global::<ui_core::feed::PlatformBlocks>(|view, cx| {
+                    view.blocked_authors.platform = ui_core::feed::PlatformBlocks::current(cx);
+                    view.body.for_each_listing(|listing| listing.viewport.invalidate());
+                    cx.notify();
+                }),
+                cx.observe_global::<LocalBlocks>(|view, cx| {
+                    let local = LocalBlocks::current(cx);
+                    if view.blocked_authors.local != local {
+                        view.blocked_authors.local = local;
+                        view.body.for_each_listing(|listing| listing.viewport.invalidate());
+                        cx.notify();
+                    }
+                }),
+            ],
             comment_prefs: CommentPrefs::default(),
             interactions: InteractionPrefs::default(),
         }
@@ -902,16 +912,6 @@ impl DynamicsView {
         }
     }
 
-    pub fn refresh_local_blocks(&mut self, cx: &Context<Self>) {
-        if let Ok(blocked) = local_blocks(cx) {
-            let blocked = blocked.into_keys().collect();
-            if self.blocked_authors.local != blocked {
-                self.body.for_each_listing(|listing| listing.viewport.invalidate());
-                self.blocked_authors.local = blocked;
-            }
-        }
-    }
-
     fn allows_post(&self, post: &Post) -> bool {
         allows_post(&self.prefs, &self.blocked_authors, post)
     }
@@ -938,7 +938,6 @@ impl DynamicsView {
     }
 
     pub fn activate(&mut self, cx: &mut Context<Self>) {
-        self.refresh_local_blocks(cx);
         if self.account_revision != AccountChanges::revision(cx, Purpose::Main) {
             self.account_changed(false, cx);
         }
@@ -1176,7 +1175,6 @@ impl DynamicsView {
             tab.source()
         });
         self.comments = None;
-        self.refresh_local_blocks(cx);
         self.refresh(cx);
     }
 

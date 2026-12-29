@@ -352,6 +352,15 @@ pub fn blocked(app: &Application) -> Result<app_core::history::BlockedCreators, 
         .map_err(block_error)
 }
 
+pub fn blocked_uids(
+    app: &Application,
+) -> Result<std::collections::HashSet<NonZeroU64>, RequestError> {
+    app.history()
+        .map_err(block_error)?
+        .blocked_author_uids()
+        .map_err(block_error)
+}
+
 pub fn hide(app: &Application, uid: NonZeroU64, name: &str) -> Result<(), RequestError> {
     let name = name
         .trim()

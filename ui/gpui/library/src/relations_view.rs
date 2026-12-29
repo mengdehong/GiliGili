@@ -22,6 +22,7 @@ use app_core::{
     },
 };
 
+use ui_core::feed::LocalBlocks;
 use ui_core::snapshot::Read;
 use ui_core::services::LocalHistory;
 use ui_kit::ui::Palette;
@@ -151,13 +152,14 @@ pub struct RelationsView {
     selection: UserSelection,
     status: Read<Status>,
     groups: Read<Vec<FollowGroup>>,
+    local_blocks: LocalBlocks,
     hidden: Result<Vec<BlockedAuthor>, String>,
     managing_groups: bool,
     editor: Option<Editor>,
     notice: Option<String>,
     search_input: Entity<InputState>,
     name_input: Entity<InputState>,
-    _input_events: [Subscription; 2],
+    _events: [Subscription; 3],
     count_request: Option<Task<()>>,
     edit: EditState,
 }
@@ -191,6 +193,13 @@ impl RelationsView {
                 view.save_group_name(window, cx);
             }
         });
+        let local_events = cx.observe_global::<LocalBlocks>(|view, cx| {
+            view.local_blocks = LocalBlocks::current(cx);
+            if view.panel == Some(Panel::Hidden) {
+                view.hidden = Self::read_hidden(cx);
+            }
+            cx.notify();
+        });
         Self {
             uid,
             viewer,
@@ -208,13 +217,14 @@ impl RelationsView {
             selection: UserSelection::default(),
             status: Read::Idle,
             groups: Read::Idle,
-            hidden: Self::read_hidden(cx),
+            local_blocks: LocalBlocks::current(cx),
+            hidden: Ok(Vec::new()),
             managing_groups: false,
             editor: None,
             notice: None,
             search_input,
             name_input,
-            _input_events: [search, name],
+            _events: [search, name, local_events],
             count_request: None,
             edit: EditState::Idle,
         }
@@ -297,7 +307,10 @@ impl RelationsView {
     }
 
     pub fn activate(&mut self, cx: &mut Context<Self>) {
-        self.hidden = Self::read_hidden(cx);
+        self.local_blocks = LocalBlocks::current(cx);
+        if self.panel == Some(Panel::Hidden) {
+            self.hidden = Self::read_hidden(cx);
+        }
         if !self.edit.is_editing() {
             if !matches!(self.status, Read::Loading { .. }) {
                 self.load_status(cx);
@@ -342,9 +355,7 @@ impl RelationsView {
     }
 
     fn has_hidden(&self, uid: NonZeroU64) -> bool {
-        self.hidden
-            .as_ref()
-            .is_ok_and(|users| users.iter().any(|user| user.uid == uid))
+        self.local_blocks.contains(uid)
     }
 
     fn set_hidden(
@@ -355,17 +366,17 @@ impl RelationsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let result = cx.global::<LocalHistory>().store().and_then(|store| {
-            let result = if hidden {
-                store.block_author(uid, name)
-            } else {
-                store.unblock_author(uid)
-            };
-            result.map_err(|error| error.to_string())
-        });
+        let result = if hidden {
+            LocalBlocks::block(uid, name, cx)
+        } else {
+            LocalBlocks::unblock(uid, cx)
+        };
         self.notice = match result {
             Ok(()) => {
-                self.hidden = Self::read_hidden(cx);
+                self.local_blocks = LocalBlocks::current(cx);
+                if self.panel == Some(Panel::Hidden) {
+                    self.hidden = Self::read_hidden(cx);
+                }
                 if hidden {
                     window.push_notification(format!("已在本地屏蔽 {name}"), cx);
                 }

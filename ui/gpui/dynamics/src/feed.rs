@@ -1273,7 +1273,7 @@ mod tests {
         assert!(!allows_post(&prefs, &blocked, &reshare));
         blocked.platform = Default::default();
         assert!(allows_post(&prefs, &blocked, &reshare));
-        blocked.local.insert(id);
+        blocked.local = ui_core::feed::LocalBlocks::from_uids(std::collections::HashSet::from([id]));
         assert!(!allows_post(&prefs, &blocked, &reshare));
     }
 

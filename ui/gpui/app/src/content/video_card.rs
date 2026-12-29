@@ -117,19 +117,8 @@ impl MainView {
     }
 
     pub(super) fn refresh_video_blocks(&mut self, blocked: Option<NonZeroU64>, cx: &mut Context<Self>) {
-        self.refresh_local_blocks(cx);
-        if let Some(search) = self.current_search() {
-            search.update(cx, |search, cx| search.refresh_local_blocks(cx));
-        }
-        match self.history.current() {
-            Route::Dynamics { view, .. } => view.update(cx, |dynamics, cx| {
-                dynamics.refresh_local_blocks(cx);
-                cx.notify();
-            }),
-            Route::Detail { view, .. } => {
-                view.update(cx, |detail, cx| detail.refresh_related_blocks(blocked, cx))
-            }
-            _ => {}
+        if let Route::Detail { view, .. } = self.history.current() {
+            view.update(cx, |detail, cx| detail.refresh_related_blocks(blocked, cx));
         }
     }
 }

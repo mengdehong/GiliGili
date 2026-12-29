@@ -705,6 +705,7 @@ impl SettingsView {
                     }
                 };
                 cx.global::<LocalHistory>().refresh_end_behavior();
+                ui_core::feed::LocalBlocks::reload(cx);
                 cx.set_global(DataRestored {
                     settings: settings_changed,
                     accounts: accounts_changed,

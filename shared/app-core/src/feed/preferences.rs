@@ -1,4 +1,4 @@
-use crate::{accounts::Account, history::BlockedCreators};
+use crate::accounts::Account;
 use std::{collections::HashSet, num::NonZeroU64};
 use super::{Card, Source};
 use regex::{Regex, RegexBuilder};
@@ -182,11 +182,11 @@ impl Filters {
         &self,
         card: &Card,
         scope: Scope,
-        local: &BlockedCreators,
+        local: &HashSet<NonZeroU64>,
         platform: &HashSet<NonZeroU64>,
     ) -> bool {
         card.owner_id
-            .is_none_or(|uid| !platform.contains(&uid) && !local.contains_key(&uid))
+            .is_none_or(|uid| !platform.contains(&uid) && !local.contains(&uid))
             && self.allows(card, scope)
     }
 
@@ -467,13 +467,13 @@ mod tests {
         assert!(related_disabled.allows(&followed, Scope::Related));
 
         let uid = NonZeroU64::MIN;
-        let local = BlockedCreators::from([(uid, "test".to_owned())]);
+        let local = HashSet::from([uid]);
         let platform = HashSet::from([uid]);
         assert!(related_disabled.visible(&followed, Scope::Related, &local, &platform));
         let known = Card { owner_id: Some(uid), ..followed };
         for scope in scopes {
             assert!(!related_disabled.visible(&known, scope, &local, &HashSet::new()));
-            assert!(!related_disabled.visible(&known, scope, &BlockedCreators::new(), &platform));
+            assert!(!related_disabled.visible(&known, scope, &HashSet::new(), &platform));
         }
     }
 

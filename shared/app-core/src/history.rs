@@ -156,12 +156,16 @@ impl BlockedAuthor {
         &self.name
     }
 
-    pub fn label(&self) -> String {
-        if self.name.is_empty() {
-            format!("UID {}", self.uid)
+    pub fn format_label(uid: NonZeroU64, name: &str) -> String {
+        if name.is_empty() {
+            format!("UID {uid}")
         } else {
-            format!("{} · UID {}", self.name, self.uid)
+            format!("{name} · UID {uid}")
         }
+    }
+
+    pub fn label(&self) -> String {
+        Self::format_label(self.uid, &self.name)
     }
 }
 
@@ -175,6 +179,9 @@ pub trait CommentHistory {
     fn record_sent_comment(&self, account: NonZeroU64, entry: &SentComment) -> HistoryResult<()>;
     fn sent_comment_links(&self, account: NonZeroU64) -> HistoryResult<Vec<String>>;
     fn blocked_authors(&self) -> HistoryResult<Vec<BlockedAuthor>>;
+    fn blocked_author_uids(&self) -> HistoryResult<HashSet<NonZeroU64>> {
+        Ok(self.blocked_authors()?.into_iter().map(|a| a.uid).collect())
+    }
     fn blocked_creators(&self) -> HistoryResult<BlockedCreators> {
         Ok(self
             .blocked_authors()?

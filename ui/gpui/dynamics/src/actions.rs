@@ -15,7 +15,7 @@ use gpui_kit::{
 
 use ui_core::snapshot::Read;
 use ui_comments::{CommentCountChanged, CommentsView};
-use ui_core::services::LocalHistory;
+use ui_core::feed::LocalBlocks;
 use ui_kit::ui::{
     ConfirmAction, confirm,
     export::{ExportRow, save_png},
@@ -355,17 +355,12 @@ impl DynamicsView {
         let Some(Panel::Report { author, .. }) = &self.panel else {
             return;
         };
-        let result = cx.global::<LocalHistory>().store().and_then(|store| {
-            store
-                .block_author(author.id, &author.name)
-                .map_err(|error| error.to_string())
-        });
-        match result {
+        let uid = author.id;
+        let name = author.name.clone();
+        match LocalBlocks::block(uid, &name, cx) {
             Ok(()) => {
-                let name = author.name.clone();
                 self.close_panel();
                 self.notice = None;
-                self.refresh_local_blocks(cx);
                 window.push_notification(format!("已在本地屏蔽 {name}"), cx);
                 cx.notify();
             }

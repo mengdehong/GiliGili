@@ -54,8 +54,10 @@ impl AdvancedText {
     }
 
     pub(super) fn new(cue: &Cue, motion: &Advanced, fallback: &Font, window: &Window, cx: &App) -> Self {
-        let installed = cx
-            .try_global::<InterfaceFonts>()
+        let installed = motion
+            .family
+            .as_deref()
+            .and_then(|_| cx.try_global::<InterfaceFonts>())
             .map_or(&[][..], InterfaceFonts::installed_families);
         let font = advanced_font(motion.family.as_deref(), installed, fallback);
         let font_size = cue.font_size.map_or(36, NonZeroU32::get).min(256) as f32;

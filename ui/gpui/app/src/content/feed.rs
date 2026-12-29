@@ -8,10 +8,11 @@ mod weekly;
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     num::NonZeroU64,
     ops::Range,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -29,7 +30,7 @@ use gpui_kit::{component::WindowExt, Context, FocusHandle, ScrollHandle, Task, W
 
 use ui_core::{
     accounts::AccountChanges,
-    feed::{BrowseIdentity, PlatformBlocks, Reader, local_blocks},
+    feed::{BrowseIdentity, LocalBlocks, PlatformBlocks, Reader},
     snapshot::{LoadMode, Read, SnapshotRead},
 };
 use crate::{
@@ -669,7 +670,7 @@ pub(crate) struct HomeFeeds {
     recommendation_account: Option<Account>,
     platform_owner: Option<NonZeroU64>,
     platform_blocks: PlatformBlocks,
-    pub(crate) local_blocks: BTreeMap<NonZeroU64, String>,
+    pub(crate) local_blocks: LocalBlocks,
     pub(crate) block_error: Option<String>,
     platform_request: Option<Task<()>>,
     actions: CardActions,
@@ -682,14 +683,16 @@ impl HomeFeeds {
             .filter(|_| !cx.global::<ui_core::incognito::Incognito>().is_enabled())
             .and_then(|saved| saved.selected_account(Purpose::Recommendations))
             .cloned();
+        let local_blocks = LocalBlocks::current(cx);
+        let block_error = local_blocks.error().map(str::to_owned);
         Self {
             columns: BrowseColumns::default(),
             account_revision: AccountRevision::read(cx),
             recommendation_account,
             platform_owner: None,
             platform_blocks: PlatformBlocks::current(cx),
-            local_blocks: BTreeMap::new(),
-            block_error: None,
+            local_blocks,
+            block_error,
             platform_request: None,
             actions: CardActions::default(),
             preview: None,
@@ -703,7 +706,7 @@ impl HomeFeeds {
     fn allows(&self, prefs: &FeedPrefs, feed: Feed, card: &Card) -> bool {
         prefs
             .filters
-            .visible(card, feed.scope(), &self.local_blocks, &self.platform_blocks.0)
+            .visible(card, feed.scope(), self.local_blocks.uids(), &self.platform_blocks.0)
             && !self.actions.hidden(feed, &card.target, self.feedback_uid(feed))
     }
 
@@ -815,7 +818,6 @@ impl MainView {
     }
 
     pub(crate) fn enter_home_tab(&mut self, tab: HomeTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.refresh_local_blocks(cx);
         if tab == HomeTab::Recommend {
             self.update_recommendation_source(false);
         }
@@ -853,14 +855,20 @@ impl MainView {
         }
     }
 
-    pub fn refresh_local_blocks(&mut self, cx: &mut Context<Self>) {
-        match local_blocks(cx) {
-            Ok(blocked) => {
-                self.blacklist.retain_local_selection(|uid| blocked.contains_key(uid));
-                self.home_feeds.local_blocks = blocked;
-            }
-            Err(error) => self.home_feeds.block_error = Some(error.to_string()),
+    pub(crate) fn local_blocks_changed(&mut self, cx: &mut Context<Self>) {
+        let blocked = LocalBlocks::current(cx);
+        if Arc::ptr_eq(self.home_feeds.local_blocks.uids(), blocked.uids())
+            && self.home_feeds.local_blocks.error() == blocked.error()
+        {
+            return;
         }
+        if let Some(error) = blocked.error() {
+            self.home_feeds.block_error = Some(error.to_owned());
+        } else {
+            self.blacklist.retain_local_selection(|uid| blocked.contains(*uid));
+            self.home_feeds.local_blocks = blocked;
+        }
+        self.sync_local_blacklist_labels(cx);
         cx.notify();
     }
 

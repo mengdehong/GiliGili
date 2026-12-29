@@ -552,6 +552,8 @@ impl MainView {
             .detach();
         cx.observe_global::<ui_core::feed::PlatformBlocksChanged>(Self::reload_platform_blocks)
             .detach();
+        cx.observe_global::<ui_core::feed::LocalBlocks>(Self::local_blocks_changed)
+            .detach();
         view.apply_theme(window, cx);
         if view.settings.wallpaper.path.is_some() {
             view.settings_view(window, cx);
@@ -1824,7 +1826,6 @@ impl MainView {
                 if restored.settings {
                     view.reload_restored_settings(window, cx);
                 }
-                view.refresh_local_blocks(cx);
                 cx.notify();
             }),
             cx.observe_window_visibility(window, |view, visibility, window, cx| {
@@ -2086,7 +2087,7 @@ impl MainView {
                     page if page.library() == Some(Library::Offline) => {
                         self.activate_offline(window, cx);
                     }
-                    Page::Mine(MineTab::Blacklist) => self.refresh_local_blocks(cx),
+                    Page::Mine(MineTab::Blacklist) => self.enter_local_blacklist(cx),
                     Page::Mine(MineTab::Media | MineTab::Profile | MineTab::Connections) => {
                         self.refresh_mine_account(true, window, cx);
                     }
@@ -2101,17 +2102,15 @@ impl MainView {
                     }
                     _ => {}
                 }
-                if let Page::Settings(section) = page {
-                    if let Some(PageContent::Settings(visit)) =
+                if let Page::Settings(section) = page
+                    && let Some(PageContent::Settings(visit)) =
                         self.current_page().map(|page| &page.content)
-                    {
-                        let visit = visit.clone();
-                        let detail = self.settings_detail();
-                        self.settings_view(window, cx).update(cx, |settings, cx| {
-                            settings.activate(section, visit, detail, window, cx);
-                        });
-                    }
-                    self.refresh_local_blocks(cx);
+                {
+                    let visit = visit.clone();
+                    let detail = self.settings_detail();
+                    self.settings_view(window, cx).update(cx, |settings, cx| {
+                        settings.activate(section, visit, detail, window, cx);
+                    });
                 }
                 if let Page::Messages(tab) = page
                     && let Some(messages) = self.current_messages()
@@ -2814,6 +2813,7 @@ fn run_with<B: Backend + 'static>(
             wallpaper,
             api,
             history,
+            local_blocks,
         } = data;
         if let Err(error) = InterfaceFonts::install(fonts, cx) {
             local.record_error("自定义字体加载失败", &error);
@@ -2830,6 +2830,7 @@ fn run_with<B: Backend + 'static>(
             settings.media.system_media.enabled = false;
         }
         cx.set_global(history);
+        cx.set_global(local_blocks);
         let backend = playback_backend(api.clone());
         Services::install(api, local.clone(), Arc::new(backend), cx);
         AccountChanges::on_publish(watch_sync::reconcile, cx);

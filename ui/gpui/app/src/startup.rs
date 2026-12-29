@@ -5,7 +5,7 @@ use std::{
 
 use app_core::{Application, NetworkPrefs, accounts::Purpose, backup::LocalData};
 use ui_account::SavedAccounts;
-use ui_core::{preferences::Settings, services::LocalHistory};
+use ui_core::{feed::LocalBlocks, preferences::Settings, services::LocalHistory};
 use ui_kit::ui::{
     theme::{InterfaceFonts, PreparedInterfaceFonts},
     wallpaper::{PreparedWallpaper, WallpaperFrame, navigation_texture},
@@ -34,6 +34,7 @@ pub(super) struct Data {
     pub wallpaper: Option<WallpaperJob>,
     pub api: Application,
     pub history: LocalHistory,
+    pub local_blocks: LocalBlocks,
 }
 
 impl Data {
@@ -89,13 +90,16 @@ impl Data {
                     settings.feed.source_for(account),
                 )
             });
+        let history = LocalHistory::open(&api, local);
+        let local_blocks = LocalBlocks::load(&history);
         Ok(Self {
             settings,
             accounts,
             session,
             settings_error,
             wallpaper,
-            history: LocalHistory::open(&api, local),
+            history,
+            local_blocks,
             api,
         })
     }

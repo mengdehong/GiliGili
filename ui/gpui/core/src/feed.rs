@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashSet, VecDeque},
     num::NonZeroU64,
     sync::Arc,
     time::{Duration, Instant},
@@ -362,15 +362,159 @@ impl BrowseIdentity {
     }
 }
 
-pub fn platform_blocks(api: &Application) -> Result<HashSet<NonZeroU64>, RequestError> {
-    Reader::selected(api, Purpose::Main)?.blocked_creators(api)
+#[derive(Clone, Debug, Default, Eq)]
+pub struct LocalBlocks {
+    uids: Arc<HashSet<NonZeroU64>>,
+    error: Option<String>,
 }
 
-pub fn local_blocks(cx: &App) -> Result<BTreeMap<NonZeroU64, String>, RequestError> {
-    cx.global::<LocalHistory>()
-        .store()
-        .and_then(|store| store.blocked_creators().map_err(|error| error.to_string()))
-        .map_err(RequestError::Retryable)
+impl PartialEq for LocalBlocks {
+    fn eq(&self, other: &Self) -> bool {
+        self.error == other.error && (Arc::ptr_eq(&self.uids, &other.uids) || self.uids == other.uids)
+    }
+}
+
+impl Global for LocalBlocks {}
+
+#[derive(Default)]
+struct LocalBlocksReload {
+    task: Option<Task<()>>,
+}
+
+impl Global for LocalBlocksReload {}
+
+impl LocalBlocks {
+    pub fn from_uids(uids: HashSet<NonZeroU64>) -> Self {
+        Self { uids: Arc::new(uids), error: None }
+    }
+
+    pub fn from_result(result: Result<HashSet<NonZeroU64>, String>) -> Self {
+        match result {
+            Ok(uids) => Self::from_uids(uids),
+            Err(error) => Self { uids: Arc::default(), error: Some(error) },
+        }
+    }
+
+    pub fn load(history: &LocalHistory) -> Self {
+        Self::from_result(
+            history
+                .store()
+                .and_then(|store| store.blocked_author_uids().map_err(|error| error.to_string())),
+        )
+    }
+
+    pub fn current(cx: &App) -> Self {
+        cx.try_global::<Self>().cloned().unwrap_or_default()
+    }
+
+    pub fn uids(&self) -> &Arc<HashSet<NonZeroU64>> {
+        &self.uids
+    }
+
+    pub fn contains(&self, uid: NonZeroU64) -> bool {
+        self.uids.contains(&uid)
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub fn result(&self) -> Result<Arc<HashSet<NonZeroU64>>, RequestError> {
+        match &self.error {
+            Some(error) => Err(RequestError::Retryable(error.clone())),
+            None => Ok(Arc::clone(&self.uids)),
+        }
+    }
+
+    fn reload_active(cx: &App) -> bool {
+        cx.try_global::<LocalBlocksReload>()
+            .is_some_and(|state| state.task.is_some())
+    }
+
+    fn update_cached(cx: &mut App, edit: impl FnOnce(&mut HashSet<NonZeroU64>)) {
+        let needs_reload = Self::reload_active(cx)
+            || cx.try_global::<Self>().is_none_or(|blocks| blocks.error.is_some());
+        if needs_reload {
+            if cx.has_global::<crate::services::Services>() {
+                Self::reload(cx);
+            } else {
+                let loaded = cx.try_global::<LocalHistory>().map(Self::load).unwrap_or_default();
+                cx.set_global(loaded);
+            }
+            return;
+        }
+        let mut uids = Arc::clone(&cx.global::<Self>().uids);
+        edit(Arc::make_mut(&mut uids));
+        cx.set_global(Self { uids, error: None });
+    }
+
+    pub fn block(uid: NonZeroU64, name: &str, cx: &mut App) -> Result<(), String> {
+        cx.global::<LocalHistory>()
+            .store()?
+            .block_author(uid, name)
+            .map_err(|error| error.to_string())?;
+        Self::update_cached(cx, |uids| {
+            uids.insert(uid);
+        });
+        Ok(())
+    }
+
+    pub fn unblock(uid: NonZeroU64, cx: &mut App) -> Result<(), String> {
+        cx.global::<LocalHistory>()
+            .store()?
+            .unblock_author(uid)
+            .map_err(|error| error.to_string())?;
+        Self::update_cached(cx, |uids| {
+            uids.remove(&uid);
+        });
+        Ok(())
+    }
+
+    pub fn unblock_many(targets: &BTreeSet<NonZeroU64>, cx: &mut App) -> Result<usize, String> {
+        let removed = cx
+            .global::<LocalHistory>()
+            .store()?
+            .unblock_authors(targets)
+            .map_err(|error| error.to_string())?;
+        Self::update_cached(cx, |uids| {
+            uids.retain(|uid| !targets.contains(uid));
+        });
+        Ok(removed)
+    }
+
+    pub fn import(targets: &BTreeSet<NonZeroU64>, cx: &mut App) -> Result<usize, String> {
+        let added = cx
+            .global::<LocalHistory>()
+            .store()?
+            .import_blocked_authors(targets)
+            .map_err(|error| error.to_string())?;
+        Self::update_cached(cx, |uids| {
+            uids.extend(targets.iter().copied());
+        });
+        Ok(added)
+    }
+
+    pub fn reload(cx: &mut App) {
+        let api = crate::services::application(cx);
+        let task = cx.spawn(async move |cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    api.history()
+                        .and_then(|store| store.blocked_author_uids().map_err(|error| error.to_string()))
+                })
+                .await;
+            cx.update(|cx| {
+                cx.default_global::<LocalBlocksReload>().task = None;
+                cx.set_global(Self::from_result(result));
+            });
+        });
+        cx.default_global::<LocalBlocksReload>().task = Some(task);
+    }
+}
+
+pub fn platform_blocks(api: &Application) -> Result<HashSet<NonZeroU64>, RequestError> {
+    Reader::selected(api, Purpose::Main)?.blocked_creators(api)
 }
 
 #[cfg(test)]
@@ -418,5 +562,56 @@ mod tests {
             assert_eq!(guest.cookie().unwrap(), "buvid3=guest");
             assert!(identity.resolve(|_| Err(RequestError::SignIn(String::new()))).is_err());
         }
+    }
+
+    #[test]
+    fn local_blocks_notifies_observers_and_persists_across_account_switches() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use gpui_kit::{TestAppContext, TestDispatcher};
+
+        let app = TestAppContext::build(TestDispatcher::new(0), None);
+        let notifications = Rc::new(Cell::new(0usize));
+        let first = NonZeroU64::MIN;
+        let second = first.saturating_add(1);
+        let third = second.saturating_add(1);
+
+        app.update(|cx| {
+            let observed = notifications.clone();
+            cx.observe_global::<LocalBlocks>(move |_| observed.set(observed.get() + 1))
+                .detach();
+            cx.set_global(LocalBlocks::from_uids(HashSet::from([first])));
+        });
+        app.run_until_parked();
+        app.update(|cx| {
+            assert!(LocalBlocks::current(cx).contains(first));
+            assert!(!LocalBlocks::current(cx).contains(second));
+            assert_eq!(notifications.get(), 1);
+
+            LocalBlocks::update_cached(cx, |uids| {
+                uids.insert(second);
+                uids.insert(third);
+            });
+        });
+        app.run_until_parked();
+        app.update(|cx| {
+            let current = LocalBlocks::current(cx);
+            assert!(current.contains(first) && current.contains(second) && current.contains(third));
+            assert_eq!(notifications.get(), 2);
+
+            AccountChanges::notify(cx, Some(Purpose::Main));
+            assert_eq!(LocalBlocks::current(cx), current);
+
+            LocalBlocks::update_cached(cx, |uids| {
+                uids.remove(&second);
+            });
+        });
+        app.run_until_parked();
+        app.update(|cx| {
+            let current = LocalBlocks::current(cx);
+            assert!(current.contains(first) && !current.contains(second) && current.contains(third));
+            assert_eq!(notifications.get(), 3);
+            assert!(LocalBlocks::from_result(Err("db error".into())).result().is_err());
+        });
     }
 }
