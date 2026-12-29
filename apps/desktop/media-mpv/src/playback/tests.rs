@@ -1679,3 +1679,17 @@ fn hidden_video_with_audio_disables_decoding_and_restores_across_pause_seek_and_
     drop(player);
     backend.wait_for_stopped_players();
 }
+
+#[test]
+fn prepared_subtitle_lives_until_the_last_playback_handle_is_dropped() {
+    let vtt = "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nGiliGili\n";
+    let selected = MpvBackend::default().prepare_vtt(vtt).unwrap();
+    let path = selected.path().to_owned();
+    let playing = selected.clone();
+
+    drop(selected);
+    assert_eq!(std::fs::read_to_string(playing.path()).unwrap(), vtt);
+
+    drop(playing);
+    assert!(!path.try_exists().unwrap());
+}

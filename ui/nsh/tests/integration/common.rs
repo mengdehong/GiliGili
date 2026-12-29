@@ -1,0 +1,37 @@
+pub use crate::shared::{
+    card_widths, expect, key, media_controls, navigation, open_cdn, open_setting, wait_selected,
+};
+use nsh_testing::Headless;
+
+pub fn guest() -> Result<(mobile_client::IsolatedProcessGuard, Headless), &'static str> {
+    guest_with_device(true, false, false, false, None)
+}
+
+pub fn guest_with_device(
+    tv: bool,
+    pip: bool,
+    offline: bool,
+    secure_storage: bool,
+    smallest_width_dp: Option<u16>,
+) -> Result<(mobile_client::IsolatedProcessGuard, Headless), &'static str> {
+    crate::shared::guest_with_mode(tv, pip, offline, secure_storage, smallest_width_dp, true)
+}
+
+pub fn guest_in(
+    dir: &std::path::Path,
+    tv: bool,
+    pip: bool,
+    offline: bool,
+    secure_storage: bool,
+    smallest_width_dp: Option<u16>,
+) -> Result<Headless, &'static str> {
+    crate::shared::guest_in_with_mode(
+        dir,
+        tv,
+        pip,
+        offline,
+        secure_storage,
+        smallest_width_dp,
+        true,
+    )
+}

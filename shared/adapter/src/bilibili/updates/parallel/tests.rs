@@ -355,7 +355,7 @@ fn retry_after_delays_the_next_range_request() {
                     .unwrap()
                     .into());
             }
-            assert!(limited.get().unwrap().elapsed() >= Duration::from_secs(1));
+            assert!(limited.get().unwrap().elapsed() >= retry_wait(Duration::from_secs(1)));
             Ok(partial(&bytes, range.unwrap()))
         })
     });

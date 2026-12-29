@@ -842,8 +842,8 @@ mod tests {
         let origin = TcpListener::bind("127.0.0.1:0").unwrap();
         origin.set_nonblocking(true).unwrap();
         let url = Url::parse(&format!("https://{}/", origin.local_addr().unwrap())).unwrap();
-        let timeout = Duration::from_millis(120);
-        let delay = Duration::from_millis(80);
+        let timeout = Duration::from_millis(40);
+        let delay = Duration::from_millis(30);
         let mut prefs = NetworkPrefs {
             proxy: ProxyMode::Direct,
             retry_count: 0,
@@ -922,7 +922,7 @@ mod tests {
         origin.set_nonblocking(true).unwrap();
         manual.set_nonblocking(true).unwrap();
         let url = Url::parse(&format!("https://{}/", origin.local_addr().unwrap())).unwrap();
-        let timeout = Duration::from_millis(250);
+        let timeout = Duration::from_millis(50);
         let transport = Transport::new(&NetworkPrefs::default());
         let settings = transport.clone();
         let original = transport.update_requests().unwrap();

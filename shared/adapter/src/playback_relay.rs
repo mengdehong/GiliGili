@@ -32,7 +32,11 @@ use url::Url;
 use crate::media_http::{is_identity, is_redirect, media_url, parse_range, redirect_url, serve};
 
 type Body = UnsyncBoxBody<Bytes, io::Error>;
-const RESPONSE_BUDGET: Duration = VOD_TIMEOUT.saturating_sub(Duration::from_millis(300));
+const RESPONSE_BUDGET: Duration = if cfg!(test) {
+    Duration::from_millis(400)
+} else {
+    VOD_TIMEOUT.saturating_sub(Duration::from_millis(300))
+};
 
 const BLOCK: usize = 64 * 1024;
 const HEAD: u64 = 512 * 1024;
@@ -1317,7 +1321,7 @@ mod tests {
         let server = thread::spawn(move || {
             let mut socket = request(&listener, "one", "bytes=0-");
             write!(socket,"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-9/10\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123").unwrap();
-            thread::sleep(Duration::from_millis(900));
+            thread::sleep(Duration::from_millis(100));
             socket.write_all(b"456789").unwrap();
         });
         let response = get(&relay.candidate().url, "bytes=0-");

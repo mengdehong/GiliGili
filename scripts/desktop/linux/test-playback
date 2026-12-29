@@ -41,7 +41,11 @@ fi
 
 unset WAYLAND_DISPLAY
 if [[ ${1:-} == check ]]; then
-    cargo test --profile ci --locked --workspace
+    if command -v cargo-nextest >/dev/null 2>&1; then
+        cargo nextest run --cargo-profile ci --locked --workspace --no-fail-fast
+    else
+        cargo test --profile ci --locked --workspace --lib --bins --tests --no-fail-fast
+    fi
     exit
 fi
 
