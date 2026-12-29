@@ -17,6 +17,7 @@ pub enum WatchedMedia {
     File(LocalFileVersion),
 }
 
+#[derive(Clone, Eq, PartialEq)]
 pub struct WatchedKey {
     pub identity: Identity,
     pub media: WatchedMedia,
