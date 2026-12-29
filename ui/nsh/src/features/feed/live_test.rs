@@ -137,7 +137,17 @@ fn gallery(ids: std::ops::RangeInclusive<u64>) -> mobile_client::live::Page {
 #[component]
 fn LiveHarness() -> impl IntoElement {
     crate::with_shell(|shell| {
-        let b = browser(shell);
+        let mut b = browser(shell);
+        b.live_preview.resolve = |_, room, _, _| {
+            let transport = mobile_client::live::Transport::Hls;
+            Ok(Some(mobile_client::live::Source {
+                urls: vec![format!("https://example.com/{room}.m3u8")],
+                referer: String::new(),
+                mime: transport.mime(),
+                transport,
+                quality: 80,
+            }))
+        };
         b.confirm.listen(b);
         let initial = if shell.family == UiFamily::Phone {
             b.live_following.apply(gallery(1..=9), true);
@@ -249,6 +259,7 @@ fn LiveHarness() -> impl IntoElement {
             .child(dynamic(move || {
                 b.sheet.get().map(|sheet| match sheet {
                     Sheet::Section(i) => b.sections.options(b, i).into_element(),
+                    Sheet::Card(i) => actions::page(b, i).into_element(),
                     Sheet::Index(index::Page::Series(category)) => view()
                         .absolute()
                         .inset_0()
@@ -324,6 +335,89 @@ fn start_harness(
 }
 
 #[test]
+fn phone_live_preview_plays_only_while_held() -> Result<(), String> {
+    use std::time::Duration;
+    let (_private, mut ui) = start_harness(false, 390., 844., 412)?;
+    let preview = "id:live-preview";
+    let mut last = 0;
+    for (card, room) in [("id:video-card-0", 101), ("id:live-following-1", 2)] {
+        ui.wait_for(card)?;
+        let cover = format!("id:live-cover-{room}");
+        let opacity = |ui: &Headless| -> Result<f32, String> {
+            Ok(ui
+                .screen()
+                .view_style(&cover)?
+                .ok_or("missing cover")?
+                .opacity)
+        };
+        let before = ui.screen().layout(card)?.ok_or("missing card")?.bounds;
+        ui.drag_and_hold(
+            card,
+            point(px(0.), px(0.)),
+            nsh_testing::DragOptions::default().hold(Duration::from_millis(420)),
+        )?;
+        ui.wait_until("live preview source", Duration::from_secs(5), |s| {
+            s.native_component(preview)
+                .ok()
+                .flatten()
+                .is_some_and(|v| v.props.get("source").is_some_and(Value::is_object))
+        })?;
+        let player = ui
+            .screen()
+            .native_component(preview)?
+            .ok_or("missing preview")?;
+        let source = &player.props["source"];
+        let id = source["id"].as_i64().ok_or("missing session")?;
+        assert!(id > last);
+        assert_eq!(
+            source["video"][0],
+            format!("https://example.com/{room}.m3u8")
+        );
+        assert_eq!(source["live"], true);
+        assert_eq!(source["playing"], true);
+        assert_eq!(source["muted"], true);
+        assert_eq!(source["systemMedia"], false);
+        assert_eq!(player.props["volume"], 0.);
+        assert_eq!(ui.screen().count(preview)?, 1);
+        assert_eq!(opacity(&ui)?, 1.);
+        ui.native_event(preview, "status", json!({"id":last, "firstFrame":true}))?;
+        assert_eq!(opacity(&ui)?, 1.);
+        ui.native_event(preview, "status", json!({"id":id, "firstFrame":true}))?;
+        assert_eq!(opacity(&ui)?, 0.);
+        assert_eq!(
+            ui.screen().layout(card)?.ok_or("missing card")?.bounds,
+            before
+        );
+        ui.drop_held()?;
+        assert_eq!(ui.screen().count(preview)?, 0);
+        assert_eq!(opacity(&ui)?, 1.);
+        assert_eq!(ui.screen().count("id:mock-live-room")?, 0);
+        last = id;
+    }
+    ui.press("id:video-card-0")?;
+    ui.wait_for("text:live-room-101")
+}
+
+#[test]
+fn phone_live_preview_cancels_on_scroll_or_background() -> Result<(), String> {
+    use std::time::Duration;
+    let (_private, mut ui) = start_harness(false, 390., 844., 412)?;
+    let hold = nsh_testing::DragOptions::default().hold(Duration::from_millis(420));
+    ui.wait_for("id:video-card-0")?;
+    ui.drag_and_hold("id:video-card-0", point(px(0.), px(0.)), hold)?;
+    ui.wait_for("id:live-preview")?;
+    ui.set_environment("background", |e| e.lifecycle = Lifecycle::Background)?;
+    assert_eq!(ui.screen().count("id:live-preview")?, 0);
+    ui.set_environment("return", |e| e.lifecycle = Lifecycle::Active)?;
+    ui.drop_held()?;
+    ui.drag_and_hold("id:video-card-0", point(px(0.), px(-70.)), hold)?;
+    assert_eq!(ui.screen().count("id:live-preview")?, 0);
+    ui.drop_held()?;
+    assert_eq!(ui.screen().count("id:mock-live-room")?, 0);
+    Ok(())
+}
+
+#[test]
 fn following_live_rows_paginate_deduplicate_and_stop_at_tail() {
     let mut rows = Rows::default();
     rows.append(live_page(101..=109, Some(2)));
@@ -395,7 +489,14 @@ fn phone_live_grid_covers_pagination_rotation_room_return_errors_and_cancellatio
 
     ui.send_host_event("test.live", json!("empty"))?;
     ui.wait_for("id:grid-empty")?;
-    assert!(ui.shows("暂无热门直播") && ui.shows("关注主播 1"));
+    assert!(ui.shows("暂无热门直播"));
+    assert!(
+        ui.shows("关注主播 1"),
+        "{:?} {:?} {:?}",
+        ui.screen().texts(),
+        ui.screen().layout("id:live-following-list"),
+        ui.screen().layout("id:live-following-0")
+    );
 
     ui.send_host_event("test.live", json!("error_initial"))?;
     ui.wait_for("id:grid-empty")?;
@@ -713,5 +814,17 @@ fn phone_index_film_reopens_without_a_secondary_index_tab() -> Result<(), String
             .accessibility_state("id:index-option-1-2")?
             .selected
     );
+    Ok(())
+}
+
+#[test]
+fn phone_live_more_hides_room_without_claiming_preview_gesture() -> Result<(), String> {
+    let (_private, mut ui) = start_harness(false, 390., 844., 412)?;
+    ui.wait_for("id:card-more-0")?;
+    ui.press("id:card-more-0")?;
+    ui.wait_for("text:本次浏览隐藏此房间")?;
+    ui.press("text:本次浏览隐藏此房间")?;
+    ui.wait_for("text:关注直播间 102")?;
+    assert!(!ui.shows("关注直播间 101"));
     Ok(())
 }

@@ -15,6 +15,7 @@ impl Browser {
                 move || self.geometry.get().card_index(at.index()),
                 Some(at),
                 directory,
+                false,
             );
         }
         view()
@@ -33,7 +34,14 @@ impl Browser {
             }))
             .child(when(
                 move || index().is_some(),
-                move || self.video_card(move || index().unwrap_or(usize::MAX), Some(at), directory),
+                move || {
+                    self.video_card(
+                        move || index().unwrap_or(usize::MAX),
+                        Some(at),
+                        directory,
+                        false,
+                    )
+                },
             ))
     }
 
@@ -42,6 +50,7 @@ impl Browser {
         index: impl Fn() -> usize + Copy + 'static,
         position: Option<Position>,
         directory: bool,
+        preview: bool,
     ) -> View {
         let ctx = self.shell.ui_ctx;
         let focused = move || self.focused(Focus::Card(index()));
@@ -118,19 +127,31 @@ impl Browser {
             let cover = catalog::cover_url(card.cover.as_deref(), width, portrait);
             let mut item = video_item(&card, cover);
             if self.route.with(|r| matches!(r, Browse::Live(..)))
-                && item.badge.as_deref() == Some("直播中")
+                && card.active_live_room().is_some()
             {
-                item.badge = None;
+                item.badge = self.rows.with(|r| {
+                    r.discovery
+                        .as_ref()?
+                        .badge(self, card.active_live_room()?, index())
+                });
             }
             if !ctx.get().is_tv() && self.route.with(library::history) {
                 item.history = true;
                 item.views = None;
                 item.danmaku = None;
+                let live_history = self.route.with(discovery::is_history);
                 item.badge = history::time(
                     card.viewed_at,
-                    self.history.list_mode.get(),
+                    live_history || self.history.list_mode.get(),
                     metrics.get().width,
                 );
+                if live_history && let Some(status @ ("直播中" | "已下播")) = card.badge.as_deref()
+                {
+                    item.badge = Some(
+                        item.badge
+                            .map_or_else(|| status.to_owned(), |time| format!("{status} · {time}")),
+                    );
+                }
             }
             if self.shell.family == UiFamily::LargeScreen
                 && let Some(tab @ (Home::Anime | Home::Film)) = self.route.with(Browse::tab)
@@ -161,6 +182,9 @@ impl Browser {
             !self.route.with(|r| matches!(r, Browse::History(_)))
                 && read().is_some_and(|c| {
                     matches!(c.target, Target::Online(_))
+                        || (self.shell.family == UiFamily::Phone
+                            && self.route.with(discovery::active)
+                            && c.active_live_room().is_some())
                         || self.rows.with(|r| r.follows.contains_key(&c.target.key()))
                 })
         };
@@ -188,6 +212,19 @@ impl Browser {
             })
         });
         let tile = VideoTile { cover, metrics };
+        if preview {
+            return tile.grid(
+                index,
+                move || TileState {
+                    has_menu: has_menu(),
+                    single_line: single.get(),
+                    ..Default::default()
+                },
+                || {},
+                || {},
+                || {},
+            );
+        }
         let reveal_slot = self.grid_reveal.dynamic_slot();
         effect(move || {
             self.revision.get();
@@ -223,6 +260,7 @@ impl Browser {
                     && matches!(r, Browse::Channel(Channel::Following(_)))
                     && self.anime.list_mode.get())
                     || (library::favorites::active(ctx.get(), r) && self.favorites.list_mode.get())
+                    || discovery::is_history(r)
                     || (library::uses_rows(ctx.get(), r) && self.history.list_mode.get())
             })
         };
@@ -352,6 +390,12 @@ impl Browser {
                     })
                 })
                 .otherwise(move || {
+                    let room = move || {
+                        self.revision.get();
+                        let i = index();
+                        self.rows.with(|rows| rows.items.get(i)?.active_live_room())
+                    };
+                    let hold = live_preview::Hold::new(self, room);
                     tile.grid_revealed(
                         index,
                         move || TileState {
@@ -369,7 +413,8 @@ impl Browser {
                         open_options,
                         open_creator,
                         Some(reveal_slot),
-                        None,
+                        hold.as_ref()
+                            .map(|h| h as &dyn crate::kit::media::CardPreview),
                     )
                 })
             }),

@@ -52,8 +52,8 @@ impl Browser {
             } else if route.with(|route| {
                 matches!(
                     route,
-                    Browse::Live(section, _)
-                        if !matches!(section, mobile_client::live::Browse::Following)
+                    Browse::Live(_, _)
+                        if !discovery::personal(route)
                 )
             }) {
                 PhoneContentKind::Live
@@ -127,6 +127,10 @@ impl Browser {
                                         },
                                     ))
                                     .child(when(in_subpage, move || b.chart_header()))
+                                    .child(when(
+                                        move || route.with(discovery::personal),
+                                        move || discovery::personal_tabs(b),
+                                    ))
                                     .child(when(
                                         move || {
                                             route.with(|r| {

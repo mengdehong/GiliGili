@@ -451,10 +451,11 @@ pub(super) fn cloud_history(route: &Browse) -> bool {
 }
 
 pub(super) fn history(route: &Browse) -> bool {
-    matches!(
-        route,
-        Browse::History(_) | Browse::Library(Query::History { .. }, _)
-    )
+    discovery::is_history(route)
+        || matches!(
+            route,
+            Browse::History(_) | Browse::Library(Query::History { .. }, _)
+        )
 }
 
 pub(super) fn uses_rows(ctx: UiContext, route: &Browse) -> bool {

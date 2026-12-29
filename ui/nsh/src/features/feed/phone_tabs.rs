@@ -280,7 +280,26 @@ impl Browser {
             Browse::Channel(Channel::Index(IndexCategory::Film(cat), _)) => {
                 format!("影视索引 · {}", cat.label())
             }
-            Browse::Live(mobile_client::live::Browse::Following, _) => "关注直播".into(),
+            Browse::Live(
+                mobile_client::live::Browse::Following | mobile_client::live::Browse::History,
+                _,
+            ) => "关注与历史".into(),
+            Browse::Live(
+                mobile_client::live::Browse::Channel {
+                    area, detail: true, ..
+                },
+                name,
+            ) => self
+                .live_home
+                .areas
+                .with(|areas| {
+                    areas
+                        .iter()
+                        .find(|a| a.id == area.parent)
+                        .map(|a| a.name.clone())
+                })
+                .unwrap_or_else(|| name.clone()),
+            Browse::Live(_, name) => name.clone(),
             _ => Home::Classics.label().to_owned(),
         };
         (title, None)
