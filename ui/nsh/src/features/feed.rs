@@ -602,6 +602,8 @@ pub(in crate::features) struct Browser {
     revision: Signal<u64>,
     list: ElementRef,
     visible: Stored<Option<(usize, usize)>>,
+    grid_reveal: crate::kit::reveal::CoverReveal,
+    prefetched_until: Stored<usize>,
     geometry: Memo<Geometry>,
     grid_width: grid_width::GridResize,
     chrome: Memo<Rc<Chrome>>,
@@ -820,6 +822,8 @@ fn browser(shell: Shell) -> Browser {
         revision,
         list: element_ref(),
         visible: stored(None),
+        grid_reveal: crate::kit::reveal::CoverReveal::new(6),
+        prefetched_until: stored(0),
         grid_width,
         favorites,
         geometry,
@@ -1399,8 +1403,39 @@ impl Browser {
     }
 
     fn scrolled(self, offset: f32) {
-        self.offset.replace(offset.max(0.));
+        let y = offset.max(0.);
+        self.offset.replace(y);
         self.away.set(offset > 4.);
+        if y > 1. {
+            self.grid_reveal.on_scroll();
+        }
+    }
+
+    fn prefetch_grid_range(self, start: usize, end: usize) {
+        if start >= end {
+            return;
+        }
+        let layout = self.geometry.get_untracked();
+        let display = layout.metrics.width * pixel_ratio();
+        let width = if display <= 352. {
+            352
+        } else if display <= 480. {
+            480
+        } else {
+            640
+        };
+        let portrait = layout.metrics.portrait;
+        let urls: Vec<String> = self.rows.with(|rows| {
+            rows.items
+                .iter()
+                .skip(start)
+                .take(end - start)
+                .filter_map(|card| catalog::cover_url(card.cover.as_deref(), width, portrait))
+                .collect()
+        });
+        for url in urls {
+            drop(prefetch_image(url));
+        }
     }
 
     fn reset(self) {
@@ -1430,6 +1465,8 @@ impl Browser {
         self.rows.replace(Rows::default());
         self.count.set(0);
         self.visible.replace(None);
+        self.grid_reveal.reset();
+        self.prefetched_until.replace(0);
         self.anchor.replace(0);
         self.scrolled(0.);
         self.load.set(FeedLoad::Idle);
@@ -1888,10 +1925,20 @@ impl Browser {
             }
             rows.items.len()
         });
+        let layout = self.geometry.get_untracked();
+        let cols = layout.columns.max(1);
+        let visible_rows = if self.shell.family == UiFamily::LargeScreen {
+            4
+        } else {
+            5
+        };
+        self.grid_reveal.set_grid_layout(cols, visible_rows);
         if !append {
             if !retain {
                 self.dismissed.update(|map| map.clear());
             }
+            self.grid_reveal.reset_viewport();
+            self.prefetched_until.replace(0);
             self.revision.update(|n| *n += 1);
             self.list.scroll_to_offset(px(0.), false);
             self.anchor.replace(0);
@@ -1899,6 +1946,9 @@ impl Browser {
             if matches!(self.focus.get_untracked(), Focus::Card(_)) {
                 self.focus.set(Focus::Card(0));
             }
+            let initial_prefetch = (cols * visible_rows + usize::from(layout.featured)).min(count);
+            self.prefetch_grid_range(0, initial_prefetch);
+            self.prefetched_until.replace(initial_prefetch);
         }
         self.count.set(count);
         if append && self.route.with_untracked(library::history) {

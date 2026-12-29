@@ -188,6 +188,35 @@ impl Browser {
             })
         });
         let tile = VideoTile { cover, metrics };
+        let reveal_slot = self.grid_reveal.dynamic_slot();
+        effect(move || {
+            self.revision.get();
+            let idx = index();
+            let (width, portrait) = cover_size.get();
+            let info = self.rows.with(|rows| {
+                rows.items.get(idx).map(|card| {
+                    let url = catalog::cover_url(card.cover.as_deref(), width, portrait);
+                    let identity =
+                        format!("{}|{}", card.target.key(), url.as_deref().unwrap_or(""));
+                    (identity, url.is_some())
+                })
+            });
+            if let Some((identity, has_cover)) = info {
+                let layout = geo.get_untracked();
+                let cols = layout.columns.max(1);
+                let (row, col) = if layout.featured {
+                    if idx == 0 {
+                        (0, 0)
+                    } else {
+                        (1 + (idx - 1) / cols, (idx - 1) % cols)
+                    }
+                } else {
+                    (idx / cols, idx % cols)
+                };
+                reveal_slot.rebind(row, col, identity, has_cover);
+                self.grid_reveal.flush();
+            }
+        });
         let list_mode = move || {
             self.route.with(|r| {
                 (!ctx.get().is_tv()
@@ -323,7 +352,7 @@ impl Browser {
                     })
                 })
                 .otherwise(move || {
-                    tile.grid(
+                    tile.grid_revealed(
                         index,
                         move || TileState {
                             focused: focused(),
@@ -339,6 +368,8 @@ impl Browser {
                         },
                         open_options,
                         open_creator,
+                        Some(reveal_slot),
+                        None,
                     )
                 })
             }),
