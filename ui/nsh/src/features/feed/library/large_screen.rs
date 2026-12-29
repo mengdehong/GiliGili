@@ -38,6 +38,84 @@ pub(in crate::features::feed) fn swipe_target(
     swipe.index(&SECTIONS[..len], current)
 }
 
+fn history_categories_inline(ctx: UiContext, categories: &[HistoryFilter]) -> bool {
+    if categories.len() <= 1 {
+        return false;
+    }
+    let width = ctx.workspace_width() - 2. * ctx.grid_margin();
+    let needed = categories
+        .iter()
+        .map(|filter| 24. + 14. * filter.label().chars().count() as f32)
+        .sum::<f32>();
+    let reserved = if ctx.is_tablet() { 640. } else { 280. };
+    width >= needed + reserved
+}
+
+pub(in crate::features::feed) fn swipe_history(b: Browser, route: &Browse, swipe: Swipe) {
+    if b.shell.tv
+        || b.history.editing.get_untracked()
+        || b.cloud_history.selecting.get_untracked()
+    {
+        return;
+    }
+    let Browse::Library(
+        Query::History {
+            merged,
+            category,
+            keyword,
+        },
+        _,
+    ) = route
+    else {
+        return;
+    };
+    let categories = untracked(|| history_categories(b, *category));
+    if !history_categories_inline(b.shell.policy_untracked(), &categories) {
+        return;
+    }
+    if let Some(index) = swipe.index(&categories, *category) {
+        b.go(Browse::Library(
+            Query::History {
+                merged: *merged,
+                category: categories[index],
+                keyword: keyword.clone(),
+            },
+            String::new(),
+        ));
+    }
+}
+
+pub(in crate::features::feed) fn history_slide(old: &Browse, new: &Browse) -> Option<f32> {
+    let (
+        Browse::Library(
+            Query::History {
+                merged: ma,
+                category: ca,
+                keyword: ka,
+            },
+            _,
+        ),
+        Browse::Library(
+            Query::History {
+                merged: mb,
+                category: cb,
+                keyword: kb,
+            },
+            _,
+        ),
+    ) = (old, new)
+    else {
+        return None;
+    };
+    if ma != mb || ka != kb || ca == cb {
+        return None;
+    }
+    let old_index = HistoryFilter::ALL.iter().position(|item| item == ca)?;
+    let new_index = HistoryFilter::ALL.iter().position(|item| item == cb)?;
+    let delta = crate::kit::transition::ordered(&old_index, &new_index);
+    (delta != 0.).then_some(delta)
+}
+
 fn history_items(b: Browser, route: &Browse, has_items: bool) -> Vec<Item> {
     let mut rows = Vec::new();
     let ctx = b.shell.policy();
@@ -60,12 +138,7 @@ fn history_items(b: Browser, route: &Browse, has_items: bool) -> Vec<Item> {
     {
         let categories = history_categories(b, *category);
         if categories.len() > 1 {
-            let needed = categories
-                .iter()
-                .map(|filter| 24. + 14. * filter.label().chars().count() as f32)
-                .sum::<f32>();
-            let reserved = if ctx.is_tablet() { 640. } else { 280. };
-            if width < needed + reserved {
+            if !history_categories_inline(ctx, &categories) {
                 rows.push(Item::HistoryMenu(
                     Mode::HistoryCategory,
                     format!("分类 · {}", category.label()),

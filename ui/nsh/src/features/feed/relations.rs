@@ -213,6 +213,23 @@ impl Follows {
         );
     }
 
+    pub(in crate::features::feed) fn swipe_shelves(self, shelf: Shelf) -> Vec<Shelf> {
+        if self.selecting.get_untracked() {
+            return Vec::new();
+        }
+        if shelf.is_following() {
+            let mut shelves = vec![Shelf::Following];
+            if let GroupsLoad::Ready(groups) = self.groups.get_untracked() {
+                shelves.extend(groups.iter().map(|group| Shelf::FollowingGroup(group.id.0)));
+            }
+            return shelves;
+        }
+        if shelf.is_fans() {
+            return vec![Shelf::Fans, Shelf::MutualFans];
+        }
+        Vec::new()
+    }
+
     pub(super) fn relation_route(route: &Browse) -> Option<(NonZeroU64, Shelf)> {
         if let Browse::Creator(q) = route
             && q.mine

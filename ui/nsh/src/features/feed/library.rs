@@ -11,7 +11,7 @@ use crate::{
 };
 use app_core::favorites::SubscriptionId;
 pub(super) use cloud_history::CloudHistory;
-pub(super) use large_screen::{large_bar, swipe_target};
+pub(super) use large_screen::{history_slide, large_bar, swipe_history, swipe_target};
 use mobile_client::library::{self, Collection, HistoryFilter, Query, Sort};
 pub(super) use watch_later::{CleanupMode, WatchLaterBatch};
 

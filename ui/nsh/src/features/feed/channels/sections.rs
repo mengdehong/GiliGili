@@ -23,6 +23,12 @@ pub(in crate::features::feed) struct Sections {
 }
 
 const FILMS: [FilmCategory; 4] = FilmTab::CATEGORIES;
+pub(in crate::features::feed) const FOLLOW_STATUSES: [Option<FollowStatus>; 4] = [
+    None,
+    Some(FollowStatus::Plan),
+    Some(FollowStatus::Watching),
+    Some(FollowStatus::Finished),
+];
 
 #[derive(Clone, Copy)]
 enum Entry {
@@ -223,8 +229,8 @@ impl Sections {
                 entries
             }),
             Browse::Channel(Channel::Following(query)) => {
-                let mut entries: Vec<_> = std::iter::once(None)
-                    .chain(FollowStatus::FOLLOWING.into_iter().map(Some))
+                let mut entries: Vec<_> = FOLLOW_STATUSES
+                    .into_iter()
                     .map(|status| Entry::Follow(FollowQuery { status, ..*query }))
                     .collect();
                 entries.push(Entry::FollowUpdates);

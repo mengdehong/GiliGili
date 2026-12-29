@@ -159,8 +159,42 @@ pub(super) fn open(b: Browser) {
     }
 }
 
+pub(super) fn swipe_following(
+    b: Browser,
+    query: mobile_client::catalog::channels::FollowQuery,
+    swipe: Swipe,
+) {
+    if let Some(index) = swipe.index(&sections::FOLLOW_STATUSES, query.status) {
+        let status = sections::FOLLOW_STATUSES[index];
+        b.go(Browse::Channel(Channel::Following(
+            mobile_client::catalog::channels::FollowQuery { status, ..query },
+        )));
+    }
+}
+
+pub(super) fn follow_slide(
+    old: &mobile_client::catalog::channels::FollowQuery,
+    new: &mobile_client::catalog::channels::FollowQuery,
+) -> Option<f32> {
+    if old.kind != new.kind || old.status == new.status {
+        return None;
+    }
+    let old_index = sections::FOLLOW_STATUSES
+        .iter()
+        .position(|status| *status == old.status)?;
+    let new_index = sections::FOLLOW_STATUSES
+        .iter()
+        .position(|status| *status == new.status)?;
+    let delta = crate::kit::transition::ordered(&old_index, &new_index);
+    (delta != 0.).then_some(delta)
+}
+
 pub(super) fn large_swipe(b: Browser, swipe: Swipe) -> bool {
     let route = b.route.get_untracked();
+    if let Browse::Channel(Channel::Following(query)) = route {
+        swipe_following(b, query, swipe);
+        return true;
+    }
     if !matches!(route.tab(), Some(Home::Anime | Home::Film)) && !matches!(route, Browse::Live(..))
     {
         return false;

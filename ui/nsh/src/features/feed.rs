@@ -293,6 +293,28 @@ fn same_phone_subpage(a: &Browse, b: &Browse) -> bool {
         )
 }
 
+fn subpage_slide(old: &Browse, new: &Browse) -> Option<f32> {
+    match (old, new) {
+        (Browse::Search(a), Browse::Search(b)) => {
+            let delta = filters::slide(a, b);
+            (delta != 0.).then_some(delta)
+        }
+        (Browse::Channel(Channel::Following(a)), Browse::Channel(Channel::Following(b))) => {
+            channels::follow_slide(a, b)
+        }
+        (
+            Browse::Library(mobile_client::library::Query::Category(a), _),
+            Browse::Library(mobile_client::library::Query::Category(b), _),
+        ) => library::favorites::category_slide(*a, *b),
+        (Browse::Creator(a), Browse::Creator(b))
+            if a.mine && b.mine && a.at.uid == b.at.uid =>
+        {
+            mine::space::secondary_slide(a.at.shelf, b.at.shelf)
+        }
+        _ => library::history_slide(old, new),
+    }
+}
+
 fn tv_home_grid(ctx: UiContext, route: &Browse) -> bool {
     ctx.is_tv() && route.tab().is_some() && !route.portrait()
 }
@@ -1960,6 +1982,10 @@ impl Browser {
                 && x <= self.shell.policy_untracked().overscan_padding().left + 24.
             {
                 self.back();
+                return;
+            }
+            if let Browse::Channel(Channel::Following(query)) = route {
+                channels::swipe_following(self, query, swipe);
             }
             return;
         }
@@ -1968,10 +1994,11 @@ impl Browser {
             if let Some(index) = swipe.index(&nav.tabs, nav.primary_tab(tab)) {
                 self.home(nav.tabs[index]);
             }
-        } else if (self.shell.tv || !library::history(&route))
-            && !library::favorites::active(self.shell.policy_untracked(), &route)
-            && let Some((current, _)) = library::controls(&route, self.shell.secure_storage)
-        {
+        } else if !self.shell.tv && library::history(&route) {
+            library::swipe_history(self, &route, swipe);
+        } else if library::favorites::active(self.shell.policy_untracked(), &route) {
+            self.favorites.swipe(self, &route, swipe);
+        } else if let Some((current, _)) = library::controls(&route, self.shell.secure_storage) {
             let next = if self.shell.family == UiFamily::LargeScreen {
                 library::swipe_target(swipe, current, self.shell.secure_storage, self.shell.tv)
             } else {
@@ -4417,5 +4444,124 @@ mod tests {
         assert_eq!(grid_move(geo, 8, 10, "down"), 8);
         assert_eq!(grid_move(geo, 9, 10, "up"), 5);
         assert_eq!(grid_move(geo, 7, 1000, "pageDown"), 19);
+    }
+
+    #[test]
+    fn secondary_tab_slides_follow_tab_order_without_sliding_on_filters() {
+        use app_core::{
+            favorites::{FavoriteCategory, NoteKind},
+            pgc::FollowStatus,
+            pgc_browse::{BrowseKind, FollowSort},
+        };
+        use mobile_client::{
+            catalog::channels::FollowQuery,
+            creator::{Query as CreatorQuery, Section, Shelf},
+            library::{HistoryFilter, Query as LibraryQuery},
+        };
+
+        let follow = |kind, status, updates_only, sort| {
+            Browse::Channel(Channel::Following(FollowQuery {
+                kind,
+                status,
+                updates_only,
+                sort,
+            }))
+        };
+        assert_eq!(
+            subpage_slide(
+                &follow(BrowseKind::Anime, None, false, FollowSort::LastWatched),
+                &follow(
+                    BrowseKind::Anime,
+                    Some(FollowStatus::Plan),
+                    false,
+                    FollowSort::LastWatched,
+                ),
+            ),
+            Some(12.)
+        );
+        assert_eq!(
+            subpage_slide(
+                &follow(
+                    BrowseKind::Anime,
+                    Some(FollowStatus::Finished),
+                    false,
+                    FollowSort::LastWatched,
+                ),
+                &follow(
+                    BrowseKind::Anime,
+                    Some(FollowStatus::Watching),
+                    false,
+                    FollowSort::LastWatched,
+                ),
+            ),
+            Some(-12.)
+        );
+        assert_eq!(
+            subpage_slide(
+                &follow(BrowseKind::Anime, None, false, FollowSort::LastWatched),
+                &follow(BrowseKind::Anime, None, true, FollowSort::FollowedAt),
+            ),
+            None
+        );
+
+        let category = |c| Browse::Library(LibraryQuery::Category(c), String::new());
+        assert_eq!(
+            subpage_slide(
+                &category(FavoriteCategory::Pgc(BrowseKind::Anime, FollowStatus::Plan)),
+                &category(FavoriteCategory::Pgc(
+                    BrowseKind::Anime,
+                    FollowStatus::Watching,
+                )),
+            ),
+            Some(12.)
+        );
+        assert_eq!(
+            subpage_slide(
+                &category(FavoriteCategory::Notes(NoteKind::Published)),
+                &category(FavoriteCategory::Notes(NoteKind::Private)),
+            ),
+            Some(-12.)
+        );
+
+        let uid = std::num::NonZeroU64::new(42).unwrap();
+        assert_eq!(
+            subpage_slide(
+                &Browse::Creator(CreatorQuery::mine(uid, Shelf::Account(Section::Coins))),
+                &Browse::Creator(CreatorQuery::mine(uid, Shelf::Account(Section::Experience))),
+            ),
+            Some(12.)
+        );
+        assert_eq!(
+            subpage_slide(
+                &Browse::Creator(CreatorQuery::mine(uid, Shelf::MutualFans)),
+                &Browse::Creator(CreatorQuery::mine(uid, Shelf::Fans)),
+            ),
+            Some(-12.)
+        );
+
+        let history = |cat| {
+            Browse::Library(
+                LibraryQuery::History {
+                    merged: true,
+                    category: cat,
+                    keyword: String::new(),
+                },
+                String::new(),
+            )
+        };
+        assert_eq!(
+            subpage_slide(
+                &history(HistoryFilter::All),
+                &history(HistoryFilter::Video)
+            ),
+            Some(12.)
+        );
+        assert_eq!(
+            subpage_slide(
+                &history(HistoryFilter::Video),
+                &history(HistoryFilter::All)
+            ),
+            Some(-12.)
+        );
     }
 }

@@ -7,9 +7,8 @@ fn slide(old: &Browse, new: &Browse) -> Option<f32> {
                 || social::phone_index(route).is_some()
                 || route == &Browse::Mine)
     }
-    if let (Browse::Search(a), Browse::Search(b)) = (old, new) {
-        let delta = filters::slide(a, b);
-        return (delta != 0.).then_some(delta);
+    if let Some(delta) = subpage_slide(old, new) {
+        return Some(delta);
     }
     match (primary(old), primary(new)) {
         (true, false) => Some(16.),

@@ -12,6 +12,35 @@ use crate::{
 use app_core::space::content::{ContentKind, SpaceTab};
 use mobile_client::creator::{self, Query, Section as AccountSection, Shelf};
 
+const RECORD_SHELVES: [Shelf; 2] = [
+    Shelf::Account(AccountSection::Coins),
+    Shelf::Account(AccountSection::Experience),
+];
+
+pub(in crate::features::feed) fn secondary_slide(old: Shelf, new: Shelf) -> Option<f32> {
+    if old == new {
+        return None;
+    }
+    let pair = if RECORD_SHELVES.contains(&old) && RECORD_SHELVES.contains(&new) {
+        Some((
+            RECORD_SHELVES.iter().position(|shelf| *shelf == old)?,
+            RECORD_SHELVES.iter().position(|shelf| *shelf == new)?,
+        ))
+    } else if matches!(old, Shelf::Fans | Shelf::MutualFans)
+        && matches!(new, Shelf::Fans | Shelf::MutualFans)
+    {
+        Some((
+            usize::from(old == Shelf::MutualFans),
+            usize::from(new == Shelf::MutualFans),
+        ))
+    } else {
+        None
+    };
+    let (old_index, new_index) = pair?;
+    let delta = crate::kit::transition::ordered(&old_index, &new_index);
+    (delta != 0.).then_some(delta)
+}
+
 pub(in crate::features::feed) fn own(route: &Browse) -> bool {
     matches!(route, Browse::Creator(q) if q.mine)
 }
@@ -406,10 +435,21 @@ impl Space {
 
     pub(in crate::features::feed) fn swipe(self, b: Browser, q: &Query, swipe: Swipe) {
         let tabs = self.info.get_untracked().tabs();
-        if let Some(index) = tabs.iter().position(|s| group(*s) == group(q.at.shelf))
-            && let Some(next) = swipe.adjacent(index, tabs.len())
-        {
-            self.visit(b, q, tabs[next], false);
+        if let Some(index) = tabs.iter().position(|s| group(*s) == group(q.at.shelf)) {
+            if let Some(next) = swipe.adjacent(index, tabs.len()) {
+                self.visit(b, q, tabs[next], false);
+            }
+            return;
+        }
+        if RECORD_SHELVES.contains(&q.at.shelf) {
+            if let Some(next) = swipe.index(&RECORD_SHELVES, q.at.shelf) {
+                self.visit(b, q, RECORD_SHELVES[next], true);
+            }
+            return;
+        }
+        let shelves = b.follows.swipe_shelves(q.at.shelf);
+        if let Some(next) = swipe.index(&shelves, q.at.shelf) {
+            self.visit(b, q, shelves[next], false);
         }
     }
 

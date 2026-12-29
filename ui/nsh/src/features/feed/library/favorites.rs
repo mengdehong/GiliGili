@@ -22,6 +22,32 @@ const CATEGORIES: [Category; 6] = [
     Category::Courses,
 ];
 
+const NOTE_KINDS: [NoteKind; 2] = [NoteKind::Private, NoteKind::Published];
+
+pub(in crate::features::feed) fn category_slide(old: Category, new: Category) -> Option<f32> {
+    let (old_index, new_index) = match (old, new) {
+        (Category::Pgc(a, old_status), Category::Pgc(b, new_status))
+            if a == b && old_status != new_status =>
+        {
+            (
+                FollowStatus::FOLLOWING
+                    .iter()
+                    .position(|status| *status == old_status)?,
+                FollowStatus::FOLLOWING
+                    .iter()
+                    .position(|status| *status == new_status)?,
+            )
+        }
+        (Category::Notes(old_kind), Category::Notes(new_kind)) if old_kind != new_kind => (
+            NOTE_KINDS.iter().position(|kind| *kind == old_kind)?,
+            NOTE_KINDS.iter().position(|kind| *kind == new_kind)?,
+        ),
+        _ => return None,
+    };
+    let delta = crate::kit::transition::ordered(&old_index, &new_index);
+    (delta != 0.).then_some(delta)
+}
+
 pub(in crate::features::feed) fn active(ctx: UiContext, route: &Browse) -> bool {
     !ctx.is_tv() && matches!(route, Browse::Library(q, _) if q.favorites())
 }
@@ -874,6 +900,27 @@ impl Directory {
         }
         controls.push(Control::Layout);
         controls
+    }
+
+    pub(in crate::features::feed) fn swipe(self, b: Browser, route: &Browse, swipe: Swipe) {
+        if self.selecting.get_untracked() {
+            return;
+        }
+        let Browse::Library(Query::Category(category), name) = route else {
+            return;
+        };
+        let next = match *category {
+            Category::Pgc(kind, status) => swipe
+                .index(&FollowStatus::FOLLOWING, status)
+                .map(|index| Category::Pgc(kind, FollowStatus::FOLLOWING[index])),
+            Category::Notes(kind) => swipe
+                .index(&NOTE_KINDS, kind)
+                .map(|index| Category::Notes(NOTE_KINDS[index])),
+            _ => None,
+        };
+        if let Some(tab) = next {
+            b.go(Browse::Library(Query::Category(tab), name.clone()));
+        }
     }
 
     pub(super) fn range(self, b: Browser, route: &Browse) -> Option<(usize, usize)> {
