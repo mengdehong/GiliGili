@@ -432,6 +432,7 @@ impl Chat {
         self.length.replace(n);
         self.transcript_rows.replace(items.clone());
         let rows = stored(items);
+        let body_font = computed(move || TypeScale::for_distance(ctx.get().distance).body);
         let config = SheetConfig::new("live-transcript", "最近消息")
             .with_subtitle("按确认键可屏蔽用户或弹幕")
             .with_back()
@@ -445,10 +446,10 @@ impl Chat {
             )
             .child(
                 list(n, move |at| {
-                    let row = move || {
+                    let current = computed(move || {
                         let i = at.index();
-                        rows.with(|items| items.iter().rev().nth(i).cloned())
-                    };
+                        rows.with(|items| items.iter().rev().nth(i).map(|row| message(row)))
+                    });
                     let focused = move || shows_focus(ctx.get(), self.focus.get() == at.index());
                     view()
                         .p(px(tokens::space::SM + 2.))
@@ -470,19 +471,20 @@ impl Chat {
                         })
                         .gap(px(tokens::space::XS + 2.))
                         .on_press(move || {
-                            if let Some(selected) = row() {
+                            let i = at.index();
+                            if let Some(selected) =
+                                rows.with(|items| items.iter().rev().nth(i).cloned())
+                            {
                                 self.interactions.open_message_actions(r, selected);
                             }
                         })
                         .child(dynamic(move || {
-                            row().map(|row| {
-                                widgets::message(
-                                    &message(&row),
-                                    TypeScale::for_distance(ctx.get().distance).body,
-                                )
-                            })
+                            current
+                                .get()
+                                .map(|row| widgets::message(&row, body_font.get()))
                         }))
                 })
+                .key_at(move |i| rows.with(|items| items.iter().rev().nth(i).map(|row| row.key)))
                 .content_padding(px(tokens::space::SM))
                 .row_gap(px(tokens::space::XS + 1.))
                 .estimated_item_size(px(85.))

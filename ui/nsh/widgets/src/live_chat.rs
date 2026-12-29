@@ -97,6 +97,7 @@ fn feed(
 ) -> View {
     let visible =
         computed(move || tail.with(|t| t.visible(|| rows.with(|r| grouped(r)), |r| grouped(r))));
+    let body_font = computed(move || style.get().typography.body);
     let scroll = element_ref();
     effect(move || {
         if !rows.with(Vec::is_empty) && !tail.with(Tail::paused) {
@@ -118,15 +119,16 @@ fn feed(
                         .items_start()
                         .rounded(px(4.))
                         .role(AccessibilityRole::Button)
-                        .bind_test_id(move || format!("live-row-{key}"))
+                        .test_id(&format!("live-row-{key}"))
                         .on_press(move || send(Action::Message(key)))
                         .on_long_press(move || send(Action::Message(key)))
                         .on_context_menu(move |_: &ContextMenuEvent| send(Action::Message(key)))
-                        .child(chat_line(&row, style.get().typography.body, count)),
+                        .child(chat_line(&row, body_font.get(), count)),
                 )
             })
         },
     )
+    .key_at(move |i| visible.with(|r| r.get(i).map(|(row, _)| row.key)))
     .test_id("live-feed")
     .alignment(nsh_core::ListAlignment::Bottom)
     .flex_1()

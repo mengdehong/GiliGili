@@ -425,3 +425,64 @@ fn pressing_chat_row_emits_message_action() -> Result<(), &'static str> {
     assert!(has_text(&updated, "selected:7"));
     Ok(())
 }
+
+#[test]
+fn chat_feed_ring_buffer_shift_reuses_unchanged_rows() -> Result<(), &'static str> {
+    #[component]
+    fn RingBufferFixture() -> impl IntoElement {
+        let draft = crate::composer::Draft::new();
+        let make = |k: u64| {
+            std::sync::Arc::new(Message {
+                key: k,
+                sender: std::num::NonZeroU64::new(100 + (k % 13)),
+                author: format!("观众{k}"),
+                medal: None,
+                parts: vec![Run::Plain(format!("第 {k} 条消息"))],
+            })
+        };
+        let state = signal(Chat {
+            rows: (1..=128).map(make).collect(),
+            ..Default::default()
+        });
+        let next = stored(129u64);
+        on_host_event("batch", move |_| {
+            let start = next.get();
+            next.replace(start + 4);
+            state.update(|chat| {
+                let mut rows = chat.rows.clone();
+                rows.drain(..4);
+                rows.extend((start..start + 4).map(make));
+                chat.rows = rows;
+            });
+        });
+        view().size_full().child(chat_panel(
+            computed(ControlStyle::default),
+            computed(move || state.get()),
+            draft,
+            |_| {},
+        ))
+    }
+
+    let mut core = Core::new(
+        ApproxTextEngine,
+        Size {
+            width: px(390.),
+            height: px(500.),
+        },
+    );
+    core.mount_root(&Root::of::<RingBufferFixture>());
+    let _ = core.commit().ok_or("initial")?;
+    let _ = core.commit();
+    let before = core.work_counts();
+    for _ in 0..20 {
+        core.host_event("batch", &nsh_core::JsonValue::Null);
+        let _ = core.commit();
+    }
+    let delta = core.work_counts().since(before);
+    assert!(
+        delta.text_prepares <= 120,
+        "expected keyed reuse on ring-buffer shift, got text_prepares={}",
+        delta.text_prepares
+    );
+    Ok(())
+}
