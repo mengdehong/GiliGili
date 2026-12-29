@@ -110,10 +110,14 @@ pub enum State {
     DeleteFailed(String),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Progress {
     pub bytes: u64,
     pub total: Option<u64>,
+}
+
+fn is_empty_progress(progress: &Progress) -> bool {
+    *progress == Progress::default()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -125,7 +129,7 @@ pub struct Entry {
     pub state: State,
     pub position_ms: u64,
     root: PathBuf,
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "is_empty_progress")]
     pub progress: Progress,
 }
 
@@ -513,6 +517,13 @@ pub trait QueueStore: Send {
         root: &Path,
     ) -> Result<usize, String>;
     fn replace(&mut self, entry: Entry) -> Result<(), String>;
+    fn replace_async(&mut self, entry: Entry, on_done: Box<dyn FnOnce(Result<(), String>) + Send>) {
+        let result = self.replace(entry);
+        on_done(result);
+    }
+    fn flush_handle(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
     /// Apply the matching transitions in one transaction, preserving queue order.
     fn update_entries(&mut self, change: fn(&Entry) -> Option<Entry>) -> Result<(), String>;
     fn progress(&mut self, key: &Key, progress: Progress);
@@ -685,6 +696,24 @@ impl Scheduler {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    pub fn save_position_async(
+        queue: &mut dyn QueueStore,
+        key: &Key,
+        position_ms: u64,
+        on_done: Box<dyn FnOnce(Result<(), String>) + Send>,
+    ) -> bool {
+        let Some(mut entry) = queue
+            .get(key)
+            .filter(|entry| entry.state == State::Complete && entry.position_ms != position_ms)
+            .cloned()
+        else {
+            return false;
+        };
+        entry.position_ms = position_ms;
+        queue.replace_async(entry, on_done);
+        true
     }
 
     pub fn finish(

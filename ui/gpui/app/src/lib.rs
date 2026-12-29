@@ -439,11 +439,15 @@ impl MainView {
                 _ => {}
             }
             let history_flush = LocalHistory::pending_flush(cx);
+            let flush_downloads = downloads::global(cx).read(cx).flush_handle();
             let backend = playback_backend(cx);
             cx.background_executor().spawn(async move {
                 history_flush.await;
                 if let Some((session, api, revision)) = session {
                     session.save(api, revision);
+                }
+                if let Some(flush) = flush_downloads {
+                    flush();
                 }
                 backend.wait_for_stopped_players();
             })

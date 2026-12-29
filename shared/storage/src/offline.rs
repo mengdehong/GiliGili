@@ -1,10 +1,14 @@
 mod files;
 
 use std::{
+    collections::HashMap,
     ffi::OsStr,
     fs::{self, File},
     io,
     path::{Path, PathBuf},
+    sync::mpsc,
+    thread::{self, JoinHandle},
+    time::Duration,
 };
 
 use app_core::{
@@ -27,14 +31,199 @@ pub(super) fn default_path(directory: &Path) -> PathBuf {
     directory.join("offline")
 }
 
+type WriteCallback = Box<dyn FnOnce(Result<(), String>) + Send>;
+
+enum DbCommand {
+    ReplaceAsync {
+        key: Key,
+        entry: Box<Entry>,
+        on_done: WriteCallback,
+    },
+    Run(Box<dyn FnOnce(&mut Connection) + Send>),
+    Flush(mpsc::Sender<()>),
+}
+
+struct Db(DbState);
+
+enum DbState {
+    Inline(Connection),
+    Worker {
+        tx: mpsc::Sender<DbCommand>,
+        join: Option<JoinHandle<()>>,
+    },
+    Closed,
+}
+
+impl Db {
+    fn new(connection: Connection) -> Self {
+        Self(DbState::Inline(connection))
+    }
+
+    fn with_connection<T: Send + 'static>(
+        &mut self,
+        op: impl FnOnce(&mut Connection) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        match &mut self.0 {
+            DbState::Inline(connection) => op(connection),
+            DbState::Worker { tx, .. } => {
+                let (reply_tx, reply_rx) = mpsc::channel();
+                tx.send(DbCommand::Run(Box::new(move |connection| {
+                    let _ = reply_tx.send(op(connection));
+                })))
+                .map_err(|_| "离线缓存索引写入线程已停止。".to_owned())?;
+                reply_rx.recv().map_err(|_| "离线缓存索引写入线程已停止。".to_owned())?
+            }
+            DbState::Closed => Err("离线缓存索引已关闭。".into()),
+        }
+    }
+
+    fn persist_async(&mut self, key: Key, entry: Entry, on_done: WriteCallback) {
+        if let DbState::Inline(_) = self.0 {
+            let (init_tx, init_rx) = mpsc::channel::<Connection>();
+            let (tx, rx) = mpsc::channel::<DbCommand>();
+            if let Ok(join) =
+                thread::Builder::new()
+                    .name("giligili-offline-db".into())
+                    .spawn(move || {
+                        if let Ok(connection) = init_rx.recv() {
+                            run_worker(connection, rx);
+                        }
+                    })
+                && let DbState::Inline(connection) = std::mem::replace(&mut self.0, DbState::Closed)
+            {
+                if init_tx.send(connection).is_ok() {
+                    self.0 = DbState::Worker { tx, join: Some(join) };
+                } else {
+                    let _ = join.join();
+                    on_done(Err("离线缓存索引写入线程启动失败。".into()));
+                    return;
+                }
+            }
+        }
+        match &mut self.0 {
+            DbState::Worker { tx, .. } => {
+                if let Err(mpsc::SendError(DbCommand::ReplaceAsync { on_done, .. })) =
+                    tx.send(DbCommand::ReplaceAsync { key, entry: Box::new(entry), on_done })
+                {
+                    on_done(Err("离线缓存索引写入线程已停止。".into()));
+                }
+            }
+            DbState::Inline(connection) => {
+                on_done(persist_entry(connection, &entry));
+            }
+            DbState::Closed => {
+                on_done(Err("离线缓存索引已关闭。".into()));
+            }
+        }
+    }
+
+    fn flush_handle(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        let DbState::Worker { tx, .. } = &self.0 else {
+            return None;
+        };
+        let (done_tx, done_rx) = mpsc::channel();
+        tx.send(DbCommand::Flush(done_tx)).ok()?;
+        Some(Box::new(move || {
+            let _ = done_rx.recv();
+        }))
+    }
+}
+
+impl Drop for Db {
+    fn drop(&mut self) {
+        if let DbState::Worker { tx, join } = std::mem::replace(&mut self.0, DbState::Closed) {
+            drop(tx);
+            if let Some(join) = join {
+                let _ = join.join();
+            }
+        }
+    }
+}
+
+fn run_worker(mut connection: Connection, rx: mpsc::Receiver<DbCommand>) {
+    let mut pending: Option<DbCommand> = None;
+    loop {
+        let first = match pending.take() {
+            Some(command) => command,
+            None => match rx.recv() {
+                Ok(command) => command,
+                Err(_) => return,
+            },
+        };
+        match first {
+            DbCommand::Run(op) => op(&mut connection),
+            DbCommand::Flush(reply) => {
+                let _ = reply.send(());
+            }
+            DbCommand::ReplaceAsync { key, entry, on_done } => {
+                let mut batch: Vec<(Key, Box<Entry>, Vec<WriteCallback>)> =
+                    vec![(key, entry, vec![on_done])];
+                loop {
+                    match rx.try_recv() {
+                        Ok(DbCommand::ReplaceAsync { key, entry, on_done }) => {
+                            if let Some((_, slot, callbacks)) =
+                                batch.iter_mut().find(|(existing, _, _)| *existing == key)
+                            {
+                                *slot = entry;
+                                callbacks.push(on_done);
+                            } else {
+                                batch.push((key, entry, vec![on_done]));
+                            }
+                        }
+                        Ok(other) => {
+                            pending = Some(other);
+                            break;
+                        }
+                        Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => break,
+                    }
+                }
+                if batch.len() == 1 {
+                    if let Some((_, entry, callbacks)) = batch.into_iter().next() {
+                        let result = persist_entry(&connection, &entry);
+                        notify_callbacks(callbacks, result);
+                    }
+                } else {
+                    let result = (|| {
+                        let tx = connection.transaction().map_err(database_error)?;
+                        {
+                            let mut update = tx.prepare(UPDATE_SQL).map_err(database_error)?;
+                            for (_, entry, _) in &batch {
+                                persist(&mut update, entry)?;
+                            }
+                        }
+                        tx.commit().map_err(database_error)
+                    })();
+                    for (_, _, callbacks) in batch {
+                        notify_callbacks(callbacks, result.clone());
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn notify_callbacks(callbacks: Vec<WriteCallback>, result: Result<(), String>) {
+    let mut iter = callbacks.into_iter().peekable();
+    while let Some(callback) = iter.next() {
+        if iter.peek().is_some() {
+            callback(result.clone());
+        } else {
+            callback(result);
+            break;
+        }
+    }
+}
+
 pub struct Queue {
-    connection: Connection,
+    db: Db,
     entries: Vec<Entry>,
+    index: HashMap<Key, usize>,
     _lock: File,
 }
 
 const QUEUE_LOCK: &str = "offline.lock";
 const QUEUE_DATABASE: &str = "offline.sqlite3";
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct ResetDownloads {
     _lock: File,
@@ -72,10 +261,13 @@ impl Queue {
     }
 
     fn open_locked(directory: &Path, lock: File) -> Result<Self, String> {
-        let connection = Connection::open(directory.join(QUEUE_DATABASE)).map_err(database_error)?;
+        let mut connection = Connection::open(directory.join(QUEUE_DATABASE)).map_err(database_error)?;
+        connection.busy_timeout(BUSY_TIMEOUT).map_err(database_error)?;
         connection
             .execute_batch(
-                "CREATE TABLE IF NOT EXISTS offline (
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA synchronous = NORMAL;
+                 CREATE TABLE IF NOT EXISTS offline (
                     seq INTEGER PRIMARY KEY,
                     bvid TEXT NOT NULL,
                     cid TEXT NOT NULL,
@@ -84,7 +276,7 @@ impl Queue {
                 );",
             )
             .map_err(database_error)?;
-        let entries = {
+        let mut entries = {
             let mut query = connection
                 .prepare("SELECT entry FROM offline ORDER BY seq")
                 .map_err(database_error)?;
@@ -97,19 +289,100 @@ impl Queue {
                 })
                 .collect::<Result<Vec<Entry>, _>>()?
         };
-        let mut queue = Self { connection, entries, _lock: lock };
-        for mut entry in queue.entries.clone() {
-            let key = entry.key();
-            if entry.state == State::Removing {
-                queue.finish_removal(&key)?;
-                continue;
+        let mut updated = Vec::new();
+        let mut removed = Vec::new();
+        for (idx, entry) in entries.iter_mut().enumerate() {
+            match entry.state {
+                State::Complete => {}
+                State::Removing => {
+                    let folder = entry.directory();
+                    if let Err(error) = fs::remove_dir_all(&folder)
+                        && error.kind() != io::ErrorKind::NotFound
+                    {
+                        entry.state = State::DeleteFailed(error.to_string());
+                        updated.push(idx);
+                    } else {
+                        if let Some(parent) = folder.parent() {
+                            let _ = fs::remove_dir(parent);
+                        }
+                        removed.push(idx);
+                    }
+                }
+                State::DeleteFailed(_) => {
+                    entry.progress = files::progress(&entry.directory()).unwrap_or_default();
+                }
+                State::Queued | State::Downloading | State::Paused | State::Failed(_) => {
+                    let directory = entry.directory();
+                    let kind = entry.options.kind();
+                    let mut completed_bytes = None;
+                    let changed = entry.recover(|| {
+                        files::completed(&directory, kind)
+                            .map(|files| {
+                                files.map(|files| {
+                                    completed_bytes = Some(files.total_bytes());
+                                    files.duration_ms
+                                })
+                            })
+                            .map_err(|error| format!("无法读取缓存文件。{error}"))
+                    });
+                    if let Some(bytes) = completed_bytes {
+                        entry.progress = Progress { bytes, total: Some(bytes) };
+                    } else {
+                        entry.progress = files::progress(&directory).unwrap_or_default();
+                    }
+                    if changed {
+                        updated.push(idx);
+                    }
+                }
             }
-            if recover_entry(&mut entry) {
-                queue.replace(entry)?;
-            }
-            queue.refresh_progress(&key);
         }
-        Ok(queue)
+        if !updated.is_empty() || !removed.is_empty() {
+            let tx = connection.transaction().map_err(database_error)?;
+            if !updated.is_empty() {
+                let mut update = tx.prepare(UPDATE_SQL).map_err(database_error)?;
+                for &idx in &updated {
+                    if let Some(entry) = entries.get(idx) {
+                        persist(&mut update, entry)?;
+                    }
+                }
+            }
+            if !removed.is_empty() {
+                let mut delete = tx.prepare(DELETE_SQL).map_err(database_error)?;
+                for &idx in &removed {
+                    if let Some(entry) = entries.get(idx) {
+                        let key = entry.key();
+                        delete
+                            .execute(params![key.bvid.as_str(), key.storage_id()])
+                            .map_err(database_error)?;
+                    }
+                }
+            }
+            tx.commit().map_err(database_error)?;
+            if !removed.is_empty() {
+                let mut remove_iter = removed.into_iter().peekable();
+                let mut i = 0usize;
+                entries.retain(|_| {
+                    let keep = if remove_iter.peek() == Some(&i) {
+                        remove_iter.next();
+                        false
+                    } else {
+                        true
+                    };
+                    i += 1;
+                    keep
+                });
+            }
+        }
+        let mut index = HashMap::with_capacity(entries.len());
+        for (idx, entry) in entries.iter().enumerate() {
+            index.insert(entry.key(), idx);
+        }
+        Ok(Self {
+            db: Db::new(connection),
+            entries,
+            index,
+            _lock: lock,
+        })
     }
 
     pub fn reset_downloads(directory: &Path) -> Result<ResetDownloads, String> {
@@ -148,25 +421,33 @@ impl QueueStore for Queue {
         account: Identity,
         root: &Path,
     ) -> Result<usize, String> {
-        let mut added = Vec::new();
-        let tx = self.connection.transaction().map_err(database_error)?;
-        for episode in episodes {
-            let entry = Entry::new(episode, options, account, root.to_owned());
-            let json = serde_json::to_string(&entry).map_err(|error| error.to_string())?;
-            let inserted = tx
-                .execute(
-                    "INSERT INTO offline (bvid, cid, entry) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(bvid, cid) DO NOTHING",
-                    params![entry.episode.bvid.as_str(), entry.key().storage_id(), json],
-                )
-                .map_err(database_error)?;
-            if inserted != 0 {
-                added.push(entry);
+        let root = root.to_owned();
+        let added = self.db.with_connection(move |connection| {
+            let mut added = Vec::new();
+            let tx = connection.transaction().map_err(database_error)?;
+            {
+                let mut insert = tx.prepare(INSERT_SQL).map_err(database_error)?;
+                for episode in episodes {
+                    let entry = Entry::new(episode, options, account, root.clone());
+                    let json = serde_json::to_string(&entry).map_err(|error| error.to_string())?;
+                    let inserted = insert
+                        .execute(params![entry.episode.bvid.as_str(), entry.key().storage_id(), json])
+                        .map_err(database_error)?;
+                    if inserted != 0 {
+                        added.push(entry);
+                    }
+                }
             }
-        }
-        tx.commit().map_err(database_error)?;
+            tx.commit().map_err(database_error)?;
+            Ok(added)
+        })?;
         let count = added.len();
-        self.entries.extend(added);
+        self.entries.reserve(count);
+        for entry in added {
+            let idx = self.entries.len();
+            self.index.insert(entry.key(), idx);
+            self.entries.push(entry);
+        }
         Ok(count)
     }
 
@@ -174,14 +455,44 @@ impl QueueStore for Queue {
         &self.entries
     }
 
+    fn get(&self, key: &Key) -> Option<&Entry> {
+        self.index.get(key).and_then(|&idx| self.entries.get(idx))
+    }
+
     fn replace(&mut self, entry: Entry) -> Result<(), String> {
         let key = entry.key();
-        let Some(current) = self.entries.iter_mut().find(|entry| entry.has_key(&key)) else {
+        let Some(&idx) = self.index.get(&key) else {
             return Ok(());
         };
-        persist(&mut self.connection.prepare(UPDATE_SQL).map_err(database_error)?, &entry)?;
-        *current = entry;
+        let json = serde_json::to_string(&entry).map_err(|error| error.to_string())?;
+        let bvid = key.bvid.as_str().to_owned();
+        let storage_id = key.storage_id();
+        self.db.with_connection(move |connection| {
+            let mut update = connection.prepare(UPDATE_SQL).map_err(database_error)?;
+            persist_raw(&mut update, &bvid, &storage_id, &json)
+        })?;
+        if let Some(current) = self.entries.get_mut(idx) {
+            *current = entry;
+        }
         Ok(())
+    }
+
+    fn replace_async(&mut self, entry: Entry, on_done: Box<dyn FnOnce(Result<(), String>) + Send>) {
+        let key = entry.key();
+        let Some(&idx) = self.index.get(&key) else {
+            on_done(Ok(()));
+            return;
+        };
+        let Some(current) = self.entries.get_mut(idx) else {
+            on_done(Ok(()));
+            return;
+        };
+        *current = entry.clone();
+        self.db.persist_async(key, entry, on_done);
+    }
+
+    fn flush_handle(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        self.db.flush_handle()
     }
 
     fn update_entries(&mut self, change: fn(&Entry) -> Option<Entry>) -> Result<(), String> {
@@ -194,19 +505,28 @@ impl QueueStore for Queue {
         if changes.is_empty() {
             return Ok(());
         }
-        let tx = self.connection.transaction().map_err(database_error)?;
-        let mut update = tx.prepare(UPDATE_SQL).map_err(database_error)?;
+        let mut updates = Vec::with_capacity(changes.len());
         for (index, entry) in &changes {
             let Some(existing) = self.entries.get(*index) else {
                 return Err("离线缓存索引状态异常。".into());
             };
+            let key = entry.key();
             if !entry.has_key(&existing.key()) {
                 return Err("不能在批量操作中改变离线任务标识。".into());
             }
-            persist(&mut update, entry)?;
+            let json = serde_json::to_string(entry).map_err(|error| error.to_string())?;
+            updates.push((key.bvid.as_str().to_owned(), key.storage_id(), json));
         }
-        drop(update);
-        tx.commit().map_err(database_error)?;
+        self.db.with_connection(move |connection| {
+            let tx = connection.transaction().map_err(database_error)?;
+            {
+                let mut update = tx.prepare(UPDATE_SQL).map_err(database_error)?;
+                for (bvid, storage_id, json) in &updates {
+                    persist_raw(&mut update, bvid, storage_id, json)?;
+                }
+            }
+            tx.commit().map_err(database_error)
+        })?;
         for (index, entry) in changes {
             if let Some(slot) = self.entries.get_mut(index) {
                 *slot = entry;
@@ -216,20 +536,26 @@ impl QueueStore for Queue {
     }
 
     fn progress(&mut self, key: &Key, progress: Progress) {
-        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.has_key(key)) {
+        if let Some(&idx) = self.index.get(key)
+            && let Some(entry) = self.entries.get_mut(idx)
+        {
             entry.progress = progress;
         }
     }
 
     fn refresh_progress(&mut self, key: &Key) {
-        if let Some(entry) = self.get(key) {
-            let directory = entry.directory();
-            self.progress(key, files::progress(&directory).unwrap_or_default());
+        if let Some(&idx) = self.index.get(key)
+            && let Some(entry) = self.entries.get_mut(idx)
+        {
+            entry.progress = files::progress(&entry.directory()).unwrap_or_default();
         }
     }
 
     fn finish_removal(&mut self, key: &Key) -> Result<(), String> {
-        let Some(entry) = self.get(key) else {
+        let Some(&idx) = self.index.get(key) else {
+            return Ok(());
+        };
+        let Some(entry) = self.entries.get(idx) else {
             return Ok(());
         };
         let folder = entry.directory();
@@ -243,39 +569,52 @@ impl QueueStore for Queue {
         if let Some(parent) = folder.parent() {
             let _ = fs::remove_dir(parent);
         }
-        self.connection
-            .execute(
-                "DELETE FROM offline WHERE bvid = ?1 AND cid = ?2",
-                params![key.bvid.as_str(), key.storage_id()],
-            )
-            .map_err(database_error)?;
-        self.entries.retain(|entry| !entry.has_key(key));
+        let bvid = key.bvid.as_str().to_owned();
+        let storage_id = key.storage_id();
+        self.db.with_connection(move |connection| {
+            connection
+                .execute(DELETE_SQL, params![bvid, storage_id])
+                .map_err(database_error)?;
+            Ok(())
+        })?;
+        self.index.remove(key);
+        self.entries.remove(idx);
+        for (i, entry) in self.entries.iter().enumerate().skip(idx) {
+            self.index.insert(entry.key(), i);
+        }
         Ok(())
     }
 }
 
+const INSERT_SQL: &str = "INSERT INTO offline (bvid, cid, entry) VALUES (?1, ?2, ?3)
+    ON CONFLICT(bvid, cid) DO NOTHING";
 const UPDATE_SQL: &str = "UPDATE offline SET entry = ?3 WHERE bvid = ?1 AND cid = ?2";
+const DELETE_SQL: &str = "DELETE FROM offline WHERE bvid = ?1 AND cid = ?2";
+
+fn persist_entry(connection: &Connection, entry: &Entry) -> Result<(), String> {
+    let mut update = connection.prepare(UPDATE_SQL).map_err(database_error)?;
+    persist(&mut update, entry)
+}
 
 fn persist(update: &mut rusqlite::Statement<'_>, entry: &Entry) -> Result<(), String> {
     let key = entry.key();
     let json = serde_json::to_string(entry).map_err(|error| error.to_string())?;
+    persist_raw(update, key.bvid.as_str(), &key.storage_id(), &json)
+}
+
+fn persist_raw(
+    update: &mut rusqlite::Statement<'_>,
+    bvid: &str,
+    storage_id: &str,
+    json: &str,
+) -> Result<(), String> {
     let count = update
-        .execute(params![key.bvid.as_str(), key.storage_id(), json])
+        .execute(params![bvid, storage_id, json])
         .map_err(database_error)?;
     if count != 1 {
         return Err("离线缓存索引缺少此任务。".into());
     }
     Ok(())
-}
-
-fn recover_entry(entry: &mut Entry) -> bool {
-    let directory = entry.directory();
-    let kind = entry.options.kind();
-    entry.recover(|| {
-        files::completed(&directory, kind)
-            .map(|files| files.map(|files| files.duration_ms))
-            .map_err(|error| format!("无法读取缓存文件。{error}"))
-    })
 }
 
 fn database_error(error: rusqlite::Error) -> String {
@@ -309,11 +648,15 @@ mod batch_tests {
         let options = Options::Video { video: 16, audio: None, play_info: false };
         queue.enqueue(episodes, options, Identity::Guest, dir.path()).unwrap();
         queue
-            .connection
-            .execute_batch(
-                "CREATE TEMP TRIGGER interrupted BEFORE UPDATE ON offline
-             WHEN OLD.cid = '2' BEGIN SELECT RAISE(ABORT, 'test'); END;",
-            )
+            .db
+            .with_connection(|connection| {
+                connection
+                    .execute_batch(
+                        "CREATE TEMP TRIGGER interrupted BEFORE UPDATE ON offline
+                     WHEN OLD.cid = '2' BEGIN SELECT RAISE(ABORT, 'test'); END;",
+                    )
+                    .map_err(database_error)
+            })
             .unwrap();
         assert!(Scheduler::default().set_paused(&mut queue, true).is_err());
         assert!(queue.entries().iter().all(|e| e.state == State::Queued));

@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{self, BufReader, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -69,6 +69,14 @@ impl Files {
             .map(move |(index, track)| (video_path(directory, index), track))
             .chain(self.audio.iter().map(|track| (audio_path(directory), track)))
     }
+
+    pub(super) fn total_bytes(&self) -> u64 {
+        self.video
+            .iter()
+            .chain(&self.audio)
+            .filter_map(|track| track.size)
+            .fold(0, u64::saturating_add)
+    }
 }
 
 fn video_path(directory: &Path, index: usize) -> PathBuf {
@@ -87,6 +95,10 @@ fn size(path: &Path) -> u64 {
 }
 
 pub(super) fn completed(directory: &Path, kind: Kind) -> io::Result<Option<Files>> {
+    check_completed(directory, kind, true)
+}
+
+fn check_completed(directory: &Path, kind: Kind, open_tracks: bool) -> io::Result<Option<Files>> {
     let Some(files): Option<Files> = read_json(&directory.join(MEDIA))? else {
         return Ok(None);
     };
@@ -106,10 +118,12 @@ pub(super) fn completed(directory: &Path, kind: Kind) -> io::Result<Option<Files
         if !info.is_file() || info.len() == 0 || Some(info.len()) != part.size {
             return Ok(None);
         }
-        match File::open(path) {
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
+        if open_tracks {
+            match File::open(path) {
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error),
+            }
         }
     }
     Ok(Some(files))
@@ -134,14 +148,6 @@ fn stats(directory: &Path, files: &Files) -> Progress {
                 .map(|(total, size)| total.saturating_add(size));
             progress
         })
-}
-
-impl LocalFiles {
-    fn checked_media(&self, entry: &Entry, directory: &Path) -> io::Result<(Files, Metadata)> {
-        let files = completed(directory, entry.options.kind())?
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "缓存媒体文件不完整。"))?;
-        Ok((files, self.metadata(entry)?))
-    }
 }
 
 /// Construct a poster candidate without a filesystem lookup. The image
@@ -191,7 +197,9 @@ impl OfflineFiles for LocalFiles {
     fn media(&self, entry: &Entry) -> io::Result<LocalMedia> {
         let directory = entry.directory();
         let kind = entry.options.kind();
-        let (files, metadata) = self.checked_media(entry, &directory)?;
+        let files = completed(&directory, kind)?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "缓存媒体文件不完整。"))?;
+        let metadata = self.metadata(entry)?;
         let audio = audio_path(&directory);
         let tracks = match kind {
             Kind::Audio => LocalTracks::Audio(audio),
@@ -209,15 +217,9 @@ impl OfflineFiles for LocalFiles {
     }
 
     fn media_availability(&self, entry: &Entry) -> MediaAvailability {
-        match self.checked_media(entry, &entry.directory()) {
-            Ok((files, _)) => MediaAvailability::Available {
-                bytes: files
-                    .video
-                    .iter()
-                    .chain(&files.audio)
-                    .filter_map(|track| track.size)
-                    .fold(0, u64::saturating_add),
-            },
+        match check_completed(&entry.directory(), entry.options.kind(), false) {
+            Ok(Some(files)) => MediaAvailability::Available { bytes: files.total_bytes() },
+            Ok(None) => MediaAvailability::Incomplete,
             Err(error) if error.kind() == io::ErrorKind::NotFound => MediaAvailability::Incomplete,
             Err(error) => MediaAvailability::ReadError(error.kind()),
         }
@@ -662,8 +664,8 @@ impl Transfer<'_> {
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
-    match File::open(path) {
-        Ok(file) => Ok(Some(serde_json::from_reader(BufReader::new(file))?)),
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
