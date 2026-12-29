@@ -1029,6 +1029,7 @@ mod tests {
             progress: None,
             duration: Some(Duration::from_secs(90)),
             viewed_at: None,
+            is_live: None,
             queueable: true,
         };
         assert!(!LibraryList::History.preview_item(&item));
@@ -1058,6 +1059,7 @@ mod tests {
             viewed_at: day
                 .and_then(|date| date.and_hms_opt(12, 0, 0)?.and_local_timezone(Local).single())
                 .map(|date| date.with_timezone(&Utc)),
+            is_live: None,
             queueable: false,
         };
         let items = [item(Some(today)), item(None), item(today.pred_opt()), item(Some(today))];

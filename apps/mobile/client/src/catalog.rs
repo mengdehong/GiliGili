@@ -207,6 +207,15 @@ pub struct Card {
 }
 
 impl Card {
+    pub(crate) const LIVE_BADGE: &str = "直播中";
+
+    pub fn active_live_room(&self) -> Option<NonZeroU64> {
+        match self.target {
+            Target::Live(id) if self.badge.as_deref() == Some(Self::LIVE_BADGE) => Some(id),
+            _ => None,
+        }
+    }
+
     pub fn published_label(&self) -> Option<String> {
         let date = chrono::DateTime::from_timestamp(self.published.filter(|v| *v > 0)?, 0)?;
         Some(ui_model::format::published_label(
@@ -271,7 +280,7 @@ impl Card {
         })
     }
 
-    fn live(room: live::LiveRoomCard) -> Self {
+    pub fn live(room: live::LiveRoomCard) -> Self {
         Self {
             target: Target::Live(room.room),
             title: room.title,
@@ -287,7 +296,14 @@ impl Card {
             viewed_at: None,
             history_key: None,
             progress: None,
-            badge: Some(if room.live { "直播中" } else { "未开播" }.into()),
+            badge: Some(
+                if room.live {
+                    Self::LIVE_BADGE
+                } else {
+                    "未开播"
+                }
+                .into(),
+            ),
         }
     }
 
@@ -307,13 +323,18 @@ impl Card {
             viewed_at: item.viewed_at.map(|at| at.timestamp()),
             history_key: None,
             progress: item.progress,
-            badge: item.viewed_at.map(|at| {
-                ui_model::format::history_viewed(
-                    at.with_timezone(&chrono::Local),
-                    chrono::Local::now().date_naive(),
-                    true,
-                )
-            }),
+            badge: item
+                .is_live
+                .map(|live| if live { Self::LIVE_BADGE } else { "已下播" }.to_owned())
+                .or_else(|| {
+                    item.viewed_at.map(|at| {
+                        ui_model::format::history_viewed(
+                            at.with_timezone(&chrono::Local),
+                            chrono::Local::now().date_naive(),
+                            true,
+                        )
+                    })
+                }),
         })
     }
 }
@@ -1578,6 +1599,7 @@ mod tests {
             progress: None,
             duration: Some(Duration::from_secs(60)),
             viewed_at: None,
+            is_live: None,
             queueable: true,
         })
         .ok_or("card")?;

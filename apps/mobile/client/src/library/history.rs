@@ -265,6 +265,7 @@ mod tests {
             progress: None,
             duration: None,
             viewed_at: chrono::DateTime::from_timestamp(at, 0),
+            is_live: None,
             queueable: false,
         }
     }
