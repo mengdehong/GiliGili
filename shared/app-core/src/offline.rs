@@ -521,6 +521,9 @@ pub trait QueueStore: Send {
         let result = self.replace(entry);
         on_done(result);
     }
+    fn last_write_failed(&self, _key: &Key) -> bool {
+        false
+    }
     fn flush_handle(&self) -> Option<Box<dyn FnOnce() + Send>> {
         None
     }
@@ -683,19 +686,28 @@ impl Scheduler {
         Ok(())
     }
 
+    fn position_update(queue: &dyn QueueStore, key: &Key, position_ms: u64) -> Option<Entry> {
+        let entry = queue.get(key)?;
+        if entry.state != State::Complete
+            || (entry.position_ms == position_ms && !queue.last_write_failed(key))
+        {
+            return None;
+        }
+        let mut update = entry.clone();
+        update.position_ms = position_ms;
+        Some(update)
+    }
+
     pub fn save_position(
         queue: &mut dyn QueueStore,
         key: &Key,
         position_ms: u64,
     ) -> Result<bool, String> {
-        if queue
-            .get(key)
-            .is_some_and(|entry| entry.state == State::Complete && entry.position_ms != position_ms)
-        {
-            edit(queue, key, |entry| entry.position_ms = position_ms)?;
-            return Ok(true);
-        }
-        Ok(false)
+        let Some(entry) = Self::position_update(queue, key, position_ms) else {
+            return Ok(false);
+        };
+        queue.replace(entry)?;
+        Ok(true)
     }
 
     pub fn save_position_async(
@@ -704,14 +716,9 @@ impl Scheduler {
         position_ms: u64,
         on_done: Box<dyn FnOnce(Result<(), String>) + Send>,
     ) -> bool {
-        let Some(mut entry) = queue
-            .get(key)
-            .filter(|entry| entry.state == State::Complete && entry.position_ms != position_ms)
-            .cloned()
-        else {
+        let Some(entry) = Self::position_update(queue, key, position_ms) else {
             return false;
         };
-        entry.position_ms = position_ms;
         queue.replace_async(entry, on_done);
         true
     }

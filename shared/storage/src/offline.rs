@@ -6,7 +6,11 @@ use std::{
     fs::{self, File},
     io,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -218,6 +222,7 @@ pub struct Queue {
     db: Db,
     entries: Vec<Entry>,
     index: HashMap<Key, usize>,
+    write_failures: HashMap<Key, Arc<AtomicBool>>,
     _lock: File,
 }
 
@@ -381,6 +386,7 @@ impl Queue {
             db: Db::new(connection),
             entries,
             index,
+            write_failures: HashMap::new(),
             _lock: lock,
         })
     }
@@ -471,6 +477,7 @@ impl QueueStore for Queue {
             let mut update = connection.prepare(UPDATE_SQL).map_err(database_error)?;
             persist_raw(&mut update, &bvid, &storage_id, &json)
         })?;
+        self.write_failures.remove(&key);
         if let Some(current) = self.entries.get_mut(idx) {
             *current = entry;
         }
@@ -488,7 +495,22 @@ impl QueueStore for Queue {
             return;
         };
         *current = entry.clone();
-        self.db.persist_async(key, entry, on_done);
+        let failed = Arc::new(AtomicBool::new(false));
+        self.write_failures.insert(key.clone(), failed.clone());
+        self.db.persist_async(
+            key,
+            entry,
+            Box::new(move |result| {
+                failed.store(result.is_err(), Ordering::Release);
+                on_done(result);
+            }),
+        );
+    }
+
+    fn last_write_failed(&self, key: &Key) -> bool {
+        self.write_failures
+            .get(key)
+            .is_some_and(|failed| failed.load(Ordering::Acquire))
     }
 
     fn flush_handle(&self) -> Option<Box<dyn FnOnce() + Send>> {
@@ -528,6 +550,7 @@ impl QueueStore for Queue {
             tx.commit().map_err(database_error)
         })?;
         for (index, entry) in changes {
+            self.write_failures.remove(&entry.key());
             if let Some(slot) = self.entries.get_mut(index) {
                 *slot = entry;
             }
@@ -578,6 +601,7 @@ impl QueueStore for Queue {
             Ok(())
         })?;
         self.index.remove(key);
+        self.write_failures.remove(key);
         self.entries.remove(idx);
         for (i, entry) in self.entries.iter().enumerate().skip(idx) {
             self.index.insert(entry.key(), i);

@@ -348,3 +348,43 @@ fn media_availability_skips_info_json_while_preserving_media_and_manifest_checks
     ));
     Ok(())
 }
+
+#[test]
+fn failed_position_can_be_retried_at_the_same_timestamp() -> Result<(), String> {
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    let mut queue = Queue::open(root)?;
+    queue.enqueue(vec![episode(1)?], Options::Audio { audio_quality: 80 }, Identity::Guest, root)?;
+    let mut entry = queue.entries()[0].clone();
+    entry.state = State::Complete;
+    let key = entry.key();
+    queue.replace(entry)?;
+
+    let db = rusqlite::Connection::open(root.join("offline.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail BEFORE UPDATE ON offline BEGIN SELECT RAISE(FAIL, 'temporary'); END;",
+    )
+    .unwrap();
+    let save = |queue: &mut Queue| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(Scheduler::save_position_async(
+            queue,
+            &key,
+            750,
+            Box::new(move |result| tx.send(result).unwrap())
+        ));
+        rx.recv().unwrap()
+    };
+    assert!(save(&mut queue).is_err());
+    db.execute_batch("DROP TRIGGER fail").unwrap();
+    save(&mut queue)?;
+    assert!(!Scheduler::save_position_async(
+        &mut queue,
+        &key,
+        750,
+        Box::new(|_| unreachable!())
+    ));
+    drop(queue);
+    assert_eq!(Queue::open(root)?.get(&key).unwrap().position_ms, 750);
+    Ok(())
+}
