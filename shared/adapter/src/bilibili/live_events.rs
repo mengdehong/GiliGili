@@ -504,14 +504,14 @@ fn history_danmaku(item: &Value) -> Option<LiveDanmaku> {
         uid,
         name: nonempty(&item["reply_uname"]).unwrap_or_default().into(),
     });
-    let image = nonempty(&item["emoticon"]["url"]).and_then(picture_url);
+    let image = super::comments::emote_sources(&item["emoticon"]).find_map(picture_url);
     let emotes = item["emots"]
         .as_object()
         .into_iter()
         .flatten()
         .filter_map(|(label, value)| {
             (!label.is_empty()).then_some(())?;
-            Some((label.clone(), picture_url(nonempty(&value["url"])?)?))
+            Some((label.clone(), super::comments::emote_sources(value).find_map(picture_url)?))
         })
         .collect::<Vec<_>>();
     if text.trim().is_empty() && image.is_none() {
@@ -651,14 +651,14 @@ fn danmaku(info: &[&RawValue]) -> Option<LiveDanmaku> {
         uid,
         name: nonempty(&extra["reply_uname"]).unwrap_or_default().into(),
     });
-    let image = nonempty(&header[13]["url"]).and_then(picture_url);
+    let image = super::comments::emote_sources(&header[13]).find_map(picture_url);
     let emotes = extra["emots"]
         .as_object()
         .into_iter()
         .flatten()
         .filter_map(|(label, value)| {
             (!label.is_empty()).then_some(())?;
-            Some((label.clone(), picture_url(nonempty(&value["url"])?)?))
+            Some((label.clone(), super::comments::emote_sources(value).find_map(picture_url)?))
         })
         .collect::<Vec<_>>();
     if text.trim().is_empty() && image.is_none() {
@@ -829,7 +829,7 @@ mod tests {
             "id_str": "hist-1",
             "dm_type": 0,
             "check_info": {"ts": 1700000001, "ct": "sig"},
-            "emots": {"[赞]": {"url": "//i0.hdslb.com/zan.png"}}
+            "emots": {"[赞]": {"url": "//i0.hdslb.com/zan.png","gif_url":"//i0.hdslb.com/zan.gif"}}
         });
         let msg = history_danmaku(&entry).unwrap();
         assert_eq!(msg.text, "刚刚[赞]");
@@ -844,7 +844,7 @@ mod tests {
         assert_eq!(msg.id.as_deref(), Some("hist-1"));
         assert_eq!(msg.emotes.len(), 1);
         assert_eq!(msg.emotes[0].0, "[赞]");
-        assert_eq!(msg.emotes[0].1.as_str(), "https://i0.hdslb.com/zan.png");
+        assert_eq!(msg.emotes[0].1.as_str(), "https://i0.hdslb.com/zan.gif");
     }
 
     #[test]

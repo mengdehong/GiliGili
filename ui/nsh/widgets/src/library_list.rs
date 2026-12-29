@@ -87,7 +87,7 @@ pub fn history_confirmation(
         .absolute()
         .inset_0()
         .p(px(16.))
-        .bg(rgb(tokens::player::SCRIM).opacity(0.68))
+        .bg(crate::sheet::modal_scrim)
         .items_center()
         .justify_center()
         .child(
@@ -95,15 +95,13 @@ pub fn history_confirmation(
                 .test_id("history-confirm")
                 .w_full()
                 .max_w(px(470.))
-                .bg(tokens::POPOVER)
-                .border_1()
-                .border_color(tokens::hairline)
-                .rounded(px(tokens::radius::XL))
+                .map(crate::sheet::dialog_surface)
                 .p(px(16.))
                 .gap(px(12.))
                 .child(
                     text(title)
                         .text_size(move || px(ctx.get().controls().typography.section))
+                        .line_height(move || ctx.get().controls().typography.heading_line())
                         .text_color(tokens::INK)
                         .font_weight(FontWeight::SEMIBOLD),
                 )

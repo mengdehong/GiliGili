@@ -92,18 +92,11 @@ pub(super) struct CoinPicker {
 
 impl CoinPicker {
     fn choice(&self, submitted: Option<u8>, amount: CoinAmount) -> CoinChoice {
-        let Some(submitted) = submitted else {
-            return CoinChoice::Waiting;
+        let balance = match self.balance {
+            ActiveLoad::Ready(balance) => balance,
+            _ => None,
         };
-        if !amount.fits(submitted) {
-            return CoinChoice::Limit {
-                remaining: CoinAmount::LIMIT.saturating_sub(submitted),
-            };
-        }
-        if matches!(self.balance, ActiveLoad::Ready(Some(balance)) if !balance.covers(amount)) {
-            return CoinChoice::Insufficient;
-        }
-        CoinChoice::Available
+        CoinChoice::evaluate(submitted, balance, amount)
     }
 }
 

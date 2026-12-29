@@ -12,8 +12,7 @@ use gpui_kit::{
     rgb, size,
 };
 use image::{RgbaImage, imageops::fast_blur};
-use material_colors::theme::Schemes;
-use ui_core::design::theme::generated;
+use ui_core::design::theme::generated::{self, Schemes};
 use ui_core::{
     design::{GRAIN_EDGE, GRAIN_OPACITY, grain_pixels},
     preferences::WallpaperAdjustments,
@@ -300,9 +299,9 @@ impl WallpaperImage {
     pub fn palette(&self, base: Palette) -> Option<Palette> {
         let schemes = self.schemes.get()?.as_ref()?;
         Some(base.with_wallpaper_scheme(if base.is_dark() {
-            &schemes.dark
+            schemes.dark
         } else {
-            &schemes.light
+            schemes.light
         }))
     }
 
@@ -576,7 +575,7 @@ mod tests {
         });
         let colors = wallpaper_schemes(&raster::render_bgra(image)).unwrap();
         for scheme in [colors.light, colors.dark] {
-            assert!(scheme.primary.blue > scheme.primary.red);
+            assert!((scheme.accent.fill & 0xff) > (scheme.accent.fill >> 16));
         }
     }
 
@@ -603,7 +602,7 @@ mod tests {
                     if follow_colors {
                         let pair = photo.schemes.get().unwrap().as_ref().unwrap();
                         let expected = if base.is_dark() { pair.dark } else { pair.light };
-                        assert_eq!(p.primary_fill(), expected.primary.as_u32());
+                        assert_eq!(p.primary_fill(), expected.accent.fill);
                         assert_ne!(p.primary_fill(), base.accent);
                     } else {
                         assert_eq!(p.primary_fill(), base.accent);

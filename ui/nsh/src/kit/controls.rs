@@ -11,46 +11,34 @@ pub fn value_indicator(
     value: impl IntoReactive<SharedString>,
     selector: bool,
 ) -> View {
-    view()
-        .when(selector, |v| {
-            v.min_h(move || {
-                px(if ctx.get().is_tv() {
+    if selector {
+        return ui_nsh_widgets::controls::selector(
+            ctx,
+            value,
+            move || (ctx.get().content_width() * 0.32 - 40.).clamp(52., 180.),
+            move || {
+                if ctx.get().is_tv() {
                     36.
                 } else {
                     ui_model::design::TAB_HEIGHT
-                })
-            })
-            .px(px(9.))
-            .rounded(px(tokens::radius::SM))
-            .bg(move || tokens::INK.rgba().opacity(0.045))
-        })
+                }
+            },
+        );
+    }
+    view()
         .flex_row()
         .items_center()
         .gap(px(tokens::space::XS))
         .child(
             text(value)
-                .max_w(move || {
-                    px(if selector {
-                        (ctx.get().content_width() * 0.32 - 40.).clamp(52., 180.)
-                    } else {
-                        (ctx.get().safe_width() * 0.33).min(204.)
-                    })
-                })
+                .max_w(move || px((ctx.get().safe_width() * 0.33).min(204.)))
                 .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                .text_color(if selector { tokens::INK } else { tokens::MUTED })
+                .text_color(tokens::MUTED)
                 .number_of_lines(1),
         )
         .child(dynamic(move || {
             let size = ControlScale::for_distance(ctx.get().distance).icon * 0.78;
-            icon(
-                if selector {
-                    tokens::icons::CHEVRON_DOWN
-                } else {
-                    tokens::icons::CHEVRON_RIGHT
-                },
-                size,
-                || tokens::META.rgba(),
-            )
+            icon(tokens::icons::CHEVRON_RIGHT, size, || tokens::META.rgba())
         }))
 }
 
@@ -83,7 +71,7 @@ pub(crate) fn send_button(
         .active(|s| s.bg(tokens::ACCENT_ACTIVE))
         .bg(move || {
             if ready() {
-                tokens::ACCENT
+                tokens::ACCENT_FILL
             } else {
                 tokens::HOVER
             }

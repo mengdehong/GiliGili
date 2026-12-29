@@ -5,7 +5,7 @@ pub mod timeline;
 use crate::{
     controls::{icon_hint, inset_divider, selection, switch_row},
     focus::{focus_border_width, focus_ring_only, reveal_focused, shows_focus},
-    icons::{self, BACK, icon},
+    icons::{self, BACK},
     sheet::{SheetPresentation, styled_row},
     tokens::{self, ControlContext, ControlLayout as DeviceLayout},
 };
@@ -106,7 +106,11 @@ pub fn floating_icon_button(
     on_press: impl Fn() + 'static,
 ) -> View {
     let size = move || px(tokens::MIN_TOUCH_TARGET.max(ctx.get().controls().scale.button));
-    view()
+    let motion = icons::IconMotion::new();
+    motion
+        .attach_icon(view(), glyph, move || {
+            ctx.get().controls().layout != DeviceLayout::Tv
+        })
         .size(size)
         .flex_none()
         .items_center()
@@ -137,7 +141,7 @@ pub fn floating_icon_button(
         .tooltip(icon_hint(name))
         .on_press(on_press)
         .child(dynamic(move || {
-            icon(glyph, ctx.get().controls().scale.icon, move || {
+            motion.icon(glyph, ctx.get().controls().scale.icon, false, move || {
                 if active() {
                     tokens::PLAYER_ACCENT.rgba()
                 } else {
@@ -234,7 +238,13 @@ pub fn hud_action(
     active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> View {
-    hud_target(ctx, focused, active, on_press)
+    let motion = icons::IconMotion::new();
+    motion
+        .attach(hud_target(ctx, focused, active, on_press), move || {
+            ctx.get().controls().layout != DeviceLayout::Tv
+                && action().motion == icons::ToggleMotion::None
+                && icons::glyph::lookup(action().glyph).is_some()
+        })
         .label(move || action().name)
         .tooltip(icon_hint(move || action().name))
         .child(
@@ -258,7 +268,8 @@ pub fn hud_action(
             )
             .child(dynamic(move || {
                 let size = ctx.get().controls().scale.icon;
-                icons::toggle_icon(
+                icons::toggle(
+                    motion,
                     move || action().glyph,
                     move || action().motion,
                     size,
@@ -624,7 +635,11 @@ pub fn tools_body(
                     let enabled = tile.enabled;
                     let label_text = tile.label.clone();
                     let value_text = tile.value.clone();
-                    view()
+                    let motion = icons::IconMotion::new();
+                    motion
+                        .attach_icon(view(), tile.icon, move || {
+                            enabled && ctx.get().controls().layout != DeviceLayout::Tv
+                        })
                         .test_id(tile.id)
                         .flex_1()
                         .min_w_0()
@@ -651,7 +666,7 @@ pub fn tools_body(
                         })
                         .child(dynamic(move || {
                             let icon_size = ctx.get().controls().scale.icon * 0.9;
-                            icon(tile.icon, icon_size, move || {
+                            motion.icon(tile.icon, icon_size, false, move || {
                                 (if active { tokens::ACCENT } else { tokens::INK }).rgba()
                             })
                         }))

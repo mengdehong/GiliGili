@@ -18,8 +18,8 @@ use app_core::{
     network::{Priority, ReadScope},
 };
 use gpui::{AppContext, BorrowAppContext, Entity};
-use gpui_kit::{App, Div, EntityId, Global, ObjectFit, RenderImage, Task, Window, WindowId};
-use super::image_policy::{Motion, Visibility, FAST_UPLOADS, MAX_LOADS, MAX_LOADS_WHILE_WARMING};
+use gpui_kit::{App, Bounds, Div, EntityId, Global, ObjectFit, Pixels, RenderImage, Task, Window, WindowId};
+use super::image_policy::{Motion, Uploads, Visibility, FAST_UPLOADS, MAX_LOADS, MAX_LOADS_WHILE_WARMING};
 
 const RETAINED_HOME_COVERS: usize = 16;
 const MAX_DECODED: usize = 256;
@@ -72,6 +72,12 @@ impl CoverResolution {
 struct CoverKey {
     url: Arc<str>,
     resolution: CoverResolution,
+}
+
+impl CoverKey {
+    fn compatible(&self, other: &Self) -> bool {
+        self.url == other.url && self.resolution.compatible(other.resolution)
+    }
 }
 
 struct CoverRequest {
@@ -275,17 +281,37 @@ struct FeedCovers {
 
 impl Global for FeedCovers {}
 
-#[cfg(feature = "memory-soak")]
-pub(super) fn painted(id: gpui::ImageId, cx: &mut App) {
-    if let Some(covers) = cx.try_global::<FeedCovers>()
-        && covers.painted.is_some()
-        && let Some((key, _)) = covers.decoded.iter().find(|(_, cover)| cover.image.id == id)
-    {
-        let url = key.url.clone();
-        cx.global_mut::<FeedCovers>()
-            .painted
-            .get_or_insert_default()
-            .insert(url);
+#[derive(Clone)]
+pub(super) struct LoadedCover {
+    key: CoverKey,
+    image: Arc<RenderImage>,
+}
+
+impl LoadedCover {
+    pub(super) fn paint(
+        self,
+        bounds: Bounds<Pixels>,
+        radius: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if !bounds.intersects(&window.content_mask().bounds) {
+            return;
+        }
+        let id = window.window_handle().window_id();
+        let Some(image) = ImageCache::for_paint(self.image, window, cx, |uploads, cx| {
+            FeedCovers::resident_fallback(&self.key, id, uploads, cx)
+        }) else {
+            return;
+        };
+        let image_bounds = ObjectFit::Cover.get_bounds(bounds, image.size(0));
+        let _painted = window.paint_image(bounds, image_bounds, radius.into(), image, 0, false);
+        #[cfg(feature = "memory-soak")]
+        if _painted.is_ok()
+            && let Some(painted) = cx.global_mut::<FeedCovers>().painted.as_mut()
+        {
+            painted.insert(self.key.url);
+        }
     }
 }
 
@@ -305,13 +331,34 @@ pub fn take_painted_covers(cx: &mut App) -> HashSet<Arc<str>> {
 }
 
 impl FeedCovers {
+    fn resident_fallback(
+        requested: &CoverKey,
+        id: WindowId,
+        uploads: &Uploads,
+        cx: &mut App,
+    ) -> Option<Arc<RenderImage>> {
+        cx.update_global::<Self, _>(|covers, cx| {
+            let current = covers.windows.get_mut(&id)?;
+            let (key, image) = current.reads.keys().find_map(|key| {
+                if !key.compatible(requested) {
+                    return None;
+                }
+                let image = &covers.decoded.get(key)?.image;
+                uploads.reuse(image.id, cx).then(|| (key.clone(), image.clone()))
+            })?;
+            current.observe(&key, cx);
+            current.use_cover(key, CoverUse::Visible);
+            Some(image)
+        })
+    }
+
     fn cached(&self, key: &CoverKey) -> Option<CoverKey> {
         if self.decoded.contains_key(key) {
             return Some(key.clone());
         }
         self.decoded
             .keys()
-            .filter(|cached| cached.url == key.url && cached.resolution.compatible(key.resolution))
+            .filter(|cached| cached.compatible(key))
             .max_by_key(|cached| {
                 let sufficient = cached.resolution.satisfies(key.resolution);
                 let bytes = cached.resolution.bytes();
@@ -321,10 +368,7 @@ impl FeedCovers {
     }
 
     fn loading_key(&self, key: &CoverKey) -> Option<CoverKey> {
-        self.loading
-            .keys()
-            .find(|pending| pending.url == key.url && pending.resolution.compatible(key.resolution))
-            .cloned()
+        self.loading.keys().find(|pending| pending.compatible(key)).cloned()
     }
 
     fn retry_allowed(&mut self, key: &CoverKey, now: Instant) -> bool {
@@ -350,7 +394,7 @@ impl FeedCovers {
         visibility: Visibility,
         window: &Window,
         cx: &mut App,
-    ) -> Option<Arc<RenderImage>> {
+    ) -> Option<LoadedCover> {
         Self::ensure(cx);
         if visibility == Visibility::Distant {
             return None;
@@ -386,7 +430,7 @@ impl FeedCovers {
                 && let Some(cover) = covers.decoded.get_mut(&displayed)
             {
                 cover.used = now;
-                let image = cover.image.clone();
+                let image = LoadedCover { key: key.clone(), image: cover.image.clone() };
                 let sufficient = displayed.resolution.satisfies(key.resolution);
                 current.observe(&displayed, cx);
                 current.use_cover(displayed, CoverUse::Visible);
@@ -948,7 +992,7 @@ pub(super) fn load(
     visibility: Visibility,
     window: &Window,
     cx: &mut App,
-) -> Option<Arc<RenderImage>> {
+) -> Option<LoadedCover> {
     FeedCovers::image(
         CoverKey { url, resolution: CoverResolution::Display(size) },
         visibility,
@@ -1431,6 +1475,83 @@ mod tests {
         assert!(cancelled[0].cancelled());
         assert!(!covers.windows[&window].home.contains(&keys[0]));
         assert!(covers.loading.contains_key(&keys[1]));
+    }
+
+    #[test]
+    fn reflow_keeps_visible_covers_painted_while_uploading_new_sizes() {
+        use gpui_kit::{Context, TestAppContext, TestDispatcher, div, prelude::*, px, size};
+        use super::super::{ImageClaimScope, begin_image_cache_frame};
+
+        struct Grid;
+        impl Render for Grid {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                begin_image_cache_frame(window, 1, ImageClaimScope::Visit, cx);
+                begin_feed_cover_frame(window, FeedCoverFrame::Home, cx);
+                ImageCache::set_motion(Motion { horizontal: false, speed: 12. }, window, cx);
+                let (columns, width) = if window.viewport_size().width < px(500.) {
+                    (3, 128.)
+                } else {
+                    (4, 96.)
+                };
+                div().flex().flex_wrap().w(px(384.)).children((0..3 * columns).map(|i| {
+                    div()
+                        .w(px(width))
+                        .h(px(width * 9. / 16.))
+                        .child(feed_cover(Some(&i.to_string())))
+                }))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|window, cx| {
+            FeedCovers::ensure(cx);
+            let covers = cx.global_mut::<FeedCovers>();
+            for width in [128., 96.] {
+                let resolution = display(width, width * 9. / 16., window.scale_factor());
+                let size = resolution.size();
+                for i in 0..12 {
+                    let key = CoverKey { url: i.to_string().into(), resolution };
+                    let image = render_cover(DynamicImage::new_rgba8(
+                        size.width.get().into(),
+                        size.height.get().into(),
+                    ));
+                    let bytes = resolution.bytes();
+                    covers.bytes += bytes;
+                    covers
+                        .decoded
+                        .insert(key, DecodedCover { image, bytes, used: Instant::now() });
+                }
+            }
+            Grid
+        });
+        cx.simulate_resize(size(px(400.), px(400.)));
+        cx.run_until_parked();
+        let painted = |cx: &mut gpui_kit::VisualTestContext, redraw: bool| {
+            cx.update(|window, cx| {
+                if redraw {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                }
+                let sprites = &window.rendered_scene().polychrome_sprites;
+                let exact = sprites
+                    .iter()
+                    .filter(|s| s.tile.bounds.size.width.0 as f32 == s.bounds.size.width.0);
+                (sprites.len(), exact.count())
+            })
+        };
+        let frames = 9usize.div_ceil(FAST_UPLOADS);
+        for _ in 0..frames {
+            painted(cx, true);
+        }
+        assert_eq!(painted(cx, false), (9, 9));
+        for (width, count, new) in [(600., 12usize, 3), (400., 9, 0)] {
+            cx.simulate_resize(size(px(width), px(400.)));
+            assert_eq!(painted(cx, false), (count, new));
+            for frame in 1..=frames {
+                assert_eq!(painted(cx, true), (count, count.min(new + frame * FAST_UPLOADS)));
+            }
+        }
     }
 
     #[test]

@@ -100,12 +100,25 @@ impl Player {
         dynamic(move || {
             let time = state.get()?;
             let tv = self.shell.tv;
-            let size = if tv { 18. } else { 14. };
+            let ctx = self.shell.ui_ctx.get();
+            let full = self.is_fullscreen();
+            let inline = time.is_some()
+                && ctx.is_phone()
+                && !ctx.is_landscape()
+                && !full
+                && !self.audio_only();
+            let (size, color) = if inline {
+                (TypeScale::HANDHELD.label, tokens::player::INK)
+            } else {
+                (if tv { 18. } else { 14. }, tokens::player::MUTED)
+            };
             let button = view()
                 .absolute()
-                .bg(tokens::player::floating_btn_bg())
-                .px(px(tokens::space::MD))
-                .py(px(10.))
+                .when(!inline, |v| {
+                    v.bg(tokens::player::floating_btn_bg())
+                        .px(px(tokens::space::MD))
+                        .py(px(10.))
+                })
                 .role(AccessibilityRole::Button);
             let fallback = if tv { 134. } else { 76. };
             let Some(time) = time else {
@@ -123,10 +136,18 @@ impl Player {
             if self.shell.in_pip.get() || self.is_locked() || self.scrub.get().is_some() {
                 return None;
             }
-            let action = if tv && self.is_fullscreen() {
+            let action = if tv && full {
                 "按左键从头播放"
             } else {
                 "从头播放"
+            };
+            let shadow = |text: Text| {
+                text.text_shadow([TextShadow {
+                    offset_x: px(0.),
+                    offset_y: px(1.),
+                    radius: px(2.),
+                    color: rgb(0).opacity(0.8).into(),
+                }])
             };
             Some(
                 button
@@ -134,16 +155,16 @@ impl Player {
                     .label("从头播放")
                     .on_press(move || self.restart_resume())
                     .rounded(px(tokens::radius::XS))
-                    .left(move || {
-                        px(if self.is_fullscreen() {
-                            self.shell.ui_ctx.get().playback_hud_insets().left
-                        } else {
-                            tokens::space::MD
-                        })
-                    })
+                    .left(px(if full {
+                        ctx.playback_hud_insets().left
+                    } else {
+                        tokens::space::MD
+                    }))
                     .bottom(move || {
                         let height = self.controls_height.get();
-                        px(if height > 0. {
+                        px(if inline {
+                            height.max(2. * tokens::MIN_TOUCH_TARGET)
+                        } else if height > 0. {
                             height + tokens::space::SM
                         } else {
                             fallback
@@ -151,13 +172,16 @@ impl Player {
                     })
                     .flex_row()
                     .items_center()
-                    .gap(px(tokens::space::MD))
                     .min_h(px(tokens::MIN_TOUCH_TARGET))
-                    .child(label(
-                        format!("续播至 {}", clock(time)),
-                        size,
-                        tokens::player::MUTED,
-                    ))
+                    .when(inline, |v| v.pt(px(tokens::space::LG)))
+                    .gap(px(if inline {
+                        tokens::space::SM
+                    } else {
+                        tokens::space::MD
+                    }))
+                    .child(
+                        label(format!("续播至 {}", clock(time)), size, color).when(inline, shadow),
+                    )
                     .child(
                         view()
                             .flex_row()
@@ -166,7 +190,7 @@ impl Player {
                             .child(icon(tokens::icons::RESTART, size, || {
                                 tokens::PLAYER_ACCENT.rgba()
                             }))
-                            .child(label(action, size, tokens::PLAYER_ACCENT)),
+                            .child(label(action, size, tokens::PLAYER_ACCENT).when(inline, shadow)),
                     ),
             )
         })
@@ -285,7 +309,7 @@ impl Player {
         }
     }
 
-    fn playback_time(self) -> View {
+    pub(super) fn playback_time(self) -> View {
         let ctx = self.shell.ui_ctx;
         let elapsed = computed(move || {
             self.scrub
@@ -370,9 +394,9 @@ impl Player {
         )
         .test_id(id)
     }
-    pub(super) fn transport_row(self, bar: Memo<Toolbar>) -> View {
+    pub(super) fn play_button(self) -> View {
         let playing = computed(move || self.is_playing());
-        let play = hud_action(
+        hud_action(
             self.shell.ui_ctx,
             move || HudAction::playback(playing.get()),
             move || self.hud_focused(Tool::Play),
@@ -389,14 +413,16 @@ impl Player {
         .on_long_press(move || {
             self.shell.note_touch_input();
             self.end_options();
-        });
+        })
+    }
 
+    pub(super) fn transport_row(self, bar: Memo<Toolbar>) -> View {
         view()
             .w_full()
             .flex_row()
             .items_center()
             .gap(px(if self.shell.tv { 4. } else { 0. }))
-            .child(play)
+            .child(self.play_button())
             .child(when(
                 move || bar.get().visible(Tool::Next),
                 move || self.action_icon(Tool::Next, NEXT, "播放下一个", "player-next"),
@@ -913,7 +939,7 @@ impl Player {
         Rail::playback(3.).view(move || self.played_fraction(), buffer)
     }
 
-    fn progress_bar(self) -> View {
+    pub(super) fn progress_bar(self) -> View {
         let inline = move || self.shell.policy().is_tablet() && !self.is_fullscreen();
         let bar = stored(1.0_f32);
         view()
@@ -939,7 +965,10 @@ impl Player {
                             .absolute()
                             .left(move || relative(self.played_fraction()))
                             .opacity(move || {
-                                if inline() || self.scrub.with(Option::is_some) {
+                                if inline()
+                                    || self.portrait_fullscreen()
+                                    || self.scrub.with(Option::is_some)
+                                {
                                     1.
                                 } else {
                                     0_f32

@@ -858,7 +858,34 @@ pub(super) fn controls(b: Browser, query: &Query) -> (usize, usize) {
     })
 }
 
+fn swipe_topic(b: Browser, query: &Query, swipe: Swipe) {
+    let Stream::Topic { sort, .. } = query.stream else {
+        return;
+    };
+    let order = b.rows.with(|rows| rows.order.clone()).unwrap_or_default();
+    let visible = if b.shell.family == UiFamily::Phone {
+        order.sorts.len().min(3)
+    } else {
+        order.sorts.len()
+    };
+    let Some(current) = order
+        .sorts
+        .iter()
+        .position(|item| Some(item.id) == sort.or(order.selected))
+        .filter(|&index| index < visible)
+    else {
+        return;
+    };
+    if let Some(index) = swipe.adjacent(current, visible) {
+        b.sort_topic(query.clone(), order.sorts[index].id, index);
+    }
+}
+
 pub(super) fn swipe(b: Browser, query: &Query, swipe: Swipe) {
+    if matches!(query.stream, Stream::Topic { .. }) {
+        swipe_topic(b, query, swipe);
+        return;
+    }
     if b.shell.family == crate::policy::UiFamily::Phone {
         if let Some(current) = b.route.with_untracked(phone_index)
             && let Some(index) = swipe.adjacent(current, PHONE_FILTERS.len())
@@ -867,7 +894,7 @@ pub(super) fn swipe(b: Browser, query: &Query, swipe: Swipe) {
         }
         return;
     }
-    if !b.shell.secure_storage || matches!(query.stream, Stream::Topic { .. }) {
+    if !b.shell.secure_storage {
         return;
     }
     let (current, more) = controls(b, query);

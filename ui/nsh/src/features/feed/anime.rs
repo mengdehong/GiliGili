@@ -4,6 +4,7 @@ use crate::{
         controls::{divider, sized_icon_button, with_card_menu},
         focus::{focus_chrome, reveal_focused},
         media::{TileState, Video, VideoCover, VideoTile},
+        reveal::CoverReveal,
     },
     picker::{Choice, Picker},
 };
@@ -43,6 +44,7 @@ pub(super) struct Featured {
     items: [Signal<Rc<Vec<RecentAnime>>>; 2],
     loaded: [Stored<Option<Instant>>; 2],
     request: [Task; 2],
+    reveal: [CoverReveal; 2],
     pub(super) list_mode: Signal<bool>,
     undo: Stored<Option<UndoFollow>>,
     undo_banner: Signal<Option<(BrowseKind, String)>>,
@@ -60,6 +62,7 @@ impl Featured {
             items: [signal(Rc::default()), signal(Rc::default())],
             loaded: [stored(None), stored(None)],
             request: [Task::new(), Task::new()],
+            reveal: [CoverReveal::new(1), CoverReveal::new(1)],
             list_mode: signal(default_list),
             undo: stored(None),
             undo_banner: signal(None),
@@ -79,6 +82,7 @@ impl Featured {
             self.request[i].cancel();
             self.loaded[i].replace(None);
             self.items[i].set(Rc::default());
+            self.reveal[i].reset();
         }
         self.undo_timer.cancel();
         self.undo.replace(None);
@@ -133,29 +137,82 @@ impl Featured {
             return;
         }
         let epoch = shell.identity_epoch.get_untracked();
-        shell.load(
-            self.request[i],
-            Priority::Background,
-            move |app| series::recent_follows(app, kind, refresh),
-            move |result| {
-                if epoch != shell.identity_epoch.get_untracked() {
-                    return;
+        let client = shell.client.get();
+        let prefetch = |items: &[RecentAnime]| {
+            for item in items.iter().take(6) {
+                if let Some(url) = catalog::cover_url(item.cover.as_deref(), 480, true) {
+                    drop(prefetch_image(url));
                 }
-                match result {
-                    Ok(items) => {
-                        self.loaded[i].replace(Some(Instant::now()));
-                        self.items[i].set(Rc::new(items));
-                    }
-                    Err(e) if e.needs_sign_in() => self.clear(),
-                    Err(e) => log::warn!("continue {kind:?}: {}", e.diagnostic()),
-                }
-                if let Focus::Anime(entry) = b.focus.get_untracked()
-                    && !self.entries(kind).contains(&Focus::Anime(entry))
+            }
+        };
+        let fix_focus = move || {
+            if let Focus::Anime(entry) = b.focus.get_untracked()
+                && !self.entries(kind).contains(&Focus::Anime(entry))
+            {
+                b.focus.set(Focus::Anime(Entry::Index));
+            }
+        };
+        self.request[i].start(async move {
+            let mut has_cached = false;
+            if !refresh {
+                match client
+                    .read(Priority::Interactive, move |app| {
+                        series::cached_recent_follows(app, kind)
+                    })
+                    .await
                 {
-                    b.focus.set(Focus::Anime(Entry::Index));
+                    Ok((Some(items), needs_refresh)) => {
+                        if epoch != shell.identity_epoch.get_untracked() {
+                            return;
+                        }
+                        prefetch(&items);
+                        self.items[i].set(Rc::new(items));
+                        fix_focus();
+                        has_cached = true;
+                        if !needs_refresh {
+                            self.loaded[i].replace(Some(Instant::now()));
+                            return;
+                        }
+                    }
+                    Ok((None, _)) => {}
+                    Err(e) if e.needs_sign_in() => {
+                        if epoch == shell.identity_epoch.get_untracked() {
+                            self.clear();
+                            fix_focus();
+                        }
+                        return;
+                    }
+                    Err(e) => log::warn!("cached continue {kind:?}: {}", e.diagnostic()),
                 }
-            },
-        );
+            }
+            let priority = if has_cached {
+                Priority::Background
+            } else {
+                Priority::Interactive
+            };
+            match client
+                .read(priority, move |app| series::recent_follows(app, kind, true))
+                .await
+            {
+                Ok(items) => {
+                    if epoch != shell.identity_epoch.get_untracked() {
+                        return;
+                    }
+                    prefetch(&items);
+                    self.loaded[i].replace(Some(Instant::now()));
+                    self.items[i].set(Rc::new(items));
+                }
+                Err(e) if e.needs_sign_in() => {
+                    if epoch == shell.identity_epoch.get_untracked() {
+                        self.clear();
+                    }
+                }
+                Err(e) => log::warn!("continue {kind:?}: {}", e.diagnostic()),
+            }
+            if epoch == shell.identity_epoch.get_untracked() {
+                fix_focus();
+            }
+        });
     }
 
     pub(super) fn entries(self, kind: BrowseKind) -> Vec<Focus> {
@@ -248,51 +305,77 @@ impl Featured {
                     .all(|item| geo.get().metrics.fits_title(&item.title))
             }
         });
-        let cards = items.iter().enumerate().map(|(i, item)| {
-            let id = item.id;
-            let entry = Entry::Season(id);
-            let focused = move || focusable && b.focused(Focus::Anime(entry));
-            let items = items.clone();
-            let cover = VideoCover::new(ctx, move || {
-                let item = &items[i];
-                Video {
-                    title: item.title.clone(),
-                    owner: item.progress.clone(),
-                    badge: item.badge.clone(),
-                    cover: catalog::cover_url(item.cover.as_deref(), 480, true),
-                    ..Default::default()
+        let reveal = self.reveal[slot(kind)];
+        let visible_cols = ((ctx.get_untracked().content_width()
+            / (geo.get_untracked().width + geo.get_untracked().spacing).max(1.))
+        .ceil() as usize
+            + 1)
+        .clamp(2, 8);
+        reveal.reset_viewport();
+        reveal.begin_row(0, items.len(), visible_cols);
+        let cards: Vec<View> = items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                let id = item.id;
+                let entry = Entry::Season(id);
+                let focused = move || focusable && b.focused(Focus::Anime(entry));
+                let cover_url = catalog::cover_url(item.cover.as_deref(), 480, true);
+                let identity = format!("anime-{id}|{}", cover_url.as_deref().unwrap_or(""));
+                let reveal_slot = reveal.slot(0, i, identity, cover_url.is_some());
+                let items = items.clone();
+                let cover = VideoCover::new(ctx, move || {
+                    let item = &items[i];
+                    Video {
+                        title: item.title.clone(),
+                        owner: item.progress.clone(),
+                        badge: item.badge.clone(),
+                        cover: catalog::cover_url(item.cover.as_deref(), 480, true),
+                        ..Default::default()
+                    }
+                });
+                VideoTile {
+                    cover,
+                    metrics: computed(move || geo.get().metrics),
                 }
-            });
-            VideoTile {
-                cover,
-                metrics: computed(move || geo.get().metrics),
-            }
-            .grid(
-                move || MAX_CARDS + i,
-                move || TileState {
-                    focused: focused(),
-                    single_line: single.get(),
-                    ..Default::default()
-                },
-                move || {
-                    b.shell.note_touch_input();
-                    self.open_season(b, kind, id, focusable);
-                },
-                || {},
-                || {},
-            )
-            .test_id(&format!("{card_prefix}-{i}"))
-            .element_ref(&reveal_focused(ctx, focused))
-            .w(move || px(geo.get().width))
-            .flex_none()
-        });
+                .grid_revealed(
+                    move || MAX_CARDS + i,
+                    move || TileState {
+                        focused: focused(),
+                        single_line: single.get(),
+                        ..Default::default()
+                    },
+                    move || {
+                        b.shell.note_touch_input();
+                        self.open_season(b, kind, id, focusable);
+                    },
+                    || {},
+                    || {},
+                    Some(reveal_slot),
+                    None,
+                )
+                .test_id(&format!("{card_prefix}-{i}"))
+                .element_ref(&reveal_focused(ctx, focused))
+                .w(move || px(geo.get().width))
+                .flex_none()
+            })
+            .collect();
+        reveal.flush();
         scroll()
             .horizontal()
             .scrollbar(false)
             .test_id(list_id)
             .w_full()
             .h(move || px(geo.get().estimated))
-            .on_scroll_drag_start(move |_: &Point<Points>| b.shell.note_touch_input())
+            .on_scroll(move |e: &ScrollEvent| {
+                if e.offset.x.0 > 1. {
+                    reveal.on_scroll();
+                }
+            })
+            .on_scroll_drag_start(move |_: &Point<Points>| {
+                b.shell.note_touch_input();
+                reveal.on_scroll();
+            })
             .child(
                 view()
                     .flex_row()

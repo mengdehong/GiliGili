@@ -50,6 +50,74 @@ pub fn level_indicator(
                 ),
         )
 }
+pub fn edge_level_indicator(
+    brightness: bool,
+    title: impl IntoReactive<SharedString>,
+    value: impl Fn() -> u16 + Copy + 'static,
+    muted: impl Fn() -> bool + Copy + 'static,
+) -> View {
+    view()
+        .absolute()
+        .inset_0()
+        .pointer_events(PointerEvents::None)
+        .pt(|| safe_area().top + px(12.))
+        .when(brightness, |v| {
+            v.items_start().pl(|| safe_area().left + px(14.))
+        })
+        .when(!brightness, |v| {
+            v.items_end().pr(|| safe_area().right + px(14.))
+        })
+        .child(
+            view()
+                .test_id("player-level")
+                .label(title)
+                .w(move || px((42. * font_scale()).max(42.)))
+                .h(relative(0.38))
+                .min_h(px(80.))
+                .max_h(px(135.))
+                .items_center()
+                .py(px(tokens::space::SM))
+                .gap(px(6.))
+                .rounded(px(14.))
+                .bg(rgb(tokens::player::SCRIM).opacity(0.84))
+                .border(tokens::hairline_width)
+                .border_color(rgb(0xffffff).opacity(0.15))
+                .child(dynamic(move || {
+                    let glyph = if brightness {
+                        icons::SUN
+                    } else if muted() {
+                        icons::MUTE
+                    } else {
+                        icons::SOUND
+                    };
+                    icons::icon(glyph, 17., || rgb(INK))
+                }))
+                .child(
+                    view()
+                        .flex_1()
+                        .w(px(5.))
+                        .justify_end()
+                        .rounded_full()
+                        .bg(rgb(TRACK))
+                        .child(
+                            view()
+                                .w_full()
+                                .h(move || relative(f32::from(value().min(100)) / 100.))
+                                .rounded_full()
+                                .bg(tokens::PLAYER_ACCENT),
+                        ),
+                )
+                .child(
+                    text(move || format!("{}%", value()))
+                        .tabular_nums()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .number_of_lines(1)
+                        .text_color(rgb(INK)),
+                ),
+        )
+}
+
 pub fn sleep_badge(ctx: Memo<impl ControlContext>, caption: Signal<String>) -> View {
     view()
         .test_id("sleep-badge")

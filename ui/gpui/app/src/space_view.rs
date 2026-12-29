@@ -1668,7 +1668,7 @@ mod tests {
             avatar: None,
             banner: None,
             description: String::new(),
-            level: Some(6),
+            level: Some(app_core::space::UserLevel::Senior),
             following: Some(22),
             followers: Some(3),
             tabs: Vec::new(),
@@ -1685,6 +1685,7 @@ mod tests {
             let (cached, fetch) = mine_profile_plan(&store, uid, LoadMode::Open);
             assert_eq!(fetch, stale);
             let cached = cached.unwrap();
+            assert_eq!(cached.level, profile.level);
             assert_eq!(cached.previews[0].1.next, Some(Cursor::next(1, None)));
             assert_eq!(video_link(&cached.previews[0].1.items[0]), Some(&link));
             assert_eq!(snapshots::mine_dynamic_count(uid).read(&store).into_value(), Some(1));

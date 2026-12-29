@@ -15,7 +15,7 @@ struct Profile {
     name: String,
     avatar: Option<String>,
     banner: Option<String>,
-    level: Option<u8>,
+    level: Option<ui_nsh_widgets::space::Level>,
     stats: String,
     bio: String,
     subtitle: String,
@@ -276,7 +276,7 @@ impl Header {
                 .banner
                 .as_deref()
                 .and_then(|url| mobile_client::rich::width_thumbnail(url, 1280)),
-            level: profile.level,
+            level: profile.level.and_then(crate::kit::user_level),
             avatar,
             stats,
             bio,
@@ -360,84 +360,55 @@ impl Header {
         }
     }
 
-    fn banner_actions(
+    fn secondary_actions(
         self,
         browser: Browser,
-        q: Query,
+        uid: NonZeroU64,
         room: Option<NonZeroU64>,
-        on_scrim: bool,
-        fill_follow: bool,
     ) -> Option<View> {
         let ctx = browser.shell.ui_ctx;
-        let uid = q.at.uid;
         let other = browser.main_uid() != Some(uid);
-        let show_follow = other && browser.shell.secure_storage;
         let show_whisper = !browser.shell.tv && other && browser.shell.secure_storage;
         let show_more = browser.shell.clipboard || browser.shell.secure_storage;
-        if !(show_follow || show_whisper || room.is_some() || show_more) {
+        if !(show_whisper || room.is_some() || show_more) {
             return None;
         }
-        let follow = browser
-            .follows
-            .creator_button(browser, uid, on_scrim, fill_follow);
         let whisper = show_whisper.then(|| {
             let press = move || {
                 browser.shell.note_touch_input();
                 browser.sheet.set(Some(Sheet::Chat(uid)));
             };
-            if on_scrim {
-                ui_nsh_widgets::space::scrim_button(
-                    ctx,
-                    None,
-                    "私信",
-                    || false,
-                    || false,
-                    || true,
-                    press,
-                )
-            } else {
-                ui_nsh_widgets::controls::button(
-                    ctx,
-                    None,
-                    "私信",
-                    ui_nsh_widgets::controls::ButtonVariant::Outlined,
-                    || false,
-                    || false,
-                    || true,
-                    press,
-                )
-            }
+            ui_nsh_widgets::space::scrim_button(
+                ctx,
+                Some(CHAT),
+                "私信",
+                || false,
+                || false,
+                || true,
+                press,
+            )
             .test_id("creator-whisper")
         });
         let live = room.map(|room| {
             let focused = move || {
+                let shelf = browser.route.with(|route| match route {
+                    Browse::Creator(q) => q.at.shelf,
+                    _ => Shelf::Videos,
+                });
                 browser.focused(Focus::Filter(
-                    self.tabs(browser, q.at.shelf).items.len() + usize::from(q.at.shelf.playable()),
+                    self.tabs(browser, shelf).items.len() + usize::from(shelf.playable()),
                 ))
             };
             let press = move || browser.open(Target::Live(room));
-            if on_scrim {
-                ui_nsh_widgets::space::scrim_button(
-                    ctx,
-                    Some(LIVE),
-                    "直播中",
-                    focused,
-                    || false,
-                    || true,
-                    press,
-                )
-            } else {
-                ui_nsh_widgets::controls::button(
-                    ctx,
-                    Some(LIVE),
-                    "直播中",
-                    ui_nsh_widgets::controls::ButtonVariant::Quiet,
-                    focused,
-                    || true,
-                    || true,
-                    press,
-                )
-            }
+            ui_nsh_widgets::space::scrim_button(
+                ctx,
+                Some(LIVE),
+                "直播中",
+                focused,
+                || false,
+                || true,
+                press,
+            )
             .test_id("creator-live")
         });
         let more = show_more.then(|| {
@@ -445,37 +416,84 @@ impl Header {
                 browser.shell.note_touch_input();
                 browser.sheet.set(Some(Sheet::Space));
             };
-            if on_scrim {
-                ui_nsh_widgets::space::scrim_icon_button(
-                    ctx,
-                    MORE_HORIZ,
-                    "空间操作",
-                    || false,
-                    press,
-                )
-            } else {
-                ui_nsh_widgets::space::outlined_icon_button(
-                    ctx,
-                    MORE_HORIZ,
-                    "空间操作",
-                    || false,
-                    press,
-                )
-            }
-            .test_id("creator-actions")
+            ui_nsh_widgets::space::scrim_icon_button(ctx, MORE_HORIZ, "空间操作", || false, press)
+                .test_id("creator-actions")
         });
-        let show_dock_stats = move || {
-            on_scrim && ctx.get().content_height() > 460. && self.data.with(|p| !p.stats.is_empty())
-        };
-        let bar = if on_scrim {
-            ui_nsh_widgets::space::scrim_actions()
-        } else if fill_follow {
-            view().w_full().flex_row().items_center().gap(px(6.))
-        } else {
-            view().flex_none().flex_row().items_center().gap(px(6.))
-        };
         Some(
-            bar.test_id("creator-banner-actions")
+            ui_nsh_widgets::space::scrim_actions()
+                .test_id("creator-banner-actions")
+                .child(whisper)
+                .child(live)
+                .child(more),
+        )
+    }
+
+    fn banner_actions(
+        self,
+        browser: Browser,
+        uid: NonZeroU64,
+        room: Option<NonZeroU64>,
+    ) -> Option<View> {
+        let ctx = browser.shell.ui_ctx;
+        let other = browser.main_uid() != Some(uid);
+        let show_follow = other && browser.shell.secure_storage;
+        let show_whisper = !browser.shell.tv && other && browser.shell.secure_storage;
+        let show_more = browser.shell.clipboard || browser.shell.secure_storage;
+        if !(show_follow || show_whisper || room.is_some() || show_more) {
+            return None;
+        }
+        let follow = browser.follows.creator_button(browser, uid, true);
+        let whisper = show_whisper.then(|| {
+            let press = move || {
+                browser.shell.note_touch_input();
+                browser.sheet.set(Some(Sheet::Chat(uid)));
+            };
+            ui_nsh_widgets::space::scrim_button(
+                ctx,
+                Some(CHAT),
+                "私信",
+                || false,
+                || false,
+                || true,
+                press,
+            )
+            .test_id("creator-whisper")
+        });
+        let live = room.map(|room| {
+            let focused = move || {
+                let shelf = browser.route.with(|route| match route {
+                    Browse::Creator(q) => q.at.shelf,
+                    _ => Shelf::Videos,
+                });
+                browser.focused(Focus::Filter(
+                    self.tabs(browser, shelf).items.len() + usize::from(shelf.playable()),
+                ))
+            };
+            let press = move || browser.open(Target::Live(room));
+            ui_nsh_widgets::space::scrim_button(
+                ctx,
+                Some(LIVE),
+                "直播中",
+                focused,
+                || false,
+                || true,
+                press,
+            )
+            .test_id("creator-live")
+        });
+        let more = show_more.then(|| {
+            let press = move || {
+                browser.shell.note_touch_input();
+                browser.sheet.set(Some(Sheet::Space));
+            };
+            ui_nsh_widgets::space::scrim_icon_button(ctx, MORE_HORIZ, "空间操作", || false, press)
+                .test_id("creator-actions")
+        });
+        let show_dock_stats =
+            move || ctx.get().content_height() > 460. && self.data.with(|p| !p.stats.is_empty());
+        Some(
+            ui_nsh_widgets::space::scrim_actions()
+                .test_id("creator-banner-actions")
                 .child(when(show_dock_stats, move || {
                     view()
                         .flex_none()
@@ -514,30 +532,21 @@ impl Header {
                 }
         };
         let narrow = computed(move || available_width() < 650.);
-        let stacked_footer = computed(move || available_width() < 480.);
         let attached = computed(move || narrow.get() && ctx.get().content_height() > 460.);
         let uid = computed(move || match browser.route.get() {
             Browse::Creator(q) => Some(q.at.uid),
             _ => None,
         });
-        let actions_key = computed(move || {
-            if narrow.get() {
-                return None;
-            }
-            let Browse::Creator(q) = browser.route.get() else {
-                return None;
-            };
-            Some((q, self.data.with(|p| p.room)))
-        });
+        let actions_key = computed(move || Some((uid.get()?, self.data.with(|p| p.room))));
         let height = move || {
             let policy = ctx.get();
             px(if policy.content_height() < 460. {
                 86.
             } else if narrow.get() {
                 if policy.content_width() < 360. {
-                    114.
-                } else {
                     122.
+                } else {
+                    132.
                 }
             } else {
                 150.
@@ -550,6 +559,58 @@ impl Header {
             .child(view().px(move || px(margin())).pt(px(12.)).child(when(
                 move || uid.with(Option::is_some),
                 move || {
+                    let can_copy = browser.shell.clipboard;
+                    let uid_meta =
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.))
+                            .self_start()
+                            .min_w_0()
+                            .max_w_full()
+                            .rounded(px(tokens::radius::XS))
+                            .when(can_copy, |v| {
+                                v.hit_slop(EdgeInsets {
+                                    top: px(6.),
+                                    bottom: px(8.),
+                                    left: px(4.),
+                                    right: px(8.),
+                                })
+                                .role(AccessibilityRole::Button)
+                                .label("复制 UID")
+                                .tooltip(ui_nsh_widgets::controls::icon_hint("复制 UID"))
+                                .active(|s| s.opacity(0.72))
+                                .on_press(move || {
+                                    browser.shell.note_touch_input();
+                                    if let Some(uid) = uid.get_untracked() {
+                                        browser.copy(uid.to_string());
+                                    }
+                                })
+                            })
+                            .test_id("creator-banner-meta")
+                            .child(
+                                text(move || {
+                                    let Some(uid) = uid.get() else {
+                                        return String::new();
+                                    };
+                                    let compact_height = ctx.get().content_height() <= 460.;
+                                    self.data.with(|p| {
+                                        if compact_height && !p.stats.is_empty() {
+                                            format!("UID {uid} · {}", p.stats)
+                                        } else {
+                                            format!("UID {uid}")
+                                        }
+                                    })
+                                })
+                                .min_w_0()
+                                .flex_shrink(1.)
+                                .text_size(px(12.))
+                                .text_color(rgb(tokens::player::INK))
+                                .number_of_lines(1),
+                            )
+                            .child(can_copy.then(|| {
+                                icon(COPY, 11.5, || rgb(tokens::player::INK).opacity(0.75))
+                            }));
                     let identity = ui_nsh_widgets::space::Identity::reactive_view(
                         move || {
                             self.data.with(|p| {
@@ -562,31 +623,26 @@ impl Header {
                         },
                         move || self.data.with(|p| p.avatar.clone()),
                         move || self.data.with(|p| p.level),
-                        text(move || {
-                            let Some(uid) = uid.get() else {
-                                return String::new();
-                            };
-                            let compact_height = ctx.get().content_height() <= 460.;
-                            self.data.with(|p| {
-                                if compact_height && !p.stats.is_empty() {
-                                    format!("UID {uid} · {}", p.stats)
-                                } else {
-                                    format!("UID {uid}")
-                                }
-                            })
-                        })
-                        .text_size(px(12.))
-                        .text_color(rgb(tokens::player::INK))
-                        .number_of_lines(1)
-                        .test_id("creator-banner-meta"),
+                        uid_meta,
                     );
                     let banner_actions = when(
                         move || !narrow.get(),
                         move || {
                             dynamic(move || {
-                                let (q, room) = actions_key.get()?;
-                                self.banner_actions(browser, q, room, true, false)
+                                let (uid, room) = actions_key.get()?;
+                                self.banner_actions(browser, uid, room)
                             })
+                        },
+                    );
+                    let top_actions = when(
+                        move || attached.get(),
+                        move || {
+                            view().absolute().top(px(10.)).right(px(10.)).child(dynamic(
+                                move || {
+                                    let (uid, room) = actions_key.get()?;
+                                    self.secondary_actions(browser, uid, room)
+                                },
+                            ))
                         },
                     );
                     let banner = ui_nsh_widgets::space::reactive_banner(
@@ -598,78 +654,55 @@ impl Header {
                     .rounded(px(0.))
                     .test_id("creator-banner")
                     .min_h(height)
-                    .h(height);
+                    .h(height)
+                    .child(top_actions);
                     let footer = when(
                         move || attached.get(),
                         move || {
                             ui_nsh_widgets::space::attached_footer()
+                                .gap(px(6.))
                                 .test_id("creator-summary")
                                 .child(dynamic(move || {
-                                    let stacked = stacked_footer.get();
-                                    let Browse::Creator(q) = browser.route.get() else {
+                                    let Some(uid) = uid.get() else {
                                         return view();
                                     };
-                                    let room = self.data.with(|p| p.room);
-                                    let stats = move || {
-                                        when(
-                                            move || self.data.with(|p| !p.stats.is_empty()),
-                                            move || {
-                                                text(move || self.data.with(|p| p.stats.clone()))
-                                                    .text_size(px(13.))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(tokens::INK)
-                                                    .number_of_lines(1)
-                                                    .test_id("creator-stats")
-                                            },
+                                    let stats = when(
+                                        move || self.data.with(|p| !p.stats.is_empty()),
+                                        move || {
+                                            text(move || self.data.with(|p| p.stats.clone()))
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(tokens::INK)
+                                                .number_of_lines(1)
+                                                .test_id("creator-stats")
+                                        },
+                                    );
+                                    let bio = when(
+                                        move || self.data.with(|p| !p.bio.is_empty()),
+                                        move || {
+                                            text(move || self.data.with(|p| p.bio.clone()))
+                                                .text_size(px(12.))
+                                                .text_color(tokens::MUTED)
+                                                .number_of_lines(2)
+                                                .test_id("creator-bio")
+                                        },
+                                    );
+                                    let follow =
+                                        browser.follows.creator_button(browser, uid, false);
+                                    view()
+                                        .w_full()
+                                        .gap(px(6.))
+                                        .child(
+                                            view()
+                                                .w_full()
+                                                .flex_row()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(8.))
+                                                .child(view().flex_1().min_w_0().child(stats))
+                                                .child(follow),
                                         )
-                                    };
-                                    let bio = move || {
-                                        when(
-                                            move || self.data.with(|p| !p.bio.is_empty()),
-                                            move || {
-                                                text(move || self.data.with(|p| p.bio.clone()))
-                                                    .text_size(px(12.))
-                                                    .text_color(tokens::MUTED)
-                                                    .number_of_lines(2)
-                                                    .test_id("creator-bio")
-                                            },
-                                        )
-                                    };
-                                    if stacked {
-                                        view()
-                                            .w_full()
-                                            .gap(px(8.))
-                                            .child(when(
-                                                move || {
-                                                    self.data.with(|p| {
-                                                        !p.stats.is_empty() || !p.bio.is_empty()
-                                                    })
-                                                },
-                                                move || {
-                                                    view().gap(px(3.)).child(stats()).child(bio())
-                                                },
-                                            ))
-                                            .child(
-                                                self.banner_actions(browser, q, room, false, true),
-                                            )
-                                    } else {
-                                        view()
-                                            .w_full()
-                                            .gap(px(6.))
-                                            .child(
-                                                view()
-                                                    .w_full()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .gap(px(8.))
-                                                    .child(view().flex_1().min_w_0().child(stats()))
-                                                    .child(self.banner_actions(
-                                                        browser, q, room, false, false,
-                                                    )),
-                                            )
-                                            .child(bio())
-                                    }
+                                        .child(bio)
                                 }))
                         },
                     );
@@ -1026,7 +1059,16 @@ impl Header {
 }
 
 pub(super) fn searchable(route: &Browse) -> bool {
-    matches!(route,Browse::Creator(query) if query.at.shelf.searchable())
+    matches!(
+        route,
+        Browse::Creator(query)
+            if !query.at.shelf.is_following()
+                && !query.at.shelf.is_fans()
+                && !matches!(
+                    query.at.shelf,
+                    Shelf::Blacklist | Shelf::Mutual | Shelf::Account(_)
+                )
+    )
 }
 
 #[derive(Clone)]
@@ -1120,11 +1162,26 @@ impl Browser {
     }
 
     pub(super) fn search_space(self, term: &str) {
-        if let Browse::Creator(query) = self.route.get_untracked()
-            && query.at.shelf.searchable()
-        {
-            self.view_space(query.search(term), Focus::Card(0));
-        }
+        let Browse::Creator(query) = self.route.get_untracked() else {
+            return;
+        };
+        let target = if query.at.shelf.searchable() {
+            query
+        } else {
+            let shelf = if self.shell.tv {
+                Shelf::Videos
+            } else {
+                Shelf::Uploads
+            };
+            Query {
+                at: Location {
+                    uid: query.at.uid,
+                    shelf,
+                },
+                ..query
+            }
+        };
+        self.view_space(target.search(term), Focus::Card(0));
     }
 
     fn change_shelf(self, shelf: Shelf) {
@@ -1179,7 +1236,6 @@ pub(super) fn more(b: Browser) -> View {
         Chat,
         Report,
         CopyHome,
-        CopyUid,
     }
     let Browse::Creator(q) = b.route.get_untracked() else {
         return view();
@@ -1272,10 +1328,6 @@ pub(super) fn more(b: Browser) -> View {
                 Choice::new("分享主页", "复制链接", false),
                 SpaceChoice::CopyHome,
             );
-            push(
-                Choice::new("复制 UID", uid.to_string(), false),
-                SpaceChoice::CopyUid,
-            );
         }
     }
     let picker = Picker::for_shell(b.shell);
@@ -1309,10 +1361,6 @@ pub(super) fn more(b: Browser) -> View {
             SpaceChoice::CopyHome => {
                 close();
                 b.copy(app_core::links::LinkTarget::user_home(uid).into());
-            }
-            SpaceChoice::CopyUid => {
-                close();
-                b.copy(uid.to_string());
             }
         }
     };

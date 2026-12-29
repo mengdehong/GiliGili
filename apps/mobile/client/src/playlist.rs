@@ -88,8 +88,16 @@ impl Entries {
         if self.items.len() < 2 {
             return None;
         }
+        self.selected(Origin::Feed)
+    }
+
+    pub fn chart(self) -> Option<Queue> {
+        self.selected(Origin::Collection)
+    }
+
+    fn selected(self, origin: Origin) -> Option<Queue> {
         let mut queue = self.build(Start::Here, None).ok()?;
-        queue.origin = Origin::Feed;
+        queue.origin = origin;
         Some(queue)
     }
 
@@ -667,6 +675,22 @@ mod tests {
             .build(Start::Here, None)
             .unwrap();
         assert!(explicit.play_immediately() && explicit.advance_by_default());
+    }
+
+    #[test]
+    fn chart_starts_at_selection_and_advances_only_to_the_end() {
+        let cards = [video(1), video(2), video(3)];
+        let mut queue = Entries::capture(cards.iter(), Some(1)).chart().unwrap();
+        assert_eq!(queue.target(), cards[1].target);
+        assert_eq!(queue.list().entries().len(), 3);
+        assert!(!queue.play_immediately());
+        let advance = queue.advance_by_default();
+        let default = EndBehavior::resolve(None, advance);
+        let stop = EndBehavior::resolve(Some(EndBehavior::Stop), advance);
+        assert_eq!(queue.finished(stop), None);
+        assert!(queue.finished(default).is_some());
+        assert_eq!(queue.list().current_index(), 2);
+        assert_eq!(queue.finished(default), None);
     }
 
     #[test]

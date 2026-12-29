@@ -1,4 +1,8 @@
-use app_core::{accounts::auth::Authentication, image_url, space::account::*};
+use app_core::{
+    accounts::auth::Authentication,
+    image_url,
+    space::{UserLevel, account::*},
+};
 
 use std::{
     fs::File,
@@ -170,6 +174,7 @@ impl OwnSpaceSession for OwnSpace {
             mid: Option<u64>,
             face: Option<String>,
             level_info: Option<Level>,
+            is_senior_member: Option<u8>,
             money: Option<f64>,
             wallet: Option<Wallet>,
             vip: Option<WireMembership>,
@@ -197,7 +202,7 @@ impl OwnSpaceSession for OwnSpace {
             return Ok(ProfileSummary {
                 membership: Membership::Inactive,
                 avatar: None,
-                level: Some(5),
+                level: Some(UserLevel::Regular(5)),
                 bcoin_balance: None,
                 coin_balance: None,
             });
@@ -225,7 +230,10 @@ impl OwnSpaceSession for OwnSpace {
                 due: summary.vip_due,
             }),
             avatar,
-            level: summary.level_info.and_then(|level| level.current_level),
+            level: summary
+                .level_info
+                .and_then(|level| level.current_level)
+                .map(|level| UserLevel::new(level, summary.is_senior_member == Some(1))),
             bcoin_balance: summary
                 .wallet
                 .and_then(|wallet| wallet.bcoin_balance)

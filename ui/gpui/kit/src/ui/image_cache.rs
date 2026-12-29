@@ -69,6 +69,7 @@ struct WindowClaims {
     visit: Option<u64>,
     frame_time: Option<Instant>,
     viewport_bytes: usize,
+    resize_frame: Option<Instant>,
     nearby: Vec<(f32, ImageKey, usize)>,
     motion: Motion,
     uploads: Uploads,
@@ -195,30 +196,34 @@ impl ImageCache {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if !bounds.intersects(&window.content_mask().bounds) {
-            return;
+        if bounds.intersects(&window.content_mask().bounds)
+            && let Some(image) = Self::for_paint(image, window, cx, |_, _| None)
+        {
+            let _ = window.paint_image(bounds, image_bounds, radius.into(), image, 0, false);
         }
+    }
+
+    pub(super) fn for_paint(
+        image: Arc<RenderImage>,
+        window: &Window,
+        cx: &mut App,
+        fallback: impl FnOnce(&Uploads, &mut App) -> Option<Arc<RenderImage>>,
+    ) -> Option<Arc<RenderImage>> {
         Self::ensure(cx);
-        let admitted = cx.update_global::<Self, _>(|cache, cx| {
+        cx.update_global::<Self, _>(|cache, cx| {
             let claims = cache.windows.entry(window.window_handle().window_id()).or_default();
             let frame = window.frame_time();
             let busy = claims.fast || frame.elapsed() >= Duration::from_millis(6);
-            let admitted = claims.uploads.admit(image.id, frame, busy, cx);
-            if !admitted && claims.uploads.redraws.insert(window.current_view()) {
+            let id = image.id;
+            let resizing = claims.resize_frame == Some(frame);
+            let selected = claims.uploads.select(image, frame, busy, resizing, fallback, cx);
+            if selected.as_ref().is_none_or(|image| image.id != id)
+                && claims.uploads.redraws.insert(window.current_view())
+            {
                 window.request_animation_frame();
             }
-            admitted
-        });
-        if !admitted {
-            return;
-        }
-        #[cfg(feature = "memory-soak")]
-        let id = image.id;
-        let _painted = window.paint_image(bounds, image_bounds, radius.into(), image, 0, false);
-        #[cfg(feature = "memory-soak")]
-        if _painted.is_ok() {
-            super::feed_cover::painted(id, cx);
-        }
+            selected
+        })
     }
 
     pub(super) fn pressured(cx: &App) -> bool {
@@ -642,6 +647,7 @@ pub fn begin_image_cache_frame(window: &Window, visit: u64, scope: ImageClaimSco
     claims.fast = false;
     let bytes = Budget::viewport_bytes(window);
     let shrinking = bytes < claims.viewport_bytes;
+    claims.resize_frame = (bytes != claims.viewport_bytes).then(|| window.frame_time());
     claims.viewport_bytes = bytes;
     let (previous, changed) = match claims.begin_frame(visit, scope) {
         ClaimChange::None if !shrinking => return,

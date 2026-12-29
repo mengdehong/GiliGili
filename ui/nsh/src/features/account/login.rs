@@ -7,6 +7,7 @@ use app_core::accounts::auth::{
         Ticket,
     },
 };
+use ui_nsh_widgets::icons::Brand;
 use ui_nsh_widgets::login::{self, FieldEvent, Fields, Item, Manual, Method, Qr};
 use ui_nsh_widgets::tokens::ControlContext;
 
@@ -461,16 +462,18 @@ impl AccountPage {
         }
         .fields()
     }
-    fn login_header(self) -> View {
+    fn login_header(self, brand: Brand) -> View {
         let ctx = self.shell.ui_ctx;
         view().items_center().child(dynamic(move || {
             let ctx = ctx.get();
-            let size = if ctx.content_height() >= 630. && !ctx.is_tv() {
-                84.
-            } else {
+            let size = if ctx.content_height() < 630. {
                 40.
+            } else if ctx.is_tv() {
+                48.
+            } else {
+                80.
             };
-            icon(BRAND_MARK, size, || tokens::INK.rgba())
+            brand.login(size)
         }))
     }
 
@@ -507,6 +510,7 @@ impl AccountPage {
     }
 
     pub(super) fn login_view(self) -> impl IntoElement {
+        let brand = Brand::refract();
         let f = self.form;
         let ctx = self.shell.ui_ctx;
         let in_captcha = move || self.mode.with(AccountMode::is_captcha);
@@ -556,7 +560,7 @@ impl AccountPage {
                                 .pb(px(20.))
                                 .child(when(
                                     move || keyboard_height().0 == 0.,
-                                    move || self.login_header(),
+                                    move || self.login_header(brand),
                                 ))
                                 .child((!self.shell.tv).then(|| self.tabs()))
                                 .child(

@@ -1,6 +1,6 @@
 use std::{ops::Range, rc::Rc};
 
-use app_core::dynamics::DynamicId;
+use app_core::{comments::EmoteSize, dynamics::DynamicId};
 use gpui_kit::{
     AnyElement, App, Context, HighlightStyle, Pixels, SharedString, WeakEntity, Window, div, prelude::*,
     rgb,
@@ -70,7 +70,7 @@ struct ResolvedBody<T> {
     highlights: Vec<(Range<usize>, HighlightStyle)>,
     ranges: Vec<Range<usize>>,
     actions: Vec<usize>,
-    images: Vec<(usize, T, SharedString)>,
+    images: Vec<(usize, T, SharedString, EmoteSize)>,
 }
 
 fn resolve_body<T>(
@@ -86,13 +86,13 @@ fn resolve_body<T>(
     let mut images = Vec::new();
     for (index, span) in plan.spans.iter().enumerate() {
         let start = text.len() + span.range.start - source_end;
-        if let SpanKind::Emoji { url: Some(url), .. } = &span.kind
+        if let SpanKind::Emoji { url: Some(url), size, .. } = &span.kind
             && let Some(image) = load(url)
         {
             text.push_str(&plan.text[source_end..span.range.start]);
             text.push(ui::INLINE_OBJECT);
             source_end = span.range.end;
-            images.push((start, image, plan.text[span.range.clone()].to_owned().into()));
+            images.push((start, image, plan.text[span.range.clone()].to_owned().into(), *size));
             ranges.push(start..text.len());
             actions.push(index);
             continue;
@@ -144,7 +144,7 @@ pub fn upload_title(
 impl RenderOnce for UploadTitle {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (text, _, _) =
-            inline_body("upload-title", &self.plan, self.palette, ui::rem(16.), window, cx);
+            inline_body("upload-title", &self.plan, self.palette, ui::rem(16.), true, window, cx);
         text.build()
     }
 }
@@ -154,6 +154,7 @@ fn inline_body(
     plan: &BodyPlan,
     palette: Palette,
     size: gpui_kit::Rems,
+    compact: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> (InlineText, Vec<Range<usize>>, Vec<usize>) {
@@ -162,15 +163,20 @@ fn inline_body(
         ..Default::default()
     };
     let emoji_size = size.to_pixels(window.rem_size());
-    let ResolvedBody { text, highlights, ranges, actions, images } = resolve_body(plan, accent, |url| {
-        ui::load_contained_image(url, gpui_kit::size(emoji_size, emoji_size), window, cx)
-    });
+    let ResolvedBody { text, highlights, ranges, actions, images } =
+        resolve_body(plan, accent, |url| ui::emote::load(&url.into(), window, cx));
     let emoji_padding = EMOJI_PADDING.to_pixels(window.rem_size());
     let images = images
         .into_iter()
-        .map(|(offset, image, token)| {
-            InlineImage::new(offset, ImageSource::Loaded(image), emoji_size, emoji_padding)
-                .copy_as(token)
+        .map(|(offset, image, token, size)| {
+            let large = !compact && size == EmoteSize::Large;
+            let source = ImageSource::Emote(gpui_kit::ImageSource::Render(image));
+            let side = if large {
+                ui::rem(40.).to_pixels(window.rem_size())
+            } else {
+                emoji_size
+            };
+            InlineImage::new(offset, source, side, emoji_padding).copy_as(token)
         })
         .collect();
     let text = InlineText::new(id, text, palette)
@@ -183,8 +189,15 @@ impl RenderOnce for BodyText {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let view = self.view;
         let plan = self.plan;
-        let (text, ranges, actions) =
-            inline_body(("dynamic-body", self.id.0.get()), &plan, self.palette, EMOJI_SIZE, window, cx);
+        let (text, ranges, actions) = inline_body(
+            ("dynamic-body", self.id.0.get()),
+            &plan,
+            self.palette,
+            EMOJI_SIZE,
+            self.preview.is_some(),
+            window,
+            cx,
+        );
         let body = text
             .link_previews(actions.iter().map(|index| match &plan.spans[*index].kind {
                 SpanKind::Accent(Some(TextAction::Link(url))) => Some(url),
@@ -331,7 +344,7 @@ mod tests {
         let emotes = std::collections::HashMap::from([("[妙啊]".into(), "cat".into())]);
         let plan = BodyPlan::upload("正文[妙啊]#崩坏三#[未知]", Some(&emotes));
         let ready = resolve_body(&plan, HighlightStyle::default(), |url| (url == "cat").then_some(()));
-        assert_eq!(ready.images, [("正文".len(), (), "[妙啊]".into())]);
+        assert_eq!(ready.images, [("正文".len(), (), "[妙啊]".into(), EmoteSize::Small)]);
         let tag = &ready.text[ready.highlights[0].0.clone()];
         assert_eq!(tag, "#\u{2060}崩\u{2060}坏\u{2060}三\u{2060}#");
         assert!(ready.text.ends_with("[未知]"));
@@ -346,12 +359,15 @@ mod tests {
             &[
                 Segment::Text("前言".into()),
                 Segment::Emoji {
-                    token: "[就绪]".into(), url: Some("ready".into())
+                    token: "[就绪]".into(),
+                    url: Some("ready".into()),
+                    size: EmoteSize::Large,
                 },
                 Segment::Text("#活动#".into()),
                 Segment::Emoji {
                     token: "[稍后]".into(),
                     url: Some("missing".into()),
+                    size: EmoteSize::Small,
                 },
                 Segment::Lottery { label: "抽奖".into(), url: None },
                 Segment::Link {
@@ -375,7 +391,7 @@ mod tests {
         let ready = resolve(true);
         let object = ui::INLINE_OBJECT.to_string();
         assert_eq!(ready.text.as_ref(), format!("前言{object}#活动#[稍后]🎁 抽奖链接"));
-        assert_eq!(ready.images, [("前言".len(), (), "[就绪]".into())]);
+        assert_eq!(ready.images, [("前言".len(), (), "[就绪]".into(), EmoteSize::Large)]);
         assert_eq!(ready.actions, [0, 1, 2, 4]);
         assert_eq!(
             shown(&ready.text, ready.ranges),

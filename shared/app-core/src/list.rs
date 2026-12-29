@@ -139,6 +139,8 @@ pub struct ListItem {
     pub progress: Option<Progress>,
     pub duration: Option<Duration>,
     pub viewed_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_live: Option<bool>,
     pub queueable: bool,
 }
 
@@ -995,6 +997,7 @@ mod tests {
                 progress: None,
                 duration: None,
                 viewed_at: None,
+                is_live: None,
                 queueable: id != 4,
             })
             .collect();

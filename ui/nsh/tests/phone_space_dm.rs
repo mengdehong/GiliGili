@@ -117,18 +117,25 @@ fn phone_public_creator_space_supports_follow_actions_and_dm_across_orientations
             .screen()
             .layout("id:creator-banner-actions")?
             .ok_or("creator-banner-actions")?;
-        if w < 650. {
+        let follow = ui.screen().layout("id:follow-2")?.ok_or("follow-2")?;
+        assert!(
+            actions.bounds.origin.y.0 >= banner.bounds.origin.y.0 - 1.
+                && actions.bounds.origin.y.0 + actions.bounds.size.height.0
+                    <= banner.bounds.origin.y.0 + banner.bounds.size.height.0 + 1.,
+            "banner actions should stay inside banner at {w}x{h}"
+        );
+        if w < 650. && h > 460. {
             assert!(
-                actions.bounds.origin.y.0
+                follow.bounds.origin.y.0
                     >= banner.bounds.origin.y.0 + banner.bounds.size.height.0 - 1.,
-                "actions should sit below banner at {w}x{h}"
+                "follow should sit in attached footer below banner at {w}x{h}"
             );
         } else {
             assert!(
-                actions.bounds.origin.y.0 >= banner.bounds.origin.y.0 - 1.
-                    && actions.bounds.origin.y.0 + actions.bounds.size.height.0
+                follow.bounds.origin.y.0 >= banner.bounds.origin.y.0 - 1.
+                    && follow.bounds.origin.y.0 + follow.bounds.size.height.0
                         <= banner.bounds.origin.y.0 + banner.bounds.size.height.0 + 1.,
-                "actions should stay inside banner at {w}x{h}"
+                "follow should stay inside banner at {w}x{h}"
             );
         }
         if h <= 460. {
@@ -151,17 +158,21 @@ fn phone_public_creator_space_supports_follow_actions_and_dm_across_orientations
         width: px(360.),
         height: px(800.),
     })?;
+    let follow_id = ui.screen().id("id:follow-2")?;
     if ui.shows("粉丝勋章") {
         ui.press("text:粉丝勋章")?;
         ui.wait_for("id:library-sign-in")?;
+        assert_eq!(ui.screen().id("id:follow-2")?, follow_id);
         assert!(ui.shows("登录后查看粉丝勋章"));
         assert!(ui.shows("登录主账号"));
         assert!(!ui.shows("暂时无法查看此内容"));
     }
+    ui.wait_for("id:search-open")?;
+    ui.press("id:creator-banner-meta")?;
     ui.press("id:creator-actions")?;
     ui.wait_for("text:空间操作")?;
     assert!(ui.shows("分享主页"));
-    assert!(ui.shows("复制 UID"));
+    assert!(!ui.shows("复制 UID"));
     assert!(ui.shows("发私信"));
     assert!(!ui.shows("空间栏目"));
     ui.press("text:发私信")?;
@@ -236,10 +247,17 @@ fn tablet_and_tv_space_and_dm_keep_expected_boundaries() -> Result<(), String> {
         .screen()
         .layout("id:creator-banner-actions")?
         .ok_or("split-actions")?;
+    let split_follow = tablet.screen().layout("id:follow-2")?.ok_or("follow-2")?;
     assert!(
-        split_actions.bounds.origin.y.0
+        split_actions.bounds.origin.y.0 >= split_banner.bounds.origin.y.0 - 1.
+            && split_actions.bounds.origin.y.0 + split_actions.bounds.size.height.0
+                <= split_banner.bounds.origin.y.0 + split_banner.bounds.size.height.0 + 1.,
+        "tablet narrow split docks secondary actions inside banner top-right"
+    );
+    assert!(
+        split_follow.bounds.origin.y.0
             >= split_banner.bounds.origin.y.0 + split_banner.bounds.size.height.0 - 1.,
-        "tablet narrow split moves actions below banner"
+        "tablet narrow split keeps compact follow in attached footer below banner"
     );
     tablet.press("id:creator-whisper")?;
     tablet.wait_for("id:notifications-login")?;

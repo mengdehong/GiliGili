@@ -9,6 +9,7 @@ use nsh_core::{ResizeMode, element::ImageSrc};
 
 use super::*;
 use crate::features::output::{self, PinchGesture, in_edge_guard};
+use crate::policy::Experience;
 
 #[derive(Clone, Copy)]
 pub(super) struct Watched {
@@ -425,6 +426,7 @@ impl Player {
             match vertical {
                 Some(Vertical::Level(level)) => level.cancel(self),
                 Some(Vertical::Caption(_)) => self.caption_preview.set(None),
+                Some(Vertical::Details(_)) => self.finish_details(true),
                 None => {}
             }
         }
@@ -570,6 +572,13 @@ impl Player {
                 let vertical = self
                     .start_caption_drag(point.location, width, height)
                     .map(Vertical::Caption)
+                    .or_else(|| {
+                        (crate::features::output::level_zone(fraction).is_none()
+                            && untracked(|| self.portrait_fullscreen())
+                            && !self.selecting()
+                            && !self.has_error_untracked())
+                        .then(|| Vertical::Details(untracked(|| self.detail_fraction())))
+                    })
                     .or_else(|| self.start_level(fraction, height).map(Vertical::Level));
                 ActiveGesture::Pending {
                     id: point.id,
@@ -598,6 +607,7 @@ impl Player {
             match vertical {
                 Some(Vertical::Level(level)) => level.update(self, dy),
                 Some(Vertical::Caption(drag)) => drag.update(self, dy),
+                Some(Vertical::Details(start)) => self.drag_details(*start, dy),
                 None => {}
             }
         }
@@ -614,6 +624,7 @@ impl Player {
                         self.levels.finish_touch();
                     }
                     Some(Vertical::Caption(_)) => self.finish_caption_drag(),
+                    Some(Vertical::Details(_)) => self.finish_details(false),
                     None => {}
                 }
             }
@@ -736,7 +747,8 @@ impl Player {
     pub(super) fn heat_strip(self, offset: f32) -> impl IntoElement {
         dynamic(move || {
             self.guide.heat.get().map(|picture| {
-                timeline::heat_strip(picture, offset, if self.shell.tv { 22. } else { 18. })
+                let height = heat_strip_height(self.shell.policy().experience);
+                timeline::heat_strip(picture, offset, height)
             })
         })
     }
@@ -917,6 +929,7 @@ impl Player {
 
 #[derive(Clone, Copy)]
 enum Vertical {
+    Details(f32),
     Level(levels::Drag),
     Caption(caption_drag::Drag),
 }
@@ -1031,6 +1044,14 @@ impl ActiveGesture {
     }
 }
 
+fn heat_strip_height(experience: Experience) -> f32 {
+    match experience {
+        Experience::Phone => 14.,
+        Experience::Tablet => 18.,
+        Experience::Tv => 22.,
+    }
+}
+
 fn graph(heat: &Heatmap, duration_ms: u64) -> Option<String> {
     timeline::heat_graph(heat.points(), heat.interval(), duration_ms as f64 / 1000.)
 }
@@ -1134,10 +1155,9 @@ mod tests {
                         .on_press(move || guide.sync_heat(3000)),
                 )
                 .child(dynamic(move || {
-                    guide
-                        .heat
-                        .get()
-                        .map(|pic| timeline::heat_strip(pic, 9., 18.))
+                    guide.heat.get().map(|pic| {
+                        timeline::heat_strip(pic, 9., heat_strip_height(Experience::Phone))
+                    })
                 }))
         }
 

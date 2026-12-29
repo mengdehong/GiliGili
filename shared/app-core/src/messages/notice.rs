@@ -1,5 +1,6 @@
 use std::num::NonZeroU64;
 use super::MessageTarget;
+use crate::comments::Subject;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum NoticeKind {
@@ -52,6 +53,13 @@ impl SystemNoticeSegment {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoticeComment {
+    pub subject: Subject,
+    pub source: NonZeroU64,
+    pub quoted: Option<NonZeroU64>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Notification {
     pub kind: NoticeKind,
@@ -60,6 +68,7 @@ pub struct Notification {
     pub content: String,
     pub subject: NoticeSubject,
     pub quoted_reply: Option<String>,
+    pub comment: Option<NoticeComment>,
     pub cover: Option<String>,
     pub system_segments: Vec<SystemNoticeSegment>,
     pub target: Option<MessageTarget>,

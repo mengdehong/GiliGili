@@ -1,5 +1,5 @@
 use crate::{Icon, Sizable, Size, progress::ProgressCircle, spinner::Spinner};
-use gpui::{App, IntoElement, RenderOnce, Window, prelude::FluentBuilder};
+use gpui::{AnyElement, App, IntoElement, RenderOnce, Window, prelude::FluentBuilder};
 
 /// Button icon which can be an Icon, Spinner, or Progress use for `icon` method of Button.
 #[doc(hidden)]
@@ -8,6 +8,7 @@ pub struct ButtonIcon {
     icon: ButtonIconVariant,
     loading_icon: Option<Icon>,
     loading: bool,
+    hovered: bool,
     size: Size,
 }
 
@@ -27,6 +28,7 @@ impl ButtonIcon {
             icon: icon.into(),
             loading_icon: None,
             loading: false,
+            hovered: false,
             size: Size::Medium,
         }
     }
@@ -38,6 +40,11 @@ impl ButtonIcon {
 
     pub(crate) fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
+        self
+    }
+
+    pub(crate) fn hovered(mut self, hovered: bool) -> Self {
+        self.hovered = hovered;
         self
     }
 }
@@ -54,6 +61,7 @@ impl Sizable for ButtonIcon {
 #[derive(IntoElement)]
 pub enum ButtonIconVariant {
     Icon(Icon),
+    Custom(Box<dyn FnOnce(bool, Size) -> AnyElement>),
     Spinner(Spinner),
     Progress(ProgressCircle),
 }
@@ -96,6 +104,7 @@ impl ButtonIconVariant {
 impl Sizable for ButtonIconVariant {
     fn with_size(self, size: impl Into<crate::Size>) -> Self {
         match self {
+            Self::Custom(_) => self,
             Self::Icon(icon) => Self::Icon(icon.with_size(size)),
             Self::Spinner(spinner) => Self::Spinner(spinner.with_size(size)),
             Self::Progress(progress) => Self::Progress(progress.with_size(size)),
@@ -106,6 +115,7 @@ impl Sizable for ButtonIconVariant {
 impl RenderOnce for ButtonIconVariant {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         match self {
+            Self::Custom(render) => render(false, Size::Medium),
             Self::Icon(icon) => icon.into_any_element(),
             Self::Spinner(spinner) => spinner.into_any_element(),
             Self::Progress(progress) => progress.into_any_element(),
@@ -124,6 +134,8 @@ impl RenderOnce for ButtonIcon {
                     .with_size(self.size)
                     .into_any_element()
             }
+        } else if let ButtonIconVariant::Custom(render) = self.icon {
+            render(self.hovered, self.size)
         } else {
             self.icon.with_size(self.size).into_any_element()
         }

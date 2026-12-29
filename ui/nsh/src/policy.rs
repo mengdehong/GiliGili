@@ -677,6 +677,14 @@ impl UiContext {
             && self.auto_landscape_fullscreen(can_rotate, source_aspect)
     }
 
+    pub(crate) fn portrait_player(&self, aspect: f32) -> bool {
+        self.is_phone() && !self.multi_window && !self.is_landscape() && aspect > 0. && aspect < 1.
+    }
+
+    pub(crate) fn auto_fullscreen_on_portrait(&self, aspect: f32) -> bool {
+        self.portrait_player(aspect) && aspect <= 0.65
+    }
+
     pub fn auto_exit_fullscreen_on_portrait(&self, can_rotate: bool, source_aspect: f32) -> bool {
         self.window == WindowClass::Compact
             && !self.is_landscape()
@@ -1239,6 +1247,12 @@ mod tests {
         assert!(!phone.auto_landscape_fullscreen(true, 9. / 16.));
         assert!(!phone.auto_fullscreen_on_landscape(true, 16. / 9.));
         assert!(phone.auto_exit_fullscreen_on_portrait(true, 16. / 9.));
+        assert!(phone.auto_fullscreen_on_portrait(9. / 16.));
+        assert!(phone.auto_fullscreen_on_portrait(9. / 20.));
+        assert!(phone.portrait_player(3. / 4.));
+        assert!(!phone.auto_fullscreen_on_portrait(3. / 4.));
+        assert!(!phone.portrait_player(1.));
+        assert!(!phone.with_multi_window(true).portrait_player(9. / 16.));
         assert!(!phone.auto_exit_fullscreen_on_portrait(true, 9. / 16.));
         assert!(!phone.auto_exit_fullscreen_on_portrait(false, 16. / 9.));
         assert!(!phone.return_portrait_on_exit_fullscreen(true));
@@ -1255,6 +1269,7 @@ mod tests {
         assert!(!phone_land.auto_fullscreen_on_landscape(false, 16. / 9.));
         assert!(!phone_land.auto_fullscreen_on_landscape(true, 9. / 16.));
         assert!(!phone_land.auto_exit_fullscreen_on_portrait(true, 16. / 9.));
+        assert!(!phone_land.portrait_player(9. / 16.));
         assert!(phone_land.return_portrait_on_exit_fullscreen(true));
         assert!(!phone_land.return_portrait_on_exit_fullscreen(false));
 
@@ -1267,12 +1282,14 @@ mod tests {
         assert!(!tablet.auto_landscape_fullscreen(true, 16. / 9.));
         assert!(!tablet.auto_fullscreen_on_landscape(true, 16. / 9.));
         assert!(!tablet.auto_exit_fullscreen_on_portrait(true, 16. / 9.));
+        assert!(!tablet.portrait_player(9. / 16.));
         assert!(!tablet.return_portrait_on_exit_fullscreen(true));
 
         assert!(!tv.supports_orientation_controls(true));
         assert!(!tv.auto_landscape_fullscreen(true, 16. / 9.));
         assert!(!tv.auto_fullscreen_on_landscape(true, 16. / 9.));
         assert!(!tv.auto_exit_fullscreen_on_portrait(true, 16. / 9.));
+        assert!(!tv.portrait_player(9. / 16.));
         assert!(!tv.return_portrait_on_exit_fullscreen(true));
     }
 

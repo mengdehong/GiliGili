@@ -11,6 +11,23 @@ use relations::{
     Relationship,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum UserLevel {
+    Senior,
+    #[serde(untagged)]
+    Regular(u8),
+}
+
+impl UserLevel {
+    pub fn new(level: u8, senior: bool) -> Self {
+        if level == 6 && senior {
+            Self::Senior
+        } else {
+            Self::Regular(level)
+        }
+    }
+}
+
 pub type SpaceClient = Arc<dyn SpaceSession>;
 
 pub trait SpaceSession: Send + Sync {

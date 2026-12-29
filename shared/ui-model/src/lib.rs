@@ -19,6 +19,7 @@ pub mod split_sidebar;
 pub mod notes;
 pub mod playlist;
 pub mod qr;
+pub mod reveal;
 pub mod settings;
 pub mod shortcuts;
 pub mod shutdown;

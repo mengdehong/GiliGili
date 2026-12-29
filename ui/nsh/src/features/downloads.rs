@@ -333,15 +333,8 @@ fn page_inner(
         ))
         .child((shell.family == UiFamily::Phone).then(|| {
             filters(ctx, manager.phase, move |phase| {
-                if manager.work.get_untracked().is_busy() || manager.phase.get_untracked() == phase
-                {
-                    return;
-                }
                 shell.note_touch_input();
-                manager.exit_select();
-                manager.phase.set(phase);
-                manager.list.scroll_to_offset(px(0.), false);
-                manager.refresh();
+                manager.select_phase(phase);
             })
         }))
         .child(when(
@@ -506,6 +499,16 @@ fn page_inner(
 }
 
 impl Manager {
+    pub(super) fn select_phase(self, phase: Filter) {
+        if self.work.get_untracked().is_busy() || self.phase.get_untracked() == phase {
+            return;
+        }
+        self.exit_select();
+        self.phase.set(phase);
+        self.list.scroll_to_offset(px(0.), false);
+        self.refresh();
+    }
+
     fn activate_empty(self) {
         if self.work.get_untracked().is_loading() {
             return;
@@ -1107,7 +1110,11 @@ impl Manager {
                 return;
             }
             (Focus::Row(key, true), "ok") => {
-                self.confirm(key);
+                if self.shell.policy().is_tv() {
+                    self.confirm(key);
+                } else {
+                    self.offer(Some(key));
+                }
                 return;
             }
             (focus, direction) => {

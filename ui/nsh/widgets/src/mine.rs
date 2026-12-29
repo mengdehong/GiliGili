@@ -16,7 +16,7 @@ pub struct User {
     pub id: Option<NonZeroU64>,
     pub name: String,
     pub avatar: Option<String>,
-    pub level: Option<u32>,
+    pub level: Option<crate::space::Level>,
     pub followers: Option<u64>,
     pub following: Option<u64>,
     pub vip: bool,
@@ -146,22 +146,20 @@ pub fn header(
                                 )
                                 .font_weight(FontWeight::MEDIUM),
                             )
-                            .child(label(
-                                move || {
-                                    user.with(|profile| {
-                                        if profile.id.is_none() {
-                                            "同步进度与收藏".to_owned()
-                                        } else {
-                                            profile.level.map_or_else(
-                                                || "切换账号".to_owned(),
-                                                |level| format!("LV{level}  ·  切换账号"),
-                                            )
-                                        }
-                                    })
-                                },
-                                11.,
-                                MUTED,
-                            )),
+                            .child(dynamic(move || {
+                                user.with(|profile| {
+                                    let mut row = view().flex_row().items_center().min_w_0();
+                                    if profile.id.is_none() {
+                                        return row.child(label("同步进度与收藏", 11., MUTED));
+                                    }
+                                    if let Some(level) = profile.level {
+                                        row = row
+                                            .child(level.view(11.))
+                                            .child(label("  ·  ", 11., MUTED));
+                                    }
+                                    row.child(label("切换账号", 11., MUTED))
+                                })
+                            })),
                     ),
                 "登录或管理账号",
             )
@@ -286,7 +284,7 @@ pub fn account_strip(
                             .px(px(10.))
                             .py(px(7.))
                             .rounded(px(5.))
-                            .bg(tokens::ACCENT),
+                            .bg(tokens::ACCENT_FILL),
                     );
             }
             let details = [
@@ -317,11 +315,7 @@ pub fn account_strip(
                         .number_of_lines(1),
                 )
                 .child(icon(CHEVRON_DOWN, 14., || tokens::MUTED.rgba()))
-                .child(
-                    profile
-                        .level
-                        .map(|v| label(format!("LV{v}"), scale.meta, tokens::ACCENT)),
-                )
+                .child(profile.level.map(|level| level.view(scale.meta)))
                 .child(
                     profile
                         .vip

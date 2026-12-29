@@ -114,6 +114,7 @@ impl WatchLaterEntry {
             progress: progress(self.progress),
             duration: self.duration.map(Duration::from_secs),
             viewed_at: None,
+            is_live: None,
             queueable: !course && !pgc && self.cid.and_then(NonZeroU64::new).is_some(),
         })
     }
@@ -223,6 +224,7 @@ impl History {
 
 #[derive(Deserialize)]
 struct HistoryEntry {
+    live_status: Option<u32>,
     title: Option<String>,
     show_title: Option<String>,
     author_name: Option<String>,
@@ -338,6 +340,12 @@ impl HistoryEntry {
             progress,
             duration: self.duration.map(Duration::from_secs),
             viewed_at: viewed_at(self.view_at),
+            is_live: match (self.history.as_ref().and_then(|h| h.business.as_deref()), self.live_status)
+            {
+                (Some("live"), Some(1)) => Some(true),
+                (Some("live"), Some(0 | 2)) => Some(false),
+                _ => None,
+            },
             queueable: false,
         })
     }
@@ -589,6 +597,20 @@ mod tests {
                 }))
             );
         }
+    }
+
+    #[test]
+    fn live_history_keeps_known_status_and_does_not_guess_missing_status() {
+        let history: History = serde_json::from_value(json!({"list":[
+            {"title":"a","history":{"business":"live","oid":1},"live_status":1},
+            {"title":"b","history":{"business":"live","oid":2},"live_status":0},
+            {"title":"c","history":{"business":"live","oid":3}}
+        ]}))
+        .unwrap();
+        assert_eq!(
+            history.into_items().iter().map(|item| item.is_live).collect::<Vec<_>>(),
+            [Some(true), Some(false), None]
+        );
     }
 
     #[test]

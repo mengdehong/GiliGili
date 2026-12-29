@@ -14,7 +14,7 @@ pub(super) fn phase(state: &State) -> Phase {
     }
 }
 
-fn transfer(row: &Row, remember: bool, waiting_for_wifi: bool) -> Transfer {
+pub(super) fn transfer(row: &Row, remember: bool, waiting_for_wifi: bool) -> Transfer {
     Transfer {
         phase: phase(&row.state),
         bytes: row.progress.bytes,

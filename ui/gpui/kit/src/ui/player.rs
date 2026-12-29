@@ -97,7 +97,7 @@ pub mod vod {
         component::button::Button, div, prelude::*,
     };
 
-    use super::{control, control_glyph, rem};
+    use super::{control, rem};
 
     pub const CONTROL_SIZE: f32 = 28.;
     pub const WAVE_TOP: f32 = 2.;
@@ -153,41 +153,12 @@ pub mod vod {
         hint: Option<SharedString>,
         cx: &App,
     ) -> Button {
-        let id = id.into();
-        control(id.clone(), CONTROL_SIZE, cx)
+        control(id, CONTROL_SIZE, cx)
             .w(rem(CONTROL_SIZE))
             .px_0()
             .map(|button| match hint {
                 Some(key) => button.child(crate::ui::keycaps::hint_cap(key, 1., cx)),
-                None => {
-                    let glyph = control_glyph(icon);
-                    match icon {
-                        "play" | "pause" => button.child(crate::ui::icons::pulse_on_change(
-                            id.clone(),
-                            u64::from(icon == "pause"),
-                            glyph,
-                        )),
-                        "danmaku-on" | "danmaku-off" => button.child(crate::ui::icons::toggle_motion(
-                            id.clone(),
-                            icon == "danmaku-off",
-                            true,
-                            glyph,
-                        )),
-                        "sound-high" | "sound-off" => button.child(crate::ui::icons::toggle_motion(
-                            id.clone(),
-                            icon == "sound-off",
-                            true,
-                            glyph,
-                        )),
-                        "lock" | "unlock" => button.child(crate::ui::icons::toggle_motion(
-                            id.clone(),
-                            icon == "lock",
-                            true,
-                            glyph,
-                        )),
-                        _ => button.child(glyph),
-                    }
-                }
+                None => crate::ui::icons::motion::player(button, icon, 16.),
             })
             .accessibility_label(label)
     }
@@ -368,11 +339,18 @@ pub fn follow_chip(
     following: bool,
     palette: Palette,
 ) -> Button {
-    follow_chip_base(id, label, false, palette).text_color(rgb(if following {
-        palette.muted
-    } else {
-        palette.ink
-    }))
+    let label = label.into();
+    let show_icon = !following && label.as_ref() == "关注";
+    follow_chip_base(id, label, false, palette)
+        .when(show_icon, |button| {
+            super::icons::motion::sized(
+                button.px_0().gap_1(),
+                &ui_core::motion::glyph::FOLLOW,
+                14.,
+                false,
+            )
+        })
+        .text_color(rgb(if following { palette.muted } else { palette.ink }))
 }
 
 pub fn season_chip(label: impl Into<SharedString>, following: bool, palette: Palette) -> Button {
@@ -414,7 +392,7 @@ pub fn detail_tool_button(id: impl Into<ElementId>, icon: &'static str, label: &
         .rounded(px(16.))
         .h(px(32.))
         .flex_none()
-        .icon(control_glyph(icon).size(px(18.)))
+        .map(|button| super::icons::motion::player(button, icon, 18.))
         .tooltip(label.to_owned())
         .accessibility_label(label.to_owned())
 }
@@ -424,7 +402,7 @@ pub fn sidebar_tool_button(
     icon: &'static str,
     label: impl Into<SharedString>,
 ) -> Button {
-    sidebar_tool_control(id, control_glyph(icon).size(rem(14.)), label)
+    super::icons::motion::player(sidebar_tool(id, label), icon, 14.)
 }
 
 pub fn sidebar_tool_control(
@@ -432,6 +410,10 @@ pub fn sidebar_tool_control(
     icon: impl IntoElement,
     label: impl Into<SharedString>,
 ) -> Button {
+    sidebar_tool(id, label).child(icon)
+}
+
+fn sidebar_tool(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     let label = label.into();
     Button::new(id)
         .ghost()
@@ -439,7 +421,6 @@ pub fn sidebar_tool_control(
         .px_0()
         .rounded(px(4.))
         .flex_none()
-        .child(icon)
         .accessibility_label(label.clone())
         .tooltip(label)
 }
@@ -472,7 +453,7 @@ pub fn menu_button(button: Button) -> Button {
 }
 
 pub fn menu_row(button: Button, icon: &'static str) -> Button {
-    menu_button(button).icon(control_glyph(icon)).child(div().flex_1())
+    super::icons::motion::player(menu_button(button), icon, 16.).child(div().flex_1())
 }
 
 pub fn menu_shortcut(shortcut: Shortcut, cx: &App) -> Option<Kbd> {
@@ -517,7 +498,8 @@ pub fn icon_button(
     label: impl Into<SharedString>,
     cx: &App,
 ) -> Button {
-    icon_button_with(id, control_glyph(icon), label, cx)
+    let label = label.into();
+    icon_control(id, icon, label.clone(), cx).tooltip(label)
 }
 
 pub(crate) fn icon_button_with(
@@ -544,7 +526,7 @@ pub fn icon_control(
     control(id, CONTROL_SIZE, cx)
         .w(rem(CONTROL_SIZE))
         .px_0()
-        .icon(control_glyph(icon))
+        .map(|button| super::icons::motion::player(button, icon, 16.))
         .accessibility_label(label)
 }
 

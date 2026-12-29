@@ -53,22 +53,25 @@ pub(crate) fn install(preferences: Signal<Preferences>, tv: bool) {
     });
     let colors = computed(move || {
         if tv {
-            return Palette::new(
-                LightTheme::DEFAULT,
-                DarkTheme::Default,
-                AccentChoice::Theme,
-                true,
+            return widget_palette(
+                Palette::new(
+                    LightTheme::DEFAULT,
+                    DarkTheme::Default,
+                    AccentChoice::Theme,
+                    true,
+                ),
+                false,
             );
         }
         let (mode, light, night, accent, seed) = palette.get();
         let dark = dark_for(mode);
         match seed {
-            Some(seed) => Palette::generated(seed, dark),
-            None => Palette::new(light, night, accent, dark),
+            Some(seed) => widget_palette(Palette::generated(seed, dark), true),
+            None => widget_palette(Palette::new(light, night, accent, dark), false),
         }
     });
     provide_palette(computed(move || {
-        let mut palette = widget_palette(colors.get());
+        let mut palette = colors.get();
         if !tv && let Some(effect) = super::local::backdrop() {
             let surface_alpha = f32::from(wallpaper::interface_opacity(
                 effect.surface,
@@ -88,7 +91,7 @@ pub(crate) fn install(preferences: Signal<Preferences>, tv: bool) {
     }));
 }
 
-fn widget_palette(p: Palette) -> UiPalette {
+fn widget_palette(p: Palette, generated: bool) -> UiPalette {
     let is_dark = p.divider == 0xffffff;
     let (segment_trough, segment_thumb, segment_thumb_border) = if is_dark {
         (
@@ -116,7 +119,8 @@ fn widget_palette(p: Palette) -> UiPalette {
         border: rgb(p.base.border),
         hover: rgb(p.base.hover),
         pressed: rgb(p.base.pressed),
-        accent: rgb(p.accent.fill),
+        accent: rgb(p.accent_ink),
+        accent_fill: generated.then(|| rgb(p.accent.fill)),
         player_accent: rgb(p.player_accent),
         accent_hover: rgb(p.accent.hover),
         accent_active: rgb(p.accent.active),
@@ -130,7 +134,11 @@ fn widget_palette(p: Palette) -> UiPalette {
         success: rgb(p.status.success.ink),
         info_tint: rgb(p.status.info.tint),
         segment_trough,
-        segment_thumb,
+        segment_thumb: if generated {
+            rgb(p.accent.selection)
+        } else {
+            segment_thumb
+        },
         segment_thumb_border,
     }
 }
@@ -140,16 +148,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn generated_buttons_and_labels_use_distinct_shared_colors() {
+        for dark in [false, true] {
+            let p = Palette::generated([251, 114, 153], dark);
+            let widget = widget_palette(p, true);
+            assert_eq!(widget.accent, rgb(p.accent_ink));
+            assert_eq!(widget.accent_fill, Some(rgb(p.accent.fill)));
+            assert_eq!(widget.segment_thumb, widget.selection);
+            assert_eq!(widget.on_accent, rgb(p.on_accent));
+            assert_eq!(widget.selection, rgb(p.accent.selection));
+            assert_eq!(widget.player_accent, rgb(p.player_accent));
+        }
+    }
+
+    #[test]
     fn widget_fallback_matches_default_dark_theme() {
         let settings = mobile_client::preferences::appearance::Appearance::default();
         assert_eq!(
             UiPalette::default(),
-            widget_palette(Palette::new(
-                settings.light,
-                settings.dark,
-                settings.accent,
-                true
-            ))
+            widget_palette(
+                Palette::new(settings.light, settings.dark, settings.accent, true),
+                false
+            )
         );
     }
 
@@ -168,12 +188,10 @@ mod tests {
     #[test]
     fn light_glacier_palette_uses_icy_gray_trough_white_thumb_and_glacier_blue_accent() {
         let settings = mobile_client::preferences::appearance::Appearance::default();
-        let light = widget_palette(Palette::new(
-            settings.light,
-            settings.dark,
-            settings.accent,
+        let light = widget_palette(
+            Palette::new(settings.light, settings.dark, settings.accent, false),
             false,
-        ));
+        );
         assert!(!light.is_dark);
         assert_eq!(light.segment_trough, rgb(0x192e40).opacity(0.06));
         assert_eq!(light.segment_thumb, rgb(0xfafcff));

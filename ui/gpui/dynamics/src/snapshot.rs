@@ -8,7 +8,7 @@ use std::{
 };
 
 use app_core::{
-    comments::Picture,
+    comments::{EmoteSize, Picture},
     dynamics::{
         FeedItem, Post, ReservationControl, ReservationUpdate, Segment, Stats, Topic, segment_text,
     },
@@ -183,7 +183,11 @@ pub(super) struct Span {
 
 pub(super) enum SpanKind {
     Accent(Option<TextAction>),
-    Emoji { token: String, url: Option<String> },
+    Emoji {
+        token: String,
+        url: Option<String>,
+        size: EmoteSize,
+    },
 }
 
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
@@ -215,6 +219,12 @@ pub fn has_emote_token(text: &str) -> bool {
 }
 
 impl BodyPlan {
+    pub(super) fn has_large_emote(&self) -> bool {
+        self.spans.iter().any(|span| {
+            matches!(span.kind, SpanKind::Emoji { size: EmoteSize::Large, url: Some(_), .. })
+        })
+    }
+
     pub(super) fn upload(title: &str, emotes: Option<&HashMap<String, String>>) -> Self {
         let mut text = String::with_capacity(title.len());
         let mut spans = Vec::new();
@@ -246,6 +256,7 @@ impl BodyPlan {
                         kind: SpanKind::Emoji {
                             token: token.as_str().into(),
                             url: Some(url.clone()),
+                            size: EmoteSize::Small,
                         },
                     });
                 }
@@ -283,9 +294,11 @@ impl BodyPlan {
                 Segment::Topic(topic) => SpanKind::Accent(Some(TextAction::Topic(topic.clone()))),
                 Segment::Link { url, .. } => SpanKind::Accent(Some(TextAction::Link(url.clone()))),
                 Segment::Lottery { url, .. } => SpanKind::Accent(url.clone().map(TextAction::Link)),
-                Segment::Emoji { token, url } => {
-                    SpanKind::Emoji { token: token.clone(), url: url.clone() }
-                }
+                Segment::Emoji { token, url, size } => SpanKind::Emoji {
+                    token: token.clone(),
+                    url: url.clone(),
+                    size: *size,
+                },
             };
             spans.push(Span { range: start..text.len(), kind });
         }

@@ -45,7 +45,7 @@ impl Player {
     pub(super) fn chrome_touch(
         self,
         height: Signal<f32>,
-        bars: impl Fn() -> [View; 2] + 'static,
+        bars: impl Fn() -> [View; 2] + Copy + 'static,
     ) -> View {
         let ctx = self.shell.ui_ctx;
         let width = self.width;
@@ -55,6 +55,7 @@ impl Player {
         let visible = move || {
             let surface = self.surface.get();
             (self.chrome.is_visible() || self.has_error())
+                && self.detail_fraction() == 0.
                 && !matches!(surface, PlayerSurface::Drawer(_))
                 && (surface != PlayerSurface::MoreTools || self.use_popover())
                 && !(inline() && keyboard_height().0 > ctx.get().safe_area.bottom)
@@ -94,7 +95,9 @@ impl Player {
                         }
                         self.shell.note_touch_input();
                         self.tool.set(None);
-                        if e.clicks == 2 {
+                        if untracked(|| self.detail_fraction()) > 0. {
+                            self.show_details(false);
+                        } else if e.clicks == 2 {
                             let fraction = e.position.x.0 / width.get_untracked().max(1.);
                             if fraction < 0.25 {
                                 self.seek_step(false)
@@ -105,7 +108,8 @@ impl Player {
                             }
                         } else if !self.audio_only()
                             && self.chrome.is_visible_untracked()
-                            && self.is_playing_untracked()
+                            && (self.is_playing_untracked()
+                                || untracked(|| self.portrait_fullscreen()))
                         {
                             self.chrome.hide();
                         } else {
@@ -129,16 +133,45 @@ impl Player {
                 ))
             }))
             .child(when(visible, move || {
-                let [top, bottom] = bars();
-                [
-                    top.map(crate::kit::transition::fade(150.)),
-                    bottom.map(crate::kit::transition::fade(150.)),
-                ]
+                let portrait = computed(move || self.portrait_fullscreen());
+                dynamic(move || {
+                    portrait.get();
+                    let [top, bottom] = untracked(bars);
+                    [
+                        top.map(crate::kit::transition::fade(150.)),
+                        bottom.map(crate::kit::transition::fade(150.)),
+                    ]
+                })
             }))
             .child(self.progress_meter())
             .child(self.skip_button())
             .child(when(
-                move || visible() && self.is_fullscreen() && !self.audio_only(),
+                move || {
+                    self.detail_fraction() == 1.
+                        && width.get() - height.get() * self.inline_aspect()
+                            >= 2. * (tokens::MIN_TOUCH_TARGET + 24.)
+                },
+                move || {
+                    [
+                        stage_side(true).child(self.play_button()),
+                        stage_side(false).child(hud_icon_button(
+                            ctx,
+                            MAXIMIZE,
+                            "收起详情",
+                            || false,
+                            || false,
+                            move || self.show_details(false),
+                        )),
+                    ]
+                },
+            ))
+            .child(when(
+                move || {
+                    visible()
+                        && self.is_fullscreen()
+                        && !self.audio_only()
+                        && !self.portrait_fullscreen()
+                },
                 move || {
                     stage_side(true)
                         .map(crate::kit::transition::fade(150.))
@@ -159,6 +192,7 @@ impl Player {
                     visible()
                         && self.shell.can_rotate.get()
                         && self.is_fullscreen()
+                        && !self.portrait_fullscreen()
                         && !self.audio_only()
                 },
                 move || {

@@ -35,75 +35,23 @@ impl SegmentedItem {
 }
 
 pub fn segment_thumb_layer(radius: impl IntoReactive<f32> + Copy + 'static) -> View {
-    segment_thumb_inner(radius.into_reactive())
-}
-
-fn segment_thumb_inner(radius: Reactive<f32>) -> View {
+    let radius = radius.into_reactive();
     view()
         .absolute()
         .inset_0()
         .pointer_events(PointerEvents::None)
-        .child(dynamic(move || {
-            let radius = radius.clone();
-            let shadow = tokens::segment_thumb_shadow();
-            view()
-                .absolute()
-                .inset_0()
-                .rounded(move || px(radius.get()))
-                .bg(tokens::SEGMENT_THUMB)
-                .border(move || px(1. / pixel_ratio().max(1.)))
-                .border_color(tokens::SEGMENT_THUMB_BORDER)
-                .shadow([shadow])
-        }))
+        .child(dynamic(move || thumb(radius.clone()).inset_0()))
 }
 
-fn sliding_thumb(
-    ctx: Memo<impl ControlContext>,
-    count: usize,
-    selected: Reactive<Option<usize>>,
-) -> View {
-    let stride = signal(0.);
-    let offset = animated_value(0.);
-    let previous = stored(None);
-    let index = selected.clone();
-    effect(move || {
-        let width = stride.get();
-        let index = index.get();
-        let last = previous.replace(index.map(|i| (i, width)));
-        let Some(index) = index else { return };
-        let x = width * index as f32;
-        if !reduce_motion() && last.is_some_and(|(i, w)| i != index && w == width) {
-            let _ = offset.timing(x, 125., Easing::EaseOut);
-        } else {
-            offset.set(x);
-        }
-    });
+fn thumb(radius: Reactive<f32>) -> View {
     view()
         .absolute()
-        .left(px(2.))
-        .right(px(2.))
-        .top(px(3.))
-        .bottom(px(3.))
         .pointer_events(PointerEvents::None)
-        .on_layout(move |bounds: &Bounds<Points>| stride.set(bounds.size.width.0 / count as f32))
-        .child(
-            view()
-                .h_full()
-                .w(relative(1. / count as f32))
-                .bind_translate_x(&offset)
-                .opacity(move || {
-                    if selected.get().is_some() && stride.get() > 0. {
-                        1_f32
-                    } else {
-                        0_f32
-                    }
-                })
-                .child(
-                    segment_thumb_layer(move || ctx.get().controls().radii.small)
-                        .left(px(1.))
-                        .right(px(1.)),
-                ),
-        )
+        .rounded(move || px(radius.get()))
+        .bg(tokens::SEGMENT_THUMB)
+        .border(tokens::hairline_width)
+        .border_color(tokens::SEGMENT_THUMB_BORDER)
+        .shadow([tokens::segment_thumb_shadow()])
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -190,13 +138,12 @@ impl SegmentedControl {
         let equal_width = self.equal_width;
         let role = self.role;
         let max_item_width = self.max_item_width;
-        let slide = equal_width
-            && self.full_width
-            && !compact
-            && max_item_width.is_none()
-            && role == AccessibilityRole::Tab
-            && items.len() > 1
-            && ctx.get_untracked().controls().layout == ControlLayout::Phone;
+        let targets = stored((0..items.len()).map(|_| element_ref()).collect::<Vec<_>>());
+        let target = move || {
+            selected
+                .get()
+                .and_then(|i| targets.with(|refs| refs.get(i).copied()))
+        };
 
         let height = move || match ctx.get().controls().layout {
             ControlLayout::Tv => 42.,
@@ -238,7 +185,14 @@ impl SegmentedControl {
                 )
             })
             .bg(tokens::SEGMENT_TROUGH)
-            .child(slide.then(|| sliding_thumb(ctx, items.len(), selected)))
+            .child(dynamic(move || {
+                let target = target.clone();
+                thumb((move || ctx.get().controls().radii.small).into_reactive())
+                    .top(move || px(padding()))
+                    .bottom(move || px(padding()))
+                    .follow(target)
+                    .follow_transition(tokens::motion::follow_selection)
+            }))
             .children(items.into_iter().enumerate().map(move |(index, item)| {
                 let (state, press) = option(index);
                 let focused = |s: &dyn ControlState| s.enabled() && s.ring();
@@ -252,6 +206,7 @@ impl SegmentedControl {
                 let a11y_label = item.accessible_label.clone();
                 let label_for_a11y = item.label.clone();
                 let mut option = view()
+                    .element_ref(&targets.with(|refs| refs[index]))
                     .relative()
                     .flex_row()
                     .items_center()
@@ -290,11 +245,12 @@ impl SegmentedControl {
                             if s.active() {
                                 tokens::transparent()
                             } else {
-                                tokens::INK.rgba().opacity(0.04)
+                                tokens::HOVER.rgba()
                             }
                         }))
                     })
-                    .active(|s| s.opacity(0.76))
+                    .active(|s| s.bg(tokens::PRESSED))
+                    .map(crate::focus::feedback)
                     .hit_slop(move || touch_insets(ctx.get(), height() - 2. * padding(), Some(1.)))
                     .role(role)
                     .label(move || a11y_label.clone().unwrap_or_else(|| label_for_a11y.get()))
@@ -305,11 +261,6 @@ impl SegmentedControl {
                         ..selection(s.active() || focused(s))
                     }))
                     .on_press(press)
-                    .when(!slide, |v| {
-                        v.child(when(state.bind(|s| s.active()), move || {
-                            segment_thumb_layer(move || ctx.get().controls().radii.small)
-                        }))
-                    })
                     .child(dynamic(state.bind(move |s| {
                         let style = ctx.get().controls();
                         let active = s.active();
@@ -334,9 +285,7 @@ impl SegmentedControl {
                             .font_weight(weight)
                             .number_of_lines(1)
                             .text_color(move || {
-                                (if active {
-                                    tokens::ACCENT
-                                } else if focused_now {
+                                (if active || focused_now {
                                     tokens::INK
                                 } else {
                                     tokens::MUTED

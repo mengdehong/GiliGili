@@ -20,6 +20,7 @@ use ui_model::messages::{badge::BadgeSource, inbox_summary, keyword_summary};
 
 #[derive(Clone, Default)]
 struct AccountMeta {
+    level: Option<ui_nsh_widgets::space::Level>,
     avatar: Option<String>,
     subtitle: String,
 }
@@ -230,10 +231,7 @@ fn history_sync_hint(snapshot: &AccountSnapshot) -> Option<String> {
 }
 
 fn account_subtitle(uid: NonZeroU64, summary: Option<&ProfileSummary>) -> String {
-    let mut parts = Vec::with_capacity(3);
-    if let Some(level) = summary.and_then(|s| s.level) {
-        parts.push(format!("Lv.{level}"));
-    }
+    let mut parts = Vec::with_capacity(2);
     if let Some(summary) = summary
         && let Membership::Active { expires_at, .. } = summary.membership.at(chrono::Utc::now())
     {
@@ -353,6 +351,7 @@ impl Editor {
                         loaded.insert(
                             mid,
                             AccountMeta {
+                                level: summary.level.and_then(crate::kit::user_level),
                                 subtitle: account_subtitle(mid, Some(&summary)),
                                 avatar: summary.avatar,
                             },
@@ -968,6 +967,7 @@ impl Editor {
                         let subtitle = meta
                             .map(|m| m.subtitle.clone())
                             .unwrap_or_else(|| account_subtitle(account.mid, None));
+                        let level = meta.and_then(|m| m.level);
                         let avatar_url = meta.and_then(|m| m.avatar.as_deref());
                         let status = statuses.get(&account.mid).cloned();
                         let click_account = account.clone();
@@ -983,7 +983,13 @@ impl Editor {
                                     .items_center()
                                     .gap(px(12.))
                                     .role(AccessibilityRole::Button)
-                                    .label(format!("{}，{}", account.name, subtitle))
+                                    .label(match level {
+                                        Some(level) => format!(
+                                            "{}，{}，{}",
+                                            account.name, level.label, subtitle
+                                        ),
+                                        None => format!("{}，{}", account.name, subtitle),
+                                    })
                                     .hover(|v| v.bg(tokens::HOVER))
                                     .active(|v| v.bg(tokens::PRESSED))
                                     .on_press(move || {
@@ -1028,10 +1034,21 @@ impl Editor {
                                                     })),
                                             )
                                             .child(
-                                                text(subtitle)
-                                                    .text_size(px(scale.meta))
-                                                    .text_color(tokens::MUTED)
-                                                    .number_of_lines(1),
+                                                view()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(px(6.))
+                                                    .child(
+                                                        level.map(|level| level.view(scale.meta)),
+                                                    )
+                                                    .child(
+                                                        text(subtitle)
+                                                            .text_size(px(scale.meta))
+                                                            .text_color(tokens::MUTED)
+                                                            .min_w_0()
+                                                            .flex_shrink(1.)
+                                                            .number_of_lines(1),
+                                                    ),
                                             )
                                             .children(status.map(|(msg, is_error)| {
                                                 view().mt(px(2.)).flex_row().child(

@@ -2,11 +2,13 @@ mod rail;
 mod tile;
 
 pub use rail::MediaRail;
+pub(crate) use tile::CardPreview;
 pub use tile::{TileState, VideoTile};
 
 use super::{
     controls::{cover_scrim, with_card_menu},
     focus::{focus_card_chrome, focus_chrome, focus_ring_only, reveal_focused, shows_focus},
+    reveal::RevealSlot,
     style::*,
 };
 use crate::{
@@ -133,26 +135,80 @@ impl VideoCover {
         }
     }
 
-    fn history_progress(self, size: impl Fn() -> f32 + 'static) -> impl IntoElement {
-        text(move || {
-            self.data.with(|v| {
-                if v.finished() {
-                    "已看完".to_owned()
-                } else {
-                    v.watched(true).unwrap_or_else(|| "刚刚开始".to_owned())
-                }
-            })
-        })
-        .flex_none()
-        .number_of_lines(1)
-        .text_size(move || px(size()))
-        .text_color(move || {
-            if self.data.with(|v| v.finished()) {
-                tokens::status::SUCCESS.rgba()
+    fn history_actions(self, index: Rc<dyn Fn() -> usize>, options: Rc<dyn Fn()>) -> View {
+        let data = self.data;
+        let size = move || px(TypeScale::for_distance(self.ctx.get().distance).meta);
+        let complete =
+            computed(move || data.with(|v| v.progress == Some(WatchProgress::Completed)));
+        let ink = move || {
+            if complete.get() {
+                tokens::MUTED
             } else {
-                tokens::MUTED.rgba()
+                tokens::ACCENT
             }
-        })
+            .rgba()
+        };
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                view()
+                    .pointer_events(PointerEvents::None)
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded_full()
+                    .bg(move || {
+                        if complete.get() {
+                            tokens::transparent()
+                        } else {
+                            tokens::SELECTION.rgba()
+                        }
+                    })
+                    .child(dynamic(move || {
+                        icon(if complete.get() { REPEAT } else { PLAY_SOLID }, 14., ink)
+                    }))
+                    .child(
+                        text(move || {
+                            data.with(|v| match v.progress {
+                                Some(WatchProgress::Completed) => "重新播放".to_owned(),
+                                Some(WatchProgress::Elapsed(time)) if !time.is_zero() => {
+                                    format!("继续 {}", clock(time.as_secs()))
+                                }
+                                _ => "开始观看".to_owned(),
+                            })
+                        })
+                        .number_of_lines(1)
+                        .tabular_nums()
+                        .text_size(size)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ink),
+                    ),
+            )
+            .child(view().flex_1().min_w_0().child(when(
+                move || complete.get(),
+                move || {
+                    text("已看完")
+                        .number_of_lines(1)
+                        .text_size(size)
+                        .text_color(tokens::MUTED)
+                },
+            )))
+            .child(
+                more_button("记录选项", move || options())
+                    .bind_test_id(move || format!("history-more-{}", index()))
+                    .right_0()
+                    .size(px(32.))
+                    .hit_slop(EdgeInsets::all(px(6.)))
+                    .items_center()
+                    .justify_center()
+                    .child(icon(MORE_HORIZ, 18., || tokens::MUTED.rgba())),
+            )
+            .pr(px(36.))
+            .min_h(px(32.))
     }
 
     pub fn playlist_entry(self, selected: impl Fn() -> bool + Copy + 'static) -> View {
@@ -196,7 +252,19 @@ impl VideoCover {
         self.render(Format::Row)
     }
 
+    pub(crate) fn thumbnail_revealed(self, reveal: Option<RevealSlot>) -> View {
+        self.render_revealed(Format::Row, reveal)
+    }
+
     fn render(self, format: Format) -> View {
+        self.render_inner(format, None)
+    }
+
+    fn render_revealed(self, format: Format, reveal: Option<RevealSlot>) -> View {
+        self.render_inner(format, reveal)
+    }
+
+    fn render_inner(self, format: Format, reveal: Option<RevealSlot>) -> View {
         let Self { ctx, data } = self;
         let large = ctx.get_untracked().family() == UiFamily::LargeScreen;
         let grid = matches!(format, Format::Grid(_));
@@ -230,49 +298,145 @@ impl VideoCover {
             })
         });
         let radius = TileMetrics::cover_radius(large);
-        let art = VideoCard::cover_image(
-            move || data.with(|v| v.cover.clone()),
-            matches!(format, Format::Row) && ctx.get_untracked().is_tablet(),
+        let placeholder = matches!(format, Format::Row) && ctx.get_untracked().is_tablet();
+        let fallback = move || {
+            view()
+                .absolute()
+                .inset_0()
+                .items_center()
+                .justify_center()
+                .when(grid, |v| v.bg(tokens::SELECTION))
+                .child(dynamic(move || {
+                    let glyph = data.with(|v| v.fallback.as_ref().map_or(PLAY, |pair| pair.0));
+                    let size = if !grid {
+                        22.
+                    } else if ctx.get().is_tv() {
+                        44.
+                    } else {
+                        32.
+                    };
+                    icon(glyph, size, move || {
+                        (if grid { tokens::ACCENT } else { tokens::MUTED }).rgba()
+                    })
+                }))
+                .child(when(
+                    move || data.with(|v| v.fallback.is_some()),
+                    move || {
+                        text(move || {
+                            data.with(|v| {
+                                v.fallback
+                                    .as_ref()
+                                    .map(|pair| pair.1.clone())
+                                    .unwrap_or_default()
+                            })
+                        })
+                        .mt(px(5.))
+                        .number_of_lines(1)
+                        .text_color(tokens::MUTED)
+                        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
+                    },
+                ))
+        };
+        let art = if let Some(slot) = reveal {
+            VideoCard::cover_image_observed(
+                move || data.with(|v| v.cover.clone()),
+                placeholder,
+                fallback,
+                move || slot.on_load(),
+                move || slot.on_error(),
+            )
+        } else {
+            VideoCard::cover_image(
+                move || data.with(|v| v.cover.clone()),
+                placeholder,
+                fallback,
+            )
+        };
+        let progress = VideoCard::progress(
             move || {
+                data.with(|v| {
+                    if matches!(format, Format::Row) && v.history && !ctx.get().is_tv() {
+                        0.
+                    } else {
+                        v.fraction()
+                    }
+                })
+            },
+            2.,
+        )
+        .bg(move || {
+            if !large && data.with(|video| video.finished()) {
+                tokens::status::SUCCESS.rgba()
+            } else {
+                tokens::ACCENT.rgba()
+            }
+        });
+        let history_overlay = history_grid.then(move || {
+            dynamic(move || {
+                let video = data.get();
+                video.history.then(|| history_badges(&video))
+            })
+        });
+        let badge_overlay = when(
+            move || badge.with(Option::is_some),
+            move || {
+                if grid {
+                    return VideoCard::duration(
+                        move || badge.get().unwrap_or_default(),
+                        move || size() / 11.,
+                        rgb(tokens::player::COVER_BADGE).opacity(tokens::player::COVER_BADGE_ALPHA),
+                        rgb(tokens::player::INK),
+                    );
+                }
                 view()
                     .absolute()
                     .inset_0()
-                    .items_center()
-                    .justify_center()
-                    .when(grid, |v| v.bg(tokens::SELECTION))
-                    .child(dynamic(move || {
-                        let glyph = data.with(|v| v.fallback.as_ref().map_or(PLAY, |pair| pair.0));
-                        let size = if !grid {
-                            22.
-                        } else if ctx.get().is_tv() {
-                            44.
-                        } else {
-                            32.
-                        };
-                        icon(glyph, size, move || {
-                            (if grid { tokens::ACCENT } else { tokens::MUTED }).rgba()
-                        })
-                    }))
-                    .child(when(
-                        move || data.with(|v| v.fallback.is_some()),
-                        move || {
-                            text(move || {
-                                data.with(|v| {
-                                    v.fallback
-                                        .as_ref()
-                                        .map(|pair| pair.1.clone())
-                                        .unwrap_or_default()
-                                })
+                    .pointer_events(PointerEvents::None)
+                    .child(compact.then(|| cover_scrim(30.)))
+                    .child(
+                        view()
+                            .absolute()
+                            .right(px(4.))
+                            .bottom(px(4.))
+                            .when(!compact, |v| {
+                                v.px(px(4.))
+                                    .py(px(2.))
+                                    .rounded(px(if large {
+                                        design::COVER_RADIUS
+                                    } else {
+                                        tokens::radius::SM
+                                    }))
+                                    .bg(rgb(tokens::player::COVER_BADGE)
+                                        .opacity(tokens::player::COVER_BADGE_ALPHA))
                             })
-                            .mt(px(5.))
-                            .number_of_lines(1)
-                            .text_color(tokens::MUTED)
-                            .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                        },
-                    ))
+                            .child(
+                                text(move || badge.get().unwrap_or_default())
+                                    .text_size(move || px(size()))
+                                    .text_color(rgb(tokens::player::INK))
+                                    .number_of_lines(1),
+                            ),
+                    )
             },
         );
-        VideoCard::cover(art, radius)
+        let content = if let Some(slot) = reveal {
+            view()
+                .absolute()
+                .inset_0()
+                .bind_motion(&slot.cover)
+                .child(art)
+                .child(progress)
+                .child(history_overlay)
+                .child(badge_overlay)
+        } else {
+            view()
+                .absolute()
+                .inset_0()
+                .child(art)
+                .child(progress)
+                .child(history_overlay)
+                .child(badge_overlay)
+        };
+        VideoCard::cover(content, radius)
             .bg(tokens::RAISED)
             .aspect_ratio(move || {
                 let portrait = matches!(format, Format::Grid(geo) if geo.get().portrait);
@@ -282,63 +446,6 @@ impl VideoCover {
                     TileMetrics::aspect_ratio(portrait)
                 }
             })
-            .child(
-                VideoCard::progress(move || data.with(|v| v.fraction()), 2.).bg(move || {
-                    if !large && data.with(|video| video.finished()) {
-                        tokens::status::SUCCESS.rgba()
-                    } else {
-                        tokens::ACCENT.rgba()
-                    }
-                }),
-            )
-            .child(history_grid.then(move || {
-                dynamic(move || {
-                    let video = data.get();
-                    video.history.then(|| history_badges(&video))
-                })
-            }))
-            .child(when(
-                move || badge.with(Option::is_some),
-                move || {
-                    if grid {
-                        return VideoCard::duration(
-                            move || badge.get().unwrap_or_default(),
-                            move || size() / 11.,
-                            rgb(tokens::player::COVER_BADGE)
-                                .opacity(tokens::player::COVER_BADGE_ALPHA),
-                            rgb(tokens::player::INK),
-                        );
-                    }
-                    view()
-                        .absolute()
-                        .inset_0()
-                        .pointer_events(PointerEvents::None)
-                        .child(compact.then(|| cover_scrim(30.)))
-                        .child(
-                            view()
-                                .absolute()
-                                .right(px(4.))
-                                .bottom(px(4.))
-                                .when(!compact, |v| {
-                                    v.px(px(4.))
-                                        .py(px(2.))
-                                        .rounded(px(if large {
-                                            design::COVER_RADIUS
-                                        } else {
-                                            tokens::radius::SM
-                                        }))
-                                        .bg(rgb(tokens::player::COVER_BADGE)
-                                            .opacity(tokens::player::COVER_BADGE_ALPHA))
-                                })
-                                .child(
-                                    text(move || badge.get().unwrap_or_default())
-                                        .text_size(move || px(size()))
-                                        .text_color(rgb(tokens::player::INK))
-                                        .number_of_lines(1),
-                                ),
-                        )
-                },
-            ))
     }
 }
 
@@ -532,6 +639,14 @@ pub struct VideoRow {
     pub cover: VideoCover,
     pub width: Memo<f32>,
 }
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub struct RowState {
+    pub focused: bool,
+    pub creator: bool,
+    pub history_actions: bool,
+}
+
 impl VideoRow {
     pub fn sidebar(
         self,
@@ -631,20 +746,20 @@ impl VideoRow {
     pub fn render_with_creator(
         self,
         index: impl Fn() -> usize + Copy + 'static,
-        focused: impl Fn() -> bool + Copy + 'static,
-        can_open_creator: impl Fn() -> bool + Copy + 'static,
+        state: impl Fn() -> RowState + 'static,
         press: impl Fn() + 'static,
         options: impl Fn() + Copy + 'static,
         creator: impl Fn() + Copy + 'static,
     ) -> View {
+        let state = computed(state);
         let row = self.render_inner(
             false,
-            focused,
+            move || state.get().focused,
             || false,
             press,
             Some(RowCreator {
                 index: Rc::new(index),
-                enabled: Rc::new(can_open_creator),
+                state,
                 options: Rc::new(options),
                 open: Rc::new(creator),
             }),
@@ -712,11 +827,19 @@ impl VideoRow {
                 .text_size(move || px(scale().card_title))
                 .font_weight(FontWeight::MEDIUM);
         }
+        let actions = creator.as_ref().map(|row| {
+            let state = row.state;
+            let index = row.index.clone();
+            let options = row.options.clone();
+            when(
+                move || data.with(|v| v.history) && state.get().history_actions,
+                move || self.cover.history_actions(index.clone(), options.clone()),
+            )
+        });
         let owner_line: AnyElement = if let Some(creator) = creator {
             let policy = ctx.get_untracked();
             let index = creator.index;
-            let enabled = creator.enabled;
-            let enabled_views = enabled.clone();
+            let state = creator.state;
             let options = creator.options;
             let open = creator.open;
             let owner_text = move || {
@@ -726,13 +849,20 @@ impl VideoRow {
                     .text_size(move || px(scale().meta))
             };
             view()
-                .flex_1()
+                .flex_shrink(1.)
+                .flex_grow(move || {
+                    if data.with(|v| v.history) {
+                        0_f32
+                    } else {
+                        1_f32
+                    }
+                })
                 .min_w_0()
                 .flex_row()
                 .items_center()
                 .child(
                     when(
-                        move || enabled(),
+                        move || state.get().creator,
                         move || {
                             let index = index.clone();
                             let options = options.clone();
@@ -770,7 +900,7 @@ impl VideoRow {
                     )
                     .otherwise(move || {
                         text(move || data.get().metadata())
-                            .flex_1()
+                            .flex_shrink(1.)
                             .min_w_0()
                             .number_of_lines(1)
                             .text_color(tokens::MUTED)
@@ -778,7 +908,7 @@ impl VideoRow {
                     }),
                 )
                 .child(when(
-                    move || enabled_views() && data.with(|v| v.views.is_some()),
+                    move || state.get().creator && data.with(|v| v.views.is_some()),
                     move || {
                         text(move || {
                             data.get()
@@ -821,26 +951,35 @@ impl VideoRow {
             Some(
                 view()
                     .gap(px(3.))
-                    .child(when(
-                        move || !ctx.get().is_tv() && data.with(|v| v.history && v.badge.is_some()),
-                        move || {
-                            text(move || data.get().badge.clone().unwrap_or_default())
-                                .text_size(move || px(scale().meta))
-                                .text_color(tokens::MUTED)
-                                .number_of_lines(1)
-                        },
-                    ))
                     .child(
                         view()
                             .flex_row()
                             .items_center()
-                            .gap(px(5.))
                             .child(owner_line)
                             .child(when(
-                                move || !ctx.get().is_tv() && data.with(|v| v.history),
-                                move || self.cover.history_progress(move || scale().meta),
+                                move || {
+                                    !ctx.get().is_tv()
+                                        && data.with(|v| v.history && v.badge.is_some())
+                                },
+                                move || {
+                                    text(move || {
+                                        data.with(|v| {
+                                            let time = v.badge.as_deref().unwrap_or_default();
+                                            if v.owner.is_empty() {
+                                                time.to_owned()
+                                            } else {
+                                                format!("  ·  {time}")
+                                            }
+                                        })
+                                    })
+                                    .text_size(move || px(scale().meta))
+                                    .text_color(tokens::MUTED)
+                                    .number_of_lines(1)
+                                    .max_w(relative(0.55))
+                                },
                             )),
-                    ),
+                    )
+                    .children(actions),
             ),
             stats.map(|t| {
                 t.number_of_lines(1)
@@ -857,7 +996,7 @@ impl VideoRow {
 
 struct RowCreator {
     index: Rc<dyn Fn() -> usize>,
-    enabled: Rc<dyn Fn() -> bool>,
+    state: Memo<RowState>,
     options: Rc<dyn Fn()>,
     open: Rc<dyn Fn()>,
 }

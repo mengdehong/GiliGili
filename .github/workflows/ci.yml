@@ -42,9 +42,9 @@ jobs:
       bench_linux: ${{ steps.select.outputs.bench_linux }}
       bench_macos: ${{ steps.select.outputs.bench_macos }}
       bench_windows: ${{ steps.select.outputs.bench_windows }}
-      macos_runner: ${{ steps.route.outputs.macos || 'macos-26' }}
+      macos_runner: ${{ inputs.runner == 'local' && steps.route.outputs.macos || 'macos-26' }}
       linux_runner: ${{ steps.route.outputs.linux || 'ubuntu-24.04' }}
-      mobile_runner: ${{ steps.route.outputs.linux || 'ubuntu-24.04' }}
+      linux_test_runner: ${{ inputs.runner == 'local' && steps.route.outputs.linux || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -83,13 +83,15 @@ jobs:
           inputs.runner != 'hosted'
         env:
           MODE: ${{ inputs.runner || 'auto' }}
+          CLOUD_LINUX: ${{ steps.select.outputs.linux }}
+          CREDIT_UNTIL: ${{ vars.GCE_CI_CREDIT_UNTIL }}
           GH_TOKEN: ${{ secrets.CI_RUNNERS_READ_TOKEN }}
         run: bash .github/select-runners
 
   mobile:
     needs: scope
     if: needs.scope.outputs.mobile == 'true'
-    runs-on: ${{ needs.scope.outputs.mobile_runner }}
+    runs-on: ${{ needs.scope.outputs.linux_test_runner }}
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: '0'
@@ -313,7 +315,7 @@ jobs:
   bench-linux:
     needs: scope
     if: needs.scope.outputs.bench_linux == 'true'
-    runs-on: ${{ needs.scope.outputs.linux_runner }}
+    runs-on: ${{ needs.scope.outputs.linux_test_runner }}
     timeout-minutes: 15
     steps:
       - *checkout

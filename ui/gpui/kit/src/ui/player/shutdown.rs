@@ -136,7 +136,9 @@ impl Timer {
         Some(
             ui::player::text_button("sleep-badge", label, cx)
                 .small()
-                .icon(Icon::empty().path("iconoir/clock.svg").size(ui::rem(14.)))
+                .map(|button| {
+                    ui::icons::motion::sized(button, &ui_core::motion::glyph::SLEEP, 14., false)
+                })
                 .font_features(ui::tabular_numbers())
                 .accessibility_label(description.clone())
                 .tooltip(description)

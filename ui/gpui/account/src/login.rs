@@ -669,7 +669,7 @@ impl Login {
                     .child(refresh(
                         Button::new("retry-login-code")
                             .small()
-                            .icon(IconName::RefreshCw)
+                            .map(|button| ui::icons::motion::button(button, IconName::RefreshCw))
                             .label("重新获取"),
                     ))
             }
@@ -733,7 +733,7 @@ impl Login {
                                     .hover(rgb(0x79c4ff).into())
                                     .active(rgb(0x389cef).into()),
                             )
-                            .icon(IconName::RefreshCw)
+                            .map(|button| ui::icons::motion::button(button, IconName::RefreshCw))
                             .bg(rgb(qr::BLUE))
                             .label("点击刷新"),
                     )),

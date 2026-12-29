@@ -11,17 +11,16 @@ use gpui_kit::{
     component::ActiveTheme,
     div, point,
     prelude::*,
-    px, radians, size,
+    px,
 };
 
+use ui_core::motion::glyph;
 use ui_kit::ui;
 
 use super::{BUTTON_HEIGHT, BUTTON_PAD, ICON_SIZE, Reaction, TripleFeedback, hold::ChargeFrame};
 
 const COUNT_ROLL: Duration = ui::motion::PAGE;
-const LIKE_PULSE: Duration = Duration::from_millis(280);
 const FADE: Duration = ui::motion::MENU;
-const COIN_FLIP: Duration = Duration::from_millis(320);
 const COIN_LABEL: Duration = Duration::from_millis(400);
 const SHAKE: Duration = Duration::from_millis(220);
 const COIN_LIMIT_SHAKE: Duration = Duration::from_millis(200);
@@ -41,7 +40,7 @@ pub(in crate::video::actions) enum ReactionEffect {
 impl ReactionEffect {
     pub(super) fn is_running(self, age: Duration) -> bool {
         age < match self {
-            Self::Like { selected: true, .. } => LIKE_PULSE,
+            Self::Like { selected: true, .. } => Duration::from_millis(glyph::LIKE.duration_ms),
             Self::Like { selected: false, .. } => FADE,
             Self::Coin(_) => COIN_LABEL,
             Self::Triple(_) => COIN_LABEL + 2 * WAVE_STEP,
@@ -64,6 +63,7 @@ impl Reaction {
 pub(super) struct EffectFrame {
     pub(super) before_wave: bool,
     pulse: Option<f32>,
+    triple: bool,
     coin_label: Option<(u8, f32)>,
     count_roll: Option<(u64, f32)>,
     pub(super) fade: f32,
@@ -76,24 +76,20 @@ impl EffectFrame {
         match effect {
             ReactionEffect::Like { selected, previous_count } if reaction == Reaction::Like => {
                 if selected {
-                    frame.pulse = running(age, LIKE_PULSE);
+                    frame.pulse = running(age, Duration::from_millis(glyph::LIKE.duration_ms));
                     frame.count_roll = previous_count.zip(running(age, COUNT_ROLL));
                 } else {
                     frame.fade = running(age, FADE).map_or(0., |t| 1. - t);
                 }
             }
             ReactionEffect::Coin(added) if reaction == Reaction::Coin => {
-                frame.pulse = running(age, COIN_FLIP);
+                frame.pulse = running(age, Duration::from_millis(glyph::COIN.duration_ms));
                 frame.coin_label = running(age, COIN_LABEL).map(|t| (added, t));
             }
             ReactionEffect::Triple(result) if result.added(reaction) => {
                 if let Some(age) = age.checked_sub(reaction.wave_delay()) {
-                    let duration = if reaction == Reaction::Coin {
-                        COIN_FLIP
-                    } else {
-                        LIKE_PULSE
-                    };
-                    frame.pulse = running(age, duration);
+                    frame.triple = true;
+                    frame.pulse = running(age, Duration::from_millis(frame.glyph(reaction).duration_ms));
                     if reaction == Reaction::Coin {
                         frame.coin_label = running(age, COIN_LABEL).map(|t| (result.coins_added(), t));
                     }
@@ -116,21 +112,33 @@ impl EffectFrame {
         frame
     }
 
-    pub(super) fn transform(&self, reaction: Reaction, tense: f32) -> Transformation {
-        let mut transform = Transformation::default();
-        let mut y = 0.;
-        if let Some(t) = self.pulse {
-            if reaction == Reaction::Coin {
-                transform = transform.with_scaling(size(1. - 0.88 * (PI * t).sin(), 1.));
-                y = -4. * (PI * t).sin();
-            } else {
-                let scale = interpolate(t, &[(0., 1.), (0.29, 1.26), (0.58, 0.95), (1., 1.)]);
-                transform = transform
-                    .with_scaling(size(scale, scale))
-                    .with_rotation(radians(-10_f32.to_radians() * (1. - t).powi(2)));
-            }
+    fn glyph(&self, reaction: Reaction) -> &'static glyph::Glyph {
+        match reaction {
+            Reaction::Like if self.triple => &glyph::TRIPLE,
+            Reaction::Like => &glyph::LIKE,
+            Reaction::Coin => &glyph::COIN,
+            Reaction::Favorite => &glyph::FAVORITES,
         }
-        transform.with_translation(point(px(tense), px(y)))
+    }
+
+    pub(super) fn artwork(
+        &self,
+        reaction: Reaction,
+        selected: bool,
+        tense: f32,
+    ) -> gpui_kit::AnyElement {
+        if let Some(t) = self.pulse {
+            return ui::icons::motion::frame(self.glyph(reaction), px(ICON_SIZE), false, t);
+        }
+        let icon = if selected {
+            super::video_icon(reaction.selected_icon(), ICON_SIZE)
+        } else {
+            gpui_kit::component::Icon::empty()
+                .data(self.glyph(reaction).svg(false).as_bytes())
+                .size(px(ICON_SIZE))
+        };
+        icon.transform(Transformation::default().with_translation(point(px(tense), px(0.))))
+            .into_any_element()
     }
 }
 

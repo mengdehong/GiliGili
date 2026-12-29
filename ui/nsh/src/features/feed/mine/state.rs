@@ -1,13 +1,44 @@
 use super::*;
-use crate::kit::navigation::RailProfile;
-use app_core::accounts::Identity;
-use mobile_client::{
-    downloads,
-    playlist::{Entries, Start},
-};
-use std::time::Duration;
+use crate::kit::{navigation::RailProfile, reveal::CoverReveal};
+use app_core::snapshots::SnapshotLoad;
+use mobile_client::playlist::{Entries, Start};
 
 const LIMIT: usize = 10;
+
+pub(super) fn reveal_row(rail: Rail) -> usize {
+    match rail {
+        Rail::History => 0,
+        Rail::Later => 1,
+        Rail::Coins | Rail::Likes => 2,
+        Rail::Downloads => 3,
+    }
+}
+
+fn cover_url(card: &Card) -> Option<String> {
+    if matches!(card.target, Target::Offline(_)) {
+        card.cover.clone()
+    } else {
+        catalog::thumbnail(card.cover.as_deref(), 480)
+    }
+}
+
+fn prefetch_ordered(rows: &[&[Card]], visible_cols: usize) {
+    let visible = visible_cols.max(1);
+    for row in rows {
+        for card in row.iter().take(visible) {
+            if let Some(url) = cover_url(card) {
+                drop(prefetch_image(url));
+            }
+        }
+    }
+    for row in rows {
+        for card in row.iter().skip(visible) {
+            if let Some(url) = cover_url(card) {
+                drop(prefetch_image(url));
+            }
+        }
+    }
+}
 fn preserve_parts(previous: &[Card], fresh: &mut [Card]) {
     let position = |item: &Card| {
         previous.iter().position(|old|matches!((&old.target,&item.target),(Target::Online(a),Target::Online(b)) if a.id==b.id && a.part==b.part))
@@ -22,6 +53,9 @@ use ui_nsh_widgets::mine::{Preview, User};
 fn apply(user: &mut User, badges: mobile_client::mine::Badges) {
     if badges.avatar.is_some() {
         user.avatar = badges.avatar;
+    }
+    if let Some(level) = badges.level {
+        user.level = crate::kit::user_level(level);
     }
     user.vip = badges.vip;
     user.coins = badges.coins;
@@ -48,6 +82,7 @@ pub(in crate::features::feed) struct State {
     pub(super) offsets: Stored<[f32; 6]>,
     pub(super) rows: [Signal<Rc<Vec<Card>>>; 5],
     pub(super) status: [Signal<RailStatus>; 5],
+    pub(super) reveal: CoverReveal,
     epoch: Stored<u64>,
     queue: Task,
 }
@@ -64,6 +99,7 @@ impl State {
             offsets: stored([0.; 6]),
             rows: std::array::from_fn(|_| signal_with(Rc::default(), SignalEquals::Never)),
             status: std::array::from_fn(|_| signal(RailStatus::Loading)),
+            reveal: CoverReveal::new(4),
             epoch: stored(0),
             queue: Task::new(),
         }
@@ -74,6 +110,7 @@ impl State {
             self.preview.set(Preview::default());
             self.offsets.replace([0.; 6]);
             self.reaction.set(Rail::Coins);
+            self.reveal.reset();
             for rows in self.rows {
                 rows.set(Rc::default());
             }
@@ -93,6 +130,9 @@ impl State {
                 log::warn!("mine {rail:?}: {}", err.diagnostic());
                 if !err.needs_sign_in() {
                     status.set(RailStatus::Failed);
+                    if self.rows[rail as usize].with_untracked(|items| items.is_empty()) {
+                        self.reveal.set_row_empty(reveal_row(rail));
+                    }
                     return;
                 }
                 status.set(RailStatus::SignIn);
@@ -118,7 +158,11 @@ impl State {
             b.focus.set(Focus::Mine(entry));
             b.mine_focus.replace(Some(Focus::Mine(entry)));
         }
+        let empty = cards.is_empty();
         rows.set(Rc::new(cards));
+        if empty {
+            self.reveal.set_row_empty(reveal_row(rail));
+        }
     }
     pub(in crate::features::feed) fn has_later(self, predicate: impl Fn(&Card) -> bool) -> bool {
         self.rows[Rail::Later as usize].with_untracked(|items| items.iter().any(predicate))
@@ -243,10 +287,12 @@ impl State {
                             name: account.name,
                             ..Default::default()
                         };
-                        if let Some(data) = account.badges {
-                            apply(&mut user, data);
-                        }
+                        apply(&mut user, account.badges);
                         self.user.set(user);
+                    } else if let Some(level) = account.badges.level {
+                        self.user.update(|u| {
+                            u.level = u.level.or_else(|| crate::kit::user_level(level));
+                        });
                     }
                     if account.refresh || forced {
                         shell.load(
@@ -267,242 +313,361 @@ impl State {
         });
     }
 
+    fn apply_summary(self, b: Browser, data: mobile_client::mine::Summary) {
+        self.user.update(|user| {
+            if !data.name.trim().is_empty() {
+                user.name = data.name;
+            }
+            if data.avatar.is_some() {
+                user.avatar = data.avatar;
+            }
+            if data.level.is_some() {
+                user.level = data.level.and_then(crate::kit::user_level);
+            }
+            if data.followers.is_some() {
+                user.followers = data.followers;
+            }
+            if data.following.is_some() {
+                user.following = data.following;
+            }
+        });
+        if data.coins.is_empty() && !data.likes.is_empty() {
+            self.reaction.set(Rail::Likes);
+        }
+        if data.likes.is_empty() && !data.coins.is_empty() {
+            self.reaction.set(Rail::Coins);
+        }
+        let reaction_empty = data.coins.is_empty() && data.likes.is_empty();
+        self.update(b, Rail::Coins, Ok(data.coins));
+        self.update(b, Rail::Likes, Ok(data.likes));
+        if reaction_empty {
+            self.reveal.set_row_empty(reveal_row(Rail::Coins));
+        }
+    }
+
     pub(super) fn observe(self, b: Browser) {
         let shell = b.shell;
-        let tasks: [Task; 2] = std::array::from_fn(|_| Task::new());
-        effect(move || {
-            self.refresh.get();
-            let epoch = shell.identity_epoch.get();
-            for task in tasks {
-                task.cancel();
-            }
-            self.queue.cancel();
-            self.pending.set(0);
-            if b.covered() || lifecycle() == Lifecycle::Background {
-                return;
-            }
-            let current = move || shell.identity_epoch.get_untracked() == epoch;
-            let client = shell.client.get();
-            let [history, offline] = tasks;
-            self.pending.set(1 + u8::from(shell.offline));
-            let done = move || self.pending.update(|n| *n = n.saturating_sub(1));
-            let history_status = self.status[Rail::History as usize];
-            if !matches!(
-                history_status.get_untracked(),
-                RailStatus::Ready | RailStatus::Notice(_)
-            ) {
-                history_status.set(RailStatus::Loading);
-            }
-            let route = Browser::initial_history(shell);
-            let history_client = client.clone();
-            history.start(async move {
-                let result =
-                    mobile_client::mine::history_preview(&history_client, route, !shell.tv).await;
-                if current() {
-                    let warning = result.as_ref().ok().and_then(|preview| preview.warning);
-                    self.update(b, Rail::History, result.map(|preview| preview.items));
-                    if let Some(message) = warning {
-                        history_status.set(RailStatus::Notice(message));
-                    }
-                    done();
-                }
-            });
-            if shell.offline {
-                let downloads_status = self.status[Rail::Downloads as usize];
-                if !matches!(
-                    downloads_status.get_untracked(),
-                    RailStatus::Ready | RailStatus::Notice(_)
-                ) {
-                    downloads_status.set(RailStatus::Loading);
-                }
-                shell.load_local(
-                    offline,
-                    move |_| {
-                        let downloads = client
-                            .downloads()
-                            .ok_or_else(|| RequestError::Unavailable("离线存储暂不可用".into()))?;
-                        downloads.snapshot("").map(|snapshot| {
-                            snapshot
-                                .rows
-                                .into_iter()
-                                .filter_map(offline_card)
-                                .take(LIMIT)
-                                .collect()
-                        })
-                    },
-                    move |result| {
-                        if current() {
-                            self.update(b, Rail::Downloads, result);
-                            done();
-                        }
-                    },
-                );
-            }
-        });
-        let profile = Task::new();
+        let open = Task::new();
+        let history = Task::new();
         let later = Task::new();
+        let profile = Task::new();
         let folders = Task::new();
         let following = Task::new();
-        let identity = computed(move || self.user.with(|u| u.id));
+        let identity = computed(move || {
+            self.user.with(|u| {
+                (
+                    u.id,
+                    !shell.secure_storage || u.id.is_some() || !u.name.is_empty(),
+                )
+            })
+        });
+        let last_refresh = stored(self.refresh.get_untracked());
         effect(move || {
-            self.refresh.get();
+            let refresh = self.refresh.get();
             let epoch = shell.identity_epoch.get();
-            profile.cancel();
+            let (mid, account_ready) = identity.get();
+            open.cancel();
+            history.cancel();
             later.cancel();
+            profile.cancel();
             folders.cancel();
             following.cancel();
-            if b.covered() || lifecycle() == Lifecycle::Background {
+            self.queue.cancel();
+            self.pending.set(0);
+            if b.covered() || lifecycle() == Lifecycle::Background || !account_ready {
                 return;
             }
-            let Some(mid) = identity.get() else {
-                return;
+            let forced = last_refresh.replace(refresh) != refresh;
+            let mode = if forced {
+                SnapshotLoad::Refresh
+            } else {
+                SnapshotLoad::Open
             };
-            let later_status = self.status[Rail::Later as usize];
-            if !matches!(
-                later_status.get_untracked(),
-                RailStatus::Ready | RailStatus::Notice(_)
-            ) {
-                later_status.set(RailStatus::Loading);
-            }
+            self.reveal.reset_viewport();
             let current = move || {
                 shell.identity_epoch.get_untracked() == epoch
-                    && self.user.with_untracked(|u| u.id) == Some(mid)
+                    && self.user.with_untracked(|u| u.id) == mid
             };
-            shell.load(
-                later,
-                Priority::Interactive,
-                move |app| {
-                    let loaded = catalog::browse(app, &library::section(1), None)?;
-                    if loaded.identity != Some(Identity::Saved(mid)) {
-                        return Err(RequestError::Unavailable("主账号已变更".into()));
-                    }
-                    Ok(loaded.page.items)
-                },
-                move |result| {
-                    if current() {
-                        self.update(b, Rail::Later, result);
-                    }
-                },
-            );
-            shell.load(
-                folders,
-                Priority::Background,
-                mobile_client::library::directory,
-                move |result| {
-                    if current()
-                        && let Ok((uid, items)) = result
-                        && uid == mid
-                    {
-                        self.preview.update(|preview| {
-                            preview.folders = items
-                                .into_iter()
-                                .take(Preview::LIMIT)
-                                .map(|f| (f.id, f.title, f.media_count))
-                                .collect()
-                        });
-                    }
-                },
-            );
-            shell.load(
-                following,
-                Priority::Background,
-                move |app| {
-                    use app_core::space::relations::{FollowOrder, RelationList};
-                    let client = app.space_client()?;
-                    if client.uid() != Some(mid) {
-                        return Err(RequestError::PermissionDenied);
-                    }
-                    client.relation_list(
-                        &RelationList::Following {
-                            uid: mid,
-                            order: FollowOrder::Recent,
-                        },
-                        NonZeroU64::MIN,
+            let client = shell.client.get();
+            let offline = shell.offline;
+            let route = Browser::initial_history(shell);
+            let unfinished_only = !shell.tv;
+            let visible_cols = if shell.family == UiFamily::LargeScreen {
+                5
+            } else {
+                3
+            };
+
+            let mark_loading = |rail: Rail| {
+                let status = self.status[rail as usize];
+                if !matches!(
+                    status.get_untracked(),
+                    RailStatus::Ready | RailStatus::Notice(_)
+                ) {
+                    status.set(RailStatus::Loading);
+                }
+                if self.rows[rail as usize].with_untracked(|items| items.is_empty()) {
+                    self.reveal.set_row_loading(reveal_row(rail), true);
+                }
+            };
+            mark_loading(Rail::History);
+            if mid.is_some() {
+                mark_loading(Rail::Later);
+                mark_loading(self.reaction.get_untracked());
+            } else {
+                self.reveal.set_row_empty(reveal_row(Rail::Later));
+                self.reveal.set_row_empty(reveal_row(Rail::Coins));
+            }
+            if offline {
+                mark_loading(Rail::Downloads);
+            } else {
+                self.reveal.set_row_empty(reveal_row(Rail::Downloads));
+            }
+
+            self.pending.set(1);
+            let done = move || self.pending.update(|n| *n = n.saturating_sub(1));
+            let open_route = route.clone();
+            let open_client = client.clone();
+            open.start(async move {
+                if matches!(
+                    &open_route,
+                    Browse::Library(
+                        mobile_client::library::Query::History { merged: true, .. },
+                        _
                     )
-                },
-                move |result| {
-                    if current()
-                        && let Ok(page) = result
+                ) {
+                    let _ = open_client.write(|_| Ok(())).await;
+                }
+                let downloads_client = open_client.clone();
+                let opened = open_client
+                    .read_local(move |app| {
+                        let downloads = offline.then(|| downloads_client.downloads()).flatten();
+                        Ok(mobile_client::mine::open_cached(
+                            app,
+                            mid,
+                            &open_route,
+                            unfinished_only,
+                            downloads.as_ref(),
+                            mode,
+                        ))
+                    })
+                    .await;
+                if !current() {
+                    return;
+                }
+                let Ok(opening) = opened else {
+                    done();
+                    return;
+                };
+
+                let mut prefetch_sets: Vec<Vec<Card>> = Vec::with_capacity(4);
+
+                let history_cached = opening.history.data.is_some();
+                if let Some(preview) = opening.history.data {
+                    prefetch_sets.push(preview.items.clone());
+                    let warning = preview.warning;
+                    self.update(b, Rail::History, Ok(preview.items));
+                    if let Some(message) = warning {
+                        self.status[Rail::History as usize].set(RailStatus::Notice(message));
+                    }
+                }
+
+                let later_cached = opening.later.data.is_some();
+                if let Some(cards) = opening.later.data {
+                    prefetch_sets.push(cards.clone());
+                    self.update(b, Rail::Later, Ok(cards));
+                }
+
+                let profile_cached = opening.profile.data.is_some();
+                if let Some(summary) = opening.profile.data {
+                    let reaction_cards = if self.reaction.get_untracked() == Rail::Likes
+                        && !summary.likes.is_empty()
                     {
-                        self.preview.update(|preview| {
-                            preview.following = page
-                                .users
-                                .into_iter()
-                                .take(Preview::LIMIT)
-                                .map(|u| (u.uid, u.name, u.avatar))
-                                .collect()
-                        });
+                        summary.likes.clone()
+                    } else if !summary.coins.is_empty() {
+                        summary.coins.clone()
+                    } else {
+                        summary.likes.clone()
+                    };
+                    prefetch_sets.push(reaction_cards);
+                    self.apply_summary(b, summary);
+                }
+
+                if let Some(result) = opening.downloads {
+                    if let Ok(ref cards) = result {
+                        prefetch_sets.push(cards.clone());
                     }
-                },
-            );
-            shell.load(
-                profile,
-                Priority::Background,
-                move |app| mobile_client::mine::profile(app, mid),
-                move |result| {
-                    if !current() {
-                        return;
-                    }
-                    let Ok(data) = result else { return };
-                    self.user.update(|user| {
-                        if !data.name.trim().is_empty() {
-                            user.name = data.name;
+                    self.update(b, Rail::Downloads, result);
+                } else if offline {
+                    self.status[Rail::Downloads as usize].set(RailStatus::Failed);
+                    self.reveal.set_row_empty(reveal_row(Rail::Downloads));
+                }
+
+                if let Some(items) = opening.folders.data {
+                    self.preview.update(|preview| preview.folders = items);
+                }
+                if let Some(items) = opening.following.data {
+                    self.preview.update(|preview| preview.following = items);
+                }
+
+                if !prefetch_sets.is_empty() {
+                    let refs: Vec<&[Card]> = prefetch_sets.iter().map(Vec::as_slice).collect();
+                    prefetch_ordered(&refs, visible_cols);
+                }
+
+                let extra = u8::from(opening.history.refresh)
+                    + u8::from(mid.is_some() && opening.later.refresh)
+                    + u8::from(mid.is_some() && opening.profile.refresh);
+                if extra > 0 {
+                    self.pending.update(|n| *n = n.saturating_add(extra));
+                }
+                done();
+
+                if opening.history.refresh {
+                    let history_status = self.status[Rail::History as usize];
+                    let client = client.clone();
+                    let route = route.clone();
+                    history.start(async move {
+                        let result = mobile_client::mine::history_preview_with_mode(
+                            &client,
+                            route,
+                            unfinished_only,
+                            SnapshotLoad::Refresh,
+                        )
+                        .await;
+                        if current() {
+                            if let Ok(ref preview) = result {
+                                prefetch_ordered(&[preview.items.as_slice()], visible_cols);
+                            }
+                            let warning = result.as_ref().ok().and_then(|preview| preview.warning);
+                            self.update(b, Rail::History, result.map(|preview| preview.items));
+                            if let Some(message) = warning {
+                                history_status.set(RailStatus::Notice(message));
+                            }
+                            done();
                         }
-                        if data.avatar.is_some() {
-                            user.avatar = data.avatar;
-                        }
-                        user.level = data.level;
-                        user.followers = data.followers;
-                        user.following = data.following;
                     });
-                    if data.coins.is_empty() && !data.likes.is_empty() {
-                        self.reaction.set(Rail::Likes);
-                    }
-                    if data.likes.is_empty() && !data.coins.is_empty() {
-                        self.reaction.set(Rail::Coins);
-                    }
-                    self.update(b, Rail::Coins, Ok(data.coins));
-                    self.update(b, Rail::Likes, Ok(data.likes));
-                },
-            );
+                }
+
+                let Some(mid) = mid else {
+                    return;
+                };
+
+                if opening.later.refresh {
+                    let priority = if later_cached {
+                        Priority::Background
+                    } else {
+                        Priority::Interactive
+                    };
+                    shell.load(
+                        later,
+                        priority,
+                        move |app| {
+                            mobile_client::mine::watch_later(app, mid, SnapshotLoad::Refresh)
+                        },
+                        move |result| {
+                            if current() {
+                                if let Ok(ref cards) = result {
+                                    prefetch_ordered(&[cards.as_slice()], visible_cols);
+                                }
+                                self.update(b, Rail::Later, result);
+                                done();
+                            }
+                        },
+                    );
+                }
+
+                if opening.profile.refresh {
+                    let priority = if profile_cached {
+                        Priority::Background
+                    } else {
+                        Priority::Interactive
+                    };
+                    shell.load(
+                        profile,
+                        priority,
+                        move |app| mobile_client::mine::profile(app, mid),
+                        move |result| {
+                            if !current() {
+                                return;
+                            }
+                            match result {
+                                Ok(data) => {
+                                    let active = if self.reaction.get_untracked() == Rail::Likes
+                                        && !data.likes.is_empty()
+                                    {
+                                        data.likes.as_slice()
+                                    } else if !data.coins.is_empty() {
+                                        data.coins.as_slice()
+                                    } else {
+                                        data.likes.as_slice()
+                                    };
+                                    prefetch_ordered(&[active], visible_cols);
+                                    self.apply_summary(b, data);
+                                }
+                                Err(err) => {
+                                    log::warn!("mine profile: {}", err.diagnostic());
+                                    if !profile_cached {
+                                        let next = if err.needs_sign_in() {
+                                            RailStatus::SignIn
+                                        } else {
+                                            RailStatus::Failed
+                                        };
+                                        self.status[Rail::Coins as usize].set(next);
+                                        self.status[Rail::Likes as usize].set(next);
+                                        self.reveal.set_row_empty(reveal_row(Rail::Coins));
+                                    }
+                                }
+                            }
+                            done();
+                        },
+                    );
+                }
+
+                if opening.folders.refresh {
+                    shell.load(
+                        folders,
+                        Priority::Background,
+                        move |app| mobile_client::mine::folders(app, mid),
+                        move |result| {
+                            if current()
+                                && let Ok(items) = result
+                            {
+                                self.preview.update(|preview| preview.folders = items);
+                            }
+                        },
+                    );
+                }
+
+                if opening.following.refresh {
+                    shell.load(
+                        following,
+                        Priority::Background,
+                        move |app| mobile_client::mine::following(app, mid),
+                        move |result| {
+                            if current()
+                                && let Ok(items) = result
+                            {
+                                self.preview.update(|preview| preview.following = items);
+                            }
+                        },
+                    );
+                }
+                let _ = history_cached;
+            });
         });
     }
-}
-
-fn offline_card(row: downloads::Row) -> Option<Card> {
-    if row.state != downloads::State::Complete {
-        return None;
-    }
-    Some(Card {
-        target: Target::Offline(row.key),
-        title: row.title,
-        owner: row
-            .quality
-            .map(|q| q.label().to_owned())
-            .unwrap_or_default(),
-        owner_id: None,
-        danmaku: None,
-        cover: row.cover.map(|c| c.uri().to_owned()),
-        duration: (row.duration_ms > 0).then(|| Duration::from_millis(row.duration_ms)),
-        progress: (row.position_ms > 0)
-            .then(|| Progress::Elapsed(Duration::from_millis(row.position_ms))),
-        viewed_at: None,
-        history_key: None,
-        views: None,
-        document: None,
-        post: None,
-        published: None,
-        badge: None,
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use app_core::links::{VideoId, VideoLink};
+    use app_core::list::Progress;
     use nsh_core::platform::Os;
     use nsh_engine::EngineConfig;
     use nsh_testing::{Headless, windowed_root};
+    use std::time::Duration;
 
     #[component]
     fn Profile() -> impl IntoElement {
@@ -511,7 +676,7 @@ mod tests {
             id: Some(NonZeroU64::MIN),
             name: "特别长的名字".repeat(30),
             avatar: None,
-            level: Some(5),
+            level: crate::kit::user_level(app_core::space::UserLevel::Senior),
             ..Default::default()
         });
         view().size_full().child(header(
@@ -532,7 +697,12 @@ mod tests {
         };
         let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
         ui.first_render()?;
-        assert!(ui.shows("LV5  ·  切换账号"));
+        assert!(ui.shows("切换账号"));
+        let badge = ui
+            .screen()
+            .layout("label:LV6 硬核会员")?
+            .ok_or("硬核会员")?;
+        assert!(!badge.clipped && !badge.hidden);
         for id in [
             "id:mine-account",
             "id:mine-space",
@@ -545,7 +715,9 @@ mod tests {
             assert!(cell.bounds.size.width.0 >= 42.);
         }
         ui.press("id:mine-account")?;
-        assert!(!ui.shows("LV5  ·  切换账号") && ui.screen().id("id:mine-space").is_err());
+        assert!(!ui.shows("切换账号"));
+        assert!(ui.screen().id("label:LV6 硬核会员").is_err());
+        assert!(ui.screen().id("id:mine-space").is_err());
         Ok(())
     }
 

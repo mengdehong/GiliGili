@@ -124,10 +124,9 @@ pub fn settings_switch(
     cx: &App,
 ) -> Switch {
     let theme = cx.theme();
-    super::switch(id, label, checked)
-        .when(!Palette::wallpaper(cx).is_some_and(|p| p.follows_wallpaper()), |toggle| {
-            toggle.color(theme.background.blend(theme.ring.alpha(0.62)))
-        })
+    super::switch(id, label, checked).when(!Palette::generated_in_scope(theme.mode, cx), |toggle| {
+        toggle.color(theme.background.blend(theme.ring.alpha(0.62)))
+    })
 }
 
 pub enum Entry {
@@ -474,7 +473,7 @@ pub fn segmented_control(
 ) -> Div {
     let theme = cx.theme();
     let palette = Palette::wallpaper(cx);
-    let thumb = palette.and_then(Palette::segment_fill);
+    let thumb = theme.segmented_thumb;
     let selected_ink = palette.map_or(theme.ring, |p| gpui_kit::rgb(p.panel_accent()).into());
     let (foreground, muted, raised, hover, ring) = (
         theme.foreground,

@@ -1,5 +1,6 @@
 pub(crate) use app_core::comments::*;
 mod response;
+pub(super) use response::{emote, emote_size, emote_sources};
 
 use std::{
     num::{NonZeroU32, NonZeroU64},

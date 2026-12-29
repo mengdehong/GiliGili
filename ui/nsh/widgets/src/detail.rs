@@ -262,7 +262,7 @@ pub enum Action {
 impl Action {
     pub fn info(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Follow => ("detail-follow", "关注", PLUS),
+            Self::Follow => ("detail-follow", "关注", glyph::FOLLOW.svg(false)),
             Self::Like => ("detail-like", "点赞", THUMB),
             Self::Coin => ("detail-coin", "投币", COINS),
             Self::Favorite => ("detail-favorite", "收藏", STAR),
@@ -434,51 +434,48 @@ pub fn reaction(
         })
         .rgba()
     };
-    let scale = animated_value(1.);
-    let prev = stored(untracked(selected));
-    let pop = Animation::sequence([
-        Animation::timing(
-            &scale,
-            tokens::motion::CONFIRM_POP_PEAK_SCALE,
-            Timing::new(tokens::motion::CONFIRM_POP_UP_MS, Easing::EaseOut),
-        ),
-        Animation::timing(
-            &scale,
-            1.0,
-            Timing::new(tokens::motion::CONFIRM_POP_SETTLE_MS, Easing::EaseInOut),
-        ),
-    ]);
-    let pop_run = pop.clone();
-    effect(move || {
-        let now = selected();
-        let was = prev.replace(now);
-        if now && !was && !reduce_motion() {
-            scale.set(1.);
-            let _ = pop_run.start();
+    let size = if tablet { 18. } else { 22. };
+    let ink = move || {
+        if tablet && !selected() {
+            tokens::INK.rgba()
+        } else {
+            tint()
         }
-    });
-    cleanup(move || pop.stop());
-    let content = view()
-        .child(view().bind_scale(&scale).child(dynamic(move || {
-            icon(
-                button.glyph(selected()),
-                if tablet { 18. } else { 22. },
-                move || {
-                    if tablet && !selected() {
-                        tokens::INK.rgba()
-                    } else {
-                        tint()
-                    }
-                },
-            )
-        })))
-        .child(
-            text(caption)
-                .text_size(px(if tablet { 12. } else { 11. }))
-                .text_color(tint)
-                .number_of_lines(1),
-        );
-    reaction_target(ctx, button, focused, selected, tablet, content)
+    };
+    let motion = IconMotion::new();
+    let artwork = crate::icons::artwork(button.glyph(false));
+    let mark = if let Some(glyph) = artwork {
+        let prev = stored(untracked(selected));
+        effect(move || {
+            let now = selected();
+            if !prev.replace(now) && now {
+                motion.activate();
+            }
+        });
+        motion.draw_with(glyph, size, false, ink, move || {
+            if selected() && button.glyph(true) != button.glyph(false) {
+                button.glyph(true)
+            } else {
+                glyph.svg(false)
+            }
+        })
+    } else {
+        pop_icon(move || button.glyph(selected()), selected, size, ink).into_element()
+    };
+    let content = view().child(mark).child(
+        text(caption)
+            .text_size(px(if tablet { 12. } else { 11. }))
+            .text_color(tint)
+            .number_of_lines(1),
+    );
+    let target = reaction_target(ctx, button, focused, selected, tablet, content);
+    if matches!(button, Action::Share | Action::More | Action::Reviews) {
+        motion.attach(target, move || {
+            ctx.get().controls().layout != tokens::ControlLayout::Tv
+        })
+    } else {
+        target
+    }
 }
 
 pub fn split_sidebar(

@@ -61,7 +61,11 @@ fn Browser() -> impl IntoElement {
             space::Identity {
                 name: "名字".into(),
                 avatar: None,
-                level: Some(5),
+                level: Some(space::Level {
+                    label: "LV6 硬核会员",
+                    svg: include_str!("../../../../assets/icons/custom/level-6-senior.svg"),
+                    width: 34,
+                }),
             }
             .view(view().child(text("UID 99"))),
         )
@@ -122,7 +126,8 @@ fn search_words_keep_rank_in_the_second_column_and_filters_are_actionable()
 #[test]
 fn creator_identity_tabs_and_actions() -> Result<(), &'static str> {
     let (_, batch) = mount()?;
-    for label in ["名字", "LV5", "UID 99"] {
+    assert!(node(&batch, "LV6 硬核会员").is_some());
+    for label in ["名字", "UID 99"] {
         assert!(contains(&batch, label), "{label}");
     }
     activate("投稿", "投稿")?;

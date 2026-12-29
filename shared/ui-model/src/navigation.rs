@@ -248,7 +248,7 @@ impl FilmTab {
     ];
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AreaSelection {
     pub parent: NonZeroU32,
     pub child: Option<NonZeroU32>,

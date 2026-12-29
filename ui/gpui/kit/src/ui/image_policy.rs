@@ -1,9 +1,10 @@
 use std::{
-    collections::{HashMap, HashSet, hash_map::Entry},
+    collections::{HashMap, HashSet},
+    sync::Arc,
     time::Instant,
 };
 
-use gpui_kit::{App, AppContext, Bounds, Entity, Pixels, Point, Window};
+use gpui_kit::{App, AppContext, Bounds, Entity, Pixels, Point, RenderImage, Window};
 
 use super::image_cache::ImageCache;
 
@@ -209,7 +210,23 @@ pub(super) struct Uploads {
 }
 
 impl Uploads {
-    pub fn admit(&mut self, id: gpui::ImageId, frame: Instant, busy: bool, cx: &mut App) -> bool {
+    pub fn reuse(&self, id: gpui::ImageId, cx: &App) -> bool {
+        let Some(marker) = self.resident.get(&id) else {
+            return false;
+        };
+        marker.read(cx);
+        true
+    }
+
+    pub fn select(
+        &mut self,
+        image: Arc<RenderImage>,
+        frame: Instant,
+        busy: bool,
+        resizing: bool,
+        fallback: impl FnOnce(&Self, &mut App) -> Option<Arc<RenderImage>>,
+        cx: &mut App,
+    ) -> Option<Arc<RenderImage>> {
         if self.frame != Some(frame) {
             self.frame = Some(frame);
             self.resident
@@ -217,18 +234,21 @@ impl Uploads {
             self.count = 0;
             self.redraws.clear();
         }
-        let marker = match self.resident.entry(id) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                if self.count >= if busy { FAST_UPLOADS } else { MAX_UPLOADS } {
-                    return false;
-                }
-                self.count += 1;
-                entry.insert(cx.new(|_| ()))
+        if self.reuse(image.id, cx) {
+            return Some(image);
+        }
+        let full = self.count >= if busy { FAST_UPLOADS } else { MAX_UPLOADS };
+        if resizing || full {
+            let previous = fallback(self, cx);
+            if previous.is_some() || full {
+                return previous;
             }
-        };
+        }
+        self.count += 1;
+        let marker = cx.new(|_| ());
         marker.read(cx);
-        true
+        self.resident.insert(image.id, marker);
+        Some(image)
     }
 }
 
@@ -302,11 +322,15 @@ mod tests {
                 (start, true, FAST_UPLOADS),
                 (start + std::time::Duration::from_millis(16), false, MAX_UPLOADS),
             ] {
-                for i in 0..limit {
-                    assert!(uploads.admit(gpui::ImageId(i), frame, busy, cx));
+                let image = || crate::ui::render_cover(image::DynamicImage::new_rgba8(1, 1));
+                let first = image();
+                let mut select = |image| uploads.select(image, frame, busy, false, |_, _| None, cx);
+                assert!(select(first.clone()).is_some());
+                for _ in 1..limit {
+                    assert!(select(image()).is_some());
                 }
-                assert!(!uploads.admit(gpui::ImageId(limit), frame, busy, cx));
-                assert!(uploads.admit(gpui::ImageId(0), frame, busy, cx));
+                assert!(select(image()).is_none());
+                assert!(select(first).is_some());
             }
         });
     }

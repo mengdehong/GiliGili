@@ -1347,9 +1347,12 @@ impl CommentsView {
                         .aria_label("UP"),
                 )
             })
-            .when_some(row.author.level.filter(|_| self.prefs.show_level), |bar, level| {
-                bar.child(ui::badge(palette, format!("LV{level}"), None, false))
-            })
+            .children(
+                row.author
+                    .level
+                    .filter(|_| self.prefs.show_level)
+                    .and_then(ui::level_badge),
+            )
             .when_some(row.author.medal.as_ref().filter(|_| !in_sidebar), |bar, medal| {
                 bar.child(
                     div()

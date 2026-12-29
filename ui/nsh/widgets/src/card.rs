@@ -41,7 +41,7 @@ impl VideoCard {
                     press();
                 }
             })
-            .active(|v| v.opacity(0.72))
+            .group()
             .child(
                 view()
                     .size(px(26.))
@@ -49,7 +49,10 @@ impl VideoCard {
                     .items_center()
                     .justify_center()
                     .bg(rgb(player::SCRIM).opacity(player::COVER_ICON_BG_ALPHA))
-                    .hover(|v| v.bg(rgb(player::SCRIM).opacity(0.6)))
+                    .pointer_events(PointerEvents::None)
+                    .group_hover(|v| v.bg(rgb(player::SCRIM).opacity(0.6)))
+                    .group_active(|v| v.bg(rgb(player::SCRIM).opacity(0.78)))
+                    .map(crate::focus::feedback)
                     .opacity(move || if busy() { 0.45_f32 } else { 1. })
                     .child(pop_icon(
                         move || if saved() { DONE } else { WATCH_LATER },
@@ -103,7 +106,7 @@ impl VideoCard {
                 }
             })
             .hover(|v| v.bg(tokens::HOVER))
-            .active(|v| v.opacity(0.8))
+            .map(crate::focus::card_feedback)
             .accessibility_state(move || selection(focused()))
             .on_press(open)
             .map(move |card| crate::controls::with_card_menu(card, options))
@@ -115,6 +118,15 @@ impl VideoCard {
             .overflow_hidden()
             .rounded(px(radius))
             .child(art)
+            .child(
+                view()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(radius))
+                    .border(tokens::hairline_width)
+                    .border_color(tokens::cover_outline)
+                    .pointer_events(PointerEvents::None),
+            )
     }
 
     pub fn image(
@@ -129,8 +141,32 @@ impl VideoCard {
         placeholder: bool,
         fallback: impl Fn() -> View + 'static,
     ) -> View {
+        Self::cover_image_inner(url, placeholder, fallback, None::<(fn(), fn())>)
+    }
+
+    pub fn cover_image_observed(
+        url: impl Fn() -> Option<String> + Copy + 'static,
+        placeholder: bool,
+        fallback: impl Fn() -> View + 'static,
+        on_load: impl Fn() + Copy + 'static,
+        on_error: impl Fn() + Copy + 'static,
+    ) -> View {
+        Self::cover_image_inner(url, placeholder, fallback, Some((on_load, on_error)))
+    }
+
+    fn cover_image_inner<L, E>(
+        url: impl Fn() -> Option<String> + Copy + 'static,
+        placeholder: bool,
+        fallback: impl Fn() -> View + 'static,
+        observer: Option<(L, E)>,
+    ) -> View
+    where
+        L: Fn() + Copy + 'static,
+        E: Fn() + Copy + 'static,
+    {
         let url = computed(url);
         let result = signal(None::<(String, bool)>);
+        let observed = observer.is_some();
         view()
             .absolute()
             .inset_0()
@@ -154,16 +190,28 @@ impl VideoCard {
                         .inset_0()
                         .size_full()
                         .object_fit(ResizeMode::Cover)
-                        .fade_duration(move || if reduce_motion() { 0_f32 } else { 140. })
+                        .fade_duration(move || {
+                            if observed || reduce_motion() {
+                                0_f32
+                            } else {
+                                140.
+                            }
+                        })
                         .on_load(move |_: &Size<DevicePixels>| {
                             result.set(if placeholder {
                                 url.get_untracked().map(|s| (s, true))
                             } else {
                                 None
                             });
+                            if let Some((on_load, _)) = observer {
+                                on_load();
+                            }
                         })
                         .on_error(move |_: &str| {
-                            result.set(url.get_untracked().map(|s| (s, false)))
+                            result.set(url.get_untracked().map(|s| (s, false)));
+                            if let Some((_, on_error)) = observer {
+                                on_error();
+                            }
                         })
                 },
             ))

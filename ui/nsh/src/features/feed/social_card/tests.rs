@@ -78,7 +78,7 @@ fn phone_pin_finishes_after_post_menu_closes() -> Result<(), String> {
 #[test]
 fn social_actions_use_distinct_icons_from_playback_controls() {
     for desktop in [false, true] {
-        let card = model(&sample(), desktop, true, true);
+        let card = model(&sample(), desktop, true, true, true);
         let glyphs: Vec<_> = card.actions.iter().filter_map(|tool| tool.glyph).collect();
         assert_eq!(glyphs, [THUMB, REPOST, COMMENT]);
         assert_ne!(REPOST, REPEAT);
@@ -868,7 +868,8 @@ fn inline_tags_render_as_topic_and_search_links_in_both_spans_and_plain_fallback
     from_text.topic = Some(topic.clone());
     from_text.text = "#鸣潮# 看看 #崩坏：星穹铁道# https://example.com/a".into();
     from_text.spans.clear();
-    let phone_card = model(&from_text, false, false, true);
+    let phone_card = model(&from_text, false, false, true, true);
+    assert!(phone_card.detail.is_some());
     assert!(matches!(
         &phone_card.runs[0],
         Run::Link { label, action: Action::Topic(matched), .. }
@@ -884,7 +885,8 @@ fn inline_tags_render_as_topic_and_search_links_in_both_spans_and_plain_fallback
         Run::Link { label, action: Action::OpenUrl(url), .. }
             if label == "https://example.com/a" && url == "https://example.com/a"
     ));
-    let tv_card = model(&from_text, false, true, false);
+    let tv_card = model(&from_text, false, true, false, false);
+    assert!(tv_card.detail.is_none());
     assert!(matches!(
         &tv_card.runs[2],
         Run::Link { label, action: Action::Search(term), .. }
@@ -911,7 +913,7 @@ fn inline_tags_render_as_topic_and_search_links_in_both_spans_and_plain_fallback
             ..Default::default()
         },
     ];
-    let spans_card = model(&from_spans, false, false, true);
+    let spans_card = model(&from_spans, false, false, true, true);
     assert!(matches!(
         &spans_card.runs[0],
         Run::Link { label, action: Action::Topic(matched), .. }

@@ -1,6 +1,6 @@
 use super::*;
 use crate::controls::{icon_button, switch_indicator, switch_state};
-use crate::focus::{focus_border_width, shows_focus};
+use crate::focus::shows_focus;
 use crate::icons::{MOVE_DOWN, MOVE_UP};
 
 const SEGMENT_FONT: f32 = 13.;
@@ -55,16 +55,25 @@ pub fn stepper(
             view()
                 .flex_row()
                 .items_center()
-                .rounded(px(tokens::radius::MD))
-                .bg(tokens::SEGMENT_TROUGH)
+                .rounded(move || px(ctx.get().controls().radii.small))
+                .border(tokens::hairline_width)
+                .border_color(tokens::BORDER)
+                .bg(tokens::BG)
                 .child(step("−", "减少", -1))
                 .child(
                     view()
+                        .self_stretch()
+                        .justify_center()
                         .min_w(move || px(76. * font_scale()))
+                        .border_l(tokens::hairline_width)
+                        .border_r(tokens::hairline_width)
+                        .border_color(tokens::hairline)
                         .items_center()
                         .child(
                             text(value)
-                                .text_size(px(13.))
+                                .tabular_nums()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(move || px(ctx.get().controls().typography.label))
                                 .text_color(tokens::INK)
                                 .number_of_lines(1),
                         ),
@@ -311,28 +320,12 @@ pub fn field(
     focused: impl Fn() -> bool + Copy + 'static,
     enabled: impl Fn() -> bool + Copy + 'static,
 ) -> nsh_core::element::Input {
-    nsh_core::element::input()
+    controls::field_surface(nsh_core::element::input(), ctx, focused)
         .element_ref(&target)
         .test_id(id)
         .flex_1()
         .h(move || px(ctx.get().controls().scale.button))
-        .px(px(tokens::space::MD))
-        .rounded(px(tokens::radius::SM))
-        .bg(tokens::INPUT)
-        .border(move || {
-            px(if shows_focus(ctx.get(), focused()) {
-                focus_border_width(ctx.get())
-            } else {
-                1. / pixel_ratio().max(1.)
-            })
-        })
-        .border_color(move || {
-            if shows_focus(ctx.get(), focused()) {
-                tokens::FOCUS_RING.rgba()
-            } else {
-                tokens::BORDER.rgba()
-            }
-        })
+        .opacity(move || if enabled() { 1_f32 } else { 0.45 })
         .placeholder(placeholder)
         .placeholder_color(Hsla::from(tokens::MUTED.rgba()))
         .max_length(limit)
@@ -342,6 +335,28 @@ pub fn field(
         .disabled(move || !enabled())
         .return_key_type(ReturnKeyType::Done)
         .on_change(move |s: &str| draft.set(s.to_owned()))
+}
+
+const TRACK_HEIGHT: f32 = 5.;
+pub const THUMB_SIZE: f32 = 14.;
+
+pub fn slider_track<S: Styled>(style: S) -> S {
+    style
+        .h(px(TRACK_HEIGHT))
+        .rounded_full()
+        .bg(|| tokens::ACCENT.rgba().opacity(0.20))
+}
+
+pub fn slider_thumb<S: Styled>(style: S) -> S {
+    style
+        .size(px(THUMB_SIZE))
+        .rounded_full()
+        .bg(tokens::ACCENT)
+        .border(tokens::hairline_width)
+        .border_color(tokens::hairline_strong)
+        .transition_transform()
+        .duration(tokens::motion::FEEDBACK_MS)
+        .ease_out()
 }
 
 pub(super) fn slider_index(fraction: f32, count: usize) -> usize {
@@ -366,13 +381,24 @@ pub fn slider(
 ) -> View {
     let count = labels.len();
     let width = stored(0.);
-    let fraction = move || {
-        let index = draft.get().unwrap_or_else(selected);
-        (index as f32 / count.saturating_sub(1).max(1) as f32).min(1.)
+    let available = move || count > 1 && enabled();
+    let index = move || {
+        draft
+            .get()
+            .unwrap_or_else(selected)
+            .min(count.saturating_sub(1))
     };
+    let fraction = move || index() as f32 / count.saturating_sub(1).max(1) as f32;
+    let readout = computed(move || {
+        draft
+            .get()
+            .and_then(|i| labels.get(i).cloned())
+            .unwrap_or_else(saved)
+    });
     let update = move |event: &ResponderEvent| {
-        if width.get() > 0. && enabled() && count > 1 {
-            let index = slider_index(event.location.x.0 / width.get(), count);
+        let travel = width.get() - THUMB_SIZE;
+        if travel > 0. && available() {
+            let index = slider_index((event.location.x.0 - THUMB_SIZE * 0.5) / travel, count);
             if draft.get_untracked() != Some(index) {
                 draft.set(Some(index));
             }
@@ -388,7 +414,7 @@ pub fn slider(
     let finish = move |save: bool| {
         if let Some(index) = draft.get_untracked() {
             draft.set(None);
-            if save && enabled() {
+            if save && available() && index < count {
                 commit(index);
             }
         }
@@ -399,10 +425,14 @@ pub fn slider(
         .gap(px(if compact && !stacked { 8. } else { 12. }))
         .when(stacked, |v| v.w_full())
         .when(!stacked, |v| v.w(px(if compact { 184. } else { 322. })))
+        .max_w_full()
+        .opacity(move || if available() { 1_f32 } else { 0.45 })
         .child(
             view()
                 .flex_1()
                 .h(px(34.))
+                .px(px(THUMB_SIZE * 0.5))
+                .group()
                 .hit_slop(controls::touch_insets_for_height(34., Some(0.)))
                 .justify_center()
                 .role(AccessibilityRole::Adjustable)
@@ -411,7 +441,8 @@ pub fn slider(
                     Some(nsh_core::AccessibilityValue {
                         min: Some(0.),
                         max: Some(count.saturating_sub(1) as f32),
-                        now: Some(draft.get().unwrap_or_else(selected) as f32),
+                        now: Some(index() as f32),
+                        text: Some(readout.get().into()),
                         ..Default::default()
                     })
                 })
@@ -423,15 +454,17 @@ pub fn slider(
                 .on_key_down(move |event: &KeyEvent| match event.key.as_str() {
                     "ArrowLeft" | "ArrowDown" => adjust(-1),
                     "ArrowRight" | "ArrowUp" => adjust(1),
+                    "Home" if available() => commit(0),
+                    "End" if available() => commit(count - 1),
                     _ => {}
                 })
                 .label(title)
-                .disabled(move || !enabled() || count < 2)
+                .disabled(move || !available())
                 .on_layout(move |b: &Bounds<Points>| {
                     width.replace(b.size.width.0);
                 })
                 .claim_touches(TouchClaim::on_start().ask(move |request: &ClaimRequest| {
-                    if enabled() && count > 1 {
+                    if available() {
                         request.claim();
                     }
                 }))
@@ -441,28 +474,27 @@ pub fn slider(
                 .on_responder_release(move |_: &ResponderEvent| finish(true))
                 .on_responder_terminate(move |_: &ResponderEvent| finish(false))
                 .child(
-                    view()
+                    slider_track(view())
                         .pointer_events(PointerEvents::None)
-                        .h(px(3.))
                         .w_full()
-                        .rounded(px(2.))
-                        .bg(|| tokens::ACCENT.rgba().opacity(0.2))
                         .child(
                             view()
                                 .h_full()
                                 .w(move || relative(fraction()))
-                                .rounded(px(2.))
+                                .rounded_full()
                                 .bg(tokens::ACCENT),
                         )
                         .child(
-                            view()
+                            slider_thumb(view())
                                 .absolute()
                                 .left(move || relative(fraction()))
-                                .ml(px(-7.))
-                                .top(px(-5.5))
-                                .size(px(14.))
-                                .rounded(px(7.))
-                                .bg(tokens::ACCENT),
+                                .ml(px(-THUMB_SIZE * 0.5))
+                                .top(px((TRACK_HEIGHT - THUMB_SIZE) * 0.5))
+                                .scale(move || if draft.get().is_some() { 1.18_f32 } else { 1. })
+                                .group_focus_visible(|v| {
+                                    v.border_color(tokens::FOCUS_RING).border_2()
+                                })
+                                .group_hover(|v| v.bg(tokens::ACCENT_HOVER)),
                         ),
                 ),
         )
@@ -473,16 +505,19 @@ pub fn slider(
                 .min_w(px(slider_readout_min_width(compact)))
                 .items_end()
                 .child(
-                    text(move || {
-                        draft
-                            .get()
-                            .and_then(|i| labels.get(i).cloned())
-                            .unwrap_or_else(saved)
-                    })
-                    .when(compact, |t| t.font_family("monospace"))
-                    .text_size(px(12.5))
-                    .text_color(tokens::INK)
-                    .number_of_lines(1),
+                    text(move || readout.get())
+                        .tabular_nums()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(13.))
+                        .text_color(move || {
+                            if draft.get().is_some() {
+                                tokens::ACCENT
+                            } else {
+                                tokens::INK
+                            }
+                            .rgba()
+                        })
+                        .number_of_lines(1),
                 ),
         )
 }

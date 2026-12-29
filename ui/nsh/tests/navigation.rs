@@ -146,10 +146,10 @@ fn handheld_navigation_survives_rotation_split_screen_and_settings() -> Result<(
             "id:channel-bar",
             "id:bottom-nav",
             "id:search-open",
+            "id:play-list",
         ] {
             assert!(ui.screen().id(hidden).is_err(), "{hidden}");
         }
-        ui.wait_for("id:play-list")?;
         ui.drag("id:videos", left, DragOptions::default())?;
         ui.drag("id:videos", right, DragOptions::default())?;
         assert!(position(ui.screen(), "id:chart-title").is_some());

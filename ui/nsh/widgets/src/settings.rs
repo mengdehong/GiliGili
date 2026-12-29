@@ -274,25 +274,26 @@ pub fn detail(
 }
 
 pub fn card(content: impl IntoElement + 'static, raised: impl Fn() -> bool + 'static) -> View {
-    let _ = raised;
     view()
         .w_full()
         .flex_col()
         .overflow_hidden()
         .max_w(px(WIDTH))
-        .rounded(px(tokens::radius::MD))
-        .border_1()
-        .border_color(tokens::hairline_strong)
-        .bg(tokens::SURFACE)
+        .rounded(px(tokens::radius::SM))
+        .border(tokens::hairline_width)
+        .border_color(tokens::BORDER)
+        .bg(move || {
+            if raised() {
+                tokens::BG.rgba().blend(tokens::INK.rgba().opacity(0.028))
+            } else {
+                tokens::SURFACE.rgba()
+            }
+        })
         .child(content)
 }
 
 pub fn divider() -> View {
-    view().w_full().child(
-        view()
-            .h(move || px(1. / pixel_ratio().max(1.)))
-            .bg(tokens::hairline),
-    )
+    view().w_full().child(controls::divider())
 }
 
 pub fn section(
@@ -322,11 +323,14 @@ pub fn section_with_aside(
             .items_center()
             .justify_between()
             .gap(px(tokens::space::SM))
-            .px(px(if desktop { tokens::space::XS } else { 0. }))
+            .px(px(tokens::space::XS))
             .pb(px(tokens::space::SM))
             .child(
                 text(title)
+                    .min_w_0()
+                    .flex_shrink(1.)
                     .text_size(move || px(ctx.get().controls().typography.meta))
+                    .line_height(move || ctx.get().controls().typography.meta_line())
                     .text_color(tokens::MUTED)
                     .font_weight(FontWeight::MEDIUM)
                     .number_of_lines(1),
@@ -345,8 +349,10 @@ pub fn section_with_aside(
         .child(card(view().w_full().flex_col().children(rows), raised))
         .children(footer.map(|note| {
             text(note)
-                .mt(px(6.))
+                .mt(px(tokens::space::SM))
                 .w_full()
+                .max_w(px(WIDTH))
+                .line_height(move || ctx.get().controls().typography.meta_line())
                 .text_color(tokens::MUTED)
                 .text_size(move || px(ctx.get().controls().typography.meta))
         }))

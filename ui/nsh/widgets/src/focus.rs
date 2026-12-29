@@ -77,11 +77,18 @@ pub(crate) fn chrome(
     focus_chrome_inner(base, fill.into_reactive())
 }
 
+pub(crate) fn feedback(view: View) -> View {
+    view.transition_colors()
+        .duration(tokens::motion::FEEDBACK_MS)
+        .ease_out()
+}
+
 fn focus_chrome_inner(target: View, background: Reactive<AdaptiveColor>) -> View {
     target
         .bg(background)
         .hover(|s| s.bg(tokens::HOVER))
-        .active(|s| s.opacity(0.76))
+        .active(|s| s.bg(tokens::PRESSED))
+        .map(feedback)
 }
 
 pub fn compact_target(
@@ -95,7 +102,8 @@ pub fn compact_target(
         .items_center()
         .justify_center()
         .px(px(2.))
-        .active(|s| s.opacity(0.76))
+        .active(|s| s.bg(tokens::PRESSED))
+        .map(feedback)
         .child(
             content
                 .max_w_full()
@@ -151,7 +159,15 @@ fn focus_card_chrome_inner(target: View, background: Reactive<AdaptiveColor>) ->
     target
         .bg(background)
         .hover(|s| s.bg(tokens::RAISED))
-        .active(|s| s.opacity(0.80))
+        .map(card_feedback)
+}
+
+pub(crate) fn card_feedback(target: View) -> View {
+    target
+        .active(|s| s.opacity(0.9))
+        .transition_opacity()
+        .duration(tokens::motion::FEEDBACK_MS)
+        .ease_out()
 }
 
 /// Apply only the focus ring border without altering the view's own background fill.
@@ -228,4 +244,5 @@ fn navigation_button_inner(
         .bg(background)
         .hover(|s| s.bg(hover))
         .active(|s| s.bg(tokens::PRESSED))
+        .map(feedback)
 }

@@ -666,6 +666,14 @@ impl MainView {
                 .flex_none()
                 .rounded_full()
                 .into_any_element(),
+            None if let Some(glyph) = ui::icons::motion::named(destination.icon()) => {
+                ui::icons::motion::symbol(
+                    glyph,
+                    icon_size,
+                    !bottom,
+                    !selected && self.sidebar.hovered == Some(destination),
+                )
+            }
             None => {
                 let icon = if bottom {
                     Icon::new(destination.icon())
@@ -734,7 +742,7 @@ impl MainView {
             } else if view.sidebar.hovered == Some(destination) {
                 view.sidebar.hovered = None;
             }
-            if selected {
+            if selected || !cx.reduce_motion() {
                 cx.notify();
             }
         }))
@@ -844,13 +852,14 @@ impl RenderOnce for TopIcon {
                     .child(self.icon),
             )
             .when(reveal.should_render(), |icon| {
-                icon.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .opacity(reveal.progress)
-                        .child(Icon::new(IconName::ArrowUp).size(self.size)),
-                )
+                icon.child(div().absolute().inset_0().opacity(reveal.progress).child(
+                    ui::icons::motion::symbol(
+                        &ui_core::motion::glyph::BACK_TOP,
+                        self.size,
+                        false,
+                        self.hovered,
+                    ),
+                ))
             })
     }
 }

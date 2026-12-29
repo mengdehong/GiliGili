@@ -127,12 +127,29 @@ pub fn emote(source: String, label: String, size: f32) -> impl IntoElement {
         }))
 }
 
+pub(crate) fn emote_side(font: f32, large: bool) -> f32 {
+    font * if large { 2.4 } else { 1.25 }
+}
+
+pub(crate) fn paragraph_line_height(font: f32, large: bool) -> f32 {
+    line_height_for(font, large).max(font * 1.56)
+}
+
 pub fn line_height_for(font: f32, has_large_emote: bool) -> f32 {
     if has_large_emote {
-        (font * 2.4 + 6.).max(font * 1.45)
+        (emote_side(font, true) + 6.).max(font * 1.45)
     } else {
         font * 1.45
     }
+}
+
+pub fn join_mention_prefix(label: &str) -> String {
+    if let Some(rest) = label.strip_prefix('@')
+        && rest.chars().next().is_some_and(|ch| !ch.is_whitespace())
+    {
+        return format!("@\u{2060}{rest}");
+    }
+    label.to_owned()
 }
 
 pub fn paragraph<A: Clone + 'static>(
@@ -146,11 +163,7 @@ pub fn paragraph<A: Clone + 'static>(
     let has_large_emote = runs
         .iter()
         .any(|run| matches!(run, Run::Emote { large: true, .. }));
-    let line_height = if has_large_emote {
-        (font * 2.4 + 6.).max(font * 1.56)
-    } else {
-        font * 1.56
-    };
+    let line_height = paragraph_line_height(font, has_large_emote);
     text("")
         .text_color(INK)
         .text_size(px(font))
@@ -166,7 +179,7 @@ pub fn paragraph<A: Clone + 'static>(
                 if source.is_empty() {
                     text(label).into_element()
                 } else {
-                    emote(source, label, font * if large { 2.4 } else { 1.25 }).into_element()
+                    emote(source, label, emote_side(font, large)).into_element()
                 }
             }
             Run::Link {
@@ -188,6 +201,7 @@ pub fn paragraph<A: Clone + 'static>(
                         .on_press(trigger)
                         .child(icon(glyph, size, || ACCENT.rgba()))
                 };
+                let label = join_mention_prefix(&label);
                 match link_icon {
                     Some(LinkIcon::Search) => {
                         let span = text(label).text_color(ACCENT).on_press(trigger.clone());

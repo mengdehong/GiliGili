@@ -264,7 +264,7 @@ jobs:
 
   linux_host:
     needs: [plan, route]
-    if: needs.route.outputs.linux != '' && (needs.plan.outputs.linux == 'true' || needs.plan.outputs.android == 'true')
+    if: needs.route.outputs.linux != '' && (needs.plan.outputs.linux == 'true' || (needs.plan.outputs.android == 'true' && inputs.runner == 'local'))
     runs-on: ${{ needs.route.outputs.linux }}
     timeout-minutes: 3
     outputs:
@@ -285,11 +285,20 @@ jobs:
             echo 'android=true' >> "$GITHUB_OUTPUT"
           fi
 
+  android_cloud:
+    needs: plan
+    if: needs.plan.outputs.android == 'true' && inputs.runner == 'auto'
+    permissions:
+      id-token: write
+    uses: ./.github/workflows/mobile-runner.yml
+    secrets:
+      CI_RUNNERS_READ_TOKEN: ${{ secrets.CI_RUNNERS_READ_TOKEN }}
+
   android:
-    needs: [plan, route, linux_host]
+    needs: [plan, route, linux_host, android_cloud]
     name: Android / ${{ inputs.android_abi }}
     if: "!cancelled() && needs.plan.outputs.android == 'true'"
-    runs-on: ${{ needs.linux_host.outputs.android == 'true' && needs.route.outputs.linux || 'ubuntu-24.04' }}
+    runs-on: ${{ needs.android_cloud.outputs.runner || (inputs.runner == 'local' && needs.linux_host.outputs.android == 'true' && needs.route.outputs.linux) || 'ubuntu-24.04' }}
     timeout-minutes: 90
     env:
       ANDROID_ABI: ${{ inputs.android_abi }}
@@ -533,11 +542,36 @@ jobs:
     with:
       runner: ubuntu-24.04-arm
 
+  linux_fallback:
+    needs: [plan, route, libmpv_x64]
+    if: >-
+      needs.plan.outputs.android != 'true' && needs.route.outputs.linux == '' &&
+      inputs.runner == 'auto' && github.repository == 'mengdehong/GiliGili' &&
+      github.ref == 'refs/heads/main' && github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      linux: ${{ steps.select.outputs.linux }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - id: select
+        env:
+          MODE: auto
+          CLOUD_LINUX: 'true'
+          CREDIT_UNTIL: ${{ vars.GCE_CI_CREDIT_UNTIL }}
+          GH_TOKEN: ${{ secrets.CI_RUNNERS_READ_TOKEN }}
+        run: bash .github/select-runners
+
   linux:
     name: x86_64-unknown-linux-gnu
-    needs: [plan, route, linux_host, libmpv_x64]
+    needs: [plan, route, linux_host, libmpv_x64, linux_fallback]
     if: "!cancelled() && needs.libmpv_x64.result == 'success'"
-    runs-on: ${{ needs.linux_host.outputs.appimage == 'true' && needs.route.outputs.linux || 'ubuntu-24.04' }}
+    runs-on: ${{ needs.linux_host.outputs.appimage == 'true' && needs.route.outputs.linux || needs.linux_fallback.outputs.linux || 'ubuntu-24.04' }}
     container: ubuntu:22.04
     timeout-minutes: 90
     env:
@@ -1214,10 +1248,6 @@ jobs:
        needs.plan.outputs.android == 'true' ||
        needs.plan.outputs.ios == 'true' ||
        needs.plan.outputs.tvos == 'true')
-    permissions:
-      actions: read
-      contents: read
-      id-token: write
     uses: ./.github/workflows/full-tests.yml
     with:
       reuse_linux_libmpv: ${{ needs.libmpv_x64.result == 'success' }}
@@ -1225,6 +1255,5 @@ jobs:
       macos: ${{ needs.plan.outputs.macos == 'true' }}
       mobile: ${{ needs.plan.outputs.android == 'true' || needs.plan.outputs.ios == 'true' || needs.plan.outputs.tvos == 'true' }}
       runner: ${{ inputs.runner || 'auto' }}
-      macos_runner: ${{ inputs.runner != 'hosted' && needs.route.outputs.macos || '' }}
     secrets:
       CI_RUNNERS_READ_TOKEN: ${{ secrets.CI_RUNNERS_READ_TOKEN }}

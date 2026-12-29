@@ -151,6 +151,7 @@ mod tests {
             cover: None,
             progress: None,
             duration: None,
+            is_live: None,
             queueable: false,
         }
     }

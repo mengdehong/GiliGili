@@ -1,3 +1,4 @@
+use app_core::space::UserLevel;
 use app_core::space::content::{Live, Medal, Profile, Reservation, SpaceTab, Tab};
 
 use std::num::NonZeroU64;
@@ -155,7 +156,11 @@ impl ProfileData {
             avatar: image(self.card.face),
             banner,
             description: self.card.sign.unwrap_or_default(),
-            level: self.card.level_info.and_then(|level| level.current_level),
+            level: self.card.level_info.and_then(|level| {
+                level
+                    .current_level
+                    .map(|n| UserLevel::new(n, level.identity == Some(2)))
+            }),
             following: self.card.attention,
             followers: self.card.fans,
             tabs,
@@ -186,6 +191,7 @@ struct Card {
 #[derive(Deserialize)]
 struct Level {
     current_level: Option<u8>,
+    identity: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -427,6 +433,17 @@ fn medal_from_entry(entry: MedalEntry) -> Option<Medal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn space_level_distinguishes_senior_members() {
+        for (identity, expected) in [(1, UserLevel::Regular(6)), (2, UserLevel::Senior)] {
+            let data: ProfileData = serde_json::from_value(serde_json::json!({
+                "card":{"name":"用户","level_info":{"current_level":6,"identity":identity}}
+            }))
+            .unwrap();
+            assert_eq!(data.into_profile(NonZeroU64::MIN, None).level, Some(expected));
+        }
+    }
 
     #[test]
     fn medal_keeps_creator_separate_from_badge() {

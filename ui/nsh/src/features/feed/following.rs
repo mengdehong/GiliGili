@@ -37,40 +37,64 @@ impl Following {
         }
         self.pending.replace(true);
         let epoch = shell.identity_epoch.get_untracked();
-        shell.load(
-            self.request,
-            Priority::Background,
-            social::following_strip,
-            move |result| {
-                self.pending.replace(false);
-                if epoch != shell.identity_epoch.get_untracked() {
-                    return;
-                }
-                match result {
-                    Ok(strip) => {
-                        self.has_more.set(strip.has_more);
-                        self.authors.set(Some(Rc::new(
-                            strip
-                                .authors
-                                .into_iter()
-                                .map(|a| FollowedAuthor {
-                                    id: a.id,
-                                    name: a.name,
-                                    avatar: a.avatar,
-                                    room: a.room,
-                                    has_update: a.has_update,
-                                })
-                                .collect(),
-                        )));
+        let client = shell.client.get();
+        let apply = move |strip: social::FollowingStrip| {
+            self.has_more.set(strip.has_more);
+            self.authors.set(Some(Rc::new(
+                strip
+                    .authors
+                    .into_iter()
+                    .map(|a| FollowedAuthor {
+                        id: a.id,
+                        name: a.name,
+                        avatar: a.avatar,
+                        room: a.room,
+                        has_update: a.has_update,
+                    })
+                    .collect(),
+            )));
+        };
+        self.request.start(async move {
+            if !refresh {
+                match client
+                    .read(Priority::Interactive, social::following_strip_cached)
+                    .await
+                {
+                    Ok((Some(strip), _)) => {
+                        if epoch != shell.identity_epoch.get_untracked() {
+                            self.pending.replace(false);
+                            return;
+                        }
+                        apply(strip);
                     }
+                    Ok((None, _)) => {}
                     Err(e) if e.needs_sign_in() => {
-                        self.has_more.set(false);
-                        self.authors.set(None);
+                        self.pending.replace(false);
+                        if epoch == shell.identity_epoch.get_untracked() {
+                            self.has_more.set(false);
+                            self.authors.set(None);
+                        }
+                        return;
                     }
-                    Err(e) => log::warn!("followed authors: {}", e.diagnostic()),
+                    Err(e) => log::warn!("cached followed authors: {}", e.diagnostic()),
                 }
-            },
-        );
+            }
+            let result = client
+                .read(Priority::Background, social::following_strip)
+                .await;
+            self.pending.replace(false);
+            if epoch != shell.identity_epoch.get_untracked() {
+                return;
+            }
+            match result {
+                Ok(strip) => apply(strip),
+                Err(e) if e.needs_sign_in() => {
+                    self.has_more.set(false);
+                    self.authors.set(None);
+                }
+                Err(e) => log::warn!("followed authors: {}", e.diagnostic()),
+            }
+        });
     }
 
     pub(super) fn empty(self) -> bool {

@@ -12,7 +12,7 @@ pub struct Profile {
 pub struct ProfileSummary {
     pub membership: Membership,
     pub avatar: Option<String>,
-    pub level: Option<u8>,
+    pub level: Option<crate::space::UserLevel>,
     pub coin_balance: Option<CoinBalance>,
     pub bcoin_balance: Option<CoinBalance>,
 }

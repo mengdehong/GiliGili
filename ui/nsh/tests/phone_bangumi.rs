@@ -1,7 +1,8 @@
 mod common;
 
 use common::*;
-use nsh_core::prelude::{Size, px};
+use nsh_core::prelude::{Size, point, px};
+use nsh_testing::DragOptions;
 
 #[test]
 fn phone_portrait_and_shortwide_browse_bangumi_and_film_follows_by_status() -> Result<(), String> {
@@ -75,8 +76,18 @@ fn phone_portrait_and_shortwide_browse_bangumi_and_film_follows_by_status() -> R
         assert!(ui.screen().accessibility_state("id:follow-1")?.selected);
         assert!(ui.screen().id("id:choices").is_err());
 
-        ui.press("id:follow-2")?;
-        assert!(ui.screen().accessibility_state("id:follow-2")?.selected);
+        for (dx, id) in [
+            (-135., "id:follow-2"),
+            (-135., "id:follow-3"),
+            (-135., "id:follow-3"),
+            (135., "id:follow-2"),
+            (135., "id:follow-1"),
+            (135., "id:follow-0"),
+            (135., "id:follow-0"),
+        ] {
+            ui.drag("id:videos", point(px(dx), px(4.)), DragOptions::default())?;
+            assert!(ui.screen().accessibility_state(id)?.selected);
+        }
 
         ui.press("id:follow-3")?;
         assert!(ui.screen().accessibility_state("id:follow-3")?.selected);

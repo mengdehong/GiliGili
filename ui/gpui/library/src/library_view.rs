@@ -955,6 +955,7 @@ mod tests {
                 progress: Some(Progress::Elapsed(Duration::from_secs(1))),
                 duration: None,
                 viewed_at: None,
+                is_live: None,
                 queueable: true,
             })
             .collect();

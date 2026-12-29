@@ -257,14 +257,7 @@ impl ScrollableTabs {
                                             .absolute()
                                             .pointer_events(PointerEvents::None)
                                             .follow(target)
-                                            .follow_transition(move || {
-                                                (!reduce_motion()).then(|| {
-                                                    nsh_core::LayoutTransition::new(
-                                                        nsh_core::LayoutCurve::EaseOut,
-                                                        130.,
-                                                    )
-                                                })
-                                            })
+                                            .follow_transition(tokens::motion::follow_selection)
                                             .top(px(3.))
                                             .bottom(px(3.))
                                             .rounded(move || px(ctx.get().controls().radii.small))
@@ -297,14 +290,7 @@ impl ScrollableTabs {
                                                 .absolute()
                                                 .pointer_events(PointerEvents::None)
                                                 .follow(target)
-                                                .follow_transition(move || {
-                                                    (!reduce_motion()).then(|| {
-                                                        nsh_core::LayoutTransition::new(
-                                                            nsh_core::LayoutCurve::EaseOut,
-                                                            130.,
-                                                        )
-                                                    })
-                                                })
+                                                .follow_transition(tokens::motion::follow_selection)
                                                 .mx(px(tokens::space::MD))
                                                 .bottom(px(if layout == ControlLayout::Phone {
                                                     2.
@@ -393,14 +379,15 @@ impl ScrollableTabs {
                                 if is_selected() {
                                     tokens::transparent()
                                 } else {
-                                    tokens::INK.rgba().opacity(0.04)
+                                    tokens::HOVER.rgba()
                                 }
                             } else {
                                 tokens::HOVER.rgba().opacity(0.65)
                             }
                         })
                     })
-                    .active(|s| s.opacity(0.75))
+                    .active(|s| s.bg(tokens::PRESSED))
+                    .map(crate::focus::feedback)
             })
             .role(AccessibilityRole::Tab)
             .label(label_text.clone())

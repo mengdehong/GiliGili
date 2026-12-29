@@ -7,29 +7,33 @@ use crate::{
 };
 use nsh_core::{element::ImageSrc, prelude::*};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Level {
+    pub label: &'static str,
+    pub svg: &'static str,
+    pub width: u8,
+}
+
+impl Level {
+    pub fn view(self, size: f32) -> View {
+        let scale = size / 11.;
+        view().flex_none().label(self.label).child(
+            svg(ImageSrc::svg_markup(self.svg))
+                .w(px(f32::from(self.width) * scale))
+                .h(px(13. * scale)),
+        )
+    }
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Identity {
     pub name: String,
     pub avatar: Option<String>,
-    pub level: Option<u8>,
+    pub level: Option<Level>,
 }
 impl Identity {
     pub fn view(&self, details: impl IntoElement) -> View {
         let white = rgb(crate::player::INK);
-        let badge = |s: String, color| {
-            view()
-                .flex_none()
-                .rounded(px(tokens::radius::XS))
-                .bg(rgb(0).opacity(0.46))
-                .px(px(4.))
-                .child(
-                    text(s)
-                        .text_size(px(11.))
-                        .text_color(color)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .number_of_lines(1),
-                )
-        };
         view()
             .flex_row()
             .min_w_0()
@@ -57,10 +61,7 @@ impl Identity {
                                     .text_color(white)
                                     .test_id("creator-name"),
                             )
-                            .children(
-                                self.level
-                                    .map(|level| badge(format!("LV{level}"), rgb(0xffce70))),
-                            ),
+                            .children(self.level.map(|level| level.view(11.))),
                     )
                     .child(details),
             )
@@ -68,7 +69,7 @@ impl Identity {
     pub fn reactive_view(
         name: impl IntoReactive<SharedString>,
         avatar: impl Fn() -> Option<String> + Copy + 'static,
-        level: impl Fn() -> Option<u8> + Copy + 'static,
+        level: impl Fn() -> Option<Level> + Copy + 'static,
         details: impl IntoElement,
     ) -> View {
         let white = rgb(crate::player::INK);
@@ -100,22 +101,7 @@ impl Identity {
                                     .text_color(white)
                                     .test_id("creator-name"),
                             )
-                            .child(dynamic(move || {
-                                level.get().map(|level| {
-                                    view()
-                                        .flex_none()
-                                        .rounded(px(tokens::radius::XS))
-                                        .bg(rgb(0).opacity(0.46))
-                                        .px(px(4.))
-                                        .child(
-                                            text(format!("LV{level}"))
-                                                .text_size(px(11.))
-                                                .text_color(rgb(0xffce70))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .number_of_lines(1),
-                                        )
-                                })
-                            })),
+                            .child(dynamic(move || level.get().map(|level| level.view(11.)))),
                     )
                     .child(details),
             )

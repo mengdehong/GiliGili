@@ -32,9 +32,6 @@ on:
       runner:
         type: string
         default: auto
-      macos_runner:
-        type: string
-        default: ''
     secrets:
       CI_RUNNERS_READ_TOKEN:
         required: false
@@ -55,9 +52,8 @@ jobs:
       linux: ${{ steps.select.outputs.linux }}
       macos: ${{ steps.select.outputs.macos }}
       mobile: ${{ steps.select.outputs.mobile }}
-      macos_runner: ${{ inputs.macos_runner || steps.route.outputs.macos || 'macos-26' }}
+      macos_runner: ${{ steps.route.outputs.macos || 'macos-26' }}
       linux_runner: ${{ steps.route.outputs.linux || 'ubuntu-24.04' }}
-      mobile_runner: ${{ steps.route.outputs.linux || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -108,28 +104,16 @@ jobs:
         if: >-
           github.repository == 'mengdehong/GiliGili' && github.ref == 'refs/heads/main' &&
           (github.event_name == 'schedule' || (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner)) &&
-          inputs.runner != 'hosted'
+          inputs.runner == 'local'
         env:
           MODE: ${{ inputs.runner || 'auto' }}
           GH_TOKEN: ${{ secrets.CI_RUNNERS_READ_TOKEN }}
         run: bash .github/select-runners
 
-  mobile-runner:
-    needs: plan
-    if: >-
-      inputs.mobile && needs.plan.outputs.mobile == 'true' && inputs.runner == 'auto' &&
-      github.repository == 'mengdehong/GiliGili' && github.ref == 'refs/heads/main' &&
-      github.event_name != 'pull_request'
-    permissions:
-      id-token: write
-    uses: ./.github/workflows/mobile-runner.yml
-    secrets:
-      CI_RUNNERS_READ_TOKEN: ${{ secrets.CI_RUNNERS_READ_TOKEN }}
-
   mobile-full:
-    needs: [plan, mobile-runner]
-    if: "!cancelled() && needs.plan.result == 'success' && needs.plan.outputs.mobile == 'true'"
-    runs-on: ${{ needs.mobile-runner.outputs.runner || needs.plan.outputs.mobile_runner }}
+    needs: plan
+    if: needs.plan.outputs.mobile == 'true'
+    runs-on: ${{ needs.plan.outputs.linux_runner }}
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: '0'

@@ -19,8 +19,10 @@ impl Browser {
             ))
             .child(dynamic(move || {
                 let current = state.reaction.get();
-                let available = state.rows[current as usize].with(|r| !r.is_empty());
-                available.then(|| untracked(|| self.shelf(current)))
+                let has_items = state.rows[current as usize].with(|r| !r.is_empty());
+                let loading = state.user.with(|u| u.id.is_some())
+                    && state.status[current as usize].get() == RailStatus::Loading;
+                (has_items || loading).then(|| untracked(|| self.shelf(current)))
             }))
             .child(self.shell.offline.then(|| self.shelf(Rail::Downloads)))
             .child(dynamic(move || {
@@ -101,6 +103,12 @@ impl Browser {
                             let choices = [Rail::Coins, Rail::Likes];
                             let available =
                                 |choice: Rail| state.rows[choice as usize].with(|v| !v.is_empty());
+                            if !choices.into_iter().any(available) {
+                                return view().flex_shrink(1.).min_w_0().child(
+                                    label(rail.label(), scale.section, tokens::INK)
+                                        .font_weight(FontWeight::MEDIUM),
+                                );
+                            }
                             if phone && choices.into_iter().all(available) {
                                 let focused =
                                     move |i: usize| self.focused(Focus::Mine(Section(choices[i])));
@@ -189,6 +197,9 @@ impl Browser {
                 let items = rows.get();
                 let status = state.status[rail as usize];
                 if items.is_empty() {
+                    if status.get() == RailStatus::Loading {
+                        return shelf.placeholder().into_element();
+                    }
                     let title = match status.get() {
                         RailStatus::Loading => "加载中…",
                         RailStatus::Failed => "读取失败，请刷新",
@@ -258,19 +269,22 @@ impl Browser {
 
     fn shelf_items(self, shelf: MediaRail, rail: Rail, items: &[Card]) -> Scroll {
         let state = self.mine_state;
-        shelf.row(
-            &format!("mine-strip-{}", rail.name()),
-            state.offsets.get()[rail as usize],
-            move |x| state.offsets.with(|v| v[rail as usize] = x),
-            move || self.shell.note_touch_input(),
-            items.iter().enumerate().map(move |(i, card)| {
+        let row = super::state::reveal_row(rail);
+        let visible_cols = shelf.visible_columns();
+        state.reveal.begin_row(row, items.len(), visible_cols);
+        let cards: Vec<View> = items
+            .iter()
+            .enumerate()
+            .map(|(i, card)| {
                 let cover = if matches!(card.target, Target::Offline(_)) {
                     card.cover.clone()
                 } else {
                     catalog::thumbnail(card.cover.as_deref(), 480)
                 };
+                let identity = format!("{}|{}", card.target.key(), cover.as_deref().unwrap_or(""));
+                let slot = state.reveal.slot(row, i, identity, cover.is_some());
                 let entry = Video(rail, i);
-                shelf.item(
+                shelf.item_revealed(
                     &entry.id(),
                     video_item(card, cover),
                     card.preview()
@@ -281,8 +295,25 @@ impl Browser {
                         self.shell.note_touch_input();
                         self.open_mine(entry)
                     },
+                    Some(slot),
                 )
-            }),
+            })
+            .collect();
+        state.reveal.flush();
+        shelf.row(
+            &format!("mine-strip-{}", rail.name()),
+            state.offsets.get()[rail as usize],
+            move |x| {
+                state.offsets.with(|v| v[rail as usize] = x);
+                if x > 1. {
+                    state.reveal.on_scroll();
+                }
+            },
+            move || {
+                self.shell.note_touch_input();
+                state.reveal.on_scroll();
+            },
+            cards,
         )
     }
 }

@@ -82,6 +82,7 @@ pub struct Composer {
     pub multiline: bool,
     pub font: f32,
     pub tools: Option<Tools>,
+    pub excerpt: Option<Memo<String>>,
     placeholder: Reactive<String>,
 }
 
@@ -94,6 +95,7 @@ impl Composer {
             multiline: true,
             font: 14.,
             tools: None,
+            excerpt: None,
         }
     }
     pub fn render(
@@ -103,6 +105,7 @@ impl Composer {
         dispatch: impl Fn(Event) + Copy + 'static,
     ) -> View {
         let draft = self.draft;
+        let excerpt = self.excerpt;
         let prefix = if self.reply { "reply" } else { "comment" };
         let tools = self.tools;
         let inline = tools.is_some();
@@ -180,7 +183,7 @@ impl Composer {
                     .h(px(34.))
                     .min_w(px(58.))
                     .px(px(6.))
-                    .bg(move || if ready() { ACCENT } else { HOVER }.rgba())
+                    .bg(move || if ready() { ACCENT_FILL } else { HOVER }.rgba())
                     .child(
                         text(move || if busy() { "发送中…" } else { "发送" })
                             .text_size(px(14.))
@@ -349,18 +352,40 @@ impl Composer {
                     view()
                         .flex_row()
                         .items_center()
-                        .role(AccessibilityRole::Button)
-                        .label("取消回复")
-                        .disabled(busy)
-                        .on_press(move || dispatch(Event::CancelReply))
+                        .gap(px(6.))
                         .child(
                             text(move || format!("回复 @{}", target().unwrap_or_default()))
                                 .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(ACCENT)
                                 .number_of_lines(1)
-                                .flex_1(),
+                                .when(excerpt.is_some(), |v| v.max_w(relative(0.42)))
+                                .when(excerpt.is_none(), |v| v.flex_1()),
                         )
-                        .child(icon(CLOSE, 16., || MUTED.rgba()))
+                        .child(excerpt.map(|message| {
+                            text(move || message.get())
+                                .test_id(&format!("{prefix}-reply-excerpt"))
+                                .min_w_0()
+                                .flex_1()
+                                .number_of_lines(1)
+                                .text_color(MUTED)
+                                .text_size(px(13.))
+                        }))
+                        .child(
+                            view()
+                                .role(AccessibilityRole::Button)
+                                .label("取消回复")
+                                .disabled(busy)
+                                .size(px(28.))
+                                .hit_slop(EdgeInsets::all(px(6.)))
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .hover(|v| v.bg(HOVER))
+                                .active(|v| v.bg(SELECTION))
+                                .on_press(move || dispatch(Event::CancelReply))
+                                .child(icon(CLOSE, 16., || MUTED.rgba())),
+                        )
                 },
             ))
             .child(preview_strip)

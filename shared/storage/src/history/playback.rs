@@ -299,6 +299,7 @@ impl PlaybackHistory for HistoryStore {
                 progress: Some(progress),
                 key: Some(ListKey::History(key)),
                 target: Some(target),
+                is_live: None,
                 queueable: episode.is_none(),
             });
         }

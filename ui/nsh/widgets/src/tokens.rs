@@ -13,11 +13,11 @@ pub enum ViewingDistance {
 }
 
 pub use Tone::{
-    Accent as ACCENT, AccentActive as ACCENT_ACTIVE, AccentHover as ACCENT_HOVER, Background as BG,
-    Border as BORDER, Chrome as CHROME, Divider as HAIRLINE_COLOR, Hover as HOVER, Ink as INK,
-    Input as INPUT, Meta as META, Muted as MUTED, OnAccent as ON_ACCENT,
-    PlayerAccent as PLAYER_ACCENT, Popover as POPOVER, Pressed as PRESSED,
-    SegmentThumb as SEGMENT_THUMB, SegmentThumbBorder as SEGMENT_THUMB_BORDER,
+    Accent as ACCENT, AccentActive as ACCENT_ACTIVE, AccentFill as ACCENT_FILL,
+    AccentHover as ACCENT_HOVER, Background as BG, Border as BORDER, Chrome as CHROME,
+    Divider as HAIRLINE_COLOR, Hover as HOVER, Ink as INK, Input as INPUT, Meta as META,
+    Muted as MUTED, OnAccent as ON_ACCENT, PlayerAccent as PLAYER_ACCENT, Popover as POPOVER,
+    Pressed as PRESSED, SegmentThumb as SEGMENT_THUMB, SegmentThumbBorder as SEGMENT_THUMB_BORDER,
     SegmentTrough as SEGMENT_TROUGH, Selection as SELECTION, Surface as SURFACE,
 };
 pub const MIN_TOUCH_TARGET: f32 = 44.;
@@ -47,6 +47,16 @@ pub mod focus {
 }
 
 pub mod motion {
+    pub fn selection() -> super::Spring {
+        super::Spring::new(280.).damping_ratio(0.85)
+    }
+
+    pub fn follow_selection() -> Option<nsh_core::LayoutTransition> {
+        (!super::reduce_motion()).then(|| nsh_core::LayoutTransition::spring(selection()))
+    }
+
+    pub const FEEDBACK_MS: f32 = 90.;
+
     pub const CHEVRON_TURN_MS: f32 = 150.;
     pub const CONFIRM_POP_UP_MS: f32 = 65.;
     pub const CONFIRM_POP_SETTLE_MS: f32 = 85.;
@@ -71,9 +81,10 @@ pub mod status {
 /// Shared VOD and Live player surfaces, scrims, pills, and track tokens.
 pub mod player {
     pub const SCRIM: u32 = 0x080a0d;
-    pub const SHEET_OPAQUE_ALPHA: f32 = 0.98;
+    pub const SHEET_OPAQUE_ALPHA: f32 = 1.;
     pub const TV_DRAWER_ALPHA: f32 = 0.95;
-    pub const BACKDROP_ALPHA: f32 = 0.62;
+    pub const BACKDROP_ALPHA: f32 = 0.56;
+    pub const LIGHT_BACKDROP_ALPHA: f32 = 0.36;
     pub const COVER_SCRIM_ALPHA: f32 = 0.68;
     pub const COVER_ICON_BG_ALPHA: f32 = 0.34;
     pub const COVER_ICON_ALPHA: f32 = 0.72;
@@ -145,6 +156,18 @@ impl TypeScale {
         meta: 12.,
         badge: 11.,
     };
+
+    pub fn body_line(self) -> Points {
+        px(self.body + 6.)
+    }
+
+    pub fn meta_line(self) -> Points {
+        px(self.meta + 5.)
+    }
+
+    pub fn heading_line(self) -> Points {
+        px(self.section + 6.)
+    }
 
     pub const fn for_distance(distance: ViewingDistance) -> Self {
         match distance {
@@ -266,6 +289,34 @@ impl ControlContext for ControlStyle {
     }
 }
 
+pub fn elevated_shadow(large: bool) -> [BoxShadow; 2] {
+    let shadow = |y, blur, alpha| BoxShadow {
+        offset_x: px(0.),
+        offset_y: px(y),
+        blur: px(blur),
+        spread: px(0.),
+        color: rgb(0).opacity(alpha).to_packed(),
+        inset: false,
+    };
+    let dark = is_dark();
+    [
+        shadow(1., 3., if dark { 0.20 } else { 0.08 }),
+        shadow(
+            if large { 10. } else { 5. },
+            if large { 28. } else { 16. },
+            if dark { 0.25 } else { 0.12 },
+        ),
+    ]
+}
+
+pub fn hairline_width() -> Points {
+    px(1. / pixel_ratio().max(1.))
+}
+
+pub fn cover_outline() -> Rgba {
+    HAIRLINE_COLOR.rgba().opacity(0.06)
+}
+
 pub fn hairline() -> Rgba {
     HAIRLINE_COLOR.rgba().opacity(HAIRLINE_ALPHA)
 }
@@ -276,7 +327,13 @@ pub fn hairline_strong() -> Rgba {
 
 /// Whisper-soft borderless accent tint for active/selected unfocused controls (`~13%` accent).
 pub fn active_fill_rgba() -> Rgba {
-    ACCENT.rgba().opacity(focus::ACTIVE_FILL_ALPHA)
+    crate::palette::with_palette(|p| {
+        if p.accent_fill.is_some() {
+            p.selection
+        } else {
+            p.accent.opacity(focus::ACTIVE_FILL_ALPHA)
+        }
+    })
 }
 
 pub fn transparent() -> Rgba {

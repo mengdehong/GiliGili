@@ -11,7 +11,7 @@ use crate::{
 };
 use app_core::favorites::SubscriptionId;
 pub(super) use cloud_history::CloudHistory;
-pub(super) use large_screen::{large_bar, swipe_target};
+pub(super) use large_screen::{history_slide, large_bar, swipe_history, swipe_target};
 use mobile_client::library::{self, Collection, HistoryFilter, Query, Sort};
 pub(super) use watch_later::{CleanupMode, WatchLaterBatch};
 
@@ -451,10 +451,11 @@ pub(super) fn cloud_history(route: &Browse) -> bool {
 }
 
 pub(super) fn history(route: &Browse) -> bool {
-    matches!(
-        route,
-        Browse::History(_) | Browse::Library(Query::History { .. }, _)
-    )
+    discovery::is_history(route)
+        || matches!(
+            route,
+            Browse::History(_) | Browse::Library(Query::History { .. }, _)
+        )
 }
 
 pub(super) fn uses_rows(ctx: UiContext, route: &Browse) -> bool {
@@ -2146,7 +2147,7 @@ mod tests {
             assert!(ui.screen().id("id:history-select-0").is_err());
             ui.press("id:history-layout")?;
             ui.wait_for("text:更早")?;
-            ui.wait_for("text:已看 01:05")?;
+            ui.wait_for("text:继续 01:05")?;
             ui.press("id:history-edit")?;
             ui.press("id:history-select-completed")?;
             ui.wait_for("text:已选 1")?;

@@ -15,6 +15,7 @@ pub struct UiPalette {
     pub hover: Rgba,
     pub pressed: Rgba,
     pub accent: Rgba,
+    pub accent_fill: Option<Rgba>,
     pub player_accent: Rgba,
     pub accent_hover: Rgba,
     pub accent_active: Rgba,
@@ -48,6 +49,7 @@ impl Default for UiPalette {
             hover: rgb(0x2c3239),
             pressed: rgb(0x383f47),
             accent: rgb(0x5ab8ff),
+            accent_fill: None,
             player_accent: rgb(0x5ab8ff),
             accent_hover: rgb(0x6cc4ff),
             accent_active: rgb(0x489bd9),
@@ -74,11 +76,15 @@ pub fn provide_palette(palette: Memo<UiPalette>) {
     provide_context(Theme(palette));
 }
 
+pub(crate) fn with_palette<T>(read: impl FnOnce(&UiPalette) -> T) -> T {
+    match use_context::<Theme>() {
+        Some(theme) => theme.0.with(read),
+        None => read(&UiPalette::default()),
+    }
+}
+
 pub fn palette_is_dark() -> bool {
-    use_context::<Theme>().map_or_else(
-        || UiPalette::default().is_dark,
-        |theme| theme.0.with(|p| p.is_dark),
-    )
+    with_palette(|p| p.is_dark)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +101,7 @@ pub enum Tone {
     Hover,
     Pressed,
     Accent,
+    AccentFill,
     PlayerAccent,
     AccentHover,
     AccentActive,
@@ -128,6 +135,7 @@ impl Tone {
             Self::Hover => palette.hover,
             Self::Pressed => palette.pressed,
             Self::Accent => palette.accent,
+            Self::AccentFill => palette.accent_fill.unwrap_or(palette.accent),
             Self::PlayerAccent => palette.player_accent,
             Self::AccentHover => palette.accent_hover,
             Self::AccentActive => palette.accent_active,
@@ -148,10 +156,7 @@ impl Tone {
     }
 
     pub fn rgba(self) -> Rgba {
-        use_context::<Theme>().map_or_else(
-            || self.resolve(&UiPalette::default()),
-            |theme| theme.0.with(|p| self.resolve(p)),
-        )
+        with_palette(|p| self.resolve(p))
     }
 }
 

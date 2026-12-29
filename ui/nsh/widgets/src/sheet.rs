@@ -1,6 +1,6 @@
 use crate::{
     controls::{Control, selection},
-    icons::{BACK, CHEVRON_RIGHT, CLOSE, DONE, icon},
+    icons::{BACK, CHEVRON_RIGHT, CLOSE, icon},
     tokens::{self, ControlContext, ControlLayout},
 };
 use nsh_core::prelude::*;
@@ -124,21 +124,24 @@ fn sheet_inner(
     let title = config.title;
     let subtitle = config.subtitle;
 
-    let panel_bg = move || match layout.get().presentation {
-        SheetPresentation::BottomSheet => tokens::POPOVER
-            .rgba()
-            .opacity(tokens::player::SHEET_OPAQUE_ALPHA),
-        SheetPresentation::RightDrawer => {
-            if translucent {
-                tokens::POPOVER
-                    .rgba()
-                    .opacity(tokens::player::TV_DRAWER_ALPHA)
-            } else {
-                tokens::CHROME.rgba()
-            }
-        }
+    let action = move || {
+        let dismiss = dismiss.clone();
+        crate::controls::icon_button(
+            ctx,
+            glyph,
+            dismiss_label,
+            || false,
+            || false,
+            move || dismiss(),
+        )
     };
-
+    let back = show_back.then(&action);
+    let close = (!show_back).then(|| {
+        when(
+            move || ctx.get().controls().layout != ControlLayout::Tv,
+            action,
+        )
+    });
     let header = view()
         .flex_row()
         .items_center()
@@ -151,70 +154,45 @@ fn sheet_inner(
             })
         })
         .px(px(tokens::space::MD))
-        .border_b(move || px(1. / pixel_ratio().max(1.)))
+        .border_b(tokens::hairline_width)
         .border_b_color(tokens::hairline)
-        // Omit the mouse `×` close button on TV top-level drawers (TV closes via Back/Menu).
-        .child(when(
-            move || show_back || ctx.get().controls().layout != ControlLayout::Tv,
-            move || {
-                crate::controls::icon_button(ctx, glyph, dismiss_label, || false, || false, {
-                    let dismiss = dismiss.clone();
-                    move || dismiss()
-                })
-            },
-        ))
+        .children(back)
         .child(
             view()
                 .flex_1()
                 .min_w_0()
-                .pl(move || {
-                    px(
-                        if !show_back && ctx.get().controls().layout == ControlLayout::Tv {
-                            tokens::space::XS
-                        } else {
-                            0.
-                        },
-                    )
-                })
+                .when(!show_back, |v| v.pl(px(tokens::space::XS)))
                 .flex_col()
                 .gap(px(2.))
                 .child(
                     text(title)
                         .text_size(move || px(ctx.get().controls().typography.section))
+                        .line_height(move || ctx.get().controls().typography.heading_line())
                         .text_color(tokens::INK)
                         .font_weight(FontWeight::SEMIBOLD)
                         .number_of_lines(1),
                 )
                 .children(subtitle.map(|sub| {
                     text(sub)
+                        .line_height(move || ctx.get().controls().typography.meta_line())
                         .text_size(move || px(ctx.get().controls().typography.meta))
                         .text_color(tokens::MUTED)
                         .number_of_lines(1)
                 })),
-        );
+        )
+        .children(close);
 
     let panel = sheet_surface(panel, layout, 0.)
-        .bg(panel_bg)
-        .border_l(move || {
-            px(
-                if layout.get().presentation == SheetPresentation::RightDrawer {
-                    1. / pixel_ratio().max(1.)
+        .when(translucent, |v| {
+            v.bg(move || {
+                let alpha = if layout.get().presentation == SheetPresentation::RightDrawer {
+                    tokens::player::TV_DRAWER_ALPHA
                 } else {
-                    0.
-                },
-            )
+                    tokens::player::SHEET_OPAQUE_ALPHA
+                };
+                tokens::POPOVER.rgba().opacity(alpha)
+            })
         })
-        .border_l_color(tokens::hairline)
-        .border_t(move || {
-            px(
-                if layout.get().presentation == SheetPresentation::BottomSheet {
-                    1. / pixel_ratio().max(1.)
-                } else {
-                    0.
-                },
-            )
-        })
-        .border_t_color(tokens::hairline)
         .children((!hide_header).then_some(header))
         .child(view().flex_1().min_h_0().child(body));
 
@@ -225,6 +203,31 @@ pub fn sheet_surface(panel: View, layout: Memo<SheetLayout>, drawer_radius: f32)
     let bottom = move || layout.get().presentation == SheetPresentation::BottomSheet;
     panel
         .flex_col()
+        .bg(move || {
+            if bottom() {
+                tokens::POPOVER
+            } else {
+                tokens::CHROME
+            }
+            .rgba()
+        })
+        .border_l(move || {
+            if bottom() {
+                px(0.)
+            } else {
+                tokens::hairline_width()
+            }
+        })
+        .border_l_color(tokens::hairline_strong)
+        .border_t(move || {
+            if bottom() {
+                tokens::hairline_width()
+            } else {
+                px(0.)
+            }
+        })
+        .border_t_color(tokens::hairline_strong)
+        .shadow(tokens::elevated_shadow(true))
         .overflow_hidden()
         .on_press(|| {})
         .w(move || px(layout.get().width))
@@ -257,7 +260,7 @@ pub fn drag_handle() -> View {
         .w_full()
         .flex_none()
         .items_center()
-        .pb(px(tokens::space::SM))
+        .py(px(tokens::space::XS))
         .child(
             view()
                 .test_id("sheet-handle")
@@ -303,7 +306,7 @@ pub fn sheet_backdrop(
         .inset_0()
         .bg(move || {
             if layout.get().dim {
-                rgb(tokens::player::SCRIM).opacity(tokens::player::BACKDROP_ALPHA)
+                modal_scrim()
             } else {
                 tokens::transparent()
             }
@@ -494,7 +497,6 @@ fn styled_row_inner(
     let has_detail = detail.clone();
     let label_a11y = title.clone();
     let meta = state.bind(|s| px(s.style().typography.meta));
-    let check = state.bind(|s| icon(DONE, s.style().scale.icon * 0.85, || tokens::ACCENT.rgba()));
     let base = view()
         .w_full()
         .flex_row()
@@ -518,29 +520,26 @@ fn styled_row_inner(
             ..selection(s.ring() || s.active())
         }))
         .on_press(press)
-        .children(leading_icon.map(|source| state.leading_icon(source)))
+        .when_some(leading_icon, |v, source| state.leading_icon(v, source))
         .child(
             text(title)
-                .when(numeric, |t| t.font_family("monospace"))
+                .when(numeric, |t| t.tabular_nums())
+                .line_height(state.bind(|s| s.style().typography.body_line()))
                 .flex_1()
                 .min_w_0()
                 .text_size(state.bind(move |s| {
                     px(if compact {
-                        13.5
+                        s.style().typography.label
                     } else {
                         s.style().typography.body
                     })
                 }))
                 .text_color(state.bind(|s| {
-                    let is_focused = s.ring();
-                    (if is_focused {
-                        tokens::INK
-                    } else if s.active() {
-                        tokens::ACCENT
+                    if s.active() && !s.ring() && s.style().layout == ControlLayout::Tv {
+                        tokens::ACCENT.rgba()
                     } else {
-                        tokens::INK
-                    })
-                    .rgba()
+                        tokens::INK.rgba()
+                    }
                 }))
                 .number_of_lines(1),
         )
@@ -548,7 +547,7 @@ fn styled_row_inner(
             move || !has_detail.get().is_empty(),
             move || {
                 text(detail.clone())
-                    .when(compact, |t| t.font_family("monospace"))
+                    .when(compact, |t| t.tabular_nums())
                     .min_w_0()
                     .max_w(relative(0.5))
                     .flex_shrink(1.)
@@ -557,9 +556,12 @@ fn styled_row_inner(
                     .number_of_lines(1)
             },
         ))
-        .child(when(state.bind(|s| s.active()), move || {
-            dynamic(check.clone())
-        }))
+        .child({
+            let state = state.clone();
+            when(state.bind(move |s| !has_submenu || s.active()), move || {
+                state.check_mark(|s| s.style().scale.icon * 0.85)
+            })
+        })
         .children(has_submenu.then(|| {
             dynamic(state.bind(|s| {
                 icon(CHEVRON_RIGHT, s.style().scale.icon * 0.78, || {
@@ -567,7 +569,21 @@ fn styled_row_inner(
                 })
             }))
         }));
-    state.chrome(base, state.bind(|s| s.style().radii.small).into_reactive())
+    state
+        .chrome(base, state.bind(|s| s.style().radii.small).into_reactive())
+        .bg(state.bind(|s| {
+            if s.ring() {
+                tokens::FOCUS_SURFACE.rgba()
+            } else if s.active() && s.style().layout == ControlLayout::Tv {
+                tokens::SELECTION.rgba()
+            } else if s.active() {
+                tokens::INK
+                    .rgba()
+                    .opacity(if tokens::is_dark() { 0.038 } else { 0.065 })
+            } else {
+                tokens::transparent()
+            }
+        }))
 }
 
 /// Focus-trapped vertical key handler for sheets and drawers.
@@ -612,21 +628,75 @@ pub fn sheet_key(
     }
 }
 
-pub fn popover_surface(panel: View) -> View {
+pub fn modal_scrim() -> Rgba {
+    rgb(tokens::player::SCRIM).opacity(if tokens::is_dark() {
+        tokens::player::BACKDROP_ALPHA
+    } else {
+        tokens::player::LIGHT_BACKDROP_ALPHA
+    })
+}
+
+fn floating_surface(panel: View, radius: f32, large: bool) -> View {
     panel
-        .on_press(|| {})
-        .bg(move || tokens::POPOVER.rgba().opacity(0.98))
-        .rounded(px(10.))
-        .shadow([BoxShadow {
-            offset_x: px(0.),
-            offset_y: px(4.),
-            blur: px(14.),
-            spread: px(0.),
-            color: rgb(0).opacity(0.22).to_packed(),
-            inset: false,
-        }])
-        .border(move || px(1. / pixel_ratio().max(1.)))
+        .rounded(px(radius))
+        .bg(tokens::POPOVER)
+        .border(tokens::hairline_width)
         .border_color(tokens::hairline_strong)
+        .shadow(tokens::elevated_shadow(large))
+}
+
+pub fn dialog_surface(panel: View) -> View {
+    floating_surface(panel, tokens::radius::LG, true)
+}
+
+pub fn dialog(
+    panel: View,
+    ctx: Memo<impl ControlContext>,
+    title: impl IntoReactive<SharedString>,
+    message: Option<SharedString>,
+    actions: View,
+) -> View {
+    dialog_surface(panel)
+        .on_press(|| {})
+        .w_full()
+        .max_w(move || {
+            px(if ctx.get().controls().layout == ControlLayout::Tv {
+                504.
+            } else {
+                420.
+            })
+        })
+        .p(px(tokens::space::LG))
+        .child(
+            text(title)
+                .text_size(move || px(ctx.get().controls().typography.section))
+                .line_height(move || ctx.get().controls().typography.heading_line())
+                .text_color(tokens::INK)
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .children(message.map(|body| {
+            text(body)
+                .mt(px(tokens::space::SM))
+                .text_color(tokens::MUTED)
+                .line_height(move || ctx.get().controls().typography.body_line())
+                .text_size(move || px(ctx.get().controls().typography.body))
+        }))
+        .child(actions.mt(px(tokens::space::XL)))
+}
+
+pub fn popover_surface(panel: View) -> View {
+    use nsh_core::platform::{Idiom, Os};
+    let blur = match try_os() {
+        Some(Os::Ios | Os::MacOs | Os::Web) => true,
+        Some(Os::Android) => os_version().0 >= 31,
+        _ => false,
+    };
+    floating_surface(panel, tokens::radius::MD, false)
+        .when(blur && idiom() != Idiom::Tv, |v| {
+            v.backdrop_blur(px(18.))
+                .bg(|| tokens::POPOVER.rgba().opacity(0.92))
+        })
+        .on_press(|| {})
         .overflow_hidden()
 }
 
@@ -661,7 +731,7 @@ pub fn back_row(title: SharedString, dismiss: impl Fn() + 'static) -> View {
         .items_center()
         .h(px(36.))
         .gap(px(6.))
-        .border_b(move || px(1. / pixel_ratio().max(1.)))
+        .border_b(tokens::hairline_width)
         .border_color(tokens::hairline)
         .on_press(dismiss)
         .child(icon(BACK, 16., || tokens::INK.rgba()))

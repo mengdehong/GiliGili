@@ -4,7 +4,7 @@ use std::{
     str::FromStr,
 };
 
-use app_core::live_browse::{LiveArea, LiveDirectory, LiveRoomCard, LiveRoomPage, LiveSubarea};
+use app_core::live_browse::{LiveArea, LiveDirectory, LiveRoomCard, LiveRoomPage, LiveSort, LiveSubarea};
 use http::{HeaderValue, header};
 use serde::{Deserialize, Deserializer, de};
 
@@ -156,10 +156,11 @@ impl LiveDirectory for Api {
         Ok(areas.into_iter().map(Into::into).collect())
     }
 
-    fn live_area_rooms(
+    fn live_area_sorted(
         &self,
         parent: NonZeroU32,
         child: Option<NonZeroU32>,
+        sort: LiveSort,
         page: NonZeroU32,
         cookie: Option<&HeaderValue>,
     ) -> Result<LiveRoomPage, RequestError> {
@@ -173,7 +174,13 @@ impl LiveDirectory for Api {
                 ("parent_area_id", &parent.to_string()),
                 ("cate_id", "0"),
                 ("area_id", &child.map_or(0, NonZeroU32::get).to_string()),
-                ("sort_type", "online"),
+                (
+                    "sort_type",
+                    match sort {
+                        LiveSort::Popular => "online",
+                        LiveSort::Newest => "live_time",
+                    },
+                ),
                 ("page", &page.to_string()),
                 ("page_size", &PAGE_SIZE.to_string()),
                 ("tag_version", "1"),

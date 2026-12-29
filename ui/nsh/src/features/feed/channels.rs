@@ -30,7 +30,7 @@ pub(super) fn rank_queue(route: &Browse) -> bool {
 
 pub(super) fn controls(route: &Browse) -> Option<(usize, usize)> {
     match route.tab()? {
-        Home::Ranking | Home::Weekly => Some((0, usize::from(!route.portrait()))),
+        Home::Ranking | Home::Weekly => Some((0, 0)),
         Home::Anime | Home::Film => match route {
             Browse::Channel(Channel::Following(_)) => None,
             Browse::Channel(Channel::Index(..)) => Some((1, 1)),
@@ -113,7 +113,6 @@ pub(super) fn start(
 
 fn select(b: Browser, tab: Home, index: usize) {
     let panel = match (tab, index) {
-        (Home::Ranking | Home::Weekly, 1) => return b.offer_queue(None),
         (Home::Ranking, _) => Directory::Ranks,
         (Home::Weekly, _) => Directory::Weeks,
         (Home::Anime | Home::Film, 0) => {
@@ -160,8 +159,42 @@ pub(super) fn open(b: Browser) {
     }
 }
 
+pub(super) fn swipe_following(
+    b: Browser,
+    query: mobile_client::catalog::channels::FollowQuery,
+    swipe: Swipe,
+) {
+    if let Some(index) = swipe.index(&sections::FOLLOW_STATUSES, query.status) {
+        let status = sections::FOLLOW_STATUSES[index];
+        b.go(Browse::Channel(Channel::Following(
+            mobile_client::catalog::channels::FollowQuery { status, ..query },
+        )));
+    }
+}
+
+pub(super) fn follow_slide(
+    old: &mobile_client::catalog::channels::FollowQuery,
+    new: &mobile_client::catalog::channels::FollowQuery,
+) -> Option<f32> {
+    if old.kind != new.kind || old.status == new.status {
+        return None;
+    }
+    let old_index = sections::FOLLOW_STATUSES
+        .iter()
+        .position(|status| *status == old.status)?;
+    let new_index = sections::FOLLOW_STATUSES
+        .iter()
+        .position(|status| *status == new.status)?;
+    let delta = crate::kit::transition::ordered(&old_index, &new_index);
+    (delta != 0.).then_some(delta)
+}
+
 pub(super) fn large_swipe(b: Browser, swipe: Swipe) -> bool {
     let route = b.route.get_untracked();
+    if let Browse::Channel(Channel::Following(query)) = route {
+        swipe_following(b, query, swipe);
+        return true;
+    }
     if !matches!(route.tab(), Some(Home::Anime | Home::Film)) && !matches!(route, Browse::Live(..))
     {
         return false;

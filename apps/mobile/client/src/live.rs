@@ -1,3 +1,5 @@
+pub mod discovery;
+pub use app_core::live_browse::LiveSort;
 use std::{
     collections::HashSet,
     num::{NonZeroU32, NonZeroU64},
@@ -7,10 +9,11 @@ use std::{
 
 use app_core::{
     Application, RequestError,
-    accounts::Purpose,
+    accounts::{Identity, Purpose},
     live_interaction::{
         FanMedal, LiveInteraction, MedalDisplay, MedalDisplayOption, MedalPage, TraceSession,
     },
+    snapshots::{self, SnapshotLoad},
     streams::{
         Codec, LiveArea as StreamArea, LiveContainer, LiveQuality, LiveRoomInfo, LiveStream,
         quality_distance,
@@ -38,6 +41,13 @@ pub enum Browse {
     All,
     Following,
     Hot,
+    Ranking,
+    History,
+    Channel {
+        area: ui_model::navigation::AreaSelection,
+        sort: LiveSort,
+        detail: bool,
+    },
     Area {
         parent: NonZeroU32,
         child: Option<NonZeroU32>,
@@ -48,9 +58,9 @@ impl Browse {
     pub fn tab(self) -> ui_model::navigation::LiveTab {
         use ui_model::navigation::LiveTab;
         match self {
-            Self::All | Self::Area { .. } => LiveTab::Area,
-            Self::Hot => LiveTab::Hot,
-            Self::Following => LiveTab::Following,
+            Self::All | Self::Area { .. } | Self::Channel { .. } => LiveTab::Area,
+            Self::Hot | Self::Ranking => LiveTab::Hot,
+            Self::Following | Self::History => LiveTab::Following,
         }
     }
 }
@@ -69,9 +79,40 @@ pub struct Page {
     pub next: Option<NonZeroU32>,
 }
 
+fn live_reader(app: &Application) -> Option<NonZeroU64> {
+    match app
+        .accounts()
+        .ok()?
+        .selected(Purpose::Recommendations)
+        .ok()?
+    {
+        Identity::Saved(uid) => Some(uid),
+        Identity::Guest => None,
+    }
+}
+
 pub fn areas(app: &Application) -> Result<Vec<LiveArea>, RequestError> {
-    app.live_directory()
-        .live_areas(app.search_cookie(false)?.as_ref())
+    areas_with_mode(app, SnapshotLoad::Open).map(|(areas, _)| areas)
+}
+
+pub fn areas_with_mode(
+    app: &Application,
+    mode: SnapshotLoad,
+) -> Result<(Vec<LiveArea>, bool), RequestError> {
+    let uid = live_reader(app);
+    let snapshot = snapshots::LIVE_AREAS.for_reader(uid);
+    let revision = app.snapshots().revision();
+    let (cached, refresh) = mode.plan(|| snapshot.read(app.snapshots()));
+    if let Some(areas) = cached {
+        return Ok((areas, refresh));
+    }
+    let areas = app
+        .live_directory()
+        .live_areas(app.search_cookie(false)?.as_ref())?;
+    if live_reader(app) == uid {
+        snapshot.write_at(app.snapshots(), revision, &areas);
+    }
+    Ok((areas, false))
 }
 
 pub fn page(app: &Application, browse: Browse, number: NonZeroU32) -> Result<Page, RequestError> {
@@ -104,6 +145,18 @@ pub fn page(app: &Application, browse: Browse, number: NonZeroU32) -> Result<Pag
             app.live_directory()
                 .live_hot(number, session.as_ref(), buvid.as_ref())?
         }
+        Browse::Ranking | Browse::History => {
+            return Err(RequestError::Unavailable(
+                "此页面需要独立的直播列表来源".into(),
+            ));
+        }
+        Browse::Channel { area, sort, .. } => app.live_directory().live_area_sorted(
+            area.parent,
+            area.child,
+            sort,
+            number,
+            app.search_cookie(false)?.as_ref(),
+        )?,
         Browse::Area { parent, child } => app.live_directory().live_area_rooms(
             parent,
             child,
@@ -178,6 +231,17 @@ pub fn room(
 pub fn room_info(app: &Application, id: NonZeroU64) -> Result<LiveRoomInfo, RequestError> {
     let account = app.playback_account()?;
     app.streams().live_room_info(id, account.cookie.as_ref())
+}
+
+pub fn preview(
+    app: &Application,
+    id: NonZeroU64,
+    codecs: &[Codec],
+    flv: bool,
+) -> Result<Option<Source>, RequestError> {
+    let quality = Quality::fixed(LiveQuality::Fluent.code());
+    let room = room_with_mode(app, id, quality, codecs, flv, false)?;
+    Ok(room.playback.and_then(|playback| playback.preview(flv)))
 }
 
 pub fn room_with_mode(
@@ -921,6 +985,16 @@ impl Playback {
         (!self.hls.is_empty()).then_some(Transport::Hls)
     }
 
+    fn preview(self, flv: bool) -> Option<Source> {
+        if self.quality >= LiveQuality::Original.code() {
+            return None;
+        }
+        let transport = self.preferred(flv)?;
+        let mut source = self.source(transport).ok()?;
+        source.urls.truncate(1);
+        Some(source)
+    }
+
     pub fn source(&self, transport: Transport) -> Result<Source, RequestError> {
         let urls = match transport {
             Transport::Hls => &self.hls,
@@ -966,6 +1040,17 @@ mod tests {
             ),
             &[Codec::Avc, Codec::Hevc, Codec::Av1],
         )
+    }
+
+    #[test]
+    fn preview_skips_original_and_uses_one_compatible_line() {
+        let urls = ["https://a.example/live.m3u8", "https://b.example/live.m3u8"];
+        assert!(playback(&urls).preview(false).is_none());
+        let mut stream = playback(&urls);
+        stream.quality = LiveQuality::Fluent.code();
+        let source = stream.preview(true).unwrap();
+        assert_eq!(source.transport, Transport::Hls);
+        assert_eq!(source.urls, [urls[0]]);
     }
 
     fn described(sources: &[(&str, Option<LiveContainer>, Option<Codec>)]) -> Playback {

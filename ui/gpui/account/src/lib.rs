@@ -194,20 +194,16 @@ pub fn membership_label(summary: Option<&ProfileSummary>) -> Option<&'static str
     matches!(membership_status(summary), Membership::Active { .. }).then_some("大会员")
 }
 
-fn account_status(summary: Option<&ProfileSummary>) -> String {
-    let mut parts = Vec::with_capacity(2);
-    if let Some(level) = summary.and_then(|profile| profile.level) {
-        parts.push(format!("Lv.{level}"));
-    }
-    if let Membership::Active { expires_at, .. } = membership_status(summary) {
-        parts.push(match expires_at {
-            Some(date) => {
-                format!("大会员（{} 到期）", date.with_timezone(&chrono::Local).format("%Y-%m-%d"))
-            }
-            None => "大会员".to_owned(),
-        });
-    }
-    parts.join(" · ")
+fn account_status(summary: Option<&ProfileSummary>) -> Option<String> {
+    let Membership::Active { expires_at, .. } = membership_status(summary) else {
+        return None;
+    };
+    Some(match expires_at {
+        Some(date) => {
+            format!("大会员（{} 到期）", date.with_timezone(&chrono::Local).format("%Y-%m-%d"))
+        }
+        None => "大会员".to_owned(),
+    })
 }
 
 fn account_identity(
@@ -246,7 +242,8 @@ fn account_identity(
         .items_center()
         .min_w_0()
         .gap_1()
-        .when(!status.is_empty(), |line| {
+        .children(summary.and_then(|profile| profile.level).and_then(ui::level_badge))
+        .when_some(status, |line, status| {
             line.child(hint(status, cx).min_w_0().truncate())
                 .child(hint("·", cx).flex_none())
         })
@@ -1102,7 +1099,7 @@ impl Render for AccountView {
                 let authorize_device = Button::new("open-device-authorize")
                     .ghost()
                     .small()
-                    .icon(IconName::ScanLine)
+                    .map(|button| ui::icons::motion::button(button, IconName::ScanLine))
                     .h(rems(26. / 14.))
                     .accessibility_label(ui_core::device_login::TITLE)
                     .child(div().text_size(rems(12. / 14.)).child(ui_core::device_login::TITLE))
@@ -1223,7 +1220,7 @@ mod tests {
     #[test]
     fn secondary_line_only_includes_active_membership() {
         let mut profile = summary();
-        assert_eq!(account_status(None), "");
+        assert_eq!(account_status(None), None);
         assert_eq!(membership_label(None), None);
         for tier in [MembershipTier::Monthly, MembershipTier::Annual, MembershipTier::Other] {
             profile.membership = Membership::Active {
@@ -1231,15 +1228,15 @@ mod tests {
                 expires_at: Some(chrono::Utc::now() + chrono::Duration::days(1)),
             };
             assert_eq!(membership_label(Some(&profile)), Some("大会员"));
-            assert!(account_status(Some(&profile)).contains("到期"));
+            assert!(account_status(Some(&profile)).is_some_and(|s| s.contains("到期")));
         }
         for membership in [Membership::Expired, Membership::Inactive, Membership::Unknown] {
             profile.membership = membership;
-            assert_eq!(account_status(Some(&profile)), "Lv.5");
+            assert_eq!(account_status(Some(&profile)), None);
             assert_eq!(membership_label(Some(&profile)), None);
         }
         profile.membership = Membership::Active { tier: MembershipTier::Annual, expires_at: None };
-        assert_eq!(account_status(Some(&profile)), "Lv.5 · 大会员");
+        assert_eq!(account_status(Some(&profile)).as_deref(), Some("大会员"));
     }
 
     #[test]
@@ -1266,7 +1263,7 @@ mod tests {
                 expires_at: chrono::DateTime::from_timestamp(1_900_000_000, 0),
             },
             avatar: Some("https://i0.hdslb.com/avatar.jpg".into()),
-            level: Some(5),
+            level: Some(app_core::space::UserLevel::Regular(5)),
             coin_balance: CoinBalance::new(4.5),
             bcoin_balance: None,
         }

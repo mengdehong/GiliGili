@@ -12,11 +12,11 @@ GiliGili is a third-party Bilibili desktop client built with Rust and GPUI for m
 
 ## Features
 
-- **Multiple accounts** — Separate account settings for social activity, recommendations and search, watch history, and playback. Recommendations and search also support guest mode.
-- **Recommendations** — Mobile, web, and desktop feeds with filters for title, category, duration, view count, and like ratio.
+- **Browse and search** — Explore weekly picks, all-time favorites, and trending videos. Hover over a thumbnail for a muted preview, or enter a BV ID or Bilibili link in the search box.
+- **Video and live streaming** — Switch to theater mode, change video quality, or cast to another screen. Jump between chapters in videos and use the full-screen sidebar to pick an episode or read comments.
+- **Danmaku and subtitles** — Adjust the speed and display area of on-screen comments (danmaku) and merge duplicates. Search the subtitles and click a matching line to jump to that moment.
 - **Desktop controls** — Multiple windows, picture-in-picture, custom keyboard shortcuts, and trackpad gestures. Returning to a list restores its filters and scroll position.
-- **Video and live streaming** — Quality selection, on-screen comments (danmaku), and casting. On-demand videos also support subtitle import and export, navigation from AI summaries, and SponsorBlock.
-- **Offline playback** — Batch and audio-only downloads, local search, browsing by collection, and separate updates for danmaku and subtitles.
+- **Appearance and layout** — Customize theme colors, wallpaper, and fonts. Adjust the sidebar width and video card density.
 - **Posts and messages** — Image and text posts with optional scheduling, threaded comments, direct messages, and interaction notifications.
 
 See the [full feature list](docs/FEATURES.md) (in Chinese). Some features depend on the video and your account permissions.

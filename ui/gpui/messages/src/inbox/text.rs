@@ -1,6 +1,10 @@
 use std::{ops::Range, sync::LazyLock};
 
-use app_core::{links::LinkTarget, messages::MessageTarget};
+use app_core::{
+    comments::{Emote, EmoteSize},
+    links::LinkTarget,
+    messages::MessageTarget,
+};
 use gpui_kit::{Context, Div, HighlightStyle, Pixels, div, prelude::*, rgb};
 use ui_core::content_links;
 use ui_kit::ui::{
@@ -11,15 +15,12 @@ use ui_kit::ui::{
 use super::{Chat, MessagesView, Read};
 
 impl Chat {
-    fn emote_url(&self, token: &str) -> Option<&str> {
-        self.history_emotes.get(token).map(String::as_str).or_else(|| {
+    fn emote(&self, token: &str) -> Option<&Emote> {
+        self.history_emotes.get(token).or_else(|| {
             let Read::Ready(emotes) = &self.emotes else {
                 return None;
             };
-            emotes
-                .iter()
-                .find(|emote| emote.token == token)
-                .map(|emote| emote.url.as_str())
+            emotes.iter().find(|emote| emote.token == token)
         })
     }
 }
@@ -27,8 +28,8 @@ impl Chat {
 fn inline_emotes<'a>(
     source: &str,
     rem_size: Pixels,
-    lookup: impl Fn(&str) -> Option<&'a str>,
-) -> (String, Vec<InlineImage>) {
+    lookup: impl Fn(&str) -> Option<&'a Emote>,
+) -> (String, Vec<InlineImage>, bool) {
     #[expect(
         clippy::expect_used,
         reason = "the emote pattern is a fixed regular expression"
@@ -38,17 +39,25 @@ fn inline_emotes<'a>(
     let mut text = String::with_capacity(source.len());
     let mut images = Vec::new();
     let mut end = 0;
+    let mut large = false;
     for token in TOKENS.find_iter(source) {
-        let Some(url) = lookup(token.as_str()) else {
+        let Some(emote) = lookup(token.as_str()) else {
             continue;
+        };
+        let (size, padding) = match emote.size {
+            EmoteSize::Large => {
+                large = true;
+                (40., 2.)
+            }
+            EmoteSize::Small => (20., 1.),
         };
         text.push_str(&source[end..token.start()]);
         images.push(
             InlineImage::new(
                 text.len(),
-                ImageSource::Emote(ui::emote::inline_source(url)),
-                ui::rem(20.).to_pixels(rem_size),
-                ui::rem(1.).to_pixels(rem_size),
+                ImageSource::Emote(ui::emote::inline_source(&emote.url)),
+                ui::rem(size).to_pixels(rem_size),
+                ui::rem(padding).to_pixels(rem_size),
             )
             .copy_as(token.as_str().to_owned()),
         );
@@ -56,7 +65,7 @@ fn inline_emotes<'a>(
         end = token.end();
     }
     text.push_str(&source[end..]);
-    (text, images)
+    (text, images, large)
 }
 
 fn links(text: &str) -> Vec<(Range<usize>, MessageTarget)> {
@@ -79,12 +88,12 @@ fn links(text: &str) -> Vec<(Range<usize>, MessageTarget)> {
 impl MessagesView {
     pub(super) fn message_text(&self, chat: Option<&Chat>, source: &str, cx: &Context<Self>) -> Div {
         let rem_size = ui::BASE_REM_SIZE * self.layout.scale;
-        let (text, images) = inline_emotes(source, rem_size, |token| chat?.emote_url(token));
+        let (text, images, large) = inline_emotes(source, rem_size, |token| chat?.emote(token));
         let targets = links(&text);
         div()
             .min_w_0()
             .text_sm()
-            .line_height(ui::rem(22.))
+            .line_height(ui::rem(if large { 44. } else { 22. }))
             .child(self.linked_text("chat-text", text, images, targets, cx))
     }
 
@@ -124,9 +133,15 @@ mod tests {
     #[test]
     fn inline_emotes_keep_paragraphs_and_link_offsets_in_reading_order() {
         let source = "欢迎[给心]，谢谢关注。\n\n订阅：https://example.org/rss.xml\n视频：https://www.bilibili.com/video/BV1gciBYWE8H[给心]。\n[未知]";
-        let (text, images) = inline_emotes(source, ui::BASE_REM_SIZE, |token| {
-            (token == "[给心]").then_some("https://i0.hdslb.com/emote.png")
-        });
+        let emote = Emote {
+            token: "[给心]".into(),
+            label: "给心".into(),
+            url: "https://i0.hdslb.com/emote.gif".into(),
+            size: EmoteSize::Large,
+        };
+        let (text, images, large) =
+            inline_emotes(source, ui::BASE_REM_SIZE, |token| (token == emote.token).then_some(&emote));
+        assert!(large);
         assert_eq!(images.len(), 2);
         assert_eq!(text, source.replace("[给心]", &INLINE_OBJECT.to_string()));
         let links = links(&text);

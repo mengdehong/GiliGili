@@ -19,10 +19,7 @@ use super::Palette;
 pub const TOOLBAR_BUTTON: f32 = ui_core::design::TOOLBAR_BUTTON;
 
 pub fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'static str, size: f32) -> Button {
-    Button::new(id)
-        .ghost()
-        .with_size(Size::Size(px(size)))
-        .icon(Icon::new(icon).size(px(size * 0.5)))
+    super::icons::motion::button(Button::new(id).ghost().with_size(Size::Size(px(size))), icon)
         .tooltip(label)
         .accessibility_label(label)
 }
@@ -33,12 +30,7 @@ pub fn navigation_button(
     label: &'static str,
     size: f32,
 ) -> Button {
-    Button::new(id)
-        .ghost()
-        .with_size(Size::Size(px(size)))
-        .icon(Icon::new(icon).size(super::rem(size * 0.5)))
-        .tooltip(label)
-        .accessibility_label(label)
+    icon_button(id, icon, label, size)
 }
 
 #[derive(IntoElement)]

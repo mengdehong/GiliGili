@@ -8,7 +8,7 @@ pub(crate) use ui_nsh_widgets::sheet::{back_row, styled_row};
 
 use crate::{
     policy::{Inset, UiContext, UiFamily, WindowClass},
-    tokens::{self, ControlScale, TypeScale},
+    tokens::{self, ControlScale},
 };
 
 impl From<UiContext> for SheetPresentation {
@@ -232,46 +232,20 @@ pub fn confirmation_dialog(
             .flex_1()
             .h(move || px(ControlScale::for_distance(ctx.get().distance).button))
         }));
-    modal_backdrop(rgb(tokens::player::SCRIM).opacity(0.65), move || {
-        press(false)
-    })
-    .pt(move || px(ctx.get().overscan_padding().top + tokens::space::SM))
-    .pb(move || px(ctx.get().overscan_padding().bottom + tokens::space::SM))
-    .pl(move || px(ctx.get().overscan_padding().left + tokens::space::LG))
-    .pr(move || px(ctx.get().overscan_padding().right + tokens::space::LG))
-    .items_center()
-    .justify_center()
-    .child(
-        view()
-            .map(crate::kit::transition::dialog(ctx))
-            .on_press(|| {})
-            .w_full()
-            .max_w(move || px(if ctx.get().is_tv() { 504. } else { 420. }))
-            .p(px(tokens::space::LG))
-            .gap(px(tokens::space::MD))
-            .rounded(move || {
-                px(if ctx.get().family() == UiFamily::LargeScreen {
-                    tokens::radius::SM
-                } else {
-                    tokens::radius::XL
-                })
-            })
-            .bg(tokens::POPOVER)
-            .border_1()
-            .border_color(tokens::hairline)
-            .child(
-                text(title)
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).section))
-                    .text_color(tokens::INK)
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .children(message.map(|body| {
-                text(body)
-                    .text_color(tokens::MUTED)
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
-            }))
-            .child(actions),
-    )
+    modal_backdrop(ui_nsh_widgets::sheet::modal_scrim, move || press(false))
+        .pt(move || px(ctx.get().overscan_padding().top + tokens::space::SM))
+        .pb(move || px(ctx.get().overscan_padding().bottom + tokens::space::SM))
+        .pl(move || px(ctx.get().overscan_padding().left + tokens::space::LG))
+        .pr(move || px(ctx.get().overscan_padding().right + tokens::space::LG))
+        .items_center()
+        .justify_center()
+        .child(ui_nsh_widgets::sheet::dialog(
+            view().map(crate::kit::transition::dialog(ctx)),
+            ctx,
+            title,
+            message,
+            actions,
+        ))
 }
 
 #[cfg(test)]

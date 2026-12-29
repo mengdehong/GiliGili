@@ -26,7 +26,10 @@ use mobile_client::catalog::{self, Card, Detail, Target};
 use nsh_core::element::ImageSrc;
 
 use super::*;
-use crate::{layouts::detail::Layout, policy::UiFamily};
+use crate::{
+    layouts::detail::{Layout, StageHeightMode},
+    policy::UiFamily,
+};
 use comments::{Discussion, Interaction, Tool as CommentTool};
 use kit::{
     controls::{action_pill, icon_button},
@@ -74,6 +77,21 @@ enum Focus {
     Row(usize),
 }
 
+fn tab_key(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Queue => "tab-queue",
+        Tab::Danmaku => "tab-danmaku",
+        Tab::Related => "tab-related",
+        Tab::Parts => "tab-parts",
+        Tab::Comments => "tab-comments",
+        Tab::Notes => "tab-notes",
+        Tab::About => "tab-about",
+        Tab::Chapters => "tab-chapters",
+        Tab::Collection => "tab-collection",
+        Tab::Seasons => "tab-seasons",
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RelatedState {
     Idle,
@@ -116,6 +134,7 @@ struct Details {
     recommendation_offset: Stored<f32>,
     main_comment_start: Stored<usize>,
     read_comments: Signal<bool>,
+    phone_stage: phone::PhoneStage,
     scroll: Stored<ScrollEvent>,
     related: Signal<Vec<Card>>,
     related_state: Signal<RelatedState>,
@@ -770,9 +789,13 @@ impl Details {
         };
         let read_comments = signal(false);
         let about_expanded = signal(false);
+        let scroll = stored(ScrollEvent::default());
+        let split = split::Panes::new(Tab::About, scroll);
+        let phone_stage = phone::PhoneStage::new();
         let tablet_upload = shell.policy_untracked().is_tablet() && data.get().is_upload();
         let inline = computed(move || {
             let mut policy = shell.policy();
+            let base_policy = policy;
             let ime = (phone.is_some() || policy.is_tablet() || policy.detail_two_pane())
                 && !workspace
                     .actions()
@@ -781,7 +804,20 @@ impl Details {
             if ime && !policy.detail_two_pane() {
                 policy.safe_area.bottom = keyboard_height().0;
             }
-            let mut layout = Layout::read(policy, false, player.inline_aspect());
+            let aspect = player.inline_aspect();
+            let bounds = Layout::phone_stage_bounds(base_policy, aspect);
+            let stage_mode = if bounds.is_some() {
+                phone_stage.resolve(split.top.get(), discussion.in_replies())
+            } else {
+                StageHeightMode::Expanded
+            };
+            let mut layout = Layout::read_stage(policy, false, aspect, stage_mode);
+            if !ime
+                && let Some((expanded, compact)) = bounds
+                && let Some(height) = phone_stage.preview_height()
+            {
+                layout.player_h = height.clamp(compact, expanded);
+            }
             if tablet_upload {
                 layout = layout.tablet_upload();
             }
@@ -907,6 +943,14 @@ impl Details {
             if player.showing_story() {
                 layout.story(policy.is_tv())
             } else {
+                let fraction = player.detail_fraction();
+                if fraction > 0. {
+                    let bottom = policy.safe_area.bottom.max(keyboard_height().0);
+                    let available = (layout.h - bottom).max(1.);
+                    let compact = (layout.h * 0.45).min((available - 180.).max(1.));
+                    layout.player_h += (compact - layout.player_h) * fraction;
+                    layout.h -= bottom * fraction;
+                }
                 if (player.drawer_tab().is_some()
                     || player.reading() && (player.fills_window() || floating_only))
                     && !shell.in_pip.get()
@@ -983,8 +1027,9 @@ impl Details {
         } else {
             tabs.get_untracked().first().copied().unwrap_or(Tab::About)
         };
-        let scroll = stored(ScrollEvent::default());
-        let split = split::Panes::new(initial_tab, scroll);
+        if initial_tab != Tab::About {
+            split.top.set(initial_tab);
+        }
         let this = Self {
             browser,
             shell,
@@ -1018,6 +1063,7 @@ impl Details {
             recommendation_offset: stored(0.),
             main_comment_start: stored(0),
             read_comments,
+            phone_stage,
             scroll,
             related,
             related_state: signal(RelatedState::Idle),
@@ -1107,6 +1153,15 @@ impl Details {
             } else {
                 nav.audio.set(None);
             }
+        }
+        if shell.family == UiFamily::Phone {
+            effect(move || {
+                if this.discussion.in_replies() {
+                    this.phone_stage.clear_pin();
+                } else if this.phone_stage_bounds().is_none() {
+                    this.phone_stage.cancel_resize();
+                }
+            });
         }
         effect(move || {
             if this.focus.get() == Focus::Player {
@@ -1464,6 +1519,9 @@ impl Details {
                 notes.cancel();
             }
             self.scroll.replace(ScrollEvent::default());
+            if self.shell.family == UiFamily::Phone {
+                self.phone_stage.reset_for_tab();
+            }
             self.tab.set(tab);
         }
         if tab == Tab::Notes {
@@ -1493,7 +1551,14 @@ impl Details {
         }
         let fills = untracked(|| self.player_fills_window());
         let floating_only = untracked(|| self.floating_player_only());
-        if (!fills || self.player.drawer_tab_untracked().is_some()) && self.discussion.key("back") {
+        let details = untracked(|| self.player.detail_fraction()) > 0.;
+        if (!fills || details || self.player.drawer_tab_untracked().is_some())
+            && self.discussion.key("back")
+        {
+            return;
+        }
+        if details {
+            self.player.show_details(false);
             return;
         }
         if let Focus::CommentAction(index, _) = self.focus.get_untracked()
@@ -1878,7 +1943,7 @@ impl Details {
         if let Some(drawer_tab) = self.player.drawer_tab_untracked() {
             return self.drawer_key(key, drawer_tab);
         }
-        if untracked(|| self.player_fills_window())
+        if untracked(|| self.inspector_hidden())
             || self.player.selecting()
             || matches!(
                 key,
@@ -2179,19 +2244,21 @@ impl Details {
                             .overflow_hidden()
                             .items_center()
                             .bg(rgb(tokens::player::CANVAS))
-                            .child(self.player.stage().max_w(move || {
-                                let frame = g.get();
-                                px(
-                                    if frame.two_pane
-                                        && !self.player.showing_story()
-                                        && !self.tablet_upload()
-                                    {
-                                        frame.player_h * 16. / 9.
-                                    } else {
-                                        frame.player_w
-                                    },
-                                )
-                            }))
+                            .child(self.player.stage(move || self.portrait_actions()).max_w(
+                                move || {
+                                    let frame = g.get();
+                                    px(
+                                        if frame.two_pane
+                                            && !self.player.showing_story()
+                                            && !self.tablet_upload()
+                                        {
+                                            frame.player_h * 16. / 9.
+                                        } else {
+                                            frame.player_w
+                                        },
+                                    )
+                                },
+                            ))
                             .child(when(
                                 move || ctx.get().is_tablet() && self.player.ended(),
                                 move || self.finished_panel(),
@@ -2317,8 +2384,13 @@ impl Details {
             }
         };
         let content = if !drawer && self.inline_comment_tools() {
-            self.discussion
-                .phone_view(self.panel, focused, press, move || self.action_login())
+            self.discussion.phone_view_with(
+                self.panel,
+                focused,
+                press,
+                move || self.action_login(),
+                move |list| self.phone_comment_list(list),
+            )
         } else {
             self.discussion.view(
                 if drawer {
@@ -2554,7 +2626,14 @@ impl Details {
                 }
             },
         ))
-        .child(dynamic(move || render(self.tab.get())))
+        .child(dynamic(move || {
+            let tab = self.tab.get();
+            view()
+                .key(tab_key(tab))
+                .flex_1()
+                .min_h_0()
+                .child(render(tab))
+        }))
     }
 
     fn section(self, tab: Tab) -> nsh_core::element::AnyElement {
@@ -2720,11 +2799,17 @@ impl Details {
     }
 
     fn inspector_hidden(self) -> bool {
-        self.player_fills_window()
+        self.player_fills_window() && self.player.detail_fraction() == 0.
     }
 
     fn inspector(self, tabs: View, body: View, replies: impl IntoElement) -> View {
-        let g = self.inline;
+        let g = computed(move || {
+            if self.player.detail_fraction() > 0. {
+                self.layout.get()
+            } else {
+                self.inline.get()
+            }
+        });
         view()
             .accessibility_elements_hidden(move || self.inspector_hidden())
             .style_when(move || self.inspector_hidden(), |s| s.invisible())
@@ -2940,7 +3025,15 @@ impl Details {
             let body = view().flex_1().flex_col().children(tab_bar).child(
                 view()
                     .flex_1()
-                    .child(panel.flex_1().child(content))
+                    .child(
+                        panel.flex_1().child(
+                            view()
+                                .key(tab_key(backing))
+                                .flex_1()
+                                .min_h_0()
+                                .child(content),
+                        ),
+                    )
                     .children(
                         (!self.shell.tv && backing == Tab::Comments)
                             .then(|| self.discussion.replies(self.drawer_panel)),
@@ -3677,7 +3770,9 @@ fn format_stats_line(stats: Option<&app_core::video::VideoStats>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Details, Layout, Tab, UiFamily, format_stats_line, intro_preview};
+    use super::{
+        Details, Layout, StageHeightMode, Tab, UiFamily, format_stats_line, intro_preview, phone,
+    };
     use crate::policy::{DeviceKind, InputMode, Inset, UiContext};
     use nsh_core::prelude::{Size, px};
 
@@ -3714,6 +3809,129 @@ mod tests {
             Layout::inline_height(400., 320., 9. / 16.),
             Layout::inline_height(400., 320., 16. / 9.)
         );
+    }
+
+    #[test]
+    fn portrait_stage_compact_bounds_respect_aspect_and_hud_floor() {
+        assert!(Layout::can_collapse_stage(390., 750., 9. / 16.));
+        assert!(Layout::can_collapse_stage(390., 750., 3. / 4.));
+        assert!(Layout::can_collapse_stage(390., 750., 1.));
+        assert!(!Layout::can_collapse_stage(390., 750., 4. / 3.));
+        assert!(!Layout::can_collapse_stage(390., 750., 16. / 9.));
+        assert!(!Layout::can_collapse_stage(390., 750., f32::NAN));
+        assert!(!Layout::can_collapse_stage(390., 750., 0.));
+
+        assert!((Layout::inline_compact_height(390., 750., 9. / 16.) - 219.375).abs() < 0.01);
+        assert!((Layout::inline_compact_height(375., 647., 9. / 16.) - 207.04).abs() < 0.01);
+        assert!(Layout::can_collapse_stage(390., 480., 9. / 16.));
+        assert_eq!(
+            Layout::inline_compact_height(390., 480., 9. / 16.),
+            Layout::COMPACT_STAGE_MIN_HEIGHT
+        );
+        assert!(!Layout::can_collapse_stage(400., 320., 9. / 16.));
+
+        let phone = make_ctx(
+            DeviceKind::Handheld,
+            InputMode::Touch,
+            390.,
+            750.,
+            Inset::ZERO,
+            Some(390.),
+        );
+        let (expanded, compact) = Layout::phone_stage_bounds(phone, 9. / 16.)
+            .unwrap_or_else(|| unreachable!("portrait phone should collapse"));
+        assert!(expanded > compact + 200.);
+        let collapsed = Layout::read_stage(phone, false, 9. / 16., StageHeightMode::Compact);
+        assert_eq!(collapsed.player_h, compact);
+        assert_eq!(collapsed.panel().3, 750. - compact);
+        let full = Layout::read_stage(phone, true, 9. / 16., StageHeightMode::Compact);
+        assert_eq!(full.player_h, 750.);
+
+        let landscape = make_ctx(
+            DeviceKind::Handheld,
+            InputMode::Touch,
+            844.,
+            390.,
+            Inset::ZERO,
+            Some(390.),
+        );
+        assert!(Layout::phone_stage_bounds(landscape, 9. / 16.).is_none());
+
+        let tablet = make_ctx(
+            DeviceKind::Handheld,
+            InputMode::Touch,
+            800.,
+            1280.,
+            Inset::ZERO,
+            Some(800.),
+        );
+        assert!(Layout::phone_stage_bounds(tablet, 9. / 16.).is_none());
+    }
+
+    #[test]
+    fn phone_stage_mode_transitions_follow_tab_replies_scroll_and_pin() {
+        use phone::{StagePreference, resolve_stage_mode};
+
+        assert_eq!(
+            resolve_stage_mode(Tab::About, false, false, StagePreference::Auto),
+            StageHeightMode::Expanded
+        );
+        assert_eq!(
+            resolve_stage_mode(Tab::About, false, true, StagePreference::Auto),
+            StageHeightMode::Compact
+        );
+        assert_eq!(
+            resolve_stage_mode(
+                Tab::About,
+                false,
+                false,
+                StagePreference::Pinned(StageHeightMode::Compact)
+            ),
+            StageHeightMode::Compact
+        );
+        assert_eq!(
+            resolve_stage_mode(
+                Tab::About,
+                false,
+                true,
+                StagePreference::Pinned(StageHeightMode::Expanded)
+            ),
+            StageHeightMode::Expanded
+        );
+        assert_eq!(
+            resolve_stage_mode(Tab::Comments, false, false, StagePreference::Auto),
+            StageHeightMode::Compact
+        );
+        assert_eq!(
+            resolve_stage_mode(
+                Tab::Comments,
+                false,
+                false,
+                StagePreference::Pinned(StageHeightMode::Expanded)
+            ),
+            StageHeightMode::Expanded
+        );
+        assert_eq!(
+            resolve_stage_mode(
+                Tab::Comments,
+                true,
+                false,
+                StagePreference::Pinned(StageHeightMode::Expanded)
+            ),
+            StageHeightMode::Compact
+        );
+        for tab in [
+            Tab::Parts,
+            Tab::Collection,
+            Tab::Seasons,
+            Tab::Chapters,
+            Tab::Queue,
+        ] {
+            assert_eq!(
+                resolve_stage_mode(tab, false, false, StagePreference::Auto),
+                StageHeightMode::Compact
+            );
+        }
     }
 
     #[test]

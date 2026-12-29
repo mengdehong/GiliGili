@@ -1,10 +1,10 @@
 use crate::{
     controls::{icon_hint, render_icon_button_outer, selection},
     focus::{self, focus_chrome, navigation_button, shows_focus},
-    icons::{self, icon},
+    icons,
     tokens::{self, ControlContext, ControlLayout, ControlStyle},
 };
-use nsh_core::{TouchEvent, TouchPhase, element::ImageSrc, prelude::*};
+use nsh_core::{TouchEvent, TouchPhase, prelude::*};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct RailLayout {
@@ -188,6 +188,8 @@ pub fn destinations<T: Copy + 'static>(
                                 computed(|| 0.),
                             )
                         });
+                        let motion = icons::IconMotion::new();
+                        let mark = move || dynamic(move || motion.icon(glyph, 23., active(), tint));
                         let visual = match profile {
                             Some(profile) => {
                                 let avatar = computed(move || profile.get().and_then(|p| p.avatar));
@@ -222,25 +224,10 @@ pub fn destinations<T: Copy + 'static>(
                                             )
                                     },
                                 )
-                                .otherwise(move || {
-                                    dynamic(move || {
-                                        if active() {
-                                            crate::icons::icon_bold(glyph, 23., tint).into_element()
-                                        } else {
-                                            icon(glyph, 23., tint).into_element()
-                                        }
-                                    })
-                                })
+                                .otherwise(mark)
                                 .into_element()
                             }
-                            None => dynamic(move || {
-                                if active() {
-                                    crate::icons::icon_bold(glyph, 23., tint).into_element()
-                                } else {
-                                    icon(glyph, 23., tint).into_element()
-                                }
-                            })
-                            .into_element(),
+                            None => mark(),
                         };
                         let icon_slot = view()
                             .w(px(36.))
@@ -259,7 +246,12 @@ pub fn destinations<T: Copy + 'static>(
                             .role(AccessibilityRole::Button)
                             .label(label)
                             .accessibility_state(move || selection(active()))
-                            .on_press(move || press(value));
+                            .on_press(move || {
+                                if !active() {
+                                    motion.activate();
+                                }
+                                press(value)
+                            });
                         let content = view()
                             .min_w(px(tokens::MIN_TOUCH_TARGET))
                             .p(px(2.))
@@ -366,9 +358,10 @@ pub fn destinations<T: Copy + 'static>(
             Reselect::Loading => "正在刷新".to_owned(),
             Reselect::Open => hint(),
         };
+        let motion = icons::IconMotion::new();
         let size = 20. * scale;
         let glyph = move || {
-            destination_icon(glyph, size, desktop, move || {
+            destination_icon(motion, glyph, size, desktop, move || {
                 active() || (!policy.is_tv() && shows_focus(ctx.get(), focused()))
             })
             .into_element()
@@ -377,7 +370,9 @@ pub fn destinations<T: Copy + 'static>(
         let visual = match profile {
             None if reselect.is_some() => dynamic(move || {
                 if hovered.get() && action() == Reselect::Top {
-                    icon(icons::MOVE_UP, size, || tokens::ACCENT.rgba()).into_element()
+                    motion.draw(&icons::glyph::BACK_TOP, size, false, || {
+                        tokens::ACCENT.rgba()
+                    })
                 } else {
                     glyph()
                 }
@@ -423,12 +418,21 @@ pub fn destinations<T: Copy + 'static>(
             .role(AccessibilityRole::Button)
             .label(hint)
             .tooltip(icon_hint(tooltip))
-            .when(reselect.is_some(), |row| {
-                row.on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
-                    .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+            .when(!policy.is_tv(), |row| {
+                row.on_mouse_enter(move |_: &MouseEvent| {
+                    hovered.set(true);
+                    motion.hover(!active() || action() == Reselect::Top);
+                })
+                .on_mouse_leave(move |_: &MouseEvent| {
+                    hovered.set(false);
+                    motion.hover(false);
+                })
             })
             .accessibility_state(move || selection(shows_focus(ctx.get(), focused()) || active()))
             .on_press(move || {
+                if !policy.is_tv() && !active() {
+                    motion.activate();
+                }
                 press(value);
             })
             .child(visual);
@@ -723,17 +727,13 @@ pub fn width_handle(
 }
 
 fn destination_icon(
+    motion: icons::IconMotion,
     glyph: &'static str,
     size: f32,
     sidebar: bool,
-    active: impl Fn() -> bool + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
-    let source = if sidebar {
-        ImageSrc::svg_markup(&glyph.replace(r#"stroke-width="1.5""#, r#"stroke-width="2""#))
-    } else {
-        ImageSrc::svg_markup(glyph)
-    };
-    svg(source).size(px(size)).flex_none().text_color(move || {
+    motion.icon(glyph, size, sidebar, move || {
         (if active() {
             tokens::ACCENT
         } else if sidebar {

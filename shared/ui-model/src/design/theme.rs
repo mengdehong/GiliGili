@@ -409,6 +409,7 @@ pub struct Palette {
     pub base: Base,
     pub status: StatusColors,
     pub accent: AccentColors,
+    pub accent_ink: u32,
     pub on_accent: u32,
     pub divider: u32,
     pub player_accent: u32,
@@ -417,6 +418,7 @@ pub struct Palette {
 impl Palette {
     pub fn new(light: LightTheme, night: DarkTheme, accent: AccentChoice, dark: bool) -> Palette {
         let (base, family) = if dark { night.palette() } else { light.palette() };
+        let colors = accent.colors(dark, base, family);
         Palette {
             base,
             status: if dark {
@@ -424,7 +426,8 @@ impl Palette {
             } else {
                 StatusColors::LIGHT
             },
-            accent: accent.colors(dark, base, family),
+            accent: colors,
+            accent_ink: colors.fill,
             on_accent: if dark { 0x0c1b29 } else { 0xffffff },
             player_accent: accent.colors(true, night.palette().0, night.palette().1).fill,
             divider: if dark { 0xffffff } else { 0x0 },

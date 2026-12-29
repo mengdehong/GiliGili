@@ -2,9 +2,10 @@ use super::*;
 use crate::{
     kit::{controls::icon_button, focus::focus_chrome},
     style::{BACK, CLOSE},
+    tokens::TypeScale,
 };
 use nsh_base::{SliderValue, slider};
-use ui_nsh_widgets::sheet::anchored_popover;
+use ui_nsh_widgets::{settings, sheet::anchored_popover};
 
 pub struct Popover {
     pub id: &'static str,
@@ -71,7 +72,7 @@ impl Popover {
                     .flex_none()
                     .items_center()
                     .pl(px(12.))
-                    .border_b(move || px(1. / pixel_ratio().max(1.)))
+                    .border_b(tokens::hairline_width)
                     .border_color(tokens::hairline)
                     .child(
                         text(self.title)
@@ -146,14 +147,16 @@ pub(crate) fn step_slider(
                     .max(f64::from(maximum))
                     .value(move || SliderValue::Single(f64::from(value())))
                     .accessibility_label(label)
-                    .track_style(|s| s.w_full().h(px(40.)).justify_center())
-                    .indicator_style(|s| {
-                        s.h(px(4.))
-                            .rounded_full()
-                            .bg(move || tokens::MUTED.rgba().opacity(0.3))
+                    .track_style(|s| {
+                        s.w_full()
+                            .h(px(40.))
+                            .px(px(settings::THUMB_SIZE * 0.5))
+                            .justify_center()
                     })
+                    .indicator_style(settings::slider_track)
                     .range_style(|s| s.h_full().bg(tokens::ACCENT).rounded_full())
-                    .thumb_style(|s| s.size(px(15.)).rounded_full().bg(tokens::INK))
+                    .thumb_style(settings::slider_thumb)
+                    .thumb_class("data-dragging:scale-110 focus-visible:border-2")
                     .on_change(move |v: &SliderValue| {
                         if let SliderValue::Single(v) = v {
                             change(v.round().clamp(0., f64::from(maximum)) as u16);
@@ -163,7 +166,8 @@ pub(crate) fn step_slider(
         )
         .child(
             text(caption)
-                .when(!ctx.get_untracked().is_tv(), |v| v.font_family("monospace"))
+                .tabular_nums()
+                .font_weight(FontWeight::MEDIUM)
                 .w(move || px(if ctx.get().is_tv() { 56. } else { 46. }))
                 .text_size(move || {
                     px(if ctx.get().is_tv() {

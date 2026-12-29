@@ -89,3 +89,47 @@ fn overlay_tracks_the_trigger_across_resize_and_keeps_drag_in_the_slider() -> Re
     assert!(ui.screen().id("id:options").is_err());
     Ok(())
 }
+
+#[component]
+fn LevelFixture() -> impl IntoElement {
+    let light = signal(true);
+    view()
+        .size_full()
+        .child(
+            view()
+                .test_id("stage")
+                .size_full()
+                .on_press(move || light.set(false)),
+        )
+        .child(dynamic(move || {
+            ui_nsh_widgets::player::edge_level_indicator(light.get(), "提示", || 65, || false)
+        }))
+}
+
+#[test]
+fn touch_indicators_follow_the_gesture_side_and_leave_the_stage_interactive() -> Result<(), String>
+{
+    let mut cfg = EngineConfig::new(windowed_root::<LevelFixture>());
+    cfg.environment.os = Os::Android;
+    cfg.viewport = Size::new(px(320.), px(180.));
+    let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+    ui.first_render()?;
+    let bounds = |ui: &Headless| -> Result<_, String> {
+        Ok(ui
+            .screen()
+            .layout("id:player-level")?
+            .ok_or("indicator")?
+            .bounds)
+    };
+    let left = bounds(&ui)?;
+    assert!(left.origin.x.0 + left.size.width.0 < 105.);
+    assert!(left.origin.y.0 + left.size.height.0 < 150.);
+    assert!(ui.shows("65%"));
+    ui.press("id:stage")?;
+    assert!(bounds(&ui)?.origin.x.0 > 215.);
+    ui.set_viewport(Size::new(px(800.), px(440.)))?;
+    let right = bounds(&ui)?;
+    assert!(right.origin.x.0 > 700.);
+    assert!(right.origin.y.0 + right.size.height.0 < 220.);
+    Ok(())
+}

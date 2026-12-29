@@ -799,12 +799,9 @@ impl Panel {
                         self.rebuild();
                         self.reveal();
                     }
-                    Action::Reply => {
-                        self.discussion
-                            .reply(Some(self.root_id), id, row.author.name, move || {
-                                self.login()
-                            })
-                    }
+                    Action::Reply => self
+                        .discussion
+                        .reply(Some(self.root_id), &row, move || self.login()),
                     Action::Like | Action::Dislike => self.discussion.write(
                         Edit::Vote {
                             id,
@@ -1117,7 +1114,23 @@ impl Panel {
                         view()
                             .p(px(14.))
                             .gap(px(12.))
-                            .child(label(meta.join("  ·  "), font - 2., MUTED))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        row.author
+                                            .level
+                                            .and_then(crate::kit::user_level)
+                                            .map(|level| level.view(font - 2.)),
+                                    )
+                                    .child(
+                                        label(meta.join("  ·  "), font - 2., MUTED)
+                                            .min_w_0()
+                                            .flex_shrink(1.),
+                                    ),
+                            )
                             .child(self.discussion.links.prose(&full.body, font + 1.))
                             .child((!full.photos.is_empty()).then(|| {
                                 self.discussion
