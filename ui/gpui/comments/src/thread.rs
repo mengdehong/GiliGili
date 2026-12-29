@@ -387,6 +387,7 @@ impl CommentsView {
                         };
                         if next.is_none() {
                             view.thread_request.take();
+                            view.feed_layout.notify_mounted(cx);
                             cx.notify();
                         }
                         next
@@ -397,6 +398,7 @@ impl CommentsView {
                 request = next;
             }
         }));
+        self.feed_layout.notify_mounted(cx);
         cx.notify();
     }
 }

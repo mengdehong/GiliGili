@@ -204,6 +204,10 @@ impl Composers {
     pub fn replying_to(&self, id: Id) -> bool {
         self.target.as_ref().is_some_and(|target| target.id == id)
     }
+
+    pub fn replying_id(&self) -> Option<Id> {
+        self.target.as_ref().map(|target| target.id)
+    }
 }
 
 impl std::ops::Index<Editor> for Composers {
@@ -865,6 +869,7 @@ impl CommentsView {
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.work.take();
+                view.feed_layout.notify_mounted(cx);
                 match result {
                     Ok(row) => {
                         view.change_comment_count(submission.subject, CommentCountChange::Added, cx);
@@ -921,6 +926,7 @@ impl CommentsView {
                                 && !rows.iter().any(|item| item.id == row.id)
                             {
                                 rows.insert(0, row.clone());
+                                view.feed_layout.invalidate_entries();
                             } else if matches!(
                                 view.sent.filter,
                                 super::Filter::Loading { .. } | super::Filter::Failed
@@ -952,6 +958,7 @@ impl CommentsView {
                 cx.notify();
             });
         }));
+        self.feed_layout.notify_mounted(cx);
         cx.notify();
     }
 
@@ -973,7 +980,7 @@ impl CommentsView {
     fn show_sent_comment(&mut self, row: Comment, cx: &mut Context<Self>) -> bool {
         let id = row.id;
         if let Some(root) = row.root {
-            self.edit_comment(root, |row| row.reply_count = row.reply_count.saturating_add(1));
+            self.edit_comment(root, cx, |row| row.reply_count = row.reply_count.saturating_add(1));
             if let Panel::Thread(thread) = &mut self.panel
                 && thread.root == root
                 && let Load::Ready(replies) = &mut thread.data
@@ -995,6 +1002,7 @@ impl CommentsView {
             if !page.items.iter().any(|row| row.id == id) {
                 let index = page.items.iter().take_while(|row| row.pin.is_some()).count();
                 page.items.insert(index, row);
+                self.feed_layout.invalidate_entries();
             }
             self.select(id);
         } else {
@@ -1032,12 +1040,14 @@ impl CommentsView {
             let confirmed = response.recv().await == Ok(true);
             let _ = view.update_in(cx, |view, window, cx| {
                 view.work.take();
+                view.feed_layout.notify_mounted(cx);
                 if confirmed {
                     view.action(id, Action::Delete, window, cx);
                 }
                 cx.notify();
             });
         }));
+        self.feed_layout.notify_mounted(cx);
         cx.notify();
     }
 

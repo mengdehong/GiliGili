@@ -225,6 +225,15 @@ impl CoverWindow {
         self.active.contains(key) || self.retained.contains(key)
     }
 
+    fn holds_compatible(&self, key: &CoverKey) -> bool {
+        self.holds(key)
+            || self
+                .active
+                .iter()
+                .chain(&self.retained)
+                .any(|held| held.compatible(key))
+    }
+
     fn use_cover(&mut self, key: CoverKey, usage: CoverUse) {
         if self.frame == FeedCoverFrame::Home {
             self.home.insert(key.clone());
@@ -626,21 +635,31 @@ impl FeedCovers {
         Self::trim(cx);
     }
 
+    #[cfg(test)]
     fn cancel_inactive_loads(&mut self) -> bool {
+        self.cancel_inactive_loads_into(&mut HashSet::new())
+    }
+
+    fn cancel_inactive_loads_into(&mut self, waiters: &mut HashSet<EntityId>) -> bool {
         let count = self.loading.len();
         self.loading.retain(|key, loading| {
             if self.recommendations.contains(key)
                 || self
                     .windows
                     .values()
-                    .any(|window| window.holds(key) || window.warm.contains(key))
+                    .any(|window| window.holds_compatible(key) || window.warm.contains(key))
             {
                 return true;
             }
             for window in self.windows.values_mut() {
                 window.home.remove(key);
             }
-            !loading.state.cancel_and_release_slot()
+            if loading.state.cancel_and_release_slot() {
+                waiters.extend(loading.views.iter().copied());
+                false
+            } else {
+                true
+            }
         });
         self.loading.len() != count
     }
@@ -659,6 +678,11 @@ impl FeedCovers {
             (true, _) => covers.forget_cover(&key),
             (false, Some((image, bytes))) => {
                 covers.bytes += bytes;
+                for window in covers.windows.values_mut() {
+                    if window.holds_compatible(&key) {
+                        window.active.insert(key.clone());
+                    }
+                }
                 covers.decoded.insert(key, DecodedCover { image, bytes, used });
             }
             (false, None) => {
@@ -680,11 +704,10 @@ impl FeedCovers {
     fn trim(cx: &mut App) {
         let limit = ImageCache::budget(cx).feed;
         let covers = cx.global_mut::<Self>();
-        let waiters = if covers.cancel_inactive_loads() {
-            mem::take(&mut covers.waiting_for_capacity)
-        } else {
-            HashSet::new()
-        };
+        let mut waiters = HashSet::new();
+        if covers.cancel_inactive_loads_into(&mut waiters) {
+            waiters.extend(mem::take(&mut covers.waiting_for_capacity));
+        }
         let mut dropped = Vec::new();
         while let Some(image) = covers.evict(limit) {
             dropped.push(image);
@@ -749,7 +772,7 @@ impl FeedCovers {
                 continue;
             }
             if self.windows.values().any(|window| {
-                window.holds(&key) || window.warm.contains(&key) || window.home.contains(&key)
+                window.holds_compatible(&key) || window.warm.contains(&key) || window.home.contains(&key)
             }) {
                 released
                     .shared
@@ -760,7 +783,9 @@ impl FeedCovers {
                     .get(&key)
                     .is_some_and(|loading| loading.state.cancel_and_release_slot())
                 {
-                    self.loading.remove(&key);
+                    if let Some(loading) = self.loading.remove(&key) {
+                        released.waiters.extend(loading.views.iter().copied());
+                    }
                     self.recommendations.remove(&key);
                 }
                 if let Some(image) = self.remove_decoded(&key) {
@@ -772,7 +797,7 @@ impl FeedCovers {
             }
         }
         if loading_count != self.loading.len() {
-            released.waiters = mem::take(&mut self.waiting_for_capacity);
+            released.waiters.extend(mem::take(&mut self.waiting_for_capacity));
         }
         released
     }
@@ -1643,5 +1668,423 @@ mod tests {
             },
         );
         assert!(!covers.warm_budget(CACHE_BYTES).reserve(&nearby, resolution.bytes()));
+    }
+
+    #[test]
+    fn cached_row_hosts_repaint_when_delayed_avatars_finish_loading() {
+        use gpui_kit::{
+            AnyElement, AvailableSpace, Bounds, Context, Element, ElementId, Entity, GlobalElementId,
+            InspectorElementId, LayoutId, Pixels, Style, StyleRefinement, TestAppContext,
+            TestDispatcher, component::Root, div, point, prelude::*, px, relative, size,
+        };
+        use std::{cell::RefCell, rc::Rc};
+
+        struct RowHost {
+            url: String,
+            diameter: Pixels,
+        }
+        impl Render for RowHost {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size(self.diameter).child(super::super::comment_avatar(
+                    Some(&self.url),
+                    self.diameter,
+                    window,
+                ))
+            }
+        }
+
+        struct FeedElement {
+            hosts: Vec<Entity<RowHost>>,
+            row_height: Pixels,
+        }
+        impl Element for FeedElement {
+            type RequestLayoutState = ();
+            type PrepaintState = Vec<AnyElement>;
+            fn id(&self) -> Option<ElementId> {
+                Some("cached-avatar-feed".into())
+            }
+            fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+                None
+            }
+            fn request_layout(
+                &mut self,
+                _: Option<&GlobalElementId>,
+                _: Option<&InspectorElementId>,
+                window: &mut Window,
+                cx: &mut App,
+            ) -> (LayoutId, ()) {
+                let mut style = Style::default();
+                style.size.width = relative(1.).into();
+                style.size.height = px(self.hosts.len() as f32 * f32::from(self.row_height)).into();
+                (window.request_layout(style, None, cx), ())
+            }
+            fn prepaint(
+                &mut self,
+                _: Option<&GlobalElementId>,
+                _: Option<&InspectorElementId>,
+                bounds: Bounds<Pixels>,
+                _: &mut (),
+                window: &mut Window,
+                cx: &mut App,
+            ) -> Vec<AnyElement> {
+                let mut out = Vec::new();
+                for (ix, host) in self.hosts.iter().enumerate() {
+                    let y = bounds.top() + px(ix as f32 * f32::from(self.row_height));
+                    let mut el = host
+                        .clone()
+                        .cached(StyleRefinement::default().w(bounds.size.width).h(self.row_height))
+                        .into_any_element();
+                    window.with_id(("row", ix), |window| {
+                        el.prepaint_as_root(
+                            point(bounds.left(), y),
+                            size(
+                                AvailableSpace::Definite(bounds.size.width),
+                                AvailableSpace::Definite(self.row_height),
+                            ),
+                            window,
+                            cx,
+                        );
+                    });
+                    out.push(el);
+                }
+                out
+            }
+            fn paint(
+                &mut self,
+                _: Option<&GlobalElementId>,
+                _: Option<&InspectorElementId>,
+                _: Bounds<Pixels>,
+                _: &mut (),
+                rows: &mut Vec<AnyElement>,
+                window: &mut Window,
+                cx: &mut App,
+            ) {
+                for (ix, row) in rows.iter_mut().enumerate() {
+                    window.with_id(("row", ix), |window| {
+                        row.paint(window, cx);
+                    });
+                }
+            }
+        }
+
+        struct Page {
+            show_header: bool,
+            hosts: Vec<Entity<RowHost>>,
+        }
+        impl Render for Page {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                begin_feed_cover_frame(window, FeedCoverFrame::Other, cx);
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(div().h(px(28.)).when(self.show_header, |d| {
+                        let url = "https://i0.hdslb.com/bfs/archive/4.jpg".to_owned();
+                        d.child(div().size(px(28.)).child(super::super::avatar(Some(&url))))
+                    }))
+                    .child(FeedElement { hosts: self.hosts.clone(), row_height: px(40.) })
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let state_4 = Arc::new(CoverLoad::default());
+        let state_1 = Arc::new(CoverLoad::default());
+        let keys_ref: Rc<RefCell<Option<(CoverKey, CoverKey)>>> = Rc::default();
+        let page_ref: Rc<RefCell<Option<Entity<Page>>>> = Rc::default();
+        let (_, cx) = app.add_window_view({
+            let keys_ref = keys_ref.clone();
+            let page_ref = page_ref.clone();
+            let state_1 = state_1.clone();
+            let state_4 = state_4.clone();
+            move |window, cx| {
+                let scale = window.scale_factor();
+                let key_1 = CoverKey {
+                    url: "https://i0.hdslb.com/bfs/archive/1.jpg".into(),
+                    resolution: display(32., 32., scale),
+                };
+                let key_4 = CoverKey {
+                    url: "https://i0.hdslb.com/bfs/archive/4.jpg".into(),
+                    resolution: display(32., 32., scale),
+                };
+                *keys_ref.borrow_mut() = Some((key_1.clone(), key_4.clone()));
+                FeedCovers::ensure(cx);
+                cx.global_mut::<FeedCovers>().loading.insert(
+                    key_1,
+                    LoadingCover {
+                        _task: Task::ready(()),
+                        views: HashSet::new(),
+                        state: state_1,
+                    },
+                );
+                cx.global_mut::<FeedCovers>().loading.insert(
+                    key_4,
+                    LoadingCover {
+                        _task: Task::ready(()),
+                        views: HashSet::new(),
+                        state: state_4,
+                    },
+                );
+                let h1 = cx.new(|_| RowHost {
+                    url: "https://i0.hdslb.com/bfs/archive/1.jpg".into(),
+                    diameter: px(32.),
+                });
+                let h4 = cx.new(|_| RowHost {
+                    url: "https://i0.hdslb.com/bfs/archive/4.jpg".into(),
+                    diameter: px(32.),
+                });
+                let page = cx.new(|_| Page { show_header: true, hosts: vec![h1, h4] });
+                *page_ref.borrow_mut() = Some(page.clone());
+                Root::new(page, window, cx)
+            }
+        });
+
+        let (key_1_32, key_4_32) = keys_ref.borrow().clone().unwrap();
+        let page = page_ref.borrow().clone().unwrap();
+        cx.run_until_parked();
+
+        assert_eq!(cx.update(|window, _| window.rendered_scene().polychrome_sprites.len()), 0);
+        assert!(!state_1.cancelled());
+        assert!(!state_4.cancelled());
+
+        cx.update(|_, cx| {
+            page.update(cx, |p, cx| {
+                p.show_header = false;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(!state_1.cancelled());
+        assert!(!state_4.cancelled());
+
+        let img1 = render_cover(DynamicImage::new_rgba8(64, 64));
+        let img4 = render_cover(DynamicImage::new_rgba8(64, 64));
+        cx.update(|_, cx| {
+            FeedCovers::loaded(key_1_32.clone(), Instant::now(), Some(img1), cx);
+            FeedCovers::loaded(key_4_32.clone(), Instant::now(), Some(img4), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|window, _| window.rendered_scene().polychrome_sprites.len()), 2);
+    }
+
+    #[test]
+    fn same_frame_compatible_resolution_load_survives_for_cached_row_host() {
+        use gpui_kit::{
+            Context, Entity, StyleRefinement, TestAppContext, TestDispatcher, component::Root, div,
+            prelude::*, px,
+        };
+
+        struct RowHost;
+        impl Render for RowHost {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let url = "https://i0.hdslb.com/bfs/archive/4.jpg".to_owned();
+                div()
+                    .size(px(32.))
+                    .child(super::super::comment_avatar(Some(&url), px(32.), window))
+            }
+        }
+
+        struct Page {
+            show_header: bool,
+            row: Entity<RowHost>,
+            intercept: Option<(CoverKey, Arc<CoverLoad>, EntityId)>,
+        }
+        impl Render for Page {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                begin_feed_cover_frame(window, FeedCoverFrame::Other, cx);
+                let intercept = self.intercept.take();
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(div().h(px(28.)).when(self.show_header, |d| {
+                        let url = "https://i0.hdslb.com/bfs/archive/4.jpg".to_owned();
+                        d.child(div().size(px(28.)).child(super::super::avatar(Some(&url))))
+                    }))
+                    .child(self.row.clone().cached(StyleRefinement::default().size(px(32.))))
+                    .when_some(intercept, |d, (key_28, state_28, row_id)| {
+                        let page_id = cx.entity_id();
+                        d.child(gpui_kit::canvas(
+                            move |_, window, cx| {
+                                let wid = window.window_handle().window_id();
+                                let covers = cx.global_mut::<FeedCovers>();
+                                let current = covers.windows.entry(wid).or_default();
+                                let reqs = mem::take(&mut current.requests);
+                                assert_eq!(reqs.len(), 2);
+                                current.use_cover(key_28.clone(), CoverUse::Visible);
+                                let mut views = HashSet::new();
+                                views.insert(page_id);
+                                views.insert(row_id);
+                                covers.loading.insert(
+                                    key_28,
+                                    LoadingCover { _task: Task::ready(()), views, state: state_28 },
+                                );
+                            },
+                            |_, _, _, _| {},
+                        ))
+                    })
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let state_28 = Arc::new(CoverLoad::default());
+        let page_ref = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let key_28_ref = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (_, cx) = app.add_window_view({
+            let page_ref = page_ref.clone();
+            let key_28_ref = key_28_ref.clone();
+            let state_28 = state_28.clone();
+            move |window, cx| {
+                let scale = window.scale_factor();
+                let key_28 = CoverKey {
+                    url: "https://i0.hdslb.com/bfs/archive/4.jpg".into(),
+                    resolution: display(28., 28., scale),
+                };
+                *key_28_ref.borrow_mut() = Some(key_28.clone());
+                FeedCovers::ensure(cx);
+                let row = cx.new(|_| RowHost);
+                let row_id = row.entity_id();
+                let page = cx.new(|_| Page {
+                    show_header: true,
+                    row,
+                    intercept: Some((key_28, state_28, row_id)),
+                });
+                *page_ref.borrow_mut() = Some(page.clone());
+                Root::new(page, window, cx)
+            }
+        });
+        let key_28 = key_28_ref.borrow().clone().unwrap();
+        let page = page_ref.borrow().clone().unwrap();
+        cx.run_until_parked();
+        assert!(!state_28.cancelled());
+
+        cx.update(|_, cx| {
+            page.update(cx, |p, cx| {
+                p.show_header = false;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(!state_28.cancelled());
+        assert!(cx.update(|_, cx| cx.global::<FeedCovers>().loading.contains_key(&key_28)));
+
+        let image = render_cover(DynamicImage::new_rgba8(64, 64));
+        cx.update(|_, cx| {
+            let mut key_32 = key_28.clone();
+            key_32.resolution = display(32., 32., 2.);
+            let covers = cx.global_mut::<FeedCovers>();
+            covers.loading.insert(
+                key_32,
+                LoadingCover {
+                    _task: Task::ready(()),
+                    views: HashSet::new(),
+                    state: Arc::default(),
+                },
+            );
+            FeedCovers::loaded(key_28.clone(), Instant::now(), Some(image), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|window, _| window.rendered_scene().polychrome_sprites.len()), 1);
+    }
+
+    #[test]
+    fn cancelling_queued_loads_wakes_their_waiting_views() {
+        use gpui_kit::{TestAppContext, TestDispatcher};
+
+        let app = TestAppContext::build(TestDispatcher::new(0), None);
+        let view_id = app.update(|cx| cx.new(|_| ()).entity_id());
+        let mut covers = FeedCovers::default();
+        let key = CoverKey {
+            url: Arc::from("queued-cover"),
+            resolution: display(64., 64., 1.),
+        };
+        covers.loading.insert(
+            key.clone(),
+            LoadingCover {
+                _task: Task::ready(()),
+                views: HashSet::from([view_id]),
+                state: Arc::default(),
+            },
+        );
+        let mut waiters = HashSet::new();
+        assert!(covers.cancel_inactive_loads_into(&mut waiters));
+        assert!(waiters.contains(&view_id));
+        assert!(!covers.loading.contains_key(&key));
+
+        let home = WindowId::from(1);
+        covers.loading.insert(
+            key.clone(),
+            LoadingCover {
+                _task: Task::ready(()),
+                views: HashSet::from([view_id]),
+                state: Arc::default(),
+            },
+        );
+        covers.windows.entry(home).or_default().home.insert(key.clone());
+        let released = covers.release_home(home);
+        assert!(released.waiters.contains(&view_id));
+        assert!(!covers.loading.contains_key(&key));
+    }
+
+    #[test]
+    fn cached_row_hosts_finish_painting_across_upload_budget_frames() {
+        use gpui_kit::{
+            Context, Entity, StyleRefinement, TestAppContext, TestDispatcher, component::Root, div,
+            prelude::*, px,
+        };
+
+        struct RowHost {
+            url: String,
+        }
+        impl Render for RowHost {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size(px(32.))
+                    .child(super::super::comment_avatar(Some(&self.url), px(32.), window))
+            }
+        }
+        struct Page(Vec<Entity<RowHost>>);
+        impl Render for Page {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                begin_feed_cover_frame(window, FeedCoverFrame::Other, cx);
+                div().size_full().flex().flex_col().children(
+                    self.0
+                        .iter()
+                        .map(|h| h.clone().cached(StyleRefinement::default().size(px(32.)))),
+                )
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let scale = window.scale_factor();
+            FeedCovers::ensure(cx);
+            let mut hosts = Vec::new();
+            for i in 1..=12 {
+                let url = format!("https://i0.hdslb.com/bfs/archive/{i}.jpg");
+                let key = CoverKey {
+                    url: url.as_str().into(),
+                    resolution: display(32., 32., scale),
+                };
+                let image = render_cover(DynamicImage::new_rgba8(64, 64));
+                let bytes = image.as_bytes(0).unwrap().len();
+                let covers = cx.global_mut::<FeedCovers>();
+                covers.bytes += bytes;
+                covers
+                    .decoded
+                    .insert(key, DecodedCover { image, bytes, used: Instant::now() });
+                hosts.push(cx.new(|_| RowHost { url }));
+            }
+            let page = cx.new(|_| Page(hosts));
+            Root::new(page, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.rendered_scene().polychrome_sprites.len()) < 12);
+
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|window, _| window.rendered_scene().polychrome_sprites.len()), 12);
     }
 }

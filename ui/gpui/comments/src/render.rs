@@ -365,6 +365,7 @@ impl CommentsView {
         self.url = url;
         self.content = super::ContentPhase::Pending(source);
         self.page = super::PageState::Idle;
+        self.feed_layout.reset();
         self.panel = Panel::Comments;
         self.clear_selection();
         self.keyboard.reset();
@@ -583,8 +584,8 @@ impl CommentsView {
 
     fn main_rows(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let thread = self.inline_thread();
-        let visible = self.feed_entries();
-        let count = visible.len();
+        self.sync_feed(window.rem_size());
+        let count = self.feed_layout.len();
         let status = match &self.sent.filter {
             Filter::Loading { .. } => {
                 Some(ui::notice(self.palette, "正在加载我的评论…", None).into_any_element())
@@ -639,13 +640,12 @@ impl CommentsView {
                 super::PageState::Ready { .. } => None,
             },
         };
-        let rows = div()
-            .flex()
-            .flex_col()
-            .children(
-                thread
-                    .filter(|thread| visible.iter().all(|(_, row)| row.id != thread.root))
-                    .map(|thread| {
+        let rows =
+            div()
+                .flex()
+                .flex_col()
+                .children(thread.filter(|thread| !self.feed_layout.contains_id(thread.root)).map(
+                    |thread| {
                         self.thread_panel(
                             thread.root,
                             0,
@@ -656,23 +656,23 @@ impl CommentsView {
                             window,
                             cx,
                         )
-                    }),
-            )
-            .children(self.feed_elements(visible, window, cx))
-            .children(status)
-            .when(!self.sent.active() && self.history_truncated, |rows| {
-                rows.child(self.more_button(
-                    "reload-cached-comments",
-                    "重新加载评论",
-                    self.request_in_flight(),
-                    |view, cx| {
-                        if !view.sync_reader(cx) {
-                            view.load_page(true, cx);
-                        }
                     },
-                    cx,
                 ))
-            });
+                .when(count > 0, |rows| rows.child(self.virtual_feed(window, cx)))
+                .children(status)
+                .when(!self.sent.active() && self.history_truncated, |rows| {
+                    rows.child(self.more_button(
+                        "reload-cached-comments",
+                        "重新加载评论",
+                        self.request_in_flight(),
+                        |view, cx| {
+                            if !view.sync_reader(cx) {
+                                view.load_page(true, cx);
+                            }
+                        },
+                        cx,
+                    ))
+                });
         let Some(offset) = self.next_offset() else {
             return rows.into_any_element();
         };
@@ -1268,7 +1268,18 @@ impl CommentsView {
                 .chain(body.additional_links)
                 .collect()
         };
-        let long = message.exceeds_lines(text_width, lines, window);
+        let long = if is_reply {
+            message.exceeds_lines(text_width, lines, window)
+        } else {
+            self.feed_layout.cached_exceeds_lines(
+                id,
+                text_width,
+                rem_size,
+                lines,
+                message.text().len(),
+                || message.exceeds_lines(text_width, lines, window),
+            )
+        };
         let clamped = long && !expanded;
         let card = div()
             .id(("comment-card", id.get() as usize))
@@ -1530,6 +1541,7 @@ impl CommentsView {
                             if !view.expanded.remove(&id) {
                                 view.expanded.insert(id);
                             }
+                            view.feed_layout.mark_row_changed(id, cx);
                             cx.notify();
                         },
                     )))

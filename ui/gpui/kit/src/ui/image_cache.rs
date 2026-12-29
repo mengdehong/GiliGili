@@ -75,6 +75,7 @@ struct WindowClaims {
     uploads: Uploads,
     fast: bool,
     images: HashSet<ImageKey>,
+    reads: HashMap<ImageKey, Entity<()>>,
     waiting: HashSet<EntityId>,
 }
 
@@ -105,6 +106,29 @@ impl WindowClaims {
                 ClaimChange::PreviousFrame(previous)
             }
         }
+    }
+
+    fn observe(&mut self, key: &ImageKey, cx: &mut App) {
+        if let Some(marker) = self.reads.get(key) {
+            marker.read(cx);
+        } else {
+            let marker = cx.new(|_| ());
+            marker.read(cx);
+            self.reads.insert(key.clone(), marker);
+        }
+    }
+
+    fn retain_cached_views(&mut self, cx: &App) {
+        self.reads.retain(|key, marker| {
+            if self.images.contains(key) {
+                return true;
+            }
+            if cx.is_read_without_view(marker.entity_id()) {
+                self.images.insert(key.clone());
+                return true;
+            }
+            false
+        });
     }
 }
 
@@ -484,26 +508,28 @@ impl ImageCache {
     }
 
     fn claim(key: &ImageKey, id: WindowId, cx: &mut App) {
-        let cache = cx.global_mut::<Self>();
-        let Some(entry) = cache.entries.get_mut(key) else {
-            return;
-        };
-        if let Status::Pending { scope, priority } = &mut entry.status
-            && *priority == Priority::Background
-        {
-            *priority = Priority::Cover;
-            scope.promote(Priority::Cover);
-        }
-        if !matches!(entry.status, Status::Failed) {
-            entry.used = Instant::now();
-        }
-        let scene_read = entry.scene_read.clone();
-        let claims = cache.windows.entry(id).or_default();
-        entry.last_visit = claims.visit.map(|visit| VisitKey { window: id, id: visit });
-        if !claims.images.contains(key) {
-            claims.images.insert(key.clone());
-        }
-        scene_read.read(cx);
+        cx.update_global::<Self, _>(|cache, cx| {
+            let Some(entry) = cache.entries.get_mut(key) else {
+                return;
+            };
+            if let Status::Pending { scope, priority } = &mut entry.status
+                && *priority == Priority::Background
+            {
+                *priority = Priority::Cover;
+                scope.promote(Priority::Cover);
+            }
+            if !matches!(entry.status, Status::Failed) {
+                entry.used = Instant::now();
+            }
+            let scene_read = entry.scene_read.clone();
+            let claims = cache.windows.entry(id).or_default();
+            entry.last_visit = claims.visit.map(|visit| VisitKey { window: id, id: visit });
+            if !claims.images.contains(key) {
+                claims.images.insert(key.clone());
+            }
+            claims.observe(key, cx);
+            scene_read.read(cx);
+        });
     }
 
     fn loaded(key: &ImageKey, load_id: EntityId, bytes: Option<usize>, cx: &mut App) {
@@ -607,6 +633,7 @@ impl ImageCache {
             }
             for claims in cache.windows.values_mut() {
                 claims.images.remove(&key);
+                claims.reads.remove(&key);
             }
             key.dispose(cx, window.as_deref_mut());
         }
@@ -716,18 +743,10 @@ pub fn begin_image_cache_frame(window: &Window, visit: u64, scope: ImageClaimSco
     window.defer(cx, move |window, cx| {
         let Some((released, fast)) = cx.update_global::<ImageCache, _>(|cache, cx| {
             let claims = cache.windows.get_mut(&id)?;
+            claims.retain_cached_views(cx);
             let mut released = Vec::new();
             for key in previous {
-                if claims.images.contains(&key) {
-                    continue;
-                }
-                if cache
-                    .entries
-                    .get(&key)
-                    .is_some_and(|entry| cx.is_read_without_view(entry.scene_read.entity_id()))
-                {
-                    claims.images.insert(key);
-                } else {
+                if !claims.images.contains(&key) {
                     released.push(key);
                 }
             }
@@ -874,5 +893,113 @@ mod tests {
         claims.images.insert(second.clone());
         assert!(previous.difference(&claims.images).eq([&first]));
         assert!(claims.images.contains(&second));
+    }
+
+    #[test]
+    fn cached_views_keep_bound_sized_image_claims_and_textures_across_parent_redraws() {
+        use gpui_kit::{
+            Context, Entity, StyleRefinement, TestAppContext, TestDispatcher, canvas, component::Root,
+            div, prelude::*, px,
+        };
+        use image::DynamicImage;
+
+        let source = CoverVariant::Contained(app_core::CoverSize::VIDEO).source("inline-art");
+        let key = ImageKey::Cover(source.clone());
+
+        struct Row {
+            key: ImageKey,
+            image: Arc<RenderImage>,
+        }
+        impl Render for Row {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let key = self.key.clone();
+                let image = self.image.clone();
+                canvas(
+                    move |_, window, cx| {
+                        ImageCache::claim(&key, window.window_handle().window_id(), cx);
+                    },
+                    move |bounds, _, window, cx| {
+                        ImageCache::paint(bounds, bounds, px(0.), image, window, cx);
+                    },
+                )
+                .size(px(48.))
+            }
+        }
+
+        struct Page {
+            row: Option<Entity<Row>>,
+            tick: usize,
+        }
+        impl Render for Page {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                begin_image_cache_frame(window, 1, ImageClaimScope::Visit, cx);
+                div().size_full().child(self.tick.to_string()).children(
+                    self.row
+                        .clone()
+                        .map(|row| row.cached(StyleRefinement::default().size(px(48.)))),
+                )
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let image = super::super::render_cover(DynamicImage::new_rgba8(8, 8));
+        let page_ref = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (_, cx) = app.add_window_view({
+            let page_ref = page_ref.clone();
+            let key = key.clone();
+            let image = image.clone();
+            move |window, cx| {
+                ImageCache::ensure(cx);
+                let scene_read = cx.new(|_| ());
+                cx.global_mut::<ImageCache>().entries.insert(
+                    key.clone(),
+                    Entry {
+                        status: Status::Ready(256),
+                        used: Instant::now(),
+                        scene_read,
+                        last_visit: None,
+                    },
+                );
+                let row = cx.new(|_| Row { key, image });
+                let page = cx.new(|_| Page { row: Some(row), tick: 0 });
+                *page_ref.borrow_mut() = Some(page.clone());
+                Root::new(page, window, cx)
+            }
+        });
+        cx.run_until_parked();
+
+        let is_claimed = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| {
+                let wid = window.window_handle().window_id();
+                cx.global::<ImageCache>()
+                    .windows
+                    .get(&wid)
+                    .is_some_and(|claims| claims.images.contains(&key))
+            })
+        };
+        assert!(is_claimed(cx));
+
+        let page = page_ref.borrow().clone().unwrap();
+        cx.update(|_, cx| {
+            page.update(cx, |view, cx| {
+                view.tick += 1;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            is_claimed(cx),
+            "cached RowHost lost its ImageCache claim across an unrelated parent redraw"
+        );
+
+        cx.update(|_, cx| {
+            page.update(cx, |view, cx| {
+                view.row = None;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(!is_claimed(cx));
     }
 }
