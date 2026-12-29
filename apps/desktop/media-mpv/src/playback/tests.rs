@@ -37,6 +37,32 @@ fn cache_settings(mpv: &Mpv) -> (f64, f64, bool) {
     )
 }
 
+fn play_meter_audio(mpv: &Mpv, wav: &tempfile::NamedTempFile) -> Instant {
+    mpv.command("loadfile", &[wav.path().to_str().unwrap()]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while !matches!(mpv.wait_event(0.1), Some(Ok(Event::PlaybackRestart))) {
+        assert!(Instant::now() < deadline);
+    }
+    deadline
+}
+
+pub(super) fn applied_gain(mpv: &Mpv) -> Result<f64, String> {
+    match mpv.get_property::<f64>("volume-gain") {
+        Ok(gain) => Ok(gain),
+        Err(MpvError::Raw(mpv_error::PropertyNotFound)) => {
+            let filters = mpv.get_property::<String>("af").map_err(|error| error.to_string())?;
+            let Some(gain) = filters.split(',').find(|filter| filter.starts_with("@gili-gain:")) else {
+                return Ok(0.);
+            };
+            gain.strip_suffix("dB")
+                .and_then(|value| value.rsplit(['=', '%']).next())
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(|| format!("unexpected gain filter: {gain:?}"))
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 #[test]
 fn audio_meter_tracks_real_pcm_and_detaches_without_changing_gain() {
     use std::io::{Seek, SeekFrom};
@@ -55,11 +81,7 @@ fn audio_meter_tracks_real_pcm_and_detaches_without_changing_gain() {
     })
     .unwrap();
     configured.unwrap();
-    mpv.command("loadfile", &[wav.path().to_str().unwrap()]).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(6);
-    while !matches!(mpv.wait_event(0.1), Some(Ok(Event::PlaybackRestart))) {
-        assert!(Instant::now() < deadline);
-    }
+    let deadline = play_meter_audio(&mpv, &wav);
     assert_eq!(mpv.get_property::<String>("current-ao").unwrap(), "null");
     let gate = OutputGate::default();
     let mut meter = AudioMeter::default();
@@ -81,15 +103,24 @@ fn audio_meter_tracks_real_pcm_and_detaches_without_changing_gain() {
     drop(rx);
     assert!(meter.sample(&mpv, &gate, true).is_none());
     assert!(!gate.levels_requested());
-    match mpv.get_property::<f64>("volume-gain") {
-        Ok(actual) => assert_eq!(actual, -3.),
-        Err(MpvError::Raw(mpv_error::PropertyNotFound)) => {
-            let af = mpv.get_property::<String>("af").unwrap();
-            assert!(af.contains("gili-gain") && af.contains("-3dB"), "unexpected af: {af:?}");
-        }
-        Err(error) => panic!("unexpected volume-gain error: {error:?}"),
-    }
+    assert_eq!(applied_gain(&mpv).unwrap(), -3.);
     assert!(!mpv.get_property::<String>("af").unwrap().contains("gili-level"));
+}
+
+#[test]
+fn audio_meter_publishes_zero_on_first_sample_of_silent_audio_after_each_attach() {
+    let wav = audio();
+    let (mpv, configured) = initialize_mpv(|init| init.set_option("vid", "no")).unwrap();
+    configured.unwrap();
+    play_meter_audio(&mpv, &wav);
+    let gate = OutputGate::default();
+    let mut meter = AudioMeter::default();
+    let rx = gate.subscribe_levels();
+    for _ in 0..2 {
+        assert!(meter.sample(&mpv, &gate, true).is_some());
+        assert_eq!(rx.try_recv().ok(), Some(0.));
+        assert!(meter.sample(&mpv, &gate, false).is_none());
+    }
 }
 
 #[test]
@@ -100,11 +131,7 @@ fn audio_meter_parks_and_detaches_filter_when_inaudible_then_resumes() {
     wav.write_all(&[160, 128, 96, 128].repeat(8000)).unwrap();
     let (mpv, configured) = initialize_mpv(|init| init.set_option("vid", "no")).unwrap();
     configured.unwrap();
-    mpv.command("loadfile", &[wav.path().to_str().unwrap()]).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(6);
-    while !matches!(mpv.wait_event(0.1), Some(Ok(Event::PlaybackRestart))) {
-        assert!(Instant::now() < deadline);
-    }
+    let deadline = play_meter_audio(&mpv, &wav);
     let gate = OutputGate::default();
     let mut meter = AudioMeter::default();
     let rx = gate.subscribe_levels();
@@ -538,20 +565,24 @@ fn paused_player_repaints_when_switching_enhancement() {
     backend.wait_for_stopped_players();
 }
 
+fn hide_video_and_wait(player: &dyn Player, updates: &mut Updates) -> (OutputGate, f64) {
+    let gate = player.output_gate();
+    gate.set_video_visible(false);
+    player.send(Command::SetVolume(12));
+    let hidden = next_matching(updates, |update| {
+        update.status.as_ref().is_some_and(|status| status.volume == Some(12))
+    });
+    assert!(hidden.frame.is_none());
+    (gate, hidden.status.unwrap().position)
+}
+
 #[test]
 fn hidden_video_advances_without_frames_and_repaints_a_paused_seek_on_return() {
     let backend = MpvBackend::default();
     let video = video();
     let (player, mut updates) = start(&backend, video.path(), false);
     next_matching(&mut updates, |update| update.frame.is_some());
-    let gate = player.output_gate();
-    gate.set_video_visible(false);
-    player.send(Command::SetVolume(12));
-    let hidden = next_matching(&mut updates, |update| {
-        update.status.as_ref().is_some_and(|status| status.volume == Some(12))
-    });
-    assert!(hidden.frame.is_none());
-    let start = hidden.status.unwrap().position;
+    let (gate, start) = hide_video_and_wait(player.as_ref(), &mut updates);
     next_matching(&mut updates, |update| {
         assert!(update.frame.is_none());
         update
@@ -1673,7 +1704,7 @@ fn prepared_worker_is_reused_for_non_zero_gain_and_consecutive_gain_changes() {
             assert!(Instant::now() < deadline, "timed out waiting for recorded gain");
             thread::sleep(Duration::from_millis(5));
         };
-        assert_eq!(applied, expected_gain);
+        assert_eq!(applied.unwrap(), expected_gain);
     }
 
     backend.wait_for_stopped_players();
@@ -1697,8 +1728,7 @@ fn hidden_video_with_audio_disables_decoding_and_restores_across_pause_seek_and_
         .unwrap();
     next_matching(&mut updates, |u| u.frame.is_some());
 
-    let gate = player.output_gate();
-    gate.set_video_visible(false);
+    let (gate, start) = hide_video_and_wait(player.as_ref(), &mut updates);
     let hidden_at = Instant::now();
     let mut advanced = 0.0;
     while hidden_at.elapsed() < Duration::from_millis(1800) {
@@ -1706,7 +1736,7 @@ fn hidden_video_with_audio_disables_decoding_and_restores_across_pause_seek_and_
         assert!(update.frame.is_none());
         if let Some(status) = update.status {
             assert!(status.info.as_ref().is_some_and(|info| info.video.is_some()));
-            advanced = status.position;
+            advanced = status.position - start;
         }
     }
     assert!(advanced > 1.0, "expected audio clock to advance while hidden: {advanced}");

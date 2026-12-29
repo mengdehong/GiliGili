@@ -359,7 +359,7 @@ fn positive<T: TryFrom<i64>>(mpv: &Mpv, property: &str) -> Option<T> {
 }
 
 #[repr(transparent)]
-struct MpvNode(sys::mpv_node);
+pub(super) struct MpvNode(sys::mpv_node);
 
 unsafe impl GetData for MpvNode {
     fn get_format() -> Format {
@@ -382,6 +382,18 @@ impl MpvNode {
         (0..usize::try_from(map.num).ok()?).find_map(|index| unsafe {
             (CStr::from_ptr(*map.keys.add(index)) == key).then(|| &*map.values.add(index))
         })
+    }
+
+    pub(super) fn string(&self, key: &CStr) -> Option<&str> {
+        let field = self.field(key)?;
+        if field.format != sys::mpv_format_MPV_FORMAT_STRING {
+            return None;
+        }
+        let value = unsafe { field.u.string };
+        if value.is_null() {
+            return None;
+        }
+        unsafe { CStr::from_ptr(value) }.to_str().ok()
     }
 
     fn unsigned(&self, key: &CStr) -> Option<u64> {

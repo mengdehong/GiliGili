@@ -388,7 +388,7 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
             Ok(DesktopVideo::new(&mpv, renderer, wake, options))
         })?;
         #[cfg(test)]
-        slot.record_last_gain(mpv.get_property::<f64>("volume-gain").ok());
+        slot.record_last_gain(tests::applied_gain(&mpv));
         if !reusable {
             break;
         }
