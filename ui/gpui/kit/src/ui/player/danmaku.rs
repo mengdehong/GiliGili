@@ -496,9 +496,8 @@ impl Layout {
     }
 
     fn history(&self) -> f64 {
-        let scroll =
-            f64::from(self.style.scroll_duration) * if self.style.fixed_speed { 3. } else { 1. };
-        scroll.max(f64::from(self.style.fixed_duration))
+        let cycles = if self.style.fixed_speed { 10. } else { 2. };
+        f64::from(self.style.scroll_duration * cycles).max(f64::from(self.style.fixed_duration) * 2.)
     }
 
     fn update_cues(&mut self, cues: Arc<Vec<Cue>>, is_live: bool) {
@@ -679,15 +678,10 @@ impl Layout {
                 self.prune_active(cutoff);
             }
             let cue = &self.cues[index];
-            if !self.lanes.can_admit(
-                cue,
-                mode,
-                position,
-                self.size.width,
-                self.style,
-                &self.active,
-                has_paused,
-            ) {
+            if !self
+                .lanes
+                .can_admit(cue, mode, self.size.width, self.style, &self.active, has_paused)
+            {
                 continue;
             }
             let Some(mut item) = self.regular(index, window) else {
@@ -698,9 +692,6 @@ impl Layout {
                 && !cue.parts.iter().any(|part| matches!(part, Part::Emote { .. }))
             {
                 self.lanes.observe_default_height(item.motion.height);
-            }
-            if cue.position < position && item.motion.expires() <= position && !cue.own {
-                continue;
             }
             if let Some(overlap_row) =
                 self.lanes
@@ -1149,21 +1140,6 @@ fn effective_mode(mode: Mode, style: Style) -> Option<Mode> {
     }
 }
 
-fn max_width_bound(cue: &Cue, font_size: f32, outline: f32) -> f64 {
-    let mut width = 0.0f64;
-    let size = f64::from(font_size);
-    for part in &cue.parts {
-        match part {
-            Part::Text(text) => width += (text.chars().count() as f64) * size * 2.0,
-            Part::Emote { .. } => width += size * 2.2,
-        }
-    }
-    if cue.occurrences.len() > 1 {
-        width += size * 4.5;
-    }
-    width + f64::from(outline + if cue.own { 2. } else { 0. }) * 2.
-}
-
 #[derive(Clone, Copy)]
 struct LaneTail {
     scroll_blocked_until: f64,
@@ -1400,12 +1376,10 @@ impl LaneIndex {
         seen.len()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn can_admit(
         &self,
         cue: &Cue,
         mode: Mode,
-        position: f64,
         viewport: Pixels,
         style: Style,
         active: &[Item],
@@ -1418,21 +1392,6 @@ impl LaneIndex {
         let min_height = font_size + style.outline * 2.;
         if min_height > self.area {
             return false;
-        }
-        if cue.position < position {
-            let max_duration = match mode {
-                Mode::Top | Mode::Bottom => f64::from(style.fixed_duration).max(0.01),
-                _ if !style.fixed_speed => f64::from(style.scroll_duration).max(0.01),
-                _ => {
-                    f64::from(style.scroll_duration).max(0.01)
-                        * (1.
-                            + max_width_bound(cue, font_size, style.outline)
-                                / f64::from(viewport).max(1.))
-                }
-            };
-            if cue.position + max_duration <= position {
-                return false;
-            }
         }
         let scaled_height = self.default_height.map(|height| {
             (height - style.outline * 2.).max(0.) * (font_size / style.font_size.max(1.))
@@ -2565,6 +2524,65 @@ mod tests {
         });
     }
 
+    fn cue(id: u64, position: f64, text: &str) -> Cue {
+        Cue {
+            occurrences: smallvec::smallvec![Occurrence {
+                id: NonZeroU64::new(id).unwrap(),
+                delay: Duration::ZERO,
+            }],
+            position,
+            mode: Mode::Scroll,
+            font_size: None,
+            color: 0xffffff,
+            colorful: false,
+            parts: smallvec::smallvec![Part::Text(text.into())],
+            advanced: None,
+            own: false,
+        }
+    }
+
+    #[test]
+    fn seeking_keeps_the_lane_assigned_before_an_earlier_cue_expired() {
+        let mut app = gpui_kit::TestAppContext::build(gpui_kit::TestDispatcher::new(0), None);
+        let cx = app.add_empty_window();
+        cx.update(|window, cx| {
+            for (mode, fixed_speed, massive) in [
+                (Mode::Scroll, false, false),
+                (Mode::Scroll, true, true),
+                (Mode::Reverse, true, false),
+                (Mode::Top, false, false),
+                (Mode::Bottom, false, false),
+            ] {
+                let style = Style {
+                    fixed_speed,
+                    massive,
+                    line_height: 1.6,
+                    ..layout().style
+                };
+                let text = "同一轨道上的弹幕".repeat(if fixed_speed { 10 } else { 1 });
+                let cues = Arc::new(vec![
+                    Cue { mode, ..cue(1, 10., &text) },
+                    Cue { mode, ..cue(2, 10.5, &text) },
+                ]);
+                let new_layout = || {
+                    Layout::new(cues.clone(), style, size(px(500.), px(200.)), Font::default(), 60., 1.)
+                };
+                let mut playing = new_layout();
+                playing.update(10.5, None, window, cx);
+                let target = playing.active[0].motion.expires() + 0.25;
+                let lane = playing.active[1].motion.y;
+                assert_ne!(lane, playing.active[0].motion.y);
+                playing.update(target, None, window, cx);
+                assert_eq!(playing.active.len(), 1);
+                assert_eq!(playing.active[0].motion.y, lane);
+                let mut seek = new_layout();
+                seek.update(target, None, window, cx);
+                assert_eq!(seek.active.len(), 1);
+                assert_eq!(seek.active[0].motion.y, lane, "{mode:?}, fixed_speed={fixed_speed}");
+            }
+        });
+    }
+
     #[test]
     fn update_cues_preserves_active_items_across_segment_extensions_and_resets_on_filter_removal() {
         let mut app = gpui_kit::TestAppContext::build(gpui_kit::TestDispatcher::new(0), None);
@@ -2573,20 +2591,6 @@ mod tests {
             canvas(
                 |_, _, _| (),
                 |_, _, window, cx| {
-                    let cue = |id: u64, position: f64, text: &str| Cue {
-                        occurrences: smallvec::smallvec![Occurrence {
-                            id: NonZeroU64::new(id).unwrap(),
-                            delay: Duration::ZERO,
-                        }],
-                        position,
-                        mode: Mode::Scroll,
-                        font_size: None,
-                        color: 0xffffff,
-                        colorful: false,
-                        parts: smallvec::smallvec![Part::Text(text.into())],
-                        advanced: None,
-                        own: false,
-                    };
                     let seg1 = vec![cue(1, 357., "first"), cue(2, 358., "second")];
                     let seg2 = vec![cue(3, 361., "third"), cue(4, 362., "fourth")];
                     let mut layout = Layout::new(
@@ -2787,21 +2791,6 @@ mod tests {
             canvas(
                 |_, _, _| (),
                 |_, _, window, cx| {
-                    let cue = |id: u64, position: f64, text: &str| Cue {
-                        occurrences: smallvec::smallvec![Occurrence {
-                            id: NonZeroU64::new(id).unwrap(),
-                            delay: Duration::ZERO,
-                        }],
-                        position,
-                        mode: Mode::Scroll,
-                        font_size: None,
-                        color: 0xffffff,
-                        colorful: false,
-                        parts: smallvec::smallvec![Part::Text(text.into())],
-                        advanced: None,
-                        own: false,
-                    };
-
                     let tight_style = Style {
                         font_size: 20.,
                         line_height: 1.,
