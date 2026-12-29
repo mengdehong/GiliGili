@@ -2,6 +2,7 @@ mod actions;
 mod share;
 pub(in crate::features) use share::share_modal;
 use std::sync::{Arc, Mutex};
+use ui_model::messages::{NoticeEmoteQueue, NoticeEmotes};
 use ui_nsh_widgets::{messages as workspace, rich_text::Run as RichRun};
 
 use super::*;
@@ -180,7 +181,9 @@ struct Panel {
     selected: Signal<Option<MessagePage>>,
     selected_index: Memo<Option<usize>>,
     split: Memo<bool>,
-    emotes: Signal<messages::Emotes>,
+    emotes: Signal<NoticeEmotes>,
+    emote_queue: Stored<NoticeEmoteQueue>,
+    emote_request: Task,
     parent: Option<Stored<Panel>>,
     detail_menu: Stored<bool>,
     contacts_open: Signal<bool>,
@@ -258,7 +261,9 @@ pub(super) fn page(
             && peer.is_none()
     });
     let p = Panel {
-        emotes: signal_with(messages::Emotes::new(), SignalEquals::Never),
+        emotes: signal_with(NoticeEmotes::default(), SignalEquals::Never),
+        emote_queue: stored(NoticeEmoteQueue::default()),
+        emote_request: Task::new(),
         split,
         selected,
         selected_index,
@@ -306,38 +311,12 @@ pub(super) fn page(
         focus: signal(Focus::Tabs),
         ..p
     };
-    let emote_request = Task::new();
-    let requested = stored(false);
-    effect(move || {
-        if let Some(owner) = p.owner.get()
-            && matches!(
-                p.page.get(),
-                MessagePage::Notices(NoticeKind::Like | NoticeKind::Mention | NoticeKind::Reply)
-            )
-            && !requested.replace(true)
-        {
-            shell.load(
-                emote_request,
-                Priority::Background,
-                move |app| messages::emotes(app, owner),
-                move |result| {
-                    if let Ok(map) = result {
-                        p.emotes.set(map)
-                    } else {
-                        requested.replace(false);
-                    }
-                },
-            );
-        }
-    });
     let self_chat_closed = stored(false);
     effect(move || {
         let _ = shell.identity_epoch.get();
         untracked(move || {
-            emote_request.cancel();
             p.chat_emote_request.cancel();
-            requested.replace(false);
-            p.emotes.set(messages::Emotes::new());
+            p.emotes.set(NoticeEmotes::default());
             p.chat_emotes.set(None);
             p.emote_open.set(false);
             p.contacts_open.set(false);
@@ -1032,11 +1011,37 @@ impl Panel {
         self.request_page(append, false);
     }
 
+    fn load_notice_emotes(self, owner: NonZeroU64) {
+        let Some(source) = self
+            .emote_queue
+            .with(|queue| self.emotes.with_untracked(|map| queue.start(map)))
+        else {
+            return;
+        };
+        self.shell.load(
+            self.emote_request,
+            Priority::Background,
+            move |app| messages::emotes(app, owner, source),
+            move |result| {
+                self.emote_queue.with(NoticeEmoteQueue::finish);
+                match result {
+                    Ok(images) => self.emotes.update(|map| map.insert(source, images)),
+                    Err(error) => log::debug!("notification emotes: {}", error.diagnostic()),
+                }
+                self.load_notice_emotes(owner);
+            },
+        );
+    }
+
     fn request_page(self, append: bool, keep: bool) {
         let page = self.page.get_untracked();
         let chronological = page.chronological();
         let owner = self.owner.get_untracked();
         if !append {
+            if self.parent.is_none() {
+                self.emote_request.cancel();
+                self.emote_queue.replace(NoticeEmoteQueue::default());
+            }
             self.revision.update(|n| *n += 1);
             if !keep {
                 self.rows.set(Vec::new());
@@ -1053,6 +1058,16 @@ impl Panel {
             move |result| match result {
                 Ok(page) => {
                     self.owner.set(Some(page.owner));
+                    if matches!(self.page.get_untracked(), MessagePage::Notices(_)) {
+                        self.emote_queue.with(|queue| {
+                            for row in &page.rows {
+                                if let Row::Notice(notice) = row {
+                                    queue.push(notice);
+                                }
+                            }
+                        });
+                        self.load_notice_emotes(page.owner);
+                    }
                     let start = self.rows.with_untracked(Vec::len);
                     let added = page.rows.len();
                     self.next.replace(page.next);
@@ -1477,7 +1492,7 @@ fn inline_runs(
 fn notification_card(
     ctx: Memo<UiContext>,
     mut n: Notification,
-    emotes: Signal<messages::Emotes>,
+    emotes: Signal<NoticeEmotes>,
     focused: impl Fn() -> bool + Copy + 'static,
     open: impl Fn(MessageTarget) + Copy + 'static,
 ) -> View {
@@ -1517,7 +1532,7 @@ fn notification_card(
         .into();
     }
     let prose = |s: String| {
-        let runs = emotes.with(|map| messages::inline_runs(&s, map));
+        let runs = emotes.with(|map| messages::inline_runs(&s, map.images()));
         inline_runs(s, runs)
     };
     let quoted = if liked && n.quoted_reply.is_none() {

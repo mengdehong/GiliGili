@@ -194,7 +194,7 @@ pub struct ReadReceipt {
 #[derive(Debug)]
 pub struct History {
     pub messages: Vec<Message>,
-    pub emotes: BTreeMap<String, String>,
+    pub emotes: BTreeMap<String, Emote>,
     pub next: Option<HistoryCursor>,
     pub receipt: Option<ReadReceipt>,
 }
@@ -398,8 +398,14 @@ impl crate::Application {
 
 pub type MessagesClient = Arc<dyn MessagesSession>;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EmoteSource {
+    Panel,
+    Comment(crate::comments::Subject, NonZeroU64),
+}
+
 pub trait MessagesSession: Send + Sync {
-    fn emotes(&self) -> Result<Vec<Emote>, RequestError>;
+    fn emotes(&self, source: EmoteSource) -> Result<Vec<Emote>, RequestError>;
     fn owner(&self) -> NonZeroU64;
     fn account(&self) -> &Account;
     fn history(

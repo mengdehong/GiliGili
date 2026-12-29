@@ -1,7 +1,7 @@
 use app_core::messages::MessagesSession;
 use app_core::messages::{
     LikeActor, LikeCursor, LikePage, NoticeActor, NoticeCursor, NoticeKind, NoticePage, NoticeSubject,
-    Notification, SystemNoticeSegment, MessageTarget,
+    Notification, SystemNoticeSegment, MessageTarget, NoticeComment,
 };
 
 use std::{collections::HashSet, num::NonZeroU64, sync::LazyLock};
@@ -15,7 +15,11 @@ use super::{
     API, Flag, MESSAGES, MessagesClient, RequestError, UnreadCounts, VC, unavailable, web_fields,
     wire_number,
 };
-use crate::bilibili::{image_url, links::LinkTarget};
+use crate::bilibili::{
+    comments::{Subject, subject_kind},
+    image_url,
+    links::LinkTarget,
+};
 
 mod system;
 pub(super) use system::segment;
@@ -333,6 +337,16 @@ struct WireUser {
 
 #[derive(Default, Deserialize)]
 struct WireNoticeContent {
+    #[serde(default, deserialize_with = "wire_number")]
+    subject_id: Option<u64>,
+    #[serde(default, deserialize_with = "wire_number")]
+    business_id: Option<u64>,
+    #[serde(default, deserialize_with = "wire_number")]
+    source_id: Option<u64>,
+    #[serde(default, deserialize_with = "wire_number")]
+    target_id: Option<u64>,
+    #[serde(default, deserialize_with = "wire_number")]
+    root_id: Option<u64>,
     title: Option<String>,
     business: Option<String>,
     uri: Option<String>,
@@ -347,6 +361,26 @@ struct WireNoticeContent {
 }
 
 impl WireNoticeContent {
+    fn comment(
+        &self,
+        kind: NoticeKind,
+        subject: NoticeSubject,
+        quoted: Option<NonZeroU64>,
+    ) -> Option<NoticeComment> {
+        if kind != NoticeKind::Reply && subject != NoticeSubject::Comment {
+            return None;
+        }
+        let code = u32::try_from(self.business_id?).ok().filter(|id| *id != 0)?;
+        Some(NoticeComment {
+            subject: Subject {
+                kind: subject_kind(code),
+                oid: NonZeroU64::new(self.subject_id?)?,
+            },
+            source: NonZeroU64::new(self.source_id?)?,
+            quoted,
+        })
+    }
+
     fn subject(&self, target: Option<&MessageTarget>) -> NoticeSubject {
         let business = self.business.as_deref().unwrap_or_default();
         let kind = self.kind.as_ref().and_then(Value::as_str).unwrap_or_default();
@@ -388,27 +422,38 @@ impl WireNotice {
             .and_then(MessageTarget::parse)
             .or_else(|| notice.uri.as_deref().and_then(MessageTarget::parse));
         let subject = notice.subject(target.as_ref());
-        let (content, quoted_reply) = if matches!(kind, NoticeKind::Reply | NoticeKind::Mention) {
-            let content = notice.source_content.unwrap_or_default();
+        let (quoted_reply, quoted_id) = if matches!(kind, NoticeKind::Reply | NoticeKind::Mention) {
+            let content = notice.source_content.as_deref().unwrap_or_default();
             let title = notice
                 .title
-                .clone()
-                .filter(|title| title != notice.business.as_deref().unwrap_or_default());
-            let quote = [title, notice.target_reply_content, notice.root_reply_content]
-                .into_iter()
-                .flatten()
-                .find(|quote| !quote.trim().is_empty() && quote.trim() != content.trim());
-            (content, quote)
+                .as_deref()
+                .filter(|title| Some(*title) != notice.business.as_deref());
+            let root = notice.root_id.and_then(NonZeroU64::new);
+            let target = notice.target_id.and_then(NonZeroU64::new).or(root);
+            [
+                (title, target),
+                (notice.target_reply_content.as_deref(), target),
+                (notice.root_reply_content.as_deref(), root),
+            ]
+            .into_iter()
+            .find_map(|(text, id)| {
+                let text = text?;
+                (!text.trim().is_empty() && text.trim() != content.trim()).then(|| (text.to_owned(), id))
+            })
+            .unzip()
         } else {
-            (
-                notice
-                    .source_content
-                    .or(notice.target_reply_content)
-                    .or(notice.root_reply_content)
-                    .unwrap_or_default(),
-                None,
-            )
+            (None, None)
         };
+        let comment = notice.comment(kind, subject, quoted_id.flatten());
+        let content = if kind == NoticeKind::Like {
+            notice
+                .source_content
+                .or(notice.target_reply_content)
+                .or(notice.root_reply_content)
+        } else {
+            notice.source_content
+        }
+        .unwrap_or_default();
         Notification {
             kind,
             actors,
@@ -416,6 +461,7 @@ impl WireNotice {
             content,
             subject,
             quoted_reply,
+            comment,
             cover: notice
                 .cover
                 .or(notice.image)
@@ -448,6 +494,11 @@ mod tests {
     fn reply_prefers_the_recipient_comment_over_thread_context() {
         let wire: WireNotice = serde_json::from_value(json!({
             "item": {
+                "subject_id": "123",
+                "business_id": 1,
+                "source_id": "456",
+                "target_id": 789,
+                "root_id": 234,
                 "title": "我的原评",
                 "source_content": "对方的新回复",
                 "target_reply_content": "另一条线程评论",
@@ -458,6 +509,28 @@ mod tests {
         let notice = wire.into_notice(NoticeKind::Reply, NonZeroU64::MIN);
         assert_eq!(notice.content, "对方的新回复");
         assert_eq!(notice.quoted_reply.as_deref(), Some("我的原评"));
+        let comment = notice.comment.unwrap();
+        assert_eq!(comment.subject.kind, subject_kind(1));
+        assert_eq!(comment.subject.oid.get(), 123);
+        assert_eq!(comment.source.get(), 456);
+        assert_eq!(comment.quoted, NonZeroU64::new(789));
+    }
+
+    #[test]
+    fn reply_uses_the_root_id_when_the_quote_falls_back_to_the_root() {
+        let wire: WireNotice = serde_json::from_value(json!({
+            "item": {
+                "subject_id": 123, "business_id": 17, "source_id": 456,
+                "target_id": 789, "root_id": 234,
+                "source_content": "回复",
+                "target_reply_content": "",
+                "root_reply_content": "[测试包_点赞]"
+            }
+        }))
+        .unwrap();
+        let notice = wire.into_notice(NoticeKind::Reply, NonZeroU64::MIN);
+        assert_eq!(notice.quoted_reply.as_deref(), Some("[测试包_点赞]"));
+        assert_eq!(notice.comment.unwrap().quoted, NonZeroU64::new(234));
     }
 }
 
@@ -497,6 +570,7 @@ impl SystemNotice {
             content,
             subject: NoticeSubject::Unknown,
             quoted_reply: None,
+            comment: None,
             cover: None,
             system_segments,
             target,
