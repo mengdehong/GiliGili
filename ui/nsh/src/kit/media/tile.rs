@@ -374,13 +374,16 @@ impl VideoTile {
             let scale = font_scale();
             let font = format!("{}px sans-serif", g.metadata * scale);
             let owner_size = 12. * g.owner_scale(phone) * scale;
-            let owner = video
-                .owner
-                .char_indices()
-                .nth(5)
-                .map_or(video.owner.as_str(), |(end, _)| &video.owner[..end]);
+            let end = video.owner.char_indices().nth(5);
+            let owner = end.map_or(video.owner.as_str(), |(end, _)| &video.owner[..end]);
+            let minimum = if phone && end.is_some() {
+                5. * owner_size
+            } else {
+                0.
+            };
             let owner_width = measure_text(&format!("500 {owner_size}px sans-serif"), owner)
                 .0
+                .max(minimum)
                 .ceil();
             let mut remaining = g.inner_width - menu() - owner_width;
             let mut fits = |count: &u64| {
