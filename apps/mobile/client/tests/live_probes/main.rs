@@ -1,6 +1,5 @@
 mod article;
 mod channels;
-#[path = "../offline/common.rs"]
 mod common;
 mod creator;
 mod credit_probe;
