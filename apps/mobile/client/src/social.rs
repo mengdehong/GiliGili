@@ -25,7 +25,7 @@ use url::Url;
 
 use crate::{
     article::{self, social_card, video_card},
-    catalog::{Card, Cursor, Loaded, Page, Target, image_source},
+    catalog::{Card, Cursor, Loaded, Page, Target},
 };
 
 #[derive(Clone)]
@@ -87,7 +87,9 @@ fn strip_authors(
             FollowedAuthor {
                 id,
                 name: name.trim().chars().take(128).collect(),
-                avatar: avatar.as_deref().and_then(image_source),
+                avatar: avatar
+                    .as_deref()
+                    .and_then(|url| crate::rich::thumbnail(url, 128)),
                 has_update: author.has_update,
                 room: rooms
                     .iter()
@@ -457,7 +459,11 @@ fn sanitize_reactions(
             person: Person {
                 id: row.person.id,
                 name: row.person.name.trim().chars().take(128).collect(),
-                avatar: row.person.avatar.as_deref().and_then(image_source),
+                avatar: row
+                    .person
+                    .avatar
+                    .as_deref()
+                    .and_then(|url| crate::rich::thumbnail(url, 128)),
             },
             action: row.action.trim().chars().take(64).collect(),
             post: row.post,
@@ -524,7 +530,10 @@ pub fn vote(app: &Application, id: NonZeroU64) -> Result<Vote, RequestError> {
     vote.title = vote.title.trim().chars().take(128).collect();
     for option in &mut vote.options {
         option.text = option.text.trim().chars().take(128).collect();
-        option.image = option.image.as_deref().and_then(image_source);
+        option.image = option
+            .image
+            .as_deref()
+            .and_then(|url| crate::rich::thumbnail(url, 144));
     }
     Ok(vote)
 }
@@ -836,7 +845,10 @@ pub fn load(
                             } else {
                                 "查看动态"
                             },
-                            person.avatar.as_deref().and_then(image_source),
+                            person
+                                .avatar
+                                .as_deref()
+                                .and_then(|url| crate::rich::thumbnail(url, 128)),
                         )
                     }));
                     page.next

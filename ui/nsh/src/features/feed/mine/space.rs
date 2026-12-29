@@ -335,7 +335,10 @@ impl Space {
         self.profile.cancel();
         self.loaded.replace(Some(uid));
         let mut info = Info {
-            banner: profile.banner.as_deref().and_then(catalog::image_source),
+            banner: profile
+                .banner
+                .as_deref()
+                .and_then(|url| mobile_client::rich::width_thumbnail(url, 1280)),
             medals: !tv && profile.medals_visible,
             loaded: true,
             ..Default::default()
@@ -363,7 +366,11 @@ impl Space {
             u.level = profile.level.map(u32::from);
             u.following = profile.following;
             u.followers = profile.followers;
-            if let Some(avatar) = profile.avatar.as_deref().and_then(catalog::image_source) {
+            if let Some(avatar) = profile
+                .avatar
+                .as_deref()
+                .and_then(|url| mobile_client::rich::thumbnail(url, 160))
+            {
                 u.avatar = Some(avatar);
             }
         });

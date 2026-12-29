@@ -246,7 +246,7 @@ pub fn search_mentions(
             avatar: item
                 .avatar
                 .as_deref()
-                .and_then(crate::catalog::image_source),
+                .and_then(|url| crate::rich::thumbnail(url, 96)),
         })
         .collect())
 }

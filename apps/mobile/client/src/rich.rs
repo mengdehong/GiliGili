@@ -215,7 +215,7 @@ impl Prose {
                     }
                 }
                 Fragment::Emote(emote) => {
-                    if let Some(source) = catalog::image_source(&emote.url) {
+                    if let Some(source) = emote_source(&emote.url) {
                         Run::Emote {
                             source,
                             large: emote.size == EmoteSize::Large,
@@ -492,6 +492,16 @@ pub fn live_photo_source(
     }))
 }
 
+pub fn width_thumbnail(url: &str, width: u16) -> Option<String> {
+    let original = catalog::image_source(url)?;
+    let resized = adapter::width_cover_url(&original, width.try_into().ok()?)?;
+    app_core::bili_image_host(&resized).then(|| resized.into())
+}
+
+pub fn emote_source(url: &str) -> Option<String> {
+    width_thumbnail(url, 128)
+}
+
 pub fn thumbnail(url: &str, side: u16) -> Option<String> {
     thumbnail_size(url, side, side)
 }
@@ -677,5 +687,27 @@ mod tests {
         assert!(
             save_live_photo_in_dir(dir.path(), "http://bad.example/a.mp4", |_, _| Ok(())).is_err()
         );
+    }
+
+    #[test]
+    fn emote_source_resizes_static_emotes_and_preserves_gif_and_lightbox_originals() {
+        assert_eq!(
+            emote_source("https://i0.hdslb.com/bfs/emote/smile.png").as_deref(),
+            Some("https://i0.hdslb.com/bfs/emote/smile.png@128w.webp")
+        );
+        assert_eq!(
+            emote_source("https://i0.hdslb.com/bfs/emote/anim.gif").as_deref(),
+            Some("https://i0.hdslb.com/bfs/emote/anim.gif")
+        );
+        let original = images(
+            &[app_core::comments::Picture {
+                url: "https://i0.hdslb.com/bfs/new_dyn/full.jpg".into(),
+                width: 3840,
+                height: 2160,
+                motion: None,
+            }],
+            9,
+        );
+        assert_eq!(original[0].url, "https://i0.hdslb.com/bfs/new_dyn/full.jpg");
     }
 }

@@ -272,7 +272,10 @@ impl Header {
         self.data.set(Profile {
             tabs,
             name,
-            banner: profile.banner.as_deref().and_then(catalog::image_source),
+            banner: profile
+                .banner
+                .as_deref()
+                .and_then(|url| mobile_client::rich::width_thumbnail(url, 1280)),
             level: profile.level,
             avatar,
             stats,

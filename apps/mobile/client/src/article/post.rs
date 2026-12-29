@@ -487,7 +487,7 @@ fn append_preview_spans(
             continue;
         }
         *remaining -= item.text.chars().count();
-        item.emoji = item.emoji.as_deref().and_then(image_source);
+        item.emoji = item.emoji.as_deref().and_then(crate::rich::emote_source);
         item.link = item.link.filter(|url| url.as_str().len() <= 4096);
         spans.push(item);
     }
@@ -536,7 +536,10 @@ fn preview(post: &Post, include_original: bool, identity: Identity) -> PostPrevi
         author: post.author.as_ref().map(|p| Person {
             id: p.id,
             name: p.name.trim().chars().take(128).collect(),
-            avatar: p.avatar.as_deref().and_then(image_source),
+            avatar: p
+                .avatar
+                .as_deref()
+                .and_then(|url| crate::rich::thumbnail(url, 128)),
         }),
         published: post.published.trim().chars().take(64).collect(),
         action: post
@@ -624,7 +627,7 @@ pub(crate) fn video_card(post: Post) -> Option<crate::catalog::Card> {
         (None, None) => String::new(),
     };
     let owner_id = post.author.as_ref().map(|p| p.id);
-    let cover = media.cover.as_deref().and_then(image_source);
+    let cover = crate::catalog::cover_url(media.cover.as_deref(), 640, false);
     Some(crate::catalog::Card {
         target,
         title,
@@ -647,8 +650,8 @@ pub(crate) fn video_card(post: Post) -> Option<crate::catalog::Card> {
 fn post_cover(post: &Post) -> Option<String> {
     post.pictures
         .first()
-        .and_then(|p| image_source(&p.url))
-        .or_else(|| post.media.as_ref()?.cover.as_deref().and_then(image_source))
+        .and_then(|p| crate::catalog::cover_url(Some(&p.url), 640, false))
+        .or_else(|| crate::catalog::cover_url(post.media.as_ref()?.cover.as_deref(), 640, false))
 }
 
 fn summary(post: &Post) -> Option<String> {

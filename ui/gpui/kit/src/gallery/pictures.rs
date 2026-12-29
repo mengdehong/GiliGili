@@ -109,7 +109,7 @@ impl ThumbnailTarget {
                 let single = matches!(self, Self::Single { .. });
                 let (w, h, crop) = thumbnail_layout(single, Some(dimensions));
                 let size = cover_size(px(w), px(h), 1.);
-                let image = GIF_LIMITS.decode(decoder, |image| raster::resize(image, size, crop))?;
+                let image = GIF_LIMITS.decode(decoder, size, crop)?;
                 return Some(Preview { image, dimensions, gif: true, has_alpha: true });
             }
         }

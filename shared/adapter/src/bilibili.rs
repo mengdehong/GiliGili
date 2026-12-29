@@ -495,8 +495,7 @@ impl app_core::Assets for Api {
     }
 
     fn width_cover(&self, url: &str, width: std::num::NonZeroU16) -> Result<Arc<[u8]>, RequestError> {
-        let url = original_image_url(url);
-        self.fetch_cover(url.map(|url| resize_cover_url(url, &format!("{width}w"))), 4 * 1024 * 1024)
+        self.fetch_cover(width_cover_url(url, width), 4 * 1024 * 1024)
     }
 
     fn original_cover(&self, url: &str) -> Result<Arc<[u8]>, RequestError> {
@@ -995,6 +994,11 @@ fn cover_url(url: &str) -> Option<Url> {
     sized_cover_url(url, CoverSize::VIDEO)
 }
 
+fn avatar_url(url: &str) -> Option<Url> {
+    let side = std::num::NonZeroU16::new(128)?;
+    sized_cover_url(url, CoverSize { width: side, height: side })
+}
+
 fn cover_dimensions(size: CoverSize) -> (u16, u16) {
     const VIDEO_WIDTHS: &[u16] = &[
         96, 112, 128, 144, 160, 176, 192, 224, 256, 288, 320, 384, 448, 512, 576, 640, 704, 768, 864,
@@ -1030,6 +1034,10 @@ fn cover_dimensions(size: CoverSize) -> (u16, u16) {
 pub fn sized_cover_url(url: &str, size: CoverSize) -> Option<Url> {
     let (width, height) = cover_dimensions(size);
     Some(resize_cover_url(image_url(url)?, &format!("{width}w_{height}h_1c")))
+}
+
+pub fn width_cover_url(url: &str, width: std::num::NonZeroU16) -> Option<Url> {
+    Some(resize_cover_url(original_image_url(url)?, &format!("{width}w")))
 }
 
 fn resize_cover_url(mut url: Url, resize: &str) -> Url {
@@ -1114,7 +1122,7 @@ fn api_error(code: i32, message: Option<String>) -> RequestError {
 mod tests {
     use super::{
         CoverSize, Detail, Envelope, HttpError, RequestError, canonical_bvid, http_error,
-        links::VideoLink, original_image_url, sized_cover_url,
+        links::VideoLink, avatar_url, original_image_url, sized_cover_url, width_cover_url,
     };
 
     #[test]
@@ -1307,6 +1315,33 @@ mod tests {
         ] {
             assert_eq!(original_image_url(url).unwrap().as_str(), url);
         }
+    }
+
+    #[test]
+    fn width_cover_resizes_static_images_and_preserves_gif_animations() {
+        let width = std::num::NonZeroU16::new(128).unwrap();
+        assert_eq!(
+            width_cover_url("//i0.hdslb.com/bfs/emote/smile.png", width)
+                .unwrap()
+                .as_str(),
+            "https://i0.hdslb.com/bfs/emote/smile.png@128w.webp"
+        );
+        assert_eq!(
+            width_cover_url("https://i0.hdslb.com/bfs/emote/sticker.webp", width)
+                .unwrap()
+                .as_str(),
+            "https://i0.hdslb.com/bfs/emote/sticker.webp@128w.webp"
+        );
+        assert_eq!(
+            width_cover_url("https://i0.hdslb.com/bfs/emote/animated.gif", width)
+                .unwrap()
+                .as_str(),
+            "https://i0.hdslb.com/bfs/emote/animated.gif"
+        );
+        assert_eq!(
+            avatar_url("//i0.hdslb.com/bfs/face/user.jpg").unwrap().as_str(),
+            "https://i0.hdslb.com/bfs/face/user.jpg@128w_128h_1c.webp"
+        );
     }
 
     fn detail() -> serde_json::Value {

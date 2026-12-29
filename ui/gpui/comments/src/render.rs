@@ -26,7 +26,7 @@ use gpui_kit::{
         tab::Tab,
         tooltip::Tooltip,
     },
-    div, img, list,
+    div, list,
     prelude::*,
     px, rems, rgb,
 };
@@ -1962,12 +1962,13 @@ impl CommentsView {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(
-                                img(picture.path().to_owned())
-                                    .size(rem(44.))
-                                    .rounded_sm()
-                                    .object_fit(ObjectFit::Cover),
-                            )
+                            .child(div().size(rem(44.)).rounded_sm().overflow_hidden().child(
+                                ui::local_cover(
+                                    Some(picture.path().to_owned()),
+                                    ObjectFit::Cover,
+                                    px(2.),
+                                ),
+                            ))
                             .child(
                                 Button::new(("remove-picture", index))
                                     .ghost()

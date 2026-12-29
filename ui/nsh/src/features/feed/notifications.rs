@@ -1363,7 +1363,10 @@ impl Panel {
                         !matches!(previous, Some(Row::Item(item)) if item.timestamp == timestamp)
                     });
                 let picture = match &action {
-                    Some(Action::Image(p)) => Some(p.url.clone()),
+                    Some(Action::Image(p)) => Some(
+                        mobile_client::rich::width_thumbnail(&p.url, 576)
+                            .unwrap_or_else(|| p.url.clone()),
+                    ),
                     _ => None,
                 };
                 let body = if system {

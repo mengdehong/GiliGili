@@ -2,7 +2,7 @@ use std::{num::NonZeroU64, time::Duration};
 
 use crate::{
     Client,
-    catalog::{self, Browse, Card, Target, image_source},
+    catalog::{self, Browse, Card, Target},
     creator,
 };
 use app_core::{
@@ -87,7 +87,10 @@ impl From<app_core::space::account::ProfileSummary> for Badges {
     fn from(data: app_core::space::account::ProfileSummary) -> Self {
         use app_core::space::account::Membership;
         Self {
-            avatar: data.avatar.as_deref().and_then(image_source),
+            avatar: data
+                .avatar
+                .as_deref()
+                .and_then(|url| crate::rich::thumbnail(url, 160)),
             vip: matches!(
                 data.membership.at(chrono::Utc::now()),
                 Membership::Active { .. }
@@ -163,7 +166,10 @@ pub fn profile(app: &Application, mid: NonZeroU64) -> Result<Summary, RequestErr
     check()?;
     Ok(Summary {
         name: profile.name,
-        avatar: profile.avatar.as_deref().and_then(image_source),
+        avatar: profile
+            .avatar
+            .as_deref()
+            .and_then(|url| crate::rich::thumbnail(url, 160)),
         level: profile.level.map(u32::from),
         following: profile.following,
         followers: profile.followers,

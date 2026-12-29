@@ -1,11 +1,13 @@
-use std::{io::Cursor, sync::Arc};
+use std::{num::NonZeroU16, sync::Arc};
 
-use app_core::timeline::{SpriteFrame, SpriteGrid, Storyboard};
+use app_core::{
+    CoverSize,
+    timeline::{SpriteFrame, SpriteGrid, Storyboard},
+};
 use gpui_kit::{
     App, Bounds, Context, Corners, Div, Pixels, RenderImage, Task, canvas, div, point, prelude::*, px,
     size,
 };
-use image::{ImageReader, Limits, imageops::FilterType};
 use url::Url;
 
 pub struct SpritePreview {
@@ -125,32 +127,26 @@ fn sprite(
 }
 
 fn decode_sheet(bytes: Arc<[u8]>, grid: SpriteGrid) -> Option<Arc<RenderImage>> {
-    let width = grid.columns * grid.width;
-    let height = grid.rows * grid.height;
-    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(width);
-    limits.max_image_height = Some(height);
-    limits.max_alloc = Some(192 * 1024 * 1024);
-    reader.limits(limits);
-    let image = reader.decode().ok()?;
-    if image.width() != width || image.height() != height {
-        return None;
-    }
-
+    let expected_width = grid.columns.checked_mul(grid.width)?;
+    let expected_height = grid.rows.checked_mul(grid.height)?;
     let scale = 1_f32.min(160. / grid.width as f32).min(100. / grid.height as f32);
-    let width = ((grid.width as f32 * scale).round() as u32).max(1) * grid.columns;
-    let height = ((grid.height as f32 * scale).round() as u32).max(1) * grid.rows;
-    let picture = if (width, height) == (image.width(), image.height()) {
-        image
-    } else {
-        image.resize_exact(width, height, FilterType::Triangle)
-    };
-    Some(super::render_cover(picture))
+    let width = NonZeroU16::new(
+        u16::try_from(((grid.width as f32 * scale).round() as u32).max(1) * grid.columns).ok()?,
+    )?;
+    let height = NonZeroU16::new(
+        u16::try_from(((grid.height as f32 * scale).round() as u32).max(1) * grid.rows).ok()?,
+    )?;
+    let target = CoverSize { width, height };
+    super::raster::decode_checked(&bytes, |dimensions| {
+        (dimensions == (expected_width, expected_height)).then_some((target, super::raster::Fit::Inside))
+    })
+    .map(|decoded| decoded.image)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
+
     use super::*;
 
     #[test]
@@ -163,5 +159,18 @@ mod tests {
         assert!(decode_sheet(bytes.clone(), SpriteGrid { columns: 3, ..grid }).is_none());
         let sheet = decode_sheet(bytes, grid).unwrap();
         assert_eq!(sheet.as_bytes(0).unwrap(), &[0, 0, 255, 255, 255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn oversized_jpeg_sheet_downscales_to_target_grid_bounds() {
+        let mut data = Vec::new();
+        let image = image::RgbImage::from_pixel(640, 360, image::Rgb([12, 34, 56]));
+        image::codecs::jpeg::JpegEncoder::new(&mut data)
+            .encode_image(&image)
+            .unwrap();
+        let grid = SpriteGrid { columns: 2, rows: 2, width: 320, height: 180 };
+        let sheet = decode_sheet(data.into(), grid).unwrap();
+        let size = sheet.size(0);
+        assert_eq!((u32::from(size.width), u32::from(size.height)), (320, 180));
     }
 }

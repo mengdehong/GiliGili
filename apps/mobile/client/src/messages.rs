@@ -268,7 +268,10 @@ impl Row {
         let mut avatar = None;
         let mut commands = Vec::new();
         if let InboxEntry::Conversation(c) = &entry {
-            avatar = c.avatar.clone();
+            avatar = c
+                .avatar
+                .as_deref()
+                .and_then(|url| crate::rich::thumbnail(url, 128));
             commands.push(Command::Read(c.id));
             commands.push(Command::Pin(c.id, !c.pinned));
             if c.id.is_direct() {
@@ -781,7 +784,10 @@ pub fn contacts(
                     InboxEntry::Conversation(c) => Some(Contact {
                         id: c.id,
                         name: c.name,
-                        avatar: c.avatar,
+                        avatar: c
+                            .avatar
+                            .as_deref()
+                            .and_then(|url| crate::rich::thumbnail(url, 128)),
                         subtitle: c.preview,
                     }),
                     _ => None,
@@ -830,7 +836,10 @@ pub fn contacts(
                 .map(|u| Contact {
                     id: ConversationId::Direct(u.uid),
                     name: u.name,
-                    avatar: u.avatar,
+                    avatar: u
+                        .avatar
+                        .as_deref()
+                        .and_then(|url| crate::rich::thumbnail(url, 128)),
                     subtitle: u.signature.unwrap_or_default(),
                 })
                 .collect();

@@ -392,7 +392,7 @@ impl Body {
                 .emoji
                 .as_deref()
                 .filter(|_| span.text.len() <= 256)
-                .and_then(image_source);
+                .and_then(crate::rich::emote_source);
             if span.emoji.is_some() {
                 span.link = None;
                 if count + span.text.chars().count() > CHARS_PER_BLOCK {

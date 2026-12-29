@@ -1155,7 +1155,8 @@ fn message(row: &Row) -> widgets::Message {
                 app_core::danmaku::Part::Text(t) => Run::Plain(t.clone()),
                 app_core::danmaku::Part::Emote { label, url } => Run::Emote {
                     label: label.clone(),
-                    source: url.to_string(),
+                    source: mobile_client::rich::emote_source(url)
+                        .unwrap_or_else(|| url.to_string()),
                     large: row.parts.len() == 1,
                 },
             })

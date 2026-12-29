@@ -757,9 +757,8 @@ impl Discussion {
                                     items.into_iter().take(64).enumerate().map(|(i, choice)| {
                                         let (token, label_text, image_url) = match choice {
                                             EmoteChoice::Image(emote) => {
-                                                let thumb = mobile_client::catalog::image_source(
-                                                    &emote.url,
-                                                );
+                                                let thumb =
+                                                    mobile_client::rich::emote_source(&emote.url);
                                                 (emote.token, emote.label, thumb)
                                             }
                                             EmoteChoice::Text(text_emote) => {

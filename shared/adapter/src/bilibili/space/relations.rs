@@ -12,7 +12,7 @@ use url::Url;
 
 use super::{SPACE, SpaceClient, endpoint_url};
 use crate::bilibili::network::{CooldownReason, HttpError, ResponseRead};
-use crate::bilibili::{Envelope, RequestError, cache, cover_url, http_error, links::LinkTarget};
+use crate::bilibili::{Envelope, RequestError, avatar_url, cache, http_error, links::LinkTarget};
 use writes::{WriteError, enqueue, run_batch};
 
 const PAGE_SIZE: u32 = 20;
@@ -127,7 +127,7 @@ impl RawPage {
                         .uname
                         .filter(|name| !name.trim().is_empty())
                         .unwrap_or_else(|| format!("UID {uid}")),
-                    avatar: user.face.as_deref().and_then(cover_url).map(Into::into),
+                    avatar: user.face.as_deref().and_then(avatar_url).map(Into::into),
                     signature: user.sign.filter(|signature| !signature.trim().is_empty()),
                     relationship,
                     live: user.live.as_ref().is_some_and(WireLive::is_live),
@@ -714,13 +714,17 @@ mod tests {
     fn fan_rows_distinguish_follow_back_and_mutual_status() -> Result<(), serde_json::Error> {
         let raw: RawPage = serde_json::from_value(json!({
             "list": [
-                { "mid": 2, "attribute": 0, "tag": null },
+                { "mid": 2, "attribute": 0, "tag": null, "face": "//i0.hdslb.com/bfs/face/a.jpg" },
                 { "mid": 3, "attribute": 6, "special": 1, "tag": [-10, 45], "live": 1 }
             ],
             "total": 2
         }))?;
         let page = raw.into_page(NonZeroU64::MIN, None, &RelationList::Fans(NonZeroU64::MIN));
         assert_eq!(page.users.len(), 2);
+        assert_eq!(
+            page.users[0].avatar.as_deref(),
+            Some("https://i0.hdslb.com/bfs/face/a.jpg@128w_128h_1c.webp")
+        );
         assert!(!page.users[0].relationship.follows());
         let mutual = &page.users[1];
         assert_eq!(mutual.relationship.state, FollowState::Mutual);

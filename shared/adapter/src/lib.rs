@@ -9,7 +9,7 @@ mod proxy;
 mod playback_relay;
 
 pub use playback_relay::playback_relay;
-pub use bilibili::sized_cover_url;
+pub use bilibili::{sized_cover_url, width_cover_url};
 
 use app_core::{NetworkPrefs, Remote, cache::ResponseCache};
 use std::sync::Arc;

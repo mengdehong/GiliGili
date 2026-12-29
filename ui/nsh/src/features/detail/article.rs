@@ -1612,9 +1612,11 @@ impl Reader {
             }
             Some(&Block::Image(i)) => {
                 let picture = &doc.body.images[i];
+                let display = mobile_client::rich::width_thumbnail(&picture.url, 960)
+                    .unwrap_or_else(|| picture.url.clone());
                 reader::picture(
                     i,
-                    picture.url.clone(),
+                    display,
                     picture.size,
                     move || {
                         self.shell.keys.get()

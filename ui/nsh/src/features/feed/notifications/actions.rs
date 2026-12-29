@@ -519,7 +519,7 @@ impl Panel {
                         view().w_full().flex_row().flex_wrap().gap(px(6.)).children(
                             emotes.iter().enumerate().map(|(index, emote)| {
                                 let token = emote.token.clone();
-                                let url = mobile_client::catalog::image_source(&emote.url);
+                                let url = mobile_client::rich::emote_source(&emote.url);
                                 let label_text = emote.label.clone();
                                 view()
                                     .test_id(&format!("message-emote-{index}"))
