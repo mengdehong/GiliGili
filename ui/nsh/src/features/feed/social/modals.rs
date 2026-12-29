@@ -527,6 +527,20 @@ fn reactions_modal(
 
     let open_target = cb_store.with(|c| c.on_open_target.clone());
     let close_after_nav = cb_store.with(|c| c.on_close.clone());
+    let select_kind = move |kind: ReactionKind| {
+        if active.get_untracked() == kind {
+            return;
+        }
+        active.set(kind);
+        let needs_load = match kind {
+            ReactionKind::Likes => likes.with_untracked(|s| !s.loaded && !s.loading),
+            ReactionKind::Reposts => reposts.with_untracked(|s| !s.loaded && !s.loading),
+        };
+        if needs_load {
+            load(kind, false);
+        }
+    };
+    const KINDS: [ReactionKind; 2] = [ReactionKind::Likes, ReactionKind::Reposts];
     let body = view()
         .flex_1()
         .min_h_0()
@@ -534,7 +548,7 @@ fn reactions_modal(
         .px(px(tokens::space::MD))
         .pb(px(tokens::space::MD))
         .child(view().flex_row().gap(px(tokens::space::SM)).children(
-            [ReactionKind::Likes, ReactionKind::Reposts].map(move |kind| {
+            KINDS.map(move |kind| {
                 let test_id = match kind {
                     ReactionKind::Likes => "reactions-tab-likes",
                     ReactionKind::Reposts => "reactions-tab-reposts",
@@ -546,24 +560,28 @@ fn reactions_modal(
                     || false,
                     move || active.get() == kind,
                     move || {
-                        active.set(kind);
-                        let needs_load = match kind {
-                            ReactionKind::Likes => {
-                                likes.with_untracked(|s| !s.loaded && !s.loading)
-                            }
-                            ReactionKind::Reposts => {
-                                reposts.with_untracked(|s| !s.loaded && !s.loading)
-                            }
-                        };
-                        if needs_load {
-                            load(kind, false);
-                        }
+                        shell.note_touch_input();
+                        select_kind(kind);
                     },
                 )
                 .test_id(test_id)
             }),
         ))
-        .child(scroll().flex_1().min_h_0().child(dynamic(move || {
+        .child(
+            crate::kit::tabs::swipe_tabs(shell, move |swipe| {
+                if let Some(index) = swipe.index(&KINDS, active.get_untracked()) {
+                    select_kind(KINDS[index]);
+                }
+            })
+            .map(crate::kit::transition::changes(
+                ctx,
+                move || usize::from(active.get() == ReactionKind::Reposts),
+                crate::kit::transition::ordered,
+            ))
+            .test_id("reactions-content")
+            .flex_1()
+            .min_h_0()
+            .child(scroll().flex_1().min_h_0().child(dynamic(move || {
             let kind = active.get();
             let state = match kind {
                 ReactionKind::Likes => likes.get(),
@@ -690,7 +708,7 @@ fn reactions_modal(
                     )
                     .test_id("reactions-load-more")
                 }))
-        })));
+        }))));
 
     adaptive_sheet(
         ctx,

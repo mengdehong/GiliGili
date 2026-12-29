@@ -723,7 +723,34 @@ pub(super) fn page(
                                                         )
                                                     },
                                                 ))
-                                                .child(p.content())
+                                                .child(
+                                                    crate::kit::tabs::swipe_tabs(
+                                                        shell,
+                                                        move |swipe| {
+                                                            if single()
+                                                                || p.menu.get_untracked()
+                                                                || p.account.get_untracked()
+                                                                || p.contacts_open.get_untracked()
+                                                                || p.report_target
+                                                                    .with_untracked(Option::is_some)
+                                                                || b.gallery.visible()
+                                                            {
+                                                                return;
+                                                            }
+                                                            let count = NoticeKind::ALL.len()
+                                                                + usize::from(inbox);
+                                                            if let Some(next) = swipe
+                                                                .adjacent(p.tab.get_untracked(), count)
+                                                            {
+                                                                p.select(next);
+                                                            }
+                                                        },
+                                                    )
+                                                    .flex_1()
+                                                    .min_h_0()
+                                                    .test_id("notifications-content")
+                                                    .child(p.content()),
+                                                )
                                         },
                                     ))
                                     .child(when(split, || view().w(px(1.)).bg(tokens::BORDER)))

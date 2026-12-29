@@ -17,11 +17,26 @@ impl Section {
 impl Manager {
     pub(super) fn content(self) -> View {
         if self.shell.family == UiFamily::Phone {
-            return view().map(crate::kit::transition::changes(
+            const PHASES: [Filter; 4] = [
+                Filter::All,
+                Filter::Downloading,
+                Filter::Completed,
+                Filter::Failed,
+            ];
+            return crate::kit::tabs::swipe_tabs(self.shell, move |swipe| {
+                if self.modal() || !self.active.get_untracked() {
+                    return;
+                }
+                if let Some(index) = swipe.index(&PHASES, self.phase.get_untracked()) {
+                    self.select_phase(PHASES[index]);
+                }
+            })
+            .map(crate::kit::transition::changes(
                 self.shell.ui_ctx,
                 move || self.phase.get() as usize,
                 crate::kit::transition::ordered,
-            ));
+            ))
+            .test_id("download-content");
         }
         crate::kit::tabs::swipe_tabs(self.shell, move |swipe| {
             if self.modal() || !self.active.get_untracked() {
