@@ -1,6 +1,8 @@
 //! Isolate comment I/O from caption selection. Frame serialization runs
 //! separately and can use the current caption track while a segment loads.
-use mobile_client::overlay::{Comment, Display, OverlayLoader, Window};
+use mobile_client::overlay::{
+    Comment, Display, OverlayEdits, OverlayLoader, Window, WindowRequest,
+};
 use mobile_client::subjects::Subjects;
 
 use super::*;
@@ -17,7 +19,9 @@ pub(super) struct Layers {
     loader: Stored<Option<Arc<Mutex<OverlayLoader>>>>,
     comments: Stored<Option<Arc<Window>>>,
     rows: Signal<Arc<[Comment]>>,
-    browsing: Stored<Option<Arc<[Comment]>>>,
+    browsing: Signal<Option<Arc<[Comment]>>>,
+    refreshing: Signal<bool>,
+    edits: Stored<Arc<OverlayEdits>>,
     timeline: Signal<Timeline>,
     requested: Stored<Option<(u64, u64)>>,
     drawn: Stored<Option<(u64, u64)>>,
@@ -33,7 +37,9 @@ impl Layers {
             loader: stored(None),
             comments: stored(None),
             rows: signal_with(Arc::default(), SignalEquals::Never),
-            browsing: stored(None),
+            browsing: signal_with(None, SignalEquals::Never),
+            refreshing: signal(false),
+            edits: stored(Arc::default()),
             timeline: signal(Timeline::Loading),
             requested: stored(None),
             drawn: stored(None),
@@ -49,8 +55,10 @@ impl Layers {
         self.draw.cancel();
         self.subjects.clear();
         self.loader.replace(None);
+        self.edits.replace(Arc::default());
+        self.refreshing.set(false);
         self.comments.replace(None);
-        self.browsing.replace(None);
+        self.browsing.set(None);
         self.rows.set(Arc::default());
         self.timeline.set(Timeline::Loading);
         self.requested.replace(None);
@@ -78,43 +86,83 @@ impl Player {
 
     pub(in crate::features) fn browse_danmaku(self) {
         let layers = self.layers;
-        effect(move || {
-            let rows = layers.rows.get();
-            if !rows.is_empty() && layers.browsing.with(|snapshot| snapshot.is_none()) {
-                layers.browsing.replace(Some(rows));
-            }
-        });
+        if self.shell.tv {
+            effect(move || {
+                let rows = layers.rows.get();
+                if !rows.is_empty() && layers.browsing.with_untracked(Option::is_none) {
+                    layers.browsing.set(Some(rows));
+                }
+            });
+        }
         cleanup(move || {
-            layers.browsing.replace(None);
+            layers.browsing.set(None);
         });
+    }
+
+    pub(in crate::features) fn hold_danmaku_rows(self, hold: bool) {
+        let layers = self.layers;
+        if !self.shell.tv && hold != layers.browsing.with_untracked(Option::is_some) {
+            layers
+                .browsing
+                .set(hold.then(|| layers.rows.get_untracked()));
+        }
+    }
+
+    pub(in crate::features) fn can_refresh_danmaku(self) -> bool {
+        !self.shell.tv
+            && self.detail.get().local().is_none()
+            && self.danmaku_enabled()
+            && !self.audio_only()
+            && !self.danmaku_loading()
+            && self.session.with(|session| session.session_id().is_some())
+            && self.layers.loader.with(|loader| loader.is_some())
+    }
+
+    pub(in crate::features) fn refreshing_danmaku(self) -> bool {
+        self.layers.refreshing.get()
+    }
+
+    pub(in crate::features) fn refresh_danmaku(self) {
+        if !self.layers.refreshing.get_untracked() && untracked(|| self.can_refresh_danmaku()) {
+            self.hold_danmaku_rows(false);
+            self.load_layers(self.position(), WindowRequest::Refresh);
+        }
     }
 
     pub(in crate::features) fn danmaku_rows(self) -> Arc<[Comment]> {
         if self.danmaku_enabled() && !self.audio_only() {
-            let current = self.layers.rows.get();
-            self.layers.browsing.get().unwrap_or(current)
+            self.layers
+                .browsing
+                .get()
+                .unwrap_or_else(|| self.layers.rows.get())
         } else {
             Arc::default()
         }
     }
 
     #[cfg(test)]
+    pub(in crate::features) fn set_danmaku_loader_for_test(self, text: &str) {
+        self.layers
+            .loader
+            .replace(Some(Arc::new(Mutex::new(OverlayLoader::fixture(text)))));
+    }
+
+    #[cfg(test)]
     pub(in crate::features) fn set_danmaku_rows_for_test(self, rows: Arc<[Comment]>) {
-        self.layers.browsing.replace(None);
         self.layers.rows.set(rows);
         self.layers.timeline.set(Timeline::Ready);
     }
 
     #[cfg(test)]
     pub(in crate::features) fn set_danmaku_loading_for_test(self) {
-        self.layers.browsing.replace(None);
+        self.layers.browsing.set(None);
         self.layers.rows.set(Arc::default());
         self.layers.timeline.set(Timeline::Loading);
     }
 
     #[cfg(test)]
     pub(in crate::features) fn set_danmaku_unavailable_for_test(self) {
-        self.layers.browsing.replace(None);
+        self.layers.browsing.set(None);
         self.layers.rows.set(Arc::default());
         self.layers.timeline.set(Timeline::Unavailable);
     }
@@ -128,36 +176,24 @@ impl Player {
 
     pub(in crate::features) fn recall_danmaku_local(self, id: std::num::NonZeroU64) {
         let layers = self.layers;
-        if let Some(loader) = layers.loader.get()
-            && let Ok(mut guard) = loader.lock()
-        {
-            guard.recall(id);
-        }
-        if let Some(window) = layers.comments.get() {
-            layers
-                .comments
-                .replace(Some(Arc::new(window.with_recalled(id))));
-        }
-        layers.browsing.replace(None);
-        layers.drawn.replace(None);
+        layers.edits.with(|edits| Arc::make_mut(edits).recall(id));
+        layers.browsing.set(None);
         self.draw_layers(self.position());
     }
 
     pub(in crate::features) fn record_sent_danmaku(self, row: app_core::danmaku::Danmaku) {
         let layers = self.layers;
-        if let Some(loader) = layers.loader.get()
-            && let Ok(mut guard) = loader.lock()
-        {
-            guard.record_sent(row);
-        }
-        layers.browsing.replace(None);
-        layers.requested.replace(None);
-        layers.drawn.replace(None);
-        self.check_layers(self.position());
+        layers
+            .edits
+            .with(|edits| Arc::make_mut(edits).record_sent(row));
+        layers.browsing.set(None);
+        self.draw_layers(self.position());
     }
 
     pub(super) fn prepare_layers(self) {
         let layers = self.layers;
+        layers.read.cancel();
+        layers.refreshing.set(false);
         layers.draw.cancel();
         layers.drawn.replace(None);
         layers.requested.replace(None);
@@ -187,15 +223,25 @@ impl Player {
     pub(super) fn comments_changed(self) {
         let layers = self.layers;
         layers.read.cancel();
+        layers.refreshing.set(false);
         layers.draw.cancel();
         layers.requested.replace(None);
         layers.drawn.replace(None);
-        layers.browsing.replace(None);
+        layers.browsing.set(None);
         layers.rows.set(Arc::default());
         self.check_layers(self.position());
     }
 
     pub(super) fn check_layers(self, position: u64) {
+        let request = if self.is_playing_untracked() && untracked(lifecycle) == Lifecycle::Active {
+            WindowRequest::Playing
+        } else {
+            WindowRequest::Cached
+        };
+        self.load_layers(position, request);
+    }
+
+    fn load_layers(self, position: u64, request: WindowRequest) {
         let layers = self.layers;
         let comments = self.danmaku.get_untracked().enabled();
         self.check_subjects(position);
@@ -209,29 +255,36 @@ impl Player {
         let Some(id) = self.session_id() else {
             return;
         };
+        let manual = request == WindowRequest::Refresh;
         if comments
-            && !covers(layers.requested.get(), position)
+            && (manual || !covers(layers.requested.get(), position))
             && let Some(loader) = layers.loader.get()
         {
-            if !layers
-                .comments
-                .with(|w| w.as_ref().is_some_and(|w| w.covers(position)))
+            layers.refreshing.set(manual);
+            if !manual
+                && !layers
+                    .comments
+                    .with(|w| w.as_ref().is_some_and(|w| w.covers(position)))
             {
                 layers.rows.set(Arc::default());
                 layers.timeline.set(Timeline::Loading);
             }
-            layers.requested.replace(Some((
+            let previous = layers.requested.replace(Some((
                 position.saturating_sub(6000),
                 position.saturating_add(45_000),
             )));
             self.shell.load(
                 layers.read,
-                Priority::Background,
+                if manual {
+                    Priority::Interactive
+                } else {
+                    Priority::Background
+                },
                 move |app| {
                     loader
                         .lock()
                         .map_err(|_| overlay_error())?
-                        .window(app, position)
+                        .window(app, position, request)
                         .map(Arc::new)
                         .map_err(|_| overlay_error())
                 },
@@ -239,10 +292,16 @@ impl Player {
                     if self.session_id() != Some(id) {
                         return;
                     }
+                    layers.refreshing.set(false);
                     match result {
                         Ok(window) => {
                             layers.comments.replace(Some(window));
                             self.draw_layers(self.position());
+                        }
+                        Err(_) if manual => {
+                            layers.requested.replace(previous);
+                            self.message("弹幕刷新失败，请下拉重试");
+                            log::warn!("manual danmaku refresh failed");
                         }
                         Err(_) => {
                             layers.requested.replace(Some((
@@ -275,6 +334,7 @@ impl Player {
             .comments
             .get()
             .unwrap_or_else(|| Arc::new(Window::at(position)));
+        let edits = layers.edits.get();
         let ready = layers
             .comments
             .with(|w| w.as_ref().is_some_and(|w| w.covers(position)));
@@ -296,7 +356,8 @@ impl Player {
             layers.draw,
             Priority::Interactive,
             move |_| {
-                window
+                edits
+                    .apply(&window)
                     .frame(id, position, captions.as_ref(), display)
                     .map_err(|_| overlay_error())
             },

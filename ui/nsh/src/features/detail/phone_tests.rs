@@ -150,6 +150,21 @@ fn render_fixture(shell: Shell, with_owner: bool) -> View {
             d.player.set_danmaku_enabled_for_test(true);
             d.player.set_danmaku_rows_for_test(Arc::from([]));
         }
+        Some("next-refresh") => d.player.set_danmaku_loader_for_test("全屏刷新后的弹幕"),
+        Some("refreshable") => {
+            d.player.set_active_for_test();
+            d.player.set_danmaku_loader_for_test("刷新后的弹幕");
+        }
+        Some("long-list") => {
+            d.player.set_danmaku_enabled_for_test(true);
+            d.player.set_danmaku_rows_for_test(
+                (1..=40)
+                    .map(|i| {
+                        Comment::fixture(NonZeroU64::new(i).unwrap(), i * 1000, format!("弹幕{i}"))
+                    })
+                    .collect(),
+            );
+        }
         Some("populated") => {
             d.player.set_danmaku_enabled_for_test(true);
             d.player.set_danmaku_rows_for_test(Arc::from([
@@ -520,6 +535,67 @@ fn phone_comment_tabs_and_sort_fit_one_row() -> Result<(), String> {
 }
 
 #[test]
+fn phone_danmaku_pull_refresh_works_on_empty_list_and_fullscreen_drawer() -> Result<(), String> {
+    let (_dir, mut ui) = start_fixture::<PhoneWithOwner>(390., 844., 390)?;
+    ui.wait_for("id:detail-more")?;
+    ui.send_host_event("test.danmaku", json!("refreshable"))?;
+    ui.send_host_event("test.danmaku", json!("empty"))?;
+    ui.press("id:detail-more")?;
+    ui.wait_for("text:弹幕列表")?;
+    ui.press("text:弹幕列表")?;
+    ui.wait_for("text:当前时段暂无弹幕")?;
+    ui.wait_for("id:detail-timeline >> id:pull-refresh-indicator")?;
+    ui.drag(
+        "id:danmaku-list",
+        point(px(0.), px(160.)),
+        DragOptions::default(),
+    )?;
+    ui.wait_for("text:刷新后的弹幕")?;
+    send_key(&mut ui, "back")?;
+    ui.wait_for("id:detail-overview-feed")?;
+    ui.set_viewport(Size::new(px(844.), px(390.)))?;
+    ui.send_host_event("test.full", json!(true))?;
+    ui.wait_for("id:player-drawer-danmaku")?;
+    ui.press("id:player-drawer-danmaku")?;
+    ui.wait_for("text:刷新后的弹幕")?;
+    ui.send_host_event("test.danmaku", json!("next-refresh"))?;
+    ui.drag(
+        "id:danmaku-row-0",
+        point(px(0.), px(160.)),
+        DragOptions::default(),
+    )?;
+    ui.wait_for("text:全屏刷新后的弹幕")?;
+    assert!(ui.screen().id("id:player-fullscreen-drawer").is_ok());
+    ui.send_host_event("test.danmaku", json!("disabled"))?;
+    ui.wait_for("text:弹幕已关闭")?;
+    assert!(
+        !ui.screen()
+            .matches("id:detail-timeline >> id:pull-refresh-indicator")?
+    );
+    Ok(())
+}
+
+#[test]
+fn phone_danmaku_updates_at_top_and_holds_rows_while_reading() -> Result<(), String> {
+    let (_dir, mut ui) = start_fixture::<PhoneWithOwner>(390., 844., 390)?;
+    ui.wait_for("id:detail-more")?;
+    ui.press("id:detail-more")?;
+    ui.wait_for("text:弹幕列表")?;
+    ui.press("text:弹幕列表")?;
+    ui.send_host_event("test.danmaku", json!("populated"))?;
+    ui.wait_for("text:前方高能")?;
+    ui.send_host_event("test.danmaku", json!("long-list"))?;
+    ui.wait_for("text:弹幕1")?;
+    ui.scroll("id:danmaku-list", px(150.))?;
+    ui.send_host_event("test.danmaku", json!("populated"))?;
+    assert!(ui.screen().id("id:danmaku-row-5").is_ok());
+    assert!(!ui.shows("前方高能"));
+    ui.scroll("id:danmaku-list", px(-240.))?;
+    ui.wait_for("text:前方高能")?;
+    Ok(())
+}
+
+#[test]
 fn phone_danmaku_inline_and_fullscreen_drawer_separation_and_actions() -> Result<(), String> {
     let (_dir, mut ui) = start_fixture::<PhoneWithOwner>(390., 844., 390)?;
     ui.wait_for("id:detail-more")?;
@@ -554,9 +630,15 @@ fn phone_danmaku_inline_and_fullscreen_drawer_separation_and_actions() -> Result
 
     ui.send_host_event("test.danmaku", json!("empty"))?;
     ui.wait_for("text:当前时段暂无弹幕")?;
+    assert!(!ui.shows("刷新弹幕"));
 
     ui.send_host_event("test.danmaku", json!("disabled"))?;
     ui.wait_for("text:弹幕已关闭")?;
+    assert!(
+        ui.screen()
+            .id("id:detail-timeline >> id:pull-refresh-indicator")
+            .is_err()
+    );
 
     ui.send_host_event("test.danmaku", json!("unavailable"))?;
     ui.wait_for("text:当前视频暂不支持弹幕")?;
@@ -660,6 +742,7 @@ fn phone_danmaku_inline_and_fullscreen_drawer_separation_and_actions() -> Result
     ui.press("id:player-drawer-danmaku")?;
     ui.wait_for("id:player-fullscreen-drawer")?;
     ui.wait_for("id:detail-timeline")?;
+    assert!(!ui.shows("刷新弹幕"));
     ui.wait_for("id:danmaku-more-0")?;
     ui.press("id:danmaku-more-0")?;
     ui.wait_for("id:detail-actions-menu")?;
