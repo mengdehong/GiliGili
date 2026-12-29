@@ -1586,7 +1586,18 @@ fn prepared_worker_is_reused_for_non_zero_gain_and_consecutive_gain_changes() {
             assert!(Instant::now() < deadline, "timed out waiting for recorded gain");
             thread::sleep(Duration::from_millis(5));
         };
-        assert_eq!(applied, expected_gain);
+        match applied {
+            session::RecordedGain::Property(gain) => assert_eq!(gain, expected_gain),
+            session::RecordedGain::Filter(af) if expected_gain == 0. => {
+                assert!(!af.contains("gili-gain"), "expected gain filter removed, got {af:?}");
+            }
+            session::RecordedGain::Filter(af) => {
+                assert!(
+                    af.contains("gili-gain") && af.contains(&format!("{expected_gain}dB")),
+                    "expected gain filter for {expected_gain}, got {af:?}"
+                );
+            }
+        }
     }
 
     backend.wait_for_stopped_players();

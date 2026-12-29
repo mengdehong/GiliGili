@@ -36,13 +36,13 @@ impl AudioMeter {
         if now >= self.next? {
             let db = audible
                 .then(|| {
-                    mpv.get_property::<String>(
-                        "af-metadata/gili-level/by-key/lavfi.astats.Overall.RMS_level",
-                    )
-                    .ok()
+                    mpv.get_property::<crate::diagnostics::MpvNode>("af-metadata/gili-level")
+                        .ok()
+                        .and_then(|meta| {
+                            meta.string(c"lavfi.astats.Overall.RMS_level")?.parse::<f32>().ok()
+                        })
                 })
                 .flatten()
-                .and_then(|v| v.parse::<f32>().ok())
                 .filter(|v| v.is_finite())
                 .unwrap_or(-70.);
             self.smooth(db);

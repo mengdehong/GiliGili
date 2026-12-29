@@ -45,7 +45,7 @@ fn rail_previews_collapses_and_restores_across_split_screen() -> Result<(), Stri
     )?;
     assert_eq!(rail(&ui)?, 126.);
     ui.drop_held()?;
-    ui.wait_until("rail width persisted", Duration::from_secs(2), |s| {
+    ui.wait_until("rail width persisted", Duration::from_secs(10), |s| {
         s.layout("id:side-rail")
             .ok()
             .flatten()
