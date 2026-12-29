@@ -833,6 +833,12 @@ fn PullRefreshFixture() -> impl IntoElement {
                 )
             }))
             .child(text(move || format!("total:{:?}", d.total.get())))
+            .child(d.tab_tools(
+                || None,
+                move |tool| {
+                    d.activate(tool, panel);
+                },
+            ))
             .child(d.phone_view(panel, |_| false, |_| {}, || {}))
     })
 }
@@ -870,7 +876,11 @@ fn phone_comments_pull_to_refresh_preserves_rows_and_recovers_from_errors() -> R
     ui.first_render()?;
     ui.wait_for_within("id:comment-0", Duration::from_secs(5))?;
 
-    assert!(ui.screen().id("id:pull-refresh-indicator").is_ok());
+    let indicator = ui
+        .screen()
+        .layout("id:pull-refresh-indicator")?
+        .ok_or("pull-refresh-indicator")?;
+    assert_eq!(indicator.bounds.size.height.0, 30.);
     assert!(ui.shows("refreshing:false"));
     assert!(ui.shows("sort:new"));
     assert!(ui.shows("初始评论内容"));
@@ -895,6 +905,16 @@ fn phone_comments_pull_to_refresh_preserves_rows_and_recovers_from_errors() -> R
     assert!(!ui.shows("初始评论内容"));
     assert!(ui.shows("total:Some(12)"));
 
+    ui.press("id:comment-sort-new")?;
+    ui.send_host_event("giligili.cancelRequest", json!(true))?;
+    assert!(ui.shows("refreshing:true"));
+    assert!(ui.shows("刷新后的评论"));
+    ui.send_host_event(
+        "giligili.finishRefreshOk",
+        json!({"id": 23, "message": "再次点击最新后的评论", "total": 13}),
+    )?;
+    assert!(ui.shows("再次点击最新后的评论"));
+
     ui.drag(
         "id:comment-0",
         point(px(0.), px(160.)),
@@ -904,14 +924,14 @@ fn phone_comments_pull_to_refresh_preserves_rows_and_recovers_from_errors() -> R
     assert!(ui.shows("refreshing:true"));
     ui.send_host_event("giligili.finishRefreshErr", json!("刷新超时"))?;
     assert!(ui.shows("refreshing:false"));
-    assert!(ui.shows("刷新后的评论"));
+    assert!(ui.shows("再次点击最新后的评论"));
     assert!(ui.shows("暂时无法查看此内容"));
     assert!(ui.shows("重试"));
 
     ui.press("text:重试")?;
     ui.send_host_event("giligili.cancelRequest", json!(true))?;
     assert!(ui.shows("refreshing:true"));
-    assert!(ui.shows("刷新后的评论"));
+    assert!(ui.shows("再次点击最新后的评论"));
     ui.send_host_event(
         "giligili.finishRefreshOk",
         json!({"id": 33, "message": "重试恢复后的评论", "total": 13}),
@@ -944,5 +964,29 @@ fn phone_comments_pull_to_refresh_preserves_rows_and_recovers_from_errors() -> R
     assert!(ui.shows("refreshing:false"));
     assert!(ui.shows("暂时无法查看此内容"));
     assert!(ui.shows("重试"));
+    Ok(())
+}
+
+#[test]
+fn tablet_composer_does_not_double_pad_bottom_safe_area() -> Result<(), String> {
+    let (_dir, mut ui) = comments_ui(820, false)?;
+    ui.set_environment("tablet gesture bar", |env| {
+        env.safe_area = Edges {
+            top: px(24.),
+            right: px(0.),
+            bottom: px(24.),
+            left: px(0.),
+        };
+    })?;
+    let field = ui
+        .screen()
+        .layout("id:comment-input")?
+        .ok_or("comment-input")?
+        .bounds;
+    let bottom_gap = 660. - (field.origin.y.0 + field.size.height.0);
+    assert!(
+        (bottom_gap - 10.).abs() < 0.5,
+        "expected symmetric tablet composer bottom gap (~10pt), got bottom_gap={bottom_gap} (field={field:?})"
+    );
     Ok(())
 }

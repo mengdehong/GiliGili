@@ -1253,16 +1253,7 @@ impl Discussion {
             .border_t(move || px(1. / pixel_ratio().max(1.)))
             .border_t_color(tokens::hairline)
             .px(px(12.))
-            .pt(px(9.))
-            .pb(move || {
-                let ctx = self.shell.policy();
-                px(9.
-                    + if ctx.is_tablet() {
-                        ctx.safe_area.bottom.min(20.)
-                    } else {
-                        0.
-                    })
-            })
+            .py(px(9.))
             .gap(px(4.))
             .child(when(
                 move || feedback.with(|s| !s.is_empty()),
