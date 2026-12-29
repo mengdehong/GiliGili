@@ -621,10 +621,15 @@ impl LibraryView {
         let keyword = self.keyword.clone();
         let removed = removed.to_vec();
         let cacheable = removed.is_empty();
+        let history_flush = matches!(list, LibraryList::History)
+            .then(|| ui_core::services::LocalHistory::pending_flush(cx));
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn_read(Priority::page(keep), async move {
+                    if let Some(flush) = history_flush {
+                        flush.await;
+                    }
                     account(&api, list.purpose()).map(|account| {
                         let uid = account.as_ref().map(|account| account.uid);
                         let filter = if uid == previous { filter } else { initial };
@@ -817,11 +822,17 @@ impl LibraryView {
         let category = self.history_filter.category.clone();
         let keyword = self.keyword.clone();
         let cookie = self.account.as_ref().map(|a| a.cookie.clone());
+        let history_flush = local
+            .is_some()
+            .then(|| ui_core::services::LocalHistory::pending_flush(cx));
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn_read(Priority::Background, async move {
                     if let Some(identity) = local {
+                        if let Some(flush) = history_flush {
+                            flush.await;
+                        }
                         let Cursor::Local(before) = request_cursor else {
                             return Err(RequestError::Unavailable("本机分页位置无效".into()));
                         };

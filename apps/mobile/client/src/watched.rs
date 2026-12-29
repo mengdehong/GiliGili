@@ -47,9 +47,7 @@ pub fn merge(
     revision: WatchedRevision,
     intervals: &WatchedIntervals,
 ) -> Result<WatchedSave, RequestError> {
-    app.history()
-        .map_err(storage_error)?
-        .merge_watched_coverage(key, revision, intervals)
+    app.with_history(|history| history.merge_watched_coverage(key, revision, intervals))
         .map_err(storage_error)
 }
 

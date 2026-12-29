@@ -438,8 +438,10 @@ impl MainView {
                 Route::Live { view, .. } => view.update(cx, |view, cx| view.stop(None, cx)),
                 _ => {}
             }
+            let history_flush = LocalHistory::pending_flush(cx);
             let backend = playback_backend(cx);
             cx.background_executor().spawn(async move {
+                history_flush.await;
                 if let Some((session, api, revision)) = session {
                     session.save(api, revision);
                 }

@@ -1097,6 +1097,7 @@ impl FavoritesView {
         let fetch_folders = !directory
             && self.folder_id().is_some()
             && (self.folders.is_empty() || mode == LoadMode::Refresh);
+        let history_flush = ui_core::services::LocalHistory::pending_flush(cx);
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
@@ -1139,6 +1140,9 @@ impl FavoritesView {
                                     _ => None,
                                 };
                                 if !all {
+                                    if history.is_some() {
+                                        history_flush.await;
+                                    }
                                     let continuation = history.and_then(|identity| {
                                         let episodes: Vec<_> = resources
                                             .items
@@ -1407,6 +1411,7 @@ impl FavoritesView {
             && !cx.global::<ui_core::incognito::Incognito>().is_enabled()
             && matches!(source, Source::MemberSeason { .. } | Source::SubscribedSeason(..));
         let sync = ui_core::watch_sync::scope(cx).is_some();
+        let history_wait = continuation.then(|| ui_core::services::LocalHistory::pending_wait(cx));
         self.run(
             window,
             cx,
@@ -1419,7 +1424,8 @@ impl FavoritesView {
                 if reverse {
                     episodes.reverse();
                 }
-                let target = if continuation {
+                let target = if let Some(wait) = history_wait {
+                    wait();
                     let identity = ui_core::services::LocalHistory::playback_identity(api);
                     Some(api.episode_history(&episodes, identity, sync)?.continuation())
                 } else {

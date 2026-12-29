@@ -922,7 +922,9 @@ impl DetailView {
         let playlist = keys(EpisodeList::Playlist);
         let collection = keys(EpisodeList::Collection);
         let api = self.api.clone();
+        let history_flush = LocalHistory::pending_flush(cx);
         let read = cx.background_executor().spawn_read(Priority::Background, async move {
+            history_flush.await;
             let store = api.playback_reader()?;
             let remote = cloud.as_ref().map_or(&[][..], |snapshot| snapshot.videos.as_slice());
             let load = |keys: &[EpisodeKey]| {

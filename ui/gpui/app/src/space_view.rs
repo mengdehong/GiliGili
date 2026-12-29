@@ -1333,6 +1333,7 @@ impl SpaceView {
         let continuing = action == ListAction::Continue
             && origin == ListOrigin::Collection
             && !cx.global::<ui_core::incognito::Incognito>().is_enabled();
+        let history_flush = continuing.then(|| ui_core::services::LocalHistory::pending_flush(cx));
         let sync = ui_core::watch_sync::scope(cx).is_some();
         let task = cx.spawn(async move |view, cx| {
             let executor = cx.background_executor();
@@ -1356,6 +1357,9 @@ impl SpaceView {
                     entries.reverse();
                     return executor
                         .spawn_read(Priority::Playback, async move {
+                            if let Some(flush) = history_flush {
+                                flush.await;
+                            }
                             let identity = ui_core::services::LocalHistory::playback_identity(&api);
                             let target = api.episode_history(&entries, identity, sync)?.continuation();
                             Ok((entries, Some(target)))

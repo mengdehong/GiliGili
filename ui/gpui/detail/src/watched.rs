@@ -1,4 +1,4 @@
-use std::{path::Path, time::Instant};
+use std::{path::Path, sync::Arc, time::Instant};
 
 use app_core::{
     accounts::Purpose,
@@ -70,6 +70,12 @@ impl Persisted {
         });
         self.visible.insert(range);
     }
+}
+
+struct PendingWatchedWrite {
+    key: WatchedKey,
+    revision: WatchedRevision,
+    intervals: WatchedIntervals,
 }
 
 #[derive(Default)]
@@ -197,6 +203,42 @@ impl WatchedPlayback {
             .map_or_else(|| self.session.ranges(), |persisted| persisted.visible.as_slice())
     }
 
+    fn take_pending(&mut self, scope: Scope, force: bool, now: Instant) -> Option<PendingWatchedWrite> {
+        if scope.private || self.scope != Some(scope) {
+            return None;
+        }
+        let persisted = self.persisted.as_mut()?;
+        if persisted.pending.is_empty() || (!force && now < persisted.next_save) {
+            return None;
+        }
+        persisted.next_save = now + SAVE_INTERVAL;
+        Some(PendingWatchedWrite {
+            key: WatchedKey {
+                identity: persisted.key.identity,
+                media: persisted.key.media.clone(),
+            },
+            revision: persisted.revision,
+            intervals: std::mem::take(&mut persisted.pending),
+        })
+    }
+
+    fn restore_pending(
+        &mut self,
+        scope: Scope,
+        revision: WatchedRevision,
+        intervals: &WatchedIntervals,
+    ) {
+        if self.scope == Some(scope)
+            && let Some(persisted) = &mut self.persisted
+            && persisted.revision == revision
+        {
+            for &range in intervals.as_slice() {
+                persisted.pending.insert(range);
+            }
+        }
+    }
+
+    #[cfg(test)]
     fn save(
         &mut self,
         scope: Scope,
@@ -204,21 +246,20 @@ impl WatchedPlayback {
         now: Instant,
         merge: impl FnOnce(&WatchedKey, WatchedRevision, &WatchedIntervals) -> Result<WatchedSave, String>,
     ) -> Result<(), String> {
-        if scope.private || self.scope != Some(scope) {
-            return Ok(());
-        }
-        let Some(persisted) = &mut self.persisted else {
+        let Some(write) = self.take_pending(scope, force, now) else {
             return Ok(());
         };
-        if persisted.pending.is_empty() || (!force && now < persisted.next_save) {
-            return Ok(());
+        match merge(&write.key, write.revision, &write.intervals) {
+            Ok(WatchedSave::Saved) => Ok(()),
+            Ok(WatchedSave::Cleared) => {
+                self.invalidate();
+                Ok(())
+            }
+            Err(error) => {
+                self.restore_pending(scope, write.revision, &write.intervals);
+                Err(error)
+            }
         }
-        persisted.next_save = now + SAVE_INTERVAL;
-        match merge(&persisted.key, persisted.revision, &persisted.pending)? {
-            WatchedSave::Saved => persisted.pending = WatchedIntervals::default(),
-            WatchedSave::Cleared => self.invalidate(),
-        }
-        Ok(())
     }
 }
 
@@ -244,7 +285,7 @@ impl DetailView {
         }
     }
 
-    fn sync_watched_context(&mut self, scope: Scope, cx: &App) -> bool {
+    fn sync_watched_context(&mut self, scope: Scope, cx: &mut Context<Self>) -> bool {
         let Some(previous) = self.watched.scope.filter(|previous| *previous != scope) else {
             return false;
         };
@@ -255,7 +296,7 @@ impl DetailView {
         true
     }
 
-    pub(super) fn bind_watched(&mut self, cx: &App) {
+    pub(super) fn bind_watched(&mut self, cx: &mut Context<Self>) {
         let scope = Scope::read(self.watch.is_private(), cx);
         self.sync_watched_context(scope, cx);
         let result = self.watched.bind(scope, Instant::now(), |media| {
@@ -277,24 +318,43 @@ impl DetailView {
         self.watched.ranges(Scope::read(self.watch.is_private(), cx))
     }
 
-    pub(super) fn save_watched(&mut self, force: bool, cx: &App) {
+    pub(super) fn save_watched(&mut self, force: bool, cx: &mut Context<Self>) {
         let scope = Scope::read(self.watch.is_private(), cx);
         self.sync_watched_context(scope, cx);
         self.flush_watched(scope, force, cx);
     }
 
-    fn flush_watched(&mut self, scope: Scope, force: bool, cx: &App) {
-        let result = self
-            .watched
-            .save(scope, force, Instant::now(), |key, revision, pending| {
-                cx.global::<LocalHistory>()
-                    .store()?
-                    .merge_watched_coverage(key, revision, pending)
-                    .map_err(|error| error.to_string())
+    fn flush_watched(&mut self, scope: Scope, force: bool, cx: &mut Context<Self>) {
+        let Some(write) = self.watched.take_pending(scope, force, Instant::now()) else {
+            return;
+        };
+        let intervals = Arc::new(write.intervals);
+        let retry_intervals = Arc::clone(&intervals);
+        let revision = write.revision;
+        let done = cx.global::<LocalHistory>().enqueue_write(move |store| {
+            store
+                .merge_watched_coverage(&write.key, write.revision, &intervals)
+                .map_err(|error| error.to_string())
+        });
+        cx.spawn(async move |view, cx| {
+            let Ok(result) = done.recv().await else {
+                return;
+            };
+            let _ = view.update(cx, |view, cx| match result {
+                Ok(WatchedSave::Saved) => {}
+                Ok(WatchedSave::Cleared) => {
+                    if view.watched.scope == Some(scope) {
+                        view.watched.invalidate();
+                        cx.notify();
+                    }
+                }
+                Err(error) => {
+                    view.watched.restore_pending(scope, revision, &retry_intervals);
+                    local_data(cx).record_error("无法保存本地已看区间", &error);
+                }
             });
-        if let Err(error) = result {
-            local_data(cx).record_error("无法保存本地已看区间", &error);
-        }
+        })
+        .detach();
     }
 }
 
@@ -592,5 +652,26 @@ mod tests {
         }
         loaded(&mut watched, cleared, &[]);
         assert!(watched.ranges(cleared).is_empty());
+    }
+
+    #[test]
+    fn failed_async_watched_write_restores_pending_ranges_without_dropping_newer_coverage() {
+        let mut watched = WatchedPlayback::default();
+        watched.select(part(10));
+        let scope = public();
+        loaded(&mut watched, scope, &[range(0., 2.)]);
+        watched.observe(&playing(5.), false);
+        watched.observe(&playing(6.), false);
+        let Some(first) = watched.take_pending(scope, true, Instant::now()) else {
+            return;
+        };
+        assert_eq!(first.intervals.as_slice(), &[range(5., 6.)]);
+        watched.observe(&playing(6.5), false);
+        watched.restore_pending(scope, first.revision, &first.intervals);
+        let second = watched.take_pending(scope, true, Instant::now());
+        assert_eq!(
+            second.map(|write| write.intervals.as_slice().to_vec()),
+            Some(vec![range(5., 6.5)])
+        );
     }
 }

@@ -364,6 +364,7 @@ impl MainView {
         }
         self.cancel_pending_link(cx);
         let api = application(cx);
+        let history_flush = ui_core::services::LocalHistory::pending_flush(cx);
         let scope = ui_core::playback::ResumeScope::read(cx);
         let sync = ui_core::watch_sync::scope(cx).is_some();
         self.link_status = Some(LinkStatus::loading("正在读取合集进度…"));
@@ -371,6 +372,7 @@ impl MainView {
             let result = cx
                 .background_executor()
                 .spawn_read(Priority::Playback, async move {
+                    history_flush.await;
                     api.collection_playback(uid, id, sync, || true)
                 })
                 .await;
@@ -525,10 +527,12 @@ impl MainView {
         let scope = ui_core::playback::ResumeScope::read(cx);
         self.link_status = Some(LinkStatus::loading(format!("正在打开{name}…")));
         let api = crate::application(cx);
+        let history_flush = ui_core::services::LocalHistory::pending_flush(cx);
         self.link_request = Some(cx.spawn_in(window, async move |view, cx| {
             let season = cx
                 .background_executor()
                 .spawn_read(Priority::Playback, async move {
+                    history_flush.await;
                     let follow = match open {
                         SeasonOpen::Resume(resume) => Some(resume),
                         _ => None,

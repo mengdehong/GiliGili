@@ -201,9 +201,37 @@ pub struct SeasonEntry {
     pub total: NonZeroU32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaybackRecord {
+    Review { identity: Identity, watch: LocalWatch },
+    GuestResume(ResumePoint),
+    GuestCompletion { cid: NonZeroU64, part: NonZeroU32 },
+    AccountResume { uid: NonZeroU64, watch: LocalWatch },
+}
+
 pub trait PlaybackHistory {
     fn save_review(&self, identity: Identity, bvid: &Bvid, watch: LocalWatch) -> HistoryResult<()>;
     fn save_season_entry(&self, bvid: &Bvid, cid: NonZeroU64, entry: SeasonEntry) -> HistoryResult<()>;
+    fn save_progress(
+        &self,
+        bvid: &Bvid,
+        metadata: Option<(&crate::VideoDetail, NonZeroU32)>,
+        season: Option<(NonZeroU64, SeasonEntry)>,
+        record: PlaybackRecord,
+    ) -> HistoryResult<()> {
+        if let Some((detail, part)) = metadata {
+            self.save_metadata(detail, part)?;
+        }
+        if let Some((cid, entry)) = season {
+            self.save_season_entry(bvid, cid, entry)?;
+        }
+        match record {
+            PlaybackRecord::Review { identity, watch } => self.save_review(identity, bvid, watch),
+            PlaybackRecord::GuestResume(point) => self.save_resume(bvid, point),
+            PlaybackRecord::GuestCompletion { cid, part } => self.save_guest_completion(bvid, cid, part),
+            PlaybackRecord::AccountResume { uid, watch } => self.save_account_resume(uid, bvid, watch),
+        }
+    }
     fn season_activity(
         &self,
         identity: Identity,

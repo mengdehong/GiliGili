@@ -1,17 +1,20 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
 
 use app_core::{
     accounts::Identity,
     history::{
-        AccountResume, HistoryResult, LocalWatch, PlaybackActivity, PlaybackHistory, PlaybackSettings,
-        ResumePoint, SeasonEntry, WatchPoint, WatchProgress,
+        AccountResume, HistoryResult, LocalWatch, PlaybackActivity, PlaybackHistory, PlaybackRecord,
+        PlaybackSettings, ResumePoint, SeasonEntry, WatchPoint, WatchProgress,
     },
     links::Bvid,
 };
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, Error, OptionalExtension, Result, Row, Transaction, params, types::Type};
+use rusqlite::{
+    Connection, Error, OptionalExtension, Result, Row, Transaction, TransactionBehavior, params,
+    types::Type,
+};
 
 use super::{HistoryStore, ANONYMOUS_ACCOUNT, account_uid};
 
@@ -113,7 +116,8 @@ pub(super) fn migrate(transaction: &Transaction<'_>) -> Result<()> {
     }
     transaction.execute_batch(
         "CREATE INDEX IF NOT EXISTS activity_owner ON playback_activity(account_uid,recency);
-         CREATE INDEX IF NOT EXISTS activity_media ON playback_activity(bvid,part)",
+         CREATE INDEX IF NOT EXISTS activity_media ON playback_activity(bvid,part);
+         CREATE INDEX IF NOT EXISTS activity_account_bvid_cid ON playback_activity(account_uid,bvid,cid)",
     )?;
     Ok(())
 }
@@ -133,17 +137,26 @@ impl PlaybackHistory for HistoryStore {
     }
 
     fn save_season_entry(&self, bvid: &Bvid, cid: NonZeroU64, entry: SeasonEntry) -> HistoryResult<()> {
-        self.connection.execute(
-            "INSERT OR REPLACE INTO season_metadata VALUES(?,?,?,?,?,?)",
-            params![
-                bvid.as_str(),
-                cid,
-                entry.season,
-                entry.episode,
-                entry.number,
-                entry.total
-            ],
-        )?;
+        write_season_entry(&self.connection, bvid, cid, entry)?;
+        Ok(())
+    }
+
+    fn save_progress(
+        &self,
+        bvid: &Bvid,
+        metadata: Option<(&app_core::VideoDetail, NonZeroU32)>,
+        season: Option<(NonZeroU64, SeasonEntry)>,
+        record: PlaybackRecord,
+    ) -> HistoryResult<()> {
+        let transaction = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        if let Some((detail, part)) = metadata {
+            write_metadata(&transaction, detail, part)?;
+        }
+        if let Some((cid, entry)) = season {
+            write_season_entry(&transaction, bvid, cid, entry)?;
+        }
+        write_record(&transaction, bvid, record)?;
+        transaction.commit()?;
         Ok(())
     }
 
@@ -152,9 +165,12 @@ impl PlaybackHistory for HistoryStore {
         identity: Identity,
         seasons: &[NonZeroU64],
     ) -> HistoryResult<Vec<(app_core::pgc_browse::PgcWatch, NonZeroU32)>> {
+        if seasons.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut query = self.connection.prepare(
             "SELECT season, episode, number, total, watched_at_ms, position_ms
-             FROM season_metadata JOIN playback_activity USING(bvid,cid)
+             FROM season_metadata CROSS JOIN playback_activity USING(bvid,cid)
              WHERE account_uid = ?1 AND season IN (SELECT value FROM json_each(?2))
              AND review = 0 AND watched_at_ms IS NOT NULL ORDER BY watched_at_ms DESC, recency DESC",
         )?;
@@ -198,20 +214,7 @@ impl PlaybackHistory for HistoryStore {
     }
 
     fn save_metadata(&self, detail: &app_core::VideoDetail, part: NonZeroU32) -> HistoryResult<()> {
-        let duration = detail.parts.iter().find(|p| p.number == part).and_then(|p| p.duration);
-        self.connection.execute(
-            "INSERT OR REPLACE INTO media_metadata VALUES(?,?,?,?,?,?,?,?)",
-            params![
-                detail.bvid.as_str(),
-                part,
-                detail.title,
-                detail.cover,
-                detail.owner_id,
-                detail.owner,
-                duration.map(|d| d.as_secs()),
-                Utc::now().timestamp_millis()
-            ],
-        )?;
+        write_metadata(&self.connection, detail, part)?;
         Ok(())
     }
 
@@ -312,25 +315,40 @@ impl PlaybackHistory for HistoryStore {
         keys: Option<&[app_core::list::HistoryKey]>,
     ) -> HistoryResult<()> {
         let account = account_uid(identity);
-        let tx = self.connection.unchecked_transaction()?;
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         if let Some(keys) = keys {
-            for key in keys {
-                tx.execute(
+            if !keys.is_empty() {
+                let mut delete_resume = tx.prepare(
                     "DELETE FROM playback_resume WHERE account_uid=?1 AND bvid=?2
                      AND part=(SELECT part FROM playback_activity
                                WHERE account_uid=?1 AND bvid=?2 AND recency=?3)",
-                    params![account.as_ref(), key.business, key.kid],
                 )?;
-                tx.execute(
+                let mut delete_activity = tx.prepare(
                     "DELETE FROM playback_activity WHERE account_uid=?1 AND bvid=?2 AND recency=?3",
-                    params![account.as_ref(), key.business, key.kid],
                 )?;
+                let mut bvids = HashSet::with_capacity(keys.len());
+                for key in keys {
+                    delete_resume.execute(params![account.as_ref(), key.business, key.kid])?;
+                    delete_activity.execute(params![account.as_ref(), key.business, key.kid])?;
+                    bvids.insert(key.business.as_str());
+                }
+                let mut gc_metadata = tx.prepare(
+                    "DELETE FROM media_metadata
+                     WHERE bvid=?1
+                       AND NOT EXISTS(SELECT 1 FROM playback_activity a WHERE a.bvid=media_metadata.bvid AND a.part=media_metadata.part)",
+                )?;
+                for bvid in bvids {
+                    gc_metadata.execute([bvid])?;
+                }
             }
         } else {
             tx.execute("DELETE FROM playback_resume WHERE account_uid=?", [account.as_ref()])?;
             tx.execute("DELETE FROM playback_activity WHERE account_uid=?", [account.as_ref()])?;
+            tx.execute(
+                "DELETE FROM media_metadata WHERE NOT EXISTS(SELECT 1 FROM playback_activity a WHERE a.bvid=media_metadata.bvid AND a.part=media_metadata.part)",
+                [],
+            )?;
         }
-        tx.execute("DELETE FROM media_metadata WHERE NOT EXISTS(SELECT 1 FROM playback_activity a WHERE a.bvid=media_metadata.bvid AND a.part=media_metadata.part)",[])?;
         tx.commit()?;
         Ok(())
     }
@@ -370,26 +388,8 @@ impl PlaybackHistory for HistoryStore {
     }
 
     fn save_resume(&self, bvid: &Bvid, point: ResumePoint) -> HistoryResult<()> {
-        let position_ms = position_ms(point.position)?;
-        if position_ms == 0 {
-            return self.clear_resume(bvid, point.cid);
-        }
-
-        let transaction = self.connection.unchecked_transaction()?;
-        transaction.execute(
-            "INSERT OR REPLACE INTO playback_resume (account_uid, bvid, cid, part, position_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![ANONYMOUS_ACCOUNT, bvid.as_str(), point.cid, point.part, position_ms],
-        )?;
-        save_activity(
-            &transaction,
-            ANONYMOUS_ACCOUNT,
-            bvid,
-            point.part,
-            point.cid,
-            position_ms,
-            false,
-        )?;
+        let transaction = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        write_guest_resume(&transaction, bvid, point)?;
         transaction.commit()?;
         Ok(())
     }
@@ -405,9 +405,8 @@ impl PlaybackHistory for HistoryStore {
         cid: NonZeroU64,
         part: NonZeroU32,
     ) -> HistoryResult<()> {
-        let transaction = self.connection.unchecked_transaction()?;
-        clear_guest_resume(&transaction, bvid, cid)?;
-        save_activity(&transaction, ANONYMOUS_ACCOUNT, bvid, part, cid, COMPLETED_MS, false)?;
+        let transaction = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        write_guest_completion(&transaction, bvid, cid, part)?;
         transaction.commit()?;
         Ok(())
     }
@@ -466,20 +465,8 @@ impl PlaybackHistory for HistoryStore {
     }
 
     fn save_account_resume(&self, uid: NonZeroU64, bvid: &Bvid, watch: LocalWatch) -> HistoryResult<()> {
-        let account = uid.to_string();
-        let position_ms = watch_ms(watch.point.progress)?;
-        let transaction = self.connection.unchecked_transaction()?;
-        transaction.execute(
-            "INSERT INTO playback_resume (account_uid, bvid, cid, part, position_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (account_uid, bvid) DO UPDATE SET
-                 rowid = excluded.rowid,
-                 cid = excluded.cid,
-                 part = excluded.part,
-                 position_ms = excluded.position_ms",
-            params![account, bvid.as_str(), watch.point.cid, watch.part, position_ms],
-        )?;
-        save_activity(&transaction, &account, bvid, watch.part, watch.point.cid, position_ms, false)?;
+        let transaction = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        write_account_resume(&transaction, uid, bvid, watch)?;
         transaction.commit()?;
         Ok(())
     }
@@ -494,6 +481,116 @@ impl PlaybackHistory for HistoryStore {
             params![uid.to_string(), bvid.as_str(), point.cid, watch_ms(point.progress)?],
         )?;
         Ok(())
+    }
+}
+
+fn write_metadata(
+    connection: &Connection,
+    detail: &app_core::VideoDetail,
+    part: NonZeroU32,
+) -> Result<()> {
+    let duration = detail.parts.iter().find(|p| p.number == part).and_then(|p| p.duration);
+    connection.execute(
+        "INSERT OR REPLACE INTO media_metadata VALUES(?,?,?,?,?,?,?,?)",
+        params![
+            detail.bvid.as_str(),
+            part,
+            detail.title,
+            detail.cover,
+            detail.owner_id,
+            detail.owner,
+            duration.map(|d| d.as_secs()),
+            Utc::now().timestamp_millis()
+        ],
+    )?;
+    Ok(())
+}
+
+fn write_season_entry(
+    connection: &Connection,
+    bvid: &Bvid,
+    cid: NonZeroU64,
+    entry: SeasonEntry,
+) -> Result<()> {
+    connection.execute(
+        "INSERT OR REPLACE INTO season_metadata VALUES(?,?,?,?,?,?)",
+        params![
+            bvid.as_str(),
+            cid,
+            entry.season,
+            entry.episode,
+            entry.number,
+            entry.total
+        ],
+    )?;
+    Ok(())
+}
+
+fn write_guest_resume(connection: &Connection, bvid: &Bvid, point: ResumePoint) -> Result<()> {
+    let position_ms = position_ms(point.position)?;
+    if position_ms == 0 {
+        return clear_guest_resume(connection, bvid, point.cid);
+    }
+    connection.execute(
+        "INSERT OR REPLACE INTO playback_resume (account_uid, bvid, cid, part, position_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![ANONYMOUS_ACCOUNT, bvid.as_str(), point.cid, point.part, position_ms],
+    )?;
+    save_activity(connection, ANONYMOUS_ACCOUNT, bvid, point.part, point.cid, position_ms, false)?;
+    Ok(())
+}
+
+fn write_guest_completion(
+    connection: &Connection,
+    bvid: &Bvid,
+    cid: NonZeroU64,
+    part: NonZeroU32,
+) -> Result<()> {
+    clear_guest_resume(connection, bvid, cid)?;
+    save_activity(connection, ANONYMOUS_ACCOUNT, bvid, part, cid, COMPLETED_MS, false)?;
+    Ok(())
+}
+
+fn write_account_resume(
+    connection: &Connection,
+    uid: NonZeroU64,
+    bvid: &Bvid,
+    watch: LocalWatch,
+) -> Result<()> {
+    let account = uid.to_string();
+    let position_ms = watch_ms(watch.point.progress)?;
+    connection.execute(
+        "INSERT INTO playback_resume (account_uid, bvid, cid, part, position_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (account_uid, bvid) DO UPDATE SET
+             rowid = excluded.rowid,
+             cid = excluded.cid,
+             part = excluded.part,
+             position_ms = excluded.position_ms",
+        params![account, bvid.as_str(), watch.point.cid, watch.part, position_ms],
+    )?;
+    save_activity(connection, &account, bvid, watch.part, watch.point.cid, position_ms, false)?;
+    Ok(())
+}
+
+fn write_record(connection: &Connection, bvid: &Bvid, record: PlaybackRecord) -> Result<()> {
+    match record {
+        PlaybackRecord::Review { identity, watch } => save_activity(
+            connection,
+            account_uid(identity).as_ref(),
+            bvid,
+            watch.part,
+            watch.point.cid,
+            watch_ms(watch.point.progress)?,
+            true,
+        ),
+        PlaybackRecord::GuestResume(point) => write_guest_resume(connection, bvid, point),
+        PlaybackRecord::GuestCompletion { cid, part } => {
+            write_guest_completion(connection, bvid, cid, part)
+        }
+        PlaybackRecord::AccountResume { uid, watch } => {
+            write_account_resume(connection, uid, bvid, watch)
+        }
     }
 }
 
