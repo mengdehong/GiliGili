@@ -7,10 +7,11 @@ use std::{
 
 use app_core::{
     Application, RequestError,
-    accounts::Purpose,
+    accounts::{Identity, Purpose},
     live_interaction::{
         FanMedal, LiveInteraction, MedalDisplay, MedalDisplayOption, MedalPage, TraceSession,
     },
+    snapshots::{self, SnapshotLoad},
     streams::{
         Codec, LiveArea as StreamArea, LiveContainer, LiveQuality, LiveRoomInfo, LiveStream,
         quality_distance,
@@ -69,9 +70,40 @@ pub struct Page {
     pub next: Option<NonZeroU32>,
 }
 
+fn live_reader(app: &Application) -> Option<NonZeroU64> {
+    match app
+        .accounts()
+        .ok()?
+        .selected(Purpose::Recommendations)
+        .ok()?
+    {
+        Identity::Saved(uid) => Some(uid),
+        Identity::Guest => None,
+    }
+}
+
 pub fn areas(app: &Application) -> Result<Vec<LiveArea>, RequestError> {
-    app.live_directory()
-        .live_areas(app.search_cookie(false)?.as_ref())
+    areas_with_mode(app, SnapshotLoad::Open).map(|(areas, _)| areas)
+}
+
+pub fn areas_with_mode(
+    app: &Application,
+    mode: SnapshotLoad,
+) -> Result<(Vec<LiveArea>, bool), RequestError> {
+    let uid = live_reader(app);
+    let snapshot = snapshots::LIVE_AREAS.for_reader(uid);
+    let revision = app.snapshots().revision();
+    let (cached, refresh) = mode.plan(|| snapshot.read(app.snapshots()));
+    if let Some(areas) = cached {
+        return Ok((areas, refresh));
+    }
+    let areas = app
+        .live_directory()
+        .live_areas(app.search_cookie(false)?.as_ref())?;
+    if live_reader(app) == uid {
+        snapshot.write_at(app.snapshots(), revision, &areas);
+    }
+    Ok((areas, false))
 }
 
 pub fn page(app: &Application, browse: Browse, number: NonZeroU32) -> Result<Page, RequestError> {

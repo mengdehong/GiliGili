@@ -19,6 +19,7 @@ use app_core::{
         Segment, Source, Stats, Topic, TopicAction, TopicSort, Vote,
     },
     links::PageLink,
+    snapshots::{self, SnapshotLoad},
 };
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -103,12 +104,31 @@ pub struct FollowingStrip {
     pub has_more: bool,
 }
 
+pub fn following_strip_cached(
+    app: &Application,
+) -> Result<(Option<FollowingStrip>, bool), RequestError> {
+    let account = app.playback_account_for(Purpose::Main)?;
+    let Some(uid) = account.uid else {
+        return Err(RequestError::SignIn("登录主账号后可查看关注动态。".into()));
+    };
+    let (cached, refresh) =
+        SnapshotLoad::Open.plan(|| snapshots::followed_authors(uid).read(app.snapshots()));
+    let strip = cached.map(|page| FollowingStrip {
+        has_more: page.next.is_some(),
+        authors: strip_authors(page.items, &[]),
+    });
+    Ok((strip, refresh))
+}
+
 pub fn following_strip(app: &Application) -> Result<FollowingStrip, RequestError> {
     let account = app.playback_account_for(Purpose::Main)?;
     let (Some(uid), Some(cookie)) = (account.uid, account.cookie.as_ref()) else {
         return Err(RequestError::SignIn("登录主账号后可查看关注动态。".into()));
     };
+    let revision = app.snapshots().revision();
     let page = app.dynamic_feed().dynamic_followed(None, Some(cookie))?;
+    app.verify_reader(Purpose::Main, Identity::Saved(uid))?;
+    snapshots::followed_authors(uid).write_at(app.snapshots(), revision, &page);
     let has_more = page.next.is_some();
     let authors = page.items;
     let rooms = if authors.is_empty() {
@@ -791,6 +811,16 @@ pub fn load(
     position: Option<&Position>,
     filters: &dynamics::Filters,
 ) -> Result<Loaded, RequestError> {
+    load_with_mode(app, query, position, filters, SnapshotLoad::Open)
+}
+
+pub fn load_with_mode(
+    app: &Application,
+    query: &Query,
+    position: Option<&Position>,
+    filters: &dynamics::Filters,
+    mode: SnapshotLoad,
+) -> Result<Loaded, RequestError> {
     let account = app.playback_account_for(Purpose::Main)?;
     let reader = account.uid;
     let stream = &query.stream;
@@ -810,7 +840,8 @@ pub fn load(
     };
     let mut offset = position.map(|p| p.offset.clone());
     let mut items = vec![];
-    for _ in 0..3 {
+    let mut stale = false;
+    for attempt in 0..3 {
         let next =
             match stream {
                 Stream::Topics(keyword) => {
@@ -825,7 +856,24 @@ pub fn load(
                     None
                 }
                 Stream::Authors => {
-                    let page = api.dynamic_followed(offset.as_deref(), cookie)?;
+                    let revision = app.snapshots().revision();
+                    let snapshot = reader
+                        .filter(|_| attempt == 0 && offset.is_none())
+                        .map(snapshots::followed_authors);
+                    let page = if let Some(snapshot) = snapshot {
+                        let (cached, refresh) = mode.plan(|| snapshot.read(app.snapshots()));
+                        if let Some(page) = cached {
+                            stale |= refresh;
+                            page
+                        } else {
+                            let page = api.dynamic_followed(None, cookie)?;
+                            app.verify_reader(Purpose::Main, identity)?;
+                            snapshot.write_at(app.snapshots(), revision, &page);
+                            page
+                        }
+                    } else {
+                        api.dynamic_followed(offset.as_deref(), cookie)?
+                    };
                     items.extend(page.items.into_iter().take(200).map(|author| {
                         let person = author.person;
                         directory_card(
@@ -843,7 +891,24 @@ pub fn load(
                 }
                 _ => {
                     let source = stream.feed(order.selected).ok_or_else(invalid)?;
-                    let page = api.dynamic_feed(source, offset.as_deref(), cookie)?;
+                    let revision = app.snapshots().revision();
+                    let snapshot = reader
+                        .filter(|_| attempt == 0 && offset.is_none())
+                        .and_then(|uid| snapshots::dynamic_feed(uid, source));
+                    let page = if let Some(snapshot) = snapshot {
+                        let (cached, refresh) = mode.plan(|| snapshot.read(app.snapshots()));
+                        if let Some(page) = cached {
+                            stale |= refresh;
+                            page
+                        } else {
+                            let page = api.dynamic_feed(source, None, cookie)?;
+                            app.verify_reader(Purpose::Main, identity)?;
+                            snapshot.write_at(app.snapshots(), revision, &page);
+                            page
+                        }
+                    } else {
+                        api.dynamic_feed(source, offset.as_deref(), cookie)?
+                    };
                     if let Stream::Topic { sort, .. } = stream {
                         order.receive(&page, *sort);
                     }
@@ -901,6 +966,7 @@ pub fn load(
         page: Page { items, next },
         identity: Some(identity),
         order: matches!(stream, Stream::Topic { .. }).then_some(order),
+        stale,
     })
 }
 

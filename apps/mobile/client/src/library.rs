@@ -20,7 +20,7 @@ use crate::catalog::{Card, Target};
 
 mod history;
 pub use history::HistoryPage;
-pub(crate) use history::history_page;
+pub(crate) use history::{history_page, history_page_with_mode};
 
 const MAX_PAGES: u16 = 256;
 
@@ -359,6 +359,7 @@ pub struct Page {
     pub account: NonZeroU64,
     pub items: Vec<Card>,
     pub next: Option<Cursor>,
+    pub stale: bool,
 }
 
 struct Account {
@@ -455,13 +456,28 @@ fn cursor_valid(cursor: &Cursor, query: &Query, account: NonZeroU64) -> bool {
 pub fn directory(
     app: &Application,
 ) -> Result<(NonZeroU64, Vec<app_core::favorites::Folder>), RequestError> {
+    directory_with_mode(app, app_core::snapshots::SnapshotLoad::Open)
+        .map(|(uid, folders, _)| (uid, folders))
+}
+
+pub fn directory_with_mode(
+    app: &Application,
+    mode: app_core::snapshots::SnapshotLoad,
+) -> Result<(NonZeroU64, Vec<app_core::favorites::Folder>, bool), RequestError> {
     let account = capture(app, Purpose::Main)?;
+    let snapshot = app_core::snapshots::favorite_folders(account.uid);
+    let revision = app.snapshots().revision();
+    let (cached, refresh) = mode.plan(|| snapshot.read(app.snapshots()));
+    if let Some(folders) = cached {
+        return Ok((account.uid, folders, refresh));
+    }
     let cookie = account.source.cookie.as_ref().ok_or_else(sign_in)?;
     let folders = app
         .favorites()
         .owned_favorite_folders(account.uid, cookie)?;
     check(app, Purpose::Main, &account)?;
-    Ok((account.uid, folders))
+    snapshot.write_at(app.snapshots(), revision, &folders);
+    Ok((account.uid, folders, false))
 }
 
 pub fn folders(app: &Application) -> Result<Vec<Folder>, RequestError> {
@@ -683,6 +699,7 @@ pub(crate) fn page_with_refresh(
             account: uid,
             items: listing.cards,
             next: None,
+            stale: listing.stale,
         });
     }
     let account = capture(app, query.purpose())?;
@@ -690,15 +707,27 @@ pub(crate) fn page_with_refresh(
     let cookie = account.source.cookie.as_ref().ok_or_else(sign_in)?;
     let mut ids = ResourceIds::new();
     let mut watch_later_aids = WatchLaterIds::new();
+    let mut stale = false;
     let history_category = query.history_category();
     let (items, position) = if let Some(list) = query.list(&history_category) {
         let before = cursor.and_then(|cursor| match &cursor.position {
             Position::List(position) => Some(position),
             _ => None,
         });
-        let raw = app
-            .library()
-            .content_list(list, query.keyword(), before, cookie)?;
+        let raw = if before.is_none() {
+            let mode = if refresh {
+                app_core::snapshots::SnapshotLoad::Refresh
+            } else {
+                app_core::snapshots::SnapshotLoad::Open
+            };
+            let (page, is_stale) =
+                app.library_first_page(list, query.keyword(), cookie, account.uid, mode)?;
+            stale = is_stale;
+            page
+        } else {
+            app.library()
+                .content_list(list, query.keyword(), before, cookie)?
+        };
         let next = raw
             .next
             .filter(|next| Some(next) != before)
@@ -754,6 +783,7 @@ pub(crate) fn page_with_refresh(
                                 account: account.uid,
                                 items: Vec::new(),
                                 next: None,
+                                stale: false,
                             });
                         };
                         default.id
@@ -763,7 +793,25 @@ pub(crate) fn page_with_refresh(
             }
             _ => return Err(changed()),
         };
-        resources(
+        let folder_head = before.is_none()
+            && !collection.season()
+            && collection.search_all.is_none()
+            && collection.keyword.is_empty()
+            && collection.order == Sort::Added
+            && !collection.reverse;
+        let folder_mode = if refresh {
+            app_core::snapshots::SnapshotLoad::Refresh
+        } else {
+            app_core::snapshots::SnapshotLoad::Open
+        };
+        let video_account = app_core::video::VideoAccount {
+            cookie,
+            mid: account.uid,
+            csrf: account.csrf.as_deref(),
+            access_key: None,
+        };
+        let folder_stale = std::cell::Cell::new(false);
+        let result = resources(
             &collection,
             before.map(|(page, _)| page),
             &mut ids,
@@ -771,6 +819,12 @@ pub(crate) fn page_with_refresh(
                 SubscriptionId::Season(id) => {
                     app.favorites()
                         .subscribed_season_page(id, page, Some(cookie))
+                }
+                SubscriptionId::Folder(id) if folder_head && page == 1 => {
+                    let (fetched, is_stale) =
+                        app.favorite_folder_head(&video_account, id, folder_mode)?;
+                    folder_stale.set(is_stale);
+                    Ok(fetched)
                 }
                 SubscriptionId::Folder(id) => app.favorites().favorite_page(
                     if collection.search_all.is_some() {
@@ -784,7 +838,9 @@ pub(crate) fn page_with_refresh(
                     Some(cookie),
                 ),
             },
-        )?
+        )?;
+        stale = folder_stale.get();
+        result
     };
     check(app, query.purpose(), &account)?;
     let pages = cursor.map_or(1, |cursor| cursor.pages + 1);
@@ -803,10 +859,14 @@ pub(crate) fn page_with_refresh(
                 position,
                 pages,
             }),
+        stale,
     })
 }
 
-fn list_card(item: app_core::list::ListItem, watch_later_aids: &mut WatchLaterIds) -> Option<Card> {
+pub(crate) fn list_card(
+    item: app_core::list::ListItem,
+    watch_later_aids: &mut WatchLaterIds,
+) -> Option<Card> {
     let key = item.key.clone();
     let mut card = Card::from_list_item(item)?;
     match key {

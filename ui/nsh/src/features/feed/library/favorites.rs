@@ -238,63 +238,83 @@ impl Directory {
         }
         self.data.with(|d| d.folder_load = LoadPhase::Loading);
         let epoch = b.shell.identity_epoch.get_untracked();
-        b.shell.load(
-            self.folders,
-            Priority::Interactive,
-            library::directory,
-            move |result| {
-                if epoch != b.shell.identity_epoch.get_untracked() {
+        let mode = if refresh {
+            app_core::snapshots::SnapshotLoad::Refresh
+        } else {
+            app_core::snapshots::SnapshotLoad::Open
+        };
+        let client = b.shell.client.get();
+        let apply = move |uid: NonZeroU64, folders: Vec<Folder>, open_default: bool| {
+            let default = default_folder(&folders).map(|f| (f.id, f.title.clone()));
+            self.data.with(|d| {
+                d.account = Some(uid);
+                d.default = default.as_ref().map(|(id, _)| *id);
+                d.folder_load = LoadPhase::Idle;
+                d.folders = folders;
+                if refresh || d.subscriptions.is_empty() {
+                    d.subscriptions_tail = TailState::Ready(NonZeroU32::MIN);
+                }
+            });
+            self.changed();
+            if self
+                .data
+                .with(|d| d.subscriptions_tail == TailState::Ready(NonZeroU32::MIN))
+            {
+                self.more(b);
+            }
+            if open_default {
+                b.load.set(FeedLoad::Idle);
+                if let Some((id, name)) = default {
+                    b.route.set(Browse::Library(
+                        Query::Collection(Collection::new(uid, SubscriptionId::Folder(id))),
+                        name,
+                    ));
+                    b.fetch(Load::Open);
+                }
+            }
+        };
+        self.folders.start(async move {
+            let result = client
+                .read(Priority::Interactive, move |app| {
+                    library::directory_with_mode(app, mode)
+                })
+                .await;
+            if epoch != b.shell.identity_epoch.get_untracked() {
+                return;
+            }
+            let opening = b.route.get_untracked() == section(2);
+            let (uid, folders, stale) = match result {
+                Ok(data) => data,
+                Err(error) => {
+                    log::warn!("favorite directory: {}", error.diagnostic());
+                    if error.needs_sign_in() {
+                        self.clear();
+                    }
+                    self.data.with(|d| d.folder_load = LoadPhase::Failed);
+                    self.changed();
+                    if opening {
+                        b.load.set(FeedLoad::Failed {
+                            mode: Load::Refresh,
+                            message: describe(&error),
+                            needs_sign_in: error.needs_sign_in(),
+                        });
+                    }
                     return;
                 }
-                let opening = b.route.get_untracked() == section(2);
-                let (uid, folders) = match result {
-                    Ok(data) => data,
-                    Err(error) => {
-                        log::warn!("favorite directory: {}", error.diagnostic());
-                        if error.needs_sign_in() {
-                            self.clear();
-                        }
-                        self.data.with(|d| d.folder_load = LoadPhase::Failed);
-                        self.changed();
-                        if opening {
-                            b.load.set(FeedLoad::Failed {
-                                mode: Load::Refresh,
-                                message: describe(&error),
-                                needs_sign_in: error.needs_sign_in(),
-                            });
-                        }
-                        return;
-                    }
-                };
-                let default = default_folder(&folders).map(|f| (f.id, f.title.clone()));
-                self.data.with(|d| {
-                    d.account = Some(uid);
-                    d.default = default.as_ref().map(|(id, _)| *id);
-                    d.folder_load = LoadPhase::Idle;
-                    d.folders = folders;
-                    if refresh || d.subscriptions.is_empty() {
-                        d.subscriptions_tail = TailState::Ready(NonZeroU32::MIN);
-                    }
-                });
-                self.changed();
-                if self
-                    .data
-                    .with(|d| d.subscriptions_tail == TailState::Ready(NonZeroU32::MIN))
-                {
-                    self.more(b);
-                }
-                if opening {
-                    b.load.set(FeedLoad::Idle);
-                    if let Some((id, name)) = default {
-                        b.route.set(Browse::Library(
-                            Query::Collection(Collection::new(uid, SubscriptionId::Folder(id))),
-                            name,
-                        ));
-                        b.fetch(Load::Open);
-                    }
-                }
-            },
-        );
+            };
+            apply(uid, folders, opening);
+            if stale
+                && let Ok((fresh_uid, fresh_folders, _)) = client
+                    .read(Priority::Background, |app| {
+                        library::directory_with_mode(app, app_core::snapshots::SnapshotLoad::Refresh)
+                    })
+                    .await
+                && epoch == b.shell.identity_epoch.get_untracked()
+                && fresh_uid == uid
+            {
+                apply(fresh_uid, fresh_folders, false);
+            }
+        });
     }
 
     fn more(self, b: Browser) {

@@ -1606,25 +1606,78 @@ impl Browser {
                 Err(error) => Err(error),
                 Ok(Browse::Home(tab)) if !append => self.load_home(&client, tab, mode, prefs).await,
                 Ok(route) => {
-                    let result = if !self.shell.tv && library::cloud_history(&route) {
+                    let cloud = !self.shell.tv && library::cloud_history(&route);
+                    let load_mode = if mode == Load::Refresh {
+                        SnapshotLoad::Refresh
+                    } else {
+                        SnapshotLoad::Open
+                    };
+                    let result = if cloud {
                         let previous = if append {
                             self.rows.with(|r| r.history.clone())
                         } else {
                             None
                         };
-                        catalog::load_history(&client, route, cursor, previous).await
+                        catalog::load_history_with_mode(
+                            &client,
+                            route.clone(),
+                            cursor,
+                            previous,
+                            load_mode,
+                        )
+                        .await
                     } else {
-                        catalog::load(&client, route, cursor, prefs, mode == Load::Refresh).await
+                        catalog::load(&client, route.clone(), cursor, prefs.clone(), mode == Load::Refresh)
+                            .await
                     };
-                    result.and_then(|loaded| {
-                        let identity = loaded.identity;
-                        if append && self.history.identity.get() != identity {
-                            return Err(RequestError::Unavailable(
-                                "内容库账号已切换，请刷新".into(),
-                            ));
+                    match result {
+                        Ok(loaded) => {
+                            let identity = loaded.identity;
+                            if append && self.history.identity.get() != identity {
+                                Err(RequestError::Unavailable(
+                                    "内容库账号已切换，请刷新".into(),
+                                ))
+                            } else if !append && mode == Load::Open && loaded.stale {
+                                self.display(loaded, Load::Open);
+                                self.load.set(FeedLoad::Idle);
+                                let refreshed = if cloud {
+                                    catalog::load_history_with_mode(
+                                        &client,
+                                        route,
+                                        None,
+                                        None,
+                                        SnapshotLoad::Refresh,
+                                    )
+                                    .await
+                                } else {
+                                    catalog::load_with_priority(
+                                        &client,
+                                        route,
+                                        None,
+                                        prefs,
+                                        true,
+                                        Priority::Background,
+                                    )
+                                    .await
+                                };
+                                match refreshed {
+                                    Ok(fresh) => {
+                                        let engaged = self.detail.is_open_untracked()
+                                            || self.away.get_untracked()
+                                            || !matches!(self.focus.get_untracked(), Focus::Card(0));
+                                        Ok((!engaged).then_some(fresh))
+                                    }
+                                    Err(error) => {
+                                        log::warn!("browse revalidate: {}", error.diagnostic());
+                                        Ok(None)
+                                    }
+                                }
+                            } else {
+                                Ok(Some(loaded))
+                            }
                         }
-                        Ok(Some(loaded))
-                    })
+                        Err(error) => Err(error),
+                    }
                 }
             };
             match result {

@@ -386,6 +386,7 @@ pub struct Loaded {
     pub page: Page,
     pub identity: Option<Identity>,
     pub order: Option<social::Order>,
+    pub stale: bool,
 }
 
 impl From<Page> for Loaded {
@@ -402,6 +403,7 @@ impl From<Page> for Loaded {
             issue: None,
             weekly_issues: Vec::new(),
             order: None,
+            stale: false,
         }
     }
 }
@@ -446,11 +448,35 @@ pub async fn load(
     prefs: FeedPrefs,
     refresh: bool,
 ) -> Result<Loaded, RequestError> {
+    load_with_priority(
+        client,
+        route,
+        cursor,
+        prefs,
+        refresh,
+        app_core::network::Priority::Interactive,
+    )
+    .await
+}
+
+pub async fn load_with_priority(
+    client: &crate::Client,
+    route: Browse,
+    cursor: Option<Cursor>,
+    prefs: FeedPrefs,
+    refresh: bool,
+    priority: app_core::network::Priority,
+) -> Result<Loaded, RequestError> {
     if matches!(
         &route,
         Browse::History(_) | Browse::Library(library::Query::History { .. }, _)
     ) {
-        return load_history(client, route, cursor, None).await;
+        let mode = if refresh {
+            app_core::snapshots::SnapshotLoad::Refresh
+        } else {
+            app_core::snapshots::SnapshotLoad::Open
+        };
+        return load_history_with_mode(client, route, cursor, None, mode).await;
     }
     let filters = client
         .preferences
@@ -459,7 +485,7 @@ pub async fn load(
         .dynamics
         .clone();
     client
-        .read(app_core::network::Priority::Interactive, move |app| {
+        .read(priority, move |app| {
             browse_content(app, &route, cursor.as_ref(), &prefs, &filters, refresh)
         })
         .await
@@ -470,6 +496,23 @@ pub async fn load_history(
     route: Browse,
     cursor: Option<Cursor>,
     previous: Option<Arc<library::HistoryPage>>,
+) -> Result<Loaded, RequestError> {
+    load_history_with_mode(
+        client,
+        route,
+        cursor,
+        previous,
+        app_core::snapshots::SnapshotLoad::Open,
+    )
+    .await
+}
+
+pub async fn load_history_with_mode(
+    client: &crate::Client,
+    route: Browse,
+    cursor: Option<Cursor>,
+    previous: Option<Arc<library::HistoryPage>>,
+    mode: app_core::snapshots::SnapshotLoad,
 ) -> Result<Loaded, RequestError> {
     if let Browse::History(keyword) = route {
         return client
@@ -492,7 +535,7 @@ pub async fn load_history(
     };
     client
         .read(priority, move |app| {
-            library::history_page(app, &query, cursor.as_ref(), previous)
+            library::history_page_with_mode(app, &query, cursor.as_ref(), previous, mode)
         })
         .await
 }
@@ -547,7 +590,12 @@ fn browse_content(
                 None => None,
                 _ => return Err(RequestError::Unavailable("动态分页位置无效。".into())),
             };
-            return social::load(app, query, position, filters);
+            let mode = if refresh {
+                app_core::snapshots::SnapshotLoad::Refresh
+            } else {
+                app_core::snapshots::SnapshotLoad::Open
+            };
+            return social::load_with_mode(app, query, position, filters, mode);
         }
         Browse::Mine => return Err(RequestError::Unavailable("个人页没有视频列表。".into())),
         Browse::Live(section, _) => {
@@ -576,6 +624,7 @@ fn browse_content(
                 watch_later_aids: page.watch_later_aids,
                 follows: page.follows,
                 follow_total: page.follow_total,
+                stale: page.stale,
                 ..Loaded::owned(
                     Page {
                         items: page.items,
