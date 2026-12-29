@@ -22,6 +22,8 @@ use media_core::playback::{fit_video, FrameBackend, HardwareDecode, SuperResolut
 use media_output::{BgraImage, Frame, SharedFrame, Target};
 
 use super::software::SoftwareRenderer;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+use super::software::flip_horizontal;
 use super::wake::Wake;
 use super_resolution::SuperResolutionState;
 #[cfg(target_os = "linux")]
@@ -280,7 +282,7 @@ impl<'mpv> Renderer<'mpv> {
     ) -> Result<Option<Frame>, String> {
         let video_size = display_size.unwrap_or(DEFAULT_SIZE);
         let size = fit_video(video_size, orient(viewport, rotation));
-        let frame = match &mut self.output {
+        match &mut self.output {
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             Output::Gpu(renderer) => {
                 let mut size = orient(size, rotation);
@@ -351,28 +353,7 @@ impl<'mpv> Renderer<'mpv> {
             Output::Software(renderer) => renderer
                 .frame(software_size(video_size, orient(viewport, rotation)), rotation, mirrored)
                 .map(|frame| frame.map(Frame::Pixels)),
-        }?;
-        if !mirrored {
-            return Ok(frame);
         }
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        if matches!(&frame, Some(Frame::Shared(_, _))) {
-            return Ok(frame);
-        }
-        #[cfg(target_os = "macos")]
-        if matches!(&frame, Some(Frame::Shared(SharedFrame::CoreVideo(_), _))) {
-            return Ok(frame);
-        }
-        let Some(frame) = frame else {
-            return Ok(None);
-        };
-        let mut image = match frame {
-            Frame::Pixels(image) => image,
-            Frame::Shared(frame, _) => self.capture(&frame)?,
-        }
-        .into_bgra();
-        image::imageops::flip_horizontal_in_place(&mut image);
-        Ok(Some(Frame::Pixels(BgraImage::from_bgra(image))))
     }
 
     pub(super) fn set_wake(&mut self, wake: Option<Arc<Wake>>) {
@@ -409,9 +390,10 @@ impl<'mpv> Renderer<'mpv> {
     }
 
     pub(super) fn trim(&mut self) {
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-        if let Output::Gpu(renderer) = &mut self.output {
-            renderer.trim();
+        match &mut self.output {
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            Output::Gpu(renderer) => renderer.trim(),
+            Output::Software(renderer) => renderer.trim(),
         }
     }
 
@@ -493,9 +475,7 @@ impl<'mpv> Renderer<'mpv> {
                         if !frame.mirrored {
                             return Ok(image);
                         }
-                        let mut data = image.into_bgra();
-                        image::imageops::flip_horizontal_in_place(&mut data);
-                        return Ok(BgraImage::from_bgra(data));
+                        return Ok(flip_horizontal(image));
                     }
                 };
                 #[cfg(target_os = "windows")]
@@ -525,22 +505,19 @@ fn orient([width, height]: [u32; 2], rotation: i64) -> [u32; 2] {
     }
 }
 
+#[cfg(target_os = "windows")]
 pub(super) fn render_image(
     size: [u32; 2],
     mut pixels: Vec<u8>,
-    rotation: i64,
+    mirrored: bool,
 ) -> Result<BgraImage, String> {
-    for alpha in pixels.iter_mut().skip(3).step_by(4) {
-        *alpha = 255;
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel[3] = 255;
     }
-    let image = image::RgbaImage::from_raw(size[0], size[1], pixels).ok_or("视频画面尺寸无效")?;
-    let image = match rotation.rem_euclid(360) {
-        90 => image::imageops::rotate90(&image),
-        180 => image::imageops::rotate180(&image),
-        270 => image::imageops::rotate270(&image),
-        _ => image,
-    };
-    Ok(BgraImage::from_bgra(image))
+    let image = image::RgbaImage::from_raw(size[0], size[1], pixels)
+        .map(BgraImage::from_bgra)
+        .ok_or("视频画面尺寸无效")?;
+    Ok(if mirrored { flip_horizontal(image) } else { image })
 }
 
 pub(super) struct RenderContext<'mpv> {

@@ -1087,24 +1087,154 @@ fn failed_load_can_retry_and_changed_buffer_settings_replace_the_worker() {
 }
 
 #[test]
-fn one_shot_worker_delivers_terminal_error_before_closing() {
+fn preview_worker_delivers_terminal_error_and_reuses_cleanly() {
     let backend = MpvBackend::default();
-    let video = video();
-    let (_player, mut updates) = backend
+    let dark = solid_video(60);
+    let light = solid_video(200);
+    let (failed, mut updates) = backend
         .start_preview(
-            online(&video.path().with_extension("missing")),
+            online(&dark.path().with_extension("missing")),
             String::new(),
             video_options(true),
             "test",
         )
         .unwrap();
+    let worker = backend.previews.get(0).worker_id().unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while backend.previews.get(0).worker_id().is_some() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(5));
+    loop {
+        let update = complete(updates.next(), deadline).unwrap();
+        if matches!(update.status.map(|s| s.phase), Some(Phase::Failed(_))) {
+            break;
+        }
     }
-    let update = complete(updates.next(), deadline).unwrap();
-    assert!(matches!(update.status.map(|s| s.phase), Some(Phase::Failed(_))));
+    assert!(complete(updates.next(), deadline).is_none());
+    drop(failed);
+
+    let mut first_options = video_options(true);
+    first_options.output.volume.level = 0;
+    first_options.video.mirrored = true;
+    first_options.video.rotation = 90;
+    let (first, mut updates) = backend
+        .start_preview(online(dark.path()), "p1".into(), first_options, "test")
+        .unwrap();
+    assert_eq!(backend.previews.get(0).worker_id(), Some(worker));
+    first.output_gate().set_muted(true);
+    let (luma, status) = first_picture(first.as_ref(), &mut updates);
+    assert!((20..100).contains(&luma), "dark preview: {luma}");
+    assert!(status.phase == Phase::Paused);
+    first.send(Command::SetVolume(42));
+    next_matching(&mut updates, |u| u.status.as_ref().is_some_and(|s| s.volume == Some(42)));
+    drop(first);
+
+    let mut second_options = video_options(false);
+    second_options.output.volume.level = 75;
+    let (second, mut updates) = backend
+        .start_preview(online(light.path()), "p2".into(), second_options, "test")
+        .unwrap();
+    assert_eq!(backend.previews.get(0).worker_id(), Some(worker));
+    let (luma, status) = first_picture(second.as_ref(), &mut updates);
+    assert!(luma > 150, "light preview: {luma}");
+    assert_eq!(status.volume, Some(75));
+    assert_eq!(status.speed, 1.0);
+    drop(second);
     backend.wait_for_stopped_players();
+    assert!(backend.previews.get(0).worker_id().is_none());
+}
+
+#[test]
+fn live_worker_reuses_across_rooms_and_audio_only_without_leaking_state() {
+    let backend = MpvBackend::default();
+    let dark = solid_video(60);
+    let light = solid_video(200);
+    let sound = audio();
+    let live_options = |audio_only, volume| {
+        let mut options = video_options(false);
+        options.mode = Mode::Live { audio_only };
+        options.output.buffer = Buffer::LIVE;
+        options.output.volume.level = volume;
+        options
+    };
+    let live_source = |path: &Path, referer: &str| {
+        Source::Online(Media {
+            audio_key: None,
+            volume: None,
+            candidates: vec![MediaCandidate {
+                url: path.to_string_lossy().into_owned(),
+                audio: None,
+            }],
+            referer: referer.into(),
+        })
+    };
+
+    let mut first_opts = live_options(false, 25);
+    first_opts.video.rotation = 90;
+    first_opts.video.mirrored = true;
+    let (first, mut updates) = backend
+        .start(
+            live_source(dark.path(), "https://live.bilibili.com/1"),
+            "room1".into(),
+            first_opts,
+            "test",
+        )
+        .unwrap();
+    let worker = backend.sessions.get(0).worker_id().unwrap();
+    first.output_gate().set_muted(true);
+    let (luma, status) = first_picture(first.as_ref(), &mut updates);
+    assert!((20..100).contains(&luma), "dark live: {luma}");
+    assert_eq!(status.volume, Some(25));
+    drop(first);
+
+    let (audio_live, mut updates) = backend
+        .start(
+            live_source(sound.path(), "https://live.bilibili.com/2"),
+            "room2".into(),
+            live_options(true, 60),
+            "test",
+        )
+        .unwrap();
+    assert_eq!(backend.sessions.get(0).worker_id(), Some(worker));
+    let audio_status = next_matching(&mut updates, |u| {
+        assert!(u.frame.is_none());
+        u.status.as_ref().is_some_and(|s| {
+            s.phase == Phase::Playing && s.info.as_ref().is_some_and(|i| i.video.is_none())
+        })
+    })
+    .status
+    .unwrap();
+    assert_eq!(audio_status.volume, Some(60));
+    drop(audio_live);
+
+    let (third, mut updates) = backend
+        .start(
+            live_source(light.path(), "https://live.bilibili.com/3"),
+            "room3".into(),
+            live_options(false, 80),
+            "test",
+        )
+        .unwrap();
+    assert_eq!(backend.sessions.get(0).worker_id(), Some(worker));
+    let (luma, status) = first_picture(third.as_ref(), &mut updates);
+    assert!(luma > 150, "light live: {luma}");
+    assert_eq!(status.volume, Some(80));
+    drop(third);
+
+    let mut vod_opts = video_options(true);
+    vod_opts.output.buffer = Buffer::LIVE;
+    let (vod, mut updates) = backend
+        .start(
+            live_source(dark.path(), "https://www.bilibili.com/video/BV1"),
+            "vod".into(),
+            vod_opts,
+            "test",
+        )
+        .unwrap();
+    assert_ne!(backend.sessions.get(0).worker_id(), Some(worker));
+    let (luma, status) = first_picture(vod.as_ref(), &mut updates);
+    assert!((20..100).contains(&luma));
+    assert!(status.phase == Phase::Paused);
+    drop(vod);
+    backend.wait_for_stopped_players();
+    assert!(backend.sessions.get(0).worker_id().is_none());
 }
 
 #[cfg(target_os = "macos")]

@@ -79,12 +79,18 @@ impl WorkerConfig {
         if self.target.is_some() {
             return false;
         }
-        matches!(self.mode, Mode::Video | Mode::Audio) && !self.preview
+        true
+    }
+
+    fn is_live(&self) -> bool {
+        matches!(self.mode, Mode::Live { .. })
     }
 
     fn compatible(&self, other: &Self) -> bool {
         self.reusable()
             && other.reusable()
+            && self.preview == other.preview
+            && self.is_live() == other.is_live()
             && self.online == other.online
             && self.output.hardware == other.output.hardware
             && self.output.hardware_frames == other.output.hardware_frames
@@ -324,12 +330,8 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
     let mut collect = CollectAfterPlayback::default();
     let (mpv, configured) = initialize_mpv(|init| {
         media_mpv::configure(&init, &output, user_agent, online, live, 0.)?;
-        if live && audio_only {
-            init.set_option("vid", "no")?;
-        } else {
-            init.set_property("vo", "libmpv")?;
-            init.set_option("hwdec-codecs", "all")?;
-        }
+        init.set_property("vo", "libmpv")?;
+        init.set_option("hwdec-codecs", "all")?;
         #[cfg(target_os = "macos")]
         if online {
             if let Some(file) = ["SSL_CERT_FILE", "CURL_CA_BUNDLE"]
@@ -348,18 +350,16 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
         if let Some(ca) = tests::network::TEST_CA.get() {
             init.set_option("tls-ca-file", ca.as_str())?;
         }
-        if !live || !audio_only {
-            let lead = VIDEO_RENDER_LEAD;
-            #[cfg(target_os = "macos")]
-            let lead = if matches!(target, Some(Target::CoreVideo))
-                && output.hardware == media_core::playback::HardwareDecode::Auto
-            {
-                Duration::from_millis(8)
-            } else {
-                lead
-            };
-            init.set_option("video-timing-offset", lead.as_secs_f64())?;
-        }
+        let lead = VIDEO_RENDER_LEAD;
+        #[cfg(target_os = "macos")]
+        let lead = if matches!(target, Some(Target::CoreVideo))
+            && output.hardware == media_core::playback::HardwareDecode::Auto
+        {
+            Duration::from_millis(8)
+        } else {
+            lead
+        };
+        init.set_option("video-timing-offset", lead.as_secs_f64())?;
         Ok(())
     })?;
     collect.initialized = true;

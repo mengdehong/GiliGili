@@ -24,6 +24,7 @@ use windows::{
 };
 
 use super::{RedrawState, RenderContext, SlotWake, end_param, param, render_image};
+use crate::playback::software::flip_horizontal;
 use crate::playback::wake::Wake;
 
 const D3D11_INIT_PARAMS: sys::mpv_render_param_type = 21;
@@ -263,7 +264,7 @@ impl<'mpv> D3d11Renderer<'mpv> {
         }
         let pixels = pixels.as_ref().ok_or("D3D11 像素输出不可用")?;
         draw(&self.render, &pixels.texture)?;
-        let image = read_pixels(&self.context, &pixels.texture, &pixels.staging, size, false)?;
+        let image = read_pixels(&self.context, &pixels.texture, &pixels.staging, size, false, mirrored)?;
         self.layout = Some(layout);
         self.redraw = RedrawState::Clean;
         Ok(Some(Frame::Pixels(image)))
@@ -275,15 +276,13 @@ impl<'mpv> D3d11Renderer<'mpv> {
         let staging = staging_texture(&self.device, size, pq)?;
         let image = frame
             .with_producer_texture(&self.device, &self.context, |texture| {
-                read_pixels(&self.context, texture, &staging, size, pq)
+                read_pixels(&self.context, texture, &staging, size, pq, false)
             })
             .map_err(|error| error.to_string())??;
         if !frame.mirrored {
             return Ok(image);
         }
-        let mut data = image.into_bgra();
-        image::imageops::flip_horizontal_in_place(&mut data);
-        Ok(BgraImage::from_bgra(data))
+        Ok(flip_horizontal(image))
     }
 }
 
@@ -375,6 +374,7 @@ fn read_pixels(
     staging: &ID3D11Texture2D,
     size: [u32; 2],
     pq: bool,
+    mirrored: bool,
 ) -> Result<BgraImage, String> {
     let row_bytes = size[0] as usize * 4;
     let mut pixels = Vec::with_capacity(row_bytes * size[1] as usize);
@@ -397,9 +397,10 @@ fn read_pixels(
     }
     if pq {
         super::color::tone_map_rgb10a2_bgra(&mut pixels, None);
-        return image::RgbaImage::from_raw(size[0], size[1], pixels)
+        let image = image::RgbaImage::from_raw(size[0], size[1], pixels)
             .map(BgraImage::from_bgra)
-            .ok_or_else(|| "视频画面尺寸无效".to_owned());
+            .ok_or_else(|| "视频画面尺寸无效".to_owned())?;
+        return Ok(if mirrored { flip_horizontal(image) } else { image });
     }
-    render_image(size, pixels, 0)
+    render_image(size, pixels, mirrored)
 }

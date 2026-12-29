@@ -20,6 +20,7 @@ use video_frame::{
 };
 
 use super::{RedrawState, RenderContext, SlotWake, end_param, param};
+use crate::playback::software::{HeapPin, flip_horizontal};
 use crate::playback::wake::Wake;
 use decoded::SurfaceCache;
 
@@ -127,6 +128,7 @@ pub(super) struct NativeRenderer<'mpv> {
     redraw: RedrawState,
     slot_wake: Arc<SlotWake>,
     layout: Option<([u32; 2], i64, bool, bool)>,
+    pixel_pin: HeapPin,
     pub(super) max_size: u32,
     pub(super) compute: bool,
 }
@@ -190,6 +192,7 @@ impl<'mpv> NativeRenderer<'mpv> {
             redraw: RedrawState::Clean,
             slot_wake: Arc::default(),
             layout: None,
+            pixel_pin: HeapPin::new(),
             max_size: config.max_size,
             compute: config.compute,
             config,
@@ -247,6 +250,7 @@ impl<'mpv> NativeRenderer<'mpv> {
     pub(super) fn trim(&mut self) {
         self.slot_wake.disarm();
         self.surfaces.clear();
+        self.pixel_pin.clear();
         if self.raw.as_ref().is_some_and(|raw| raw.failure().is_none()) {
             self.raw = self.shared_enabled.then(Arc::default);
         }
@@ -482,7 +486,12 @@ impl<'mpv> NativeRenderer<'mpv> {
             }
             self.redraw = RedrawState::Dirty;
         }
-        let mut pixels = vec![0; size[0] as usize * size[1] as usize * 4];
+        let len = (size[0] as usize)
+            .checked_mul(size[1] as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or("视频画面尺寸无效")?;
+        self.pixel_pin.ensure(len);
+        let mut pixels = Vec::<u8>::with_capacity(len);
         let mut out = Output {
             width: size[0],
             height: size[1],
@@ -495,7 +504,8 @@ impl<'mpv> NativeRenderer<'mpv> {
         if !out.pixels.is_null() {
             return Err("Vulkan 读取视频像素失败".into());
         }
-        let frame = image(size, pixels, BufferFormat::Rgba8Unorm, None)?;
+        unsafe { pixels.set_len(len) };
+        let frame = rgba8_to_bgra(size, pixels, mirrored)?;
         self.redraw = RedrawState::Clean;
         Ok(Some(Frame::Pixels(frame)))
     }
@@ -537,10 +547,40 @@ impl<'mpv> NativeRenderer<'mpv> {
         if !frame.mirrored {
             return Ok(image);
         }
-        let mut data = image.into_bgra();
-        image::imageops::flip_horizontal_in_place(&mut data);
-        Ok(BgraImage::from_bgra(data))
+        Ok(flip_horizontal(image))
     }
+}
+
+fn rgba8_to_bgra(size: [u32; 2], mut pixels: Vec<u8>, mirrored: bool) -> Result<BgraImage, String> {
+    let row_pixels = size[0] as usize;
+    let chunks = pixels.as_chunks_mut::<4>().0;
+    if mirrored && row_pixels > 0 {
+        let half = row_pixels / 2;
+        for row in chunks.chunks_exact_mut(row_pixels) {
+            let (left_half, rest) = row.split_at_mut(half);
+            let right_half = if row_pixels % 2 == 1
+                && let Some((mid, tail)) = rest.split_first_mut()
+            {
+                *mid = (u32::from_be_bytes(*mid) >> 8 | 0xff00_0000).to_le_bytes();
+                tail
+            } else {
+                rest
+            };
+            for (left, right) in left_half.iter_mut().zip(right_half.iter_mut().rev()) {
+                let l = (u32::from_be_bytes(*left) >> 8 | 0xff00_0000).to_le_bytes();
+                let r = (u32::from_be_bytes(*right) >> 8 | 0xff00_0000).to_le_bytes();
+                *left = r;
+                *right = l;
+            }
+        }
+    } else {
+        for pixel in chunks {
+            *pixel = (u32::from_be_bytes(*pixel) >> 8 | 0xff00_0000).to_le_bytes();
+        }
+    }
+    image::RgbaImage::from_raw(size[0], size[1], pixels)
+        .map(BgraImage::from_bgra)
+        .ok_or_else(|| "视频画面尺寸无效".to_owned())
 }
 
 fn image(
@@ -550,12 +590,7 @@ fn image(
     hdr: Option<Hdr10>,
 ) -> Result<BgraImage, String> {
     let pixels = match format {
-        BufferFormat::Rgba8Unorm => {
-            for pixel in pixels.as_chunks_mut::<4>().0 {
-                *pixel = (u32::from_be_bytes(*pixel) >> 8 | 0xff00_0000).to_le_bytes();
-            }
-            pixels
-        }
+        BufferFormat::Rgba8Unorm => return rgba8_to_bgra(size, pixels, false),
         BufferFormat::Rgb10a2Unorm => {
             super::color::tone_map_rgb10a2_bgra(&mut pixels, hdr);
             pixels
@@ -576,6 +611,29 @@ mod tests {
         let data =
             image([2, 1], vec![255, 10, 0, 0, 0, 20, 255, 128], BufferFormat::Rgba8Unorm, None).unwrap();
         assert_eq!(data.into_bgra().into_raw(), [0, 10, 255, 255, 255, 20, 0, 255]);
+    }
+
+    #[test]
+    fn sdr_mirrored_readback_matches_reference_for_even_and_odd_widths() {
+        for [w, h] in [[1, 1], [3, 2], [4, 3], [17, 5]] {
+            let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    rgba.extend_from_slice(&[
+                        ((x * 13 + y * 5) & 0xff) as u8,
+                        ((x * 7 + y * 11) & 0xff) as u8,
+                        ((x * 3 + y * 17) & 0xff) as u8,
+                        ((x + y) & 0xff) as u8,
+                    ]);
+                }
+            }
+            let mut expected = image([w, h], rgba.clone(), BufferFormat::Rgba8Unorm, None)
+                .unwrap()
+                .into_bgra();
+            image::imageops::flip_horizontal_in_place(&mut expected);
+            let actual = rgba8_to_bgra([w, h], rgba, true).unwrap().into_bgra();
+            assert_eq!(actual.as_raw(), expected.as_raw());
+        }
     }
 
     #[test]

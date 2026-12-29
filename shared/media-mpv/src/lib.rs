@@ -401,10 +401,8 @@ impl<'a> Session<'a> {
         } else {
             OutputMode::Video(VideoVisibility::Visible { restoring_until: None })
         };
-        if !matches!(mode, Mode::Live { .. }) {
-            mpv.set_property("vid", if audio_only { "no" } else { "auto" })
-                .map_err(|e| e.to_string())?;
-        }
+        mpv.set_property("vid", if audio_only { "no" } else { "auto" })
+            .map_err(|e| e.to_string())?;
 
         Ok(())
     }
@@ -503,8 +501,12 @@ fn play<T, V: VideoOutput>(
         mpv.set_property("mute", false)?;
         mpv.set_property("sid", "no")?;
         let _ = mpv.set_property("secondary-sid", "no");
+        let _ = mpv.set_property("sub-delay", 0_f64);
+        let _ = mpv.set_property("secondary-sub-delay", 0_f64);
         if let Some(referer) = &referer {
             mpv.set_property("options/referrer", referer.as_str())?;
+        } else {
+            let _ = mpv.set_property("options/referrer", "");
         }
         Ok(())
     };
