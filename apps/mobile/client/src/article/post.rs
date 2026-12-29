@@ -98,23 +98,98 @@ fn text(kind: TextKind, value: String, link: Option<Url>) -> ArticleBlock {
 struct Parts {
     blocks: Vec<ArticleBlock>,
     media: Vec<(usize, Media)>,
+    reposts: Vec<RepostMeta>,
     originals: Vec<DynamicId>,
+}
+
+fn published_byline(published: &str, action: Option<&str>) -> Option<String> {
+    let text = [Some(published.trim()), action.map(str::trim)]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    (!text.is_empty()).then_some(text)
+}
+
+fn format_duration(duration: std::time::Duration) -> String {
+    let seconds = duration.as_secs();
+    if seconds >= 3600 {
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            (seconds % 3600) / 60,
+            seconds % 60
+        )
+    } else {
+        format!("{:02}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
+fn strip_unit<'a>(raw: &'a str, unit: &str) -> Option<&'a str> {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_suffix(unit)
+        .or_else(|| trimmed.strip_prefix(unit))
+        .unwrap_or(trimmed)
+        .trim();
+    (!stripped.is_empty()).then_some(stripped)
+}
+
+fn media_badge_and_meta(media: &Media, target: &Target) -> (Option<String>, Option<String>) {
+    if matches!(target, Target::Live(_)) {
+        return (Some("直播".into()), None);
+    }
+    match &media.kind {
+        MediaKind::Video {
+            duration,
+            views,
+            danmaku,
+        } => {
+            let badge = duration.map(format_duration);
+            let stats = [
+                views
+                    .as_deref()
+                    .and_then(|v| strip_unit(v, "播放"))
+                    .map(|v| format!("播放 {v}")),
+                danmaku
+                    .as_deref()
+                    .and_then(|v| strip_unit(v, "弹幕"))
+                    .map(|v| format!("弹幕 {v}")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            (badge, (!stats.is_empty()).then_some(stats))
+        }
+        MediaKind::GameShare | MediaKind::Attachment(app_core::dynamics::AttachmentKind::Game) => {
+            (None, Some("游戏".into()))
+        }
+        MediaKind::Attachment(app_core::dynamics::AttachmentKind::Product) => {
+            (None, Some("商品".into()))
+        }
+        MediaKind::Attachment(_) | MediaKind::Other => (None, None),
+    }
 }
 
 impl Parts {
     fn append(&mut self, post: Post, depth: usize) -> Result<(), RequestError> {
         if depth > 0 {
-            let name = post.author.as_ref().map_or("原动态", |a| a.name.as_str());
             self.blocks.push(ArticleBlock::Rule);
-            self.blocks.push(text(
-                TextKind::Paragraph,
-                format!("转发自  {name}"),
-                Some(post.id.url()),
-            ));
+            self.reposts.push(RepostMeta {
+                source: Source::post(post.id),
+                author: post.author.as_ref().map(|p| Person {
+                    id: p.id,
+                    name: p.name.trim().chars().take(128).collect(),
+                    avatar: p.avatar.as_deref().and_then(image_source),
+                }),
+                published: published_byline(&post.published, post.published_action.as_deref())
+                    .map(|s| s.chars().take(128).collect()),
+                title: post.title.trim().chars().take(256).collect(),
+                topic: post.topic.clone(),
+            });
             self.originals.push(post.id);
-            if !post.title.is_empty() {
-                self.blocks.push(text(TextKind::Heading, post.title, None));
-            }
         }
         if post.commercial {
             self.blocks
@@ -144,8 +219,8 @@ impl Parts {
         }
         if post.full_text_in_opus {
             self.blocks.push(text(
-                TextKind::Heading,
-                "打开完整图文  ›".into(),
+                TextKind::Paragraph,
+                "打开完整图文 ›".into(),
                 Some(post.id.url()),
             ));
         }
@@ -159,19 +234,21 @@ impl Parts {
                 });
             }
         }
-        if let Some(vote) = post.vote_title.filter(|s| !s.is_empty()) {
-            self.blocks
-                .push(text(TextKind::Quote, format!("投票  ·  {vote}"), None));
-        }
-        if let Some(reservation) = post.reservation {
-            let time = reservation
-                .time
-                .map_or_else(String::new, |t| format!("  {t}"));
-            self.blocks.push(text(
-                TextKind::Quote,
-                format!("预约  ·  {}{time}", reservation.title),
-                None,
-            ));
+        if depth > 0 {
+            if let Some(vote) = post.vote_title.filter(|s| !s.is_empty()) {
+                self.blocks
+                    .push(text(TextKind::Quote, format!("投票 · {vote}"), None));
+            }
+            if let Some(reservation) = post.reservation {
+                let time = reservation
+                    .time
+                    .map_or_else(String::new, |t| format!(" · {t}"));
+                self.blocks.push(text(
+                    TextKind::Quote,
+                    format!("预约 · {}{time}", reservation.title),
+                    None,
+                ));
+            }
         }
         for image in post.pictures {
             self.blocks.push(ArticleBlock::Image(ArticleImage {
@@ -231,6 +308,7 @@ impl Parts {
             } else {
                 label
             };
+            let (badge, meta) = media_badge_and_meta(&media, &target);
             let cover = media
                 .cover
                 .as_deref()
@@ -241,11 +319,21 @@ impl Parts {
                 label,
                 target: Link::Target(target),
             });
-            body.blocks.insert(at, Block::Media { reference, cover });
+            body.blocks.insert(
+                at,
+                Block::Media {
+                    reference,
+                    cover,
+                    badge,
+                    meta,
+                },
+            );
         }
+        let mut reposts = self.reposts;
         while let Some(at) = body.blocks.iter().rposition(|b| matches!(b, Block::Rule)) {
-            let quoted = body.blocks.split_off(at + 1);
-            body.blocks[at] = Block::Repost(quoted);
+            let blocks = body.blocks.split_off(at + 1);
+            let meta = reposts.pop().ok_or_else(unavailable)?;
+            body.blocks[at] = Block::Repost { meta, blocks };
             body.headings.retain(|(i, _)| *i < at);
         }
         if body.blocks.is_empty() || body.blocks.len() > MAX_BLOCKS {
@@ -255,7 +343,7 @@ impl Parts {
     }
 }
 
-pub(super) fn document(
+pub fn document(
     source: Source,
     mut post: Post,
     identity: Identity,
@@ -318,7 +406,9 @@ pub(super) fn document(
         .comment_subject
         .filter(|_| !post.comments_closed)
         .map(|subject| Topic::main(subject, identity, author.as_ref().map(|a| a.id)));
-    let published = (!post.published.is_empty()).then(|| std::mem::take(&mut post.published));
+    let published = published_byline(&post.published, post.published_action.as_deref());
+    post.published.clear();
+    post.published_action = None;
     let comments = Some(post.stats.comments);
     let interactions = Interactions {
         identity,
@@ -377,8 +467,14 @@ fn weight(document: &Document) -> usize {
     fn extra(block: &Block) -> usize {
         match block {
             Block::Tag(label) => label.capacity(),
-            Block::Repost(items) => {
-                items.capacity() * size_of::<Block>() + items.iter().map(extra).sum::<usize>()
+            Block::Repost { meta, blocks: items } => {
+                meta.title.capacity()
+                    + meta.published.as_ref().map_or(0, String::capacity)
+                    + meta.author.as_ref().map_or(0, |p| {
+                        p.name.capacity() + p.avatar.as_ref().map_or(0, String::capacity)
+                    })
+                    + items.capacity() * size_of::<Block>()
+                    + items.iter().map(extra).sum::<usize>()
             }
             Block::Paragraph(_, runs) => {
                 runs.capacity() * size_of::<Run>()
@@ -390,7 +486,16 @@ fn weight(document: &Document) -> usize {
                         })
                         .sum::<usize>()
             }
-            Block::Media { cover, .. } => cover.as_ref().map_or(0, String::capacity),
+            Block::Media {
+                cover,
+                badge,
+                meta,
+                ..
+            } => {
+                cover.as_ref().map_or(0, String::capacity)
+                    + badge.as_ref().map_or(0, String::capacity)
+                    + meta.as_ref().map_or(0, String::capacity)
+            }
             _ => 0,
         }
     }
@@ -819,9 +924,20 @@ mod tests {
         assert_eq!(card.document.as_ref().unwrap().source, preview.source);
         let doc = card.document.as_ref().unwrap();
         assert!(doc.title.is_empty());
-        assert!(
-            matches!(doc.body.blocks.last(),Some(Block::Repost(items)) if matches!(items.last(),Some(Block::Media{..})))
-        );
+        assert!(matches!(
+            doc.body.blocks.last(),
+            Some(Block::Repost { meta, blocks: items })
+                if meta.source.key() == "post/2"
+                    && meta.published.as_deref() == Some("昨天 · 投稿了视频")
+                    && matches!(
+                        items.last(),
+                        Some(Block::Media {
+                            badge: Some(badge),
+                            meta: Some(stats),
+                            ..
+                        }) if badge == "02:00" && stats == "播放 3万 · 弹幕 123"
+                    )
+        ));
         let original = preview.original.as_ref().unwrap();
         assert_eq!(original.source.key(), "post/2");
         assert!(original.author.as_ref().unwrap().avatar.is_none());
@@ -967,6 +1083,7 @@ mod tests {
         push_segment(Segment::Text("测试".into()), None, &mut spans);
         let parts = Parts {
             media: vec![(0, media)],
+            reposts: vec![],
             originals: vec![],
             blocks: vec![ArticleBlock::Text {
                 kind: TextKind::Paragraph,
@@ -986,7 +1103,9 @@ mod tests {
             body.blocks[1],
             Block::Media {
                 cover: None,
-                reference: 1
+                reference: 1,
+                badge: None,
+                meta: None,
             }
         ));
     }
@@ -1049,7 +1168,7 @@ mod tests {
             Some("https://example.com/a")
         );
         let doc = card.document.as_ref().unwrap();
-        assert_eq!(doc.body.references.len(), 3);
+        assert_eq!(doc.body.references.len(), 4);
         assert_eq!(
             doc.body.references[0].target,
             Link::Target(Target::Social(crate::social::Link::Topic(topic.id)))
@@ -1057,6 +1176,10 @@ mod tests {
         assert_eq!(
             doc.body.references[1].target,
             Link::Search("崩坏：星穹铁道".into())
+        );
+        assert_eq!(
+            doc.body.references[2].target,
+            Link::Web("https://example.com/a".into())
         );
     }
 }

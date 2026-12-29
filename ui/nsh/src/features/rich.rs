@@ -322,8 +322,8 @@ pub(super) fn post_grid(
         2 | 4 => 2,
         _ => 3,
     };
-    let gap = px(7.);
-    let mut grid = view().w_full().max_w(px(520.)).flex_col().gap(gap);
+    let gap = px(4.);
+    let mut grid = view().w_full().max_w(px(432.)).flex_col().gap(gap);
     for (row_index, chunk) in sources[..sources.len().min(limit)]
         .chunks(columns)
         .enumerate()
@@ -332,7 +332,7 @@ pub(super) fn post_grid(
         for (col, picture) in chunk.iter().enumerate() {
             let index = row_index * columns + col;
 
-            let ratio = if columns == 1 {
+            let raw_ratio = if columns == 1 {
                 picture
                     .size
                     .filter(|&(w, h)| w > 0 && h > 0)
@@ -340,6 +340,8 @@ pub(super) fn post_grid(
             } else {
                 1.
             };
+            let tall = columns == 1 && raw_ratio < 0.5;
+            let ratio = if tall { 0.75 } else { raw_ratio };
             if columns == 1 {
                 grid = grid.max_w(px((ratio * 420.).min(480.)));
             }
@@ -359,14 +361,27 @@ pub(super) fn post_grid(
                     .min_w_0()
                     .aspect_ratio(ratio)
                     .overflow_hidden()
-                    .rounded(px(8.))
+                    .rounded(px(tokens::radius::SM))
+                    .border_1()
+                    .border_color(tokens::hairline_strong)
                     .role(AccessibilityRole::Button)
                     .label(format!("查看第 {} 张图片", index + 1))
                     .on_press(move || activate(index))
                     .child(preview_image(
                         source.unwrap_or_else(|| picture.url.clone()),
-                        columns == 1,
+                        columns == 1 && !tall,
                     ))
+                    .children((tall && columns == 1).then(|| {
+                        view()
+                            .absolute()
+                            .right(px(5.))
+                            .bottom(px(5.))
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(3.))
+                            .bg(rgb(0).opacity(0.72))
+                            .child(text("长图").text_size(px(11.)).text_color(rgb(0xffffff)))
+                    }))
                     .children((index + 1 == limit && sources.len() > limit).then(|| {
                         view()
                             .absolute()
