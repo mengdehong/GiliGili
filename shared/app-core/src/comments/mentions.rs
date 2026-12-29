@@ -120,4 +120,120 @@ mod tests {
         assert!(!only_mentions("@Alice2", &mentions));
         assert!(!only_mentions("@普通文本", &mentions));
     }
+
+    mod property_tests {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn mention_map_strategy() -> impl Strategy<Value = BTreeMap<String, NonZeroU64>> {
+            let name = prop_oneof![
+                Just(String::new()),
+                Just("a".to_owned()),
+                Just("ab".to_owned()),
+                Just("Alice".to_owned()),
+                Just("Alice Bob".to_owned()),
+                Just("小明".to_owned()),
+                Just("小明 同学".to_owned()),
+                Just("星宫六喰".to_owned()),
+                "[a-zA-Z0-9\u{4e00}-\u{9fff} _-]{0,12}",
+            ];
+            prop::collection::btree_map(
+                name,
+                (1u64..=8).prop_map(|id| NonZeroU64::new(id).unwrap()),
+                0..=8,
+            )
+        }
+
+        fn message_with_mentions_strategy(names: Vec<String>) -> BoxedStrategy<String> {
+            let base = prop_oneof![
+                Just("@".to_owned()),
+                Just("@@".to_owned()),
+                Just(" ".to_owned()),
+                Just("回复 ".to_owned()),
+                Just("：".to_owned()),
+                Just(":".to_owned()),
+                Just("a".to_owned()),
+                Just("_".to_owned()),
+                Just("-".to_owned()),
+                Just(".".to_owned()),
+                Just("/".to_owned()),
+                Just("，".to_owned()),
+                Just("🎉".to_owned()),
+                "[a-zA-Z0-9@\u{4e00}-\u{9fff} :：_-]{0,8}",
+            ];
+            let token = if names.is_empty() {
+                base.boxed()
+            } else {
+                prop_oneof![base, prop::sample::select(names).prop_map(|n| format!("@{n}")),].boxed()
+            };
+            prop::collection::vec(token, 0..=16)
+                .prop_map(|parts| parts.concat())
+                .boxed()
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 128,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn mention_ranges_returns_valid_non_overlapping_longest_utf8_matches(
+                (mentions, message) in mention_map_strategy().prop_flat_map(|map| {
+                    let keys: Vec<_> = map.keys().cloned().collect();
+                    (Just(map), message_with_mentions_strategy(keys))
+                }),
+            ) {
+                let ranges: Vec<_> = mention_ranges(&message, &mentions).collect();
+                let mut prev_end = 0usize;
+                for (range, uid) in &ranges {
+                    prop_assert!(range.start < range.end);
+                    prop_assert!(range.end <= message.len());
+                    prop_assert!(message.is_char_boundary(range.start));
+                    prop_assert!(message.is_char_boundary(range.end));
+                    prop_assert!(prev_end <= range.start);
+                    prev_end = range.end;
+
+                    let slice = &message[range.clone()];
+                    prop_assert!(slice.starts_with('@'));
+                    let matched_name = &slice[1..];
+                    prop_assert!(!matched_name.is_empty());
+                    prop_assert_eq!(mentions.get(matched_name), Some(uid));
+
+                    let rest = &message[range.end..];
+                    prop_assert!(
+                        !rest.starts_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
+                    );
+
+                    let tail = &message[range.start + 1..];
+                    for candidate in mentions.keys() {
+                        if candidate.len() > matched_name.len()
+                            && let Some(after) = tail.strip_prefix(candidate.as_str())
+                        {
+                            prop_assert!(
+                                after.starts_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
+                            );
+                        }
+                    }
+                }
+
+                if only_mentions(&message, &mentions) {
+                    prop_assert!(!ranges.is_empty());
+                }
+            }
+
+            #[test]
+            fn reaches_mention_limit_counts_unique_users(
+                mentions in mention_map_strategy(),
+                limit in 0u16..=10,
+            ) {
+                let unique: HashSet<_> = mentions.values().copied().collect();
+                prop_assert_eq!(
+                    reaches_mention_limit(&mentions, limit),
+                    limit > 0 && unique.len() >= usize::from(limit)
+                );
+            }
+        }
+    }
 }

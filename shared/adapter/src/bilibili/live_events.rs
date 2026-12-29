@@ -836,4 +836,119 @@ mod tests {
         }
         assert_eq!(address("broadcastlv.chat.bilibili.com", 0), None);
     }
+
+    #[test]
+    fn zlib_bomb_stops_at_inflated_budget() {
+        let payload = vec![0u8; MAX_INFLATED_BYTES + 64 * 1024];
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&payload).unwrap();
+        let mut frame = packet(NOTIFICATION, &encoder.finish().unwrap()).into_data().to_vec();
+        frame[7] = 2;
+        frame.extend(packet(HEARTBEAT_REPLY, &[]).into_data());
+        assert!(signals(&frame).is_empty());
+    }
+
+    mod property_tests {
+        use super::*;
+        use proptest::prelude::*;
+        use url::Url;
+
+        fn frame_strategy() -> impl Strategy<Value = Vec<u8>> {
+            let crafted = (
+                0u32..=256u32,
+                0u16..=40u16,
+                prop_oneof![Just(0u16), Just(1u16), Just(2u16), Just(3u16)],
+                prop_oneof![
+                    Just(HEARTBEAT),
+                    Just(HEARTBEAT_REPLY),
+                    Just(NOTIFICATION),
+                    Just(AUTH_REPLY),
+                    Just(99u32)
+                ],
+                prop::collection::vec(any::<u8>(), 0..=128),
+                any::<bool>(),
+            )
+                .prop_map(
+                    |(total, header_len, version, operation, body, use_actual_len)| {
+                        let total = if use_actual_len {
+                            (usize::from(header_len) + body.len()) as u32
+                        } else {
+                            total
+                        };
+                        let mut out = Vec::with_capacity(16 + body.len());
+                        out.extend(total.to_be_bytes());
+                        out.extend(header_len.to_be_bytes());
+                        out.extend(version.to_be_bytes());
+                        out.extend(operation.to_be_bytes());
+                        out.extend(1u32.to_be_bytes());
+                        out.extend(body);
+                        out
+                    },
+                );
+            prop_oneof![
+                prop::collection::vec(any::<u8>(), 0..=512),
+                prop::collection::vec(crafted, 1..=4).prop_map(|parts| parts.concat()),
+            ]
+        }
+
+        fn event_host_strategy() -> impl Strategy<Value = (Option<String>, Option<u16>)> {
+            let host = prop::option::of(prop_oneof![
+                Just("broadcastlv.chat.bilibili.com".to_owned()),
+                Just("tx-bj-live-comet-01.chat.bilibili.com".to_owned()),
+                Just("a.b.chat.bilibili.com".to_owned()),
+                Just("chat.bilibili.com".to_owned()),
+                Just(".chat.bilibili.com".to_owned()),
+                Just("a..b.chat.bilibili.com".to_owned()),
+                Just("127.0.0.1".to_owned()),
+                Just("[::1]".to_owned()),
+                Just("broadcastlv.chat.bilibili.com.evil.example".to_owned()),
+                Just("user@broadcastlv.chat.bilibili.com".to_owned()),
+                "[a-z0-9.-]{0,16}\\.chat\\.bilibili\\.com",
+                ".*",
+            ]);
+            let port = prop::option::of(prop_oneof![Just(0u16), 1u16..=u16::MAX]);
+            (host, port)
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 128,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn signals_never_panics_on_arbitrary_or_malformed_frames(bytes in frame_strategy()) {
+                let _ = signals(&bytes);
+            }
+
+            #[test]
+            fn event_host_address_enforces_strict_bilibili_wss_boundary(
+                (host, wss_port) in event_host_strategy(),
+            ) {
+                let original_port = wss_port;
+                let address = EventHost { host, wss_port }.address();
+                if original_port == Some(0) || original_port.is_none() {
+                    prop_assert_eq!(address, None);
+                    return Ok(());
+                }
+                if let Some(addr) = address {
+                    prop_assert!(addr.starts_with("wss://"));
+                    prop_assert!(addr.ends_with("/sub"));
+                    let parsed = Url::parse(&addr).unwrap();
+                    prop_assert_eq!(parsed.scheme(), "wss");
+                    prop_assert!(parsed.username().is_empty());
+                    prop_assert!(parsed.password().is_none());
+                    prop_assert!(parsed.port().is_some_and(|p| p != 0));
+                    match parsed.host() {
+                        Some(Host::Domain(domain)) => {
+                            let sub = domain.strip_suffix(".chat.bilibili.com");
+                            prop_assert!(sub.is_some_and(|s| !s.is_empty() && !s.split('.').any(str::is_empty)));
+                        }
+                        _ => prop_assert!(false, "expected domain host"),
+                    }
+                }
+            }
+        }
+    }
 }

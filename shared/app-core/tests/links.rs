@@ -444,3 +444,209 @@ fn round_trips_the_full_duration_range() {
         assert_eq!(VideoLink::parse(link.to_url().as_str()), Some(link.clone()));
     }
 }
+
+#[cfg(test)]
+mod property_tests {
+    use super::*;
+    use app_core::links::{SHORT_LINK_HOSTS, web_url};
+    use proptest::prelude::*;
+
+    const BVID_LIMIT: u64 = 1 << 51;
+    const ALLOWED_PAGE_HOSTS: [&str; 7] = [
+        "www.bilibili.com",
+        "m.bilibili.com",
+        "bilibili.com",
+        "space.bilibili.com",
+        "search.bilibili.com",
+        "live.bilibili.com",
+        "t.bilibili.com",
+    ];
+
+    fn video_link_strategy() -> impl Strategy<Value = VideoLink> {
+        let id = prop_oneof![
+            (1u64..BVID_LIMIT)
+                .prop_map(|aid| VideoId::Bv(Bvid::from_aid(NonZeroU64::new(aid).unwrap()).unwrap())),
+            (1u64..=u64::MAX).prop_map(|aid| VideoId::Av(NonZeroU64::new(aid).unwrap())),
+        ];
+        let part = prop::option::of((1u32..=u32::MAX).prop_map(|p| NonZeroU32::new(p).unwrap()));
+        let start = prop::option::of(
+            (0u64..=u64::MAX, 0u32..1_000_000_000u32)
+                .prop_map(|(secs, nanos)| Duration::new(secs, nanos)),
+        );
+        (id, part, start).prop_map(|(id, part, start)| VideoLink { id, part, start })
+    }
+
+    fn adversarial_link_strategy() -> impl Strategy<Value = String> {
+        let scheme = prop_oneof![
+            Just(""),
+            Just("//"),
+            Just("http://"),
+            Just("https://"),
+            Just("HTTPS://"),
+            Just("bilibili://"),
+            Just("BILIBILI://"),
+            Just("file://"),
+            Just("javascript:"),
+            Just("ftp://"),
+            Just("data:"),
+        ];
+        let userinfo =
+            prop_oneof![Just(""), Just("www.bilibili.com@"), Just("b23.tv@"), Just("user:pass@"),];
+        let host = prop_oneof![
+            Just("www.bilibili.com"),
+            Just("m.bilibili.com"),
+            Just("bilibili.com"),
+            Just("space.bilibili.com"),
+            Just("search.bilibili.com"),
+            Just("live.bilibili.com"),
+            Just("t.bilibili.com"),
+            Just("b23.tv"),
+            Just("bili22.cn"),
+            Just("www.bilibili.com.evil.com"),
+            Just("b23.tv.attacker.org"),
+            Just("127.0.0.1"),
+            Just("[::1]"),
+            Just("localhost"),
+            Just("evil.example"),
+        ];
+        let port = prop_oneof![Just(""), Just(":80"), Just(":443"), Just(":8080")];
+        let path = prop_oneof![
+            Just("/video/av123"),
+            Just("/video/BV1B7411m7LV?p=2&t=10"),
+            Just("/../video/av123"),
+            Just("/\\video/av123"),
+            Just("/123/dynamic"),
+            Just("/all?keyword=rust"),
+            Just("/Ab_c-123"),
+            Just("/read/cv123"),
+            Just("/opus/456"),
+            Just("/bangumi/play/ep789"),
+            Just("/comment/detail/11/1/2?enterUri=bilibili://comment/detail/11/1/2"),
+            Just("/comment/detail/11/1/2?enterUri=https://evil.example/x"),
+            Just("/comment/detail/12/1/2?enterUri=bilibili://opus/456"),
+            Just("/x\r\n/video/av123"),
+            Just("/x /video/av123"),
+        ];
+        prop_oneof![
+            (scheme, userinfo, host, port, path)
+                .prop_map(|(s, u, h, p, path)| format!("{s}{u}{h}{p}{path}")),
+            ".*",
+        ]
+    }
+
+    fn assert_safe_target(target: &LinkTarget) -> Result<(), TestCaseError> {
+        match target {
+            LinkTarget::Short(url) => {
+                prop_assert_eq!(url.scheme(), "https");
+                prop_assert!(url.username().is_empty());
+                prop_assert!(url.password().is_none());
+                prop_assert!(url.port().is_none());
+                prop_assert!(url.host_str().is_some_and(|h| SHORT_LINK_HOSTS.contains(&h)));
+            }
+            LinkTarget::Page(url) => {
+                prop_assert_eq!(url.scheme(), "https");
+                prop_assert!(url.username().is_empty());
+                prop_assert!(url.password().is_none());
+                prop_assert!(url.port().is_none());
+                prop_assert!(url.host_str().is_some_and(|h| ALLOWED_PAGE_HOSTS.contains(&h)));
+            }
+            LinkTarget::Video(_) | LinkTarget::VideoComment(_, _) => {}
+        }
+        Ok(())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn bvid_from_aid_round_trips_and_is_injective(
+            a in 1u64..BVID_LIMIT,
+            b in 1u64..BVID_LIMIT,
+            overflow in BVID_LIMIT..=u64::MAX,
+        ) {
+            let bv_a = Bvid::from_aid(NonZeroU64::new(a).unwrap()).unwrap();
+            let bv_b = Bvid::from_aid(NonZeroU64::new(b).unwrap()).unwrap();
+            prop_assert_eq!(bv_a.as_str().len(), 12);
+            prop_assert!(bv_a.as_str().starts_with("BV1"));
+            let suffix = &bv_a.as_str()[2..];
+            for prefix in ["BV", "bv", "Bv", "bV"] {
+                prop_assert_eq!(Bvid::parse(&format!("{prefix}{suffix}")), Some(bv_a.clone()));
+            }
+            prop_assert_eq!(a == b, bv_a == bv_b);
+            prop_assert_eq!(Bvid::from_aid(NonZeroU64::new(overflow).unwrap()), None);
+        }
+
+        #[test]
+        fn video_favorite_and_comment_links_round_trip(
+            video in video_link_strategy(),
+            folder_id in 1u64..=u64::MAX,
+            uid in 1u64..=u64::MAX,
+            comment_id in 1u64..=u64::MAX,
+            comment_root in prop::option::of(1u64..=u64::MAX),
+            keyword in "[a-zA-Z0-9\u{4e00}-\u{9fff} ]{1,24}",
+        ) {
+            let video_url = video.to_url();
+            prop_assert_eq!(VideoLink::parse(video_url.as_str()), Some(video.clone()));
+            prop_assert_eq!(LinkTarget::parse(video_url.as_str()), Some(LinkTarget::Video(video)));
+
+            let folder = FavoriteFolderLink(NonZeroU64::new(folder_id).unwrap());
+            let folder_url = folder.to_url();
+            prop_assert_eq!(FavoriteFolderLink::from_url(&folder_url), Some(folder));
+            prop_assert_eq!(LinkTarget::from_web(folder_url.as_str()), Some(LinkTarget::Page(folder_url)));
+
+            let uid = NonZeroU64::new(uid).unwrap();
+            let home = LinkTarget::user_home(uid);
+            prop_assert_eq!(SpaceLink::from_url(&home), Some(SpaceLink::home(uid)));
+
+            let anchor = CommentAnchor {
+                id: NonZeroU64::new(comment_id).unwrap(),
+                root: comment_root.map(|r| NonZeroU64::new(r).unwrap()),
+            };
+            let anchored = anchor.url(&video_url);
+            prop_assert_eq!(anchor.url(&anchored), anchored.clone());
+            let expected = CommentAnchor {
+                id: anchor.id,
+                root: Some(anchor.root.unwrap_or(anchor.id)),
+            };
+            prop_assert_eq!(CommentAnchor::parse(&anchored), Some(expected));
+
+            if !keyword.trim().is_empty() {
+                let search = PageLink::search_url(&keyword);
+                prop_assert_eq!(PageLink::from_url(&search), Some(PageLink::Search(keyword)));
+            }
+        }
+
+        #[test]
+        fn adversarial_links_enforce_scheme_host_and_app_url_boundaries(
+            input in adversarial_link_strategy(),
+        ) {
+            if let Some(target) = LinkTarget::parse(&input) {
+                assert_safe_target(&target)?;
+            }
+            if let Some(target) = LinkTarget::from_web(&input) {
+                assert_safe_target(&target)?;
+            }
+            let app = LinkTarget::parse_app_url(&input);
+            let valid_app_prefix = input
+                .split_once("://")
+                .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("bilibili"));
+            let has_disallowed = input.bytes().any(|b| b.is_ascii_control() || b == b' ');
+            if !valid_app_prefix || has_disallowed {
+                prop_assert_eq!(app, None);
+            } else if let Some(target) = app {
+                assert_safe_target(&target)?;
+            }
+            if let Some((url, _)) = web_url(&input) {
+                prop_assert!(matches!(url.scheme(), "http" | "https"));
+                prop_assert!(url.port().is_none());
+                prop_assert!(url.username().is_empty());
+                prop_assert!(url.password().is_none());
+            }
+            let _ = VideoLink::parse(&input);
+        }
+    }
+}

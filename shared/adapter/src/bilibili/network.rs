@@ -896,52 +896,94 @@ mod tests {
 
     #[test]
     fn only_external_requests_use_the_selected_proxy() {
-        use std::{net::TcpListener, process::Command};
+        use std::{
+            net::{SocketAddr, TcpListener, TcpStream},
+            process::Command,
+            sync::atomic::{AtomicBool, AtomicUsize},
+        };
+
+        struct RejectingListener {
+            addr: SocketAddr,
+            hits: Arc<AtomicUsize>,
+            stop: Arc<AtomicBool>,
+            thread: Option<thread::JoinHandle<()>>,
+        }
+
+        impl RejectingListener {
+            fn new() -> Self {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let addr = listener.local_addr().unwrap();
+                let hits = Arc::new(AtomicUsize::new(0));
+                let stop = Arc::new(AtomicBool::new(false));
+                let thread_hits = hits.clone();
+                let thread_stop = stop.clone();
+                let thread = thread::spawn(move || {
+                    while let Ok((stream, _)) = listener.accept() {
+                        if thread_stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        thread_hits.fetch_add(1, Ordering::Release);
+                        drop(stream);
+                    }
+                });
+                Self { addr, hits, stop, thread: Some(thread) }
+            }
+
+            fn take_hits(&self) -> usize {
+                self.hits.swap(0, Ordering::AcqRel)
+            }
+        }
+
+        impl Drop for RejectingListener {
+            fn drop(&mut self) {
+                self.stop.store(true, Ordering::Release);
+                let _ = TcpStream::connect(self.addr);
+                if let Some(thread) = self.thread.take() {
+                    let _ = thread.join();
+                }
+            }
+        }
 
         const CHILD: &str = "GILIGILI_PROXY_TEST_CHILD";
         if std::env::var_os(CHILD).is_none() {
-            let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+            let proxy = RejectingListener::new();
             let output = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", thread::current().name().unwrap()])
                 .env(CHILD, "1")
-                .env("HTTPS_PROXY", format!("http://{}", proxy.local_addr().unwrap()))
+                .env("HTTPS_PROXY", format!("http://{}", proxy.addr))
                 .env_remove("REQUEST_METHOD")
                 .env_remove("NO_PROXY")
                 .env_remove("no_proxy")
                 .output()
                 .unwrap();
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
-            proxy.set_nonblocking(true).unwrap();
-            assert!(proxy.accept().is_ok());
-            assert_eq!(proxy.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(proxy.take_hits(), 1);
             return;
         }
 
-        let origin = TcpListener::bind("127.0.0.1:0").unwrap();
-        let manual = TcpListener::bind("127.0.0.1:0").unwrap();
-        origin.set_nonblocking(true).unwrap();
-        manual.set_nonblocking(true).unwrap();
-        let url = Url::parse(&format!("https://{}/", origin.local_addr().unwrap())).unwrap();
-        let timeout = Duration::from_millis(50);
+        let origin = RejectingListener::new();
+        let manual = RejectingListener::new();
+        let url = Url::parse(&format!("https://{}/", origin.addr)).unwrap();
+        let timeout = Duration::from_secs(2);
         let transport = Transport::new(&NetworkPrefs::default());
         let settings = transport.clone();
         let original = transport.update_requests().unwrap();
         for mode in [
             ProxyMode::Direct,
-            ProxyMode::Manual(manual.local_addr().unwrap().to_string().parse().unwrap()),
-            ProxyMode::Manual(format!("socks5://{}", manual.local_addr().unwrap()).parse().unwrap()),
+            ProxyMode::Manual(manual.addr.to_string().parse().unwrap()),
+            ProxyMode::Manual(format!("socks5://{}", manual.addr).parse().unwrap()),
         ] {
             settings.set_network(&NetworkPrefs { proxy: mode.clone(), ..Default::default() });
             let _ = transport.get(url.clone()).timeout(timeout).no_retry().call();
-            assert!(origin.accept().is_ok(), "{mode:?}");
+            assert_eq!(origin.take_hits(), 1, "{mode:?}");
             let updates = transport.update_requests().unwrap();
             let _ = updates.get(url.clone()).unwrap().timeout(timeout).no_retry().call();
-            assert_eq!(origin.accept().is_ok(), matches!(mode, ProxyMode::Direct));
-            assert_eq!(manual.accept().is_ok(), matches!(mode, ProxyMode::Manual(_)));
+            assert_eq!(origin.take_hits() > 0, matches!(mode, ProxyMode::Direct));
+            assert_eq!(manual.take_hits() > 0, matches!(mode, ProxyMode::Manual(_)));
         }
         let _ = original.get(url).unwrap().timeout(timeout).no_retry().call();
-        assert!(manual.accept().is_err());
-        assert!(origin.accept().is_err());
+        assert_eq!(manual.take_hits(), 0);
+        assert_eq!(origin.take_hits(), 0);
     }
 
     #[test]
@@ -1060,5 +1102,90 @@ mod tests {
         }
         assert_eq!(response_retry_delay(&other, &response(&other, 429, Some("120"))), None);
         assert_eq!(response_retry_delay(&other, &response(&other, 412, None)), None);
+    }
+
+    mod property_tests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 128,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn cooldown_remaining_is_monotonic_and_saturates_at_zero(
+                delay_ms in 0u64..=300_000u64,
+                elapsed_ms in 0u64..=400_000u64,
+                extra_ms in 0u64..=100_000u64,
+                risk in any::<bool>(),
+            ) {
+                let started = Instant::now();
+                let delay = Duration::from_millis(delay_ms);
+                let cooldown = Cooldown {
+                    reason: if risk {
+                        CooldownReason::RiskControl
+                    } else {
+                        CooldownReason::RateLimited
+                    },
+                    delay,
+                    started,
+                };
+                let t1 = started + Duration::from_millis(elapsed_ms);
+                let t2 = t1 + Duration::from_millis(extra_ms);
+                prop_assert_eq!(cooldown.remaining(started), delay);
+                prop_assert_eq!(
+                    cooldown.remaining(t1),
+                    delay.saturating_sub(Duration::from_millis(elapsed_ms))
+                );
+                prop_assert!(cooldown.remaining(t2) <= cooldown.remaining(t1));
+                prop_assert_eq!(cooldown.remaining(started + delay), Duration::ZERO);
+            }
+
+            #[test]
+            fn retry_status_and_retry_after_respect_bilibili_exclusion_and_timeout_cap(
+                req_bili in any::<bool>(),
+                resp_bili in any::<bool>(),
+                status_code in 100u16..=599u16,
+                header_val in prop::option::of(prop_oneof![
+                    (0u64..=30u64).prop_map(|s| s.to_string()),
+                    Just("999999".to_owned()),
+                    Just("-5".to_owned()),
+                    Just("Wed, 21 Oct 2015 07:28:00 GMT".to_owned()),
+                    "[ -~]{0,32}",
+                ]),
+            ) {
+                let bili_url = Url::parse("https://api.bilibili.com/x/test").unwrap();
+                let ext_url = Url::parse("https://example.com/x/test").unwrap();
+                let req_url = if req_bili { &bili_url } else { &ext_url };
+                let resp_url = if resp_bili { &bili_url } else { &ext_url };
+                let status = StatusCode::from_u16(status_code).unwrap();
+                let mut headers = header::HeaderMap::new();
+                if let Some(val) = header_val
+                    && let Ok(hv) = HeaderValue::from_str(&val)
+                {
+                    headers.insert(header::RETRY_AFTER, hv);
+                }
+                let parsed_after = retry_after(&headers);
+                let result = retry_status(req_url, resp_url, status, &headers);
+                if req_bili || resp_bili {
+                    prop_assert_eq!(result, None);
+                } else {
+                    let retryable = matches!(status_code, 408 | 429 | 500 | 502 | 503 | 504);
+                    let delay = parsed_after.unwrap_or_default();
+                    let expected = (retryable && delay <= REQUEST_TIMEOUT).then_some(delay);
+                    prop_assert_eq!(result, expected);
+                }
+            }
+
+            #[test]
+            fn retry_after_parses_exact_unsigned_seconds(secs in 0u64..=u64::MAX) {
+                let mut headers = header::HeaderMap::new();
+                headers.insert(header::RETRY_AFTER, HeaderValue::from_str(&secs.to_string()).unwrap());
+                prop_assert_eq!(retry_after(&headers), Some(Duration::from_secs(secs)));
+            }
+        }
     }
 }

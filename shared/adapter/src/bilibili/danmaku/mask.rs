@@ -235,4 +235,76 @@ mod tests {
         assert!(second.at(at(85)).is_none());
         Ok(())
     }
+
+    mod property_tests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 64,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn arbitrary_mask_bytes_never_panic(
+                bytes in prop::collection::vec(any::<u8>(), 0..=256),
+                fps in 1u32..=120u32,
+                compact in any::<bool>(),
+            ) {
+                let budget = if compact {
+                    crate::MediaBudget::Compact
+                } else {
+                    crate::MediaBudget::Standard
+                };
+                if let Some(track) = parse_track(bytes.into(), NonZeroU32::new(fps).unwrap(), budget) {
+                    let _ = track.segments_near(Duration::ZERO);
+                    let _ = track.segment(0);
+                }
+            }
+
+            #[test]
+            fn crafted_mask_headers_enforce_strict_monotonicity_and_bounds(
+                rows in prop::collection::vec((0u64..=1000u64, 0u64..=512u64), 0..=8),
+                tail in prop::collection::vec(any::<u8>(), 0..=128),
+                compress_tail in any::<bool>(),
+            ) {
+                let payload = if compress_tail {
+                    let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+                    gz.write_all(&tail).unwrap();
+                    gz.finish().unwrap()
+                } else {
+                    tail
+                };
+                let mut bytes = b"MASK\0\0\0\x01\x02\0\0\0".to_vec();
+                bytes.extend_from_slice(&(rows.len() as u32).to_be_bytes());
+                for &(start, offset) in &rows {
+                    bytes.extend_from_slice(&start.to_be_bytes());
+                    bytes.extend_from_slice(&offset.to_be_bytes());
+                }
+                bytes.extend_from_slice(&payload);
+
+                let first_offset = 16usize + rows.len() * 16;
+                let expected_valid = !rows.is_empty()
+                    && rows.iter().all(|&(_, off)| {
+                        usize::try_from(off)
+                            .is_ok_and(|o| o >= first_offset && o < bytes.len())
+                    })
+                    && rows.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1);
+
+                let track = parse_track(
+                    bytes.into(),
+                    NonZeroU32::new(25).unwrap(),
+                    crate::MediaBudget::Compact,
+                );
+                prop_assert_eq!(track.is_some(), expected_valid);
+                if let Some(track) = track {
+                    for i in 0..rows.len() {
+                        let _ = track.segment(i);
+                    }
+                }
+            }
+        }
+    }
 }

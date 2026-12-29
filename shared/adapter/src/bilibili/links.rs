@@ -128,4 +128,71 @@ mod tests {
             Some(LinkTarget::Video(_))
         ));
     }
+
+    mod property_tests {
+        use super::*;
+        use proptest::prelude::*;
+
+        const ALLOWED_PAGE_HOSTS: [&str; 7] = [
+            "www.bilibili.com",
+            "m.bilibili.com",
+            "bilibili.com",
+            "space.bilibili.com",
+            "search.bilibili.com",
+            "live.bilibili.com",
+            "t.bilibili.com",
+        ];
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 128,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn redirect_target_never_panics_and_keeps_destinations_within_allowlist(
+                fragment in prop::option::of(prop_oneof![Just("reply123"), Just("frag")]),
+                location in prop_oneof![
+                    Just("//bili2233.cn/next".to_owned()),
+                    Just("bilibili://video/123".to_owned()),
+                    Just("https://www.bilibili.com/video/av123".to_owned()),
+                    Just("https://evil.example/video/av123".to_owned()),
+                    Just("javascript:alert(1)".to_owned()),
+                    Just("file:///etc/passwd".to_owned()),
+                    Just("/Ab_c-123".to_owned()),
+                    ".*",
+                ],
+            ) {
+                let base = match fragment {
+                    Some(f) => format!("https://b23.tv/example#{f}"),
+                    None => "https://b23.tv/example".to_owned(),
+                };
+                let short = Url::parse(&base).unwrap();
+                if let Some(target) = redirect_target(&short, &location) {
+                    match target {
+                        LinkTarget::Short(url) => {
+                            prop_assert_eq!(url.scheme(), "https");
+                            prop_assert!(url.port().is_none());
+                            prop_assert!(url.username().is_empty());
+                            prop_assert!(url.password().is_none());
+                            prop_assert!(
+                                url.host_str().is_some_and(|h| SHORT_LINK_HOSTS.contains(&h))
+                            );
+                        }
+                        LinkTarget::Page(url) => {
+                            prop_assert_eq!(url.scheme(), "https");
+                            prop_assert!(url.port().is_none());
+                            prop_assert!(url.username().is_empty());
+                            prop_assert!(url.password().is_none());
+                            prop_assert!(
+                                url.host_str().is_some_and(|h| ALLOWED_PAGE_HOSTS.contains(&h))
+                            );
+                        }
+                        LinkTarget::Video(_) | LinkTarget::VideoComment(_, _) => {}
+                    }
+                }
+            }
+        }
+    }
 }
