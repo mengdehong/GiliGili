@@ -3590,7 +3590,7 @@ impl Browser {
         })
         .refreshing(refreshing)
         .pull_value(&pull)
-        .refresh_indicator(Some(px(ui_nsh_widgets::status::PULL_REFRESH_HEIGHT)))
+        .refresh_indicator(Some(px(ui_nsh_widgets::status::pull_refresh_height())))
         .on_refresh(move || self.fetch(Load::Refresh))
         .load_more_threshold(0.75)
         .on_load_more(move || {

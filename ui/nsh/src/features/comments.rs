@@ -736,7 +736,7 @@ impl Discussion {
             .child(list.when(can_pull, |list| {
                 list.refreshing(refreshing)
                     .pull_value(&pull)
-                    .refresh_indicator(Some(px(ui_nsh_widgets::status::PULL_REFRESH_HEIGHT)))
+                    .refresh_indicator(Some(px(ui_nsh_widgets::status::pull_refresh_height())))
                     .on_refresh(move || {
                         if !self.pull_refresh() && !self.is_refreshing_untracked() {
                             dismiss.set(true);

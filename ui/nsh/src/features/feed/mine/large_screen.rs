@@ -181,7 +181,7 @@ impl Browser {
                         v.refreshing(pulling)
                             .pull_value(&pull)
                             .refresh_indicator(Some(px(
-                                ui_nsh_widgets::status::PULL_REFRESH_HEIGHT,
+                                ui_nsh_widgets::status::pull_refresh_height(),
                             )))
                             .on_refresh(move || {
                                 pulling.set(true);

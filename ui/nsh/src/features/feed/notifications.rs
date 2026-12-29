@@ -1281,7 +1281,7 @@ impl Panel {
                 .when(can_pull, |v| {
                     v.refreshing(refreshing)
                         .pull_value(&pull)
-                        .refresh_indicator(Some(px(ui_nsh_widgets::status::PULL_REFRESH_HEIGHT)))
+                        .refresh_indicator(Some(px(ui_nsh_widgets::status::pull_refresh_height())))
                         .on_refresh(move || self.refresh())
                 })
                 .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input());
