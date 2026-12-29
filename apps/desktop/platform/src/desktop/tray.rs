@@ -275,13 +275,18 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
 }
 
 fn icon_rgba(size: u32) -> io::Result<Vec<u8>> {
-    let svg = include_bytes!("../../assets/logo-tray.svg");
+    let svg = include_bytes!("../../../../../assets/brand/mark.svg");
     let tree = usvg::Tree::from_data(svg, &usvg::Options::default())
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let mut pixmap = Pixmap::new(size, size)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "托盘图标尺寸无效"))?;
-    let view = tree.size();
-    let transform = Transform::from_scale(size as f32 / view.width(), size as f32 / view.height());
+    let bounds = tree.root().abs_layer_bounding_box();
+    let side = size as f32;
+    let scale = (side * 0.36).round() * 2. / bounds.height();
+    let transform = Transform::from_scale(scale, scale).post_translate(
+        side / 2. - (bounds.x() + bounds.width() / 2.) * scale,
+        side / 2. - (bounds.y() + bounds.height() / 2.) * scale,
+    );
     resvg::render(&tree, transform, &mut pixmap.as_mut());
 
     let mut pixels = pixmap.take();

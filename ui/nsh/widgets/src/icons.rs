@@ -5,6 +5,10 @@ pub(crate) mod glyph;
 mod motion;
 pub(crate) use motion::IconMotion;
 
+#[path = "brand.rs"]
+mod brand;
+pub use brand::{BRAND_MARK, Brand};
+
 use nsh_core::{element::ImageSrc, prelude::*};
 
 pub const REPOST: &str = include_str!("../../../../assets/icons/custom/repost.svg");
@@ -69,7 +73,6 @@ pub const LOCK: &str = include_str!("../../../../assets/icons/custom/lock.svg");
 pub const UNLOCK: &str = include_str!("../../../../assets/icons/custom/unlock.svg");
 /// Speedometer playback-rate glyph (distinct from `clock.svg` sleep timer).
 pub const SPEED: &str = include_str!("../../../../assets/icons/custom/speed.svg");
-pub const BRAND_MARK: &str = include_str!("../../../../assets/brand/mark.svg");
 pub const MORE: &str = include_str!("../../../../assets/icons/custom/more.svg");
 
 pub fn triple_icon() -> &'static str {

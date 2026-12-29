@@ -8,15 +8,15 @@ use gpui_kit::{
     SharedString, Styled, Transformation, Window,
     assets::IconName,
     component::{Icon, set_icon_resolver},
-    point, px, radians, size,
+    div, point, ParentElement, px, radians, rgb, size,
 };
 
+use ui_core::motion::brand;
 use ui_core::space::levels;
 
 const SIDEBAR_PREFIX: &str = "sidebar/";
 pub const RATING_STAR: &str = "rating-star.svg";
 pub const RATING_SPARKLE: &str = "rating-sparkle.svg";
-pub const APP_LOGO: &str = "giligili-logo.svg";
 
 macro_rules! icons {
     ($($name:literal => $asset:literal),+ $(,)?) => {
@@ -264,6 +264,42 @@ icons! {
     "xmark" => "xmark",
 }
 
+#[derive(IntoElement)]
+pub struct BrandBadge;
+
+impl RenderOnce for BrandBadge {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let side = window.rem_size() * 2.;
+        let mark = side * (brand::MARK_SIZE / brand::BADGE_SIZE);
+        let layer =
+            |svg: &str, color| Icon::empty().data(svg.as_bytes()).size(mark).text_color(rgb(color));
+        let edge = layer(brand::EDGE, brand::BLUE).with_animation(
+            "brand-edge",
+            Animation::new(Duration::from_millis(brand::DURATION_MS)),
+            move |icon, phase| {
+                let x = brand::edge_offset(phase, f32::from(mark));
+                icon.transform(Transformation::default().with_translation(point(px(x), px(0.))))
+            },
+        );
+        div()
+            .size(side)
+            .flex_none()
+            .rounded(side * 0.25)
+            .bg(rgb(brand::PLATE))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .relative()
+                    .size(mark)
+                    .flex_none()
+                    .child(edge)
+                    .child(layer(brand::MARK, brand::INK).absolute().inset_0()),
+            )
+    }
+}
+
 pub struct Icons;
 
 impl AssetSource for Icons {
@@ -274,7 +310,6 @@ impl AssetSource for Icons {
                 .map(|badge| Cow::Borrowed(badge.svg.as_bytes())));
         }
         let asset: Option<&'static [u8]> = match path {
-            APP_LOGO => Some(include_bytes!("../../../../../assets/brand/logo.svg")),
             RATING_STAR => Some(include_bytes!("../../assets/rating-star.svg")),
             RATING_SPARKLE => Some(include_bytes!("../../assets/rating-sparkle.svg")),
             _ => None,

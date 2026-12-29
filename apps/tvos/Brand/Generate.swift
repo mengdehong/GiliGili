@@ -206,18 +206,29 @@ func render(_ art: Artwork, width: Int, height: Int, layer: Layer?, output: URL)
     }
     context.clear(CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
     context.translateBy(x: 0, y: CGFloat(height)); context.scaleBy(x: 1, y: -1)
-    if layer == nil || layer == .background {
+    let square = width == height && layer == nil
+    guard let plate = art.shapes.first(where: { $0.plate }) else {
+        throw BrandError("missing icon background")
+    }
+    if square {
+        context.setFillColor(plate.fill)
+        context.fill(CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+    } else if layer == nil || layer == .background {
         guard let gradient = CGGradient(colorsSpace: space, colors: art.gradient as CFArray, locations: [0, 1]) else {
             throw BrandError("cannot create brand gradient")
         }
         context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: CGFloat(width), y: 0), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
     }
     if layer != .background {
-        let ratio: CGFloat = layer == nil && width != height ? art.bannerIconHeight / art.bannerHeight : 0.94
+        let frame = square ? plate.path.boundingBoxOfPath : CGRect(origin: .zero, size: art.viewport)
+        let ratio: CGFloat = square ? 1 : (layer == nil ? art.bannerIconHeight / art.bannerHeight : 0.94)
         let side = CGFloat(height) * ratio
         context.translateBy(x: (CGFloat(width) - side) / 2, y: (CGFloat(height) - side) / 2)
-        context.scaleBy(x: side / art.viewport.width, y: side / art.viewport.height)
-        for shape in art.shapes where layer == nil || (layer == .plate ? shape.plate : !shape.plate) {
+        context.scaleBy(x: side / frame.width, y: side / frame.height)
+        context.translateBy(x: -frame.minX, y: -frame.minY)
+        for shape in art.shapes {
+            if square && shape.plate { continue }
+            if let layer, (layer == .plate) != shape.plate { continue }
             context.setFillColor(shape.fill); context.addPath(shape.path); context.fillPath()
         }
     }

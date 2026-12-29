@@ -1,3 +1,4 @@
+pub mod brand;
 pub mod glyph;
 
 pub const CHEVRON_TURN_MS: u64 = 150;
