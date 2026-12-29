@@ -1191,7 +1191,7 @@ mod tests {
 
     #[test]
     fn follow_group_and_batch_mutations_validate_inputs_and_require_sign_in() {
-        let (_guard, client) = crate::catalog::engagement::test_client();
+        let (_guard, client) = crate::tests::client();
         let owner = NonZeroU64::MIN;
         let other = NonZeroU64::new(2).unwrap();
 

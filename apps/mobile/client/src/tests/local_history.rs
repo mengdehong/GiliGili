@@ -1,14 +1,14 @@
 //! Exercise the real serial writer, private stores, and process-scoped
 //! recreation. No network reads, content, identifiers or credentials.
+use crate::{
+    Client, catalog, history,
+    preferences::{HistoryMode, Preferences},
+};
 use app_core::{
     Application, RequestError,
     snapshots::{SnapshotPolicy, SnapshotScope, SnapshotWrite},
 };
 use futures_executor::block_on;
-use mobile_client::{
-    Client, catalog, history,
-    preferences::{HistoryMode, Preferences},
-};
 use std::time::Duration;
 
 const KEY: &str = "test-history-mode";
@@ -32,10 +32,8 @@ fn snapshots(app: &Application) -> Result<(u64, u64, Option<Vec<u8>>), RequestEr
 #[test]
 fn pause_spans_recreation_rejects_stale_writers_and_preserves_earlier_data()
 -> Result<(), &'static str> {
+    let (dir, client) = super::client();
     block_on(async {
-        let dir = crate::common::isolated_guard().map_err(|_| "private roots")?;
-        let open = || Client::open(dir.path().join("files"), dir.path().join("cache"), false);
-        let client = open().await.map_err(|_| "open")?;
         let normal = client.preferences();
         let recording = history::recording(true).ok_or("initial recording")?;
         let (generation, revision, saved) = client
@@ -60,7 +58,9 @@ fn pause_spans_recreation_rejects_stale_writers_and_preserves_earlier_data()
             .update_preferences(normal.clone(), pause.clone())
             .await
             .map_err(|_| "pause")?;
-        let other = open().await.map_err(|_| "recreate")?;
+        let other = Client::open(dir.files(), dir.cache(), false)
+            .await
+            .map_err(|_| "recreate")?;
         assert_eq!(other.preferences().history_mode, HistoryMode::Paused);
         assert!(Preferences::load().map_err(|_| "restart")?.remember());
         assert!(recording.check().is_err() && history::recording(true).is_none());

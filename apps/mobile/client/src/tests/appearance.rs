@@ -1,12 +1,12 @@
-use futures_executor::block_on;
-use image::{ImageFormat, Rgba, RgbaImage};
-use mobile_client::{
-    Client, backup,
+use crate::{
+    backup,
     preferences::{
         Preferences,
         appearance::{Import, Source},
     },
 };
+use futures_executor::block_on;
+use image::{ImageFormat, Rgba, RgbaImage};
 use std::{fs, io::Cursor};
 
 fn image(width: u32, color: [u8; 4]) -> image::ImageResult<Vec<u8>> {
@@ -18,10 +18,8 @@ fn image(width: u32, color: [u8; 4]) -> image::ImageResult<Vec<u8>> {
 #[test]
 fn private_files_survive_failed_replacement_and_are_excluded_from_backups() -> image::ImageResult<()>
 {
-    let private = crate::common::isolated_guard().unwrap();
-    let files = private.path().join("files");
-    let settings = files.join("giligili/settings/settings.json");
-    let client = block_on(Client::open(files, private.path().join("cache"), false)).unwrap();
+    let (private, client) = super::client();
+    let settings = private.files().join("giligili/settings/settings.json");
     let base = client.preferences();
     let first = Import::wallpaper(&image(16, [0, 128, 255, 255])?)
         .unwrap()

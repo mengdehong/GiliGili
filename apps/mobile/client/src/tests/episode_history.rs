@@ -1,5 +1,9 @@
 use std::{num::NonZeroU32, time::Duration};
 
+use crate::{
+    catalog, history,
+    library::{HistoryFilter, Query},
+};
 use app_core::{
     RequestError,
     history::{ResumePoint, SeasonEntry},
@@ -7,17 +11,11 @@ use app_core::{
     pgc::SeasonLink,
 };
 use futures_executor::block_on;
-use mobile_client::{
-    Client, catalog, history,
-    library::{HistoryFilter, Query},
-};
 
 #[test]
 fn episode_history_refreshes_the_link_and_removal_key_after_playback() -> Result<(), RequestError> {
+    let (_dir, client) = super::client();
     block_on(async {
-        let dir = crate::common::isolated_guard().unwrap();
-        let client =
-            Client::open(dir.path().join("files"), dir.path().join("cache"), false).await?;
         let episode = 42.try_into().unwrap();
         let position = Duration::from_millis(12_345);
         let save = move |app: &app_core::Application, completed| {

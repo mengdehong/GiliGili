@@ -1614,6 +1614,35 @@ mod tests {
     }
 
     #[test]
+    fn only_live_history_entries_can_open_an_active_room() {
+        let room = NonZeroU64::new(42).unwrap();
+        let uid = NonZeroU64::new(77).unwrap();
+        for (is_live, badge, active) in [
+            (Some(true), Some(Card::LIVE_BADGE), Some(room)),
+            (Some(false), Some("已下播"), None),
+            (None, None, None),
+        ] {
+            let card = Card::from_list_item(app_core::list::ListItem {
+                key: None,
+                title: "直播回访".into(),
+                subtitle: "主播".into(),
+                owner_id: Some(uid),
+                cover: None,
+                target: LinkTarget::parse("https://live.bilibili.com/42"),
+                progress: None,
+                duration: None,
+                viewed_at: None,
+                is_live,
+                queueable: false,
+            })
+            .unwrap();
+            assert_eq!(card.owner_id, Some(uid));
+            assert_eq!(card.badge.as_deref(), badge);
+            assert_eq!(card.active_live_room(), active);
+        }
+    }
+
+    #[test]
     fn live_grid_card_omits_area_from_owner() -> Result<(), &'static str> {
         let room = NonZeroU64::new(42).ok_or("room")?;
         let uid = NonZeroU64::new(77).ok_or("uid")?;

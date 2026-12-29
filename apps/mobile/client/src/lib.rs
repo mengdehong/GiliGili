@@ -1186,7 +1186,25 @@ fn apply_volume_level_patch(
 
 #[cfg(test)]
 mod tests {
+    mod appearance;
+    mod diagnostics_reset;
+    mod episode_history;
+    mod local_cards;
+    mod local_history;
+
     use super::*;
+
+    pub(super) fn client() -> (IsolatedProcessGuard, Client) {
+        let guard = IsolatedProcessGuard::new().unwrap();
+        let client = futures_executor::block_on(Client::open_with_replay(
+            guard.files(),
+            guard.cache(),
+            false,
+            true,
+        ))
+        .unwrap();
+        (guard, client)
+    }
 
     #[test]
     fn audio_delay_patch_normalizes_and_skips_redundant_writes() {
@@ -1291,14 +1309,7 @@ mod tests {
             release
         }
 
-        let dir = IsolatedProcessGuard::new().unwrap();
-        let mut client = futures_executor::block_on(Client::open_with_replay(
-            dir.files(),
-            dir.cache(),
-            false,
-            true,
-        ))
-        .unwrap();
+        let (_dir, mut client) = client();
         let (background, pending) = bounded(1);
         client.background = background;
         let mut cx = Context::from_waker(Waker::noop());
@@ -1407,19 +1418,8 @@ mod tests {
     -> Result<(), RequestError> {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-        let dir = IsolatedProcessGuard::new().map_err(|_| failure())?;
-        set_roots(dir.files(), dir.cache()).map_err(|_| failure())?;
-        let prefs = app_core::network::NetworkPrefs::default();
-        let app = Application::new(
-            adapter::connect(
-                &prefs,
-                Cache::open_or_memory(0),
-                adapter::MediaBudget::Compact,
-            ),
-            storage::Repositories,
-            MobileWebDav,
-            LocalFiles,
-        );
+        let (dir, client) = client();
+        let app = client.app;
         let handle = DownloadsHandle::new(app.clone(), false);
         handle.set_visible(false);
         handle.suspend_background();

@@ -1,9 +1,9 @@
-use mobile_client::maintenance;
+use crate::maintenance;
 
 #[test]
 fn error_log_and_reset_lifecycle_round_trip() -> Result<(), Box<dyn std::error::Error>> {
-    let root = crate::common::isolated_guard()?;
-    mobile_client::set_roots(root.path().join("files"), root.path().join("cache"))?;
+    let root = crate::IsolatedProcessGuard::new()?;
+    crate::set_roots(root.files(), root.cache())?;
     maintenance::clear_error_log()?;
     assert_eq!(maintenance::error_log_size()?, 0);
     assert!(maintenance::read_error_log()?.is_empty());
