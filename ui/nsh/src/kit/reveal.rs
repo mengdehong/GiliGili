@@ -252,6 +252,9 @@ impl CoverReveal {
     }
 
     fn apply(self, actions: Vec<RevealAction>, wake: Option<Instant>) {
+        if actions.is_empty() && wake.is_none() {
+            return;
+        }
         if !actions.is_empty() {
             let targets: Vec<_> = self.state.with(|state| {
                 actions

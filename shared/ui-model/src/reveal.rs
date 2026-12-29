@@ -395,32 +395,19 @@ impl RevealScheduler {
                     next_row = Some(start + ROW_DELAY);
                 }
             }
-
-            for c in visible_end..self.rows[r].slots.len() {
-                let slot = &mut self.rows[r].slots[c];
-                if matches!(slot.phase, SlotPhase::Buffered(_)) {
-                    slot.phase = SlotPhase::Shown;
-                    self.shown.insert(slot.identity.clone());
-                    actions.push(RevealAction::QuickFade { row: r, col: c, text_ready: false });
-                }
-            }
-        }
-
-        for r in visible_rows..row_count {
-            for (c, slot) in self.rows[r].slots.iter_mut().enumerate() {
-                if matches!(slot.phase, SlotPhase::Buffered(_)) {
-                    slot.phase = SlotPhase::Shown;
-                    self.shown.insert(slot.identity.clone());
-                    actions.push(RevealAction::QuickFade { row: r, col: c, text_ready: false });
-                }
-            }
         }
 
         self.next_row = next_row;
 
         for (r, row) in self.rows.iter_mut().enumerate() {
             for (c, slot) in row.slots.iter_mut().enumerate() {
-                if let SlotPhase::Loading(since) = slot.phase {
+                if (r >= visible_rows || c >= row.visible_cols)
+                    && matches!(slot.phase, SlotPhase::Buffered(_))
+                {
+                    slot.phase = SlotPhase::Shown;
+                    self.shown.insert(slot.identity.clone());
+                    actions.push(RevealAction::QuickFade { row: r, col: c, text_ready: false });
+                } else if let SlotPhase::Loading(since) = slot.phase {
                     let at = since + MAX_WAIT + ENTRANCE;
                     if now >= at {
                         slot.phase = SlotPhase::Late;
@@ -439,6 +426,51 @@ impl RevealScheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 96, failure_persistence: None, ..ProptestConfig::default() })]
+
+        #[test]
+        fn loaded_covers_are_released_once_even_when_neighbors_never_finish(
+            visible in 1usize..=6,
+            order in prop::collection::vec(0usize..8, 1..=16),
+        ) {
+            let now = Instant::now();
+            let (mut engine, generations) = setup_grid(1, 8, now);
+            engine.set_grid_layout(visible, 1);
+            let mut released = Vec::new();
+            let mut wake = None;
+            let mut loaded = HashSet::new();
+            for col in order {
+                if !loaded.insert(col) {
+                    continue;
+                }
+                let (actions, next) = engine.mark_loaded(0, col, generations[0][col], true, now);
+                released.extend(actions);
+                wake = next;
+            }
+            let mut previous = now;
+            while let Some(at) = wake {
+                prop_assert!(at > previous && at <= now + MAX_WAIT + ENTRANCE);
+                previous = at;
+                let (actions, next) = engine.flush(at, true);
+                released.extend(actions);
+                wake = next;
+            }
+            for action in released {
+                match action {
+                    RevealAction::Wave { col, .. } | RevealAction::QuickFade { col, .. } => {
+                        prop_assert!(loaded.remove(&col));
+                    }
+                    RevealAction::ShowText { col, .. } => prop_assert!(!loaded.contains(&col)),
+                    RevealAction::ShowImmediate { .. } => prop_assert!(false),
+                }
+            }
+            prop_assert!(loaded.is_empty(), "unreleased covers: {:?}", loaded);
+            prop_assert!(wake.is_none());
+        }
+    }
 
     fn setup_grid(rows: usize, cols: usize, now: Instant) -> (RevealScheduler, Vec<Vec<u64>>) {
         let mut engine = RevealScheduler::new(rows);
@@ -556,6 +588,25 @@ mod tests {
 
         let (actions, _) = engine.mark_loaded(0, 0, gens[0][0], true, start + Duration::from_millis(10));
         assert_eq!(actions, vec![RevealAction::QuickFade { row: 0, col: 0, text_ready: false }]);
+    }
+
+    #[test]
+    fn old_callbacks_cannot_reveal_a_replacement_or_discard_its_pending_wave() {
+        let now = Instant::now();
+        let (mut engine, generations) = setup_grid(1, 2, now);
+        let old = generations[0][0];
+        let (current, _) = engine.register_slot(0, 0, "replacement".into(), true, true, now);
+        let (_, wake) = engine.mark_loaded(0, 0, current, true, now);
+        assert_eq!(engine.mark_failed(0, 0, old, true, now), (vec![], None));
+        assert_eq!(engine.mark_loaded(0, 0, old, false, now), (vec![], None));
+        let (actions, _) = engine.flush(wake.unwrap(), true);
+        assert_eq!(
+            actions,
+            [
+                RevealAction::Wave { row: 0, col: 0, delay: Duration::ZERO },
+                RevealAction::ShowText { row: 0, col: 1 },
+            ]
+        );
     }
 
     #[test]
