@@ -11,10 +11,17 @@ use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
     num::{NonZeroU32, NonZeroU64},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread,
     time::Duration,
 };
 
 const RECENT_HISTORY_PAGES: usize = 12;
+const FOLLOW_CONCURRENCY: usize = 8;
+const MAX_PLANNED_FOLLOW_PAGES: u64 = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum BrowseKind {
@@ -283,6 +290,7 @@ impl FollowedSeason {
 pub struct FollowPage {
     pub items: Vec<FollowedSeason>,
     pub has_next: bool,
+    pub total: Option<u64>,
 }
 
 pub struct PgcWatchPage {
@@ -417,6 +425,17 @@ impl FollowChange {
     }
 }
 
+#[derive(Default)]
+pub struct FollowWatchTargets {
+    seasons: OnceLock<HashSet<NonZeroU64>>,
+}
+
+impl FollowWatchTargets {
+    pub fn set(&self, seasons: HashSet<NonZeroU64>) {
+        let _ = self.seasons.set(seasons);
+    }
+}
+
 pub struct FollowWatchHistory {
     watches: HashMap<NonZeroU64, PgcWatch>,
     error: Option<RequestError>,
@@ -469,48 +488,199 @@ impl FollowLibrary {
         kind: BrowseKind,
         account: &VideoAccount<'_>,
         filter: FollowFilter,
-        cancelled: impl Fn() -> bool,
+        cancelled: impl Fn() -> bool + Sync,
     ) -> Result<Option<Self>, RequestError> {
+        if cancelled() {
+            return Ok(None);
+        }
+        let first = directory.pgc_follows(kind, 1, account.mid, account.cookie, filter.status())?;
         let mut items = Vec::new();
         let mut seen = HashSet::new();
-        let mut page = NonZeroU32::MIN;
+        let first_count = first.items.len() as u64;
+        items.extend(first.items.into_iter().filter(|item| seen.insert(item.id)));
+        if !first.has_next {
+            return Ok(Some(Self { account: account.mid, items, history_error: None }));
+        }
+        if seen.is_empty() {
+            return Err(RequestError::InvalidResponse("哔哩哔哩重复返回了同一页追番。".into()));
+        }
+
+        let context = crate::network::ReadContext::current();
+        let status = filter.status();
+        let fetch_range = |start: u64, end: u64| -> Vec<(u64, Result<FollowPage, RequestError>)> {
+            let count = usize::try_from(end.saturating_sub(start).saturating_add(1))
+                .unwrap_or(FOLLOW_CONCURRENCY);
+            let workers = FOLLOW_CONCURRENCY.min(count).max(1);
+            let next = AtomicU64::new(start);
+            let earliest_error = AtomicU64::new(u64::MAX);
+            let results = Mutex::new(Vec::with_capacity(count));
+            thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(|| {
+                        context.run(|| {
+                            loop {
+                                if cancelled() {
+                                    break;
+                                }
+                                let page = next.fetch_add(1, Ordering::Relaxed);
+                                if page > end || page >= earliest_error.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                let result = directory.pgc_follows(
+                                    kind,
+                                    page,
+                                    account.mid,
+                                    account.cookie,
+                                    status,
+                                );
+                                if result.is_err() {
+                                    earliest_error.fetch_min(page, Ordering::Relaxed);
+                                }
+                                let mut guard =
+                                    results.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                guard.push((page, result));
+                            }
+                        });
+                    });
+                }
+            });
+            let mut collected = results.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+            collected.sort_unstable_by_key(|(page, _)| *page);
+            collected
+        };
+
+        let mut next_page = 2_u64;
+        if let Some(total) = first.total
+            && first_count > 0
+        {
+            let planned_last = total
+                .div_ceil(first_count)
+                .min(1 + MAX_PLANNED_FOLLOW_PAGES)
+                .min(u64::from(u32::MAX));
+            if planned_last >= next_page {
+                let pages = fetch_range(next_page, planned_last);
+                if cancelled() {
+                    return Ok(None);
+                }
+                for (_, result) in pages {
+                    let page = result?;
+                    let before = seen.len();
+                    items.extend(page.items.into_iter().filter(|item| seen.insert(item.id)));
+                    if !page.has_next {
+                        return Ok(Some(Self { account: account.mid, items, history_error: None }));
+                    }
+                    if before == seen.len() {
+                        return Err(RequestError::InvalidResponse(
+                            "哔哩哔哩重复返回了同一页追番。".into(),
+                        ));
+                    }
+                }
+                next_page = planned_last.saturating_add(1);
+            }
+        }
+
         loop {
             if cancelled() {
                 return Ok(None);
             }
-            let result = directory.pgc_follows(
-                kind,
-                page.get().into(),
-                account.mid,
-                account.cookie,
-                filter.status(),
-            )?;
-            let before = seen.len();
-            items.extend(result.items.into_iter().filter(|item| seen.insert(item.id)));
-            if !result.has_next {
-                break;
+            if next_page > u64::from(u32::MAX) {
+                return Err(RequestError::InvalidResponse("追番页码超出范围。".into()));
             }
-            if before == seen.len() {
-                return Err(RequestError::InvalidResponse("哔哩哔哩重复返回了同一页追番。".into()));
+            let batch_end = next_page
+                .saturating_add(FOLLOW_CONCURRENCY as u64 - 1)
+                .min(u64::from(u32::MAX));
+            let pages = fetch_range(next_page, batch_end);
+            if cancelled() {
+                return Ok(None);
             }
-            page = page
+            for (_, result) in pages {
+                let page = result?;
+                let before = seen.len();
+                items.extend(page.items.into_iter().filter(|item| seen.insert(item.id)));
+                if !page.has_next {
+                    return Ok(Some(Self { account: account.mid, items, history_error: None }));
+                }
+                if before == seen.len() {
+                    return Err(RequestError::InvalidResponse("哔哩哔哩重复返回了同一页追番。".into()));
+                }
+            }
+            next_page = batch_end
                 .checked_add(1)
                 .ok_or_else(|| RequestError::InvalidResponse("追番页码超出范围。".into()))?;
         }
+    }
 
-        Ok(Some(Self { account: account.mid, items, history_error: None }))
+    pub fn load_with_history(
+        directory: &dyn SeasonDirectory,
+        kind: BrowseKind,
+        account: &VideoAccount<'_>,
+        filter: FollowFilter,
+        cancelled: impl Fn() -> bool + Sync,
+    ) -> Result<Option<Self>, RequestError> {
+        if cancelled() {
+            return Ok(None);
+        }
+        let context = crate::network::ReadContext::current();
+        let targets = FollowWatchTargets::default();
+        let stop_history = AtomicBool::new(false);
+        let (loaded, history) = thread::scope(|scope| {
+            let history_handle = scope.spawn(|| {
+                context.run(|| {
+                    Self::watch_history_for(directory, account.cookie, &targets, || {
+                        cancelled() || stop_history.load(Ordering::Relaxed)
+                    })
+                })
+            });
+            let loaded = Self::load(directory, kind, account, filter, &cancelled);
+            match &loaded {
+                Ok(Some(library)) => {
+                    targets.set(library.items.iter().map(|item| item.id).collect());
+                }
+                Ok(None) | Err(_) => {
+                    stop_history.store(true, Ordering::Relaxed);
+                }
+            }
+            let history = history_handle.join().ok();
+            (loaded, history)
+        });
+        let Some(mut library) = loaded? else {
+            return Ok(None);
+        };
+        if cancelled() {
+            return Ok(None);
+        }
+        if let Some(history) = history {
+            library.merge_history(history);
+        }
+        Ok(Some(library))
     }
 
     pub fn watch_history(
         directory: &dyn SeasonDirectory,
         cookie: &HeaderValue,
-        mut seasons: HashSet<NonZeroU64>,
+        seasons: HashSet<NonZeroU64>,
+        cancelled: impl Fn() -> bool,
+    ) -> FollowWatchHistory {
+        let targets = FollowWatchTargets::default();
+        targets.set(seasons);
+        Self::watch_history_for(directory, cookie, &targets, cancelled)
+    }
+
+    pub fn watch_history_for(
+        directory: &dyn SeasonDirectory,
+        cookie: &HeaderValue,
+        targets: &FollowWatchTargets,
         cancelled: impl Fn() -> bool,
     ) -> FollowWatchHistory {
         let mut history = FollowWatchHistory { watches: HashMap::new(), error: None };
         let mut positions = Vec::new();
         for _ in 0..RECENT_HISTORY_PAGES {
-            if seasons.is_empty() || cancelled() {
+            if cancelled() {
+                break;
+            }
+            if let Some(seasons) = targets.seasons.get()
+                && seasons.iter().all(|id| history.watches.contains_key(id))
+            {
                 break;
             }
             let result = match directory.pgc_watch_page(positions.last().copied(), cookie) {
@@ -521,14 +691,15 @@ impl FollowLibrary {
                 }
             };
             for watch in result.items {
-                if seasons.remove(&watch.season) {
-                    history.watches.insert(watch.season, watch);
-                }
+                history.watches.entry(watch.season).or_insert(watch);
             }
             let Some(next) = result.next.filter(|next| !positions.contains(next)) else {
                 break;
             };
             positions.push(next);
+        }
+        if let Some(seasons) = targets.seasons.get() {
+            history.watches.retain(|id, _| seasons.contains(id));
         }
         history
     }
@@ -760,7 +931,7 @@ impl IndexFilters {
 mod index;
 pub use index::IndexPosition;
 
-pub trait SeasonDirectory {
+pub trait SeasonDirectory: Send + Sync {
     fn pgc_recommendations(
         &self,
         kind: BrowseKind,
@@ -796,4 +967,269 @@ pub trait SeasonDirectory {
         cookie: &HeaderValue,
         status: Option<FollowStatus>,
     ) -> Result<FollowPage, RequestError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn season(id: u64) -> FollowedSeason {
+        let id = NonZeroU64::new(id).unwrap();
+        FollowedSeason {
+            id,
+            card: PgcCard {
+                target: SeasonLink::Season(id),
+                season_id: Some(id),
+                title: id.to_string(),
+                cover: None,
+                badge: None,
+                details: Vec::new(),
+            },
+            status: FollowStatus::Watching,
+            total: None,
+            latest: None,
+            ongoing: false,
+            unread: false,
+            updated_at: None,
+            position: None,
+            watch: None,
+            meta: None,
+            progress_text: None,
+        }
+    }
+
+    struct MockDirectory {
+        pages: Vec<Vec<u64>>,
+        reported_total: Option<u64>,
+        duplicate_page: Option<u64>,
+        history_pages: Vec<Vec<(u64, i64)>>,
+        follow_delay_ms: u64,
+        history_delay_ms: u64,
+        follow_inflight: AtomicUsize,
+        history_inflight: AtomicUsize,
+        overlapped: AtomicBool,
+        history_calls: AtomicUsize,
+    }
+
+    impl SeasonDirectory for MockDirectory {
+        fn pgc_recommendations(
+            &self,
+            _: BrowseKind,
+            _: NonZeroU32,
+            _: Option<&HeaderValue>,
+        ) -> Result<CardPage, RequestError> {
+            unreachable!()
+        }
+
+        fn pgc_index_filters(
+            &self,
+            _: IndexCategory,
+            _: Option<&HeaderValue>,
+        ) -> Result<IndexFilters, RequestError> {
+            unreachable!()
+        }
+
+        fn pgc_index_page(
+            &self,
+            _: IndexCategory,
+            _: &IndexFilters,
+            _: NonZeroU32,
+            _: Option<&HeaderValue>,
+        ) -> Result<CardPage, RequestError> {
+            unreachable!()
+        }
+
+        fn pgc_follows(
+            &self,
+            _: BrowseKind,
+            page: u64,
+            _: NonZeroU64,
+            _: &HeaderValue,
+            _: Option<FollowStatus>,
+        ) -> Result<FollowPage, RequestError> {
+            self.follow_inflight.fetch_add(1, Ordering::SeqCst);
+            if self.history_inflight.load(Ordering::SeqCst) > 0 {
+                self.overlapped.store(true, Ordering::SeqCst);
+            }
+            let delay = self
+                .follow_delay_ms
+                .saturating_add((self.pages.len() as u64).saturating_sub(page).saturating_mul(5));
+            if delay > 0 {
+                thread::sleep(Duration::from_millis(delay));
+            }
+            if self.history_inflight.load(Ordering::SeqCst) > 0 {
+                self.overlapped.store(true, Ordering::SeqCst);
+            }
+            self.follow_inflight.fetch_sub(1, Ordering::SeqCst);
+            if self.duplicate_page == Some(page) {
+                return Ok(FollowPage {
+                    items: vec![season(1)],
+                    has_next: true,
+                    total: self.reported_total,
+                });
+            }
+            let index = usize::try_from(page.saturating_sub(1)).unwrap_or(usize::MAX);
+            let ids = self.pages.get(index).cloned().unwrap_or_default();
+            let has_next = index + 1 < self.pages.len();
+            Ok(FollowPage {
+                items: ids.into_iter().map(season).collect(),
+                has_next,
+                total: self.reported_total,
+            })
+        }
+
+        fn pgc_watch_page(
+            &self,
+            after: Option<HistoryPosition>,
+            _: &HeaderValue,
+        ) -> Result<PgcWatchPage, RequestError> {
+            let call = self.history_calls.fetch_add(1, Ordering::SeqCst);
+            self.history_inflight.fetch_add(1, Ordering::SeqCst);
+            if self.follow_inflight.load(Ordering::SeqCst) > 0 {
+                self.overlapped.store(true, Ordering::SeqCst);
+            }
+            if self.history_delay_ms > 0 {
+                thread::sleep(Duration::from_millis(self.history_delay_ms));
+            }
+            if self.follow_inflight.load(Ordering::SeqCst) > 0 {
+                self.overlapped.store(true, Ordering::SeqCst);
+            }
+            self.history_inflight.fetch_sub(1, Ordering::SeqCst);
+            let page = after.map_or(0, |pos| pos.item_id as usize);
+            let items = self
+                .history_pages
+                .get(page)
+                .into_iter()
+                .flatten()
+                .map(|&(season_id, ts)| PgcWatch {
+                    season: NonZeroU64::new(season_id).unwrap(),
+                    episode: NonZeroU64::MIN,
+                    number: Some(NonZeroU32::MIN),
+                    viewed_at: DateTime::<Utc>::from_timestamp(ts, 0).unwrap(),
+                    progress: None,
+                    duration: None,
+                })
+                .collect();
+            let next = (page + 1 < self.history_pages.len()).then(|| HistoryPosition {
+                item_id: (page + 1) as u64,
+                viewed_at: NonZeroU64::new(1000 - page as u64).unwrap(),
+                business: None,
+            });
+            let _ = call;
+            Ok(PgcWatchPage { items, next })
+        }
+    }
+
+    #[test]
+    fn follow_library_load_preserves_page_order_and_handles_tail_duplicates_and_cancel() {
+        let cookie = HeaderValue::from_static("SESSDATA=test");
+        let account = VideoAccount {
+            mid: NonZeroU64::MIN,
+            cookie: &cookie,
+            csrf: None,
+            access_key: None,
+        };
+        let dir = MockDirectory {
+            pages: vec![vec![1, 2], vec![3, 4], vec![4, 5], vec![6, 7], vec![8]],
+            reported_total: Some(6),
+            duplicate_page: None,
+            history_pages: vec![],
+            follow_delay_ms: 5,
+            history_delay_ms: 0,
+            follow_inflight: AtomicUsize::new(0),
+            history_inflight: AtomicUsize::new(0),
+            overlapped: AtomicBool::new(false),
+            history_calls: AtomicUsize::new(0),
+        };
+        let loaded = FollowLibrary::load(&dir, BrowseKind::Anime, &account, FollowFilter::All, || false)
+            .unwrap()
+            .unwrap();
+        let ids: Vec<_> = loaded.items.iter().map(|item| item.id.get()).collect();
+        assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7, 8]);
+
+        let no_total = MockDirectory { reported_total: None, ..dir };
+        let loaded =
+            FollowLibrary::load(&no_total, BrowseKind::Anime, &account, FollowFilter::All, || false)
+                .unwrap()
+                .unwrap();
+        let ids: Vec<_> = loaded.items.iter().map(|item| item.id.get()).collect();
+        assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7, 8]);
+
+        let dup = MockDirectory { duplicate_page: Some(2), ..no_total };
+        assert!(matches!(
+            FollowLibrary::load(&dup, BrowseKind::Anime, &account, FollowFilter::All, || false),
+            Err(RequestError::InvalidResponse(_))
+        ));
+
+        assert!(
+            FollowLibrary::load(&dup, BrowseKind::Anime, &account, FollowFilter::All, || true)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn follow_library_load_with_history_overlaps_and_stops_early_on_empty_follows() {
+        let cookie = HeaderValue::from_static("SESSDATA=test");
+        let account = VideoAccount {
+            mid: NonZeroU64::MIN,
+            cookie: &cookie,
+            csrf: None,
+            access_key: None,
+        };
+        let dir = MockDirectory {
+            pages: vec![vec![1, 2], vec![3, 4], vec![5, 6]],
+            reported_total: Some(6),
+            duplicate_page: None,
+            history_pages: vec![vec![(5, 500), (99, 900)], vec![(2, 200), (5, 100)]],
+            follow_delay_ms: 25,
+            history_delay_ms: 25,
+            follow_inflight: AtomicUsize::new(0),
+            history_inflight: AtomicUsize::new(0),
+            overlapped: AtomicBool::new(false),
+            history_calls: AtomicUsize::new(0),
+        };
+        let loaded = FollowLibrary::load_with_history(
+            &dir,
+            BrowseKind::Anime,
+            &account,
+            FollowFilter::All,
+            || false,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(dir.overlapped.load(Ordering::SeqCst));
+        assert_eq!(
+            loaded.items.iter().map(|i| i.id.get()).collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5, 6]
+        );
+        assert_eq!(loaded.items[1].watch.unwrap().viewed_at.timestamp(), 200);
+        assert_eq!(loaded.items[4].watch.unwrap().viewed_at.timestamp(), 500);
+        assert!(loaded.items[0].watch.is_none());
+
+        let empty = MockDirectory {
+            pages: vec![vec![]],
+            reported_total: Some(0),
+            duplicate_page: None,
+            history_pages: vec![vec![(1, 100)], vec![(2, 200)], vec![(3, 300)], vec![(4, 400)]],
+            follow_delay_ms: 0,
+            history_delay_ms: 20,
+            follow_inflight: AtomicUsize::new(0),
+            history_inflight: AtomicUsize::new(0),
+            overlapped: AtomicBool::new(false),
+            history_calls: AtomicUsize::new(0),
+        };
+        let empty_lib = FollowLibrary::load_with_history(
+            &empty,
+            BrowseKind::Anime,
+            &account,
+            FollowFilter::All,
+            || false,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(empty_lib.items.is_empty());
+        assert!(empty.history_calls.load(Ordering::SeqCst) <= 1);
+    }
 }

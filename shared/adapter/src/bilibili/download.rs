@@ -180,9 +180,9 @@ impl OfflineDownloads for Api {
         cookie: Option<&HeaderValue>,
     ) -> Result<PlayInfo, RequestError> {
         let referer = episode_referer(episode);
-        let mut data = self.subtitle_info(&episode.bvid, episode.cid, &referer, cookie)?;
+        let data = self.cached_play_info(&episode.bvid, episode.cid, &referer, cookie, None)?;
         let mut subtitles = Vec::new();
-        let tracks = self.tracks_from_info(&mut data, episode.aid, &referer);
+        let tracks = self.tracks_from_info(&data, episode.aid, &referer);
         let mut subtitles_incomplete = tracks.is_err();
         let mut remaining = self.budget.extra_limit(8 * 1024 * 1024);
         for (index, track) in tracks.unwrap_or_default().into_iter().enumerate() {

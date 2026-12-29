@@ -1,6 +1,8 @@
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard, OnceLock},
+    num::NonZeroU64,
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock},
+    thread,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -83,8 +85,9 @@ fn header_expiry(headers: &header::HeaderMap, kind: Kind, now: SystemTime) -> Op
     (!freshness.is_zero()).then(|| now + freshness)
 }
 
-type CredentialDigest = Option<[u8; 32]>;
-fn credential(cookie: Option<&header::HeaderValue>) -> CredentialDigest {
+pub(super) type CredentialDigest = Option<[u8; 32]>;
+
+pub(super) fn credential(cookie: Option<&header::HeaderValue>) -> CredentialDigest {
     cookie.map(|cookie| Sha256::digest(cookie.as_bytes()).into())
 }
 
@@ -162,9 +165,10 @@ impl RecentDetails {
 
 type Read<T, E> = Arc<OnceLock<Result<Cached<T>, E>>>;
 
-pub(super) struct CookieReads<T, E> {
-    entries: Mutex<BTreeMap<CredentialDigest, Read<T, E>>>,
+pub(super) struct KeyedReads<K, T, E> {
+    entries: Mutex<BTreeMap<K, Read<T, E>>>,
     ttl: Duration,
+    max_entries: usize,
 }
 
 struct Cached<T> {
@@ -172,14 +176,12 @@ struct Cached<T> {
     expires: Instant,
 }
 
-impl<T: Clone, E: Clone> CookieReads<T, E> {
-    const MAX_SCOPES: usize = 16;
-
-    pub(super) fn new(ttl: Duration) -> Self {
-        Self { entries: Mutex::default(), ttl }
+impl<K: Ord + Clone, T: Clone, E: Clone> KeyedReads<K, T, E> {
+    pub(super) fn new(ttl: Duration, max_entries: usize) -> Self {
+        Self { entries: Mutex::default(), ttl, max_entries }
     }
 
-    fn lock_entries(&self) -> MutexGuard<'_, BTreeMap<CredentialDigest, Read<T, E>>> {
+    fn lock_entries(&self) -> MutexGuard<'_, BTreeMap<K, Read<T, E>>> {
         self.entries.lock().unwrap_or_else(|error| {
             let mut entries = error.into_inner();
             entries.clear();
@@ -192,13 +194,16 @@ impl<T: Clone, E: Clone> CookieReads<T, E> {
         self.lock_entries().clear();
     }
 
+    pub(super) fn invalidate(&self, mut keep: impl FnMut(&K) -> bool) {
+        self.lock_entries().retain(|key, _| keep(key));
+    }
+
     pub(super) fn get(
         &self,
-        cookie: Option<&header::HeaderValue>,
+        key: K,
         clock: impl Fn() -> Instant,
         load: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, E> {
-        let scope = credential(cookie);
         let entry = {
             let mut entries = self.lock_entries();
             let now = clock();
@@ -207,7 +212,7 @@ impl<T: Clone, E: Clone> CookieReads<T, E> {
                 Some(Err(_)) => false,
                 None => true,
             });
-            let entry = entries.entry(scope).or_default();
+            let entry = entries.entry(key).or_default();
             if let Some(Ok(cached)) = entry.get() {
                 return Ok(cached.value.clone());
             }
@@ -219,18 +224,329 @@ impl<T: Clone, E: Clone> CookieReads<T, E> {
         });
         let mut entries = self.lock_entries();
         entries.retain(|_, entry| !matches!(entry.get(), Some(Err(_))));
-        if entries.len() > Self::MAX_SCOPES {
+        if entries.len() > self.max_entries {
             let mut cached: Vec<_> = entries
                 .iter()
-                .filter_map(|(&scope, entry)| Some((entry.get()?.as_ref().ok()?.expires, scope)))
+                .filter_map(|(key, entry)| Some((entry.get()?.as_ref().ok()?.expires, key.clone())))
                 .collect();
             cached.sort_unstable();
-            let excess = cached.len().saturating_sub(Self::MAX_SCOPES);
-            for (_, scope) in cached.into_iter().take(excess) {
-                entries.remove(&scope);
+            let excess = cached.len().saturating_sub(self.max_entries);
+            for (_, key) in cached.into_iter().take(excess) {
+                entries.remove(&key);
             }
         }
         result.as_ref().map(|cached| cached.value.clone()).map_err(Clone::clone)
+    }
+}
+
+pub(super) struct CookieReads<T, E>(KeyedReads<CredentialDigest, T, E>);
+
+impl<T: Clone, E: Clone> CookieReads<T, E> {
+    const MAX_SCOPES: usize = 16;
+
+    pub(super) fn new(ttl: Duration) -> Self {
+        Self(KeyedReads::new(ttl, Self::MAX_SCOPES))
+    }
+
+    pub(super) fn clear(&self) {
+        self.0.clear();
+    }
+
+    pub(super) fn invalidate_cookie(&self, cookie: Option<&header::HeaderValue>) {
+        let scope = credential(cookie);
+        self.0.invalidate(|key| *key != scope);
+    }
+
+    pub(super) fn get(
+        &self,
+        cookie: Option<&header::HeaderValue>,
+        clock: impl Fn() -> Instant,
+        load: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.0.get(credential(cookie), clock, load)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct PlayInfoKey {
+    bvid: super::links::Bvid,
+    cid: NonZeroU64,
+    cookie: CredentialDigest,
+    generation: u64,
+}
+
+impl PlayInfoKey {
+    pub(super) fn new(
+        bvid: &super::links::Bvid,
+        cid: NonZeroU64,
+        cookie: Option<&header::HeaderValue>,
+        generation: u64,
+    ) -> Self {
+        Self {
+            bvid: bvid.clone(),
+            cid,
+            cookie: credential(cookie),
+            generation,
+        }
+    }
+
+    pub(super) fn bvid(&self) -> &super::links::Bvid {
+        &self.bvid
+    }
+}
+
+enum TimedState<T, E> {
+    Loading,
+    Ready { value: T, expires: Instant },
+    Failed(E),
+    Aborted,
+}
+
+struct TimedSlot<T, E> {
+    state: Mutex<TimedState<T, E>>,
+    ready: Condvar,
+}
+
+impl<T, E> Default for TimedSlot<T, E> {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(TimedState::Loading),
+            ready: Condvar::new(),
+        }
+    }
+}
+
+impl<T, E> TimedSlot<T, E> {
+    fn lock_state(&self) -> MutexGuard<'_, TimedState<T, E>> {
+        self.state.lock().unwrap_or_else(|error| {
+            let guard = error.into_inner();
+            self.state.clear_poison();
+            guard
+        })
+    }
+}
+
+pub(super) struct TimedReads<K, T, E> {
+    entries: Mutex<BTreeMap<K, Arc<TimedSlot<T, E>>>>,
+    ttl: Duration,
+    max_entries: usize,
+}
+
+impl<K, T, E> TimedReads<K, T, E>
+where
+    K: Ord + Clone + Send + 'static,
+    T: Clone + Send + Sync + 'static,
+    E: Clone + Send + Sync + 'static,
+{
+    pub(super) fn new(ttl: Duration, max_entries: usize) -> Self {
+        Self { entries: Mutex::default(), ttl, max_entries }
+    }
+
+    fn lock_entries(&self) -> MutexGuard<'_, BTreeMap<K, Arc<TimedSlot<T, E>>>> {
+        self.entries.lock().unwrap_or_else(|error| {
+            let mut entries = error.into_inner();
+            entries.clear();
+            self.entries.clear_poison();
+            entries
+        })
+    }
+
+    pub(super) fn clear(&self) {
+        self.lock_entries().clear();
+    }
+
+    pub(super) fn invalidate(&self, mut keep: impl FnMut(&K) -> bool) {
+        self.lock_entries().retain(|key, _| keep(key));
+    }
+
+    fn finish_slot(&self, key: &K, slot: &Arc<TimedSlot<T, E>>, outcome: Option<Result<T, E>>) {
+        {
+            let mut state = slot.lock_state();
+            *state = match &outcome {
+                Some(Ok(value)) => TimedState::Ready {
+                    value: value.clone(),
+                    expires: Instant::now() + self.ttl,
+                },
+                Some(Err(error)) => TimedState::Failed(error.clone()),
+                None => TimedState::Aborted,
+            };
+            slot.ready.notify_all();
+        }
+        let mut entries = self.lock_entries();
+        if !matches!(outcome, Some(Ok(_))) {
+            if entries.get(key).is_some_and(|current| Arc::ptr_eq(current, slot)) {
+                entries.remove(key);
+            }
+            return;
+        }
+        let now = Instant::now();
+        entries.retain(|_, entry| match &*entry.lock_state() {
+            TimedState::Ready { expires, .. } => now < *expires,
+            TimedState::Loading => true,
+            TimedState::Failed(_) | TimedState::Aborted => false,
+        });
+        if entries.len() > self.max_entries {
+            let mut ready: Vec<_> = entries
+                .iter()
+                .filter_map(|(k, entry)| match &*entry.lock_state() {
+                    TimedState::Ready { expires, .. } => Some((*expires, k.clone())),
+                    TimedState::Loading | TimedState::Failed(_) | TimedState::Aborted => None,
+                })
+                .collect();
+            ready.sort_unstable();
+            let excess = ready.len().saturating_sub(self.max_entries);
+            for (_, k) in ready.into_iter().take(excess) {
+                entries.remove(&k);
+            }
+        }
+    }
+
+    pub(super) fn get(
+        self: &Arc<Self>,
+        key: K,
+        timeout: Option<Duration>,
+        on_timeout: impl FnOnce() -> E,
+        load: impl FnOnce() -> Result<T, E> + Send + 'static,
+    ) -> Result<T, E> {
+        let (slot, is_leader) = {
+            let mut entries = self.lock_entries();
+            let now = Instant::now();
+            entries.retain(|_, entry| match &*entry.lock_state() {
+                TimedState::Ready { expires, .. } => now < *expires,
+                TimedState::Loading => true,
+                TimedState::Failed(_) | TimedState::Aborted => false,
+            });
+            if let Some(existing) = entries.get(&key) {
+                if let TimedState::Ready { value, expires } = &*existing.lock_state()
+                    && now < *expires
+                {
+                    return Ok(value.clone());
+                }
+                (Arc::clone(existing), false)
+            } else {
+                let slot = Arc::new(TimedSlot::default());
+                entries.insert(key.clone(), Arc::clone(&slot));
+                (slot, true)
+            }
+        };
+
+        if is_leader {
+            struct AbortGuard<K, T, E>
+            where
+                K: Ord + Clone + Send + 'static,
+                T: Clone + Send + Sync + 'static,
+                E: Clone + Send + Sync + 'static,
+            {
+                cache: Arc<TimedReads<K, T, E>>,
+                key: K,
+                slot: Arc<TimedSlot<T, E>>,
+                done: bool,
+            }
+            impl<K, T, E> Drop for AbortGuard<K, T, E>
+            where
+                K: Ord + Clone + Send + 'static,
+                T: Clone + Send + Sync + 'static,
+                E: Clone + Send + Sync + 'static,
+            {
+                fn drop(&mut self) {
+                    if !self.done {
+                        self.cache.finish_slot(&self.key, &self.slot, None);
+                    }
+                }
+            }
+
+            if timeout.is_none() {
+                let mut guard = AbortGuard {
+                    cache: Arc::clone(self),
+                    key: key.clone(),
+                    slot: Arc::clone(&slot),
+                    done: false,
+                };
+                let result = app_core::network::ReadContext::shared(load);
+                guard.done = true;
+                self.finish_slot(&key, &slot, Some(result.clone()));
+                return result;
+            }
+
+            let cache = Arc::clone(self);
+            let bg_key = key.clone();
+            let bg_slot = Arc::clone(&slot);
+            let context =
+                app_core::network::ReadContext::shared(app_core::network::ReadContext::current);
+            let task = Arc::new(Mutex::new(Some(load)));
+            let bg_task = Arc::clone(&task);
+            if thread::Builder::new()
+                .name("play-info".into())
+                .spawn(move || {
+                    let mut guard = AbortGuard {
+                        cache: Arc::clone(&cache),
+                        key: bg_key.clone(),
+                        slot: Arc::clone(&bg_slot),
+                        done: false,
+                    };
+                    let load = bg_task.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+                    if let Some(load) = load {
+                        let result = context.run(load);
+                        guard.done = true;
+                        cache.finish_slot(&bg_key, &bg_slot, Some(result));
+                    }
+                })
+                .is_err()
+            {
+                let mut guard = AbortGuard {
+                    cache: Arc::clone(self),
+                    key: key.clone(),
+                    slot: Arc::clone(&slot),
+                    done: false,
+                };
+                let load = task.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+                if let Some(load) = load {
+                    let result = app_core::network::ReadContext::shared(load);
+                    guard.done = true;
+                    self.finish_slot(&key, &slot, Some(result.clone()));
+                    return result;
+                }
+                return Err(on_timeout());
+            }
+        }
+
+        let mut state = slot.lock_state();
+        match timeout {
+            Some(limit) => {
+                let deadline = Instant::now() + limit;
+                loop {
+                    match &*state {
+                        TimedState::Ready { value, .. } => return Ok(value.clone()),
+                        TimedState::Failed(error) => return Err(error.clone()),
+                        TimedState::Aborted => return Err(on_timeout()),
+                        TimedState::Loading => {
+                            let remaining = deadline.saturating_duration_since(Instant::now());
+                            if remaining.is_zero() {
+                                return Err(on_timeout());
+                            }
+                            let (next, waited) = slot
+                                .ready
+                                .wait_timeout(state, remaining)
+                                .unwrap_or_else(|error| error.into_inner());
+                            state = next;
+                            if waited.timed_out() && matches!(&*state, TimedState::Loading) {
+                                return Err(on_timeout());
+                            }
+                        }
+                    }
+                }
+            }
+            None => loop {
+                match &*state {
+                    TimedState::Ready { value, .. } => return Ok(value.clone()),
+                    TimedState::Failed(error) => return Err(error.clone()),
+                    TimedState::Aborted => return Err(on_timeout()),
+                    TimedState::Loading => {
+                        state = slot.ready.wait(state).unwrap_or_else(|error| error.into_inner());
+                    }
+                }
+            },
+        }
     }
 }
 
@@ -324,9 +640,9 @@ mod tests {
         });
 
         assert!(panicked.is_err());
-        assert!(cache.entries.is_poisoned());
+        assert!(cache.0.entries.is_poisoned());
         assert_eq!(cache.get(None, Instant::now, || Ok(2)), Ok(2));
-        assert!(!cache.entries.is_poisoned());
+        assert!(!cache.0.entries.is_poisoned());
         assert_eq!(cache.get(None, Instant::now, || Ok(3)), Ok(2));
     }
 
@@ -342,5 +658,58 @@ mod tests {
             .unwrap();
         assert_eq!(original, 1);
         assert_eq!(cache.get(None, Instant::now, || unreachable!()), Ok(2));
+    }
+
+    #[test]
+    fn timed_reads_preserves_short_timeout_without_aborting_shared_inflight_load() {
+        let cache = Arc::new(TimedReads::<u64, u64, &'static str>::new(Duration::from_secs(15), 8));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+
+        let cache_short = Arc::clone(&cache);
+        let calls_short = Arc::clone(&calls);
+        let release_short = Arc::clone(&release_rx);
+        let short_handle = thread::spawn(move || {
+            cache_short.get(
+                1,
+                Some(Duration::from_millis(60)),
+                || "timeout",
+                move || {
+                    calls_short.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let _ = started_tx.send(());
+                    let _ = release_short.lock().unwrap().recv();
+                    Ok(42)
+                },
+            )
+        });
+
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        let cache_long = Arc::clone(&cache);
+        let calls_long = Arc::clone(&calls);
+        let long_handle = thread::spawn(move || {
+            cache_long.get(
+                1,
+                None,
+                || "timeout",
+                move || {
+                    calls_long.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(99)
+                },
+            )
+        });
+
+        assert_eq!(short_handle.join().unwrap(), Err("timeout"));
+        release_tx.send(()).unwrap();
+        assert_eq!(long_handle.join().unwrap(), Ok(42));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(cache.get(1, None, || "timeout", || Ok(100)), Ok(42));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        cache.invalidate(|key| *key != 1);
+        assert_eq!(cache.get(1, None, || "timeout", || Err("failed")), Err("failed"));
+        assert_eq!(cache.get(1, None, || "timeout", || Ok(77)), Ok(77));
     }
 }

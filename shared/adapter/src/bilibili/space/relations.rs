@@ -3,7 +3,7 @@ mod writes;
 use app_core::space::SpaceSession;
 pub(super) use app_core::space::relations::*;
 
-use std::{collections::BTreeSet, num::NonZeroU64, thread};
+use std::{collections::BTreeSet, num::NonZeroU64, sync::Arc, thread, time::Instant};
 
 use http::header;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -11,8 +11,8 @@ use serde_json::json;
 use url::Url;
 
 use super::{SPACE, SpaceClient, endpoint_url};
-use crate::bilibili::network::{CooldownReason, ResponseRead};
-use crate::bilibili::{Envelope, RequestError, cover_url, links::LinkTarget};
+use crate::bilibili::network::{CooldownReason, HttpError, ResponseRead};
+use crate::bilibili::{Envelope, RequestError, cache, cover_url, http_error, links::LinkTarget};
 use writes::{WriteError, enqueue, run_batch};
 
 const PAGE_SIZE: u32 = 20;
@@ -21,7 +21,13 @@ const SPACE_LOCATION: &str = "333.1387";
 
 const PROFILE_SCOPE: &str = "只能操作当前主账号的关注关系。";
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::bilibili) enum CachedRelationList {
+    MutualFans,
+    QuietFollowing,
+}
+
+#[derive(Clone, Deserialize)]
 #[serde(untagged)]
 enum WireLive {
     Flag(u8),
@@ -37,8 +43,8 @@ impl WireLive {
     }
 }
 
-#[derive(Deserialize)]
-struct RawUser {
+#[derive(Clone, Deserialize)]
+pub(in crate::bilibili) struct RawUser {
     mid: Option<u64>,
     uname: Option<String>,
     face: Option<String>,
@@ -64,17 +70,21 @@ impl Envelope<RawPage> {
 }
 
 impl RawPage {
+    fn slice(users: &[RawUser], page: NonZeroU64) -> Self {
+        let total = users.len() as u64;
+        let start =
+            usize::try_from((page.get() - 1).saturating_mul(u64::from(PAGE_SIZE))).unwrap_or(usize::MAX);
+        let list = users
+            .get(start..)
+            .map(|rest| rest.iter().take(PAGE_SIZE as usize).cloned().collect())
+            .unwrap_or_default();
+        Self { list: Some(list), total: Some(total) }
+    }
+
+    #[cfg(test)]
     fn paginate(mut self, page: NonZeroU64) -> Self {
         if let Some(users) = self.list.take() {
-            self.total = Some(users.len() as u64);
-            let start = (page.get() - 1).saturating_mul(u64::from(PAGE_SIZE));
-            self.list = Some(
-                users
-                    .into_iter()
-                    .skip(usize::try_from(start).unwrap_or(usize::MAX))
-                    .take(PAGE_SIZE as usize)
-                    .collect(),
-            );
+            return Self::slice(&users, page);
         }
         self
     }
@@ -215,13 +225,21 @@ impl SpaceClient {
             )?,
             RelationList::MutualFans(owner) | RelationList::QuietFollowing(owner) => {
                 self.require_owner(*owner)?;
-                let endpoint = if matches!(target, RelationList::MutualFans(_)) {
-                    "/x/relation/friends"
+                if app_core::network::ReadContext::current().cancelled() {
+                    return Err(http_error(HttpError::Cancelled));
+                }
+                let (kind, endpoint) = if matches!(target, RelationList::MutualFans(_)) {
+                    (CachedRelationList::MutualFans, "/x/relation/friends")
                 } else {
-                    "/x/relation/whispers"
+                    (CachedRelationList::QuietFollowing, "/x/relation/whispers")
                 };
-                self.get_for::<RawPage>(endpoint, LinkTarget::user_home(*owner).as_str(), &[])?
-                    .paginate(page)
+                let key = (kind, *owner, cache::credential(self.cookie.as_ref()));
+                let users = self.api.relation_lists.get(key, Instant::now, || {
+                    let raw =
+                        self.get_for::<RawPage>(endpoint, LinkTarget::user_home(*owner).as_str(), &[])?;
+                    Ok(Arc::from(raw.list.unwrap_or_default()))
+                })?;
+                RawPage::slice(&users, page)
             }
             RelationList::Mutual(uid) => {
                 let owner = self.auth()?.account().mid;
@@ -340,11 +358,12 @@ impl SpaceClient {
 
     fn write_relation(&self, owner: NonZeroU64, edit: RelationEdit) -> Result<(), WriteError> {
         self.require_owner(owner)?;
-        match edit {
+        let affects_lists = !matches!(edit, RelationEdit::Report { .. });
+        let result = match edit {
             RelationEdit::Relationship(target, change) => {
                 self.require_other(owner, target)?;
                 let extend = json!({ "entity": "user", "entity_id": target.get() }).to_string();
-                self.post_relation(
+                let result = self.post_relation(
                     "/x/relation/modify",
                     target,
                     &[
@@ -355,11 +374,11 @@ impl SpaceClient {
                         ("spmid", SPACE_LOCATION),
                         ("extend_content", &extend),
                     ],
-                )?;
+                );
                 if matches!(change, RelationshipChange::Block | RelationshipChange::Unblock) {
                     self.api.blocklists.clear();
                 }
-                Ok(())
+                result
             }
             RelationEdit::Special(target, enable) => {
                 self.require_other(owner, target)?;
@@ -448,7 +467,13 @@ impl SpaceClient {
                     .into())
                 }
             }
+        };
+        if affects_lists {
+            self.api
+                .relation_lists
+                .invalidate(|(_, cached_owner, _)| *cached_owner != owner);
         }
+        result
     }
 
     fn require_owner(&self, owner: NonZeroU64) -> Result<(), RequestError> {
@@ -594,7 +619,7 @@ impl Envelope<WireRelations> {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 struct WireRelationship {
     #[serde(default)]
     attribute: i16,

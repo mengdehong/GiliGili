@@ -96,18 +96,14 @@ fn load_follow_library(
     let directory = app.season_directory();
     let account = identity.account();
     let revision = app.snapshots().revision();
-    let Some(mut library) =
-        FollowLibrary::load(directory, kind, &account, FollowFilter::All, || {
+    let Some(library) =
+        FollowLibrary::load_with_history(directory, kind, &account, FollowFilter::All, || {
             context.cancelled()
         })?
     else {
         return Ok(None);
     };
-    let seasons = library.items.iter().map(|item| item.id).collect();
-    let history =
-        FollowLibrary::watch_history(directory, account.cookie, seasons, || context.cancelled());
-    let complete = history.is_complete();
-    library.merge_history(history);
+    let complete = library.history_error.is_none();
     app.verify_reader(Purpose::Main, Identity::Saved(uid))?;
     if complete {
         key.write_at(app.snapshots(), revision, &library);

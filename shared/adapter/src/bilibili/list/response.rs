@@ -27,8 +27,20 @@ pub(super) struct WatchLater {
 }
 
 impl WatchLater {
+    #[cfg(test)]
     pub(super) fn contains(&self, aid: NonZeroU64) -> bool {
         self.list.iter().flatten().any(|entry| entry.aid == Some(aid.get()))
+    }
+
+    pub(super) fn count(&self) -> Option<u64> {
+        self.count
+    }
+
+    pub(super) fn aids(&self) -> impl Iterator<Item = NonZeroU64> + '_ {
+        self.list
+            .iter()
+            .flatten()
+            .filter_map(|entry| entry.aid.and_then(NonZeroU64::new))
     }
 
     pub(super) fn has_more(&self, page: NonZeroU32) -> bool {
