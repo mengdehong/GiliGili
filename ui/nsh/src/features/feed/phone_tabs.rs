@@ -2,7 +2,7 @@ use super::*;
 use crate::kit::focus::{focus_chrome, shows_focus};
 
 impl Browser {
-    pub(super) fn phone_tabs(self, social: bool) -> View {
+    pub(super) fn phone_tabs(self, social: bool, pager: Stored<Option<phone::Pager>>) -> View {
         use crate::kit::tabs::{TopTabItem, TopTabs};
 
         let items = if social {
@@ -42,8 +42,7 @@ impl Browser {
                 if social {
                     social::phone_index(route)
                 } else {
-                    let current = Tab::of(route)?.primary();
-                    PHONE_TABS.iter().position(|&t| t == current)
+                    phone::home_index(route)
                 }
             })
         };
@@ -62,6 +61,8 @@ impl Browser {
                 self.shell.note_touch_input();
                 if social {
                     social::activate(self, i);
+                } else if let Some(page) = pager.get() {
+                    page.select(self, i);
                 } else {
                     self.select_tool(navigation::tool(PHONE_TABS[i]));
                 }

@@ -1,4 +1,5 @@
 use super::*;
+use nsh_core::{TouchEvent, TouchPhase};
 
 fn slide(old: &Browse, new: &Browse) -> Option<f32> {
     fn primary(route: &Browse) -> bool {
@@ -22,9 +23,8 @@ enum PhoneContentKind {
     SpaceAccount(std::num::NonZeroU64, mobile_client::creator::Section),
     Directory,
     Posts,
-    Live,
-    Anime,
-    Film,
+    LiveDetail,
+    Home(usize),
     Feed,
 }
 
@@ -46,21 +46,16 @@ impl Browser {
                         || matches!(r, Browse::Mine)
                 })
         });
+        let pager = stored(None);
         let content_kind = computed(move || {
             if let Some((uid, section)) = route.with(mine::space::account) {
                 PhoneContentKind::SpaceAccount(uid, section)
-            } else if route.with(|route| {
-                matches!(
-                    route,
-                    Browse::Live(_, _)
-                        if !discovery::personal(route)
-                )
-            }) {
-                PhoneContentKind::Live
-            } else if route.get() == Browse::Home(Home::Anime) {
-                PhoneContentKind::Anime
-            } else if route.get() == Browse::Home(Home::Film) {
-                PhoneContentKind::Film
+            } else if route.with(discovery::subpage) {
+                PhoneContentKind::LiveDetail
+            } else if !in_subpage.get()
+                && let Some(index) = route.with(home_index)
+            {
+                PhoneContentKind::Home(index)
             } else if route.with(social::directory) {
                 PhoneContentKind::Directory
             } else if route.with(social::posts) {
@@ -109,7 +104,7 @@ impl Browser {
                                                 move || {
                                                     when(
                                                         move || route.with(Tab::of).is_some(),
-                                                        move || b.phone_header(false),
+                                                        move || b.phone_header(false, pager),
                                                     )
                                                     .otherwise(move || {
                                                         when(
@@ -118,7 +113,7 @@ impl Browser {
                                                                     .with(social::phone_index)
                                                                     .is_some()
                                                             },
-                                                            move || b.phone_header(true),
+                                                            move || b.phone_header(true, pager),
                                                         )
                                                         .otherwise(move || b.phone_subpage_bar())
                                                     })
@@ -219,7 +214,7 @@ impl Browser {
                                                 )
                                                 .otherwise(move || {
                                                     dynamic(move || {
-                                                        b.phone_content(content_kind.get())
+                                                        b.phone_content(content_kind.get(), pager)
                                                     })
                                                 }),
                                             ),
@@ -250,30 +245,32 @@ impl Browser {
             ))
     }
 
-    fn phone_content(self, kind: PhoneContentKind) -> View {
-        let swipe = move |direction, x| self.swipe(direction, x);
-        let surface = if matches!(
-            kind,
-            PhoneContentKind::Live | PhoneContentKind::Anime | PhoneContentKind::Film
-        ) {
-            crate::kit::tabs::swipe_over_scroll(self.shell, swipe)
-        } else {
-            swipe_from(self.shell, swipe)
-        };
-        surface.flex_1().min_w_0().min_h_0().child(match kind {
+    fn phone_content(self, kind: PhoneContentKind, pager: Stored<Option<Pager>>) -> View {
+        let content = match kind {
+            PhoneContentKind::Home(index) => {
+                let page = Pager::new(index);
+                pager.replace(Some(page));
+                cleanup(move || {
+                    pager.replace(None);
+                });
+                return page.view(self);
+            }
             PhoneContentKind::SpaceAccount(uid, section) => {
                 untracked(|| self.space.account(self, uid, section))
             }
             PhoneContentKind::Directory => self.grid(true, false),
             PhoneContentKind::Posts => self.grid(false, true),
-            PhoneContentKind::Live => self.grid_with_header(false, false, GridHeader::Live),
-            PhoneContentKind::Anime => self.grid_with_header(false, false, GridHeader::Anime),
-            PhoneContentKind::Film => self.grid_with_header(false, false, GridHeader::Film),
+            PhoneContentKind::LiveDetail => self.grid_with_header(false, false, GridHeader::Live),
             PhoneContentKind::Feed => self.grid(false, false),
-        })
+        };
+        swipe_from(self.shell, move |direction, x| self.swipe(direction, x))
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(content)
     }
 
-    fn phone_header(self, social: bool) -> View {
+    fn phone_header(self, social: bool, pager: Stored<Option<Pager>>) -> View {
         let ctx = self.shell.ui_ctx;
         let private = move || !self.shell.preferences.with(|prefs| prefs.remember());
         view()
@@ -291,7 +288,7 @@ impl Browser {
                     .items_center()
                     .h(move || px(ctx.get().top_bar_height()))
                     .test_id("phone-toolbar")
-                    .child(self.phone_tabs(social))
+                    .child(self.phone_tabs(social, pager))
                     .child(when(
                         move || social && self.shell.secure_storage,
                         move || self.social.compose_button(self),
@@ -466,5 +463,265 @@ impl Browser {
             .child(when(searchable, move || {
                 self.tool_icon(SEARCH_TOOL, SEARCH, "搜索收藏夹", "favorites-search")
             }))
+    }
+}
+
+pub(super) fn home_index(route: &Browse) -> Option<usize> {
+    let tab = Tab::of(route)?.primary();
+    PHONE_TABS.iter().position(|&t| t == tab)
+}
+
+impl Tab {
+    fn header(self) -> GridHeader {
+        match self {
+            Self::Live => GridHeader::Live,
+            Self::Feed(Home::Anime) => GridHeader::Anime,
+            Self::Feed(Home::Film) => GridHeader::Film,
+            _ => GridHeader::None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Pager {
+    index: usize,
+    width: Stored<f32>,
+    x: AnimatedValue,
+    neighbor: Signal<Option<usize>>,
+    settle: Task,
+}
+
+impl Pager {
+    fn new(index: usize) -> Self {
+        Self {
+            index,
+            width: stored(0.),
+            x: animated_value(0.),
+            neighbor: signal(None),
+            settle: Task::new(),
+        }
+    }
+
+    fn reset(self) {
+        self.settle.cancel();
+        self.neighbor.set(None);
+        self.x.set(0.);
+    }
+
+    fn preview(self, dx: f32) {
+        if dx != 0. {
+            let direction = if dx < 0. {
+                Swipe::Next
+            } else {
+                Swipe::Previous
+            };
+            self.neighbor
+                .set(direction.adjacent(self.index, PHONE_TABS.len()));
+        }
+    }
+
+    pub(super) fn select(self, b: Browser, target: usize) {
+        if target == self.index {
+            self.reset();
+            b.home(PHONE_TABS[target]);
+        } else {
+            self.finish(b, Some(target));
+        }
+    }
+
+    fn finish(self, b: Browser, target: Option<usize>) {
+        let width = self.width.get();
+        if b.covered() {
+            self.reset();
+            return;
+        }
+        if width <= 0. || untracked(reduce_motion) {
+            self.reset();
+            if let Some(next) = target {
+                b.home(PHONE_TABS[next]);
+            }
+            return;
+        }
+        let end = match target {
+            Some(next) => {
+                self.neighbor.set(target);
+                if next > self.index { -width } else { width }
+            }
+            None => 0.,
+        };
+        let done = self.x.timing(
+            end,
+            if target.is_some() { 180. } else { 140. },
+            Easing::EaseOut,
+        );
+        self.settle.start(async move {
+            if done.await {
+                self.x.set(0.);
+                self.neighbor.set(None);
+                if let Some(next) = target
+                    && !b.covered()
+                {
+                    b.home(PHONE_TABS[next]);
+                }
+            }
+        });
+    }
+
+    fn view(self, b: Browser) -> View {
+        let tab = PHONE_TABS[self.index];
+        let width = animated_value(1.);
+        let start = stored(None);
+        let dragging = stored(false);
+        let direction = animated_value(0.);
+        let distance = direction.mul(&width);
+        let offset = self
+            .x
+            .div(&width)
+            .mul(&direction)
+            .interpolate(&[0., 1.], &[0., 1.])
+            .mul(&distance);
+        effect(move || {
+            direction.set(match self.neighbor.get() {
+                Some(next) if next > self.index => -1.,
+                Some(_) => 1.,
+                None => 0.,
+            });
+        });
+        view()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .on_layout(move |bounds: &Bounds<Points>| {
+                let w = bounds.size.width.0;
+                if self.width.replace(w) != w {
+                    self.reset();
+                    start.replace(None);
+                    width.set(w.max(1.));
+                }
+            })
+            .pan_values(Some(&self.x), None)
+            .on_touch(move |event: &TouchEvent| {
+                if event.points.len() != 1 || event.phase == TouchPhase::Cancel {
+                    start.replace(None);
+                    return;
+                }
+                let point = &event.points[0];
+                if event.phase == TouchPhase::Start {
+                    dragging.replace(false);
+                    start.replace(
+                        (point.pointer_type == PointerType::Touch && !b.covered())
+                            .then_some(point.page.x.0),
+                    );
+                } else if event.phase == TouchPhase::Move
+                    && dragging.get()
+                    && let Some(x) = start.get()
+                {
+                    self.preview(point.page.x.0 - x);
+                }
+            })
+            .on_pan_start(move |event: &PanEvent| {
+                self.settle.cancel();
+                dragging.replace(true);
+                if let Some(x) = start.get() {
+                    let dx = event.value_x.unwrap_or(event.translation.x.0);
+                    start.replace(Some(x + event.translation.x.0 - dx));
+                    self.preview(dx);
+                }
+            })
+            .on_pan_end(move |event: &PanEvent| {
+                dragging.replace(false);
+                let mut release = *event;
+                if let Some(x) = event.value_x {
+                    release.translation.x = px(x);
+                }
+                let target = start
+                    .replace(None)
+                    .and_then(|_| Swipe::from_drag(&release, self.width.get() * 0.3))
+                    .and_then(|swipe| swipe.adjacent(self.index, PHONE_TABS.len()));
+                if target.is_some() {
+                    b.shell.note_touch_input();
+                }
+                self.finish(b, target);
+            })
+            .child(
+                view()
+                    .test_id("home-page")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .bind_translate_x(&offset)
+                    .child(b.grid_with_header(false, false, tab.header())),
+            )
+            .child(dynamic(move || {
+                let next = self.neighbor.get()?;
+                Some(
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .test_id("home-preview")
+                        .overflow_hidden()
+                        .pointer_events(PointerEvents::None)
+                        .accessibility_elements_hidden(true)
+                        .bind_translate_x(&offset.sub(&distance))
+                        .child(untracked(|| b.home_preview(PHONE_TABS[next]))),
+                )
+            }))
+    }
+}
+
+impl Browser {
+    fn home_preview(self, tab: Tab) -> View {
+        use ui_model::grid::GridKind;
+        let (route, items, discovery, saved) = self.tabs.with(|tabs| {
+            let route = tabs.last(tab);
+            let page = tabs.saved.iter().find(|page| page.route == route);
+            (
+                route,
+                page.map(|p| p.rows.items.clone()).unwrap_or_default(),
+                page.and_then(|p| p.rows.discovery.clone()),
+                page.map(|p| (p.geometry, p.offset)),
+            )
+        });
+        let ctx = self.shell.policy_untracked();
+        let count = items.len();
+        let mut geometry = Geometry::for_pane(
+            0.,
+            ctx,
+            if route.portrait() {
+                GridKind::Posters
+            } else {
+                GridKind::Home
+            },
+            self.chrome.get_untracked().primary.len(),
+            self.shell.preferences.with_untracked(|p| p.card_density),
+            saved.map(|(g, _)| g.columns as u16),
+        );
+        if tab == Tab::Feed(Home::Recommended) {
+            geometry.feature_first(ctx, count);
+        }
+        let offset = saved.filter(|(g, _)| *g == geometry).map_or(0., |(_, y)| y);
+        let preview = Browser {
+            route: signal(route),
+            geometry: computed(move || geometry),
+            rows: stored(Rows {
+                items,
+                discovery,
+                ..Default::default()
+            }),
+            count: signal(count),
+            list: element_ref(),
+            revision: signal(0),
+            load: signal(if count == 0 {
+                FeedLoad::Loading {
+                    mode: Load::Open,
+                    refreshing: false,
+                }
+            } else {
+                FeedLoad::Idle
+            }),
+            ..self
+        };
+        preview.grid_content(false, false, tab.header(), Some(offset))
     }
 }

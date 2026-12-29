@@ -818,6 +818,117 @@ fn phone_index_film_reopens_without_a_secondary_index_tab() -> Result<(), String
 }
 
 #[test]
+fn phone_home_drag_shows_only_the_neighbor_until_release() -> Result<(), String> {
+    use nsh_testing::DragOptions;
+    let (_root, mut ui) = start_harness(false, 390., 844., 412)?;
+    ui.wait_for("text:关注直播间 101")?;
+    let preview = "id:home-preview";
+    let graph = std::sync::Arc::new(std::sync::Mutex::new(
+        nsh_core::animation::Animator::default(),
+    ));
+    let observer = graph.clone();
+    ui.observe(move |_, batch| {
+        if let Ok(mut animator) = observer.lock() {
+            for item in &batch.items {
+                animator.apply(item);
+            }
+        }
+    });
+    ui.press("id:home-tab-0")?;
+    let drag = |ui: &mut nsh_testing::Headless, x| {
+        ui.drag_and_hold("id:videos", point(px(x), px(2.)), DragOptions::default())
+    };
+    assert_eq!(ui.screen().count(preview)?, 0);
+    drag(&mut ui, -65.)?;
+    assert_eq!(ui.screen().count(preview)?, 1);
+    assert!(ui.screen().id("id:popular-entry-1").is_ok());
+    let adjacent = ui.screen().id(preview)?;
+    let active = ui.screen().id("id:home-page")?;
+    let pager = ui
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .find(|n| n.id == adjacent)
+        .ok_or("missing preview")?
+        .parent;
+    let mut animator = graph.lock().map_err(|_| "animation graph")?.clone();
+    animator.pan_began(pager);
+    for dx in [-65., -185., -310.] {
+        animator.pan_moved(pager, point(px(dx), px(0.)));
+        let mut positions = [None; 2];
+        animator.write(
+            |id| [active, adjacent].iter().position(|&v| v == id),
+            |i, values, _| positions[i] = values.transform[0],
+        );
+        assert_eq!(positions, [Some(dx), Some(390. + dx)]);
+    }
+    assert!(ui.screen().accessibility_state("id:home-tab-0")?.selected);
+    ui.drop_held()?;
+    assert!(ui.screen().accessibility_state("id:home-tab-0")?.selected);
+    assert_eq!(ui.screen().count(preview)?, 0);
+
+    for (from, to, dx) in [
+        ("0", "1", -170.),
+        ("1", "5", -170.),
+        ("5", "6", -170.),
+        ("6", "5", 170.),
+        ("5", "1", 170.),
+        ("1", "0", 170.),
+        ("0", "live", 170.),
+    ] {
+        drag(&mut ui, dx)?;
+        assert!(
+            ui.screen()
+                .accessibility_state(&format!("id:home-tab-{from}"))?
+                .selected
+        );
+        assert_eq!(ui.screen().count(preview)?, 1);
+        if to == "live" {
+            assert!(ui.shows("关注直播间 101"));
+        }
+        ui.drop_held()?;
+        assert!(
+            ui.screen()
+                .accessibility_state(&format!("id:home-tab-{to}"))?
+                .selected
+        );
+        assert_eq!(ui.screen().count(preview)?, 0);
+    }
+    drag(&mut ui, 160.)?;
+    assert_eq!(ui.screen().count(preview)?, 0);
+    ui.drop_held()?;
+    assert!(
+        ui.screen()
+            .accessibility_state("id:home-tab-live")?
+            .selected
+    );
+    drag(&mut ui, -170.)?;
+    ui.set_viewport(Size {
+        width: px(844.),
+        height: px(390.),
+    })?;
+    ui.drop_held()?;
+    assert_eq!(ui.screen().count(preview)?, 0);
+    assert!(
+        ui.screen()
+            .accessibility_state("id:home-tab-live")?
+            .selected
+    );
+    ui.drag(
+        "id:videos",
+        point(px(-3.), px(-95.)),
+        DragOptions::default(),
+    )?;
+    assert_eq!(ui.screen().count(preview)?, 0);
+    assert!(
+        ui.screen()
+            .accessibility_state("id:home-tab-live")?
+            .selected
+    );
+    Ok(())
+}
+
+#[test]
 fn phone_live_more_hides_room_without_claiming_preview_gesture() -> Result<(), String> {
     let (_private, mut ui) = start_harness(false, 390., 844., 412)?;
     ui.wait_for("id:card-more-0")?;
