@@ -223,4 +223,141 @@ mod tests {
         assert!(local.blocks("本地", None));
         assert!(!local.blocks("前方剧透", Some(hash)));
     }
+
+    mod property_tests {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn arb_regex_body() -> impl Strategy<Value = String> {
+            prop_oneof![
+                "[a-zA-Z0-9_]{1,8}",
+                "[a-z]{1,4}/[a-z]{1,4}",
+                Just("^foo[0-9]+$".into()),
+                Just("剧透|广告".into()),
+                Just("/leading".into()),
+                Just("".into()),
+            ]
+        }
+
+        fn arb_regex_pattern() -> impl Strategy<Value = String> {
+            (
+                prop_oneof![
+                    Just(""),
+                    Just("(?i)"),
+                    Just("(?m)"),
+                    Just("(?s)"),
+                    Just("(?im)"),
+                    Just("(?is)"),
+                    Just("(?ms)"),
+                    Just("(?ims)"),
+                    Just("(?si)"),
+                    Just("/"),
+                ],
+                arb_regex_body(),
+            )
+                .prop_map(|(prefix, body)| format!("{prefix}{body}"))
+        }
+
+        fn arb_local_rule() -> impl Strategy<Value = Rule> {
+            prop_oneof![
+                prop_oneof![Just("剧透"), Just("广告"), Just("abc"), Just("123")]
+                    .prop_map(|s| Rule::Keyword(s.into())),
+                prop_oneof![
+                    Just("(?i)spoiler"),
+                    Just("^abc"),
+                    Just("[0-9]+"),
+                    Just("["),
+                    Just("/slash"),
+                ]
+                .prop_map(|s| Rule::Regex(s.into())),
+                (1u64..=5).prop_map(|uid| Rule::User(NonZeroU64::new(uid).unwrap())),
+            ]
+        }
+
+        fn arb_cloud_block_rule() -> impl Strategy<Value = BlockRule> {
+            prop_oneof![
+                prop_oneof![Just("剧透"), Just("广告"), Just("xyz")]
+                    .prop_map(|s| BlockRule::Keyword(s.into())),
+                prop_oneof![
+                    Just("/spoiler/i"),
+                    Just("/^abc/"),
+                    Just("[0-9]+"),
+                    Just("["),
+                    Just("//"),
+                    Just("/abc/z"),
+                    Just("//slash/"),
+                ]
+                .prop_map(|s| BlockRule::Regex(s.into())),
+                (1u64..=5).prop_map(|uid| {
+                    BlockRule::User(UserHash::from_uid(NonZeroU64::new(uid).unwrap()))
+                }),
+            ]
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 96,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn copy_change_regex_round_trips_through_cloud_compile(
+                pattern in arb_regex_pattern(),
+            ) {
+                let rule = Rule::Regex(pattern.clone());
+                if let Some(RuleChange::AddRegex(encoded)) = CloudRules::copy_change(&rule)
+                    && Regex::new(&pattern).is_ok()
+                {
+                    let cloud = CloudRules::compile(BlockRules {
+                        owner: NonZeroU64::MIN,
+                        rules: entries(vec![BlockRule::Regex(encoded)]),
+                        synced_at: SystemTime::now(),
+                        valid_for: Duration::from_secs(3600),
+                    });
+                    prop_assert!(cloud.unsupported.is_empty());
+                    prop_assert_eq!(cloud.local_rule(0), Some(Rule::Regex(pattern.clone())));
+                    prop_assert!(cloud.contains(&Rule::Regex(pattern)));
+                }
+            }
+
+            #[test]
+            fn local_deduplication_against_cloud_preserves_blocking_semantics(
+                local_rules in prop::collection::vec(arb_local_rule(), 0..=8),
+                cloud_rules in prop::collection::vec(arb_cloud_block_rule(), 0..=8),
+                samples in prop::collection::vec(
+                    (
+                        prop_oneof![
+                            Just("正常内容".into()),
+                            Just("前方剧透".into()),
+                            Just("Spoiler".into()),
+                            Just("abc123".into()),
+                            Just("/slash".into()),
+                            "[a-zA-Z0-9剧透/]{0,12}",
+                        ],
+                        prop::option::of(
+                            (1u64..=6)
+                                .prop_map(|uid| UserHash::from_uid(NonZeroU64::new(uid).unwrap())),
+                        ),
+                    ),
+                    1..=12,
+                ),
+            ) {
+                let cloud = CloudRules::compile(BlockRules {
+                    owner: NonZeroU64::MIN,
+                    rules: entries(cloud_rules),
+                    synced_at: SystemTime::now(),
+                    valid_for: Duration::from_secs(3600),
+                });
+                let dedup = Matcher::local(&local_rules, Some(&cloud));
+                let plain = Matcher::local(&local_rules, None);
+                for (text, user) in samples {
+                    prop_assert_eq!(
+                        dedup.blocks_with_cloud(Some(&cloud), &text, user),
+                        plain.blocks(&text, user) || cloud.matcher.blocks(&text, user),
+                    );
+                }
+            }
+        }
+    }
 }

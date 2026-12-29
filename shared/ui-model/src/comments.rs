@@ -756,7 +756,11 @@ pub fn reply_thread_label(count: &str, author_replied: bool, expanded: bool) -> 
 pub fn picture_badge(url: &str, size: Option<(u32, u32)>) -> Option<&'static str> {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let path = path.split('@').next().unwrap_or(path);
-    if path.len() >= 4 && path[path.len() - 4..].eq_ignore_ascii_case(".gif") {
+    if path
+        .as_bytes()
+        .last_chunk::<4>()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(b".gif"))
+    {
         return Some("GIF");
     }
     if let Some((width, height)) = size.filter(|&(w, h)| w > 0 && h > 0)
@@ -780,6 +784,7 @@ mod tests {
         assert_eq!(picture_badge("https://i0.hdslb.com/a.gif@100w.webp", None), Some("GIF"));
         assert_eq!(picture_badge("https://i0.hdslb.com/a.png", Some((100, 260))), Some("长图"));
         assert_eq!(picture_badge("https://i0.hdslb.com/a.png", Some((160, 100))), None);
+        assert_eq!(picture_badge("https://i0.hdslb.com/你好", None), None);
     }
 
     #[test]
@@ -1136,5 +1141,288 @@ mod tests {
             rendered.actions.first(),
             Some(&("领取优惠券".to_owned(), InlineAction::Open(link(destination).url)))
         );
+    }
+
+    mod property_tests {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn arb_emote_token() -> impl Strategy<Value = String> {
+            prop_oneof![
+                Just("".into()),
+                Just("[a]".into()),
+                Just("[ab]".into()),
+                Just("[a][b]".into()),
+                Just("[表情]".into()),
+                Just("😀".into()),
+                "\\PC{0,6}",
+            ]
+        }
+
+        fn arb_math_piece() -> impl Strategy<Value = String> {
+            prop_oneof![
+                Just("$".into()),
+                Just("$$".into()),
+                Just("$$$".into()),
+                Just("\\$".into()),
+                Just("\\\\".into()),
+                Just("{".repeat(40)),
+                Just("}".into()),
+                Just("^".into()),
+                Just("_".into()),
+                Just("\\frac{1}{2}".into()),
+                Just("\\sqrt[3]{8}".into()),
+                Just("\\mathbb{R}".into()),
+                Just("\\custom{\\alpha}".into()),
+                Just("$10、$20".into()),
+                Just("中文😀".into()),
+                "\\PC{0,8}",
+            ]
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 96,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn emote_parts_reconstructs_message_byte_for_byte(
+                message in prop_oneof![
+                    prop::collection::vec(
+                        prop_oneof![arb_emote_token(), Just(" ".into()), "\\PC{0,8}"],
+                        0..=10,
+                    )
+                    .prop_map(|parts| parts.concat()),
+                    "\\PC{0,64}",
+                ],
+                tokens in prop::collection::vec(arb_emote_token(), 0..=6),
+            ) {
+                let mut emotes = BTreeMap::new();
+                for (i, token) in tokens.into_iter().enumerate() {
+                    emotes.insert(format!("k{i}_{token}"), emote(&token));
+                }
+                let parts = emote_parts(&message, &emotes);
+                let mut rebuilt = String::new();
+                for part in parts {
+                    match part {
+                        Fragment::Text(s) => rebuilt.push_str(s),
+                        Fragment::Emote(e) => rebuilt.push_str(&e.token),
+                        Fragment::Link { .. } => prop_assert!(false),
+                    }
+                }
+                prop_assert_eq!(rebuilt, message);
+            }
+
+            #[test]
+            fn comment_body_deduplicates_links_and_enforces_match_once(
+                chunks in prop::collection::vec(
+                    prop_oneof![
+                        Just("普通文本 ".into()),
+                        Just("[热词]".into()),
+                        Just("@Alice".into()),
+                        Just("关键词A".into()),
+                        Just("关键词B".into()),
+                        Just("1:23".into()),
+                        Just("BV1gciBYWE8H".into()),
+                        Just("av123".into()),
+                        Just("https://example.org/inline".into()),
+                        Just("https://example.org/reg0".into()),
+                        Just(" ".into()),
+                        "\\PC{0,6}",
+                    ],
+                    0..=12,
+                ),
+                has_emote in any::<bool>(),
+                has_mention in any::<bool>(),
+                reg_tokens in prop::collection::vec(
+                    prop_oneof![
+                        Just("活动".into()),
+                        Just("https://example.org/reg0".into()),
+                        Just("BV1gciBYWE8H".into()),
+                        Just("关键词A".into()),
+                    ],
+                    0..=3,
+                ),
+                ws_entries in prop::collection::vec(
+                    (
+                        prop_oneof![Just("关键词A".into()), Just("关键词B".into()), Just("".into())],
+                        any::<bool>(),
+                    ),
+                    0..=3,
+                ),
+                timestamps in any::<bool>(),
+            ) {
+                let message = chunks.concat();
+                let mut emotes = BTreeMap::new();
+                if has_emote {
+                    emotes.insert("[热词]".into(), emote("[热词]"));
+                }
+                let mut mentions = BTreeMap::new();
+                if has_mention {
+                    mentions.insert("Alice".into(), NonZeroU64::MIN);
+                }
+                let mut supplied = BTreeMap::new();
+                let mut regular_urls = HashSet::new();
+                for (i, tok) in reg_tokens.into_iter().enumerate() {
+                    let url = Url::parse(&format!("https://example.org/reg{i}")).unwrap();
+                    regular_urls.insert(url.clone());
+                    supplied.insert(
+                        tok,
+                        CommentLink {
+                            url,
+                            title: Some(format!("T{i}")),
+                            icon: None,
+                            kind: CommentLinkKind::Regular,
+                        },
+                    );
+                }
+                let mut match_once_urls = Vec::new();
+                for (i, (tok, match_once)) in ws_entries.into_iter().enumerate() {
+                    let url = Url::parse(&format!("https://search.bilibili.com/all?k={i}")).unwrap();
+                    if match_once && !supplied.contains_key(&tok) {
+                        match_once_urls.push(url.clone());
+                    }
+                    supplied.entry(tok).or_insert(CommentLink {
+                        url,
+                        title: None,
+                        icon: None,
+                        kind: CommentLinkKind::WordSearch { match_once },
+                    });
+                }
+
+                let body = comment_body(&message, &emotes, &mentions, &supplied, timestamps);
+                let mut inline_open_urls = HashSet::new();
+                for frag in &body.fragments {
+                    if let Fragment::Link { action: InlineAction::Open(url), .. } = frag {
+                        inline_open_urls.insert(url.clone());
+                    }
+                }
+
+                let mut seen_additional = HashSet::new();
+                for (_, action) in &body.additional_links {
+                    let InlineAction::Open(url) = action else {
+                        prop_assert!(false);
+                        unreachable!();
+                    };
+                    prop_assert!(regular_urls.contains(url));
+                    prop_assert!(seen_additional.insert(url.clone()));
+                    prop_assert!(!inline_open_urls.contains(url));
+                }
+
+                for once_url in &match_once_urls {
+                    let hits = body
+                        .fragments
+                        .iter()
+                        .filter(|frag| {
+                            matches!(
+                                frag,
+                                Fragment::Link {
+                                    icon: Some(InlineIcon::Search),
+                                    action: InlineAction::Open(u),
+                                    ..
+                                } if u == once_url
+                            )
+                        })
+                        .count();
+                    prop_assert!(hits <= 1);
+                }
+            }
+
+            #[test]
+            fn comment_body_reconstructs_text_losslessly_for_word_search_only(
+                chunks in prop::collection::vec(
+                    prop_oneof![
+                        Just("普通文字".into()),
+                        Just("@Bob".into()),
+                        Just("热词".into()),
+                        Just("0:42".into()),
+                        Just("，".into()),
+                        Just(" ".into()),
+                        "[a-z中文0-9 ]{0,6}",
+                    ],
+                    0..=10,
+                ),
+                match_once in any::<bool>(),
+                timestamps in any::<bool>(),
+            ) {
+                let message = chunks.concat();
+                prop_assume!(content_links::in_prose_with_video_ids(&message).next().is_none());
+                let emotes = BTreeMap::new();
+                let mentions = BTreeMap::from([("Bob".into(), NonZeroU64::MIN)]);
+                let supplied = BTreeMap::from([(
+                    "热词".into(),
+                    CommentLink {
+                        url: Url::parse("https://search.bilibili.com/all?keyword=test").unwrap(),
+                        title: Some("ignored".into()),
+                        icon: None,
+                        kind: CommentLinkKind::WordSearch { match_once },
+                    },
+                )]);
+                let body = comment_body(&message, &emotes, &mentions, &supplied, timestamps);
+                prop_assert!(body.additional_links.is_empty());
+                let mut rebuilt = String::new();
+                for frag in body.fragments {
+                    match frag {
+                        Fragment::Text(s) => rebuilt.push_str(s),
+                        Fragment::Link { label, .. } => rebuilt.push_str(&label),
+                        Fragment::Emote(_) => prop_assert!(false),
+                    }
+                }
+                prop_assert_eq!(rebuilt, message);
+            }
+
+            #[test]
+            fn unicode_math_is_safe_and_preserves_plain_and_escaped_dollar_text(
+                adversarial in prop::collection::vec(arb_math_piece(), 0..=10).prop_map(|v| v.concat()),
+                plain in "[^$]{0,48}",
+                escaped_parts in prop::collection::vec("[^$\\\\]{0,10}", 1..=6),
+                slashes in prop::collection::vec(prop_oneof![Just("\\$"), Just("\\\\\\$")], 1..=5),
+            ) {
+                let _ = unicode_math(&adversarial);
+                prop_assert_eq!(unicode_math(&plain), plain);
+
+                let mut escaped = String::new();
+                for (i, part) in escaped_parts.iter().enumerate() {
+                    if i > 0 {
+                        escaped.push_str(slashes[(i - 1) % slashes.len()]);
+                    }
+                    escaped.push_str(part);
+                }
+                prop_assert_eq!(unicode_math(&escaped), escaped);
+            }
+
+            #[test]
+            fn picture_badge_handles_arbitrary_urls_and_dimensions(
+                url in prop_oneof![
+                    "\\PC{0,32}",
+                    prop_oneof![
+                        Just("https://i0.hdslb.com/a.gif"),
+                        Just("https://i0.hdslb.com/a.GIF@100w.webp"),
+                        Just("https://i0.hdslb.com/a.png?x=.gif"),
+                        Just("https://i0.hdslb.com/a.png"),
+                    ]
+                    .prop_map(String::from),
+                ],
+                size in prop::option::of((0u32..=2000, 0u32..=5000)),
+            ) {
+                let badge = picture_badge(&url, size);
+                let path = url.split(['?', '#']).next().unwrap_or(&url);
+                let path = path.split('@').next().unwrap_or(path);
+                let is_gif = path.len() >= 4
+                    && path.is_char_boundary(path.len() - 4)
+                    && path[path.len() - 4..].eq_ignore_ascii_case(".gif");
+                if is_gif {
+                    prop_assert_eq!(badge, Some("GIF"));
+                } else if let Some((w, h)) = size.filter(|&(w, h)| w > 0 && h > 0)
+                    && h as f32 / w as f32 > 2.2
+                {
+                    prop_assert_eq!(badge, Some("长图"));
+                } else {
+                    prop_assert_eq!(badge, None);
+                }
+            }
+        }
     }
 }
