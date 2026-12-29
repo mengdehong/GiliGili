@@ -1700,13 +1700,27 @@ impl Details {
 
     fn theater_pane_body(self, pane: Pane, lower: bool, palette: Palette) -> View {
         match pane {
-            Pane::Tab(PlayerSidebarTab::Intro) => self.theater_intro_pane(lower, palette),
-            Pane::Tab(PlayerSidebarTab::Comments) => self.theater_comments_pane(),
+            Pane::Tab(PlayerSidebarTab::Intro) => {
+                self.theater_intro_pane(lower, palette).key("theater-intro")
+            }
+            Pane::Tab(PlayerSidebarTab::Comments) => {
+                self.theater_comments_pane().key("theater-comments")
+            }
             Pane::Tab(PlayerSidebarTab::Subtitles) => {
                 self.player.ensure_sidebar_transcript();
-                self.player.sidebar_reader_view(palette.overlay)
+                self.player
+                    .sidebar_reader_view(palette.overlay)
+                    .key("theater-subtitles")
             }
-            Pane::Episodes => self.theater_episodes_pane(lower, palette),
+            Pane::Episodes => {
+                let source = self.theater_primary_episode_tab();
+                let columns = self
+                    .theater
+                    .state
+                    .with_untracked(|s| s.episode_columns.max(1));
+                self.theater_episodes_pane(lower, palette)
+                    .key(format!("theater-episodes-{source:?}-{columns}"))
+            }
         }
     }
 

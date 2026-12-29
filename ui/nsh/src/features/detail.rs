@@ -74,6 +74,21 @@ enum Focus {
     Row(usize),
 }
 
+fn tab_key(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Queue => "tab-queue",
+        Tab::Danmaku => "tab-danmaku",
+        Tab::Related => "tab-related",
+        Tab::Parts => "tab-parts",
+        Tab::Comments => "tab-comments",
+        Tab::Notes => "tab-notes",
+        Tab::About => "tab-about",
+        Tab::Chapters => "tab-chapters",
+        Tab::Collection => "tab-collection",
+        Tab::Seasons => "tab-seasons",
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RelatedState {
     Idle,
@@ -2553,7 +2568,14 @@ impl Details {
                 }
             },
         ))
-        .child(dynamic(move || render(self.tab.get())))
+        .child(dynamic(move || {
+            let tab = self.tab.get();
+            view()
+                .key(tab_key(tab))
+                .flex_1()
+                .min_h_0()
+                .child(render(tab))
+        }))
     }
 
     fn section(self, tab: Tab) -> nsh_core::element::AnyElement {
@@ -2939,7 +2961,15 @@ impl Details {
             let body = view().flex_1().flex_col().children(tab_bar).child(
                 view()
                     .flex_1()
-                    .child(panel.flex_1().child(content))
+                    .child(
+                        panel.flex_1().child(
+                            view()
+                                .key(tab_key(backing))
+                                .flex_1()
+                                .min_h_0()
+                                .child(content),
+                        ),
+                    )
                     .children(
                         (!self.shell.tv && backing == Tab::Comments)
                             .then(|| self.discussion.replies(self.drawer_panel)),

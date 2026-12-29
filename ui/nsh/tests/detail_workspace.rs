@@ -147,7 +147,21 @@ fn workspace_keeps_player_size_while_reading_and_restores_video() -> Result<(), 
     expect(&mut ui, "id:search-input")?;
     key(&mut ui, "back")?;
     expect(&mut ui, "id:detail-intro-toggle")?;
+    let creator_top = rect(&ui, "id:detail-creator").origin.y.0;
     ui.press("id:detail-overview-parts")?;
     expect(&mut ui, "id:find-episode")?;
+    ui.press("id:find-episode")?;
+    expect(&mut ui, "text:P301 – P314")?;
+    ui.press("text:P301 – P314")?;
+    expect(&mut ui, "text:/P301/")?;
+    ui.press("text:/P301/")?;
+    expect(&mut ui, "text:301 / 314")?;
+    ui.press("id:detail-info")?;
+    expect(&mut ui, "id:detail-creator")?;
+    let creator = ui
+        .screen()
+        .layout("id:detail-creator")?
+        .expect("detail creator");
+    assert!(!creator.clipped && (creator.bounds.origin.y.0 - creator_top).abs() <= 1.);
     Ok(())
 }
