@@ -2147,7 +2147,7 @@ mod tests {
             assert!(ui.screen().id("id:history-select-0").is_err());
             ui.press("id:history-layout")?;
             ui.wait_for("text:更早")?;
-            ui.wait_for("text:已看 01:05")?;
+            ui.wait_for("text:继续 01:05")?;
             ui.press("id:history-edit")?;
             ui.press("id:history-select-completed")?;
             ui.wait_for("text:已选 1")?;
