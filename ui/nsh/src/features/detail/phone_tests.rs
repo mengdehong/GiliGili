@@ -125,6 +125,19 @@ fn render_fixture(shell: Shell, with_owner: bool) -> View {
                 coins: 0,
                 favorited: false,
             }),
+            Some("coined_full") => panel.set_ready_for_test(Status {
+                actor: NonZeroU64::MIN,
+                liked: false,
+                disliked: false,
+                coins: 2,
+                favorited: false,
+            }),
+            Some("balance_low") => {
+                panel.set_coin_balance_for_test(app_core::space::account::CoinBalance::new(1.5))
+            }
+            Some("balance_plenty") => {
+                panel.set_coin_balance_for_test(app_core::space::account::CoinBalance::new(42.0))
+            }
             _ => {}
         }
     });
@@ -2699,5 +2712,115 @@ fn phone_expanded_description_omits_links_summary_button() -> Result<(), String>
     );
     assert!(ui.screen().id("id:description-links").is_err());
     assert!(!ui.shows("时间点和链接"));
+    Ok(())
+}
+
+#[test]
+fn phone_coin_popover_anchors_near_trigger_and_handles_balance_limit_and_like_toggle()
+-> Result<(), String> {
+    let (_dir, mut ui) = start_fixture::<PhoneWithOwner>(390., 844., 390)?;
+    ui.set_environment("reduce motion", |env| env.reduce_motion = true)?;
+    ui.wait_for("id:detail-coin")?;
+
+    ui.send_host_event("test.status", json!("ready_undisliked"))?;
+    let trigger = ui
+        .screen()
+        .layout("id:detail-coin")?
+        .ok_or("detail-coin")?
+        .bounds;
+
+    ui.press("id:detail-coin")?;
+    ui.wait_for("id:video-coin-popover")?;
+    assert!(ui.screen().id("id:detail-actions-menu").is_err());
+    assert!(ui.shows("投币支持 UP 主"));
+    assert!(ui.screen().matches("id:coin-amount-1 >> text:1 枚")?);
+    assert!(ui.screen().matches("id:coin-amount-1 >> text:小小心意")?);
+    assert!(ui.screen().matches("id:coin-amount-2 >> text:2 枚")?);
+    assert!(
+        ui.screen()
+            .matches("id:coin-amount-2 >> text:大力支持 · 推荐")?
+    );
+
+    let popover = ui
+        .screen()
+        .layout("id:video-coin-popover")?
+        .ok_or("video-coin-popover")?
+        .bounds;
+    assert!(
+        popover.origin.x.0 >= 11.5 && popover.origin.x.0 + popover.size.width.0 <= 378.5,
+        "popover should stay within horizontal margins: {:?}",
+        popover
+    );
+    assert!(
+        (popover.origin.y.0 - (trigger.origin.y.0 + trigger.size.height.0)).abs() <= 16.,
+        "popover should anchor directly below trigger: popover={:?} trigger={:?}",
+        popover,
+        trigger
+    );
+    assert!(
+        popover.origin.y.0 + popover.size.height.0 < 844. - 100.,
+        "popover should not sit at the bottom like a bottom sheet: {:?}",
+        popover
+    );
+
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:coin-also-like")?
+            .checked,
+        Some(nsh_core::Checked::True)
+    );
+    ui.press("id:coin-also-like")?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:coin-also-like")?
+            .checked,
+        Some(nsh_core::Checked::False)
+    );
+    ui.press("id:coin-also-like")?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:coin-also-like")?
+            .checked,
+        Some(nsh_core::Checked::True)
+    );
+
+    ui.send_host_event("test.status", json!("balance_low"))?;
+    ui.wait_for("text:余额 1.5")?;
+    assert!(ui.screen().matches("id:coin-amount-2 >> text:余额不足")?);
+    ui.press("id:coin-amount-2")?;
+    ui.wait_for("text:硬币余额不足。")?;
+    assert!(ui.screen().id("id:video-coin-popover").is_ok());
+
+    send_key(&mut ui, "back")?;
+    ui.wait_for_gone("id:video-coin-popover", Duration::from_secs(2))?;
+
+    ui.send_host_event("test.status", json!("liked_and_coined"))?;
+    ui.press("id:detail-coin")?;
+    ui.wait_for("id:video-coin-popover")?;
+    ui.send_host_event("test.status", json!("balance_plenty"))?;
+    ui.wait_for("text:余额 42")?;
+    assert!(ui.screen().id("id:coin-also-like").is_err());
+    assert!(
+        ui.screen()
+            .matches("id:coin-amount-2 >> text:还可补投 1 枚")?
+    );
+    assert!(
+        ui.screen()
+            .accessibility_state("id:coin-amount-2")?
+            .disabled
+    );
+    assert!(
+        !ui.screen()
+            .accessibility_state("id:coin-amount-1")?
+            .disabled
+    );
+
+    ui.press("id:video-coin-backdrop")?;
+    ui.wait_for_gone("id:video-coin-popover", Duration::from_secs(2))?;
+
+    ui.send_host_event("test.status", json!("coined_full"))?;
+    ui.press("id:detail-coin")?;
+    ui.wait_for("text:已达投币上限")?;
+    assert!(ui.screen().id("id:video-coin-popover").is_err());
     Ok(())
 }

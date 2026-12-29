@@ -488,9 +488,12 @@ fn phone_pgc_detail_guards_owner_supports_one_tap_subscribe_episode_reactions_an
 
     ui.send_host_event("test.cmd", json!("ep-ready"))?;
     ui.press("id:detail-coin")?;
-    ui.wait_for("text:投币后不可撤回")?;
-    assert!(ui.shows("确认投 1 枚硬币") && ui.shows("确认投 2 枚硬币"));
+    ui.wait_for("id:video-coin-popover")?;
+    assert!(ui.shows("投币支持 UP 主") && ui.shows("1 枚") && ui.shows("2 枚"));
+    assert!(ui.screen().id("id:coin-also-like").is_ok());
+    assert!(ui.screen().id("id:detail-actions-menu").is_err());
     ui.back()?;
+    ui.wait_for_gone("id:video-coin-popover", std::time::Duration::from_secs(2))?;
 
     ui.send_host_event("test.cmd", json!("ep-reacted"))?;
     for id in ["id:detail-like", "id:detail-coin", "id:detail-favorite"] {

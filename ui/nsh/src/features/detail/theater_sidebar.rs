@@ -1470,10 +1470,15 @@ impl Details {
                     true,
                     content,
                 )
+                .when(button == Button::Coin, |v| {
+                    v.element_ref(&panel.theater_coin_anchor())
+                })
                 .on_press(move || {
                     self.shell.note_touch_input();
                     if button == Button::Share {
                         panel.share(self);
+                    } else if button == Button::Coin {
+                        panel.tap_theater_coin(self);
                     } else {
                         panel.tap(self, button);
                     }

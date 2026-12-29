@@ -934,6 +934,9 @@ impl Details {
             },
             self.tablet_upload(),
         )
+        .when(button == Button::Coin, |v| {
+            v.element_ref(&panel.coin_anchor())
+        })
         .on_press(move || {
             self.shell.note_touch_input();
             self.activate_phone(panel, Item::Button(button))
