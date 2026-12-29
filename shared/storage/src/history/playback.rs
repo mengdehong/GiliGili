@@ -387,6 +387,33 @@ impl PlaybackHistory for HistoryStore {
         Ok(resume.and_then(|(recency, local)| local?.resume_point().map(|point| (recency, point))))
     }
 
+    fn resumes(
+        &self,
+        identity: Identity,
+        bvids: &[Bvid],
+    ) -> HistoryResult<HashMap<Bvid, (i64, ResumePoint)>> {
+        if bvids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let account = account_uid(identity);
+        let mut query = self.connection.prepare(
+            "SELECT cid, part, position_ms, rowid, bvid FROM playback_resume
+             WHERE account_uid = ?1 AND bvid IN (SELECT value FROM json_each(?2)) AND cid IS NOT NULL",
+        )?;
+        let mut rows = query.query(params![account.as_ref(), serde_json::to_string(bvids)?])?;
+        let mut resumes = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let recency: i64 = row.get(3)?;
+            let Some(point) = read_local_watch(row)?.and_then(LocalWatch::resume_point) else {
+                continue;
+            };
+            let bvid = Bvid::try_from(row.get::<_, String>(4)?)
+                .map_err(|error| Error::FromSqlConversionFailure(4, Type::Text, error.into()))?;
+            resumes.insert(bvid, (recency, point));
+        }
+        Ok(resumes)
+    }
+
     fn save_resume(&self, bvid: &Bvid, point: ResumePoint) -> HistoryResult<()> {
         let transaction = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         write_guest_resume(&transaction, bvid, point)?;

@@ -80,28 +80,27 @@ impl ReadContext {
 
     pub fn notify_on_change(&self, sender: &async_channel::Sender<()>) {
         if let Some(scope) = &self.scope {
-            let mut listeners = scope.listeners.lock().unwrap_or_else(PoisonError::into_inner);
-            if !listeners.iter().any(|listener| listener.same_channel(sender)) {
-                listeners.push(sender.clone());
-            }
+            scope.add_listener(sender);
         }
     }
 
     pub fn cancelled(&self) -> bool {
-        self.scope
-            .as_ref()
-            .is_some_and(|state| state.cancelled.load(Ordering::Relaxed))
+        self.scope.as_ref().is_some_and(|state| state.is_cancelled())
     }
 
     pub fn effective_priority(&self) -> Priority {
         let Some(scope) = &self.scope else {
             return self.priority;
         };
-        let promotion = scope.promotion.load(Ordering::Relaxed);
+        let promotion = scope.effective_promotion();
         [Priority::Playback, Priority::Interactive, Priority::Cover]
             .into_iter()
             .find(|priority| *priority as u8 == promotion)
             .map_or(self.priority, |priority| self.priority.max(priority))
+    }
+
+    pub fn child_scope(&self) -> ReadScope {
+        ReadScope(Arc::new(ReadState { parent: self.scope.clone(), ..ReadState::default() }))
     }
 
     pub fn run<T>(&self, read: impl FnOnce() -> T) -> T {
@@ -129,9 +128,35 @@ struct ReadState {
     cancelled: AtomicBool,
     promotion: AtomicU8,
     listeners: Mutex<Vec<async_channel::Sender<()>>>,
+    parent: Option<Arc<ReadState>>,
 }
 
 impl ReadState {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+            || self.parent.as_ref().is_some_and(|parent| parent.is_cancelled())
+    }
+
+    fn effective_promotion(&self) -> u8 {
+        let own = self.promotion.load(Ordering::Relaxed);
+        match &self.parent {
+            Some(parent) => own.max(parent.effective_promotion()),
+            None => own,
+        }
+    }
+
+    fn add_listener(&self, sender: &async_channel::Sender<()>) {
+        {
+            let mut listeners = self.listeners.lock().unwrap_or_else(PoisonError::into_inner);
+            if !listeners.iter().any(|listener| listener.same_channel(sender)) {
+                listeners.push(sender.clone());
+            }
+        }
+        if let Some(parent) = &self.parent {
+            parent.add_listener(sender);
+        }
+    }
+
     fn notify(&self) {
         let mut listeners = self.listeners.lock().unwrap_or_else(PoisonError::into_inner);
         listeners.retain(|sender| {
@@ -338,5 +363,33 @@ mod tests {
         for invalid in ["socks5://host", "socks4://host:80", "http://user@host:80", "host:0"] {
             assert!(invalid.parse::<ProxyUrl>().is_err());
         }
+    }
+
+    #[test]
+    fn child_scope_propagates_parent_cancellation_and_promotion_without_cancelling_parent() {
+        let parent_scope = ReadScope::default();
+        let parent_ctx = parent_scope.context(Priority::Background);
+        let child_scope = parent_ctx.child_scope();
+        let child_ctx = child_scope.context(parent_ctx.priority);
+        let (tx, rx) = async_channel::bounded(4);
+        child_ctx.notify_on_change(&tx);
+
+        assert_eq!(child_ctx.effective_priority(), Priority::Background);
+        parent_scope.promote(Priority::Interactive);
+        assert_eq!(child_ctx.effective_priority(), Priority::Interactive);
+        assert!(rx.try_recv().is_ok());
+
+        child_scope.cancel();
+        assert!(child_ctx.cancelled());
+        assert!(!parent_ctx.cancelled());
+        assert!(rx.try_recv().is_ok());
+
+        let second_child_scope = parent_ctx.child_scope();
+        let second_child_ctx = second_child_scope.context(parent_ctx.priority);
+        let (tx2, rx2) = async_channel::bounded(4);
+        second_child_ctx.notify_on_change(&tx2);
+        parent_scope.cancel();
+        assert!(second_child_ctx.cancelled());
+        assert!(rx2.try_recv().is_ok());
     }
 }

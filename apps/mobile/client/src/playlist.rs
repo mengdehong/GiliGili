@@ -121,9 +121,9 @@ impl Entries {
     fn build(self, mode: Start, target: Option<Continuation>) -> Result<Queue, RequestError> {
         let invalid = || RequestError::Unavailable("列表中暂无可播放的投稿。".into());
         let start = match mode {
-            Start::First => ListAction::All.start(&self.items, |_| None),
-            Start::Audio => ListAction::Audio.start(&self.items, |_| None),
-            Start::Reverse => ListAction::Reverse.start(&self.items, |_| None),
+            Start::First => ListAction::All.start(&self.items, |_| Default::default()),
+            Start::Audio => ListAction::Audio.start(&self.items, |_| Default::default()),
+            Start::Reverse => ListAction::Reverse.start(&self.items, |_| Default::default()),
             Start::Continue => {
                 return Queue::continuing(self.items, target.ok_or_else(invalid)?)
                     .ok_or_else(invalid);

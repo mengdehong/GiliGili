@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use http::HeaderValue;
 use media_core::playlist::Order;
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     num::{NonZeroU32, NonZeroU64},
     sync::{
         Mutex,
@@ -915,15 +915,28 @@ impl ListAction {
     pub fn start(
         self,
         entries: &[Episode],
-        resume_with_recency: impl Fn(&Bvid) -> Option<(i64, ResumePoint)>,
+        load_resumes: impl FnOnce(&[Bvid]) -> HashMap<Bvid, (i64, ResumePoint)>,
     ) -> Option<PlaylistStart> {
         let last = entries.len().checked_sub(1)?;
         let recent = || {
+            let resolved: Vec<_> = entries.iter().map(|episode| episode.link.id.bvid()).collect();
+            let mut unique = Vec::new();
+            let mut seen = HashSet::new();
+            for bvid in resolved.iter().flatten() {
+                if seen.insert(bvid.as_ref()) {
+                    unique.push(bvid.as_ref().clone());
+                }
+            }
+            if unique.is_empty() {
+                return None;
+            }
+            let resumes = load_resumes(&unique);
             entries
                 .iter()
+                .zip(&resolved)
                 .enumerate()
-                .filter_map(|(index, episode)| {
-                    let (recency, point) = resume_with_recency(episode.link.id.bvid()?.as_ref())?;
+                .filter_map(|(index, (episode, bvid))| {
+                    let &(recency, point) = resumes.get(bvid.as_deref()?)?;
                     episode.link.part.is_none_or(|part| part == point.part).then_some((
                         recency,
                         episode.link.part.is_some(),
@@ -1001,15 +1014,24 @@ mod tests {
             duration: None,
         };
         let start = ListAction::Continue
-            .start(&[episode], |bvid| {
-                (bvid.as_str() == "BV17x411w7KC").then_some((
-                    1,
-                    ResumePoint {
-                        cid: NonZeroU64::MIN,
-                        part: NonZeroU32::MIN,
-                        position: Duration::from_secs(30),
-                    },
-                ))
+            .start(&[episode], |bvids| {
+                bvids
+                    .iter()
+                    .filter(|bvid| bvid.as_str() == "BV17x411w7KC")
+                    .map(|bvid| {
+                        (
+                            bvid.clone(),
+                            (
+                                1,
+                                ResumePoint {
+                                    cid: NonZeroU64::MIN,
+                                    part: NonZeroU32::MIN,
+                                    position: Duration::from_secs(30),
+                                },
+                            ),
+                        )
+                    })
+                    .collect()
             })
             .unwrap();
         assert!(!start.from_beginning);
@@ -1030,6 +1052,6 @@ mod tests {
         assert_eq!(start.index, entries.len() - 1);
         assert_eq!(start.order, Order::Reverse);
         assert!(start.from_beginning);
-        assert!(ListAction::Reverse.start(&[], |_| None).is_none());
+        assert!(ListAction::Reverse.start(&[], |_| HashMap::new()).is_none());
     }
 }

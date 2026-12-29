@@ -332,8 +332,12 @@ impl MessagesClient {
     }
 
     pub(super) fn link_settings(&self) -> Result<Value, RequestError> {
+        self.link_settings_from(VC)
+    }
+
+    pub(super) fn link_settings_from(&self, base: &str) -> Result<Value, RequestError> {
         self.get(
-            VC,
+            base,
             &format!("{LINK_SETTINGS}/get"),
             web_fields().chain([("msg_notify", "1".into()), ("show_unfollowed_msg", "1".into())]),
             false,

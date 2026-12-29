@@ -382,6 +382,57 @@ impl Transport {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn for_local_http_test(prefs: &NetworkPrefs) -> Self {
+        let pool = || {
+            let direct = ClientBuilder::new()
+                .no_proxy()
+                .redirect(Policy::none())
+                .timeout(REQUEST_TIMEOUT)
+                .build()
+                .map_err(|_| "client".to_owned());
+            let redirect = ClientBuilder::new()
+                .no_proxy()
+                .redirect(Policy::limited(10))
+                .timeout(REQUEST_TIMEOUT)
+                .build()
+                .map_err(|_| "client".to_owned());
+            let read_direct = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(Policy::none())
+                .build()
+                .map(Arc::new)
+                .map_err(|_| "client".to_owned());
+            let read_redirect = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(Policy::limited(10))
+                .build()
+                .map(Arc::new)
+                .map_err(|_| "client".to_owned());
+            let slot = Pool::default();
+            let _ = slot.direct.set(direct);
+            let _ = slot.redirect.set(redirect);
+            let _ = slot.read_direct.set(read_direct);
+            let _ = slot.read_redirect.set(read_redirect);
+            slot
+        };
+        let clients = Clients {
+            http1: pool(),
+            http2: pool(),
+            reads: OnceLock::new(),
+        };
+        Self {
+            clients: Arc::new(clients),
+            config: Arc::new(Mutex::new(Arc::new(Config::from(prefs)))),
+            revision: Arc::default(),
+            #[cfg(feature = "memory-soak")]
+            replay: None,
+            api_origin: None,
+            guest: None,
+            cooldowns: Arc::default(),
+        }
+    }
+
     fn reads(&self) -> Result<&reads::Reads, HttpError> {
         initialized(&self.clients.reads, || reads::Reads::new(self.cooldowns.clone()))
     }

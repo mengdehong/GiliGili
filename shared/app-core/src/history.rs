@@ -262,6 +262,21 @@ pub trait PlaybackHistory {
     fn playback_settings(&self) -> HistoryResult<PlaybackSettings>;
     fn set_playback_settings(&self, settings: PlaybackSettings) -> HistoryResult<()>;
     fn resume(&self, identity: Identity, bvid: &Bvid) -> HistoryResult<Option<(i64, ResumePoint)>>;
+    fn resumes(
+        &self,
+        identity: Identity,
+        bvids: &[Bvid],
+    ) -> HistoryResult<HashMap<Bvid, (i64, ResumePoint)>> {
+        let mut map = HashMap::new();
+        for bvid in bvids {
+            if !map.contains_key(bvid)
+                && let Some(resume) = self.resume(identity, bvid)?
+            {
+                map.insert(bvid.clone(), resume);
+            }
+        }
+        Ok(map)
+    }
     fn playback_activity(
         &self,
         identity: Identity,

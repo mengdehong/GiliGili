@@ -1189,3 +1189,104 @@ fn delete_local_history_scopes_metadata_gc_and_save_progress_is_atomic() -> Hist
     assert!(store.backup_metadata()?.is_empty());
     Ok(())
 }
+
+#[test]
+fn batched_resumes_match_single_resume_across_identities_and_list_continue() -> HistoryResult<()> {
+    use app_core::list::ListAction;
+
+    let dir = tempdir()?;
+    let store = HistoryStore::open(dir.path().join("resumes.sqlite"))?;
+    let uid1 = NonZeroU64::new(101).unwrap();
+    let uid2 = NonZeroU64::new(202).unwrap();
+    let v1 = Bvid::from_aid(NonZeroU64::new(1).unwrap()).unwrap();
+    let v2 = Bvid::from_aid(NonZeroU64::new(2).unwrap()).unwrap();
+    let v3 = Bvid::from_aid(NonZeroU64::new(3).unwrap()).unwrap();
+    let v4 = Bvid::from_aid(NonZeroU64::new(4).unwrap()).unwrap();
+    let v5 = Bvid::from_aid(NonZeroU64::new(5).unwrap()).unwrap();
+
+    store.save_resume(&v1, resume_point(11, 1, 15_000)?)?;
+    store.save_resume(&v2, resume_point(22, 2, 42_000)?)?;
+
+    store.save_account_resume(
+        uid1,
+        &v1,
+        LocalWatch {
+            part: NonZeroU32::new(2).unwrap(),
+            point: WatchPoint {
+                cid: NonZeroU64::new(111).unwrap(),
+                progress: WatchProgress::At(Duration::from_secs(20)),
+            },
+        },
+    )?;
+    store.save_account_resume(
+        uid1,
+        &v2,
+        LocalWatch {
+            part: NonZeroU32::MIN,
+            point: WatchPoint {
+                cid: NonZeroU64::new(222).unwrap(),
+                progress: WatchProgress::Completed,
+            },
+        },
+    )?;
+    store.save_account_resume(
+        uid1,
+        &v3,
+        LocalWatch {
+            part: NonZeroU32::MIN,
+            point: WatchPoint {
+                cid: NonZeroU64::new(333).unwrap(),
+                progress: WatchProgress::At(Duration::ZERO),
+            },
+        },
+    )?;
+    store.save_synced_resume(
+        uid1,
+        &v4,
+        WatchPoint {
+            cid: NonZeroU64::new(444).unwrap(),
+            progress: WatchProgress::At(Duration::from_secs(90)),
+        },
+    )?;
+    store.save_account_resume(
+        uid2,
+        &v5,
+        LocalWatch {
+            part: NonZeroU32::MIN,
+            point: WatchPoint {
+                cid: NonZeroU64::new(555).unwrap(),
+                progress: WatchProgress::At(Duration::from_secs(60)),
+            },
+        },
+    )?;
+
+    let query = [v1.clone(), v2.clone(), v3.clone(), v4.clone(), v5.clone(), v1.clone()];
+    for identity in [Identity::Guest, Identity::Saved(uid1), Identity::Saved(uid2)] {
+        assert!(store.resumes(identity, &[])?.is_empty());
+        let batched = store.resumes(identity, &query)?;
+        for bvid in &query {
+            assert_eq!(batched.get(bvid).copied(), store.resume(identity, bvid)?);
+        }
+    }
+
+    let entries = [
+        collection_episode(VideoId::Bv(v1.clone()), None, None),
+        collection_episode(VideoId::Av(NonZeroU64::new(1).unwrap()), Some(2), None),
+        collection_episode(VideoId::Bv(v2), None, None),
+        collection_episode(VideoId::Bv(v3), None, None),
+    ];
+    let start = ListAction::Continue
+        .start(&entries, |bvids| {
+            store.resumes(Identity::Saved(uid1), bvids).unwrap_or_default()
+        })
+        .unwrap();
+    assert_eq!(start.index, 1);
+    assert!(!start.from_beginning);
+
+    let guest_start = ListAction::Continue
+        .start(&entries, |bvids| store.resumes(Identity::Guest, bvids).unwrap_or_default())
+        .unwrap();
+    assert_eq!(guest_start.index, 2);
+    assert!(!guest_start.from_beginning);
+    Ok(())
+}

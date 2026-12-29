@@ -1085,7 +1085,7 @@ impl DetailView {
             )
         } else {
             let Some(PlaylistStart { index, order, from_beginning }) =
-                action.start(list.entries(), |_| None)
+                action.start(list.entries(), |_| Default::default())
             else {
                 return;
             };

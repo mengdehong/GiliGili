@@ -14,7 +14,7 @@ use app_core::live_events::{
 use app_core::network::{Priority, ReadScope};
 use async_channel::{Receiver, Sender};
 use flate2::read::ZlibDecoder;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt, stream::FuturesUnordered};
 use http::{HeaderValue, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
@@ -44,6 +44,8 @@ const HEADER_BYTES: usize = 16;
 const MAX_FRAME_BYTES: usize = 1024 * 1024;
 const MAX_INFLATED_BYTES: usize = 4 * 1024 * 1024;
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(8);
+const CONNECT_STAGGER: Duration = Duration::from_millis(600);
+const MAX_CONCURRENT_CONNECTS: usize = 4;
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 const MIN_RETRY_DELAY: Duration = Duration::from_secs(2);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
@@ -233,12 +235,15 @@ impl EventStream {
         let cookie = self.cookie.clone();
         let context = self.reads.context(Priority::Interactive);
         let info = tokio::task::spawn_blocking(move || {
-            let signed = api.sign_wbi_query(
-                [("id", room.to_string()), ("web_location", "444.8".into())],
-                cookie.as_ref(),
-            )?;
-            let query: Vec<_> = signed.iter().map(|(key, value)| (*key, value.as_str())).collect();
             context.run(|| {
+                if context.cancelled() {
+                    return Err(RequestError::Unavailable("请求已取消。".into()));
+                }
+                let signed = api.sign_wbi_query(
+                    [("id", room.to_string()), ("web_location", "444.8".into())],
+                    cookie.as_ref(),
+                )?;
+                let query: Vec<_> = signed.iter().map(|(key, value)| (*key, value.as_str())).collect();
                 api.authenticated_get::<EventInfo>(
                     LIVE_API,
                     "/xlive/web-room/v1/index/getDanmuInfo",
@@ -261,49 +266,18 @@ impl EventStream {
         .map_err(|_| RequestError::Unavailable("无法构造直播弹幕认证数据。".into()))?;
 
         let mut seen = HashSet::new();
-        for address in info.host_list.into_iter().filter_map(EventHost::address) {
-            if !seen.insert(address.clone()) {
-                continue;
-            }
-            if let Ok(Some(socket)) = timeout(SOCKET_TIMEOUT, self.authenticate(&address, &auth)).await {
-                return Ok(socket);
-            }
-        }
-        Err(RequestError::Retryable("暂时无法连接直播弹幕。".into()))
-    }
-
-    async fn authenticate(&self, address: &str, auth: &[u8]) -> Option<Socket> {
-        let mut request = address.into_client_request().ok()?;
-        request
-            .headers_mut()
-            .insert(header::ORIGIN, HeaderValue::from_static(LIVE_SITE));
-        request
-            .headers_mut()
-            .insert(header::USER_AGENT, HeaderValue::from_static(USER_AGENT));
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(MAX_FRAME_BYTES))
-            .max_frame_size(Some(MAX_FRAME_BYTES));
-        let (mut socket, _) = connect_async_with_config(request, Some(config), false).await.ok()?;
-        socket.send(packet(AUTH, auth)).await.ok()?;
-        while let Some(Ok(message)) = socket.next().await {
-            match message {
-                Message::Binary(payload) => {
-                    let reply = Packets(&payload).find(|packet| {
-                        matches!((packet.version, packet.operation), (0 | 1, AUTH_REPLY))
-                    });
-                    let Some(reply) = reply else { continue };
-                    if serde_json::from_slice::<AuthReply>(reply.body).ok()?.code != 0 {
-                        return None;
-                    }
-                    let _ = self.sender.try_send(Ok(LiveEvent::Connected));
-                    self.receive(&payload).await;
-                    return Some(socket);
-                }
-                Message::Close(_) => return None,
-                _ => {}
-            }
-        }
-        None
+        let addresses: Vec<_> = info
+            .host_list
+            .into_iter()
+            .filter_map(EventHost::address)
+            .filter(|address| seen.insert(address.clone()))
+            .collect();
+        let (socket, payload) = connect_any(addresses, &auth, CONNECT_STAGGER, SOCKET_TIMEOUT)
+            .await
+            .ok_or_else(|| RequestError::Retryable("暂时无法连接直播弹幕。".into()))?;
+        let _ = self.sender.try_send(Ok(LiveEvent::Connected));
+        self.receive(&payload).await;
+        Ok(socket)
     }
 
     async fn listen(&self, socket: &mut Socket) -> RequestError {
@@ -360,6 +334,83 @@ impl EventStream {
 
 fn unavailable_worker() -> RequestError {
     RequestError::Unavailable("无法启动直播弹幕连接。".into())
+}
+
+async fn connect_any(
+    addresses: Vec<String>,
+    auth: &[u8],
+    stagger_delay: Duration,
+    attempt_timeout: Duration,
+) -> Option<(Socket, tokio_tungstenite::tungstenite::Bytes)> {
+    let mut pending = addresses.into_iter().peekable();
+    let first = pending.next()?;
+    let mut in_flight = FuturesUnordered::new();
+    in_flight.push(timeout(attempt_timeout, authenticate_socket(first, auth)));
+    let mut stagger = std::pin::pin!(sleep(stagger_delay));
+
+    loop {
+        if in_flight.is_empty() {
+            let next = pending.next()?;
+            in_flight.push(timeout(attempt_timeout, authenticate_socket(next, auth)));
+            stagger.as_mut().reset(Instant::now() + stagger_delay);
+        }
+        let can_stagger = pending.peek().is_some() && in_flight.len() < MAX_CONCURRENT_CONNECTS;
+        tokio::select! {
+            biased;
+            Some(outcome) = in_flight.next() => {
+                if let Ok(Some(connected)) = outcome {
+                    drop(in_flight);
+                    return Some(connected);
+                }
+                if in_flight.len() < MAX_CONCURRENT_CONNECTS
+                    && let Some(next) = pending.next()
+                {
+                    in_flight.push(timeout(attempt_timeout, authenticate_socket(next, auth)));
+                    stagger.as_mut().reset(Instant::now() + stagger_delay);
+                }
+            }
+            _ = &mut stagger, if can_stagger => {
+                if let Some(next) = pending.next() {
+                    in_flight.push(timeout(attempt_timeout, authenticate_socket(next, auth)));
+                    stagger.as_mut().reset(Instant::now() + stagger_delay);
+                }
+            }
+        }
+    }
+}
+
+async fn authenticate_socket(
+    address: String,
+    auth: &[u8],
+) -> Option<(Socket, tokio_tungstenite::tungstenite::Bytes)> {
+    let mut request = address.into_client_request().ok()?;
+    request
+        .headers_mut()
+        .insert(header::ORIGIN, HeaderValue::from_static(LIVE_SITE));
+    request
+        .headers_mut()
+        .insert(header::USER_AGENT, HeaderValue::from_static(USER_AGENT));
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_FRAME_BYTES))
+        .max_frame_size(Some(MAX_FRAME_BYTES));
+    let (mut socket, _) = connect_async_with_config(request, Some(config), false).await.ok()?;
+    socket.send(packet(AUTH, auth)).await.ok()?;
+    while let Some(Ok(message)) = socket.next().await {
+        match message {
+            Message::Binary(payload) => {
+                let reply = Packets(&payload)
+                    .find(|packet| matches!((packet.version, packet.operation), (0 | 1, AUTH_REPLY)));
+                let Some(reply) = reply else { continue };
+                if serde_json::from_slice::<AuthReply>(reply.body).ok()?.code != 0 {
+                    return None;
+                }
+                return Some((socket, payload));
+            }
+            Message::Close(_) => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 #[derive(Deserialize)]
@@ -827,5 +878,114 @@ mod tests {
             assert_eq!(address(host, 2245), None);
         }
         assert_eq!(address("broadcastlv.chat.bilibili.com", 0), None);
+    }
+
+    #[test]
+    fn staggered_connect_fails_over_without_leaking_sockets() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use tokio::{io::AsyncReadExt, net::TcpListener};
+
+        let rt = runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let active_blackholes = Arc::new(AtomicUsize::new(0));
+            let spawn_blackhole = |counter: Arc<AtomicUsize>| async move {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                tokio::spawn(async move {
+                    loop {
+                        let Ok((mut socket, _)) = listener.accept().await else {
+                            break;
+                        };
+                        let counter = counter.clone();
+                        tokio::spawn(async move {
+                            counter.fetch_add(1, Ordering::SeqCst);
+                            let mut buf = [0u8; 32];
+                            while matches!(socket.read(&mut buf).await, Ok(n) if n > 0) {}
+                            counter.fetch_sub(1, Ordering::SeqCst);
+                        });
+                    }
+                });
+                format!("ws://{addr}/sub")
+            };
+
+            let bh1 = spawn_blackhole(active_blackholes.clone()).await;
+            let bh2 = spawn_blackhole(active_blackholes.clone()).await;
+
+            let ff_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let ff_addr = ff_listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                while let Ok((socket, _)) = ff_listener.accept().await {
+                    drop(socket);
+                }
+            });
+            let fast_fail = format!("ws://{ff_addr}/sub");
+
+            let healthy_hits = Arc::new(AtomicUsize::new(0));
+            let spawn_healthy = |hits: Arc<AtomicUsize>| async move {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                tokio::spawn(async move {
+                    loop {
+                        let Ok((stream, _)) = listener.accept().await else {
+                            break;
+                        };
+                        let hits = hits.clone();
+                        tokio::spawn(async move {
+                            hits.fetch_add(1, Ordering::SeqCst);
+                            let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                                return;
+                            };
+                            if let Some(Ok(Message::Binary(_))) = ws.next().await {
+                                let _ = ws.send(packet(AUTH_REPLY, br#"{"code":0}"#)).await;
+                                while let Some(Ok(_)) = ws.next().await {}
+                            }
+                        });
+                    }
+                });
+                format!("ws://{addr}/sub")
+            };
+
+            let ok1 = spawn_healthy(healthy_hits.clone()).await;
+            let ok2 = spawn_healthy(healthy_hits.clone()).await;
+            let auth = br#"{"roomid":1,"uid":0,"protover":2,"platform":"web","type":2,"key":"k"}"#;
+            let stagger = Duration::from_millis(40);
+            let attempt_timeout = Duration::from_secs(4);
+
+            let first = connect_any(vec![ok1.clone(), ok2], auth, stagger, attempt_timeout).await;
+            assert!(first.is_some());
+            assert_eq!(healthy_hits.load(Ordering::SeqCst), 1);
+
+            let started = Instant::now();
+            let failover =
+                connect_any(vec![bh1.clone(), bh2.clone(), ok1.clone()], auth, stagger, attempt_timeout)
+                    .await;
+            assert!(failover.is_some());
+            assert!(started.elapsed() < Duration::from_secs(1));
+            drop(failover);
+            sleep(Duration::from_millis(50)).await;
+            assert_eq!(active_blackholes.load(Ordering::SeqCst), 0);
+
+            let started = Instant::now();
+            let fast =
+                connect_any(vec![fast_fail, ok1], auth, Duration::from_secs(2), attempt_timeout).await;
+            assert!(fast.is_some());
+            assert!(started.elapsed() < Duration::from_millis(500));
+
+            let cancelled = timeout(
+                Duration::from_millis(120),
+                connect_any(vec![bh1, bh2], auth, stagger, attempt_timeout),
+            )
+            .await;
+            assert!(cancelled.is_err());
+            sleep(Duration::from_millis(50)).await;
+            assert_eq!(active_blackholes.load(Ordering::SeqCst), 0);
+        });
     }
 }

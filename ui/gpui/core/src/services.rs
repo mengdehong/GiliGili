@@ -1,5 +1,6 @@
 use std::{
     cell::Cell,
+    collections::HashMap,
     future::Future,
     sync::{Arc, Condvar, Mutex, mpsc},
     thread,
@@ -369,12 +370,17 @@ impl LocalHistory {
             .map_or(Identity::Guest, Identity::Saved)
     }
 
-    pub fn recent_playback(cx: &App) -> impl Fn(&Bvid) -> Option<(i64, ResumePoint)> + '_ {
-        let store = (!cx.global::<Incognito>().is_enabled())
-            .then(|| cx.global::<LocalHistory>().store().ok())
-            .flatten();
-        let identity = store.map_or(Identity::Guest, |_| Self::playback_identity(&application(cx)));
-        move |bvid| store?.resume(identity, bvid).ok().flatten()
+    pub fn recent_playback(cx: &App) -> impl FnOnce(&[Bvid]) -> HashMap<Bvid, (i64, ResumePoint)> + '_ {
+        move |bvids| {
+            if cx.global::<Incognito>().is_enabled() {
+                return HashMap::new();
+            }
+            let Ok(store) = cx.global::<LocalHistory>().store() else {
+                return HashMap::new();
+            };
+            let identity = Self::playback_identity(&application(cx));
+            store.resumes(identity, bvids).unwrap_or_default()
+        }
     }
 
     pub fn update_player_options(
