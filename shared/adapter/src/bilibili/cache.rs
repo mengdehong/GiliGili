@@ -661,52 +661,22 @@ mod tests {
     }
 
     #[test]
-    fn timed_reads_preserves_short_timeout_without_aborting_shared_inflight_load() {
+    fn timed_out_reader_leaves_the_shared_load_available_for_other_readers() {
         let cache = Arc::new(TimedReads::<u64, u64, &'static str>::new(Duration::from_secs(15), 8));
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let release_rx = Arc::new(Mutex::new(release_rx));
-
-        let cache_short = Arc::clone(&cache);
-        let calls_short = Arc::clone(&calls);
-        let release_short = Arc::clone(&release_rx);
-        let short_handle = thread::spawn(move || {
-            cache_short.get(
-                1,
-                Some(Duration::from_millis(60)),
-                || "timeout",
-                move || {
-                    calls_short.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    let _ = started_tx.send(());
-                    let _ = release_short.lock().unwrap().recv();
-                    Ok(42)
-                },
-            )
-        });
-
-        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-
-        let cache_long = Arc::clone(&cache);
-        let calls_long = Arc::clone(&calls);
-        let long_handle = thread::spawn(move || {
-            cache_long.get(
-                1,
-                None,
-                || "timeout",
-                move || {
-                    calls_long.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    Ok(99)
-                },
-            )
-        });
-
-        assert_eq!(short_handle.join().unwrap(), Err("timeout"));
-        release_tx.send(()).unwrap();
-        assert_eq!(long_handle.join().unwrap(), Ok(42));
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let (release, wait) = std::sync::mpsc::channel();
+        let short = cache.get(
+            1,
+            Some(Duration::ZERO),
+            || "timeout",
+            move || {
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(42)
+            },
+        );
+        assert_eq!(short, Err("timeout"));
+        release.send(()).unwrap();
+        assert_eq!(cache.get(1, None, || "timeout", || Ok(99)), Ok(42));
         assert_eq!(cache.get(1, None, || "timeout", || Ok(100)), Ok(42));
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 
         cache.invalidate(|key| *key != 1);
         assert_eq!(cache.get(1, None, || "timeout", || Err("failed")), Err("failed"));

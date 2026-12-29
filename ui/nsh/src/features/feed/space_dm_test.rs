@@ -1084,37 +1084,16 @@ fn phone_and_tablet_space_subfilters_switch_between_segmented_and_filter_strip()
 }
 
 fn light_glacier_palette() -> tokens::UiPalette {
-    tokens::UiPalette {
-        is_dark: false,
-        background: rgb(0xf4f9fd),
-        chrome: rgb(0xeef6fc),
-        popover: rgb(0xffffff),
-        surface: rgb(0xffffff),
-        input: rgb(0xc4d5e3),
-        ink: rgb(0x142838),
-        muted: rgb(0x486176),
-        meta: rgb(0x6d8498),
-        border: rgb(0xd4e2ee),
-        hover: rgb(0xe4eff8),
-        pressed: rgb(0xd7e7f4),
-        accent: rgb(0x165d95),
-        accent_fill: None,
-        player_accent: rgb(0x165d95),
-        accent_hover: rgb(0x124f7e),
-        accent_active: rgb(0x0f436b),
-        selection: rgb(0x165d95).opacity(0.14),
-        on_accent: rgb(0xffffff),
-        divider: rgb(0x000000),
-        danger: rgb(0xc43c44),
-        danger_tint: rgb(0xfceced),
-        warning: rgb(0x9a6700),
-        warning_tint: rgb(0xfff6e0),
-        success: rgb(0x1f7a4c),
-        info_tint: rgb(0xe7f3fb),
-        segment_trough: rgb(0x000000).opacity(0.05),
-        segment_thumb: rgb(0xffffff),
-        segment_thumb_border: rgb(0x000000).opacity(0.06),
-    }
+    let appearance = mobile_client::preferences::appearance::Appearance::default();
+    crate::theme::widget_palette(
+        ui_model::design::theme::Palette::new(
+            appearance.light,
+            appearance.dark,
+            appearance.accent,
+            false,
+        ),
+        false,
+    )
 }
 
 fn find_id(batch: &nsh_core::MountBatch, test_id: &str) -> Result<u32, String> {
@@ -1287,14 +1266,7 @@ fn level_badges_keep_their_aspect_ratios_at_phone_and_tv_sizes() -> Result<(), S
     for level in ui_model::space::levels::all() {
         for size in [11., 16.] {
             let badge = find_id(&batch, &format!("{}-{size}", level.label))?;
-            let children = children_of(&batch, badge);
-            let [artwork] = children.as_slice() else {
-                return Err("expected one level badge".into());
-            };
-            assert!(batch.items.iter().any(|item| matches!(item,
-                nsh_core::MountItem::Canvas { id, .. } if id == artwork
-            )));
-            let frame = frame_of(&batch, *artwork)?.size;
+            let frame = frame_of(&batch, badge)?.size;
             assert!((frame.height.0 - 13. * size / 11.).abs() < 1.);
             assert!((frame.width.0 - f32::from(level.width) * size / 11.).abs() < 1.);
         }
@@ -1323,22 +1295,12 @@ fn creator_banner_actions_use_the_image_for_contrast_and_keep_native_footer_butt
         assert_eq!(style.background_color, tokens::transparent().to_packed());
         assert_eq!(style.borders.widths.top, px(0.));
     }
-    let has_white_follow_ink = lbatch.items.iter().any(|item| match item {
-        nsh_core::MountItem::Text { text, .. } if text.text == "已关注" => text
-            .spans
-            .first()
-            .is_some_and(|s| s.style.color == rgb(tokens::player::INK).to_packed()),
-        _ => false,
-    });
-    assert!(has_white_follow_ink);
-    let has_white_whisper_ink = lbatch.items.iter().any(|item| match item {
-        nsh_core::MountItem::Text { text, .. } if text.text == "私信" => text
-            .spans
-            .first()
-            .is_some_and(|s| s.style.color == rgb(tokens::player::INK).to_packed()),
-        _ => false,
-    });
-    assert!(has_white_whisper_ink);
+    for label in ["已关注", "私信"] {
+        assert!(lbatch.items.iter().any(|item| matches!(item,
+            nsh_core::MountItem::Text { text, .. } if text.text == label
+                && text.spans.first().is_some_and(|s| s.style.color == rgb(tokens::player::INK).to_packed())
+        )), "{label}");
+    }
 
     let mut port = nsh_core::Core::new(
         nsh_core::ApproxTextEngine,
@@ -1363,16 +1325,12 @@ fn creator_banner_actions_use_the_image_for_contrast_and_keep_native_footer_butt
             .map(|style| style.background_color != light.chrome.to_packed())
             .unwrap_or(true)
     );
-    let pfollow = find_id(&pbatch, "portrait-follow")?;
-    assert_eq!(
-        style_of(&pbatch, pfollow)?.background_color,
-        light.surface.to_packed()
-    );
-    let pmore = find_id(&pbatch, "portrait-more")?;
-    assert_eq!(
-        style_of(&pbatch, pmore)?.background_color,
-        light.surface.to_packed()
-    );
+    for id in ["portrait-follow", "portrait-more"] {
+        assert_eq!(
+            style_of(&pbatch, find_id(&pbatch, id)?)?.background_color,
+            light.surface.to_packed()
+        );
+    }
 
     #[component]
     fn NeutralFollowFixture() -> impl IntoElement {

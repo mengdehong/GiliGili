@@ -38,23 +38,6 @@ fn PlayerFixture() -> impl IntoElement {
 }
 
 type Result<T = ()> = std::result::Result<T, &'static str>;
-#[test]
-fn playback_and_shortened_menu_keep_working() -> Result {
-    let mut core = Core::new(
-        ApproxTextEngine,
-        Size {
-            width: px(600.),
-            height: px(400.),
-        },
-    );
-    core.mount_root(&Root::of::<PlayerFixture>());
-    let batch = core.commit().ok_or("mount")?;
-    let update = press(&mut core, &batch, "播放")?;
-    press(&mut core, &update, "暂停")?;
-    assert!(contains(&press(&mut core, &batch, "previous")?, "row 0"));
-    Ok(())
-}
-
 fn drawings(batch: &MountBatch) -> usize {
     batch
         .items
@@ -97,7 +80,7 @@ fn all_motion_layers_mount() -> Result {
 }
 
 #[test]
-fn playback_glyph_stops_when_reduce_motion_changes() -> Result {
+fn playback_glyph_respects_reduced_motion_and_shortened_menu_restores_focus() -> Result {
     let (mut core, batch) = fixture(Root::of::<PlayerFixture>())?;
     assert_eq!(drawings(&batch), 1);
     let animated = press(&mut core, &batch, "播放")?;
@@ -110,6 +93,7 @@ fn playback_glyph_stops_when_reduce_motion_changes() -> Result {
     assert_eq!(drawings(&cancelled), 1);
     let paused = press(&mut core, &animated, "暂停")?;
     assert_eq!(drawings(&paused), 1);
+    assert!(contains(&press(&mut core, &batch, "previous")?, "row 0"));
     Ok(())
 }
 

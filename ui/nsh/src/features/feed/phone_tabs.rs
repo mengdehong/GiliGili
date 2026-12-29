@@ -267,10 +267,14 @@ impl Browser {
             Browse::Channel(Channel::Rank(category)) => {
                 format!("排行榜 · {}", category.label())
             }
-            Browse::Channel(Channel::Weekly(issue)) => return weekly_title(Some(issue)),
+            Browse::Channel(Channel::Weekly(issue)) => {
+                return ui_model::weekly::compact_heading(Some(issue));
+            }
             Browse::Home(Home::Weekly) => {
                 self.revision.get();
-                return self.rows.with(|rows| weekly_title(rows.issue.as_ref()));
+                return self
+                    .rows
+                    .with(|rows| ui_model::weekly::compact_heading(rows.issue.as_ref()));
             }
             Browse::Home(Home::Ranking) => "排行榜 · 全站".into(),
             Browse::Channel(Channel::Following(query)) => match query.kind {
@@ -304,39 +308,5 @@ impl Browser {
             _ => Home::Classics.label().to_owned(),
         };
         (title, None)
-    }
-}
-
-fn weekly_title(issue: Option<&app_core::feed::WeeklyIssue>) -> (String, Option<String>) {
-    let Some(issue) = issue else {
-        return ("每周必看 · 最新一期".into(), None);
-    };
-    let caption = format!("第{}期", issue.number);
-    match issue.subject.trim() {
-        "" => (caption, None),
-        subject => (subject.to_owned(), Some(caption)),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::weekly_title;
-    use app_core::feed::WeeklyIssue;
-
-    #[test]
-    fn weekly_heading_prefers_the_subject_and_falls_back_to_the_issue_number() {
-        let mut issue = WeeklyIssue {
-            number: 35,
-            name: "2019第35期 11.15 - 11.21".into(),
-            subject: "本期主题".into(),
-            dates: None,
-        };
-        assert_eq!(
-            weekly_title(Some(&issue)),
-            ("本期主题".into(), Some("第35期".into()))
-        );
-        issue.subject.clear();
-        assert_eq!(weekly_title(Some(&issue)), ("第35期".into(), None));
-        assert_eq!(weekly_title(None), ("每周必看 · 最新一期".into(), None));
     }
 }

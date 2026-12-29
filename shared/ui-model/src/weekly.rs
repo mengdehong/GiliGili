@@ -7,6 +7,17 @@ pub fn issue_label(number: u32) -> String {
     format!("第 {number} 期")
 }
 
+pub fn compact_heading(issue: Option<&WeeklyIssue>) -> (String, Option<String>) {
+    let Some(issue) = issue else {
+        return ("每周必看 · 最新一期".into(), None);
+    };
+    let caption = format!("第{}期", issue.number);
+    match issue.subject.trim() {
+        "" => (caption, None),
+        subject => (subject.to_owned(), Some(caption)),
+    }
+}
+
 pub fn issue_year(issue: &WeeklyIssue) -> Option<i32> {
     issue.dates.map(|dates| dates.start.year()).or_else(|| {
         let (year, _) = issue.name.split_once('第')?;
@@ -49,6 +60,18 @@ mod tests {
             subject: "黎曼 Riemann".into(),
             dates: None,
         }
+    }
+
+    #[test]
+    fn compact_heading_prefers_the_subject_and_falls_back_to_the_issue_number() {
+        let mut weekly = issue(35, "2019第35期");
+        assert_eq!(
+            compact_heading(Some(&weekly)),
+            (weekly.subject.clone(), Some("第35期".into()))
+        );
+        weekly.subject = "  ".into();
+        assert_eq!(compact_heading(Some(&weekly)), ("第35期".into(), None));
+        assert_eq!(compact_heading(None), ("每周必看 · 最新一期".into(), None));
     }
 
     #[test]

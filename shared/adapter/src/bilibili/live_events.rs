@@ -888,113 +888,70 @@ mod tests {
         assert_eq!(address("broadcastlv.chat.bilibili.com", 0), None);
     }
 
-    #[test]
-    fn staggered_connect_fails_over_without_leaking_sockets() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
+    #[tokio::test]
+    async fn staggered_connect_fails_over_without_leaking_sockets() {
         use tokio::{io::AsyncReadExt, net::TcpListener};
 
-        let rt = runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
-        rt.block_on(async {
-            let active_blackholes = Arc::new(AtomicUsize::new(0));
-            let spawn_blackhole = |counter: Arc<AtomicUsize>| async move {
-                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let addr = listener.local_addr().unwrap();
-                tokio::spawn(async move {
-                    loop {
-                        let Ok((mut socket, _)) = listener.accept().await else {
-                            break;
-                        };
-                        let counter = counter.clone();
-                        tokio::spawn(async move {
-                            counter.fetch_add(1, Ordering::SeqCst);
-                            let mut buf = [0u8; 32];
-                            while matches!(socket.read(&mut buf).await, Ok(n) if n > 0) {}
-                            counter.fetch_sub(1, Ordering::SeqCst);
-                        });
-                    }
-                });
-                format!("ws://{addr}/sub")
+        const LIMIT: Duration = Duration::from_secs(5);
+        const ATTEMPT: Duration = Duration::from_secs(20);
+        const STAGGER: Duration = Duration::from_millis(10);
+        const AUTH: &[u8] = br#"{"roomid":1,"uid":0,"protover":2,"platform":"web","type":2,"key":"k"}"#;
+
+        async fn endpoint() -> (TcpListener, String) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("ws://{}/sub", listener.local_addr().unwrap());
+            (listener, url)
+        }
+
+        async fn healthy(listener: &TcpListener) {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            assert!(matches!(ws.next().await, Some(Ok(Message::Binary(_)))));
+            ws.send(packet(AUTH_REPLY, br#"{"code":0}"#)).await.unwrap();
+        }
+
+        async fn stalled(listener: &TcpListener) -> TcpStream {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.read_u8().await.unwrap();
+            stream
+        }
+
+        async fn closed(mut stream: TcpStream) {
+            stream.read_to_end(&mut Vec::new()).await.unwrap();
+        }
+
+        let (server, ok) = endpoint().await;
+        let (slow, pending) = endpoint().await;
+        let (failed, rejected) = endpoint().await;
+        timeout(LIMIT, async {
+            let (result, _) = tokio::join!(
+                connect_any(vec![ok.clone(), pending.clone()], AUTH, ATTEMPT, ATTEMPT),
+                healthy(&server),
+            );
+            assert!(result.is_some());
+
+            let (result, _, first, second) = tokio::join!(
+                connect_any(vec![pending.clone(), pending.clone(), ok.clone()], AUTH, STAGGER, ATTEMPT),
+                healthy(&server),
+                stalled(&slow),
+                stalled(&slow),
+            );
+            assert!(result.is_some());
+            tokio::join!(closed(first), closed(second));
+
+            let (result, _, _) = tokio::join!(
+                connect_any(vec![rejected, ok], AUTH, ATTEMPT, ATTEMPT),
+                async { drop(failed.accept().await.unwrap()) },
+                healthy(&server),
+            );
+            assert!(result.is_some());
+
+            let (first, second) = tokio::select! {
+                _ = connect_any(vec![pending.clone(), pending], AUTH, STAGGER, ATTEMPT) => unreachable!(),
+                pair = async { tokio::join!(stalled(&slow), stalled(&slow)) } => pair,
             };
-
-            let bh1 = spawn_blackhole(active_blackholes.clone()).await;
-            let bh2 = spawn_blackhole(active_blackholes.clone()).await;
-
-            let ff_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let ff_addr = ff_listener.local_addr().unwrap();
-            tokio::spawn(async move {
-                while let Ok((socket, _)) = ff_listener.accept().await {
-                    drop(socket);
-                }
-            });
-            let fast_fail = format!("ws://{ff_addr}/sub");
-
-            let healthy_hits = Arc::new(AtomicUsize::new(0));
-            let spawn_healthy = |hits: Arc<AtomicUsize>| async move {
-                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let addr = listener.local_addr().unwrap();
-                tokio::spawn(async move {
-                    loop {
-                        let Ok((stream, _)) = listener.accept().await else {
-                            break;
-                        };
-                        let hits = hits.clone();
-                        tokio::spawn(async move {
-                            hits.fetch_add(1, Ordering::SeqCst);
-                            let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
-                                return;
-                            };
-                            if let Some(Ok(Message::Binary(_))) = ws.next().await {
-                                let _ = ws.send(packet(AUTH_REPLY, br#"{"code":0}"#)).await;
-                                while let Some(Ok(_)) = ws.next().await {}
-                            }
-                        });
-                    }
-                });
-                format!("ws://{addr}/sub")
-            };
-
-            let ok1 = spawn_healthy(healthy_hits.clone()).await;
-            let ok2 = spawn_healthy(healthy_hits.clone()).await;
-            let auth = br#"{"roomid":1,"uid":0,"protover":2,"platform":"web","type":2,"key":"k"}"#;
-            let stagger = Duration::from_millis(40);
-            let attempt_timeout = Duration::from_secs(4);
-
-            let first = connect_any(vec![ok1.clone(), ok2], auth, stagger, attempt_timeout).await;
-            assert!(first.is_some());
-            assert_eq!(healthy_hits.load(Ordering::SeqCst), 1);
-
-            let started = Instant::now();
-            let failover =
-                connect_any(vec![bh1.clone(), bh2.clone(), ok1.clone()], auth, stagger, attempt_timeout)
-                    .await;
-            assert!(failover.is_some());
-            assert!(started.elapsed() < Duration::from_secs(1));
-            drop(failover);
-            sleep(Duration::from_millis(50)).await;
-            assert_eq!(active_blackholes.load(Ordering::SeqCst), 0);
-
-            let started = Instant::now();
-            let fast =
-                connect_any(vec![fast_fail, ok1], auth, Duration::from_secs(2), attempt_timeout).await;
-            assert!(fast.is_some());
-            assert!(started.elapsed() < Duration::from_millis(500));
-
-            let cancelled = timeout(
-                Duration::from_millis(120),
-                connect_any(vec![bh1, bh2], auth, stagger, attempt_timeout),
-            )
-            .await;
-            assert!(cancelled.is_err());
-            sleep(Duration::from_millis(50)).await;
-            assert_eq!(active_blackholes.load(Ordering::SeqCst), 0);
-        });
+            tokio::join!(closed(first), closed(second));
+        }).await.unwrap();
     }
 
     #[test]

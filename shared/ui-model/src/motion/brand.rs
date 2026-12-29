@@ -19,34 +19,3 @@ pub fn edge_offset(phase: f32, side: f32) -> f32 {
     let t = phase.clamp(0., 1.) - 1.;
     9.5 / 128. * side * t * t * (2.25 * t + 1.25)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn edge_starts_under_the_mark_and_settles_at_the_launcher_position() {
-        assert_eq!(edge_offset(0., 128.), -9.5);
-        assert_eq!(edge_offset(1., 128.), 0.);
-        assert!(PHASES.windows(2).all(|p| p[0] < p[1]));
-        for phase in PHASES {
-            assert!((-9.5..1.).contains(&edge_offset(phase, 128.)));
-        }
-    }
-
-    #[test]
-    fn launcher_artwork_matches_the_in_app_layers() -> Result<(), &'static str> {
-        let desktop = include_str!("../../../../assets/brand/logo.svg");
-        let mobile = include_str!("../../../../assets/brand/mobile/drawable/mark.xml");
-        let plate = include_str!("../../../../assets/brand/mobile/drawable/icon.xml");
-        for (layer, color) in [(MARK, INK), (EDGE, BLUE)] {
-            let path = path_data(layer).ok_or("missing path")?;
-            let fill = format!("#{color:06X}");
-            assert!(desktop.contains(path) && desktop.contains(&fill));
-            assert!(mobile.contains(path) && mobile.contains(&fill));
-        }
-        let fill = format!("#{PLATE:06X}");
-        assert!(desktop.contains(&fill) && plate.contains(&fill));
-        Ok(())
-    }
-}

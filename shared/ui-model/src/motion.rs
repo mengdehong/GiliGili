@@ -82,6 +82,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn edge_starts_under_the_mark_and_settles_at_the_launcher_position() {
+        use brand::{PHASES, edge_offset};
+
+        assert_eq!(edge_offset(0., 128.), -9.5);
+        assert_eq!(edge_offset(1., 128.), 0.);
+        for phase in PHASES {
+            assert!((-9.5..1.).contains(&edge_offset(phase, 128.)));
+        }
+    }
+
+    #[test]
+    fn glyphs_animate_without_losing_layers_or_scale_at_rest() {
+        for glyph in glyph::ALL {
+            let mut moved = false;
+            for layer in glyph.layers {
+                let start = layer.pose(0.);
+                for i in 1..=100 {
+                    let pose = layer.pose(i as f32 / 100.);
+                    moved |= pose != start;
+                    assert!((0. ..=1.).contains(&pose.alpha));
+                    assert!(
+                        [pose.x, pose.y, pose.sx, pose.sy, pose.degrees]
+                            .into_iter()
+                            .all(f32::is_finite)
+                    );
+                }
+                let end = layer.pose(1.);
+                assert_eq!(end.alpha, start.alpha);
+                assert_eq!((end.sx, end.sy), (1., 1.));
+                if end.degrees == 0. {
+                    assert!((end.x - start.x).abs() < 0.001 && (end.y - start.y).abs() < 0.001);
+                }
+            }
+            assert!(moved);
+        }
+    }
+
+    #[test]
     fn easing_curves_match_their_rest_and_peak_bounds() {
         assert_eq!(chevron_degrees(false, true, 0.), 0.);
         assert_eq!(chevron_degrees(false, true, 1.), 180.);

@@ -91,7 +91,7 @@ pub(crate) fn install(preferences: Signal<Preferences>, tv: bool) {
     }));
 }
 
-fn widget_palette(p: Palette, generated: bool) -> UiPalette {
+pub(crate) fn widget_palette(p: Palette, generated: bool) -> UiPalette {
     let is_dark = p.divider == 0xffffff;
     let (segment_trough, segment_thumb, segment_thumb_border) = if is_dark {
         (
