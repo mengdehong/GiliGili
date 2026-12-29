@@ -1113,7 +1113,8 @@ fn display_image(mut url: url::Url) -> String {
             .rsplit_once('.')
             .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("gif"))
     {
-        url.set_path(&path.to_owned());
+        let path = path.to_owned();
+        url.set_path(&path);
     }
     url.into()
 }
