@@ -639,6 +639,14 @@ pub struct VideoRow {
     pub cover: VideoCover,
     pub width: Memo<f32>,
 }
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub struct RowState {
+    pub focused: bool,
+    pub creator: bool,
+    pub history_actions: bool,
+}
+
 impl VideoRow {
     pub fn sidebar(
         self,
@@ -738,22 +746,20 @@ impl VideoRow {
     pub fn render_with_creator(
         self,
         index: impl Fn() -> usize + Copy + 'static,
-        focused: impl Fn() -> bool + Copy + 'static,
-        can_open_creator: impl Fn() -> bool + Copy + 'static,
-        history_actions: impl Fn() -> bool + Copy + 'static,
+        state: impl Fn() -> RowState + 'static,
         press: impl Fn() + 'static,
         options: impl Fn() + Copy + 'static,
         creator: impl Fn() + Copy + 'static,
     ) -> View {
+        let state = computed(state);
         let row = self.render_inner(
             false,
-            focused,
+            move || state.get().focused,
             || false,
             press,
             Some(RowCreator {
                 index: Rc::new(index),
-                enabled: Rc::new(can_open_creator),
-                history_actions: Rc::new(history_actions),
+                state,
                 options: Rc::new(options),
                 open: Rc::new(creator),
             }),
@@ -822,19 +828,18 @@ impl VideoRow {
                 .font_weight(FontWeight::MEDIUM);
         }
         let actions = creator.as_ref().map(|row| {
-            let enabled = row.history_actions.clone();
+            let state = row.state;
             let index = row.index.clone();
             let options = row.options.clone();
             when(
-                move || data.with(|v| v.history) && enabled(),
+                move || data.with(|v| v.history) && state.get().history_actions,
                 move || self.cover.history_actions(index.clone(), options.clone()),
             )
         });
         let owner_line: AnyElement = if let Some(creator) = creator {
             let policy = ctx.get_untracked();
             let index = creator.index;
-            let enabled = creator.enabled;
-            let enabled_views = enabled.clone();
+            let state = creator.state;
             let options = creator.options;
             let open = creator.open;
             let owner_text = move || {
@@ -857,7 +862,7 @@ impl VideoRow {
                 .items_center()
                 .child(
                     when(
-                        move || enabled(),
+                        move || state.get().creator,
                         move || {
                             let index = index.clone();
                             let options = options.clone();
@@ -903,7 +908,7 @@ impl VideoRow {
                     }),
                 )
                 .child(when(
-                    move || enabled_views() && data.with(|v| v.views.is_some()),
+                    move || state.get().creator && data.with(|v| v.views.is_some()),
                     move || {
                         text(move || {
                             data.get()
@@ -991,8 +996,7 @@ impl VideoRow {
 
 struct RowCreator {
     index: Rc<dyn Fn() -> usize>,
-    enabled: Rc<dyn Fn() -> bool>,
-    history_actions: Rc<dyn Fn() -> bool>,
+    state: Memo<RowState>,
     options: Rc<dyn Fn()>,
     open: Rc<dyn Fn()>,
 }

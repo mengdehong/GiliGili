@@ -1,5 +1,5 @@
 use super::*;
-use crate::kit::media::{TileState, VideoCover, VideoTile};
+use crate::kit::media::{RowState, TileState, VideoCover, VideoTile};
 impl Browser {
     pub(super) fn card(self, at: Position, directory: bool) -> View {
         let index = move || {
@@ -376,9 +376,11 @@ impl Browser {
                         }
                         .render_with_creator(
                             index,
-                            focused,
-                            can_open_creator,
-                            history_actions,
+                            move || RowState {
+                                focused: focused(),
+                                creator: can_open_creator(),
+                                history_actions: history_actions(),
+                            },
                             move || {
                                 self.shell.note_touch_input();
                                 self.show(index())

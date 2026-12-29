@@ -5,7 +5,7 @@ use std::time::Duration;
 use ui_nsh::{
     kit::{
         media::{
-            MediaRail, TileMetrics, TileState, Video, VideoCover, VideoRow, VideoTile,
+            MediaRail, RowState, TileMetrics, TileState, Video, VideoCover, VideoRow, VideoTile,
             WatchProgress,
         },
         status::Notice,
@@ -303,9 +303,10 @@ fn PhoneCreatorFixture() -> impl IntoElement {
             }
             .render_with_creator(
                 || 2,
-                || false,
-                || true,
-                || false,
+                || RowState {
+                    creator: true,
+                    ..Default::default()
+                },
                 move || action.set("播放列表项"),
                 move || action.set("列表项菜单"),
                 move || action.set("列表项作者"),
@@ -441,9 +442,11 @@ fn HistoryRowFixture() -> impl IntoElement {
         }
         .render_with_creator(
             || 0,
-            || false,
-            move || !editing.get(),
-            move || !editing.get(),
+            move || RowState {
+                creator: !editing.get(),
+                history_actions: !editing.get(),
+                ..Default::default()
+            },
             move || done.set(true),
             move || editing.set(true),
             || {},
