@@ -30,14 +30,7 @@ fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
 }
 
 fn run_output(cmd: &mut Command) -> std::io::Result<Output> {
-    let child = {
-        let _guard = EXEC_GATE.read().unwrap_or_else(PoisonError::into_inner);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?
-    };
-    child.wait_with_output()
+    spawn(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?.wait_with_output()
 }
 
 impl Dev {
