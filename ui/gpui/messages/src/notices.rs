@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use app_core::{
     links::LinkTarget,
     messages::{LikeActor, LikeCursor, NoticeCursor, NoticeKind, NoticeSubject, Notification},
@@ -25,7 +27,7 @@ mod system;
 const NOTICE_WIDTH: f32 = 840.;
 
 struct Likes {
-    notice: Notification,
+    notice: Arc<Notification>,
     people: Paged<LikeActor, LikeCursor>,
 }
 
@@ -199,7 +201,7 @@ impl MessagesView {
 
     fn open_likes(&mut self, notice: Notification, cx: &mut Context<Self>) {
         if let Screen::Notices(page) = &mut self.screen {
-            page.likes = Some(Likes { notice, people: Paged::default() });
+            page.likes = Some(Likes { notice: Arc::new(notice), people: Paged::default() });
             self.load_likes(true, cx);
         }
     }
@@ -669,7 +671,7 @@ mod tests {
         let cursor = NoticeCursor { kind, owner, id: 1, time: None };
         page.entries.complete(Ok((vec![notice.clone()], Some(cursor))), false);
         page.entries.load(false, |_| Task::ready(()));
-        page.likes = Some(Likes { notice, people: Paged::default() });
+        page.likes = Some(Likes { notice: Arc::new(notice), people: Paged::default() });
         if let Some(likes) = &mut page.likes {
             likes.people.load(true, |_| Task::ready(()));
         }
